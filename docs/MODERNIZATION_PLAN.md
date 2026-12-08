@@ -161,8 +161,9 @@ Architecture, as the owner decided:
 
 Do **not** add `mio` or another interim readiness layer.
 
-**C2. With tokio:** (the step-by-step plan, with current line counts and the clock split:
-`docs/progress/c2-tokio-plan.md`)
+**C2. With tokio (DONE, 2026-12-07):** (the step-by-step plan and landing log:
+`docs/progress/c2-tokio-plan.md` — C2.0 through C2.7 all landed; `PlatSocket*`, POSIX poll thread, custom HTTP
+engine/cache, and `ee_sim` network I/O are all removed.)
 - `tokio::net` replaces the sockets and the readiness model: `ee_base/src/plat_sys/socket_win32.rs` (307 lines)
   and `socket_posix.rs` (728 lines, the `WSAEventSelect` emulation and its poll thread). **`PlatSocket*` is
   removed.**
@@ -497,7 +498,7 @@ attached, and a way for players to send them.
    **A** (deletions, YAML/CSV/JSON, small cleanups) and **C1**: independent of each other, can run in parallel
    worktrees.
 2. **B** (saves): after A2.
-3. **C2** (tokio, reqwest, `tokio::net`, PlatSocket removed): when the async work starts.
+3. **C2** (tokio, reqwest, `tokio::net`, PlatSocket removed): **done** (C2.0–C2.7 landed 2026-12-07).
 4. **D** (mlua): independent; whenever there's room.
 5. **E** (winit loop + iced + SDL removed): the large one, after the C++ is gone. Start with E1's audit and the
    iced/wgpu version alignment.

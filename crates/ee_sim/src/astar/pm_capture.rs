@@ -13,7 +13,6 @@
 use std::cell::RefCell;
 
 use crate::app::capture_record::Record;
-use crate::astar::path_splice::EePathPoint;
 use crate::astar::pm::*;
 use crate::astar::pm_bounded::EE_PATH_UNIT_WAYPOINT_POINTS;
 use crate::world::WorldRead;
@@ -85,12 +84,13 @@ fn top_on() -> bool {
 }
 
 fn request_record(host: &mut dyn PathHost, request: u64) -> RequestRecord {
-    let mut r = RequestRecord::default();
     let mut io = EePathIo::default();
     io.h[0] = request;
-    io.h[1] = core::ptr::from_mut(&mut r) as usize as u64;
     host.call(EE_PATH_REQUEST_SAVE, &mut io);
-    r
+    match io.payload {
+        crate::astar::pm::PathPayload::RequestRecord(r) => *r,
+        _ => RequestRecord::default(),
+    }
 }
 
 fn entries(m: &PathManager, host: &mut dyn PathHost) -> Vec<Entry> {
@@ -133,11 +133,13 @@ fn write_unit(rec: &mut Record, host: &mut dyn PathHost, id: u32) {
     if unit == 0 {
         return;
     }
-    let mut points: Vec<EePathPoint> = Vec::new();
     let mut io = EePathIo::default();
     io.h[0] = unit;
-    io.h[1] = core::ptr::from_mut(&mut points) as usize as u64;
     host.call(EE_PATH_UNIT_WAYPOINT_POINTS, &mut io);
+    let points = match io.payload {
+        crate::astar::pm::PathPayload::Points(pts) => pts,
+        _ => Vec::new(),
+    };
     rec.u32(points.len() as u32);
     for p in &points {
         rec.f32(p.x);
@@ -233,13 +235,6 @@ fn close(m: &PathManager, host: &mut dyn PathHost) {
     }
 }
 
-/// `EECPASGFlags`' layout.
-#[repr(C)]
-struct Flags {
-    player: i32,
-    flags: [bool; 17],
-}
-
 /// The scope of the manager's call `c` with its inputs; false (no scope opened, none to close) for a call the
 /// record does not cover.
 pub(crate) fn open_call(m: &PathManager, host: &mut dyn PathHost, c: &PathCall) -> bool {
@@ -300,8 +295,7 @@ pub(crate) fn open_call(m: &PathManager, host: &mut dyn PathHost, c: &PathCall) 
             rec.u32(player as u32);
             tile(&mut rec, from);
             tile(&mut rec, to);
-            // SAFETY: the call's flags (an `EECPASGFlags*`)
-            let f = unsafe { &*core::ptr::with_exposed_provenance::<Flags>(flags as usize) };
+            let f = crate::astar::request::read_asg_flags(flags);
             rec.i32(i64::from(f.player) as i32);
             for b in f.flags {
                 rec.u32(u32::from(b));

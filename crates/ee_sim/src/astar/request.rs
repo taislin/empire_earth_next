@@ -22,6 +22,14 @@ pub struct EePathAsgFlags {
     pub flags: [bool; 17],
 }
 
+/// Reads an `EECPASGFlags` value from a caller-provided handle (0 returns default flags).
+pub(crate) fn read_asg_flags(flags: u64) -> EePathAsgFlags {
+    if flags == 0 {
+        return EePathAsgFlags::default();
+    }
+    *crate::world::view::Record::<EePathAsgFlags>::at_offset(flags as usize, 0).get()
+}
+
 /// A request: its reference count and its fields (the saved record's) and path.
 #[derive(Debug)]
 pub struct PathRequest {
@@ -75,15 +83,6 @@ pub fn new(id: i32, player: i32, from: [i32; 2], to: [i32; 2], flags: &[bool; 17
 /// A loaded request from its saved record (every field) -> its handle (one reference, the caller's).
 pub fn from_record(rr: &RequestRecord) -> u64 {
     insert_request(PathRequest { refs: 1, r: rr.r, path: rr.path.clone() })
-}
-
-/// The request of a handle.
-///
-/// # Safety
-/// `h` a live request.
-pub unsafe fn get<'a>(h: u64) -> &'a mut PathRequest {
-    // SAFETY: the caller's contract
-    &mut *core::ptr::with_exposed_provenance_mut::<PathRequest>(h as usize)
 }
 
 /// The request's saved record (`EERequestRecordOf`).

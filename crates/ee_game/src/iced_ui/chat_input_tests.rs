@@ -130,13 +130,7 @@ fn observer_hides_recipient_radios_from_probe() {
 // ---- Level 3: Pixels
 
 fn check(ui: &mut Simulator<'_, Message, Theme, Cpu>, name: &str) -> String {
-    let path = format!("{}/snapshots/{name}", env!("CARGO_MANIFEST_DIR"));
-    let snapshot = ui.snapshot(&Theme::Dark).expect("a snapshot");
-    assert!(
-        snapshot.matches_hash(&path).expect("the golden"),
-        "{name}: the pixels changed (snapshots/{name}-tiny-skia.sha256)"
-    );
-    std::fs::read_to_string(format!("{path}-tiny-skia.sha256")).expect("the golden")
+    crate::iced_ui::golden::check(ui, name)
 }
 
 #[test]
@@ -153,4 +147,24 @@ fn pixels_player_and_observer_modes() {
         check(&mut ui, "chat_input_observer")
     };
     assert_ne!(player, observer, "player and observer chat dialogs should render differently");
+}
+
+#[test]
+fn emitted_events_are_valid_toolkit_chat_events() {
+    use crate::screens::chat::is_chat_event;
+    let mut s = ChatInputDialog::new(Assets::synthetic(), sample_snapshot("hello", Recipient::All, false));
+    assert!(s.update(Message::Send).iter().any(|a| matches!(a, Action::Event(ev) if is_chat_event(*ev))));
+    assert!(s.update(Message::Cancel).iter().any(|a| matches!(a, Action::Event(ev) if is_chat_event(*ev))));
+    for r in [Recipient::Allies, Recipient::All, Recipient::Enemies, Recipient::Custom] {
+        assert!(s
+            .update(Message::SelectRecipient(r))
+            .iter()
+            .any(|a| matches!(a, Action::SelectRecipient { event, .. } if is_chat_event(*event))));
+    }
+}
+
+#[test]
+fn layout_fits_viewport_at_800x600_and_1920x1080() {
+    let s = ChatInputDialog::new(Assets::synthetic(), sample_snapshot("hello", Recipient::All, false));
+    crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080("chat_input", |size| s.view::<Cpu>(size));
 }

@@ -63,8 +63,7 @@ pub trait FlightHost {
 
 /// A record's bytes (the records have C layout with every field 4 bytes: no padding).
 fn bytes<T: Copy>(v: &T) -> &[u8] {
-    // SAFETY: a plain record of 4-byte fields, read as its own bytes
-    unsafe { std::slice::from_raw_parts((v as *const T).cast::<u8>(), std::mem::size_of::<T>()) }
+    crate::combat::captured::bytes_of(v)
 }
 
 fn capture<H: FlightHost + ?Sized, I: Copy, O: Copy>(h: &mut H, tag: u32, input: &I, output: &O) {

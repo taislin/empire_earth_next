@@ -3,8 +3,6 @@
 //! `LanguageStrings.cpp`). Each string is UTF-8 (decision D6) and ends in a NUL, so the C++ caller takes the pointer
 //! as a C string; an empty rc string is missing, as LoadStringA's 0 was.
 
-#![deny(unsafe_op_in_unsafe_fn)]
-
 use crate::util::language_strings::{LANGUAGE, STRINGS};
 
 /// The text of string `id` (without its closing NUL), or `None` when the table has no such string.
@@ -49,8 +47,7 @@ pub unsafe fn ee_util_resource_string_get(
 ) -> i32 {
     match resource_string_for_get(id) {
         Some(text) => {
-            // SAFETY: the function's contract
-            unsafe { assign(target, text.as_ptr().cast()) };
+            assign(target, text.as_ptr().cast());
             crate::lle_enums::ESError::kErrorOK as i32
         }
         None => {

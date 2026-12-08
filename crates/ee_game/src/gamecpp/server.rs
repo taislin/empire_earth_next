@@ -16,7 +16,7 @@ use super::message::prts;
 use super::server_direct as sd;
 use super::session_objs::{ee_gamecpp_server_send_to_slot, send_to_clear, send_to_erase, send_to_insert};
 use super::wstr::{self, WStr};
-use super::{h, hp, net, session_objs, O, P};
+use super::{net, session_objs, P};
 use crate::screens::editor_selt::EeScreensSeltArg as Arg;
 use ee_net::msgid::NEMessageID;
 use ee_net::net::ffi_comms::EeNetCommsField;
@@ -219,11 +219,12 @@ fn lock(f: P, v: &[i64; 8]) -> i64 {
             return 0;
         }
         EE_NETMSG_SESS_LOCK_OPTIONS_WRITE => {
-            h(if on { O::EntryOptionsWriteLock } else { O::EntryOptionsWriteUnlock }, f, &[]);
+            super::entry_options_write_lock(on);
             return 0;
         }
         EE_NETMSG_SESS_LOCK_WORLD_WRITE => {
-            h(if on { O::WorldWriteLock } else { O::WorldWriteUnlock }, f, &[]);
+            let _ = f;
+            super::world_write_lock(on);
             return 0;
         }
         EE_NETMSG_SESS_LOCK_PING => {
@@ -243,12 +244,11 @@ fn lock(f: P, v: &[i64; 8]) -> i64 {
         _ => super::records::g_physics_rts().mServerMessageQueueLock.cast(),
     };
     // SAFETY: the communications object's live lock
-    unsafe {
-        if on {
-            ee_base::ts::ee_ts_section_enter(section)
-        } else {
-            ee_base::ts::ee_ts_section_leave(section)
-        }
+    let sec = super::ts_section(section as P);
+    if on {
+        sec.enter(&ee_base::ts::PlatHost);
+    } else {
+        sec.leave(&ee_base::ts::PlatHost);
     }
     0
 }
@@ -341,13 +341,10 @@ fn send(f: P, v: &[i64; 8]) -> i64 {
         }
         EE_NETMSG_SESS_SEND_FULL_OPTIONS => {
             let options = super::records::lobby_options_ptr();
-            // SAFETY: the lobby's live options and map type
-            let message = unsafe {
-                super::mrecord::ee_gamecpp_new_full_options(
-                    super::records::opt_fields(options),
-                    (options + super::global_objects::OPT_MAP_TYPE) as *const c_void,
-                )
-            };
+            let message = super::new_full_options(
+                super::records::opt_fields(options),
+                options + super::global_objects::OPT_MAP_TYPE,
+            ) as *mut c_void;
             net::global().local_input(message, v[1] as u8);
             0
         }
@@ -420,14 +417,11 @@ fn message(f: P, v: &[i64; 8]) -> i64 {
         }
         EE_NETMSG_SESS_MSG_RECORD => {
             // memcpy(out, the game record's mRecord, its size)
-            // SAFETY: a live game message's record and the caller's buffer of the record's size
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    super::mrecord::record(m as P),
-                    core::ptr::with_exposed_provenance_mut::<u8>(v[2] as usize),
-                    super::mrecord::MR_RECORD_BYTES,
-                )
-            };
+            super::copy_nonoverlapping(
+                super::mrecord::record(m as P),
+                core::ptr::with_exposed_provenance_mut::<u8>(v[2] as usize),
+                super::mrecord::MR_RECORD_BYTES,
+            );
             0
         }
         EE_NETMSG_SESS_MSG_INPUT_COUNT => crate::lle::netrecord::input_count(m as usize) as i64,
@@ -456,7 +450,7 @@ fn message(f: P, v: &[i64; 8]) -> i64 {
         }
         EE_NETMSG_SESS_MSG_SET_FAST_ID => {
             // SAFETY: a live game message's selection id
-            unsafe { *super::mrecord::fast_id(m as P) = v[2] as u8 };
+            *super::records::at_head_mut::<u8>(super::mrecord::fast_id(m as P) as usize, 0) = v[2] as u8;
             0
         }
         // EEGameMessageCast(message) != NULL: a game type's message
@@ -495,8 +489,8 @@ fn message(f: P, v: &[i64; 8]) -> i64 {
 
 /// An action posted to the UI thread, then the poster's reference dropped (EESessionPost).
 fn post(action: P) {
-    h(O::EntryPostAction, action, &[]);
-    h(O::EntryDereferenceAction, action, &[]);
+    super::post_action(action);
+    super::release_counted(action);
 }
 
 /// A string resource shown in the UI manager's message box (`cancel`: the cancel-game callback).
@@ -521,7 +515,7 @@ fn ui(f: P, v: &[i64; 8]) -> i64 {
         EE_NETMSG_SESS_UI_PAUSE_EVENT => {
             let event = sd::new_screen_event(crate::screens::main_game::EE_SCREENS_MG_PAUSE);
             super::msg_direct::ui_post_event(event);
-            h(O::EntryDereferenceEvent, event, &[]);
+            super::release_counted(event);
         }
         EE_NETMSG_SESS_UI_DISPLAY => display(v[1], v[2] != 0, v[3] != 0),
         EE_NETMSG_SESS_UI_CHAT_PLAYER => {
@@ -639,10 +633,9 @@ fn world(v: &[i64; 8]) -> i64 {
         }
         // the player's mHumanName = the message's mString
         EE_NETMSG_SESS_WORLD_NAME_FROM_MSG => {
-            // SAFETY: the live player's names record
-            let name =
-                unsafe { std::ptr::addr_of_mut!((*ee_sim::units::player_objects::names_of(pl as u64)).mHumanName) }
-                    as P;
+            let name = std::ptr::addr_of_mut!(
+                super::records::ref_mut(ee_sim::units::player_objects::names_of(pl as u64)).mHumanName
+            ) as P;
             super::wstr::assign_from(name, super::mrecord::string(v[2] as P));
             0
         }
@@ -668,12 +661,9 @@ fn world(v: &[i64; 8]) -> i64 {
 /// A header's versions set to the game's (`kSaveGameMajorVersion`, `kSaveGameMinorVersion`).
 fn set_header_versions(header: P) {
     let (major, minor) = (super::global_objects::kSaveGameMajorVersion, super::global_objects::kSaveGameMinorVersion);
-    let f = super::persist_parts::hdr(header);
-    // SAFETY: the live header's record
-    unsafe {
-        (*f).mMajorVersion = major;
-        (*f).mMinorVersion = minor;
-    }
+    let f = super::records::ref_mut(super::persist_parts::hdr(header));
+    f.mMajorVersion = major;
+    f.mMinorVersion = minor;
 }
 
 /// Load type v1's file (the map type) sent to lobby slot v2's client (a saved game or a scenario).
@@ -688,7 +678,7 @@ fn xfer_game_file(f: P, load_type: i64, slot: i64) {
             let mut xfer_id: u32 = 0;
             let send_to = ee_gamecpp_server_send_to_slot(slot as u8);
             // SAFETY: the live header's mL4E4, mNumPlayers, mChecksum
-            let checksum = unsafe { (*super::persist_parts::hdr(header.0)).mChecksum } as u32;
+            let checksum = super::records::ref_of(super::persist_parts::hdr(header.0)).mChecksum as u32;
             ee_net::net::ffi_server::ee_net_sv_xfer_file_to_client(n(f).server, file, checksum, send_to, &mut xfer_id);
         }
     }
@@ -729,8 +719,8 @@ fn comms(f: P, v: &[i64; 8]) {
             sv::ee_net_sv_unregister_slot(n(f).server, SS_SLOT_SERVER as u8);
             sv::ee_net_sv_register_slot(n(f).server, SS_SLOT_SERVER as u8);
             if net::present() {
-                h(O::EntryDeleteCommunicationsKeep, f, &[]);
-                h(O::EntryNewClient, f, &[]);
+                super::comm_delete(false);
+                super::entry_new_client();
                 ee_net::net::ffi_client::ee_net_cl_start_threads(net::global().client);
             }
         }
@@ -808,7 +798,7 @@ pub fn ee_gamecpp_client_xfer_file(name: *const c_void, size: u32) -> *mut c_voi
         return std::ptr::null_mut();
     }
     let extension = sd::last_characters(name, length);
-    let file = hp(O::FileSpecNew, 0, &[]);
+    let file = super::file_spec_new();
     sd::file_set_volume_startup(file);
     let folder: &[u8] = match sd::extension_kind(&extension) {
         Some(folder) => folder,
@@ -825,7 +815,7 @@ pub fn ee_gamecpp_client_xfer_file(name: *const c_void, size: u32) -> *mut c_voi
         set_header_versions(header.0);
         super::persist_parts::ee_gamecpp_hdr_load_from_file(header.0 as *mut c_void, file as *mut c_void);
         // SAFETY: the live header's mL4E4, mNumPlayers, mChecksum
-        if unsafe { (*super::persist_parts::hdr(header.0)).mChecksum } == size {
+        if super::records::ref_of(super::persist_parts::hdr(header.0)).mChecksum == size {
             false
         } else {
             sd::file_delete_on_disk(file);
@@ -858,11 +848,7 @@ pub fn ee_gamecpp_client_timeout_warning(remaining: u32) {
 }
 
 /// The session host (ee_sim `EeNetSessHostFn`; `call` an `EeNetSessCall`: the frame and the values).
-///
-/// # Safety
-/// `call` is the session's live call record; its frame is EEServer.cpp's `EESessionFrame`.
-pub unsafe fn ee_gamecpp_session_host(op: u32, call: *mut c_void) -> i64 {
-    let call = &*(call as *const EeNetSessCall);
+pub fn ee_gamecpp_session_host(op: u32, call: &EeNetSessCall) -> i64 {
     let f = call.frame as P;
     let v = call.v;
     match op {

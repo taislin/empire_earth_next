@@ -935,7 +935,7 @@ pub(crate) fn cbl_draw_clipped(list: usize, text: usize) -> i32 {
         return 0;
     }
     let r = *cb_rect();
-    let mut f = [r.left, r.top, r.right, r.bottom];
+    let mut f = crate::screens::civ_host::cbl_clip_rect_buf(r);
     ee_ui::direct::form_call_f(
         form,
         ee_ui::formobj::EeUiFormCall::DrawClippedText,

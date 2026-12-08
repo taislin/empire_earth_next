@@ -67,9 +67,9 @@ impl Default for EeScenarioHostContext {
 
 /// The stream's context record (`EESMStream`, ee/EEScenarioHost.h).
 #[derive(Clone, Copy, Debug)]
-pub struct EeScenarioStreamContext {
+pub struct EeScenarioStreamContext<'a> {
     pub file: *mut c_void,
-    pub strings: *const *mut c_void,
+    pub strings: &'a [*mut c_void],
     pub list: *mut c_void,
     pub trigger: *mut c_void,
     pub manager: *mut c_void,
@@ -281,7 +281,7 @@ pub use game::*;
 // the entries take the C++ member's own pointers (see the SAFETY note below): their callers are the C++ methods
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub mod game {
-    use std::ffi::{c_char, c_void};
+    use std::ffi::c_void;
 
     use super::*;
     use crate::scenario::area;
@@ -355,18 +355,15 @@ pub mod game {
             }
             _ => {}
         }
-        // SAFETY: `p` is the live manager/media object for these two member reads.
-        unsafe {
-            match entry_id {
-                EE_SCENARIO_EN_MANAGER_TIMED => {
-                    return (*p.cast::<EeScenarioManagerFields>()).mTimedEffects as usize as i64;
-                }
-                EE_SCENARIO_EN_MEDIA_STRING => {
-                    let m = &mut *p.cast::<crate::scenario::elements::EESMMediaStrings>();
-                    return core::ptr::from_mut(m.string(a as usize)) as usize as i64;
-                }
-                _ => {}
+        match entry_id {
+            EE_SCENARIO_EN_MANAGER_TIMED => {
+                return elements::of_handle::<EeScenarioManagerFields>(p as usize).mTimedEffects as usize as i64;
             }
+            EE_SCENARIO_EN_MEDIA_STRING => {
+                let m = elements::of_handle::<crate::scenario::elements::EESMMediaStrings>(p as usize);
+                return core::ptr::from_mut(m.string(a as usize)) as usize as i64;
+            }
+            _ => {}
         }
         (crate::host::game().ee_scenariocpp_entry)(entry_id, p as usize as u64, a, io)
     }
@@ -442,8 +439,8 @@ pub mod game {
         let ctx: *mut c_void = ctx_h.as_ptr();
         use crate::scenario::world_route::{route, EeScenarioWorldRoute as R};
         let a: &[i64] = args;
-        // SAFETY: the host table's contract: `ctx` is the live context, six arguments
-        unsafe {
+        {
+            use crate::world::unit_arrays::{mut_at, ref_at};
             let tech = &mut || world(ctx_h, crate::scenario::world_compose::EE_SCENARIO_WX_EFFECT_TECH, &[0i64; 6]);
             if let Some(v) = crate::scenario::tech_native::world(op, a, tech) {
                 return v;
@@ -456,7 +453,8 @@ pub mod game {
                 match op {
                     EE_SCENARIO_WY_MSG_NEW => return Box::into_raw(Box::new(EESMDialogMessage::new())) as usize as i64,
                     EE_SCENARIO_WY_MSG_ADD => {
-                        messages_of(en_ptr(EE_SCENARIO_EN_MANAGER, null(), 0)).push_copy(&*message);
+                        messages_of(en_ptr(EE_SCENARIO_EN_MANAGER, null(), 0))
+                            .push_copy(ref_at::<EESMDialogMessage>(message as usize));
                         return 0;
                     }
                     EE_SCENARIO_WY_MSG_FREE => {
@@ -486,7 +484,7 @@ pub mod game {
                     EE_SCENARIO_RX_EFFECT_COPY => {
                         with_two_elements::<EESMEffect>(
                             effect.cast(),
-                            (*ctx.cast::<EeScenarioHostContext>()).effect,
+                            ref_at::<EeScenarioHostContext>(ctx as usize).effect,
                             |to, from| to.copy_from(from),
                         );
                         return 0;
@@ -559,7 +557,7 @@ pub mod game {
             }
             match route(op) {
                 R::ChangeUnit => {
-                    let unit = (*ctx.cast::<EeScenarioHostContext>()).unit as usize as u64;
+                    let unit = ref_at::<EeScenarioHostContext>(ctx as usize).unit as usize as u64;
                     (crate::host::game().ee_scenariocpp_world_cu)(unit, op, args)
                 }
                 R::Class => (crate::host::game().ee_scenariocpp_world_class)(op, args),
@@ -567,17 +565,17 @@ pub mod game {
                 R::Text => {
                     use crate::scenario::effect_text::*;
                     let yctx = if op == EE_SCENARIO_WY_CU_QUEUE_GARRISON {
-                        EeScenarioYCtx::Unit((*ctx.cast::<EeScenarioHostContext>()).unit as usize as u64)
+                        EeScenarioYCtx::Unit(ref_at::<EeScenarioHostContext>(ctx as usize).unit as usize as u64)
                     } else if matches!(
                         op,
                         EE_SCENARIO_WY_FLARE | EE_SCENARIO_WY_CHAT_BOX | EE_SCENARIO_WY_CU_UNITS_CLEAR
                     ) {
                         EeScenarioYCtx::None
                     } else {
-                        EeScenarioYCtx::Run(&mut *ctx.cast())
+                        EeScenarioYCtx::Run(mut_at(ctx as usize))
                     };
                     let msg = if matches!(op, EE_SCENARIO_WY_MSG_TEXT | EE_SCENARIO_WY_MSG_SOUND) {
-                        Some(&mut *core::ptr::with_exposed_provenance_mut::<EESMDialogMessage>(args[0] as usize))
+                        Some(mut_at::<EESMDialogMessage>(args[0] as usize))
                     } else {
                         None
                     };
@@ -585,16 +583,16 @@ pub mod game {
                 }
                 R::Object => {
                     let cond = if op == crate::scenario::object_reads::EE_SCENARIO_WZ_CHAT_TEXT {
-                        let p = (*ctx.cast::<EeScenarioHostContext>()).condition;
-                        (!p.is_null()).then(|| &*p.cast::<EESMCondition>())
+                        let p = ref_at::<EeScenarioHostContext>(ctx as usize).condition;
+                        (!p.is_null()).then(|| ref_at::<EESMCondition>(p as usize))
                     } else {
                         None
                     };
                     (crate::host::game().ee_scenariocpp_world_object)(cond, op, args)
                 }
-                R::Create => (crate::host::game().ee_scenariocpp_world_create)(&mut *ctx.cast(), op, args),
-                R::Atom => (crate::host::game().ee_scenariocpp_world_atom)(&mut *ctx.cast(), op, args),
-                R::Run => (crate::host::game().ee_scenariocpp_host_world)(&mut *ctx.cast(), op, args),
+                R::Create => (crate::host::game().ee_scenariocpp_world_create)(mut_at(ctx as usize), op, args),
+                R::Atom => (crate::host::game().ee_scenariocpp_world_atom)(mut_at(ctx as usize), op, args),
+                R::Run => (crate::host::game().ee_scenariocpp_host_world)(mut_at(ctx as usize), op, args),
             }
         }
     }
@@ -745,18 +743,15 @@ pub mod game {
         if crate::scenario::world_views::write(op, player as i64, b, c) {
             return;
         }
-        // SAFETY: the host table's contract: `ctx` is a live host context, player/records are live
-        unsafe {
-            let hctx = &*ctx.cast::<EeScenarioHostContext>();
-            if crate::scenario::host_native::write(hctx, op, player, b, c, d) {
-                return;
-            }
-            if (objeval::EE_SCENARIO_WRITE_OBJ_CLEAR..=objeval::EE_SCENARIO_WRITE_OBJ_TRUNCATE).contains(&op) {
-                object_write(ctx, hctx.object, op, b);
-                return;
-            }
-            (crate::host::game().ee_scenariocpp_host_write)(op, player, b, c, d)
+        let hctx = elements::of_handle::<EeScenarioHostContext>(ctx as usize);
+        if crate::scenario::host_native::write(hctx, op, player, b, c, d) {
+            return;
         }
+        if (objeval::EE_SCENARIO_WRITE_OBJ_CLEAR..=objeval::EE_SCENARIO_WRITE_OBJ_TRUNCATE).contains(&op) {
+            object_write(ctx, hctx.object, op, b);
+            return;
+        }
+        (crate::host::game().ee_scenariocpp_host_write)(op, player, b, c, d)
     }
 
     /// Evaluate's change `op` (objeval.rs `EE_SCENARIO_WRITE_OBJ_*`) of the object `o`'s unit list (`ctx` the host
@@ -796,8 +791,7 @@ pub mod game {
             let m = en_ptr(EE_SCENARIO_EN_MANAGER, null(), 0);
             core::ptr::with_exposed_provenance_mut(manager_lists(m).list(lists::EE_SCENARIO_LIST_OBJECTS)[i as usize])
         };
-        // SAFETY: the host context record (`host`)
-        let context = || unsafe { (*ctx.cast::<EeScenarioHostContext>()).object };
+        let context = || elements::of_handle::<EeScenarioHostContext>(ctx as usize).object;
         Some(match op {
             EE_SCENARIO_READ_OBJ_UNIT_COUNT => with_object(context(), |o| o.mUnits.len() as i64),
             EE_SCENARIO_READ_OBJ_UNIT_AT => with_object(context(), |o| o.mUnits.as_slice()[a as usize] as u32 as i64),
@@ -829,12 +823,9 @@ pub mod game {
             }
         }
         let manager = || en_ptr(EE_SCENARIO_EN_MANAGER, null(), 0);
-        // SAFETY: the host table's contract
-        unsafe {
-            let hctx = &*ctx.cast::<EeScenarioHostContext>();
-            crate::scenario::host_native::read(hctx, op, a, b, c, d, &unit_by_id, &manager)
-                .unwrap_or_else(|| (crate::host::game().ee_scenariocpp_host_read)(op, a, b, c, d))
-        }
+        let hctx = elements::of_handle::<EeScenarioHostContext>(ctx as usize);
+        crate::scenario::host_native::read(hctx, op, a, b, c, d, &unit_by_id, &manager)
+            .unwrap_or_else(|| (crate::host::game().ee_scenariocpp_host_read)(op, a, b, c, d))
     }
 
     /// A text host op: the player count is the world's record's (`gWorld.mNumPlayers`), the rest the host's.
@@ -905,8 +896,10 @@ pub mod game {
 
     fn host_object(index: i32) -> Option<crate::scenario::fields::EeScenarioObjectFields> {
         let p = (crate::host::game().ee_scenariocpp_host_object)(index);
-        // SAFETY: a non-null answer points to the live object's numbers, copied at once
-        unsafe { p.as_ref().copied() }
+        (!p.is_null()).then(|| {
+            *crate::world::view::Record::<crate::scenario::fields::EeScenarioObjectFields>::at_offset(p as usize, 0)
+                .get()
+        })
     }
 
     /// The host table over the context `ctx` (it must outlive the calls).
@@ -979,13 +972,12 @@ pub mod game {
         manager: *mut c_void,
         major: u32,
         minor: u32,
-        io: unsafe fn(&mut EeScenarioStreamContext, u32, u32, u32, *mut c_void) -> i32,
+        io: fn(&mut EeScenarioStreamContext<'_>, u32, u32, u32, crate::scenario::stream::StreamArg<'_>) -> i32,
         f: impl FnOnce(&mut EeScenarioStream<'_>) -> R,
     ) -> R {
-        let mut ctx = EeScenarioStreamContext { file, strings: slots.as_ptr(), list, trigger, manager, major, minor };
-        let mut call = |op, slot, index, value| {
-            // SAFETY: `ctx` is live for the stream's calls and `value` matches `op`
-            unsafe { io(&mut ctx, op, slot, index, value) }
+        let mut ctx = EeScenarioStreamContext { file, strings: &slots, list, trigger, manager, major, minor };
+        let mut call = |op: u32, slot: u32, index: u32, value: crate::scenario::stream::StreamArg<'_>| {
+            io(&mut ctx, op, slot, index, value)
         };
         let mut table = EeScenarioStream { io: &mut call };
         f(&mut table)
@@ -993,29 +985,26 @@ pub mod game {
 
     /// A stream operation whose id list is an object's or effect's Rust array (`EeScenarioObjectUnits`), else
     /// [`stream_io`]'s.
-    unsafe fn units_stream_io(
-        ctx: &mut EeScenarioStreamContext,
+    fn units_stream_io(
+        ctx: &mut EeScenarioStreamContext<'_>,
         op: u32,
         slot: u32,
         index: u32,
-        value: *mut c_void,
+        value: crate::scenario::stream::StreamArg<'_>,
     ) -> i32 {
         use crate::scenario::stream::*;
-        // SAFETY: the stream's context record (with_stream_io) naming the object's units; `value` an id's word
-        unsafe {
-            if (EE_SCENARIO_IO_LIST_CLEAR..=EE_SCENARIO_IO_LIST_AT).contains(&op) {
-                let units = &mut *ctx.list.cast::<EeScenarioObjectUnits>();
-                let v = value.cast::<u32>();
-                match op {
-                    EE_SCENARIO_IO_LIST_CLEAR => units.clear(),
-                    EE_SCENARIO_IO_LIST_PUSH => units.push(*v),
-                    EE_SCENARIO_IO_LIST_COUNT => *v = units.len() as u32,
-                    _ => *v = units.as_slice()[index as usize],
-                }
-                return 0;
+        if (EE_SCENARIO_IO_LIST_CLEAR..=EE_SCENARIO_IO_LIST_AT).contains(&op) {
+            let units = elements::of_handle::<EeScenarioObjectUnits>(ctx.list as usize);
+            match (op, value) {
+                (EE_SCENARIO_IO_LIST_CLEAR, _) => units.clear(),
+                (EE_SCENARIO_IO_LIST_PUSH, StreamArg::U32(v)) => units.push(v),
+                (EE_SCENARIO_IO_LIST_COUNT, StreamArg::U32Ref(v)) => *v = units.len() as u32,
+                (_, StreamArg::U32Ref(v)) => *v = units.as_slice()[index as usize],
+                _ => {}
             }
-            stream_io(ctx, op, slot, index, value)
+            return 0;
         }
+        stream_io(ctx, op, slot, index, value)
     }
 
     /// The list host over `manager` (`names` the name list out, null for none).
@@ -1043,73 +1032,68 @@ pub mod game {
         use crate::scenario::lists::*;
         let ctx: *mut c_void = ctx_h.as_ptr();
         let element: *mut c_void = core::ptr::with_exposed_provenance_mut(element_h);
-        let text: *const c_char = text.map_or(std::ptr::null(), std::ffi::CStr::as_ptr);
         if op == EE_SCENARIO_LIST_OP_FIELDS {
             return element;
         }
-        // SAFETY: the list host's context record (with_lists) and live elements/strings
-        unsafe {
-            let lc = *ctx.cast::<EeScenarioListContext>();
-            if op <= EE_SCENARIO_LIST_OP_PUSH {
-                let l = manager_lists(lc.manager).list_mut(list);
-                let e = element as usize;
-                match op {
-                    EE_SCENARIO_LIST_OP_COUNT => return core::ptr::with_exposed_provenance_mut(l.len()),
-                    EE_SCENARIO_LIST_OP_AT => {
-                        return l
-                            .get(index)
-                            .map_or(std::ptr::null_mut(), |&e| core::ptr::with_exposed_provenance_mut(e))
-                    }
-                    EE_SCENARIO_LIST_OP_SET => l[index] = e,
-                    EE_SCENARIO_LIST_OP_INSERT => l.insert(index, e),
-                    EE_SCENARIO_LIST_OP_ERASE => drop(l.remove(index)),
-                    _ => l.push(e),
+        let lc = *elements::of_handle::<EeScenarioListContext>(ctx as usize);
+        if op <= EE_SCENARIO_LIST_OP_PUSH {
+            let l = manager_lists(lc.manager).list_mut(list);
+            let e = element as usize;
+            match op {
+                EE_SCENARIO_LIST_OP_COUNT => return core::ptr::with_exposed_provenance_mut(l.len()),
+                EE_SCENARIO_LIST_OP_AT => {
+                    return l.get(index).map_or(std::ptr::null_mut(), |&e| core::ptr::with_exposed_provenance_mut(e))
                 }
-                return std::ptr::null_mut();
+                EE_SCENARIO_LIST_OP_SET => l[index] = e,
+                EE_SCENARIO_LIST_OP_INSERT => l.insert(index, e),
+                EE_SCENARIO_LIST_OP_ERASE => drop(l.remove(index)),
+                _ => l.push(e),
             }
-            if op == EE_SCENARIO_LIST_OP_OUT_NAME {
-                (*lc.names.cast::<EeScenarioNames>()).push(std::ffi::CStr::from_ptr(text).to_bytes().to_vec());
-                return std::ptr::null_mut();
-            }
-            if op == EE_SCENARIO_LIST_OP_MEDIA_KEEP {
-                let media = crate::scenario::manager::EeScenarioUnitClassMedia {
-                    mPlayer: list as i32,
-                    mUnitClass: index as i32,
-                };
-                data_of(lc.manager).mUnitClassMedia.push(media);
-                return std::ptr::null_mut();
-            }
-            if op == EE_SCENARIO_LIST_OP_ANCHOR {
-                ee_scenario_en_area_set_anchor(element, list as i32, index as isize as i32);
-                return std::ptr::null_mut();
-            }
-            if (EE_SCENARIO_LIST_OP_CREATE..=EE_SCENARIO_LIST_OP_SET_ID).contains(&op) && elements::is_record(list) {
-                match op {
-                    EE_SCENARIO_LIST_OP_CREATE => return elements::new(list),
-                    EE_SCENARIO_LIST_OP_COPY => record_copy(
-                        list,
-                        element,
-                        core::ptr::with_exposed_provenance_mut(manager_lists(lc.manager).list(list)[index]),
-                    ),
-                    EE_SCENARIO_LIST_OP_DESTROY => elements::free(list, element_h),
-                    EE_SCENARIO_LIST_OP_NAME => return elements::name(list, element_h).string().cast(),
-                    EE_SCENARIO_LIST_OP_SET_NAME if list == EE_SCENARIO_LIST_OBJECTS => {
-                        let mut name = EeUWideStringObj::from_bytes(std::ffi::CStr::from_ptr(text).to_bytes());
-                        ee_scenario_en_object_set_name(element, core::ptr::from_ref(&name).cast());
-                        elements::free_wide(&mut name);
-                    }
-                    EE_SCENARIO_LIST_OP_SET_NAME => {
-                        elements::name(list, element_h).assign_bytes(std::ffi::CStr::from_ptr(text).to_bytes());
-                    }
-                    EE_SCENARIO_LIST_OP_ID => {
-                        return core::ptr::with_exposed_provenance_mut(*elements::id(list, element_h) as usize)
-                    }
-                    _ => *elements::id(list, element_h) = index as u32,
-                }
-                return std::ptr::null_mut();
-            }
-            (crate::host::game().ee_scenariocpp_list_op)(op, list, index)
+            return std::ptr::null_mut();
         }
+        if op == EE_SCENARIO_LIST_OP_OUT_NAME {
+            let bytes = text.map_or(&[][..], std::ffi::CStr::to_bytes);
+            elements::of_handle::<EeScenarioNames>(lc.names as usize).push(bytes.to_vec());
+            return std::ptr::null_mut();
+        }
+        if op == EE_SCENARIO_LIST_OP_MEDIA_KEEP {
+            let media =
+                crate::scenario::manager::EeScenarioUnitClassMedia { mPlayer: list as i32, mUnitClass: index as i32 };
+            data_of(lc.manager).mUnitClassMedia.push(media);
+            return std::ptr::null_mut();
+        }
+        if op == EE_SCENARIO_LIST_OP_ANCHOR {
+            ee_scenario_en_area_set_anchor(element, list as i32, index as isize as i32);
+            return std::ptr::null_mut();
+        }
+        if (EE_SCENARIO_LIST_OP_CREATE..=EE_SCENARIO_LIST_OP_SET_ID).contains(&op) && elements::is_record(list) {
+            match op {
+                EE_SCENARIO_LIST_OP_CREATE => return elements::new(list),
+                EE_SCENARIO_LIST_OP_COPY => record_copy(
+                    list,
+                    element,
+                    core::ptr::with_exposed_provenance_mut(manager_lists(lc.manager).list(list)[index]),
+                ),
+                EE_SCENARIO_LIST_OP_DESTROY => elements::free(list, element_h),
+                EE_SCENARIO_LIST_OP_NAME => return elements::name(list, element_h).string().cast(),
+                EE_SCENARIO_LIST_OP_SET_NAME if list == EE_SCENARIO_LIST_OBJECTS => {
+                    let bytes = text.map_or(&[][..], std::ffi::CStr::to_bytes);
+                    let mut name = EeUWideStringObj::from_bytes(bytes);
+                    ee_scenario_en_object_set_name(element, core::ptr::from_ref(&name).cast());
+                    elements::free_wide(&mut name);
+                }
+                EE_SCENARIO_LIST_OP_SET_NAME => {
+                    let bytes = text.map_or(&[][..], std::ffi::CStr::to_bytes);
+                    elements::name(list, element_h).assign_bytes(bytes);
+                }
+                EE_SCENARIO_LIST_OP_ID => {
+                    return core::ptr::with_exposed_provenance_mut(*elements::id(list, element_h) as usize)
+                }
+                _ => *elements::id(list, element_h) = index as u32,
+            }
+            return std::ptr::null_mut();
+        }
+        (crate::host::game().ee_scenariocpp_list_op)(op, list, index)
     }
 
     /// `to->Copy(*from)` of two elements of the Rust record kind `kind`.
@@ -1136,7 +1120,7 @@ pub mod game {
 
     /// `element->Load` (or `Save`) of an element of the Rust record kind `kind` on the stream context `ctx`'s file
     /// and version.
-    fn record_io(kind: u32, element: *mut c_void, ctx: &EeScenarioStreamContext, save: bool) -> i32 {
+    fn record_io(kind: u32, element: *mut c_void, ctx: &EeScenarioStreamContext<'_>, save: bool) -> i32 {
         match kind {
             lists::EE_SCENARIO_LIST_AREAS => ee_scenario_en_area_io(element, ctx.file, save),
             lists::EE_SCENARIO_LIST_OBJECTS => ee_scenario_en_object_io(element, ctx.file, ctx.major, ctx.minor, save),
@@ -1149,68 +1133,64 @@ pub mod game {
     }
 
     /// A stream operation on the elements of the Rust record kinds (elements.rs) and on the strings, else None.
-    ///
-    /// # Safety
-    /// `value` as the op names it; `c`'s string slots and file are live.
-    unsafe fn record_stream_io(
-        c: &EeScenarioStreamContext,
+    fn record_stream_io(
+        c: &EeScenarioStreamContext<'_>,
         op: u32,
         slot: u32,
         index: u32,
-        value: *mut c_void,
+        value: crate::scenario::stream::StreamArg<'_>,
     ) -> Option<i32> {
         use crate::scenario::ids::EE_SCENARIO_SM_CONDITION_OBJECT;
         use crate::scenario::manager_compose::*;
         use crate::scenario::stream::*;
         use ee_base::fs::CppFile;
         use ee_base::ustring::{uwstring_load, uwstring_save, EeUWideStringObj};
-        // SAFETY: the caller's contract: the string slots are the element's `UWideString`s
-        unsafe {
-            match op {
-                EE_SCENARIO_IO_LOAD_STRING | EE_SCENARIO_IO_SAVE_STRING => {
-                    let s = &mut *(*c.strings.add(slot as usize)).cast::<EeUWideStringObj>();
-                    let mut file = CppFile(c.file);
-                    return Some(if op == EE_SCENARIO_IO_LOAD_STRING {
-                        s.as_record_mut().map_or(0, |r| uwstring_load(r, &mut file))
-                    } else {
-                        s.as_record().map_or(0, |r| uwstring_save(r, &mut file))
-                    });
-                }
-                EE_SCENARIO_IO_MESSAGES_COUNT => {
-                    *value.cast::<u32>() = messages_of(c.manager).mCount as u32;
-                    return Some(0);
-                }
-                EE_SCENARIO_IO_MESSAGES_RESIZE => {
-                    messages_of(c.manager).resize(*value.cast::<u32>() as usize);
-                    return Some(0);
-                }
-                EE_SCENARIO_IO_MESSAGE_LOAD | EE_SCENARIO_IO_MESSAGE_SAVE => {
-                    let m = core::ptr::from_mut(&mut messages_of(c.manager).as_mut_slice()[index as usize]);
-                    let save = op == EE_SCENARIO_IO_MESSAGE_SAVE;
-                    return Some(ee_scenario_en_message_io(m.cast(), c.file, c.major, c.minor, save));
-                }
-                EE_SCENARIO_IO_TRIGGER => {
-                    *value.cast::<*mut c_void>() = c.trigger;
-                    return Some(0);
-                }
-                EE_SCENARIO_IO_CONDITION_OBJECT_ZERO => {
-                    let f = &elements::of_handle::<EESMCondition>(value as usize).mFields;
-                    return Some((f.mType == EE_SCENARIO_SM_CONDITION_OBJECT as u32 && f.mObjectIndex == 0) as i32);
-                }
-                _ => {}
+        match (op, value) {
+            (EE_SCENARIO_IO_LOAD_STRING | EE_SCENARIO_IO_SAVE_STRING, _) => {
+                let s = elements::of_handle::<EeUWideStringObj>(c.strings[slot as usize] as usize);
+                let mut file = CppFile(c.file);
+                return Some(if op == EE_SCENARIO_IO_LOAD_STRING {
+                    s.as_record_mut().map_or(0, |r| uwstring_load(r, &mut file))
+                } else {
+                    s.as_record().map_or(0, |r| uwstring_save(r, &mut file))
+                });
             }
-            if !elements::is_record(slot) {
-                return None;
+            (EE_SCENARIO_IO_MESSAGES_COUNT, StreamArg::U32Ref(v)) => {
+                *v = messages_of(c.manager).mCount as u32;
+                return Some(0);
             }
-            match op {
-                EE_SCENARIO_IO_ELEMENT_NEW => *value.cast::<*mut c_void>() = elements::new(slot),
-                EE_SCENARIO_IO_ELEMENT_READ => return Some(record_io(slot, value, c, false)),
-                EE_SCENARIO_IO_ELEMENT_FREE => elements::free(slot, value as usize),
-                EE_SCENARIO_IO_ELEMENT_SAVE => {
-                    let e = core::ptr::with_exposed_provenance_mut(manager_lists(c.manager).list(slot)[index as usize]);
-                    return Some(record_io(slot, e, c, true));
+            (EE_SCENARIO_IO_MESSAGES_RESIZE, StreamArg::U32(v)) => {
+                messages_of(c.manager).resize(v as usize);
+                return Some(0);
+            }
+            (EE_SCENARIO_IO_MESSAGE_LOAD | EE_SCENARIO_IO_MESSAGE_SAVE, _) => {
+                let m = core::ptr::from_mut(&mut messages_of(c.manager).as_mut_slice()[index as usize]);
+                let save = op == EE_SCENARIO_IO_MESSAGE_SAVE;
+                return Some(ee_scenario_en_message_io(m.cast(), c.file, c.major, c.minor, save));
+            }
+            (EE_SCENARIO_IO_TRIGGER, StreamArg::PtrRef(v)) => {
+                *v = c.trigger;
+                return Some(0);
+            }
+            (EE_SCENARIO_IO_CONDITION_OBJECT_ZERO, StreamArg::Ptr(v)) => {
+                let f = &elements::of_handle::<EESMCondition>(v as usize).mFields;
+                return Some((f.mType == EE_SCENARIO_SM_CONDITION_OBJECT as u32 && f.mObjectIndex == 0) as i32);
+            }
+            (op, value) => {
+                if !elements::is_record(slot) {
+                    return None;
                 }
-                _ => return None,
+                match (op, value) {
+                    (EE_SCENARIO_IO_ELEMENT_NEW, StreamArg::PtrRef(v)) => *v = elements::new(slot),
+                    (EE_SCENARIO_IO_ELEMENT_READ, StreamArg::Ptr(v)) => return Some(record_io(slot, v, c, false)),
+                    (EE_SCENARIO_IO_ELEMENT_FREE, StreamArg::Ptr(v)) => elements::free(slot, v as usize),
+                    (EE_SCENARIO_IO_ELEMENT_SAVE, _) => {
+                        let e =
+                            core::ptr::with_exposed_provenance_mut(manager_lists(c.manager).list(slot)[index as usize]);
+                        return Some(record_io(slot, e, c, true));
+                    }
+                    _ => return None,
+                }
             }
         }
         Some(0)
@@ -1355,46 +1335,42 @@ pub mod game {
     }
 
     /// A stream operation: the manager's lists are Rust's (an element kept, a list's count), the rest the C++'s.
-    unsafe fn stream_io(ctx: &mut EeScenarioStreamContext, op: u32, slot: u32, index: u32, value: *mut c_void) -> i32 {
+    fn stream_io(
+        ctx: &mut EeScenarioStreamContext<'_>,
+        op: u32,
+        slot: u32,
+        index: u32,
+        value: crate::scenario::stream::StreamArg<'_>,
+    ) -> i32 {
         use crate::scenario::manager_compose::{EE_SCENARIO_IO_ELEMENT_KEEP, EE_SCENARIO_IO_LOADING_SCENARIO};
         use crate::scenario::stream::*;
-        // SAFETY: the stream's context record (with_stream) and live elements/strings
-        unsafe {
-            let s = *ctx;
-            if op == EE_SCENARIO_IO_ELEMENT_KEEP || op == EE_SCENARIO_IO_ELEMENT_COUNT {
-                let l = manager_lists(s.manager).list_mut(slot);
-                if op == EE_SCENARIO_IO_ELEMENT_KEEP {
-                    l.push(value as usize);
-                } else {
-                    *value.cast::<u32>() = l.len() as u32;
-                }
-                return 0;
+        let s = *ctx;
+        if op == EE_SCENARIO_IO_ELEMENT_KEEP || op == EE_SCENARIO_IO_ELEMENT_COUNT {
+            let l = manager_lists(s.manager).list_mut(slot);
+            match (op, value) {
+                (EE_SCENARIO_IO_ELEMENT_KEEP, StreamArg::Ptr(v)) => l.push(v as usize),
+                (_, StreamArg::U32Ref(v)) => *v = l.len() as u32,
+                _ => {}
             }
-            if let Some(r) = record_stream_io(&s, op, slot, index, value) {
-                return r;
-            }
-            if op == EE_SCENARIO_IO_MEDIA || op == EE_SCENARIO_IO_MEDIA_SAVE {
-                let media = en_ptr(EE_SCENARIO_EN_MANAGER_MEDIA, s.manager, 0);
-                return ee_scenario_en_media_io(media, s.file, op == EE_SCENARIO_IO_MEDIA_SAVE);
-            }
-            let io = match op {
-                EE_SCENARIO_IO_READ_ULONG => EeScenarioStreamIo::ReadU32(&mut *value.cast()),
-                EE_SCENARIO_IO_READ_LONG => EeScenarioStreamIo::ReadI32(&mut *value.cast()),
-                EE_SCENARIO_IO_READ_FLOAT => EeScenarioStreamIo::ReadF32(&mut *value.cast()),
-                EE_SCENARIO_IO_READ_BOOL => EeScenarioStreamIo::ReadBool(&mut *value.cast()),
-                EE_SCENARIO_IO_WRITE_ULONG => EeScenarioStreamIo::WriteU32(*value.cast()),
-                EE_SCENARIO_IO_WRITE_LONG => EeScenarioStreamIo::WriteI32(*value.cast()),
-                EE_SCENARIO_IO_WRITE_FLOAT => EeScenarioStreamIo::WriteF32(*value.cast()),
-                EE_SCENARIO_IO_WRITE_BOOL => EeScenarioStreamIo::WriteBool(*value.cast()),
-                EE_SCENARIO_IO_LOAD_STRING => {
-                    EeScenarioStreamIo::LoadString(&mut *(*s.strings.add(slot as usize)).cast())
-                }
-                EE_SCENARIO_IO_SAVE_STRING => EeScenarioStreamIo::SaveString(&*(*s.strings.add(slot as usize)).cast()),
-                EE_SCENARIO_IO_LOADING_SCENARIO => EeScenarioStreamIo::LoadingScenario,
-                _ => return 0,
-            };
-            (crate::host::game().ee_scenariocpp_stream_io)(s.file as usize as u64, io)
+            return 0;
         }
+        if op == EE_SCENARIO_IO_MEDIA || op == EE_SCENARIO_IO_MEDIA_SAVE {
+            let media = en_ptr(EE_SCENARIO_EN_MANAGER_MEDIA, s.manager, 0);
+            return ee_scenario_en_media_io(media, s.file, op == EE_SCENARIO_IO_MEDIA_SAVE);
+        }
+        let io = match (op, value) {
+            (EE_SCENARIO_IO_READ_ULONG, StreamArg::U32Ref(v)) => EeScenarioStreamIo::ReadU32(v),
+            (EE_SCENARIO_IO_READ_LONG, StreamArg::I32Ref(v)) => EeScenarioStreamIo::ReadI32(v),
+            (EE_SCENARIO_IO_READ_FLOAT, StreamArg::F32Ref(v)) => EeScenarioStreamIo::ReadF32(v),
+            (EE_SCENARIO_IO_READ_BOOL, StreamArg::BoolRef(v)) => EeScenarioStreamIo::ReadBool(v),
+            (EE_SCENARIO_IO_WRITE_ULONG, StreamArg::U32(v)) => EeScenarioStreamIo::WriteU32(v),
+            (EE_SCENARIO_IO_WRITE_LONG, StreamArg::I32(v)) => EeScenarioStreamIo::WriteI32(v),
+            (EE_SCENARIO_IO_WRITE_FLOAT, StreamArg::F32(v)) => EeScenarioStreamIo::WriteF32(v),
+            (EE_SCENARIO_IO_WRITE_BOOL, StreamArg::Bool(v)) => EeScenarioStreamIo::WriteBool(v),
+            (EE_SCENARIO_IO_LOADING_SCENARIO, _) => EeScenarioStreamIo::LoadingScenario,
+            (op, value) => return record_stream_io(&s, op, slot, index, value).unwrap_or(0),
+        };
+        (crate::host::game().ee_scenariocpp_stream_io)(s.file as usize as u64, io)
     }
 
     /// The round host over `manager` (`EESMRoundHost`).

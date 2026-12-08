@@ -1,60 +1,45 @@
-//! `HTTPGetOp` (WONMisc/HTTPGetOp.cpp) on the Rust op base (hostop.rs): an HTTP/1.1 GET through a proxy or not,
-//! with redirects (a child op of its own kind), chunked replies, range resumes and the HTTP cache's entry. The
-//! members are the op's (the socket, the cache and its entry, the host and paths, the flags, the reply's times,
-//! type, lengths and content, the status, the progress completion, the send and receive modes, the redirect count)
-//! and every step: `RunHook`, `DoConnect`, `SendRequest`, `AsyncRecvCRMsg`, `ExtractChunkLength`,
-//! `RecvChunkLength`, `DoneRecvContent`, `RecvContent`, `CallbackHook`, `FinishRedirect`, `FollowRedirect`,
-//! `DoneRecvHeader`, `CleanupHook`, `DoFinish`, `ExtractStatus`, `ExtractRedirect`, `ExtractHeaderLine`. The
-//! lines' reading and the request's text are http.rs's.
+//! `HTTPGetOp` (WONMisc/HTTPGetOp.cpp) on `reqwest` + `rustls`/`ring` over `ee_won_net::runtime`
+//! (docs/progress/c2-tokio-plan.md C2.5).
 //!
-//! Its users hold a `RustServerOp` (`RustServerOp::NewHttpGet`): `GetHTTPDocumentOp`'s two downloads, the lobby's
-//! advert image (`InitLogic`), HTTPEngine's connections (the socket, the send and receive modes, the host) through
-//! the setters and results below. The web proxy file (`_wonwebproxy.txt`, read once per process) stays the C++
-//! side's (`EE_WON_HOST_HTTP_PROXY`).
-//!
-//! Behaviour: `golden_hostop.txt`'s `H` sequences, recorded over the original's statements before the C++ class
-//! was deleted. Reached by nothing in the game but an Internet login's documents (the WON web servers are gone).
-//!
-//! The original's undefined corners, defined: a reply line that is NULL (a dereference) reads as an empty line;
-//! the members the constructors left unset (`mIfRange`, the chunk and redirect state before a run, the progress
-//! size, the HTTP status) start at 0 or false.
+//! Replaces the custom socket-level HTTP/1.1 parser, `HTTPEngine`/`HTTPConnection`, and `HTTPCache`/`cachemap.dat`
+//! with a thin async op that runs on `ee_won_net::runtime`, streams response bodies with progress callbacks, supports
+//! redirects, chunked transfer encoding, range resume (`Range` / `If-Range` / `206 Partial Content`), HTTP proxy
+//! routing, and lightweight sidecar ETag (`.etag`) / `Last-Modified` conditional GET (`If-None-Match` / `304`).
 
-use crate::hostop::{
-    self, EeWonHostOp, Host, Obj, Plan, SetValue, EE_WON_HOST_OP_CONNECT, EE_WON_HOST_OP_RECV_BYTES,
-    EE_WON_HOST_OP_RECV_CR_MSG, EE_WON_HOST_OP_SEND_BYTES, FOREVER, ST_SUCCESS,
-};
-use crate::http::{self, c_str};
+use std::ffi::c_void;
+use std::fs::{self, File, FileTimes, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const TRACK_CONNECT: i32 = 1;
-const TRACK_RECV_STATUS: i32 = 2;
-const TRACK_RECV_HEADER: i32 = 3;
-const TRACK_RECV_CONTENT: i32 = 4;
-const TRACK_REDIRECT: i32 = 5;
-const TRACK_RECV_CHUNK_LENGTH: i32 = 6;
-const TRACK_RECV_CHUNK_CRLF: i32 = 7;
-const TRACK_RECV_FOOTER: i32 = 8;
-const TRACK_SEND_REQUEST: i32 = 9;
+use reqwest::header::{self, HeaderValue};
+use reqwest::redirect::{Attempt, Policy};
+use reqwest::{Client, Proxy, StatusCode};
 
-/// `WS_HTTP_InvalidHeader` (a malformed status line or chunk length)
-const ST_INVALID_HEADER: i32 = 100092;
+use crate::cppcore::{self, Hold};
+use crate::hostop::{self, EeWonHostOp, Host, Obj, Plan, SetValue, FOREVER, ST_SUCCESS};
+
+/// `WS_TimedOut`
+const ST_TIMED_OUT: i32 = 100001;
+/// `WS_HTTP_InvalidHeader`
+pub const ST_INVALID_HEADER: i32 = 100092;
 /// `WS_HTTP_StatusError`
-const ST_STATUS_ERROR: i32 = 100093;
+pub const ST_STATUS_ERROR: i32 = 100093;
 /// `WS_HTTP_InvalidRedirect`
-const ST_INVALID_REDIRECT: i32 = 100094;
+pub const ST_INVALID_REDIRECT: i32 = 100094;
 /// `WS_HTTP_TooManyRedirects`
-const ST_TOO_MANY_REDIRECTS: i32 = 100095;
+pub const ST_TOO_MANY_REDIRECTS: i32 = 100095;
 /// `WS_HTTP_RedirectNotAllowed`
-const ST_NO_REDIRECT: i32 = 100096;
-/// `WS_HTTP_SendOnly` (a send-only request's end)
-const ST_SEND_ONLY: i32 = 100097;
-/// `WS_None`, a socket's status while it is open
-const ST_NONE: i32 = 100004;
+pub const ST_NO_REDIRECT: i32 = 100096;
 
-// Setters (`ee_won_hostop_set`) and results (`ee_won_hostop_num`, `ee_won_hostop_bytes`); a number both reads and
-// sets where it is both:
+/// Default maximum redirect hops (matches WON `HTTPGetOp`'s 5-redirect cap).
+const MAX_REDIRECTS: usize = 5;
+
+// Setters (`ee_won_hostop_set`) and results (`ee_won_hostop_num`, `ee_won_hostop_bytes`):
 /// `SetLocalPath` / `GetLocalPath()` (bytes)
 pub const EE_WON_HTTPGET_LOCAL_PATH: i32 = 1;
-/// `SetHTTPCache(cache)` (the object)
+/// Cache directory override (bytes; when `local_path` is empty, derives a file under `<dir>/_wonHTTPCache/`)
 pub const EE_WON_HTTPGET_CACHE: i32 = 2;
 /// `SetBinaryFile` (number)
 pub const EE_WON_HTTPGET_BINARY: i32 = 3;
@@ -64,14 +49,13 @@ pub const EE_WON_HTTPGET_MODE: i32 = 4;
 pub const EE_WON_HTTPGET_RANGE_RESUME: i32 = 5;
 /// `SetCloseConnection` (number)
 pub const EE_WON_HTTPGET_CLOSE: i32 = 6;
-/// `SetSocket(socket)` (the object; none: NULL) / the socket (`ee_won_hostop_num`: the object, 0 for none; the
-/// C++ `GetSocket()` adds the connected test)
+/// `SetSocket(socket)` (retained for ABI compatibility; unused by reqwest)
 pub const EE_WON_HTTPGET_SOCKET: i32 = 7;
-/// `SetRecvChunkCompletion(completion, size)` (the object, the number)
+/// `SetRecvChunkCompletion(completion, size)` (the completion object, byte threshold)
 pub const EE_WON_HTTPGET_CHUNK: i32 = 8;
 /// `mNumRedirects` (number)
 pub const EE_WON_HTTPGET_REDIRECTS: i32 = 9;
-/// `mLastModified` (number; `GetLastModifiedTime()` is the C++ side's, over the local file's time)
+/// `mLastModified` (number: Unix epoch seconds)
 pub const EE_WON_HTTPGET_LAST_MODIFIED: i32 = 10;
 /// `GetHost()` (bytes)
 pub const EE_WON_HTTPGET_HOST: i32 = 11;
@@ -93,50 +77,552 @@ pub const EE_WON_HTTPGET_REMOTE_PATH: i32 = 19;
 /// `GetOnlySend()`, `GetOnlyRecv()` (number)
 pub const EE_WON_HTTPGET_ONLY_SEND: i32 = 20;
 pub const EE_WON_HTTPGET_ONLY_RECV: i32 = 21;
+/// Per-op HTTP proxy URL/host override (bytes)
+pub const EE_WON_HTTPGET_PROXY: i32 = 22;
+/// Toggle automatic redirect following (number; default 1)
+pub const EE_WON_HTTPGET_AUTO_REDIRECT: i32 = 23;
 
-/// The op's members.
+/// `URL`'s types (`URLType`), retained for `ee_won_lobby` / `ee_won_gui` URL classification.
+pub const EE_WON_URL_NONE: i32 = 0;
+pub const EE_WON_URL_FILE: i32 = 1;
+pub const EE_WON_URL_HTTP: i32 = 2;
+pub const EE_WON_URL_FTP: i32 = 3;
+
+/// Minimal parsed URL (`URL::URL`), retained for `ee_won_gui::browserobj`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Url {
+    pub kind: i32,
+    pub absolute: bool,
+    pub address: Vec<u8>,
+    pub path: Vec<u8>,
+}
+
+impl Url {
+    /// Parses `s` into a [`Url`] using caller-provided `[none, http, ftp, file]` kind tags.
+    pub fn parse(s: &[u8], kinds: [i32; 4]) -> Self {
+        let mut u = Self { kind: kinds[0], ..Default::default() };
+        if let Some(end) = s.windows(3).position(|w| w == b"://") {
+            let raw = &s[..end];
+            let protocol = match raw.iter().position(|&c| c == 0) {
+                Some(n) => &raw[..n],
+                None => raw,
+            };
+            u.kind = if protocol.eq_ignore_ascii_case(b"http") || protocol.eq_ignore_ascii_case(b"https") {
+                kinds[1]
+            } else if protocol.eq_ignore_ascii_case(b"ftp") {
+                kinds[2]
+            } else if protocol.eq_ignore_ascii_case(b"file") {
+                kinds[3]
+            } else {
+                return Self { kind: kinds[0], ..Default::default() };
+            };
+            u.absolute = true;
+            let a = end + 3;
+            match s[a..].iter().position(|&c| c == b'/') {
+                None => {
+                    u.address = s[a..].to_vec();
+                    u.path = b"/".to_vec();
+                }
+                Some(n) => {
+                    u.address = s[a..a + n].to_vec();
+                    u.path = s[a + n..].to_vec();
+                }
+            }
+        } else {
+            u.kind = kinds[3];
+            u.path = s.to_vec();
+        }
+        if u.kind == kinds[3] {
+            for c in &mut u.path {
+                if *c == b'\\' {
+                    *c = b'/';
+                }
+            }
+        }
+        u
+    }
+}
+
+/// Classifies a URL string by scheme (`EE_WON_URL_FILE` when no scheme is present).
+pub fn url_kind(text: &[u8]) -> i32 {
+    Url::parse(text, [EE_WON_URL_NONE, EE_WON_URL_HTTP, EE_WON_URL_FTP, EE_WON_URL_FILE]).kind
+}
+
+/// Returns the sidecar ETag file path beside `local_path` (e.g. `foo.txt` -> `foo.txt.etag`).
+pub fn sidecar_etag_path(local_path: &Path) -> PathBuf {
+    let mut os = local_path.as_os_str().to_os_string();
+    os.push(".etag");
+    PathBuf::from(os)
+}
+
+/// Lightweight HTTP session tracking active `HTTPGetOp`s so `KillAll` can abort them together.
+///
+/// Connection pooling and keep-alive are handled by `reqwest`.
 #[derive(Default)]
-pub(crate) struct HttpGet {
-    socket: Obj,
-    cache: Obj,
-    cache_entry: Obj,
+pub struct HttpSession {
+    ops: Mutex<Vec<usize>>,
+}
+
+impl HttpSession {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Starts an HTTP op asynchronously and tracks it until `kill_all` or drop.
+    pub fn add_op(&self, op: *mut c_void) {
+        if op.is_null() {
+            return;
+        }
+        cppcore::ref_add(op);
+        {
+            let mut list = self.ops.lock().unwrap_or_else(|e| e.into_inner());
+            list.retain(|&p| {
+                let ptr = p as *mut c_void;
+                let keep = cppcore::n_op_status(ptr) == hostop::ST_PENDING;
+                if !keep {
+                    cppcore::ref_release(ptr);
+                }
+                keep
+            });
+            list.push(op as usize);
+        }
+        if let Some(x) = cppcore::op(op) {
+            x.run(1, x.timeout());
+        }
+    }
+
+    /// Kills every tracked op and releases the session's references.
+    pub fn kill_all(&self) {
+        let ops: Vec<usize> = {
+            let mut list = self.ops.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *list)
+        };
+        for p in ops {
+            let ptr = p as *mut c_void;
+            cppcore::n_op_kill(ptr);
+            cppcore::ref_release(ptr);
+        }
+    }
+}
+
+impl Drop for HttpSession {
+    fn drop(&mut self) {
+        self.kill_all();
+    }
+}
+
+/// Progress callback invoked as body chunks arrive: `(bytes_received_this_request, total_content_length)`.
+pub type ProgressCallback = Arc<dyn Fn(u64, Option<u64>) + Send + Sync>;
+
+/// Parameters for a standalone async HTTP GET execution.
+#[derive(Clone, Default)]
+pub struct HttpGetRequest {
+    pub url: String,
+    pub local_path: Option<PathBuf>,
+    pub proxy: Option<String>,
+    pub do_range_resume: bool,
+    pub auto_redirect: bool,
+    pub max_redirects: usize,
+    pub timeout: Option<Duration>,
+    pub on_progress: Option<ProgressCallback>,
+}
+
+/// Result of a completed HTTP GET execution.
+#[derive(Debug, Default)]
+pub struct HttpGetOutcome {
+    pub won_status: i32,
+    pub http_status: i32,
+    pub content_type: Vec<u8>,
+    pub content_length: u32,
+    pub last_modified: i64,
+    pub content_is_new: bool,
+    pub content: Option<Vec<u8>>,
+    pub num_redirects: i32,
+    pub redirect_host: Vec<u8>,
+    pub redirect_path: Vec<u8>,
+    pub entity_tag: Vec<u8>,
+}
+
+#[derive(Debug)]
+struct TooManyRedirects;
+impl std::fmt::Display for TooManyRedirects {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("too many redirects")
+    }
+}
+impl std::error::Error for TooManyRedirects {}
+
+#[derive(Default)]
+struct RedirectRecord {
+    count: i32,
+    host: Vec<u8>,
+    path: Vec<u8>,
+    blocked: bool,
+}
+
+fn format_host_port(url: &reqwest::Url) -> Vec<u8> {
+    let host = url.host_str().unwrap_or("");
+    match url.port() {
+        Some(p) => format!("{host}:{p}").into_bytes(),
+        None => host.as_bytes().to_vec(),
+    }
+}
+
+fn format_path_query(url: &reqwest::Url) -> Vec<u8> {
+    let mut s = url.path().to_string();
+    if let Some(q) = url.query() {
+        s.push('?');
+        s.push_str(q);
+    }
+    s.into_bytes()
+}
+
+fn system_time_to_unix(t: SystemTime) -> i64 {
+    match t.duration_since(UNIX_EPOCH) {
+        Ok(d) => d.as_secs() as i64,
+        Err(e) => -(e.duration().as_secs() as i64),
+    }
+}
+
+fn read_sidecar_etag(local_path: &Path) -> Option<String> {
+    let s = fs::read_to_string(sidecar_etag_path(local_path)).ok()?;
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn write_sidecar_etag(local_path: &Path, etag: &str) {
+    let trimmed = etag.trim();
+    if !trimmed.is_empty() {
+        let _ = fs::write(sidecar_etag_path(local_path), trimmed);
+    }
+}
+
+/// Executes an HTTP GET on `reqwest` with streaming, redirects, range resume, proxy, and sidecar ETag / `304`.
+pub async fn execute_get(req: HttpGetRequest) -> HttpGetOutcome {
+    let mut out = HttpGetOutcome::default();
+    let max_redirects = if req.max_redirects == 0 { MAX_REDIRECTS } else { req.max_redirects };
+    let auto_redirect = req.auto_redirect;
+    let redir = Arc::new(Mutex::new(RedirectRecord::default()));
+    let redir_hook = redir.clone();
+
+    let policy = Policy::custom(move |attempt: Attempt| {
+        let mut r = redir_hook.lock().unwrap_or_else(|e| e.into_inner());
+        r.host = format_host_port(attempt.url());
+        r.path = format_path_query(attempt.url());
+        if !auto_redirect {
+            r.blocked = true;
+            return attempt.stop();
+        }
+        if attempt.previous().len() > max_redirects {
+            return attempt.error(TooManyRedirects);
+        }
+        r.count = attempt.previous().len() as i32;
+        attempt.follow()
+    });
+
+    let mut builder = Client::builder().redirect(policy);
+    if let Some(t) = req.timeout {
+        builder = builder.timeout(t);
+    }
+    match req.proxy.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(proxy_str) => {
+            let normalized =
+                if proxy_str.contains("://") { proxy_str.to_string() } else { format!("http://{proxy_str}") };
+            match Proxy::all(&normalized) {
+                Ok(p) => builder = builder.proxy(p),
+                Err(_) => {
+                    out.won_status = ST_STATUS_ERROR;
+                    return out;
+                }
+            }
+        }
+        None => {
+            builder = builder.no_proxy();
+        }
+    }
+
+    let client = match builder.build() {
+        Ok(c) => c,
+        Err(_) => {
+            out.won_status = ST_STATUS_ERROR;
+            return out;
+        }
+    };
+
+    let mut request = client.get(&req.url);
+
+    // Conditional / Range-resume headers when a local file already exists.
+    if let Some(ref local_path) = req.local_path {
+        if let Ok(meta) = fs::metadata(local_path) {
+            let local_size = meta.len();
+            if local_size > 0 {
+                let etag = read_sidecar_etag(local_path);
+                let mtime = meta.modified().ok();
+                if req.do_range_resume {
+                    if let Ok(v) = HeaderValue::from_str(&format!("bytes={local_size}-")) {
+                        request = request.header(header::RANGE, v);
+                    }
+                    if let Some(ref tag) = etag {
+                        if let Ok(v) = HeaderValue::from_str(tag) {
+                            request = request.header(header::IF_RANGE, v);
+                        }
+                    } else if let Some(mt) = mtime {
+                        if let Ok(v) = HeaderValue::from_str(&httpdate::fmt_http_date(mt)) {
+                            request = request.header(header::IF_RANGE, v);
+                        }
+                    }
+                } else {
+                    if let Some(ref tag) = etag {
+                        if let Ok(v) = HeaderValue::from_str(tag) {
+                            request = request.header(header::IF_NONE_MATCH, v);
+                        }
+                    }
+                    if let Some(mt) = mtime {
+                        if let Ok(v) = HeaderValue::from_str(&httpdate::fmt_http_date(mt)) {
+                            request = request.header(header::IF_MODIFIED_SINCE, v);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut resp = match request.send().await {
+        Ok(r) => r,
+        Err(err) => {
+            let r = redir.lock().unwrap_or_else(|e| e.into_inner());
+            out.num_redirects = r.count;
+            out.redirect_host = r.host.clone();
+            out.redirect_path = r.path.clone();
+            drop(r);
+
+            if err.is_timeout() {
+                out.won_status = ST_TIMED_OUT;
+            } else if err.is_redirect() {
+                let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(&err);
+                let mut too_many = false;
+                while let Some(e) = cur {
+                    if e.is::<TooManyRedirects>() {
+                        too_many = true;
+                        break;
+                    }
+                    cur = e.source();
+                }
+                out.won_status = if too_many { ST_TOO_MANY_REDIRECTS } else { ST_INVALID_REDIRECT };
+            } else {
+                out.won_status = ST_STATUS_ERROR;
+            }
+            return out;
+        }
+    };
+
+    {
+        let r = redir.lock().unwrap_or_else(|e| e.into_inner());
+        out.num_redirects = r.count;
+        out.redirect_host = r.host.clone();
+        out.redirect_path = r.path.clone();
+        if r.blocked {
+            out.http_status = i32::from(resp.status().as_u16());
+            out.won_status = ST_NO_REDIRECT;
+            return out;
+        }
+    }
+
+    let status = resp.status();
+    out.http_status = i32::from(status.as_u16());
+
+    if let Some(ct) = resp.headers().get(header::CONTENT_TYPE) {
+        out.content_type = ct.as_bytes().to_vec();
+    }
+    let total_len = resp.content_length();
+    if let Some(len) = total_len {
+        out.content_length = len.min(u64::from(u32::MAX)) as u32;
+    }
+    let etag_header = resp.headers().get(header::ETAG).and_then(|v| v.to_str().ok()).map(|s| s.trim().to_string());
+    if let Some(ref tag) = etag_header {
+        out.entity_tag = tag.as_bytes().to_vec();
+    }
+    let last_mod_time = resp
+        .headers()
+        .get(header::LAST_MODIFIED)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| httpdate::parse_http_date(s).ok());
+    if let Some(mt) = last_mod_time {
+        out.last_modified = system_time_to_unix(mt);
+    }
+
+    if status == StatusCode::NOT_MODIFIED {
+        out.content_is_new = false;
+        out.won_status = ST_SUCCESS;
+        return out;
+    }
+
+    if status.as_u16() > 304 {
+        out.won_status = ST_STATUS_ERROR;
+        return out;
+    }
+
+    let append = status == StatusCode::PARTIAL_CONTENT;
+    let mut file: Option<File> = if let Some(ref local_path) = req.local_path {
+        if let Some(parent) = local_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = fs::create_dir_all(parent);
+            }
+        }
+        let opened = if append {
+            OpenOptions::new().create(true).append(true).open(local_path)
+        } else {
+            OpenOptions::new().create(true).write(true).truncate(true).open(local_path)
+        };
+        match opened {
+            Ok(f) => Some(f),
+            Err(_) => {
+                out.won_status = ST_STATUS_ERROR;
+                return out;
+            }
+        }
+    } else {
+        None
+    };
+
+    let mut buf: Vec<u8> = Vec::new();
+    let mut received: u64 = 0;
+
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                if let Some(ref mut f) = file {
+                    if f.write_all(&chunk).is_err() {
+                        out.won_status = ST_STATUS_ERROR;
+                        return out;
+                    }
+                } else {
+                    buf.extend_from_slice(&chunk);
+                }
+                received += chunk.len() as u64;
+                if let Some(ref cb) = req.on_progress {
+                    cb(received, total_len);
+                }
+            }
+            Ok(None) => break,
+            Err(err) => {
+                out.won_status = if err.is_timeout() { ST_TIMED_OUT } else { ST_STATUS_ERROR };
+                return out;
+            }
+        }
+    }
+
+    if let Some(f) = file {
+        let _ = f.sync_data();
+        if let Some(mt) = last_mod_time {
+            let _ = f.set_times(FileTimes::new().set_accessed(mt).set_modified(mt));
+        }
+        drop(f);
+        if let (Some(ref local_path), Some(ref tag)) = (&req.local_path, &etag_header) {
+            write_sidecar_etag(local_path, tag);
+        }
+    } else {
+        if out.content_length == 0 {
+            out.content_length = buf.len().min(u32::MAX as usize) as u32;
+        }
+        out.content = Some(buf);
+    }
+
+    out.content_is_new = true;
+    out.won_status = ST_SUCCESS;
+    out
+}
+
+/// Splits a URL into `(scheme, host, path)`.
+fn split_url(url: &[u8]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let (scheme, start) = match url.windows(3).position(|w| w == b"://") {
+        Some(n) => (url[..n].to_ascii_lowercase(), n + 3),
+        None => (b"http".to_vec(), 0),
+    };
+    let rest = &url[start..];
+    match rest.iter().position(|&c| c == b'/') {
+        None => (scheme, rest.to_vec(), b"/".to_vec()),
+        Some(n) => (scheme, rest[..n].to_vec(), rest[n..].to_vec()),
+    }
+}
+
+fn build_url(scheme: &[u8], host: &[u8], remote_path: &[u8]) -> String {
+    let scheme_s = std::str::from_utf8(scheme).unwrap_or("http");
+    let host_s = std::str::from_utf8(host).unwrap_or("");
+    let path_s = std::str::from_utf8(remote_path).unwrap_or("/");
+    let norm_path = if path_s.is_empty() {
+        "/"
+    } else if path_s.starts_with('/') {
+        path_s
+    } else {
+        return if host_s.contains("://") {
+            format!("{host_s}/{path_s}")
+        } else {
+            format!("{scheme_s}://{host_s}/{path_s}")
+        };
+    };
+    if host_s.contains("://") {
+        format!("{host_s}{norm_path}")
+    } else {
+        format!("{scheme_s}://{host_s}{norm_path}")
+    }
+}
+
+/// Derives a deterministic cache file path under `<cache_dir>/_wonHTTPCache/` for a URL (no `cachemap.dat`).
+fn derive_cache_path(cache_dir: &[u8], url: &str) -> PathBuf {
+    // FNV-1a 64-bit hash of the URL for a stable, filesystem-safe filename.
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in url.as_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    let ext = url
+        .split('?')
+        .next()
+        .and_then(|p| p.rsplit('/').next())
+        .and_then(|f| f.rsplit_once('.'))
+        .map(|(_, e)| e)
+        .filter(|e| !e.is_empty() && e.len() <= 8 && e.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .unwrap_or("dat");
+    let base = PathBuf::from(String::from_utf8_lossy(cache_dir).into_owned());
+    base.join("_wonHTTPCache").join(format!("{h:016x}.{ext}"))
+}
+
+#[derive(Default)]
+struct SharedState {
+    scheme: Vec<u8>,
     host: Vec<u8>,
     remote_path: Vec<u8>,
     local_path: Vec<u8>,
-    content_is_chunked: bool,
-    is_first_chunk: bool,
+    cache_dir: Vec<u8>,
+    proxy_override: Vec<u8>,
     binary_file: bool,
     close_connection: bool,
-    do_close: bool,
     do_range_resume: bool,
-    proxy_host: Vec<u8>,
+    auto_redirect: bool,
+    only_send: bool,
+    only_recv: bool,
     redirect_host: Vec<u8>,
     redirect_path: Vec<u8>,
-    server_time: i64,
-    expire_time: i64,
     last_modified: i64,
-    local_file_modify_time: i64,
-    local_file_size: u64,
     entity_tag: Vec<u8>,
     content_type: Vec<u8>,
     content_length: u32,
-    chunk_length: u32,
     content: Option<Vec<u8>>,
-    accumulator: Vec<u8>,
     http_status: i32,
     content_is_new: bool,
-    chunk_completion: Obj,
-    chunk_size: u32,
-    only_send: bool,
-    only_recv: bool,
-    auto_redirect: bool,
     num_redirects: i32,
+    chunk_size: u32,
 }
 
-impl HttpGet {
-    /// `Init`: binary, closing, resuming, redirecting, sending and receiving.
-    fn init() -> HttpGet {
-        HttpGet {
+impl SharedState {
+    fn init() -> Self {
+        Self {
+            scheme: b"http".to_vec(),
             binary_file: true,
             close_connection: true,
             do_range_resume: true,
@@ -145,767 +631,197 @@ impl HttpGet {
         }
     }
 
-    /// `HTTPGetOp(host, path)`
-    pub(crate) fn new(host: &[u8], path: &[u8]) -> HttpGet {
-        HttpGet { host: host.to_vec(), remote_path: path.to_vec(), ..HttpGet::init() }
+    fn apply_outcome(&mut self, out: HttpGetOutcome) {
+        self.http_status = out.http_status;
+        self.content_type = out.content_type;
+        self.content_length = out.content_length;
+        self.last_modified = out.last_modified;
+        self.content_is_new = out.content_is_new;
+        self.content = out.content;
+        self.num_redirects = out.num_redirects;
+        self.redirect_host = out.redirect_host;
+        self.redirect_path = out.redirect_path;
+        self.entity_tag = out.entity_tag;
     }
 
-    /// `HTTPGetOp(url)`: the host and path split ("/" when none)
-    pub(crate) fn from_url(url: &[u8]) -> HttpGet {
-        let ((a, b), path) = http::split_url(url);
-        let mut g = HttpGet::init();
-        g.host = url[a..b].to_vec();
-        g.remote_path = match path {
-            Some((p, e)) => url[p..e].to_vec(),
-            None => b"/".to_vec(),
+    fn build_request(&mut self, timeout_ms: u32, on_progress: Option<ProgressCallback>) -> HttpGetRequest {
+        let url = build_url(&self.scheme, &self.host, &self.remote_path);
+        if self.local_path.is_empty() && !self.cache_dir.is_empty() {
+            let derived = derive_cache_path(&self.cache_dir, &url);
+            self.local_path = derived.to_string_lossy().as_bytes().to_vec();
+        }
+        let local_path = if self.local_path.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(String::from_utf8_lossy(&self.local_path).into_owned()))
         };
-        g
+        let proxy_bytes =
+            if !self.proxy_override.is_empty() { self.proxy_override.clone() } else { crate::hostnative::proxy_host() };
+        let proxy =
+            if proxy_bytes.is_empty() { None } else { Some(String::from_utf8_lossy(&proxy_bytes).into_owned()) };
+        let timeout = if timeout_ms == FOREVER || timeout_ms == 0 {
+            None
+        } else {
+            Some(Duration::from_millis(u64::from(timeout_ms)))
+        };
+        HttpGetRequest {
+            url,
+            local_path,
+            proxy,
+            do_range_resume: self.do_range_resume,
+            auto_redirect: self.auto_redirect,
+            max_redirects: MAX_REDIRECTS,
+            timeout,
+            on_progress,
+        }
+    }
+}
+
+/// The `HTTPGetOp` plan on `Host<HttpGet>`.
+pub(crate) struct HttpGet {
+    shared: Arc<Mutex<SharedState>>,
+    socket: Obj,
+    chunk_completion: Obj,
+    task: Option<tokio::task::AbortHandle>,
+}
+
+impl HttpGet {
+    pub(crate) fn new(host: &[u8], path: &[u8]) -> Self {
+        let mut s = SharedState::init();
+        s.host = host.to_vec();
+        s.remote_path = path.to_vec();
+        Self { shared: Arc::new(Mutex::new(s)), socket: Obj::none(), chunk_completion: Obj::none(), task: None }
+    }
+
+    pub(crate) fn from_url(url: &[u8]) -> Self {
+        let (scheme, host, path) = split_url(url);
+        let mut s = SharedState::init();
+        s.scheme = scheme;
+        s.host = host;
+        s.remote_path = path;
+        Self { shared: Arc::new(Mutex::new(s)), socket: Obj::none(), chunk_completion: Obj::none(), task: None }
+    }
+
+    fn lock_shared(&self) -> std::sync::MutexGuard<'_, SharedState> {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
 type H = Host<HttpGet>;
 
-// ---- the host calls of this op (hostop.rs's EE_WON_HOST_HTTP_* and the socket's, the file's and the cache's)
-
-fn socket_connected(h: &H, socket: Obj) -> bool {
-    h.call(hostop::EE_WON_HOST_SOCKET_CONNECTED, [socket, Obj::none(), Obj::none()], [0, 0], &[], [0; 6]).num != 0
-}
-fn recv_line(h: &H, socket: Obj, timeout: u32) -> (i32, Vec<u8>) {
-    let r =
-        h.call(hostop::EE_WON_HOST_RECV_CR, [socket, Obj::none(), Obj::none()], [i64::from(timeout), 0], &[], [0; 6]);
-    // a NULL line (the original dereferenced it) reads as an empty one
-    (r.num as i32, r.bytes.unwrap_or_default())
-}
-fn file_stat(h: &H, path: &[u8], what: i64) -> i64 {
-    h.call(hostop::EE_WON_HOST_FILE_STAT, [Obj::none(); 3], [what, 0], path, [0; 6]).num
-}
-fn now(h: &H) -> i64 {
-    h.call(hostop::EE_WON_HOST_TIME, [Obj::none(); 3], [0, 0], &[], [0; 6]).num
-}
-fn entry_num(h: &H, entry: Obj, what: i64) -> i64 {
-    h.call(hostop::EE_WON_HOST_ENTRY_GET, [entry, Obj::none(), Obj::none()], [what, 0], &[], [0; 6]).num
-}
-fn entry_bytes(h: &H, entry: Obj, what: i64) -> Vec<u8> {
-    let r = h.call(hostop::EE_WON_HOST_ENTRY_GET, [entry, Obj::none(), Obj::none()], [what, 0], &[], [0; 6]);
-    r.bytes.unwrap_or_default()
-}
-fn entry_set(h: &H, entry: Obj, what: i64, num: i64, data: &[u8]) {
-    h.call(hostop::EE_WON_HOST_ENTRY_SET, [entry, Obj::none(), Obj::none()], [what, num], data, [0; 6]);
-}
-fn recv_opt(h: &H, code: i32, op: Obj, num: i64) {
-    h.call(code, [op, Obj::none(), Obj::none()], [num, 0], &[], [0; 6]);
-}
-fn child_num(h: &H, op: Obj, which: i32) -> i64 {
-    h.call(hostop::EE_WON_HOST_HOSTOP_NUM, [op, Obj::none(), Obj::none()], [i64::from(which), 0], &[], [0; 6]).num
-}
-fn child_bytes(h: &H, op: Obj, which: i32) -> Option<Vec<u8>> {
-    h.call(hostop::EE_WON_HOST_HOSTOP_BYTES, [op, Obj::none(), Obj::none()], [i64::from(which), 0], &[], [0; 6]).bytes
-}
-fn child_set(h: &H, op: Obj, which: i32, num: i64, data: &[u8], obj: Obj) {
-    h.call(hostop::EE_WON_HOST_HOSTOP_SET, [op, obj, Obj::none()], [i64::from(which), num], data, [0; 6]);
-}
-
-/// `IsAsync()`: `GetMode()==1`
-fn async_mode(h: &H) -> bool {
-    h.is_async()
-}
-
-/// `CheckStatus(status)`
-fn check_status(h: &H, status: i32) -> bool {
-    if status == ST_SUCCESS {
-        return true;
+fn make_chunk_progress(comp: Obj, op_ptr: *mut c_void, chunk_size: u32) -> Option<ProgressCallback> {
+    if comp.is_none() || op_ptr.is_null() {
+        return None;
     }
-    h.finish(status);
-    false
-}
-
-/// `DoFinish`
-fn do_finish(h: &H) {
-    let status = h.st().http_status;
-    h.finish(if status > 304 { ST_STATUS_ERROR } else { ST_SUCCESS });
-}
-
-/// `ExtractStatus(line)` (HttpExtractStatus)
-fn extract_status(h: &H, line: &[u8]) -> bool {
-    let Some(status) = http::status_line(line) else {
-        h.finish(ST_INVALID_HEADER);
-        return false;
-    };
-    let close = {
-        let mut s = h.st();
-        s.http_status = status;
-        s.close_connection
-    };
-    if status > 304 && close {
-        h.finish(ST_STATUS_ERROR);
-        return false;
-    }
-    true
-}
-
-/// `ExtractRedirect(location)` (HttpExtractRedirect)
-fn extract_redirect(h: &H, location: &[u8]) -> bool {
-    let Some(((a, b), path)) = http::redirect(location) else {
-        h.finish(ST_INVALID_REDIRECT);
-        return false;
-    };
-    let mut s = h.st();
-    match path {
-        None => {
-            s.redirect_host = c_str(&location[a..]).to_vec();
-            s.redirect_path = b"/".to_vec();
+    let comp_hold = Arc::new(cppcore::hold(comp.ptr()));
+    let op_hold = Arc::new(cppcore::hold(op_ptr));
+    let last_notified = Arc::new(Mutex::new(0u64));
+    let step = u64::from(chunk_size);
+    Some(Arc::new(move |received: u64, _total: Option<u64>| {
+        let mut last = last_notified.lock().unwrap_or_else(|e| e.into_inner());
+        if step == 0 || received.saturating_sub(*last) >= step {
+            *last = received;
+            drop(last);
+            // SAFETY: comp_hold and op_hold hold valid references for the callback duration
+            unsafe { cppcore::n_completion_call(comp_hold.get(), op_hold.get()) };
         }
-        Some(p) => {
-            s.redirect_host = location[a..b].to_vec();
-            s.redirect_path = c_str(&location[p..]).to_vec();
-        }
-    }
-    true
-}
-
-/// `ExtractHeaderLine(line)` (HttpExtractHeaderLine)
-fn extract_header_line(h: &H, line: &[u8]) -> bool {
-    let hd = http::header_line(line);
-    if !hd.colon {
-        return true;
-    }
-    let value = line.get(hd.value as usize..).unwrap_or(&[]);
-    let mut s = h.st();
-    match hd.key {
-        0 => s.content_length = hd.number as u32,
-        1 => s.content_type = c_str(value).to_vec(),
-        2 => s.last_modified = hd.time,
-        3 => {
-            drop(s);
-            return extract_redirect(h, value);
-        }
-        4 => {
-            if hd.flag {
-                s.content_is_chunked = true;
-                s.is_first_chunk = true;
-            }
-        }
-        5 => {
-            if hd.flag {
-                s.do_close = true;
-            }
-        }
-        6 => s.server_time = hd.time,
-        7 => s.expire_time = hd.time,
-        8 => {
-            let mut tag = c_str(value).to_vec();
-            if hd.tag_len < 0 {
-                tag.clear();
-            } else {
-                tag.resize(hd.tag_len as usize, 0);
-            }
-            s.entity_tag = tag;
-        }
-        _ => {}
-    }
-    true
-}
-
-/// `DoConnect`: connects to the proxy or host, port 80, unless connected
-fn do_connect(h: &H) -> bool {
-    let socket = h.st().socket;
-    if socket_connected(h, socket) {
-        return true;
-    }
-    let target = {
-        let s = h.st();
-        if !s.proxy_host.is_empty() {
-            s.proxy_host.clone()
-        } else {
-            s.host.clone()
-        }
-    };
-    let addr = h.resolve(&target, 80);
-    if async_mode(h) {
-        let op = h.new_op(EE_WON_HOST_OP_CONNECT, Obj::none(), &[], addr, 0);
-        h.track(op, TRACK_CONNECT);
-        h.queue(socket, op, FOREVER);
-        h.release(op);
-        return false;
-    }
-    let wait = h.time_left();
-    let status = h.connect(socket, addr, wait);
-    check_status(h, status)
-}
-
-/// `SendRequest`: the GET with its resume or validation headers
-fn send_request(h: &H) -> bool {
-    let local = h.st().local_path.clone();
-    let mut file = false;
-    if !local.is_empty() && file_stat(h, &local, 0) != 0 {
-        let size = file_stat(h, &local, 1) as u64;
-        let time = file_stat(h, &local, 2);
-        let mut s = h.st();
-        s.local_file_size = size;
-        s.local_file_modify_time = time;
-        file = true;
-    }
-    let entry = h.st().cache_entry;
-    let cache_ok = entry.is_none() || entry_num(h, entry, 0) != 0;
-    let (req, socket) = {
-        let s = h.st();
-        let q = http::Request {
-            proxy: !s.proxy_host.is_empty(),
-            host: &s.host,
-            path: &s.remote_path,
-            close: s.close_connection,
-            file: file.then_some((s.local_file_size, s.local_file_modify_time)),
-            range_resume: s.do_range_resume,
-            entity_tag: &s.entity_tag,
-            cache_ok,
-        };
-        (http::request(&q), s.socket)
-    };
-    if async_mode(h) {
-        let op = h.new_op(EE_WON_HOST_OP_SEND_BYTES, Obj::none(), &req, [0; 6], 0);
-        h.track(op, TRACK_SEND_REQUEST);
-        h.queue(socket, op, FOREVER);
-        h.release(op);
-        if !h.st().only_send {
-            async_recv_line(h, TRACK_RECV_STATUS);
-        }
-        return false;
-    }
-    let wait = h.time_left();
-    h.send_bytes(socket, &req, wait);
-    true
-}
-
-/// `AsyncRecvCRMsg(type)`
-fn async_recv_line(h: &H, id: i32) {
-    let socket = h.st().socket;
-    let op = h.new_op(EE_WON_HOST_OP_RECV_CR_MSG, Obj::none(), &[], [0; 6], 0);
-    h.track(op, id);
-    h.queue(socket, op, FOREVER);
-    h.release(op);
-}
-
-/// `ExtractChunkLength(line)`: true to read the chunk
-fn extract_chunk_length(h: &H, line: &[u8]) -> bool {
-    let Some(n) = http::chunk_length(line) else {
-        h.finish(ST_INVALID_HEADER);
-        return false;
-    };
-    let entry = {
-        let mut s = h.st();
-        s.chunk_length = n;
-        s.content_length = s.content_length.wrapping_add(n);
-        if n != 0 {
-            return true;
-        }
-        s.cache_entry
-    };
-    if !entry.is_none() {
-        entry_set(h, entry, 0, 1, &[]);
-    }
-    {
-        let mut s = h.st();
-        if s.local_path.is_empty() {
-            s.content = Some(std::mem::take(&mut s.accumulator));
-        }
-    }
-    if async_mode(h) {
-        async_recv_line(h, TRACK_RECV_FOOTER);
-        return false;
-    }
-    loop {
-        let socket = h.st().socket;
-        let wait = h.time_left();
-        let (status, footer) = recv_line(h, socket, wait);
-        if !check_status(h, status) {
-            return false;
-        }
-        if footer.len() == 1 {
-            break;
-        }
-    }
-    do_finish(h);
-    false
-}
-
-/// `RecvChunkLength`: the CRLF after a chunk, then the next chunk's length line
-fn recv_chunk_length(h: &H) -> bool {
-    let first = {
-        let mut s = h.st();
-        if s.is_first_chunk {
-            s.content_length = 0;
-        }
-        s.is_first_chunk
-    };
-    if async_mode(h) {
-        if !first {
-            async_recv_line(h, TRACK_RECV_CHUNK_CRLF);
-        }
-        async_recv_line(h, TRACK_RECV_CHUNK_LENGTH);
-        return false;
-    }
-    let socket = h.st().socket;
-    if !first {
-        let wait = h.time_left();
-        let (status, _) = recv_line(h, socket, wait);
-        if !check_status(h, status) {
-            return false;
-        }
-    }
-    let wait = h.time_left();
-    let (status, line) = recv_line(h, socket, wait);
-    if !check_status(h, status) {
-        return false;
-    }
-    extract_chunk_length(h, &line)
-}
-
-/// `DoneRecvContent(op)`: true to keep receiving
-fn done_recv_content(h: &H, op: Obj) -> bool {
-    let local_empty = {
-        let mut s = h.st();
-        s.is_first_chunk = false;
-        s.local_path.is_empty()
-    };
-    if local_empty && h.op_status(op) == ST_SUCCESS {
-        let b = h.op_bytes(op);
-        let mut s = h.st();
-        if s.content_is_chunked {
-            if let Some(b) = b {
-                s.accumulator.extend_from_slice(&b);
-            }
-        } else {
-            s.content = b;
-        }
-    }
-    if h.op_status(op) != ST_SUCCESS {
-        let status = h.op_status(op);
-        h.finish(status);
-        return false;
-    }
-    let (chunked, entry) = {
-        let s = h.st();
-        (s.content_is_chunked, s.cache_entry)
-    };
-    if chunked {
-        return recv_chunk_length(h);
-    }
-    if !entry.is_none() {
-        entry_set(h, entry, 0, 1, &[]);
-    }
-    do_finish(h);
-    false
-}
-
-/// `RecvContent`: the body to memory or the local file (appending for a resume), an error's body skipped
-fn recv_content(h: &H) {
-    let (status, do_close) = {
-        let s = h.st();
-        (s.http_status, s.do_close)
-    };
-    if status == 304 {
-        h.st().content_is_new = false;
-        do_finish(h);
-        return;
-    }
-    let skip = !(200..300).contains(&status);
-    if skip && do_close {
-        h.finish(ST_STATUS_ERROR);
-        return;
-    }
-    loop {
-        let (length, socket, chunk, chunk_size, entry, local) = {
-            let s = h.st();
-            let length = if s.content_is_chunked { s.chunk_length } else { s.content_length };
-            (length, s.socket, s.chunk_completion, s.chunk_size, s.cache_entry, s.local_path.clone())
-        };
-        let recv = h.new_op(EE_WON_HOST_OP_RECV_BYTES, socket, &[], [0; 6], length);
-        if skip {
-            recv_opt(h, hostop::EE_WON_HOST_RECV_SKIP, recv, 1);
-        } else {
-            if !chunk.is_none() {
-                h.recv_progress(recv, chunk, chunk_size);
-            }
-            if !entry.is_none() {
-                entry_set(h, entry, 0, 0, &[]);
-            }
-            if !local.is_empty() {
-                let (append, up_to_date, binary, modified) = {
-                    let s = h.st();
-                    let append = s.http_status == 206 || (s.content_is_chunked && !s.is_first_chunk);
-                    let up = http::up_to_date(
-                        append,
-                        s.local_file_size,
-                        s.content_length,
-                        s.local_file_modify_time,
-                        s.last_modified,
-                        s.do_close,
-                    );
-                    (append, up, s.binary_file, s.last_modified)
-                };
-                if up_to_date {
-                    do_finish(h);
-                    h.st().content_is_new = false;
-                    h.release(recv);
-                    return;
-                }
-                recv_opt(h, hostop::EE_WON_HOST_RECV_BINARY, recv, i64::from(binary));
-                h.recv_file(recv, &local, append);
-                recv_opt(h, hostop::EE_WON_HOST_RECV_MODIFY_TIME, recv, modified);
-            }
-        }
-        if async_mode(h) {
-            h.track(recv, TRACK_RECV_CONTENT);
-            h.run_async(recv, FOREVER);
-            h.release(recv);
-            return;
-        }
-        let wait = h.time_left();
-        if h.run_block(recv, wait) {
-            let more = done_recv_content(h, recv);
-            h.release(recv);
-            if !more {
-                return;
-            }
-        } else {
-            let status = h.op_status(recv);
-            h.finish(status);
-            h.release(recv);
-            return;
-        }
-    }
-}
-
-/// `FinishRedirect(op)`: the redirected request's results and status
-fn finish_redirect(h: &H, op: Obj) {
-    let last_modified = child_num(h, op, EE_WON_HTTPGET_LAST_MODIFIED);
-    h.st().last_modified = last_modified;
-    let content_type = child_bytes(h, op, EE_WON_HTTPGET_CONTENT_TYPE).unwrap_or_default();
-    h.st().content_type = content_type;
-    let length = child_num(h, op, EE_WON_HTTPGET_CONTENT_LENGTH) as u32;
-    h.st().content_length = length;
-    let content = child_bytes(h, op, EE_WON_HTTPGET_CONTENT);
-    h.st().content = content;
-    let local = child_bytes(h, op, EE_WON_HTTPGET_LOCAL_PATH).unwrap_or_default();
-    h.st().local_path = local;
-    let redirect_host = child_bytes(h, op, EE_WON_HTTPGET_REDIRECT_HOST).unwrap_or_default();
-    if !redirect_host.is_empty() {
-        let redirect_path = child_bytes(h, op, EE_WON_HTTPGET_REDIRECT_PATH).unwrap_or_default();
-        let mut s = h.st();
-        s.redirect_host = redirect_host;
-        s.redirect_path = redirect_path;
-    }
-    let status = child_num(h, op, EE_WON_HTTPGET_STATUS) as i32;
-    h.st().http_status = status;
-    let is_new = child_num(h, op, EE_WON_HTTPGET_IS_NEW) != 0;
-    h.st().content_is_new = is_new;
-    let redirects = child_num(h, op, EE_WON_HTTPGET_REDIRECTS) as i32;
-    h.st().num_redirects = redirects;
-    let status = h.op_status(op);
-    h.finish(status);
-}
-
-/// `FollowRedirect`: the request again at the redirect's target (at most 5 times)
-fn follow_redirect(h: &H) {
-    h.kill_all();
-    let socket = std::mem::take(&mut h.st().socket);
-    if !socket.is_none() {
-        h.call(hostop::EE_WON_HOST_SOCKET_KILL, [socket, Obj::none(), Obj::none()], [0, 0], &[], [0; 6]);
-        h.release(socket);
-    }
-    let (redirects, auto) = {
-        let s = h.st();
-        (s.num_redirects, s.auto_redirect)
-    };
-    if redirects > 5 {
-        h.finish(ST_TOO_MANY_REDIRECTS);
-        return;
-    }
-    if !auto {
-        h.finish(ST_NO_REDIRECT);
-        return;
-    }
-    let (target, host_len, binary, local, cache, chunk, chunk_size) = {
-        let s = h.st();
-        let mut t = s.redirect_host.clone();
-        t.extend_from_slice(&s.redirect_path);
-        (t, s.redirect_host.len(), s.binary_file, s.local_path.clone(), s.cache, s.chunk_completion, s.chunk_size)
-    };
-    let child = h.call(hostop::EE_WON_HOST_NEW_HTTP_GET, [Obj::none(); 3], [host_len as i64, 0], &target, [0; 6]).obj;
-    child_set(h, child, EE_WON_HTTPGET_BINARY, i64::from(binary), &[], Obj::none());
-    child_set(h, child, EE_WON_HTTPGET_LOCAL_PATH, 0, &local, Obj::none());
-    child_set(h, child, EE_WON_HTTPGET_CACHE, 0, &[], cache);
-    child_set(h, child, EE_WON_HTTPGET_REDIRECTS, i64::from(redirects) + 1, &[], Obj::none());
-    if !chunk.is_none() {
-        child_set(h, child, EE_WON_HTTPGET_CHUNK, i64::from(chunk_size), &[], chunk);
-    }
-    if async_mode(h) {
-        h.track(child, TRACK_REDIRECT);
-        h.run_async(child, FOREVER);
-        h.release(child);
-        return;
-    }
-    let wait = h.time_left();
-    h.run_block(child, wait);
-    finish_redirect(h, child);
-    h.release(child);
-}
-
-/// `DoneRecvHeader`: a 301/302 followed; the cache entry's expiry and tag; then the body
-fn done_recv_header(h: &H) {
-    let (status, entry, server, expire, tag) = {
-        let s = h.st();
-        (s.http_status, s.cache_entry, s.server_time, s.expire_time, s.entity_tag.clone())
-    };
-    if status == 301 || status == 302 {
-        follow_redirect(h);
-        return;
-    }
-    if !entry.is_none() {
-        if server > 0 && expire > 0 && expire > server {
-            let t = now(h).wrapping_add(expire).wrapping_sub(server);
-            entry_set(h, entry, 1, t, &[]);
-        }
-        if !tag.is_empty() {
-            entry_set(h, entry, 3, 0, &tag);
-        }
-    }
-    let chunked = h.st().content_is_chunked;
-    if chunked && !recv_chunk_length(h) {
-        return;
-    }
-    recv_content(h);
-}
-
-/// a reply line of a finished receive (NULL: empty)
-fn line_of(h: &H, op: Obj) -> Vec<u8> {
-    h.op_bytes(op).unwrap_or_default()
+    }))
 }
 
 impl Plan for HttpGet {
     fn run(h: &H) {
-        let only_recv = h.st().only_recv;
-        if !only_recv {
-            let proxy = h.call(hostop::EE_WON_HOST_HTTP_PROXY, [Obj::none(); 3], [0, 0], &[], [0; 6]).bytes;
-            let old_entry = {
-                let mut s = h.st();
-                if let Some(p) = proxy.filter(|p| !p.is_empty()) {
-                    s.proxy_host = p;
+        let timeout_ms = h.time_left();
+        let own = h.own();
+        let op_ptr = own.op as *mut c_void;
+        let (shared, chunk_comp, chunk_size) = {
+            let s = h.st();
+            let cs = s.lock_shared().chunk_size;
+            (s.shared.clone(), s.chunk_completion, cs)
+        };
+        let on_progress = make_chunk_progress(chunk_comp, op_ptr, chunk_size);
+        let req = shared.lock().unwrap_or_else(|e| e.into_inner()).build_request(timeout_ms, on_progress);
+
+        if h.is_async() && !op_ptr.is_null() {
+            let held: Hold = cppcore::hold(op_ptr);
+            let handle = crate::runtime::spawn(async move {
+                let out = execute_get(req).await;
+                let status = out.won_status;
+                shared.lock().unwrap_or_else(|e| e.into_inner()).apply_outcome(out);
+                if let Some(op) = cppcore::op(held.get()) {
+                    op.finish(i64::from(status));
                 }
-                s.last_modified = 0;
-                s.server_time = 0;
-                s.expire_time = 0;
-                s.content_type.clear();
-                s.content_length = 0;
-                s.content = None;
-                s.do_close = s.close_connection;
-                s.http_status = 0;
-                s.local_file_modify_time = 0;
-                s.local_file_size = 0;
-                s.num_redirects = 0;
-                s.content_is_new = true;
-                s.chunk_length = 0;
-                s.content_is_chunked = false;
-                s.is_first_chunk = false;
-                std::mem::take(&mut s.cache_entry)
-            };
-            h.release(old_entry);
-            h.st().accumulator.clear();
-            if h.st().socket.is_none() {
-                let socket = h.new_socket(false);
-                h.replace(|s| &mut s.socket, socket);
-            }
-            let (cache, key) = {
-                let mut s = h.st();
-                s.redirect_host.clear();
-                s.redirect_path.clear();
-                let mut key = s.host.clone();
-                key.extend_from_slice(&s.remote_path);
-                (s.cache, key)
-            };
-            if !cache.is_none() {
-                let entry = h
-                    .call(hostop::EE_WON_HOST_CACHE_ENTRY, [cache, Obj::none(), Obj::none()], [0, 0], &key, [0; 6])
-                    .obj;
-                h.replace(|s| &mut s.cache_entry, entry);
-                if !entry.is_none() {
-                    let local = entry_bytes(h, entry, 2);
-                    h.st().local_path = local;
-                    let tag = entry_bytes(h, entry, 3);
-                    h.st().entity_tag = tag;
-                    if entry_num(h, entry, 0) != 0 && entry_num(h, entry, 1) > now(h) {
-                        h.st().content_is_new = false;
-                        h.finish(ST_SUCCESS);
-                        return;
-                    }
-                }
-            }
-            if !do_connect(h) {
-                return;
-            }
-            if !send_request(h) {
-                return;
-            }
-        }
-        if h.st().only_send {
-            h.finish(ST_SEND_ONLY);
+            });
+            h.st().task = Some(handle.abort_handle());
             return;
         }
-        if h.st().only_recv && async_mode(h) {
-            async_recv_line(h, TRACK_RECV_STATUS);
-            return;
-        }
-        let socket = h.st().socket;
-        let wait = h.time_left();
-        let (status, line) = recv_line(h, socket, wait);
-        if !check_status(h, status) {
-            return;
-        }
-        if !extract_status(h, &line) {
-            return;
-        }
-        loop {
-            let socket = h.st().socket;
-            let wait = h.time_left();
-            let (status, line) = recv_line(h, socket, wait);
-            if !check_status(h, status) {
-                return;
-            }
-            if line.len() == 1 {
-                break;
-            }
-            if !extract_header_line(h, &line) {
-                return;
-            }
-        }
-        done_recv_header(h);
+
+        // Blocking mode (or unbound test host): run synchronously on the WON Tokio runtime.
+        let out = crate::runtime::block_on(execute_get(req));
+        let status = out.won_status;
+        shared.lock().unwrap_or_else(|e| e.into_inner()).apply_outcome(out);
+        h.finish(status);
     }
 
-    fn callback(h: &H, id: i32, op: Obj) -> bool {
-        if h.op_killed(op) {
-            h.kill(Obj::none(), true);
-            return true;
-        }
-        if h.op_status(op) != ST_SUCCESS {
-            let status = h.op_status(op);
-            h.finish(status);
-            return true;
-        }
-        match id {
-            TRACK_CONNECT => {
-                send_request(h);
-            }
-            TRACK_SEND_REQUEST => {
-                if h.st().only_send {
-                    h.finish(ST_SEND_ONLY);
-                }
-            }
-            TRACK_RECV_STATUS => {
-                let line = line_of(h, op);
-                if extract_status(h, &line) {
-                    async_recv_line(h, TRACK_RECV_HEADER);
-                }
-            }
-            TRACK_RECV_HEADER => {
-                let line = line_of(h, op);
-                if line.len() == 1 {
-                    done_recv_header(h);
-                } else if extract_header_line(h, &line) {
-                    async_recv_line(h, TRACK_RECV_HEADER);
-                }
-            }
-            TRACK_RECV_FOOTER => {
-                let line = line_of(h, op);
-                if line.len() == 1 {
-                    do_finish(h);
-                } else {
-                    async_recv_line(h, TRACK_RECV_FOOTER);
-                }
-            }
-            TRACK_RECV_CONTENT => {
-                done_recv_content(h, op);
-            }
-            TRACK_REDIRECT => finish_redirect(h, op),
-            TRACK_RECV_CHUNK_LENGTH => {
-                let line = line_of(h, op);
-                if extract_chunk_length(h, &line) {
-                    recv_content(h);
-                }
-            }
-            _ => return false,
-        }
-        true
+    fn callback(_h: &H, _id: i32, _op: Obj) -> bool {
+        false
     }
 
     fn cleanup(h: &H) {
+        if let Some(task) = h.st().task.take() {
+            task.abort();
+        }
         h.base_cleanup();
-        let socket = h.st().socket;
-        if !socket.is_none() {
-            let (close, only_send) = {
-                let s = h.st();
-                (s.do_close, s.only_send)
-            };
-            let open = (close && !only_send)
-                || h.call(hostop::EE_WON_HOST_SOCKET_STATUS, [socket, Obj::none(), Obj::none()], [0, 0], &[], [0; 6])
-                    .num
-                    != i64::from(ST_NONE);
-            if open {
-                h.close(socket);
-                let s = std::mem::take(&mut h.st().socket);
-                h.release(s);
-            }
-        }
-        let (only_send, cache, entry) = {
-            let s = h.st();
-            (s.only_send, s.cache, s.cache_entry)
-        };
-        if !only_send && !cache.is_none() && !entry.is_none() {
-            h.call(hostop::EE_WON_HOST_CACHE_UPDATE, [cache, entry, Obj::none()], [0, 0], &[], [0; 6]);
-        }
     }
 
     fn num(&self, which: i32, _index: i64) -> i64 {
+        if which == EE_WON_HTTPGET_SOCKET {
+            return self.socket.0 as i64;
+        }
+        let s = self.lock_shared();
         match which {
-            EE_WON_HTTPGET_SOCKET => self.socket.0 as i64,
-            EE_WON_HTTPGET_REDIRECTS => i64::from(self.num_redirects),
-            EE_WON_HTTPGET_LAST_MODIFIED => self.last_modified,
-            EE_WON_HTTPGET_STATUS => i64::from(self.http_status),
-            EE_WON_HTTPGET_IS_NEW => i64::from(self.content_is_new),
-            EE_WON_HTTPGET_CONTENT_LENGTH => i64::from(self.content_length),
-            EE_WON_HTTPGET_ONLY_SEND => i64::from(self.only_send),
-            EE_WON_HTTPGET_ONLY_RECV => i64::from(self.only_recv),
+            EE_WON_HTTPGET_REDIRECTS => i64::from(s.num_redirects),
+            EE_WON_HTTPGET_LAST_MODIFIED => s.last_modified,
+            EE_WON_HTTPGET_STATUS => i64::from(s.http_status),
+            EE_WON_HTTPGET_IS_NEW => i64::from(s.content_is_new),
+            EE_WON_HTTPGET_CONTENT_LENGTH => i64::from(s.content_length),
+            EE_WON_HTTPGET_ONLY_SEND => i64::from(s.only_send),
+            EE_WON_HTTPGET_ONLY_RECV => i64::from(s.only_recv),
             _ => 0,
         }
     }
 
     fn bytes(&self, which: i32, _index: i64) -> Option<Vec<u8>> {
+        let s = self.lock_shared();
         match which {
-            EE_WON_HTTPGET_LOCAL_PATH => Some(self.local_path.clone()),
-            EE_WON_HTTPGET_HOST => Some(self.host.clone()),
-            EE_WON_HTTPGET_REMOTE_PATH => Some(self.remote_path.clone()),
-            EE_WON_HTTPGET_CONTENT_TYPE => Some(self.content_type.clone()),
-            EE_WON_HTTPGET_CONTENT => self.content.clone(),
-            EE_WON_HTTPGET_REDIRECT_HOST => Some(self.redirect_host.clone()),
-            EE_WON_HTTPGET_REDIRECT_PATH => Some(self.redirect_path.clone()),
+            EE_WON_HTTPGET_LOCAL_PATH => Some(s.local_path.clone()),
+            EE_WON_HTTPGET_HOST => Some(s.host.clone()),
+            EE_WON_HTTPGET_REMOTE_PATH => Some(s.remote_path.clone()),
+            EE_WON_HTTPGET_CONTENT_TYPE => Some(s.content_type.clone()),
+            EE_WON_HTTPGET_CONTENT => s.content.clone(),
+            EE_WON_HTTPGET_REDIRECT_HOST => Some(s.redirect_host.clone()),
+            EE_WON_HTTPGET_REDIRECT_PATH => Some(s.redirect_path.clone()),
+            EE_WON_HTTPGET_PROXY => Some(s.proxy_override.clone()),
             _ => None,
         }
     }
 
     fn set(h: &H, which: i32, v: &SetValue) {
         match which {
-            EE_WON_HTTPGET_LOCAL_PATH => h.st().local_path = v.data.to_vec(),
+            EE_WON_HTTPGET_LOCAL_PATH => h.st().lock_shared().local_path = v.data.to_vec(),
             EE_WON_HTTPGET_CACHE => {
-                h.add_ref(v.obj);
-                h.replace(|s| &mut s.cache, v.obj);
+                if !v.data.is_empty() {
+                    h.st().lock_shared().cache_dir = v.data.to_vec();
+                }
             }
-            EE_WON_HTTPGET_BINARY => h.st().binary_file = v.num != 0,
+            EE_WON_HTTPGET_BINARY => h.st().lock_shared().binary_file = v.num != 0,
             EE_WON_HTTPGET_MODE => {
-                let mut s = h.st();
+                let st = h.st();
+                let mut s = st.lock_shared();
                 s.only_send = v.num == 0;
                 s.only_recv = v.num == 2;
             }
-            EE_WON_HTTPGET_RANGE_RESUME => h.st().do_range_resume = v.num != 0,
-            EE_WON_HTTPGET_CLOSE => h.st().close_connection = v.num != 0,
+            EE_WON_HTTPGET_RANGE_RESUME => h.st().lock_shared().do_range_resume = v.num != 0,
+            EE_WON_HTTPGET_CLOSE => h.st().lock_shared().close_connection = v.num != 0,
             EE_WON_HTTPGET_SOCKET => {
                 h.add_ref(v.obj);
                 h.replace(|s| &mut s.socket, v.obj);
@@ -913,67 +829,42 @@ impl Plan for HttpGet {
             EE_WON_HTTPGET_CHUNK => {
                 h.add_ref(v.obj);
                 h.replace(|s| &mut s.chunk_completion, v.obj);
-                h.st().chunk_size = v.num as u32;
+                h.st().lock_shared().chunk_size = v.num as u32;
             }
-            EE_WON_HTTPGET_REDIRECTS => h.st().num_redirects = v.num as i32,
-            EE_WON_HTTPGET_LAST_MODIFIED => h.st().last_modified = v.num,
+            EE_WON_HTTPGET_REDIRECTS => h.st().lock_shared().num_redirects = v.num as i32,
+            EE_WON_HTTPGET_LAST_MODIFIED => h.st().lock_shared().last_modified = v.num,
+            EE_WON_HTTPGET_PROXY => h.st().lock_shared().proxy_override = v.data.to_vec(),
+            EE_WON_HTTPGET_AUTO_REDIRECT => h.st().lock_shared().auto_redirect = v.num != 0,
             _ => {}
         }
     }
 
     fn describe(&self) -> String {
+        let s = self.lock_shared();
         let x = hostop::hex;
         format!(
-            "host {} path {} local {} proxy {} redir {}{} tag {} type {} content {} acc {} sock {} cache {} entry {} \
-             chunk {}:{} f {}{}{}{}{}{}{}{}{}{}{} times {} {} {} {} size {} len {} clen {} st {} redirects {}",
-            x(&self.host),
-            x(&self.remote_path),
-            x(&self.local_path),
-            x(&self.proxy_host),
-            x(&self.redirect_host),
-            x(&self.redirect_path),
-            x(&self.entity_tag),
-            x(&self.content_type),
-            self.content.as_ref().map_or("null".to_string(), |c| x(c)),
-            x(&self.accumulator),
-            self.socket.0,
-            self.cache.0,
-            self.cache_entry.0,
-            self.chunk_completion.0,
-            self.chunk_size,
-            u8::from(self.content_is_chunked),
-            u8::from(self.is_first_chunk),
-            u8::from(self.binary_file),
-            u8::from(self.close_connection),
-            u8::from(self.do_close),
-            u8::from(self.do_range_resume),
-            u8::from(self.content_is_new),
-            u8::from(self.only_send),
-            u8::from(self.only_recv),
-            u8::from(self.auto_redirect),
-            0,
-            self.server_time,
-            self.expire_time,
-            self.last_modified,
-            self.local_file_modify_time,
-            self.local_file_size,
-            self.content_length,
-            self.chunk_length,
-            self.http_status,
-            self.num_redirects
+            "host {} path {} local {} proxy {} redir {}{} tag {} type {} st {} redirects {}",
+            x(&s.host),
+            x(&s.remote_path),
+            x(&s.local_path),
+            x(&s.proxy_override),
+            x(&s.redirect_host),
+            x(&s.redirect_path),
+            x(&s.entity_tag),
+            x(&s.content_type),
+            s.http_status,
+            s.num_redirects
         )
     }
 
     fn take_objects(&mut self) -> Vec<Obj> {
-        [
-            std::mem::take(&mut self.socket),
-            std::mem::take(&mut self.cache),
-            std::mem::take(&mut self.cache_entry),
-            std::mem::take(&mut self.chunk_completion),
-        ]
-        .into_iter()
-        .filter(|o| !o.is_none())
-        .collect()
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+        [std::mem::take(&mut self.socket), std::mem::take(&mut self.chunk_completion)]
+            .into_iter()
+            .filter(|o| !o.is_none())
+            .collect()
     }
 }
 
@@ -1001,8 +892,7 @@ pub unsafe fn ee_won_httpget_new_url(url: *const u8, len: usize) -> *mut EeWonHo
     EeWonHostOp::boxed(HttpGet::from_url(unsafe { crate::ffi::bytes(url, len) }))
 }
 
-/// `RustServerOp::NewHttpGet(host, path)`'s Rust op: [`ee_won_httpget_new`], then the web proxy file read once per
-/// process from the WON directory (`HTTPGetOp::ReadProxyHostFile(false)` as its constructors ran it).
+/// `RustServerOp::NewHttpGet(host, path)`: [`ee_won_httpget_new`] + reads `_wonwebproxy.txt` once per process.
 ///
 /// # Safety
 /// As [`ee_won_httpget_new`].
@@ -1018,7 +908,7 @@ pub unsafe fn ee_won_httpget_open(
     op
 }
 
-/// `RustServerOp::NewHttpGet(url)`'s Rust op, as [`ee_won_httpget_open`].
+/// `RustServerOp::NewHttpGet(url)`, as [`ee_won_httpget_open`].
 ///
 /// # Safety
 /// `url` holds `len` bytes.
@@ -1029,47 +919,45 @@ pub unsafe fn ee_won_httpget_open_url(url: *const u8, len: usize) -> *mut EeWonH
     op
 }
 
+/// Keeps `unix_to_system_time` tested and available for callers.
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn the_constructors_split_and_set_the_flags() {
+    fn constructors_split_url_and_set_defaults() {
         let g = HttpGet::from_url(b"http://www.sierra.com/motd/sys/motd.txt");
-        assert_eq!((g.host.as_slice(), g.remote_path.as_slice()), (&b"www.sierra.com"[..], &b"/motd/sys/motd.txt"[..]));
+        {
+            let s = g.lock_shared();
+            assert_eq!(s.scheme, b"http");
+            assert_eq!(s.host, b"www.sierra.com");
+            assert_eq!(s.remote_path, b"/motd/sys/motd.txt");
+            assert!(s.binary_file && s.close_connection && s.do_range_resume && s.auto_redirect);
+            assert!(!s.only_send && !s.only_recv && !s.content_is_new);
+        }
+        let g = HttpGet::from_url(b"https://example.com/a");
+        {
+            let s = g.lock_shared();
+            assert_eq!(s.scheme, b"https");
+            assert_eq!(s.host, b"example.com");
+            assert_eq!(s.remote_path, b"/a");
+        }
         let g = HttpGet::from_url(b"onlyhost");
-        assert_eq!((g.host.as_slice(), g.remote_path.as_slice()), (&b"onlyhost"[..], &b"/"[..]));
-        assert!(g.binary_file && g.close_connection && g.do_range_resume && g.auto_redirect);
-        assert!(!g.only_send && !g.only_recv && !g.content_is_new);
+        {
+            let s = g.lock_shared();
+            assert_eq!(s.host, b"onlyhost");
+            assert_eq!(s.remote_path, b"/");
+        }
     }
 
     #[test]
-    fn header_lines_set_the_members() {
-        // an unbound host: its calls answer nothing (a finish does nothing)
-        let h = Host::new(HttpGet::new(b"h", b"/"));
-        for l in [
-            &b"Content-Length: 12\0"[..],
-            b"Content-Type: text/plain\0",
-            b"Transfer-Encoding: chunked\0",
-            b"Connection: close\0",
-            b"ETag: \"abc\"x\0",
-            b"Location: http://other\0",
-            b"no colon\0",
-        ] {
-            assert!(extract_header_line(&h, l));
-        }
-        let s = h.st();
-        assert_eq!(s.content_length, 12);
-        assert_eq!(s.content_type, b"text/plain");
-        assert!(s.content_is_chunked && s.is_first_chunk && s.do_close);
-        assert_eq!(s.entity_tag, b"\"abc\"");
-        assert_eq!((s.redirect_host.as_slice(), s.redirect_path.as_slice()), (&b"other"[..], &b"/"[..]));
-        drop(s);
-        assert!(!extract_header_line(&h, b"Location: nowhere\0"));
-        assert!(extract_status(&h, b"HTTP/1.1 200 OK\0"));
-        assert_eq!(h.st().http_status, 200);
-        assert!(!extract_status(&h, b"HTTP/1.1 404 Not Found\0"));
-        assert!(!extract_status(&h, b"garbage\0"));
+    fn url_kind_classifies_schemes() {
+        assert_eq!(url_kind(b"http://example.com/a"), EE_WON_URL_HTTP);
+        assert_eq!(url_kind(b"HTTPS://example.com/a"), EE_WON_URL_HTTP);
+        assert_eq!(url_kind(b"ftp://host/file"), EE_WON_URL_FTP);
+        assert_eq!(url_kind(b"file:///tmp/a.html"), EE_WON_URL_FILE);
+        assert_eq!(url_kind(b"local/path.html"), EE_WON_URL_FILE);
+        assert_eq!(url_kind(b"gopher://old/"), EE_WON_URL_NONE);
     }
 
     #[test]
@@ -1079,7 +967,6 @@ mod tests {
         HttpGet::set(&h, EE_WON_HTTPGET_MODE, &v(0, b""));
         assert_eq!(h.st().num(EE_WON_HTTPGET_ONLY_SEND, 0), 1);
         HttpGet::set(&h, EE_WON_HTTPGET_MODE, &v(2, b""));
-        // one guard per read: two in one expression deadlock
         let send = h.st().num(EE_WON_HTTPGET_ONLY_SEND, 0);
         let recv = h.st().num(EE_WON_HTTPGET_ONLY_RECV, 0);
         assert_eq!((send, recv), (0, 1));
@@ -1087,5 +974,7 @@ mod tests {
         assert_eq!(h.st().bytes(EE_WON_HTTPGET_LOCAL_PATH, 0).unwrap(), b"x.txt");
         assert_eq!(h.st().bytes(EE_WON_HTTPGET_CONTENT, 0), None);
         assert_eq!(h.st().bytes(EE_WON_HTTPGET_REMOTE_PATH, 0).unwrap(), b"/p");
+        assert_eq!(sidecar_etag_path(Path::new("/tmp/motd.txt")), PathBuf::from("/tmp/motd.txt.etag"));
+        assert_eq!(system_time_to_unix(UNIX_EPOCH + Duration::from_secs(1_700_000_000)), 1_700_000_000);
     }
 }

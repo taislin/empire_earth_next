@@ -22,9 +22,11 @@ use crate::gfx::raster::{
     COMPARE_LESS_EQUAL, STAGE_OP_MODULATE, ZBUFFER_TEST_AND_WRITE, ZBUFFER_TEST_ONLY,
 };
 use crate::gfx::terrain::{cloud_layer, sky_frame};
+use crate::renderer::sky::{ambient_bytes, viewport_pixels, SkyBlend, SkyDraw, SkyLight, SkyMesh, SkyVertex};
+use crate::renderer::textures::TextureId;
 
 /// `kHighlightOpacity` (0x441418): the editor brush's highlight.
-const HIGHLIGHT_OPACITY: f32 = 0.5;
+pub const HIGHLIGHT_OPACITY: f32 = 0.5;
 /// `kEEROTerrainStarU` (0x441428): the star texture's repeat.
 const STAR_U: f32 = 6.0;
 /// `kSkyRearClipping` (0x441b94): the rear clipping distance while the sky is drawn.
@@ -177,7 +179,7 @@ fn create_star_models<R: Raster>(x: &mut R, m: &EeGfxTerrainMedia) {
     x.store_mesh(outer, &quad([a, b, d, e]), &[]);
     x.store_mesh(inner, &quad([d, e, a, b]), &[]);
     let load = sky_texture(x, m, if m.trilinear { MIP_FILTER_LINEAR } else { MIP_FILTER_NONE });
-    let texture = x.load_texture("textures\\stars", &load);
+    let texture = x.load_texture(STAR_TEXTURE_NAME, &load);
     x.model_own_texture(outer, texture);
     x.model_own_texture(inner, texture);
     set(OUTER_STAR, outer);
@@ -200,7 +202,7 @@ fn create_cloud_model<R: Raster>(x: &mut R, m: &EeGfxTerrainMedia) {
         .collect();
     x.store_mesh(cloud, &vertices, &triangles(&CLOUD_INDICES));
     let load = sky_texture(x, m, if m.trilinear { MIP_FILTER_LINEAR } else { MIP_FILTER_NONE });
-    let texture = x.load_texture("textures\\fx_cloudtexture", &load);
+    let texture = x.load_texture(CLOUD_TEXTURE_NAME, &load);
     x.model_own_texture(cloud, texture);
     set(CLOUD, cloud);
     set(CLOUD_TEXTURE, texture);
@@ -329,6 +331,8 @@ pub fn frame<R: Raster>(x: &mut R, f: &EeGfxTerrainFrame) -> EeGfxTerrainFrameOu
 /// The scene's facts and the terrain mesh's draws (the C++'s, over the frame's snapshot).
 pub struct EeGfxTerrainScene {
     pub context: *mut c_void,
+    /// whether the classic path draws the sky (false: the new renderer drew it, render.engine wgpu)
+    pub sky: bool,
     /// `gRenderSnapshot.mIsSpaceMap`, `gDrawClouds`, `gOrthographicView`
     pub space_map: bool,
     pub draw_clouds: bool,
@@ -369,7 +373,9 @@ pub fn render_scene<R: Raster>(x: &mut R, s: &EeGfxTerrainScene) {
     x.lighting(EeGfxLighting::White);
     let rear = x.rear_clipping(SKY_REAR_CLIPPING);
     x.depth_range(1.0, 1.0);
-    if s.space_map {
+    if !s.sky {
+        // the new renderer drew the sky (renderer::sky)
+    } else if s.space_map {
         x.draw_sky(get(OUTER_STAR), false);
         if s.draw_clouds {
             x.set_blending(BLEND_SRC_ALPHA, BLEND_INV_SRC_ALPHA);
@@ -442,6 +448,137 @@ pub fn ee_gfx_ro_terrain_render(mut raster: &crate::gfx::raster::EeGfxRaster, sc
     render_scene(&mut raster, scene);
 }
 
+// ---- the new renderer's sky (docs/progress/renderer-simplification-plan.md R3.1)
+
+/// The names of the sky's textures (the classic loads' names): the clouds' and the stars'.
+pub const CLOUD_TEXTURE_NAME: &str = r"textures\fx_cloudtexture";
+pub const STAR_TEXTURE_NAME: &str = r"textures\stars";
+
+/// A vertex colour's bytes as the classic model stored them (`SetColor`, `SetOpacity`: `lrintf(c * 255)`).
+fn color_bytes(c: EeGfxColor, opacity: f32) -> [u8; 4] {
+    let byte = |v: f32| (v * 255.0).round_ties_even().clamp(0.0, 255.0) as u8;
+    [byte(c.red), byte(c.green), byte(c.blue), byte(opacity)]
+}
+
+fn indices16(indices: &[u32]) -> Vec<u16> {
+    indices.iter().map(|&i| i as u16).collect()
+}
+
+/// The star boxes' 36 indices (`CreateStarModels`: six quads).
+fn star_indices() -> Vec<u16> {
+    (2..0x1au16).step_by(4).flat_map(|j| [j - 2, j - 1, j, j - 2, j, j + 1]).collect()
+}
+
+/// A star box: its 24 points, white and opaque, the texture repeated `STAR_U` times (the inner box's turned half a
+/// repeat).
+fn star_mesh(points: &[Ge3DPoint; 24], inner: bool, texture: Option<TextureId>, blend: SkyBlend) -> SkyMesh {
+    let corners = if inner {
+        [(STAR_U, STAR_U), (0.0, STAR_U), (0.0, 0.0), (STAR_U, 0.0)]
+    } else {
+        [(0.0, 0.0), (STAR_U, 0.0), (STAR_U, STAR_U), (0.0, STAR_U)]
+    };
+    let vertices = points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let (u, v) = corners[i % 4];
+            SkyVertex { position: [p.x, p.y, p.z], color: [255; 4], uv: [u, v] }
+        })
+        .collect();
+    SkyMesh { vertices, indices: star_indices(), texture, blend, light: SkyLight::White }
+}
+
+/// The frame's sky for the new renderer, as the classic `FrameStarting` stores it into the sky models and
+/// `RenderScene` draws them: on a space map the outer star box (and the inner one, blended, when the clouds are
+/// on); else the dome in the time of day's colours (and the cloud layer, blended, when the clouds are on).
+pub fn sky_meshes(
+    f: &EeGfxTerrainFrame,
+    cloud_texture: Option<TextureId>,
+    star_texture: Option<TextureId>,
+) -> Vec<SkyMesh> {
+    let sky = sky_frame(f.time_of_day, &SKY_COLORS, f.size, f.width);
+    if f.space_map {
+        let mut out = vec![star_mesh(&sky.outer_stars, false, star_texture, SkyBlend::Opaque)];
+        if f.media.draw_clouds {
+            out.push(star_mesh(&sky.inner_stars, true, star_texture, SkyBlend::Alpha));
+        }
+        return out;
+    }
+    let dome = SkyMesh {
+        vertices: (0..20)
+            .map(|i| {
+                let p = sky.sky_points[i];
+                SkyVertex { position: [p.x, p.y, p.z], color: color_bytes(sky.sky_colors[i], 1.0), uv: [0.0; 2] }
+            })
+            .collect(),
+        indices: indices16(&SKY_INDICES),
+        texture: None,
+        blend: SkyBlend::Opaque,
+        light: SkyLight::White,
+    };
+    let mut out = vec![dome];
+    if f.media.draw_clouds {
+        let layer = cloud_layer(f.size, f.width, f.cloud_offset);
+        let white = c(1.0, 1.0, 1.0);
+        out.push(SkyMesh {
+            vertices: (0..8)
+                .map(|i| {
+                    let p = layer.points[i];
+                    let opacity = if i < 4 { 0.0 } else { 1.0 };
+                    SkyVertex {
+                        position: [p.x, p.y, p.z],
+                        color: color_bytes(white, opacity),
+                        uv: [layer.coords[i].u, layer.coords[i].v],
+                    }
+                })
+                .collect(),
+            indices: indices16(&CLOUD_INDICES),
+            texture: cloud_texture,
+            blend: SkyBlend::Alpha,
+            light: SkyLight::Cloud,
+        });
+    }
+    out
+}
+
+/// The sky's world-to-clip matrix from the frame's viewport: the view (y and z swapped after the camera's
+/// inverse) and the projection (perspective, or orthographic for the orthographic view) at the sky's rear
+/// clipping distance, as rows.
+pub fn sky_world_to_clip(viewport: &crate::geval::viewport::GeViewport, orthographic: bool) -> [[f32; 4]; 4] {
+    let mut v = *viewport;
+    v.set_rear_clipping_distance(SKY_REAR_CLIPPING);
+    let mut swap = ee_base::math::types::GeTransformation::IDENTITY;
+    swap.m[1][1] = 0.0;
+    swap.m[1][2] = 1.0;
+    swap.m[2][1] = 1.0;
+    swap.m[2][2] = 0.0;
+    let view = swap.compose(&v.camera_inverse).m;
+    let projection = if orthographic { v.orthographic_projection.m } else { v.perspective_projection.m };
+    let mut out = [[0.0f32; 4]; 4];
+    for (r, row) in out.iter_mut().enumerate() {
+        for (k, cell) in row.iter_mut().enumerate() {
+            *cell = (0..4).map(|j| projection[r][j] * view[j][k]).sum();
+        }
+    }
+    out
+}
+
+/// The scene's facts placed on the frame's sky: the camera of `viewport` (the frame's), its view rectangle, and
+/// the white and cloud ambients at the light fade.
+pub fn place_sky(
+    sky: &mut SkyDraw,
+    viewport: &crate::geval::viewport::GeViewport,
+    orthographic: bool,
+    light_fade: f32,
+    cloud: EeGfxColor,
+) {
+    let r = viewport.view_rectangle;
+    sky.world_to_clip = sky_world_to_clip(viewport, orthographic);
+    sky.viewport = viewport_pixels([r.left, r.top, r.right, r.bottom]);
+    sky.white = ambient_bytes([light_fade; 3]);
+    sky.cloud = ambient_bytes([cloud.red * light_fade, cloud.green * light_fade, cloud.blue * light_fade]);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -463,6 +600,7 @@ mod tests {
     fn scene(log: &mut Vec<String>, space: bool, clouds: bool) -> EeGfxTerrainScene {
         EeGfxTerrainScene {
             context: log as *mut Vec<String> as *mut c_void,
+            sky: true,
             space_map: space,
             draw_clouds: clouds,
             orthographic: true,
@@ -564,5 +702,114 @@ mod tests {
         render_scene(&mut x, &s);
         assert_eq!(x.calls.iter().filter(|c| c.starts_with("sky")).count(), 1);
         assert_eq!(log.len(), 6);
+    }
+
+    #[test]
+    fn without_the_classic_sky_the_scene_draws_no_sky_but_keeps_its_states() {
+        let _g = LOCK.lock().unwrap();
+        let mut x = LogRaster { rear: 900.0, ..LogRaster::default() };
+        let mut log = Vec::new();
+        let mut s = scene(&mut log, false, true);
+        s.sky = false;
+        render_scene(&mut x, &s);
+        assert_eq!(x.calls.iter().filter(|c| c.starts_with("sky")).count(), 0);
+        let rear: Vec<_> = x.calls.iter().filter(|c| c.starts_with("rear")).cloned().collect();
+        assert_eq!(rear, ["rear 20000", "rear 900"]);
+        assert_eq!(log, ["host", "highlights 0.5", "host", "host"], "the terrain and its overlays as before");
+    }
+
+    fn points(mesh: &SkyMesh) -> Vec<Ge3DPoint> {
+        mesh.vertices.iter().map(|v| Ge3DPoint { x: v.position[0], y: v.position[1], z: v.position[2] }).collect()
+    }
+
+    fn indices(model: &crate::gfx::raster::LogModel) -> Vec<u16> {
+        model.triangles.iter().flatten().map(|&i| i as u16).collect()
+    }
+
+    #[test]
+    fn the_new_sky_s_meshes_are_the_classic_models_of_the_same_frame() {
+        let _g = LOCK.lock().unwrap();
+        let mut x = LogRaster::default();
+        let m = EeGfxTerrainMedia { mip_levels_to_drop: 0, trilinear: false, draw_clouds: true };
+        create_sky_model(&mut x, &m);
+        let f = EeGfxTerrainFrame {
+            time_of_day: 0.3,
+            size: 100,
+            width: 50,
+            space_map: false,
+            cloud_offset: 1.25,
+            media: m,
+        };
+        frame(&mut x, &f);
+        let image = crate::renderer::textures::Image { width: 1, height: 1, rgba: vec![255; 4] };
+        let cloud_texture = Some(crate::renderer::textures::Textures::default().insert(image, Default::default()));
+        let meshes = sky_meshes(&f, cloud_texture, None);
+        assert_eq!(meshes.len(), 2, "the dome, then the clouds");
+        let (dome, clouds) = (&meshes[0], &meshes[1]);
+        assert_eq!(points(dome), x.model(get(SKY)).points);
+        assert_eq!(dome.indices, indices(x.model(get(SKY))));
+        assert_eq!((dome.blend, dome.light, dome.texture), (SkyBlend::Opaque, SkyLight::White, None));
+        let sky = sky_frame(0.3, &SKY_COLORS, 100, 50);
+        let byte = |v: f32| (v * 255.0).round_ties_even() as u8;
+        assert_eq!(
+            dome.vertices[9].color[..3],
+            [byte(sky.sky_colors[9].red), byte(sky.sky_colors[9].green), byte(sky.sky_colors[9].blue)]
+        );
+        assert_eq!(points(clouds), x.model(get(CLOUD)).points);
+        assert_eq!(clouds.indices, indices(x.model(get(CLOUD))));
+        assert_eq!((clouds.blend, clouds.light, clouds.texture), (SkyBlend::Alpha, SkyLight::Cloud, cloud_texture));
+        let layer = cloud_layer(100, 50, 1.25);
+        assert_eq!(clouds.vertices[6].uv, [layer.coords[6].u, layer.coords[6].v]);
+        let alphas: Vec<u8> = clouds.vertices.iter().map(|v| v.color[3]).collect();
+        assert_eq!(alphas, [0, 0, 0, 0, 255, 255, 255, 255], "the outer square transparent, the inner opaque");
+
+        let no_clouds = EeGfxTerrainFrame { media: EeGfxTerrainMedia { draw_clouds: false, ..m }, ..f };
+        assert_eq!(sky_meshes(&no_clouds, cloud_texture, None).len(), 1);
+
+        let space = EeGfxTerrainFrame { space_map: true, ..f };
+        frame(&mut x, &space);
+        let stars = sky_meshes(&space, None, cloud_texture);
+        assert_eq!(stars.len(), 2, "the outer star box, then the inner one");
+        assert_eq!(points(&stars[0]), x.model(get(OUTER_STAR)).points);
+        assert_eq!(points(&stars[1]), x.model(get(INNER_STAR)).points);
+        assert_eq!(stars[0].indices, indices(x.model(get(OUTER_STAR))));
+        assert_eq!((stars[0].blend, stars[1].blend), (SkyBlend::Opaque, SkyBlend::Alpha));
+        assert_eq!((stars[0].vertices[1].uv, stars[1].vertices[1].uv), ([STAR_U, 0.0], [0.0, STAR_U]));
+        assert!(stars.iter().all(|s| s.texture == cloud_texture && s.light == SkyLight::White));
+        let space_no_clouds = EeGfxTerrainFrame { media: no_clouds.media, ..space };
+        assert_eq!(sky_meshes(&space_no_clouds, None, None).len(), 1);
+        release_sky_models(&mut x);
+    }
+
+    #[test]
+    fn the_sky_s_matrix_is_the_rasterizer_s_view_and_projection_at_the_sky_s_rear_clipping() {
+        let mut v = crate::geval::viewport::GeViewport::default();
+        v.set_field_of_view(0.8);
+        v.set_view_rectangle(&ee_base::math::types::GeRectangle { left: 0.0, top: 25.0, right: 1382.0, bottom: 782.0 });
+        let mut camera = ee_base::math::types::GeTransformation::IDENTITY;
+        camera.m[0][3] = 40.0;
+        camera.m[1][3] = -30.0;
+        camera.m[2][3] = 90.0;
+        v.set_camera(&camera);
+        v.set_rear_clipping_distance(900.0);
+        let mut far = v;
+        far.set_rear_clipping_distance(SKY_REAR_CLIPPING);
+        let (view, projection) = crate::dx7::raster::view_and_projection(&far, 1);
+        let m = sky_world_to_clip(&v, false);
+        let p = [100.0f32, 250.0, 12.0, 1.0];
+        let apply = |t: &[[f32; 4]; 4], q: [f32; 4]| -> [f32; 4] {
+            std::array::from_fn(|r| (0..4).map(|k| t[r][k] * q[k]).sum())
+        };
+        let want = apply(&projection.m, apply(&view.m, p));
+        let got = apply(&m, p);
+        for i in 0..4 {
+            assert!((want[i] - got[i]).abs() <= 1e-3 * want[i].abs().max(1.0), "{got:?} vs {want:?}");
+        }
+        assert_eq!(v.rear_clipping_distance, 900.0, "the frame's viewport is not changed");
+        let mut sky = SkyDraw::new(Vec::new());
+        place_sky(&mut sky, &v, false, 0.5, c(1.0, 0.5, 0.0));
+        assert_eq!(sky.viewport, [0, 25, 1382, 757]);
+        assert_eq!((sky.white, sky.cloud), ([128, 128, 128], [128, 64, 0]));
+        assert_eq!(sky.world_to_clip, m);
     }
 }

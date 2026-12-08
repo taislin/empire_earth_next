@@ -418,11 +418,16 @@ pub(crate) fn route_call(call: crate::routelogic::EeWonRouteLogicCall, a: isize,
     Some(obj.call(call, a, b))
 }
 
-/// `gLobbyData->mLanLogic->Call(call, 0, 0, c, 0)` (None: the host's).
+/// `gLobbyData->mLanLogic->Call(call, 0, 0, c, 0)` (None: no lobby). The LAN logic's Rust object hangs on its
+/// shell (`gameprv::lan_logic`), not on the logic's `mRust` slot.
 pub(crate) fn lan_call(call: crate::lanobj::EeWonLanCall, c: isize) -> Option<isize> {
-    let p = logic(Logic::Lan)?;
-    let obj = crate::logicshell::made_lan(p)?;
+    let obj = crate::gameprv::lan_logic()?;
     Some(obj.call(call, core::ptr::null_mut(), core::ptr::null_mut(), c, 0))
+}
+
+/// `gLobbyData->mStagingLogic`'s Rust object (None: no lobby).
+pub(crate) fn staging() -> Option<std::sync::Arc<crate::stagingobj::EeWonStaging>> {
+    crate::stagingobj::staging_at(logic(Logic::Staging)? as usize)
 }
 
 /// The staging logic's slot `slot` (`GetMyLobbyGame()`: 0, `GetMyLobbyClient()`: 1; borrowed; None: the host's).

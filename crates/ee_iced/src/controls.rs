@@ -14,6 +14,7 @@ use iced_core::{
     Point, Rectangle, Shell, Size, Vector,
 };
 
+use crate::placed_text::PlacedText;
 use crate::probe::ProbeTag;
 use crate::skin::Rgba;
 
@@ -38,10 +39,13 @@ impl PanelSkin {
     /// Cuts `EEGenericBack.png` (64 x 64, or 2x/4x upscaled multiples) into edges and corners matching `screens::frame`.
     pub fn cut(texture: &Rgba) -> PanelSkin {
         let s = if texture.width >= 64 && texture.width.is_multiple_of(64) { texture.width / 64 } else { 1 };
-        let edge_l = texture.cut(57 * s..64 * s, 0..64 * s);
+        // Cut `56..64` (8 texels wide, including the `x=56` transparent-white neighbor from the 64x64 `EEGenericBack`
+        // texture) and clip to the 7-texel edge rect in `SkinnedPanel::draw`, so hardware linear filtering blends the
+        // `x=57` border with `x=56` identically to the toolkit's full-texture draw at every scale.
+        let edge_l = texture.cut(56 * s..64 * s, 0..64 * s);
         let edge_r = edge_l.flip_h();
-        let edge_b = edge_l.rotate_cw();
-        let edge_t = edge_b.flip_v();
+        let edge_t = edge_l.rotate_ccw();
+        let edge_b = edge_t.flip_v();
 
         let sc_tl = texture.cut(49 * s..56 * s, 0..7 * s);
         let sc_bl = sc_tl.flip_v();
@@ -73,6 +77,7 @@ pub struct SkinnedPanel {
     scale_y: f32,
     width: Length,
     height: Length,
+    clip_bounds: Option<Rectangle>,
 }
 
 impl SkinnedPanel {
@@ -85,7 +90,15 @@ impl SkinnedPanel {
             scale_y,
             width: Length::Fill,
             height: Length::Fill,
+            clip_bounds: None,
         }
+    }
+
+    /// Clips the panel fill, edges, and corners to `bounds` using the toolkit's `screens::frame` cropping rules
+    /// (e.g. when a form's `EEGenericBack` extends past its `dbuiforms.csv` rectangle).
+    pub fn clip_to(mut self, bounds: Rectangle) -> Self {
+        self.clip_bounds = Some(bounds);
+        self
     }
 }
 
@@ -114,62 +127,137 @@ impl<M, R: crate::UiRenderer> Widget<M, iced_core::Theme, R> for SkinnedPanel {
         let x1 = (raw.x + raw.width).round();
         let y1 = (raw.y + raw.height).round();
         let b = Rectangle { x: x0, y: y0, width: (x1 - x0).max(0.0), height: (y1 - y0).max(0.0) };
+        let vis = match self.clip_bounds {
+            Some(c) => match b.intersection(&c) {
+                Some(v) => v,
+                None => return,
+            },
+            None => b,
+        };
+        let Some(vis_vp) = vis.intersection(viewport) else { return };
         let (sx, sy) = (self.scale_x, self.scale_y);
-        let ew = (7.0 * sx).round().max(1.0);
-        let eh = (7.0 * sy).round().max(1.0);
+        let ew = (7.0 * sx).max(1.0);
+        let eh = (7.0 * sy).max(1.0);
 
         // Translucent dark interior matching `EEUIBGenericBackground::DrawBackground` (`frame.rs`)
         if self.fill.a > 0.0 {
             renderer.fill_quad(
-                renderer::Quad { bounds: b, border: Border::default(), ..renderer::Quad::default() },
+                renderer::Quad { bounds: vis_vp, border: Border::default(), ..renderer::Quad::default() },
                 Background::Color(self.fill),
             );
         }
 
-        let mut draw_img = |handle: &image::Handle, rect: Rectangle| {
+        let mut draw_img_clipped = |handle: &image::Handle, rect: Rectangle, clip_rect: Rectangle| {
             if rect.width > 0.0 && rect.height > 0.0 {
-                let picture = image::Image::new(handle.clone()).filter_method(image::FilterMethod::Linear).snap(true);
-                renderer.draw_image(picture, rect, *viewport);
+                if let Some(clip) = clip_rect.intersection(&vis_vp) {
+                    let picture =
+                        image::Image::new(handle.clone()).filter_method(image::FilterMethod::Linear).snap(false);
+                    renderer.with_layer(clip, |renderer| {
+                        renderer.draw_image(picture, rect, clip);
+                    });
+                }
             }
         };
 
-        // Four edges
-        draw_img(
+        // Four edges (8-texel sprites with the `x=56` neighbor extended 1 texel outside and clipped to the 7-texel bar).
+        // When clipped by `vis`, right (`FRAME_FLIP_H`) and bottom (`FRAME_FLIP_V`) edges shift inward by the cropped
+        // span to match `screens::frame::edge` (which computes UVs on the clipped destination before flipping).
+        let tx = ew / 7.0;
+        let ty = eh / 7.0;
+        let inner_h = (b.height - 2.0 * eh).max(0.0);
+        let inner_w = (b.width - 2.0 * ew).max(0.0);
+        let left_bar = Rectangle { x: b.x, y: b.y + eh, width: ew, height: inner_h };
+        draw_img_clipped(
             &self.skin.edge_left,
-            Rectangle { x: b.x, y: b.y + eh, width: ew, height: (b.height - 2.0 * eh).max(0.0) },
+            Rectangle { x: b.x - tx, y: b.y + eh, width: ew + tx, height: inner_h },
+            left_bar,
         );
-        draw_img(
-            &self.skin.edge_right,
-            Rectangle { x: b.x + b.width - ew, y: b.y + eh, width: ew, height: (b.height - 2.0 * eh).max(0.0) },
-        );
-        draw_img(
+        let right_bar = Rectangle { x: b.x + b.width - ew, y: b.y + eh, width: ew, height: inner_h };
+        if let Some(rc) = right_bar.intersection(&vis) {
+            let right_crop = ((b.x + b.width) - (rc.x + rc.width)).max(0.0);
+            draw_img_clipped(
+                &self.skin.edge_right,
+                Rectangle { x: b.x + b.width - ew - right_crop, y: b.y + eh, width: ew + tx, height: inner_h },
+                rc,
+            );
+        }
+        let top_bar = Rectangle { x: b.x + ew, y: b.y, width: inner_w, height: eh };
+        draw_img_clipped(
             &self.skin.edge_top,
-            Rectangle { x: b.x + ew, y: b.y, width: (b.width - 2.0 * ew).max(0.0), height: eh },
+            Rectangle { x: b.x + ew, y: b.y, width: inner_w, height: eh + ty },
+            top_bar,
         );
-        draw_img(
-            &self.skin.edge_bottom,
-            Rectangle { x: b.x + ew, y: b.y + b.height - eh, width: (b.width - 2.0 * ew).max(0.0), height: eh },
-        );
+        let bottom_bar = Rectangle { x: b.x + ew, y: b.y + b.height - eh, width: inner_w, height: eh };
+        if let Some(bc) = bottom_bar.intersection(&vis) {
+            let bottom_crop = ((b.y + b.height) - (bc.y + bc.height)).max(0.0);
+            draw_img_clipped(
+                &self.skin.edge_bottom,
+                Rectangle { x: b.x + ew, y: b.y + b.height - eh - ty - bottom_crop, width: inner_w, height: eh + ty },
+                bc,
+            );
+        }
+
+        let mut draw_corner = |handle: &image::Handle, corner_rect: Rectangle, flip_h: bool, flip_v: bool| {
+            if let Some(cc) = corner_rect.intersection(&vis) {
+                let dx = if flip_h { ((corner_rect.x + corner_rect.width) - (cc.x + cc.width)).max(0.0) } else { 0.0 };
+                let dy =
+                    if flip_v { ((corner_rect.y + corner_rect.height) - (cc.y + cc.height)).max(0.0) } else { 0.0 };
+                draw_img_clipped(
+                    handle,
+                    Rectangle {
+                        x: corner_rect.x - dx,
+                        y: corner_rect.y - dy,
+                        width: corner_rect.width,
+                        height: corner_rect.height,
+                    },
+                    cc,
+                );
+            }
+        };
 
         // Four corners
         if self.ornate {
-            let cw = (28.0 * sx).round().max(1.0);
-            let ch = (38.0 * sy).round().max(1.0);
-            draw_img(&self.skin.large_corners[0], Rectangle { x: b.x, y: b.y, width: cw, height: ch });
-            draw_img(&self.skin.large_corners[1], Rectangle { x: b.x, y: b.y + b.height - ch, width: cw, height: ch });
-            draw_img(
+            let cw = (28.0 * sx).max(1.0);
+            let ch = (38.0 * sy).max(1.0);
+            draw_corner(&self.skin.large_corners[0], Rectangle { x: b.x, y: b.y, width: cw, height: ch }, false, false);
+            draw_corner(
+                &self.skin.large_corners[1],
+                Rectangle { x: b.x, y: b.y + b.height - ch, width: cw, height: ch },
+                false,
+                true,
+            );
+            draw_corner(
                 &self.skin.large_corners[2],
                 Rectangle { x: b.x + b.width - cw, y: b.y + b.height - ch, width: cw, height: ch },
+                true,
+                true,
             );
-            draw_img(&self.skin.large_corners[3], Rectangle { x: b.x + b.width - cw, y: b.y, width: cw, height: ch });
+            draw_corner(
+                &self.skin.large_corners[3],
+                Rectangle { x: b.x + b.width - cw, y: b.y, width: cw, height: ch },
+                true,
+                false,
+            );
         } else {
-            draw_img(&self.skin.small_corners[0], Rectangle { x: b.x, y: b.y, width: ew, height: eh });
-            draw_img(&self.skin.small_corners[1], Rectangle { x: b.x, y: b.y + b.height - eh, width: ew, height: eh });
-            draw_img(
+            draw_corner(&self.skin.small_corners[0], Rectangle { x: b.x, y: b.y, width: ew, height: eh }, false, false);
+            draw_corner(
+                &self.skin.small_corners[1],
+                Rectangle { x: b.x, y: b.y + b.height - eh, width: ew, height: eh },
+                false,
+                true,
+            );
+            draw_corner(
                 &self.skin.small_corners[2],
                 Rectangle { x: b.x + b.width - ew, y: b.y + b.height - eh, width: ew, height: eh },
+                true,
+                true,
             );
-            draw_img(&self.skin.small_corners[3], Rectangle { x: b.x + b.width - ew, y: b.y, width: ew, height: eh });
+            draw_corner(
+                &self.skin.small_corners[3],
+                Rectangle { x: b.x + b.width - ew, y: b.y, width: ew, height: eh },
+                true,
+                false,
+            );
         }
     }
 }
@@ -210,6 +298,7 @@ pub struct SkinnedToggle<'a, M> {
     skin: ToggleSkin,
     key: &'static str,
     label: String,
+    placed: Option<PlacedText>,
     checked: bool,
     on_press: Option<M>,
     on_hover: Option<Box<dyn Fn(bool) -> M + 'a>>,
@@ -217,7 +306,14 @@ pub struct SkinnedToggle<'a, M> {
 
 impl<'a, M: Clone> SkinnedToggle<'a, M> {
     pub fn new(skin: ToggleSkin, key: &'static str, label: impl Into<String>, checked: bool) -> Self {
-        SkinnedToggle { skin, key, label: label.into(), checked, on_press: None, on_hover: None }
+        SkinnedToggle { skin, key, label: label.into(), placed: None, checked, on_press: None, on_hover: None }
+    }
+
+    /// The label laid out by the caller (glyphs relative to the control's top left; the toolkit's check box and
+    /// radio button label), drawn instead of the skin's text in the label's colour (the focus colour on hover).
+    pub fn placed_label(mut self, placed: impl Into<Option<PlacedText>>) -> Self {
+        self.placed = placed.into();
+        self
     }
 
     pub fn on_press(mut self, message: M) -> Self {
@@ -328,16 +424,19 @@ impl<M: Clone, R: crate::UiRenderer> Widget<M, iced_core::Theme, R> for SkinnedT
         let icon_dim = self.skin.icon_size.min(b.height).round().max(1.0);
         let icon_rect = Rectangle {
             x: b.x.round(),
-            y: (b.y + (b.height - icon_dim) * 0.5).round(),
+            y: (b.y + (b.height - icon_dim) * 0.5).floor(),
             width: icon_dim,
             height: icon_dim,
         };
-        let picture = image::Image::new(icon.clone()).filter_method(image::FilterMethod::Linear).snap(true);
+        let picture = image::Image::new(icon.clone()).filter_method(image::FilterMethod::Linear).snap(false);
         renderer.draw_image(picture, icon_rect, *viewport);
 
-        if !self.label.is_empty() {
-            let color =
-                if state.hovered && self.on_press.is_some() { self.skin.focus_color } else { self.skin.text_color };
+        let hover = state.hovered && self.on_press.is_some();
+        if let Some(placed) = &self.placed {
+            let color = if hover { self.skin.focus_color } else { placed.color() };
+            placed.draw_at(renderer, Point::new(b.x.round(), b.y.round()), color, *viewport);
+        } else if !self.label.is_empty() {
+            let color = if hover { self.skin.focus_color } else { self.skin.text_color };
             let text_x = icon_rect.x + icon_rect.width + self.skin.gap;
             let text_w = (b.x + b.width - text_x).max(0.0);
             text::Renderer::fill_text(
@@ -414,6 +513,56 @@ pub fn draw_bevel_border<R: crate::UiRenderer>(renderer: &mut R, bounds: Rectang
     );
 }
 
+/// A solid/translucent rectangle framed with a toolkit-style 3D bevel border (`UIControl::DrawBorder`).
+#[derive(Clone, Copy, Debug)]
+pub struct BevelRect {
+    background: Color,
+    thickness: f32,
+    raised: bool,
+}
+
+impl BevelRect {
+    pub fn new(background: Color, thickness: f32, raised: bool) -> Self {
+        BevelRect { background, thickness, raised }
+    }
+}
+
+impl<M, R: crate::UiRenderer> Widget<M, iced_core::Theme, R> for BevelRect {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn layout(&mut self, _tree: &mut Tree, _renderer: &R, limits: &layout::Limits) -> layout::Node {
+        layout::Node::new(limits.resolve(Length::Fill, Length::Fill, Size::ZERO))
+    }
+
+    fn draw(
+        &self,
+        _tree: &Tree,
+        renderer: &mut R,
+        _theme: &iced_core::Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+    ) {
+        let b = snap_rect(layout.bounds());
+        if self.background.a > 0.0 {
+            renderer.fill_quad(
+                renderer::Quad { bounds: b, border: Border::default(), ..renderer::Quad::default() },
+                Background::Color(self.background),
+            );
+        }
+        draw_bevel_border(renderer, b, self.thickness, self.raised);
+    }
+}
+
+impl<'a, M: 'a, R: crate::UiRenderer + 'a> From<BevelRect> for Element<'a, M, iced_core::Theme, R> {
+    fn from(rect: BevelRect) -> Self {
+        Element::new(rect)
+    }
+}
+
 /// Look of a framed dark translucent button (`UIButton` without texture).
 #[derive(Clone, Debug)]
 pub struct FlatButtonSkin {
@@ -437,6 +586,7 @@ pub struct FlatButton<'a, M> {
     skin: FlatButtonSkin,
     key: &'static str,
     label: String,
+    placed: Option<PlacedText>,
     focused: bool,
     on_press: Option<M>,
     on_hover: Option<Box<dyn Fn(bool) -> M + 'a>>,
@@ -444,7 +594,14 @@ pub struct FlatButton<'a, M> {
 
 impl<'a, M: Clone> FlatButton<'a, M> {
     pub fn new(skin: FlatButtonSkin, key: &'static str, label: impl Into<String>) -> Self {
-        FlatButton { skin, key, label: label.into(), focused: false, on_press: None, on_hover: None }
+        FlatButton { skin, key, label: label.into(), placed: None, focused: false, on_press: None, on_hover: None }
+    }
+
+    /// The label laid out by the caller (glyphs relative to the button's top left; the toolkit's button text), drawn
+    /// instead of the skin's centred text (a pixel down and right while pressed, as the toolkit's).
+    pub fn placed_label(mut self, placed: impl Into<Option<PlacedText>>) -> Self {
+        self.placed = placed.into();
+        self
     }
 
     /// Highlights the button with a keyboard focus ring (`mFocusedLine*`) and enables Enter/Space activation.
@@ -584,6 +741,11 @@ impl<M: Clone, R: crate::UiRenderer> Widget<M, iced_core::Theme, R> for FlatButt
             self.skin.text_color
         };
         let nudge = if pressed { 1.0 } else { 0.0 };
+        if let Some(placed) = &self.placed {
+            let color = if color == self.skin.text_color { placed.color() } else { color };
+            placed.draw_at(renderer, Point::new(b.x + nudge, b.y + nudge), color, *viewport);
+            return;
+        }
         text::Renderer::fill_text(
             renderer,
             text::Text {
@@ -775,15 +937,15 @@ impl<M, R: crate::UiRenderer> Widget<M, iced_core::Theme, R> for SkinnedSlider<'
         draw_bevel_border(renderer, b, 2.0, false);
         let span = (self.max - self.min).max(1) as f32;
         let t = ((self.value - self.min) as f32 / span).clamp(0.0, 1.0);
-        let thumb_dim = (b.height - 2.0).max(4.0).min(b.width).round();
-        let travel = (b.width - thumb_dim - 2.0).max(0.0);
+        let thumb_dim = b.height.max(4.0).min(b.width).round();
+        let travel = (b.width - thumb_dim).max(0.0);
         let thumb_rect = Rectangle {
-            x: (b.x + 1.0 + t * travel).round(),
+            x: (b.x + t * travel).round(),
             y: (b.y + (b.height - thumb_dim) * 0.5).round(),
             width: thumb_dim,
             height: thumb_dim,
         };
-        let picture = image::Image::new(self.skin.thumb.clone()).filter_method(image::FilterMethod::Linear).snap(true);
+        let picture = image::Image::new(self.skin.thumb.clone()).filter_method(image::FilterMethod::Linear).snap(false);
         renderer.draw_image(picture, thumb_rect, *viewport);
     }
 }
@@ -826,6 +988,7 @@ pub struct SkinnedCombo<'a, M> {
     key: &'static str,
     options: Vec<String>,
     selected: usize,
+    placed: Option<PlacedText>,
     on_select: Box<dyn Fn(usize) -> M + 'a>,
     on_hover: Option<Box<dyn Fn(bool) -> M + 'a>>,
 }
@@ -838,7 +1001,14 @@ impl<'a, M> SkinnedCombo<'a, M> {
         selected: usize,
         on_select: impl Fn(usize) -> M + 'a,
     ) -> Self {
-        SkinnedCombo { skin, key, options, selected, on_select: Box::new(on_select), on_hover: None }
+        SkinnedCombo { skin, key, options, selected, placed: None, on_select: Box::new(on_select), on_hover: None }
+    }
+
+    /// The selected line laid out by the caller (glyphs relative to the combo box's top left; the toolkit's text
+    /// box label), drawn instead of the skin's text.
+    pub fn placed_label(mut self, placed: impl Into<Option<PlacedText>>) -> Self {
+        self.placed = placed.into();
+        self
     }
 
     pub fn on_hover(mut self, hover: impl Fn(bool) -> M + 'a) -> Self {
@@ -943,28 +1113,33 @@ impl<M, R: crate::UiRenderer> Widget<M, iced_core::Theme, R> for SkinnedCombo<'_
 
         let text_color = if state.hovered { self.skin.focus_color } else { self.skin.text_color };
         let pad_x = 4.0;
-        text::Renderer::fill_text(
-            renderer,
-            text::Text {
-                content: self.current_label().to_owned(),
-                bounds: Size::new((box_w - pad_x * 2.0).max(0.0), b.height),
-                size: Pixels(self.skin.text_size),
-                line_height: text::LineHeight::default(),
-                font: self.skin.font,
-                align_x: text::Alignment::Left,
-                align_y: alignment::Vertical::Center,
-                shaping: text::Shaping::Advanced,
-                wrapping: text::Wrapping::None,
-            },
-            Point::new(b.x + pad_x, b.center_y()),
-            text_color,
-            *viewport,
-        );
+        if let Some(placed) = &self.placed {
+            let color = if state.hovered { self.skin.focus_color } else { placed.color() };
+            placed.draw_at(renderer, b.position(), color, *viewport);
+        } else {
+            text::Renderer::fill_text(
+                renderer,
+                text::Text {
+                    content: self.current_label().to_owned(),
+                    bounds: Size::new((box_w - pad_x * 2.0).max(0.0), b.height),
+                    size: Pixels(self.skin.text_size),
+                    line_height: text::LineHeight::default(),
+                    font: self.skin.font,
+                    align_x: text::Alignment::Left,
+                    align_y: alignment::Vertical::Center,
+                    shaping: text::Shaping::Advanced,
+                    wrapping: text::Wrapping::None,
+                },
+                Point::new(b.x + pad_x, b.center_y()),
+                text_color,
+                *viewport,
+            );
+        }
 
         // Down arrow sprite on the right
         let arrow_rect = Rectangle { x: (b.x + box_w).round(), y: b.y.round(), width: arrow_dim, height: arrow_dim };
         let handle = if state.open { &self.skin.arrow_pressed } else { &self.skin.arrow };
-        let picture = image::Image::new(handle.clone()).filter_method(image::FilterMethod::Linear).snap(true);
+        let picture = image::Image::new(handle.clone()).filter_method(image::FilterMethod::Linear).snap(false);
         renderer.draw_image(picture, arrow_rect, *viewport);
     }
 

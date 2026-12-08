@@ -41,6 +41,29 @@ pub(crate) trait IconBarFfi {
 }
 
 #[cfg(not(test))]
+fn record_icon_bar(state: &crate::screens::icon_bar::IconBar) {
+    let buttons = if !state.copied_buttons.is_empty() { &state.copied_buttons } else { &state.buttons };
+    let health = if !state.copied_health.is_empty() { &state.copied_health } else { &state.health };
+    let select_icons =
+        if !state.copied_select_icons.is_empty() { &state.copied_select_icons } else { &state.select_icons };
+    let icon = if state.copied_icon.right > state.copied_icon.left { state.copied_icon } else { state.icon };
+    let spacing = if state.copied_spacing > 0.0 { state.copied_spacing } else { state.spacing };
+    let mut slots = Vec::with_capacity(buttons.len().min(35));
+    for (i, &btn) in buttons.iter().enumerate().take(35) {
+        let btn_id = crate::screens::uit_direct::mg_object_id(btn as usize) as i32;
+        let hp = health.get(i).copied().unwrap_or(1.0).clamp(0.0, 1.0);
+        let marked = select_icons.iter().any(|&s| s as usize == i);
+        slots.push(crate::iced_ui::hud::LiveUnitIcon { button_id: btn_id, health: hp, marked });
+    }
+    crate::iced_ui::set_hud_icon_bar_snapshot(crate::iced_ui::hud::UnitIconBarSnapshot {
+        icon_w: (icon.right - icon.left).max(0.0),
+        icon_h: (icon.bottom - icon.top).max(0.0),
+        spacing: spacing.clamp(0.05, 1.0),
+        slots,
+    });
+}
+
+#[cfg(not(test))]
 pub(crate) struct Ffi;
 
 #[cfg(not(test))]
@@ -53,18 +76,24 @@ impl IconBarFfi for Ffi {
     fn call(&self, op: IconBarOp, state: &mut Self::State, ctl: Cpp) -> i64 {
         use crate::screens::icon_bar_ffi;
         match op {
-            IconBarOp::CopyData => icon_bar_ffi::copy_data(state, ctl),
+            IconBarOp::CopyData => {
+                let r = icon_bar_ffi::copy_data(state, ctl);
+                record_icon_bar(state);
+                r
+            }
             IconBarOp::Draw => icon_bar_ffi::draw(state, ctl),
             IconBarOp::MouseLUp => icon_bar_ffi::mouse_l_up(state, ctl),
             IconBarOp::MouseRUp => icon_bar_ffi::mouse_r_up(state, ctl),
             IconBarOp::MouseMove => icon_bar_ffi::mouse_move(state, ctl),
             IconBarOp::Update => {
                 icon_bar_ffi::update(state, ctl);
+                record_icon_bar(state);
                 0
             }
         }
     }
     fn free(&self, state: Self::State, ctl: Cpp) {
+        crate::iced_ui::clear_hud_icon_bar_snapshot();
         crate::screens::icon_bar_ffi::free(state, ctl);
     }
 }

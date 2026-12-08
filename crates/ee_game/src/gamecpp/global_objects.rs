@@ -282,7 +282,7 @@ macro_rules! pref {
 macro_rules! ee_refs {
     ($($name:ident = $object:ident + $offset:expr, $path:literal;)*) => {
         $(
-            pub static $name: EeRef = EeRef(unsafe { $object.as_mut_ptr().add($offset) });
+            pub static $name: EeRef = EeRef($object.as_mut_ptr().wrapping_add($offset));
         )*
         /// The references: name, object, offset, and the member's path in build/clang/layout.json.
         #[cfg(test)]
@@ -351,7 +351,7 @@ pub fn settings() -> *mut EeAppSettingsFields {
 /// are references into them, so a Rust read or write here is the C++ global's.
 pub fn with_pref<R>(f: impl FnOnce(&mut EeAppSettingsFields) -> R) -> R {
     // SAFETY: gGamePreferences' storage lives as long as the program; C++ and Rust use it on the same threads as before
-    f(unsafe { &mut *settings() })
+    f(super::records::at_head_mut(settings() as usize, 0))
 }
 
 /// `EEGamePreferences::mSettings`.
@@ -423,89 +423,91 @@ pub(crate) unsafe fn new_game_options_copy(other: usize) -> usize {
 ///
 /// # Safety
 /// `ptr` was returned by [`new_game_options_copy`] (or 0) and is not used again.
-pub(crate) unsafe fn delete_game_options(ptr: usize) {
+pub(crate) fn delete_game_options(ptr: usize) {
     if ptr == 0 {
         return;
     }
-    let mut opts = Box::from_raw(ptr as *mut GameOptionsM);
-    let lock = opts.mLock.cast::<ee_base::ts::EeTsLock>();
-    if !lock.is_null() {
-        Box::from_raw(lock).destroy(&ee_base::ts::PlatHost);
+    let mut opts = super::take_boxed::<GameOptionsM>(ptr);
+    let lock = opts.mLock as usize;
+    if lock != 0 {
+        super::take_boxed::<ee_base::ts::EeTsLock>(lock).destroy(&ee_base::ts::PlatHost);
     }
-    opts.mCampaignName.free();
-    opts.mScenarioName.free();
-    opts.mMapType.free();
-    opts.mMapName.free();
+    super::wstr::free_wide(&mut opts.mCampaignName);
+    super::wstr::free_wide(&mut opts.mScenarioName);
+    super::wstr::free_wide(&mut opts.mMapType);
+    super::wstr::free_wide(&mut opts.mMapName);
     for slot in &mut opts.mPlayers {
-        slot.mName.free();
+        super::wstr::free_wide(&mut slot.mName);
     }
 }
 
 /// Initializes an `EEGameOptions` in place (was `EEGameOptions::EEGameOptions`).
 #[cfg(not(test))]
-unsafe fn init_game_options(o: *mut GameOptionsM) {
-    for slot in &mut (*o).mPlayers {
+fn init_game_options(o: &mut GameOptionsM) {
+    for slot in &mut o.mPlayers {
         slot.base = crate::app::game_options::player_default();
         slot.mName = UWideStringM::new();
     }
-    (*o).mCampaignName = UWideStringM::new();
-    (*o).mScenarioName = UWideStringM::new();
-    (*o).mMapType = UWideStringM::new();
-    (*o).mMapName = UWideStringM::new();
-    (*o).mLock = core::ptr::null_mut();
-    crate::gamecpp::options::ee_gamecpp_options_init(o.cast());
+    o.mCampaignName = UWideStringM::new();
+    o.mScenarioName = UWideStringM::new();
+    o.mMapType = UWideStringM::new();
+    o.mMapName = UWideStringM::new();
+    o.mLock = core::ptr::null_mut();
+    crate::gamecpp::options::ee_gamecpp_options_init((o as *mut GameOptionsM).cast());
 }
 
 /// Initializes an `EEGameSettings` in place (was `EEGameSettings::EEGameSettings`).
 #[cfg(not(test))]
-unsafe fn init_game_settings(s: *mut GameSettingsM) {
-    init_game_options(addr_of_mut!((*s).mGameOptions));
-    (*s).mHostGameName = UWideStringM::new();
-    (*s).mLoadGameName = UWideStringM::new();
-    (*s).mLastQuickSave = UWideStringM::new();
-    (*s).mLastAutoSave = UWideStringM::new();
-    (*s).mPlayerName = UWideStringM::new();
-    (*s).mSierraUserID = UWideStringM::new();
-    (*s).mSierraGameName = UWideStringM::new();
-    (*s).mRasterizerName = UStringM::new();
-    (*s).mInstalledFromVolume = UStringM::new();
-    (*s).mInstalledFromDirectory = UStringM::new();
-    (*s).mLastGameFile = UStringM::new();
-    (*s).mLastScenarioFile = UStringM::new();
-    (*s).mWonNetPassword = UStringM::new();
-    crate::app::settings_ffi::ee_app_settings_default(&mut (*s).base);
-    (*s).mRasterizerName.assign_str("Direct3D");
+fn init_game_settings(s: &mut GameSettingsM) {
+    init_game_options(&mut s.mGameOptions);
+    s.mHostGameName = UWideStringM::new();
+    s.mLoadGameName = UWideStringM::new();
+    s.mLastQuickSave = UWideStringM::new();
+    s.mLastAutoSave = UWideStringM::new();
+    s.mPlayerName = UWideStringM::new();
+    s.mSierraUserID = UWideStringM::new();
+    s.mSierraGameName = UWideStringM::new();
+    s.mRasterizerName = UStringM::new();
+    s.mInstalledFromVolume = UStringM::new();
+    s.mInstalledFromDirectory = UStringM::new();
+    s.mLastGameFile = UStringM::new();
+    s.mLastScenarioFile = UStringM::new();
+    s.mWonNetPassword = UStringM::new();
+    // SAFETY: `s.base` is valid for initialization.
+    unsafe { crate::app::settings_ffi::ee_app_settings_default(&mut s.base) };
+    s.mRasterizerName.assign_str("Direct3D");
 }
 
 /// Constructs all Rust-owned global objects in original link order (was `EE_CONSTRUCT_GLOBAL` in Empire Earth.cpp).
 /// Called once at startup from `ee_rust_init`.
 #[cfg(not(test))]
 pub(crate) unsafe fn init_globals() {
-    unsafe fn init_us(slot: *mut u8, s: &core::ffi::CStr) {
-        *slot.cast::<EeUStringObj>() = EeUStringObj::from_bytes(s.to_bytes());
+    fn init_us(slot: *mut u8, s: &core::ffi::CStr) {
+        *crate::gamecpp::records::at_head_mut::<EeUStringObj>(slot as usize, 0) =
+            EeUStringObj::from_bytes(s.to_bytes());
     }
-    unsafe fn init_uws(slot: *mut u8, s: Option<&core::ffi::CStr>) {
-        *slot.cast::<EeUWideStringObj>() = match s {
+    fn init_uws(slot: *mut u8, s: Option<&core::ffi::CStr>) {
+        *crate::gamecpp::records::at_head_mut::<EeUWideStringObj>(slot as usize, 0) = match s {
             Some(t) => EeUWideStringObj::from_bytes(t.to_bytes()),
             None => EeUWideStringObj::new(),
         };
     }
     init_uws(gGameVersion.as_mut_ptr().cast(), Some(c"2002.8.17.v1.00"));
-    init_game_settings(core::ptr::with_exposed_provenance_mut(default_settings()));
+    init_game_settings(crate::gamecpp::records::at_head_mut(default_settings(), 0));
     init_uws(gU530BC8.as_mut_ptr().cast(), None);
     init_us(gSavedGameExtension.as_mut_ptr().cast(), c".ees");
     init_us(gScenarioExtension.as_mut_ptr().cast(), c".scn");
     init_us(gU530B88.as_mut_ptr().cast(), c".ssa");
     init_us(gCampaignExtension.as_mut_ptr().cast(), c".ssa");
-    init_game_settings(gGamePreferences.as_mut_ptr().cast());
+    init_game_settings(crate::gamecpp::records::ref_mut(gGamePreferences.as_mut_ptr().cast()));
 
     let w = gWorld.as_mut_ptr().cast::<WorldM>();
     (*w).mUnits = core::ptr::null_mut();
-    init_game_options(addr_of_mut!((*w).mGameOptions));
-    init_game_options(addr_of_mut!((*w).mLobbyOptions));
+    init_game_options(crate::gamecpp::records::ref_mut(addr_of_mut!((*w).mGameOptions)));
+    init_game_options(crate::gamecpp::records::ref_mut(addr_of_mut!((*w).mLobbyOptions)));
     let cam = addr_of_mut!((*w).mCameraControl);
     crate::gamecpp::camera_io::ee_gamecpp_camera_new(cam.cast(), cam);
-    crate::rts::world::ffi::ee_rts_world_construct(w.cast());
+    crate::rts::world::ffi::construct_direct(w as usize);
     crate::gamecpp::world::ee_gamecpp_world_init(w.cast());
 
     let pm = gPathManager.as_mut_ptr().cast::<PathManagerM>();
@@ -517,7 +519,7 @@ pub(crate) unsafe fn init_globals() {
     ee_sim::astar::world_view::ee_astar_world_view_set_manager(addr_of_mut!((*cm).mRecord));
 
     let st = gGameState.as_mut_ptr().cast::<GameStateM>();
-    init_game_options(addr_of_mut!((*st).mGameOptions));
+    init_game_options(crate::gamecpp::records::ref_mut(addr_of_mut!((*st).mGameOptions)));
     (*st).mChecksum = Box::into_raw(Box::new(ee_base::error::checksum::EeErrorChecksum::new(true)));
     crate::gamecpp::state::ee_gamecpp_state_init(st.cast());
 

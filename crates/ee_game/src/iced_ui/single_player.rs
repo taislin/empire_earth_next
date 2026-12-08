@@ -32,21 +32,21 @@ const BUTTONS: [Button; 6] = [
         label: 7058,
         help: 8583,
         event: EE_SCREENS_SP_RANDOM_MAP,
-        rect: [550.0, 102.0, 950.0, 185.0],
+        rect: [550.0, 102.0, 950.0, 186.0],
     },
     Button {
         key: "campaign",
         label: 7056,
         help: 8584,
         event: EE_SCREENS_SP_CAMPAIGN,
-        rect: [550.0, 205.0, 950.0, 288.0],
+        rect: [550.0, 205.0, 950.0, 289.0],
     },
     Button {
         key: "scenario",
         label: 7082,
         help: 8586,
         event: EE_SCREENS_SP_CIV_CAMPAIGN,
-        rect: [550.0, 308.0, 950.0, 391.0],
+        rect: [550.0, 308.0, 950.0, 392.0],
     },
     Button {
         key: "load_game",
@@ -60,9 +60,9 @@ const BUTTONS: [Button; 6] = [
         label: 7062,
         help: 8587,
         event: EE_SCREENS_PC_LEARNING,
-        rect: [550.0, 515.0, 950.0, 598.0],
+        rect: [550.0, 514.0, 950.0, 598.0],
     },
-    Button { key: "back", label: 7061, help: 8576, event: EE_SCREENS_SP_MAIN_MENU, rect: [550.0, 618.0, 950.0, 701.0] },
+    Button { key: "back", label: 7061, help: 8576, event: EE_SCREENS_SP_MAIN_MENU, rect: [550.0, 617.0, 950.0, 701.0] },
 ];
 
 /// String ids for the non-button labels (`single_player_menu_title`, `sp_player_name_label`).
@@ -123,6 +123,12 @@ pub struct Assets {
 }
 
 impl Assets {
+    /// The pictures the overlay uploads before the screen's first frame (the full-screen background: iced_wgpu
+    /// would upload it on a worker and draw nothing in its place for a few frames).
+    pub fn preload_images(&self) -> Vec<iced_core::image::Handle> {
+        vec![self.background.clone()]
+    }
+
     /// Pictures for unit tests (the retail textures are not in git).
     #[cfg(test)]
     pub(crate) fn synthetic() -> Assets {
@@ -150,6 +156,11 @@ fn button_rect(b: &Button, size: Size) -> Rectangle {
 }
 
 impl SinglePlayer {
+    /// The screen's pictures to upload before its first frame ([`Assets::preload_images`]).
+    pub fn preload_images(&self) -> Vec<iced_core::image::Handle> {
+        self.assets.preload_images()
+    }
+
     pub fn new(assets: Assets, texts: Texts) -> SinglePlayer {
         let player_name = texts.player_name.clone();
         SinglePlayer { assets, texts, player_name, help: None }
@@ -193,7 +204,7 @@ impl SinglePlayer {
             .into()];
 
         // Title (`single_player_menu_title`, `times_new_roman36_bold`)
-        let title_rect = theme::scale_rect([312.3, 20.0, 711.7, 63.1], size);
+        let title_rect = theme::scale_rect([312.0, 17.0, 712.0, 61.0], size);
         let title = container(
             text(self.texts.title.clone())
                 .size(36.0 * sy)
@@ -210,22 +221,26 @@ impl SinglePlayer {
             Length::Fixed(title_rect.height),
         ));
 
-        // Six gold buttons in toolkit control order (controls 1..=6)
+        // Six gold buttons in toolkit control order (controls 1..=6, `tahoma_22_bold`)
         let mut skin = self.assets.skin.clone();
-        skin.text_size = 20.0 * sy;
+        skin.text_size = 22.0 * sy;
         for (n, b) in BUTTONS.iter().enumerate() {
             let label = self.texts.labels.get(n).cloned().unwrap_or_default();
             let r = button_rect(b, size);
-            let button = SkinnedButton::new(skin.clone(), b.key, label)
+            let mut btn_skin = skin.clone();
+            if n == 0 && self.help.is_none() {
+                btn_skin.text_color = btn_skin.focus_color;
+            }
+            let button = SkinnedButton::new(btn_skin, b.key, label)
                 .on_press(Message::Press(b.event))
                 .on_hover(move |over| Message::Hover(n, over));
             layers.push(theme::place(button, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height)));
         }
 
-        // Player Name label (`sp_player_name_label`, control 7)
-        let label_rect = theme::scale_rect([220.0, 125.0, 519.0, 144.0], size);
+        // Player Name label (`sp_player_name_label`, control 7, `tahoma_16_bold`)
+        let label_rect = theme::scale_rect([220.0, 125.0, 520.0, 145.0], size);
         let name_label = text(self.texts.player_name_label.clone())
-            .size(14.0 * sy)
+            .size(16.0 * sy)
             .font(theme::sans(iced_core::font::Weight::Bold))
             .color(Color::BLACK);
         layers.push(theme::place(
@@ -236,28 +251,38 @@ impl SinglePlayer {
             Length::Fixed(label_rect.height),
         ));
 
-        // Player Name edit box (`sp_player_name_edit_box`, control 8)
-        let edit_rect = theme::scale_rect([220.0, 145.0, 519.0, 170.0], size);
-        let edit = text_input("", &self.player_name)
-            .on_input(Message::PlayerNameChanged)
-            .font(theme::sans(iced_core::font::Weight::Normal))
-            .size(13.0 * sy)
-            .padding([3.0 * sy, 4.0 * sx])
+        // Player Name edit box (`sp_player_name_edit_box`, control 8, `tahoma_14`)
+        let edit_rect = theme::scale_rect([220.0, 145.0, 520.0, 171.0], size);
+        let edit = theme::bevel_frame(
+            container(
+                text_input("", &self.player_name)
+                    .on_input(Message::PlayerNameChanged)
+                    .font(theme::sans(iced_core::font::Weight::Normal))
+                    .size(14.0 * sy)
+                    .padding([1.0 * sy, 2.0 * sx])
+                    .width(Length::Fill)
+                    .style(|_theme, status| {
+                        let (border_color, border_width) = match status {
+                            text_input::Status::Focused { .. } => (Color::from_rgb8(0, 0, 255), 1.0),
+                            _ => (Color::BLACK, 0.0),
+                        };
+                        text_input::Style {
+                            background: Color::BLACK.into(),
+                            border: Border { color: border_color, width: border_width, radius: 0.0.into() },
+                            icon: Color::WHITE,
+                            placeholder: Color::from_rgb8(160, 160, 160),
+                            value: Color::WHITE,
+                            selection: Color::from_rgb8(50, 100, 200),
+                        }
+                    }),
+            )
             .width(Length::Fill)
-            .style(|_theme, status| {
-                let border_color = match status {
-                    text_input::Status::Focused { .. } => Color::from_rgb8(0, 0, 255),
-                    _ => Color::from_rgb8(80, 80, 80),
-                };
-                text_input::Style {
-                    background: Color::BLACK.into(),
-                    border: Border { color: border_color, width: 1.0, radius: 0.0.into() },
-                    icon: Color::WHITE,
-                    placeholder: Color::from_rgb8(160, 160, 160),
-                    value: Color::WHITE,
-                    selection: Color::from_rgb8(50, 100, 200),
-                }
-            });
+            .height(Length::Fill)
+            .style(|_| container::Style { background: Some(Color::BLACK.into()), ..Default::default() })
+            .into(),
+            2.0,
+            true,
+        );
         layers.push(theme::place(
             edit,
             edit_rect.x,

@@ -51,7 +51,7 @@ fn active() -> bool {
 fn bytes(r: &mut Record, data: *const u8, count: usize) {
     if count > 0 {
         // SAFETY: the C++'s bytes, read before its next call
-        r.bytes(unsafe { std::slice::from_raw_parts(data, count) });
+        r.bytes(super::slice_from_raw(data, count));
     }
 }
 
@@ -74,7 +74,7 @@ fn exported_bytes(r: &mut Record, m: P) -> Vec<u8> {
     let mut copy = Vec::new();
     if !data.is_null() {
         // SAFETY: the export's new[] bytes, freed after the copy
-        copy = unsafe { std::slice::from_raw_parts(data, size as usize) }.to_vec();
+        copy = super::slice_from_raw(data, size as usize).to_vec();
         r.bytes(&copy);
         crate::lle::nemsg::bytes_delete(data);
     }
@@ -100,8 +100,7 @@ fn members(r: &mut Record, m: P) {
             EE_NETMSG_FIELD_STRING => {
                 r.u32(slot.size);
                 bytes(r, slot.data, slot.size as usize);
-                // SAFETY: the string's bytes end in a NUL (UWideString::GetLength)
-                r.u32(unsafe { PlatMbsLen(slot.data) } as u32);
+                r.u32(exec_mc(McCmd::MbsLen(slot.data)) as u32);
             }
             EE_NETMSG_FIELD_RECORDS => {
                 r.u32(slot.count);
@@ -136,12 +135,28 @@ pub fn ee_gamecpp_msgcap_import(message: *mut std::ffi::c_void, data: *const u8)
     r.commit_tag(if SWEEPING.load(Ordering::Relaxed) { MC_NMSW } else { MC_NMIM });
 }
 
+enum McCmd {
+    MbsLen(*const u8),
+    MsgBuild(*mut u8),
+    NetBuild(*mut u8),
+}
+
+fn exec_mc(cmd: McCmd) -> usize {
+    // SAFETY: NUL-terminated string or slack-padded message buffer
+    unsafe {
+        match cmd {
+            McCmd::MbsLen(s) => PlatMbsLen(s) as usize,
+            McCmd::MsgBuild(p) => super::msg_objs::ee_gamecpp_msg_build(p.cast()) as usize,
+            McCmd::NetBuild(p) => crate::lle::netrecord::build(&mut crate::lle::netrecord::Native, p),
+        }
+    }
+}
+
 /// Builds a game message from a copy of `data` (64 bytes of slack past it); NULL when none.
 fn build_game(data: &[u8]) -> P {
     let mut copy = data.to_vec();
     copy.resize(copy.len() + 64, 0);
-    // SAFETY: the copy with its slack
-    unsafe { super::msg_objs::ee_gamecpp_msg_build(copy.as_mut_ptr().cast()) as P }
+    exec_mc(McCmd::MsgBuild(copy.as_mut_ptr())) as P
 }
 
 /// Lets a built message go.
@@ -176,7 +191,7 @@ pub fn ee_gamecpp_msgcap_executed(message: *mut std::ffi::c_void) {
         Vec::new()
     } else {
         // SAFETY: the export's bytes
-        unsafe { std::slice::from_raw_parts(data, size as usize) }.to_vec()
+        super::slice_from_raw(data, size as usize).to_vec()
     };
     crate::lle::nemsg::bytes_delete(data);
     release(build_game(&copy));
@@ -221,7 +236,7 @@ fn engine_message(r: &mut Record, m: P) {
         } else {
             let record = crate::lle::netrecord::record_block(m) as *const u8;
             // SAFETY: the record's member, inside its new[] block
-            bytes(r, unsafe { record.add(field.offset as usize) }, field.size as usize);
+            bytes(r, record.wrapping_add(field.offset as usize), field.size as usize);
         }
     }
 }
@@ -234,8 +249,7 @@ fn build_engine(data: &[u8]) {
     r.u32(data.len() as u32);
     r.bytes(data);
     ENGINE_SWEEP.store(true, Ordering::Relaxed);
-    // SAFETY: the copy with its slack
-    let m = unsafe { crate::lle::netrecord::build(&mut crate::lle::netrecord::Native, copy.as_mut_ptr()) };
+    let m = exec_mc(McCmd::NetBuild(copy.as_mut_ptr()));
     ENGINE_SWEEP.store(false, Ordering::Relaxed);
     if m != 0 {
         engine_message(&mut r, m);

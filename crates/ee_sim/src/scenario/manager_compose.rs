@@ -60,44 +60,45 @@ pub const EE_SCENARIO_IO_MESSAGE_LOAD: u32 = 30;
 pub const EE_SCENARIO_IO_MESSAGE_SAVE: u32 = 31;
 
 /// One stream statement: `io(op, slot, index, value)`.
-pub type Io<'a> = dyn FnMut(u32, u32, u32, *mut c_void) -> i32 + 'a;
+pub type Io<'a> = dyn FnMut(u32, u32, u32, crate::scenario::stream::StreamArg<'_>) -> i32 + 'a;
 
 /// A new element of list `kind` read by its `Load` and kept as the original kept it: a condition naming object 0
 /// is dropped, a pending effect kept only while a saved game (not a scenario) loads; freed when not kept. The
 /// result is the element's `Load`'s.
 pub fn element_load(io: &mut Io, kind: u32) -> i32 {
+    use crate::scenario::stream::StreamArg;
     let mut element: *mut c_void = std::ptr::null_mut();
-    io(EE_SCENARIO_IO_ELEMENT_NEW, kind, 0, core::ptr::from_mut(&mut element).cast());
-    let r = io(EE_SCENARIO_IO_ELEMENT_READ, kind, 0, element);
+    io(EE_SCENARIO_IO_ELEMENT_NEW, kind, 0, StreamArg::PtrRef(&mut element));
+    let r = io(EE_SCENARIO_IO_ELEMENT_READ, kind, 0, StreamArg::Ptr(element));
     let mut keep = r == 0;
     if keep && kind == EE_SCENARIO_ELEMENT_CONDITIONS {
-        keep = io(EE_SCENARIO_IO_CONDITION_OBJECT_ZERO, kind, 0, element) == 0;
+        keep = io(EE_SCENARIO_IO_CONDITION_OBJECT_ZERO, kind, 0, StreamArg::Ptr(element)) == 0;
     }
     if keep && kind == EE_SCENARIO_ELEMENT_PENDING {
-        keep = io(EE_SCENARIO_IO_LOADING_SCENARIO, kind, 0, std::ptr::null_mut()) == 0;
+        keep = io(EE_SCENARIO_IO_LOADING_SCENARIO, kind, 0, StreamArg::None) == 0;
     }
     let op = if keep { EE_SCENARIO_IO_ELEMENT_KEEP } else { EE_SCENARIO_IO_ELEMENT_FREE };
-    io(op, kind, 0, element);
+    io(op, kind, 0, StreamArg::Ptr(element));
     r
 }
 
 /// The dialog messages' vector (`EESMLoadVector` / `EESMSaveVector`): the count, then each message's `Load` (the
 /// vector resized to the count read) or `Save` while the result is 0; the first error.
 pub fn messages(io: &mut Io, save: bool) -> i32 {
+    use crate::scenario::stream::StreamArg;
     let mut count: u32 = 0;
-    let count_at = core::ptr::from_mut(&mut count).cast::<c_void>();
     let mut r;
     if save {
-        io(EE_SCENARIO_IO_MESSAGES_COUNT, 0, 0, count_at);
-        r = io(EE_SCENARIO_IO_WRITE_ULONG, 0, 0, count_at);
+        io(EE_SCENARIO_IO_MESSAGES_COUNT, 0, 0, StreamArg::U32Ref(&mut count));
+        r = io(EE_SCENARIO_IO_WRITE_ULONG, 0, 0, StreamArg::U32(count));
     } else {
-        r = io(EE_SCENARIO_IO_READ_ULONG, 0, 0, count_at);
-        io(EE_SCENARIO_IO_MESSAGES_RESIZE, 0, 0, count_at);
+        r = io(EE_SCENARIO_IO_READ_ULONG, 0, 0, StreamArg::U32Ref(&mut count));
+        io(EE_SCENARIO_IO_MESSAGES_RESIZE, 0, 0, StreamArg::U32(count));
     }
     let op = if save { EE_SCENARIO_IO_MESSAGE_SAVE } else { EE_SCENARIO_IO_MESSAGE_LOAD };
     let mut i: u32 = 0;
     while i < count && r == 0 {
-        r = io(op, 0, i, std::ptr::null_mut());
+        r = io(op, 0, i, StreamArg::None);
         i += 1;
     }
     r
@@ -142,20 +143,17 @@ fn float(v: i64) -> f32 {
 /// `MoveCameraToStart`: the camera one step from the line's start towards the scenario's start (`mStartX`,
 /// `mStartY`), the step `(mZoom + 0.5) * gSideScrollSpeed`.
 pub fn move_camera_to_start<H: Round>(h: &mut H) {
-    let point =
-        core::ptr::with_exposed_provenance_mut::<[f32; 3]>(h.op(EE_SCENARIO_ROUND_LINE_START, 0, 0, 0.0) as usize);
-    // SAFETY: the held point, read at once
-    let mut at = unsafe { [(*point)[0], (*point)[1]] };
+    let point = h.op(EE_SCENARIO_ROUND_LINE_START, 0, 0, 0.0) as usize;
+    let p = crate::scenario::elements::of_handle::<[f32; 3]>(point);
+    let mut at = [p[0], p[1]];
     let zoom = float(h.op(EE_SCENARIO_ROUND_CAMERA_ZOOM_FIELD, 0, 0, 0.0));
     let speed = float(h.op(EE_SCENARIO_ROUND_SIDE_SCROLL_SPEED, 0, 0, 0.0));
     if !h.fields(|f| camera_step(f, &mut at, (zoom + 0.5) * speed)) {
         return;
     }
-    // SAFETY: as above, written before the next call
-    unsafe {
-        (*point)[0] = at[0];
-        (*point)[1] = at[1];
-    }
+    let p = crate::scenario::elements::of_handle::<[f32; 3]>(point);
+    p[0] = at[0];
+    p[1] = at[1];
     h.op(EE_SCENARIO_ROUND_CAMERA_SET_START, 0, 0, 0.0);
 }
 

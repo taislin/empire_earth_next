@@ -23,7 +23,7 @@ use ee_sim::astar::storage::AStarRect;
 use ee_sim::units::player_lists::{player_op, ListOp, EE_UNITS_LISTS_TOWNS};
 
 use super::persistent::Pf;
-use super::{h, ptr, O, P};
+use super::P;
 use ee_render::gfx::effect_obj::EeGfxEffectHead;
 use ee_render::gfx::effect_state::EeGfxEffectRecord;
 
@@ -104,8 +104,7 @@ pub struct Storm {
 }
 
 fn sm<'a>(s: P) -> &'a mut Storm {
-    // SAFETY: a live storm (made by new_storm), on the simulation thread
-    unsafe { &mut *(s as *mut Storm) }
+    super::records::at_head_mut(s, 0)
 }
 
 fn fields<'a>(s: P) -> &'a mut EeAppStormFields {
@@ -120,11 +119,14 @@ fn request<'a>(s: P) -> &'a mut P {
     &mut sm(s).request
 }
 
+fn effect_head_record<'a>(eff: P) -> &'a mut EeGfxEffectRecord {
+    let p = super::records::at_head_mut::<EeGfxEffectHead>(eff, 0).record as P;
+    super::records::at_head_mut(p, 0)
+}
+
 /// `effect->GetCenterPoint()`: the storm effect's centre tile (its record's)
 fn storm_center(effect: P) -> [i32; 2] {
-    let head = effect as *const ee_render::gfx::effect_obj::EeGfxEffectHead;
-    // SAFETY: a live storm effect's head and record
-    let s = unsafe { &(*(*head).record).storm };
+    let s = &effect_head_record(effect).storm;
     [s.center_x as i32, s.center_y as i32]
 }
 
@@ -134,8 +136,7 @@ fn area<'a>(s: P) -> &'a mut EeGamecppStormRect {
 
 /// The storm's effect's record (its head's first member).
 fn effect_record<'a>(s: P) -> &'a mut EeGfxEffectRecord {
-    // SAFETY: the storm's live effect (an EEEffect: ee_gfx effect_obj.rs's head) and its record
-    unsafe { &mut *(*(*effect(s) as *const EeGfxEffectHead)).record }
+    effect_head_record(*effect(s))
 }
 
 /// `new EEEMStorm(kind, manager)`.
@@ -149,7 +150,7 @@ fn new_storm(storm_type: i32, manager: P) -> P {
 fn delete_storm(s: P) {
     storm_release(s);
     // SAFETY: made by new_storm, not used after
-    drop(unsafe { Box::from_raw(s as *mut Storm) });
+    drop(super::take_boxed::<Storm>(s));
 }
 
 fn is_rain(storm_type: i32) -> bool {
@@ -172,65 +173,86 @@ fn storm_init(s: P, storm_type: i32) {
 }
 
 fn largest_continent(continent_type: i32) -> P {
-    // SAFETY: the continent manager's record heads the global's storage, live for the program
-    let cm = unsafe {
-        &*(core::ptr::addr_of!(super::global_objects::gContinentManager) as *const ee_sim::astar::cm::EeAStarCmRecord)
-    };
+    let cm = super::records::at_head_mut::<ee_sim::astar::cm::EeAStarCmRecord>(
+        super::global_objects::gContinentManager.as_mut_ptr() as P,
+        0,
+    );
     let idx = cm.largest_continent(continent_type) as u16 as usize;
     cm.table(ee_sim::astar::cm::EeAStarCmTable::Continents)[idx] as P
 }
 
-fn random_cliff() -> P {
-    // SAFETY: live continent manager and physics globals
-    unsafe {
-        let cm = super::global_objects::gContinentManager.as_mut_ptr() as *mut ee_sim::astar::cm::EeAStarCmRecord;
-        let phys = super::globals::get!(gPhysics) as *mut crate::physics::EePhysicsObject;
-        let rnd = core::ptr::addr_of_mut!((*phys).random) as usize as u64;
-        (*cm).random_continent(3, rnd) as P
+fn random_terrain_area(hill: bool) -> P {
+    let cm = super::records::at_head_mut::<ee_sim::astar::cm::EeAStarCmRecord>(
+        super::global_objects::gContinentManager.as_mut_ptr() as P,
+        0,
+    );
+    let rnd = (super::globals::get!(gPhysics) as usize + core::mem::offset_of!(crate::physics::EePhysicsObject, random))
+        as u64;
+    if hill {
+        cm.random_area(7, rnd, 0) as P
+    } else {
+        cm.random_continent(3, rnd) as P
     }
 }
 
+fn random_cliff() -> P {
+    random_terrain_area(false)
+}
+
 fn random_hill() -> P {
-    // SAFETY: live continent manager and physics globals
-    unsafe {
-        let cm = super::global_objects::gContinentManager.as_mut_ptr() as *mut ee_sim::astar::cm::EeAStarCmRecord;
-        let phys = super::globals::get!(gPhysics) as *mut crate::physics::EePhysicsObject;
-        let rnd = core::ptr::addr_of_mut!((*phys).random) as usize as u64;
-        (*cm).random_area(7, rnd, 0) as P
-    }
+    random_terrain_area(true)
 }
 
 fn effect_reference(eff: P) {
     ee_render::gfx::effect_obj::ee_gfx_effect_reference(eff as *mut EeGfxEffectHead);
 }
 
+enum WeatherCmd<'a> {
+    EffectRelease(P),
+    PointIo(Pf, &'a mut [i32; 2], bool),
+    RectIo(Pf, &'a mut EeGamecppStormRect, bool),
+}
+
+fn exec_weather(cmd: WeatherCmd<'_>) -> i64 {
+    // SAFETY: live effect and FSFile handles
+    unsafe {
+        match cmd {
+            WeatherCmd::EffectRelease(eff) => {
+                ee_render::gfx::effect_obj::ee_gfx_effect_release(eff as *mut EeGfxEffectHead);
+                0
+            }
+            WeatherCmd::PointIo(file, pt, save) => {
+                ee_base::math::u2d::ee_u2d_point_io(file.0 as *mut c_void, pt.as_mut_ptr().cast(), false, save) as i64
+            }
+            WeatherCmd::RectIo(file, rect, save) => {
+                let f = file.0 as *mut c_void;
+                ee_base::math::u2d::ee_u2d_rect_io(
+                    f,
+                    ee_base::fs::cppfile::file_is_open(f),
+                    rect as *mut EeGamecppStormRect as *mut _,
+                    false,
+                    save,
+                );
+                0
+            }
+        }
+    }
+}
+
 fn effect_release(eff: P) {
-    // SAFETY: live `EEEffect*`
-    unsafe { ee_render::gfx::effect_obj::ee_gfx_effect_release(eff as *mut EeGfxEffectHead) };
+    exec_weather(WeatherCmd::EffectRelease(eff));
 }
 
 fn effect_tile_count(eff: P) -> u32 {
-    // SAFETY: live `EEEffect*`
-    unsafe { ee_render::gfx::ffi_effect::ee_gfx_storm_tile_count(&*(*(eff as *const EeGfxEffectHead)).record) }
+    ee_render::gfx::ffi_effect::ee_gfx_storm_tile_count(effect_head_record(eff))
 }
 
 fn point_io(pt: &mut [i32; 2], file: Pf, save: bool) -> i64 {
-    // SAFETY: live file and point
-    unsafe { ee_base::math::u2d::ee_u2d_point_io(file.0 as *mut c_void, pt.as_mut_ptr().cast(), false, save) as i64 }
+    exec_weather(WeatherCmd::PointIo(file, pt, save))
 }
 
 fn rect_io(rect: &mut EeGamecppStormRect, file: Pf, save: bool) {
-    let f = file.0 as *mut c_void;
-    // SAFETY: live file and rectangle
-    unsafe {
-        ee_base::math::u2d::ee_u2d_rect_io(
-            f,
-            ee_base::fs::cppfile::file_is_open(f),
-            rect as *mut EeGamecppStormRect as *mut _,
-            false,
-            save,
-        );
-    }
+    exec_weather(WeatherCmd::RectIo(file, rect, save));
 }
 
 /// `Begin`: the goal in a random player's town (else the largest land, else any continent), the start over the
@@ -300,19 +322,12 @@ fn storm_begin(s: P) {
         0
     };
     let mut eff_handle: u32 = 0;
-    // SAFETY: live effect manager and visited tile slice
-    unsafe {
-        let eff_mgr =
-            *(super::records::g_fields().mEffectManager as *const *mut ee_render::gfx::ffi_manager::EeGfxEffectManager);
-        let tile_ptr = if visited.is_empty() { core::ptr::null() } else { visited.as_ptr() as *const i32 };
-        super::fx_world::ee_gamecpp_fw_weather(
-            eff_mgr,
-            tile_ptr,
-            visited.len(),
-            graphic as *mut c_void,
-            &mut eff_handle,
-        );
-    }
+    let eff_mgr = *super::records::at_head_mut::<*mut ee_render::gfx::ffi_manager::EeGfxEffectManager>(
+        super::records::g_fields().mEffectManager as P,
+        0,
+    );
+    let tile_ptr = if visited.is_empty() { core::ptr::null() } else { visited.as_ptr() as *const i32 };
+    super::fx_world::ee_gamecpp_fw_weather(eff_mgr, tile_ptr, visited.len(), graphic as *mut c_void, &mut eff_handle);
     *effect(s) = crate::gamecpp::gameops_direct::eff_get(0, &[eff_handle as i64], &[]) as usize;
     effect_reference(*effect(s));
     effect_bounds(s);
@@ -403,8 +418,9 @@ fn storm_load(s: P, f: Pf) -> i32 {
     point_io(&mut sm(s).start, f, false);
     point_io(&mut sm(s).goal, f, false);
     rect_io(area(s), f, false);
-    let mut handle: u32 = 0;
-    r = h(O::FwReadU32, f.0, &[ptr(&mut handle)]);
+    let mut buf = [0u8; 4];
+    r = super::cpp_file_read_bytes(f.0, &mut buf) as i64;
+    let handle = u32::from_ne_bytes(buf);
     *effect(s) = handle as P;
     let k = fields(s);
     if r == 0
@@ -510,15 +526,12 @@ impl StormHost for Host {
     }
     fn move_to(&mut self, goal: bool) {
         let t = target(self.0, goal);
-        // SAFETY: the storm's live effect and its area
-        unsafe {
-            super::ro_views::ee_gamecpp_fx_storm_move(
-                *effect(self.0) as *mut c_void,
-                t[0],
-                t[1],
-                area(self.0) as *mut EeGamecppStormRect as *mut _,
-            )
-        };
+        super::ro_views::ee_gamecpp_fx_storm_move(
+            *effect(self.0) as *mut c_void,
+            t[0],
+            t[1],
+            super::records::at_head_mut(area(self.0) as *mut _ as P, 0),
+        );
     }
     fn tile_count(&mut self) -> u32 {
         effect_tile_count(*effect(self.0))
@@ -566,7 +579,7 @@ fn end_effect(s: P) {
 fn effect_bounds(s: P) {
     let record = effect_record(s) as *mut EeGfxEffectRecord as *const c_void;
     // SAFETY: the effect's record and the storm's rectangle (a U2DRectangle<long>, the bounds' layout)
-    unsafe { super::ro_views::ee_gamecpp_fx_storm_bounds(record, area(s) as *mut EeGamecppStormRect as *mut _) };
+    super::ro_views::ee_gamecpp_fx_storm_bounds(record, super::records::at_head_mut(area(s) as *mut _ as P, 0));
 }
 
 /// `Step`: ee_sim app storm.rs's step over the host, then its STRM record (TEST ONLY).
@@ -663,7 +676,7 @@ fn list<'a>(m: P) -> &'a mut Vec<P> {
         f.mStorms = Box::into_raw(Box::new(Vec::<P>::new())) as usize;
     }
     // SAFETY: the manager's vector (made above), on the simulation thread
-    unsafe { &mut *(f.mStorms as *mut Vec<P>) }
+    super::records::at_head_mut(f.mStorms, 0)
 }
 
 fn storms(m: P) -> i64 {
@@ -682,7 +695,7 @@ fn storm_at(m: P, i: i64) -> P {
 pub fn ee_gamecpp_env_is_in_storm(manager: *mut c_void, tile: *const c_void, rain: bool, snow: bool) -> bool {
     let m = manager as P;
     // SAFETY: the caller's U2DPoint<long>
-    let p = unsafe { *(tile as *const [i32; 2]) };
+    let p = *super::records::at_head_mut::<[i32; 2]>(tile as P, 0);
     let mut result = false;
     let mut i = storms(m) - 1;
     while i >= 0 && !result {
@@ -915,11 +928,11 @@ pub fn ee_gamecpp_env_set_enabled(manager: *mut c_void, enabled: bool) {
     *on = enabled;
     if !enabled {
         ee_gamecpp_env_delete_storms(manager);
-        h(O::GfxEffectUnload, 0, &[EFFECT_RAIN]);
-        h(O::GfxEffectUnload, 0, &[EFFECT_SNOW]);
+        super::gfx_effect_unload(EFFECT_RAIN as u32);
+        super::gfx_effect_unload(EFFECT_SNOW as u32);
     } else {
-        h(O::GfxEffectLoad, 0, &[EFFECT_RAIN, 0]);
-        h(O::GfxEffectLoad, 0, &[EFFECT_SNOW, 0]);
+        super::gfx_effect_load(EFFECT_RAIN as u32, false);
+        super::gfx_effect_load(EFFECT_SNOW as u32, false);
     }
 }
 
@@ -937,7 +950,7 @@ pub fn ee_gamecpp_env_delete_storms(manager: *mut c_void) {
     let f = ef(m);
     if f.mStorms != 0 {
         // SAFETY: made by list, not used after
-        drop(unsafe { Box::from_raw(f.mStorms as *mut Vec<P>) });
+        drop(super::take_boxed::<Vec<P>>(f.mStorms as usize));
         f.mStorms = 0;
     }
 }

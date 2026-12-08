@@ -135,8 +135,7 @@ fn area_op(area: u64, op: i32, a: u64, io: &mut TownIo) -> Option<i64> {
 
 fn with_town<R>(town: u64, area: u64, f: *mut EeTownFields, body: impl FnOnce(&mut Town<'_, Game>) -> R) -> R {
     let mut game = Game { town, area };
-    // SAFETY: `town` is the live `EETown*` whose area is `area` and record `f`
-    let mut t = Town::new(&mut game, unsafe { &mut *f });
+    let mut t = Town::new(&mut game, crate::world::unit_arrays::mut_at(f as usize));
     body(&mut t)
 }
 
@@ -195,15 +194,12 @@ pub fn ee_cp_area_random_point(area: *mut c_void) -> EeHerdPoint {
 pub(crate) fn area_create(area: *mut c_void, tiles: *const EeHerdPoint, n: usize) {
     use crate::astar::objects::{area_kind_of, AreaKind};
     let h = area as u64;
-    // SAFETY: live area and `n` points; a herd point is a hull point (two longs)
-    unsafe {
-        if area_kind_of(h) == Some(AreaKind::Herd) {
-            let slice = if n == 0 { &[][..] } else { std::slice::from_raw_parts(tiles, n) };
-            super::herd_game::herd_create(h, slice);
-        } else {
-            let slice = if n == 0 || tiles.is_null() { &[][..] } else { std::slice::from_raw_parts(tiles.cast(), n) };
-            crate::astar::cm_host::ee_astar_area_create_of(h, slice);
-        }
+    if area_kind_of(h) == Some(AreaKind::Herd) {
+        let slice = crate::world::unit_arrays::slice_at::<EeHerdPoint>(tiles as usize, n);
+        super::herd_game::herd_create(h, slice);
+    } else {
+        let slice = crate::world::unit_arrays::slice_at::<crate::astar::hull::EeHullPoint>(tiles as usize, n);
+        crate::astar::cm_host::ee_astar_area_create_of(h, slice);
     }
 }
 

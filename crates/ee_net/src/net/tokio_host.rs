@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use ee_base::plat_sys::socket::safe as sock;
+use ee_base::net_info;
 use ee_net_tcp::host::{
     Adapter, Host, Sock, SockAddr, E_WOULD_BLOCK, MAX_BACKLOG, SOCK_DGRAM, SOCK_INVALID, SOCK_STREAM,
 };
@@ -26,6 +26,7 @@ use crate::runtime::{NetHandle, NetRuntime};
 /// Winsock error constants for `Host::last_error`.
 const WSAEINTR: u32 = 10004;
 const WSAEACCES: u32 = 10013;
+const WSAEFAULT: u32 = 10014;
 const WSAEINVAL: u32 = 10022;
 const WSAENOTSOCK: u32 = 10038;
 const WSAEOPNOTSUPP: u32 = 10045;
@@ -36,6 +37,7 @@ const WSAECONNRESET: u32 = 10054;
 const WSAENOTCONN: u32 = 10057;
 const WSAETIMEDOUT: u32 = 10060;
 const WSAECONNREFUSED: u32 = 10061;
+const WSAHOST_NOT_FOUND: u32 = 11001;
 
 thread_local! {
     static LAST_ERROR: Cell<u32> = const { Cell::new(0) };
@@ -195,6 +197,7 @@ impl TokioHost {
 
         let bind_addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0));
         let udp = self.handle.block_on(UdpSocket::bind(bind_addr)).map_err(|e| io_error_to_winsock(&e))?;
+        ee_base::plat_sys::udp::ignore_port_unreachable(&udp).map_err(|e| io_error_to_winsock(&e))?;
         if broadcast {
             udp.set_broadcast(true).map_err(|e| io_error_to_winsock(&e))?;
         }
@@ -329,6 +332,9 @@ impl Host for TokioHost {
             Ok(u) => u,
             Err(e) => return fail_io(&e),
         };
+        if let Err(e) = ee_base::plat_sys::udp::ignore_port_unreachable(&udp) {
+            return fail_io(&e);
+        }
         if broadcast {
             if let Err(e) = udp.set_broadcast(true) {
                 return fail_io(&e);
@@ -924,8 +930,8 @@ impl Host for TokioHost {
                         on_datagram(&mut buffer[..count], from_v4(peer));
                     }
                     Ok(Ok(_)) => continue,
-                    // Windows UDP sockets can report ICMP port-unreachable as ConnectionReset; keep listening.
-                    Ok(Err(e)) if e.kind() == io::ErrorKind::ConnectionReset => continue,
+                    // (no ConnectionReset from an ICMP port-unreachable: the socket was made with
+                    // `ee_base::plat_sys::udp::ignore_port_unreachable`)
                     Ok(Err(_)) | Err(_) => break,
                 }
             }
@@ -933,39 +939,39 @@ impl Host for TokioHost {
     }
 
     fn get_host_name(&self, name: &mut [u8]) -> bool {
-        let ok = sock::get_host_name(name);
+        let ok = net_info::get_host_name(name);
         if !ok {
-            set_last_error(sock::last_error());
+            set_last_error(WSAEFAULT);
         }
         ok
     }
 
     fn resolve_ipv4(&self, name: &[u8], addresses: &mut [u32]) -> u32 {
-        let n = sock::resolve_ipv4(name, addresses);
+        let n = net_info::resolve_ipv4(name, addresses);
         if n == 0 {
-            set_last_error(sock::last_error());
+            set_last_error(WSAHOST_NOT_FOUND);
         }
         n
     }
 
     fn reverse_lookup(&self, address: u32, name: &mut [u8]) -> bool {
-        let ok = sock::reverse_lookup(address, name);
+        let ok = net_info::reverse_lookup(address, name);
         if !ok {
-            set_last_error(sock::last_error());
+            set_last_error(WSAHOST_NOT_FOUND);
         }
         ok
     }
 
     fn parse_ipv4(&self, text: &[u8]) -> u32 {
-        sock::parse_ipv4(text)
+        net_info::parse_ipv4(text)
     }
 
     fn format_ipv4(&self, address: u32) -> Vec<u8> {
-        sock::format_ipv4(address)
+        net_info::format_ipv4(address)
     }
 
     fn adapters(&self, max: u32) -> Vec<Adapter> {
-        sock::adapters(max)
+        net_info::adapters(max)
             .into_iter()
             .map(|(description, address, netmask)| Adapter { description, address, netmask })
             .collect()

@@ -72,10 +72,11 @@ pub fn update_tiles<T: Terrain>(t: &mut T, x: i32, y: i32) {
     }
 }
 
-/// `SmoothVertex(x, y, from_x, from_y, slope)`: the vertex brought within the slope (times the distance) of its
+/// `SmoothVertex(x, y, from_x, from_y, slope)`: the vertex at `at` brought within the slope (times the distance) of its
 /// neighbour, copied at slope 0; -1 raised, 1 lowered or copied, 0 unchanged. A change updates the tiles and, when
 /// the vertex crosses or stays below the sea level, the water.
-pub fn smooth_vertex<T: Terrain>(t: &mut T, x: u32, y: u32, from_x: u32, from_y: u32, slope: f32) -> i32 {
+pub fn smooth_vertex<T: Terrain>(t: &mut T, at: (u32, u32), from: (u32, u32), slope: f32) -> i32 {
+    let ((x, y), (from_x, from_y)) = (at, from);
     let mut result = 0;
     if !(t.valid_point(x, y) && t.valid_point(from_x, from_y)) {
         return result;
@@ -143,15 +144,16 @@ impl Steps {
 
 /// `SpreadDown` (0x121e7d): the rows below the raised area smoothed ring by ring until nothing changes; the deepest
 /// ring that moved a corner kept in `ring_left` / `ring_right` (`mL195600`, `mL195604`); the lowest row reached.
+/// `span` is the area's (left, right) columns, `end` its bottom row.
 pub fn spread_down<T: Terrain>(
     t: &mut T,
     f: &mut EeUnitsRtsMapFields,
-    x: i32,
-    y: i32,
+    span: (i32, i32),
     end: i32,
     height: f32,
     slope: f32,
 ) -> i32 {
+    let (x, y) = span;
     let mut steps = Steps::new(height, slope);
     let mut ring = 0;
     loop {
@@ -164,20 +166,20 @@ pub fn spread_down<T: Terrain>(
         for column in left..=right {
             let (cx, cy) = (column as u32, row as u32);
             if column == left {
-                if smooth_vertex(t, cx, cy, (column + 1) as u32, (row + 1) as u32, h) != 0 {
+                if smooth_vertex(t, (cx, cy), ((column + 1) as u32, (row + 1) as u32), h) != 0 {
                     if ring > f.mL195600 {
                         f.mL195600 = ring;
                     }
                     changed = true;
                 }
             } else if column == right {
-                if smooth_vertex(t, cx, cy, (column - 1) as u32, (row + 1) as u32, h) != 0 {
+                if smooth_vertex(t, (cx, cy), ((column - 1) as u32, (row + 1) as u32), h) != 0 {
                     if ring > f.mL195604 {
                         f.mL195604 = ring;
                     }
                     changed = true;
                 }
-            } else if smooth_vertex(t, cx, cy, cx, (row + 1) as u32, h) != 0 {
+            } else if smooth_vertex(t, (cx, cy), (cx, (row + 1) as u32), h) != 0 {
                 changed = true;
             }
         }
@@ -190,15 +192,16 @@ pub fn spread_down<T: Terrain>(
 
 /// `SpreadUp`: the rows above, ring by ring; the last ring that moved a corner kept (overwritten, not the deepest);
 /// the highest row reached.
+/// `span` is the area's (left, right) columns, `end` its top row.
 pub fn spread_up<T: Terrain>(
     t: &mut T,
     f: &mut EeUnitsRtsMapFields,
-    x: i32,
-    y: i32,
+    span: (i32, i32),
     end: i32,
     height: f32,
     slope: f32,
 ) -> i32 {
+    let (x, y) = span;
     let mut steps = Steps::new(height, slope);
     let mut ring = 0;
     loop {
@@ -211,16 +214,16 @@ pub fn spread_up<T: Terrain>(
         for column in left..=right {
             let (cx, cy) = (column as u32, row as u32);
             if column == left {
-                if smooth_vertex(t, cx, cy, (column + 1) as u32, (row - 1) as u32, h) != 0 {
+                if smooth_vertex(t, (cx, cy), ((column + 1) as u32, (row - 1) as u32), h) != 0 {
                     f.mL195600 = ring;
                     changed = true;
                 }
             } else if column == right {
-                if smooth_vertex(t, cx, cy, (column - 1) as u32, (row - 1) as u32, h) != 0 {
+                if smooth_vertex(t, (cx, cy), ((column - 1) as u32, (row - 1) as u32), h) != 0 {
                     f.mL195604 = ring;
                     changed = true;
                 }
-            } else if smooth_vertex(t, cx, cy, cx, (row - 1) as u32, h) != 0 {
+            } else if smooth_vertex(t, (cx, cy), (cx, (row - 1) as u32), h) != 0 {
                 changed = true;
             }
         }
@@ -233,15 +236,16 @@ pub fn spread_up<T: Terrain>(
 
 /// `SpreadLeft`: the columns left of the area until nothing changes and the corner rings are covered; the leftmost
 /// column reached.
+/// `span` is the area's (left column, top row), `end` its bottom row.
 pub fn spread_left<T: Terrain>(
     t: &mut T,
     f: &EeUnitsRtsMapFields,
-    x: i32,
-    y: i32,
+    span: (i32, i32),
     end: i32,
     height: f32,
     slope: f32,
 ) -> i32 {
+    let (x, y) = span;
     let mut steps = Steps::new(height, slope);
     let mut ring = 0;
     let mut changed = true;
@@ -263,7 +267,7 @@ pub fn spread_left<T: Terrain>(
             } else {
                 cy
             };
-            if smooth_vertex(t, cx, cy, (column + 1) as u32, from, h) != 0 {
+            if smooth_vertex(t, (cx, cy), ((column + 1) as u32, from), h) != 0 {
                 changed = true;
             }
             row -= 1;
@@ -273,15 +277,16 @@ pub fn spread_left<T: Terrain>(
 }
 
 /// `SpreadRight`: the columns right of the area, likewise; the rightmost column reached.
+/// `span` is the area's (right column, top row), `end` its bottom row.
 pub fn spread_right<T: Terrain>(
     t: &mut T,
     f: &EeUnitsRtsMapFields,
-    x: i32,
-    y: i32,
+    span: (i32, i32),
     end: i32,
     height: f32,
     slope: f32,
 ) -> i32 {
+    let (x, y) = span;
     let mut steps = Steps::new(height, slope);
     let mut ring = 0;
     let mut changed = true;
@@ -304,7 +309,7 @@ pub fn spread_right<T: Terrain>(
             } else {
                 cy
             };
-            if smooth_vertex(t, cx, cy, (column - 1) as u32, from, h) != 0 {
+            if smooth_vertex(t, (cx, cy), ((column - 1) as u32, from), h) != 0 {
                 changed = true;
             }
             row -= 1;
@@ -352,22 +357,22 @@ pub fn raise<T: Terrain>(
             }
             if x == left && y == top + 1 {
             } else if x == left {
-                smooth_vertex(t, ux, uy, ux, (y + 1) as u32, slope);
-                smooth_vertex(t, ux, uy, (x + 1) as u32, (y + 1) as u32, slope);
+                smooth_vertex(t, (ux, uy), (ux, (y + 1) as u32), slope);
+                smooth_vertex(t, (ux, uy), ((x + 1) as u32, (y + 1) as u32), slope);
             } else if y == top + 1 {
-                smooth_vertex(t, ux, uy, (x - 1) as u32, uy, slope);
+                smooth_vertex(t, (ux, uy), ((x - 1) as u32, uy), slope);
             } else {
-                smooth_vertex(t, ux, uy, (x - 1) as u32, (y + 1) as u32, slope);
-                smooth_vertex(t, ux, uy, (x - 1) as u32, uy, slope);
-                smooth_vertex(t, ux, uy, ux, (y + 1) as u32, slope);
+                smooth_vertex(t, (ux, uy), ((x - 1) as u32, (y + 1) as u32), slope);
+                smooth_vertex(t, (ux, uy), ((x - 1) as u32, uy), slope);
+                smooth_vertex(t, (ux, uy), (ux, (y + 1) as u32), slope);
             }
         }
         y -= 1;
     }
-    let new_top = spread_up(t, f, left, right, top, edge_height, edge_slope);
-    let new_bottom = spread_down(t, f, left, right, bottom, edge_height, edge_slope);
-    let new_left = spread_left(t, f, left, top, bottom, edge_height, edge_slope);
-    let new_right = spread_right(t, f, right, top, bottom, edge_height, edge_slope);
+    let new_top = spread_up(t, f, (left, right), top, edge_height, edge_slope);
+    let new_bottom = spread_down(t, f, (left, right), bottom, edge_height, edge_slope);
+    let new_left = spread_left(t, f, (left, top), bottom, edge_height, edge_slope);
+    let new_right = spread_right(t, f, (right, top), bottom, edge_height, edge_slope);
     for ny in new_bottom - 1..=new_top + 1 {
         for nx in new_left - 1..=new_right + 1 {
             if t.valid_point(nx as u32, ny as u32) {
@@ -588,7 +593,8 @@ pub fn raise_terrain(
 
 /// `EEMap::IsAreaOnMap`: the radius's diagonal (`sqrt(r * r * 2.0)` as a float, floored after + 0.5) reaches a tile
 /// on each of the four sides (asked left, right, up, down; the coordinates wrap as the C++'s unsigned ones).
-pub fn area_on_map(t: &impl Terrain, x: u32, y: u32, radius: u32) -> bool {
+pub fn area_on_map(t: &impl Terrain, at: (u32, u32), radius: u32) -> bool {
+    let (x, y) = at;
     let diagonal = ((radius.wrapping_mul(radius)) as f64 * 2.0).sqrt() as f32;
     let r = um::floor_unsigned(diagonal + 0.5) as u32;
     t.has_tile(x.wrapping_sub(r), y)

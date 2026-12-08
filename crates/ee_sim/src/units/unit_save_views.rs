@@ -138,10 +138,7 @@ pub(crate) fn query(
                 EE_UNITS_UNIT_SAVE_ID_MINE => unit_id_or_none_by_id(world, u.mine_id()),
                 EE_UNITS_UNIT_SAVE_ID_HERD => match u.herd_handle() {
                     0 => 0,
-                    // SAFETY: a live unit's herd is a live EeCpHerdObj while it points to it
-                    h => u32::from(unsafe {
-                        (*std::ptr::with_exposed_provenance::<crate::cp::herd::EeCpHerdObj>(h as usize)).herd.mID
-                    }),
+                    h => u32::from(crate::world::view::herd_id(h)),
                 },
                 EE_UNITS_UNIT_SAVE_ID_HOLDER => unit_id_or_none_by_id(world, u.holder_id()),
                 EE_UNITS_UNIT_SAVE_ID_BEHAVIOR => {

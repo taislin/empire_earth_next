@@ -62,14 +62,12 @@ fn texts_read_asks_for_db_string_ids() {
 
 #[test]
 fn button_events_match_toolkit_menu_control_events() {
-    let expected = [
-        (0, EE_SCREENS_EDITORS_CIV_BUILDER),
-        (1, EE_SCREENS_EDITORS_SCENARIO_EDITOR),
-        (2, EE_SCREENS_EDITORS_CAMPAIGN_EDITOR),
-        (3, EE_SCREENS_EDITORS_MAIN_MENU),
-    ];
-    for (idx, ev) in expected {
-        assert_eq!(BUTTONS[idx].event, ev);
+    use crate::screens::menus::event_for_control;
+    // Control event IDs from `dbuicontrolevents.csv` for `game_tools_menu`:
+    // civ_builder (240), scenario_editor (187), campaign_editor (189), return_to_main (188).
+    const TOOLKIT_EVENTS: [u32; 4] = [240, 187, 189, 188];
+    for (b, id) in BUTTONS.iter().zip(TOOLKIT_EVENTS) {
+        assert_eq!(b.event, event_for_control(id), "{}", b.key);
     }
 }
 
@@ -109,13 +107,7 @@ fn hovering_button_displays_help_banner() {
 // ---- Level 3: Pixels
 
 fn check(ui: &mut Simulator<'_, Message, Theme, Cpu>, name: &str) -> String {
-    let path = format!("{}/snapshots/{name}", env!("CARGO_MANIFEST_DIR"));
-    let snapshot = ui.snapshot(&Theme::Dark).expect("a snapshot");
-    assert!(
-        snapshot.matches_hash(&path).expect("the golden"),
-        "{name}: the pixels changed (snapshots/{name}-tiny-skia.sha256)"
-    );
-    std::fs::read_to_string(format!("{path}-tiny-skia.sha256")).expect("the golden")
+    crate::iced_ui::golden::check(ui, name)
 }
 
 #[test]
@@ -133,4 +125,10 @@ fn pixels_plain_and_hovered() {
         check(&mut ui, "game_tools_hovered")
     };
     assert_ne!(plain, hovered);
+}
+
+#[test]
+fn layout_fits_viewport_at_800x600_and_1920x1080() {
+    let s = GameTools::new(Assets::synthetic(), sample_texts());
+    crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080("game_tools", |size| s.view::<Cpu>(size));
 }

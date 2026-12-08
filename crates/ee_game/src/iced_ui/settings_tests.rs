@@ -363,10 +363,10 @@ fn texts_read_populates_strings_and_initial_state_without_mutating_host() {
 
 #[test]
 fn panel_and_button_rects_scale_with_screen() {
-    assert_eq!(theme::scale_rect(RECT_OK, SIZE), Rectangle { x: 20.0, y: 731.0, width: 229.2, height: 30.0 });
+    assert_eq!(theme::scale_rect(RECT_OK, SIZE), Rectangle { x: 20.0, y: 730.0, width: 230.0, height: 31.0 });
     let wide = theme::scale_rect(RECT_CANCEL, Size::new(1366.0, 768.0));
-    assert!((wide.x - 774.8 * 1366.0 / 1024.0).abs() < 1e-2);
-    assert_eq!(wide.height, 30.0);
+    assert!((wide.x - 774.0 * 1366.0 / 1024.0).abs() < 1e-2);
+    assert_eq!(wide.height, 31.0);
 }
 
 // ---- Level 2: Headless interaction & probe
@@ -435,13 +435,7 @@ fn probe_lists_tabs_controls_and_bottom_buttons() {
 // ---- Level 3: CPU Pixel snapshots
 
 fn check(ui: &mut Simulator<'_, Message, Theme, Cpu>, name: &str) -> String {
-    let path = format!("{}/snapshots/{name}", env!("CARGO_MANIFEST_DIR"));
-    let snapshot = ui.snapshot(&Theme::Dark).expect("a snapshot");
-    assert!(
-        snapshot.matches_hash(&path).expect("the golden"),
-        "{name}: the pixels changed (snapshots/{name}-tiny-skia.sha256)"
-    );
-    std::fs::read_to_string(format!("{path}-tiny-skia.sha256")).expect("the golden")
+    crate::iced_ui::golden::check(ui, name)
 }
 
 #[test]
@@ -462,4 +456,10 @@ fn pixels_all_three_tabs() {
         check(&mut ui, "settings_interface")
     };
     assert!(video != audio && audio != iface && video != iface);
+}
+
+#[test]
+fn layout_fits_viewport_at_800x600_and_1920x1080() {
+    let s = screen();
+    crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080("settings", |size| s.view::<Cpu>(size));
 }

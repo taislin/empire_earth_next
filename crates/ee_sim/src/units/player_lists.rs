@@ -388,8 +388,7 @@ pub fn player_lists(p: u64) -> *mut EeUnitsPlayerLists {
 /// Runs `f` mutably on player `p`'s lists (`mLists`).
 #[cfg(not(test))]
 pub(crate) fn with_lists_mut<R>(p: u64, f: impl FnOnce(&mut EeUnitsPlayerLists) -> R) -> R {
-    // SAFETY: a live player's lists, made by its constructor
-    f(unsafe { &mut *player_lists(p) })
+    f(crate::world::unit_arrays::mut_at(player_lists(p) as usize))
 }
 
 /// One [`ListOp`] on player `p`'s list `list` (the game's hosts').
@@ -491,16 +490,6 @@ impl FakeLists {
 /// New, empty lists (the constructors').
 pub fn ee_units_lists_new() -> *mut EeUnitsPlayerLists {
     Box::into_raw(Box::default())
-}
-
-/// # Safety
-/// `l` came from [`ee_units_lists_new`] (or is null) and is not used after. The lists' references are not released
-/// (the destructor releases what the original did first).
-pub unsafe fn ee_units_lists_free(l: *mut EeUnitsPlayerLists) {
-    if !l.is_null() {
-        // SAFETY: the caller's contract
-        drop(unsafe { Box::from_raw(l) });
-    }
 }
 
 /// [`EeUnitsPlayerLists::add`]

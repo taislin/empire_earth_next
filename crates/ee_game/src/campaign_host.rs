@@ -210,8 +210,7 @@ struct TempUStr(EeFsString);
 
 impl Drop for TempUStr {
     fn drop(&mut self) {
-        // SAFETY: this temporary's own record
-        unsafe { self.0.free() };
+        crate::gamecpp::wstr::free_fs_str(&mut self.0);
     }
 }
 

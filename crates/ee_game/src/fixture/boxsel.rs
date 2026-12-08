@@ -19,7 +19,7 @@
 //! original's rule applied to the objects: of the box's ids, the local player's own units that are their own complex
 //! unit, built, not a path point and valid, in mode 1 with the group before the box (those still valid).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -58,6 +58,8 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     candidate: -1,
 });
 static DRAGGING: AtomicBool = AtomicBool::new(false);
+static DRAG_HOLD_RELEASE: AtomicBool = AtomicBool::new(false);
+static DRAG_RELEASE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn shared() -> std::sync::MutexGuard<'static, Shared> {
     SHARED.lock().unwrap_or_else(|e| e.into_inner())
@@ -328,4 +330,90 @@ pub fn start(seq: u64, line: &[u8], form: u64) -> &'static str {
     let (x0, y0, x1, y1) = (x0 as f32, y0 as f32, x1 as f32, y1 as f32);
     std::thread::spawn(move || drag(seq, mode, x0, y0, x1, y1, dead, control));
     "box-started"
+}
+
+fn drag_hold(seq: u64, x0: f32, y0: f32, x1: f32, y1: f32, control: u64) {
+    let mut waits = String::new();
+    let mut reached = wait(seq, "no-modifier", || modifiers() == 0, &mut waits);
+    if reached {
+        host::mouse_set(x0, y0);
+        host::ui_update();
+        host::input(host::EE_FIXTURE_MOUSE_DOWN, 1);
+        reached = wait(seq, "press", || control_state(control).0, &mut waits);
+    }
+    let mut end = Ge2DPoint { x: x1, y: y1 };
+    if reached {
+        for k in 1..=12 {
+            host::mouse_set(x0 + (x1 - x0) * k as f32 / 12.0, y0 + (y1 - y0) * k as f32 / 12.0);
+            host::sleep_ms(30);
+        }
+        end = ee_render::gfx::select::drag_end(Ge2DPoint { x: x1, y: y1 }, &view_rect());
+        reached = wait(
+            seq,
+            "drag-end",
+            || {
+                let (_, dragging, at) = control_state(control);
+                dragging && at == end
+            },
+            &mut waits,
+        );
+    }
+    host::stderr(&format!(
+        "TEST UI {} draghold control 0 value 0 on form 0 (seq {seq}, top form 0)\n",
+        if reached { "drag-held" } else { "drag-stalled" }
+    ));
+    if reached {
+        let hold_start = Instant::now();
+        while !DRAG_HOLD_RELEASE.load(Ordering::SeqCst) && hold_start.elapsed() < Duration::from_secs(60) {
+            Call::new(Op::MouseFix).f(&[end.x, end.y]).go();
+            host::sleep_ms(10);
+        }
+    }
+    host::input(host::EE_FIXTURE_MOUSE_UP, 1);
+    if reached {
+        let _ = wait(seq, "release", || !control_state(control).0, &mut waits);
+    }
+    DRAGGING.store(false, Ordering::SeqCst);
+    let release_seq = DRAG_RELEASE_SEQ.swap(0, Ordering::SeqCst);
+    host::stderr(&format!("DRAGHOLD seq {seq} waits (ms):{waits}\n"));
+    if release_seq != 0 {
+        host::stderr(&format!(
+            "TEST UI drag-released dragrelease control 0 value 0 on form 0 (seq {release_seq}, top form 0)\n"
+        ));
+    }
+}
+
+/// The draghold command (`<seq> draghold <form> <x0> <y0> <x1> <y1>`): presses and drags the selection box through
+/// the real input path and holds button 1 down until `dragrelease` (TEST ONLY; cross-platform scene capture).
+pub fn start_hold(seq: u64, line: &[u8], form: u64) -> &'static str {
+    let mut s = text::Scan::new(line);
+    let (_, _, _) = (s.ulong(), s.word(31), s.ulong());
+    let (x0, y0, x1, y1) = (s.long(), s.long(), s.long(), s.long());
+    let need = host::EE_FIXTURE_STATE_MOUSE | host::EE_FIXTURE_STATE_KEYBOARD;
+    let (Some(x0), Some(y0), Some(x1), Some(y1)) = (x0, y0, x1, y1) else { return "rejected" };
+    if s.fields != 7 || host::state() & need != need {
+        return "rejected";
+    }
+    let control = Call::new(Op::SelectControl).h(form).go() as u64;
+    if control == 0 {
+        return "rejected";
+    }
+    if DRAGGING.swap(true, Ordering::SeqCst) {
+        return "box-busy";
+    }
+    DRAG_RELEASE_SEQ.store(0, Ordering::SeqCst);
+    DRAG_HOLD_RELEASE.store(false, Ordering::SeqCst);
+    let (x0, y0, x1, y1) = (x0 as f32, y0 as f32, x1 as f32, y1 as f32);
+    std::thread::spawn(move || drag_hold(seq, x0, y0, x1, y1, control));
+    "drag-started"
+}
+
+/// The dragrelease command (`<seq> dragrelease <form> 0`): ends an active `draghold` and waits for mouse release.
+pub fn release_hold(seq: u64) -> &'static str {
+    DRAG_RELEASE_SEQ.store(seq, Ordering::SeqCst);
+    DRAG_HOLD_RELEASE.store(true, Ordering::SeqCst);
+    if !DRAGGING.load(Ordering::SeqCst) && DRAG_RELEASE_SEQ.swap(0, Ordering::SeqCst) != 0 {
+        return "drag-released";
+    }
+    "drag-releasing"
 }

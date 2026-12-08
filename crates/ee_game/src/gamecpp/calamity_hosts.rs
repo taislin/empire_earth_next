@@ -37,7 +37,7 @@ pub fn ee_gamecpp_contagion_mark(unit: u64, calamity: u64, set: u64) -> i64 {
     let flags = crate::gamecpp::records::kl_mut(class).mClassFlags;
     if cx != 0 {
         // SAFETY: the complex unit's record
-        let f = unsafe { &mut (*crate::gamecpp::records::cx_fields(cx)).mCalamityFlags };
+        let f = &mut crate::gamecpp::records::cx(cx).mCalamityFlags;
         *f = if set != 0 { *f | flags } else { *f & !flags };
     }
     0

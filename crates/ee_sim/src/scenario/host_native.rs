@@ -1215,17 +1215,12 @@ pub fn world(
 /// `ee_units_player_groups_push(player->mGroupLists, EE_UNITS_PLAYER_GROUPS_PENDING, group)`.
 ///
 fn pend(player: u64, group: *mut crate::units::group_obj::EeUnitsGroup) {
-    with_read(|t| {
-        // SAFETY: the player's live group lists
-        unsafe {
-            let lists = crate::world::view::PlayerView::of(t, player)
-                .map_or(std::ptr::null_mut(), |p| p.player().objects.mGroupLists.as_ptr());
-            crate::units::group_obj::ee_units_player_groups_push(
-                &mut *lists,
-                crate::units::group_obj::EE_UNITS_PLAYER_GROUPS_PENDING,
-                group,
-            );
-        }
+    crate::units::group_host::with_lists(player, |lists| {
+        crate::units::group_obj::ee_units_player_groups_push(
+            lists,
+            crate::units::group_obj::EE_UNITS_PLAYER_GROUPS_PENDING,
+            group,
+        );
     });
 }
 
@@ -1261,40 +1256,38 @@ pub fn read(
             let player = if a >= 0 { WorldView::global(t).and_then(|w| w.player(a as usize)) } else { None };
             player.is_some_and(|p| !p.player().objects.mHumanPlayer.is_null())
         };
-        // SAFETY (the calls): the C++ statement's call on the same live objects
-        unsafe {
-            Some(match op {
-                EE_SCENARIO_READ_CONTEXT_UNIT => ctx.unit as i64,
-                EE_SCENARIO_READ_WORLD => WorldView::global(t).map_or(0, |w| w.handle() as i64),
-                EE_SCENARIO_READ_PLAYER_HUMAN => human() as i64,
-                EE_SCENARIO_READ_TIME => bits((*crate::scenario::entry::manager_fields()).mTime),
-                EE_SCENARIO_READ_OBJECT_PICK => {
-                    ee_scenario_en_object_pick_unit_type(p(entry(EE_SCENARIO_LIST_OBJECTS))) as i64
-                }
-                EE_SCENARIO_READ_OBJ_EVALUATE => {
-                    ee_scenario_en_object_evaluate(p(entry(EE_SCENARIO_LIST_OBJECTS)), b != 0) as i64
-                }
-                EE_SCENARIO_READ_UNIT_ATTRIBUTE => ee_scenario_en_unit_attribute(b as u32, c != 0, p(by_id(a))) as i64,
-                EE_SCENARIO_READ_AREA_CONTAINS_TILE => {
-                    ee_scenario_en_area_contains_tile(p(entry(EE_SCENARIO_LIST_AREAS)), b as i32, c as i32) as i64
-                }
-                EE_SCENARIO_READ_BLOCK_TAKES => {
-                    crate::units::uu_ffi::ee_units_uu_block_takes(0, a, b, c, d, d, 0) as i64
-                }
-                EE_SCENARIO_READ_UNIT_CAN_REACH_TILE => {
-                    let cu = complex_of(by_id(a));
-                    (cu != 0 && sys::ee_units_cu_body(EE_UNITS_CU_DO_CAN_REACH_TILE, p(cu), b as i64, c as i64, 0) != 0)
-                        as i64
-                }
-                EE_SCENARIO_READ_UNIT_IN_REACH => {
-                    let cu = complex_of(by_id(a));
-                    (cu != 0
-                        && sys::ee_units_cu_tiny(EE_UNITS_CU_T_DO_IS_IN_REACH, p(cu), p(by_id(b)), 0, 0, 0.0, 0.0, 0.0)
-                            != 0) as i64
-                }
-                _ => return None,
-            })
-        }
+        Some(match op {
+            EE_SCENARIO_READ_CONTEXT_UNIT => ctx.unit as i64,
+            EE_SCENARIO_READ_WORLD => WorldView::global(t).map_or(0, |w| w.handle() as i64),
+            EE_SCENARIO_READ_PLAYER_HUMAN => human() as i64,
+            EE_SCENARIO_READ_TIME => {
+                let ptr = crate::scenario::entry::manager_fields();
+                bits(crate::world::view::Record::<EeScenarioManagerFields>::at_offset(ptr as usize, 0).get().mTime)
+            }
+            EE_SCENARIO_READ_OBJECT_PICK => {
+                ee_scenario_en_object_pick_unit_type(p(entry(EE_SCENARIO_LIST_OBJECTS))) as i64
+            }
+            EE_SCENARIO_READ_OBJ_EVALUATE => {
+                ee_scenario_en_object_evaluate(p(entry(EE_SCENARIO_LIST_OBJECTS)), b != 0) as i64
+            }
+            EE_SCENARIO_READ_UNIT_ATTRIBUTE => ee_scenario_en_unit_attribute(b as u32, c != 0, p(by_id(a))) as i64,
+            EE_SCENARIO_READ_AREA_CONTAINS_TILE => {
+                ee_scenario_en_area_contains_tile(p(entry(EE_SCENARIO_LIST_AREAS)), b as i32, c as i32) as i64
+            }
+            EE_SCENARIO_READ_BLOCK_TAKES => crate::units::uu_ffi::ee_units_uu_block_takes(0, a, b, c, d, d, 0) as i64,
+            EE_SCENARIO_READ_UNIT_CAN_REACH_TILE => {
+                let cu = complex_of(by_id(a));
+                (cu != 0 && sys::ee_units_cu_body(EE_UNITS_CU_DO_CAN_REACH_TILE, p(cu), b as i64, c as i64, 0) != 0)
+                    as i64
+            }
+            EE_SCENARIO_READ_UNIT_IN_REACH => {
+                let cu = complex_of(by_id(a));
+                (cu != 0
+                    && sys::ee_units_cu_tiny(EE_UNITS_CU_T_DO_IS_IN_REACH, p(cu), p(by_id(b)), 0, 0, 0.0, 0.0, 0.0)
+                        != 0) as i64
+            }
+            _ => return None,
+        })
     })
 }
 
@@ -1343,7 +1336,10 @@ pub fn round(m_h: crate::scenario::host::ScenarioHostCtx, op: u32, a: i64, b: i6
             Some(match op {
                 // the timed effects (the manager's record: its first base)
                 EE_SCENARIO_ROUND_TIMED_FREE => {
-                    crate::scenario::ffi::ee_scenario_timed_free((*m.cast::<EeScenarioManagerFields>()).mTimedEffects);
+                    let q = (*m.cast::<EeScenarioManagerFields>()).mTimedEffects;
+                    if !q.is_null() {
+                        drop(Box::from_raw(q));
+                    }
                     0
                 }
                 EE_SCENARIO_ROUND_TIMED_FORGET => {
@@ -1395,30 +1391,26 @@ pub fn capture(op: u32, object: u64) -> Option<i64> {
     };
     use crate::units::unit_calls::EE_UNITS_VC_GET_CHECKSUM;
     with_read(|t| {
-        // SAFETY: the caller's contract: `object` is the live object the read names
-        unsafe {
-            let objects = || crate::world::view::PlayerView::of(t, object).map(|pl| &pl.player().objects);
-            let computer = || objects().map_or(0, |o| o.mComputerPlayer.raw() as i64);
-            let group_lists = || objects().map_or(std::ptr::null_mut(), |o| o.mGroupLists.as_ptr());
-            Some(match op {
-                EE_SCENARIO_CAP_MESSAGES => messages_of(p(object)).mCount as i64,
-                EE_SCENARIO_CAP_TIMED => en_value(EE_SCENARIO_EN_MANAGER_TIMED, p(object)),
-                EE_SCENARIO_CAP_PLAYER_COMPUTER => computer(),
-                EE_SCENARIO_CAP_PLAYER_PENDING_GROUPS | EE_SCENARIO_CAP_PLAYER_RUNNING_GROUPS => {
-                    let list = if op == EE_SCENARIO_CAP_PLAYER_PENDING_GROUPS {
-                        EE_UNITS_PLAYER_GROUPS_PENDING
-                    } else {
-                        EE_UNITS_PLAYER_GROUPS_RUNNING
-                    };
-                    ee_units_player_groups_len(&*group_lists(), list) as i64
-                }
-                EE_SCENARIO_CAP_UNIT_CHECKSUM => {
-                    sys::ee_units_unit_call(EE_UNITS_VC_GET_CHECKSUM, p(object), 3, 0, 0, 0) as i32 as i64
-                }
-                EE_SCENARIO_CAP_CP_SUM => sys::ee_ai_out_of_synch_checksum() as i64,
-                _ => return None,
-            })
-        }
+        let objects = || crate::world::view::PlayerView::of(t, object).map(|pl| &pl.player().objects);
+        let computer = || objects().map_or(0, |o| o.mComputerPlayer.raw() as i64);
+        Some(match op {
+            EE_SCENARIO_CAP_MESSAGES => messages_of(p(object)).mCount as i64,
+            EE_SCENARIO_CAP_TIMED => en_value(EE_SCENARIO_EN_MANAGER_TIMED, p(object)),
+            EE_SCENARIO_CAP_PLAYER_COMPUTER => computer(),
+            EE_SCENARIO_CAP_PLAYER_PENDING_GROUPS | EE_SCENARIO_CAP_PLAYER_RUNNING_GROUPS => {
+                let list = if op == EE_SCENARIO_CAP_PLAYER_PENDING_GROUPS {
+                    EE_UNITS_PLAYER_GROUPS_PENDING
+                } else {
+                    EE_UNITS_PLAYER_GROUPS_RUNNING
+                };
+                crate::units::group_host::with_lists(object, |gl| ee_units_player_groups_len(gl, list) as i64)
+            }
+            EE_SCENARIO_CAP_UNIT_CHECKSUM => {
+                sys::ee_units_unit_call(EE_UNITS_VC_GET_CHECKSUM, p(object), 3, 0, 0, 0) as i32 as i64
+            }
+            EE_SCENARIO_CAP_CP_SUM => sys::ee_ai_out_of_synch_checksum() as i64,
+            _ => return None,
+        })
     })
 }
 

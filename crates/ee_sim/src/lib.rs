@@ -21,6 +21,8 @@ pub mod cp;
 pub mod formations;
 /// The game's named constants (effect kinds, table indices, improvements, save tags, resources, storms, AI kinds, terrain types, calamities) for the C++ headers.
 pub mod game_ids;
+/// Model-triangle hit tests and physical model walks (moved out of ee_render::ge, R4.2).
+pub mod geom;
 /// The game's functions the simulation calls: a table ee_game registers at startup.
 pub mod host;
 /// Typed simulation object identifiers (Phase 3 object model).

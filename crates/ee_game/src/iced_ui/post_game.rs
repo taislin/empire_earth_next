@@ -8,10 +8,11 @@
 //! identical to the toolkit form.
 
 use ee_iced::{Element, FlatButton, PanelSkin, SkinnedPanel, SkinnedToggle, UiRenderer};
-use iced_core::{Border, Color, Length, Rectangle, Size};
-use iced_widget::{container, row, text, Space, Stack};
+use iced_core::{Border, Color, ContentFit, Length, Rectangle, Size};
+use iced_widget::{container, image, text, Space, Stack};
 
 use super::theme::{self, ControlSkins, DESIGN};
+use super::toolkit_text::{Align, ControlFont, FontCache, FontScale, TextLayout};
 use crate::screens::menus::EE_SCREENS_TEXT_STRING;
 use crate::screens::post_game::{
     EeScreensPgsHistory, EeScreensPgsRecord, PostGameHost, EE_SCREENS_GAME_PGS_PAGE, EE_SCREENS_PGS_CHECKED,
@@ -19,8 +20,7 @@ use crate::screens::post_game::{
     EE_SCREENS_TEXT_PGS_NAME,
 };
 
-/// Panel rectangles (`dbuiback.csv`: `post_game_summary_tab_bg` and `post_game_summary_graph_bg`).
-const TAB_PANEL_RECT: [f32; 4] = [0.10752688, 0.0104302475, 0.8934506, 0.08083442];
+/// Panel rectangles (`dbuiback.csv`: `post_game_summary_graph_bg`).
 const MAIN_PANEL_RECT: [f32; 4] = [0.029325513, 0.08604954, 0.9814272, 0.9322034];
 const TITLE_RECT: [f32; 4] = [0.0196, 0.0978, 0.9814, 0.1434];
 const GRAPH_RECT: [f32; 4] = [0.2444, 0.1565, 0.9238, 0.8540];
@@ -49,9 +49,6 @@ const PLAYER_CHECKBOX_KEYS: [&str; MAX_PLAYERS] = [
     "player_15",
     "player_16",
 ];
-
-/// Gold star accent colour for best-in-column leaders.
-const GOLD_STAR_COLOR: Color = Color::from_rgb8(255, 215, 40);
 
 /// String IDs (`dbuicontrols.csv` & `screens::post_game`).
 const IDS_POST_GAME_STATISTICS: u32 = 31232;
@@ -331,21 +328,29 @@ impl Texts {
     }
 }
 
-/// Graphics assets for the post-game summary (`post game victory`/`post game defeat`, `EEGenericBack`, `uicontrols`).
+/// Graphics assets for the post-game summary (`post game victory`/`post game defeat`, `EEGenericBack`, `uicontrols`, `gold star`).
 #[derive(Clone)]
 pub struct Assets {
     victory_bg: iced_core::image::Handle,
     defeat_bg: iced_core::image::Handle,
+    gold_star: iced_core::image::Handle,
     panel: PanelSkin,
     controls: ControlSkins,
 }
 
 impl Assets {
+    /// The pictures the overlay uploads before the screen's first frame (the full-screen background: iced_wgpu
+    /// would upload it on a worker and draw nothing in its place for a few frames).
+    pub fn preload_images(&self) -> Vec<iced_core::image::Handle> {
+        vec![self.victory_bg.clone(), self.defeat_bg.clone()]
+    }
+
     #[cfg(test)]
     pub(crate) fn synthetic() -> Assets {
         Assets {
             victory_bg: theme::synthetic_background(90),
             defeat_bg: theme::synthetic_background(35),
+            gold_star: theme::synthetic_background(220),
             panel: theme::synthetic_panel_skin(),
             controls: theme::synthetic_control_skins(),
         }
@@ -354,9 +359,10 @@ impl Assets {
     pub fn load() -> Result<Assets, String> {
         let victory_bg = theme::tiled_background("post game victory", 4, 3)?;
         let defeat_bg = theme::tiled_background("post game defeat", 4, 3)?;
+        let gold_star = theme::texture("gold star")?.handle();
         let panel = theme::load_panel_skin()?;
         let controls = theme::load_control_skins()?;
-        Ok(Assets { victory_bg, defeat_bg, panel, controls })
+        Ok(Assets { victory_bg, defeat_bg, gold_star, panel, controls })
     }
 }
 
@@ -368,6 +374,23 @@ pub struct PostGameScreen {
     player_enabled: [bool; MAX_PLAYERS],
     graph_index: usize,
     help: Option<String>,
+    /// The toolkit's fonts for the labels (`toolkit_text`).
+    fonts: FontCache,
+}
+
+/// The screen's fonts (`dbuicontrols.csv` form 25): the title `tahoma_20_bold`, the player names `tahoma_14` and the
+/// column headers `tahoma_12` at the table's size; the exit button and the tabs `tahoma_14` scaled to the control.
+const TITLE_FONT: ControlFont = ControlFont::tahoma(20, true, FontScale::Table);
+const NAME_FONT: ControlFont = ControlFont::tahoma(14, false, FontScale::Table);
+const HEADER_FONT: ControlFont = ControlFont::tahoma(12, false, FontScale::Table);
+const CONTROL_FONT: ControlFont = ControlFont::tahoma(14, false, FontScale::Control);
+
+/// A placed text as an element (nothing when there is no text).
+fn placed<'a, R: UiRenderer + 'static>(text: Option<ee_iced::PlacedText>) -> Element<'a, Message, R> {
+    match text {
+        Some(t) => t.into(),
+        None => Space::new().into(),
+    }
 }
 
 /// Player row `i` (0..16) fractional `[top, bottom]`.
@@ -386,9 +409,22 @@ pub(crate) fn player_checkbox_rect(i: usize, size: Size) -> Rectangle {
 }
 
 impl PostGameScreen {
+    /// The screen's pictures to upload before its first frame ([`Assets::preload_images`]).
+    pub fn preload_images(&self) -> Vec<iced_core::image::Handle> {
+        self.assets.preload_images()
+    }
+
     pub fn new(assets: Assets, texts: Texts) -> PostGameScreen {
         let active_tab = texts.initial_tab;
-        PostGameScreen { assets, texts, active_tab, player_enabled: [true; MAX_PLAYERS], graph_index: 0, help: None }
+        PostGameScreen {
+            assets,
+            texts,
+            active_tab,
+            player_enabled: [true; MAX_PLAYERS],
+            graph_index: 0,
+            help: None,
+            fonts: FontCache::default(),
+        }
     }
 
     /// Refreshes texts and resets transient state when form 25 (re)opens.
@@ -458,16 +494,10 @@ impl PostGameScreen {
     ) {
         let player_count = self.texts.players.len().min(MAX_PLAYERS);
         for (c, (&(x0, x1), header)) in col_bounds.iter().zip(headers).enumerate() {
-            // Column header
+            // Column header (`tahoma_12`)
             let hr = theme::scale_frac_rect([x0, 0.1473, x1, 0.1734], size);
-            let hdr = container(
-                text(header.clone())
-                    .size(11.0 * sy)
-                    .font(theme::sans(iced_core::font::Weight::Bold))
-                    .color(Color::WHITE),
-            )
-            .center_x(Length::Fill)
-            .center_y(Length::Fill);
+            let hdr =
+                placed(self.text_layout(size).label(header, hr, HEADER_FONT, 0.0, Align::Center, false, Color::WHITE));
             layers.push(theme::place(hdr, hr.x, hr.y, Length::Fixed(hr.width), Length::Fixed(hr.height)));
 
             if player_count == 0 {
@@ -481,16 +511,16 @@ impl PostGameScreen {
             for (p, player) in self.texts.players.iter().take(player_count).enumerate() {
                 let val = values[p][c];
                 let (top, bottom) = player_row_y(p);
-                let br = theme::scale_frac_rect([x0 + 0.004, top, x1 - 0.004, bottom], size);
+                let br = theme::scale_frac_rect([x0 + 0.0078, top, x1 - 0.0078, bottom], size);
                 let frac = if max_val > 0 { (val as f32 / max_val as f32).clamp(0.0, 1.0) } else { 0.0 };
                 let fill_w = (br.width * frac).max(0.0);
-                let bar_color = Color::from_rgba(player.colour[0], player.colour[1], player.colour[2], 0.45);
+                let bar_color = Color::from_rgba(player.colour[0], player.colour[1], player.colour[2], 0.39);
                 let is_best = if prefer_low { val == min_val } else { val == max_val && val > 0 };
 
                 // Bar background
                 let bg = container(Space::new()).width(Length::Fill).height(Length::Fill).style(|_| container::Style {
                     background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.38).into()),
-                    border: Border { color: Color::from_rgba(0.6, 0.65, 0.7, 0.4), width: 1.0, radius: 0.0.into() },
+                    border: Border { color: Color::from_rgb8(89, 101, 100), width: 1.0, radius: 0.0.into() },
                     ..Default::default()
                 });
                 layers.push(theme::place(bg, br.x, br.y, Length::Fixed(br.width), Length::Fixed(br.height)));
@@ -504,31 +534,38 @@ impl PostGameScreen {
                     layers.push(theme::place(fill, br.x, br.y, Length::Fixed(fill_w), Length::Fixed(br.height)));
                 }
 
-                // Value label + optional gold star marker
+                // Gold star icon on the left of winning bars (`gold star.png`)
+                if is_best {
+                    let star_size = (br.height - 2.0 * sy).max(10.0 * sy).min(18.0 * sy);
+                    let star = image(self.assets.gold_star.clone())
+                        .width(Length::Fixed(star_size))
+                        .height(Length::Fixed(star_size))
+                        .content_fit(ContentFit::Contain);
+                    layers.push(theme::place(
+                        star,
+                        br.x + 2.0 * sx,
+                        br.y + (br.height - star_size) * 0.5,
+                        Length::Fixed(star_size),
+                        Length::Fixed(star_size),
+                    ));
+                }
+
+                // Value label centered inside bar
                 let val_str = format!("{val}{unit}");
-                let label_el: Element<'a, Message, R> = if is_best {
-                    row![
-                        text("* ")
-                            .size(12.0 * sy)
-                            .font(theme::sans(iced_core::font::Weight::Bold))
-                            .color(GOLD_STAR_COLOR),
-                        text(val_str)
-                            .size(11.0 * sy)
-                            .font(theme::sans(iced_core::font::Weight::Normal))
-                            .color(Color::WHITE),
-                    ]
-                    .into()
-                } else {
-                    text(val_str)
-                        .size(11.0 * sy)
-                        .font(theme::sans(iced_core::font::Weight::Normal))
-                        .color(Color::WHITE)
-                        .into()
-                };
-                let lbl = container(label_el).center_x(Length::Fill).center_y(Length::Fill).padding([0.0, 2.0 * sx]);
+                let lbl = container(
+                    text(val_str).size(11.0 * sy).font(theme::sans(iced_core::font::Weight::Bold)).color(Color::WHITE),
+                )
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .padding([0.0, 2.0 * sx]);
                 layers.push(theme::place(lbl, br.x, br.y, Length::Fixed(br.width), Length::Fixed(br.height)));
             }
         }
+    }
+
+    /// The screen's text laid out the toolkit's way at the window's `size` (the form is designed 1024 x 768).
+    fn text_layout(&self, size: Size) -> TextLayout<'_> {
+        TextLayout { fonts: &self.fonts, window_height: size.height, designed_height: DESIGN.height }
     }
 
     /// Lays out form 25 at `size` (`R`: `iced_wgpu` in game or `iced_tiny_skia` in unit tests).
@@ -541,17 +578,7 @@ impl PostGameScreen {
             .content_fit(iced_core::ContentFit::Fill)
             .into()];
 
-        // Top tab bar panel (`post_game_summary_tab_bg`)
-        let tpr = theme::scale_frac_rect(TAB_PANEL_RECT, size);
-        layers.push(theme::place(
-            SkinnedPanel::new(self.assets.panel.clone(), 0.75, false, sx, sy),
-            tpr.x,
-            tpr.y,
-            Length::Fixed(tpr.width),
-            Length::Fixed(tpr.height),
-        ));
-
-        // Main content panel (`post_game_summary_graph_bg`)
+        // Main content panel (`post_game_summary_graph_bg`; `post_game_summary_tab_bg` has `mVisible = 0`)
         let mpr = theme::scale_frac_rect(MAIN_PANEL_RECT, size);
         layers.push(theme::place(
             SkinnedPanel::new(self.assets.panel.clone(), 0.6, true, sx, sy),
@@ -565,11 +592,8 @@ impl PostGameScreen {
         let tab_label = &self.texts.tab_labels[self.active_tab.index()];
         let full_title = format!("{}{}{}", self.texts.main_title_prefix, self.texts.spaced_dash, tab_label);
         let title_r = theme::scale_frac_rect(TITLE_RECT, size);
-        let title_el = container(
-            text(full_title).size(20.0 * sy).font(theme::sans(iced_core::font::Weight::Bold)).color(Color::WHITE),
-        )
-        .center_x(Length::Fill)
-        .center_y(Length::Fill);
+        let tk = self.text_layout(size);
+        let title_el = placed(tk.label(&full_title, title_r, TITLE_FONT, 0.0, Align::Center, false, Color::WHITE));
         layers.push(theme::place(
             title_el,
             title_r.x,
@@ -594,44 +618,43 @@ impl PostGameScreen {
             }
         }
 
-        // Player name rows (controls 1..=16)
+        // Player name rows (controls 1..=16: `mBackgroundOpacity: 0.0`, `tahoma_14` normal white)
         for (i, player) in self.texts.players.iter().take(player_count).enumerate() {
             let (top, bottom) = player_row_y(i);
             let nr = theme::scale_frac_rect([0.0929, top, 0.2385, bottom], size);
-            let badge_bg = Color::from_rgba(player.colour[0], player.colour[1], player.colour[2], 0.55);
             let display_name =
                 if player.team > 0 { format!("{} (T{})", player.name, player.team) } else { player.name.clone() };
-            let badge = container(
-                text(display_name).size(12.0 * sy).font(theme::sans(iced_core::font::Weight::Bold)).color(Color::WHITE),
-            )
-            .center_y(Length::Fill)
-            .padding([0.0, 6.0 * sx])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(badge_bg.into()),
-                border: Border { color: Color::from_rgba(1.0, 1.0, 1.0, 0.25), width: 1.0, radius: 0.0.into() },
-                ..Default::default()
-            });
-            layers.push(theme::place(badge, nr.x, nr.y, Length::Fixed(nr.width), Length::Fixed(nr.height)));
+            let name_el = placed(tk.label(&display_name, nr, NAME_FONT, 0.0, Align::Left, false, Color::WHITE));
+            layers.push(theme::place(name_el, nr.x, nr.y, Length::Fixed(nr.width), Length::Fixed(nr.height)));
         }
 
-        // Exit button (`pgs_exit_button`, control 33)
+        // Exit button (`pgs_exit_button`, control 33: `mBackgroundOpacity: 1.0`, `tahoma_14`)
         let er = theme::scale_frac_rect(EXIT_RECT, size);
-        let mut btn_skin = theme::flat_button_skin(0.65, 14.0 * sy);
-        btn_skin.font = theme::sans(iced_core::font::Weight::Bold);
-        let exit_btn = FlatButton::new(btn_skin.clone(), "exit", self.texts.exit_label.clone()).on_press(Message::Exit);
+        let mut btn_skin = theme::flat_button_skin(1.0, 13.0 * sy);
+        btn_skin.font = theme::sans(iced_core::font::Weight::Normal);
+        let exit_btn = FlatButton::new(btn_skin.clone(), "exit", self.texts.exit_label.clone())
+            .placed_label(tk.button(&self.texts.exit_label, er, CONTROL_FONT, 2.0, Color::WHITE))
+            .on_press(Message::Exit);
         layers.push(theme::place(exit_btn, er.x, er.y, Length::Fixed(er.width), Length::Fixed(er.height)));
 
         // Seven tab radio buttons (`pgs_tab_*`, controls 34..=40 in exact toolkit control order)
         let mut tab_skin = self.assets.controls.radio.clone();
-        tab_skin.text_size = 13.0 * sy;
-        tab_skin.icon_size = 16.0 * sy;
+        tab_skin.text_size = 15.0 * sy;
+        tab_skin.icon_size = 20.0 * sy;
+        tab_skin.gap = 6.0 * sx;
         for (idx, def) in TABS.iter().enumerate() {
             let r = tab_rect(def, size);
+            let tab_bg = container(Space::new()).width(Length::Fill).height(Length::Fill).style(|_| container::Style {
+                background: Some(Color::from_rgba(0.0, 0.0, 20.0 / 255.0, 0.6).into()),
+                border: Border { color: Color::from_rgb8(89, 101, 100), width: 1.0, radius: 0.0.into() },
+                ..Default::default()
+            });
+            layers.push(theme::place(tab_bg, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height)));
             let label = self.texts.tab_labels[idx].clone();
             let help = self.texts.tab_helps[idx].clone();
+            let placed_tab = tk.toggle(&label, r, CONTROL_FONT, 1.0, false, Color::WHITE);
             let toggle = SkinnedToggle::new(tab_skin.clone(), def.key, label, self.active_tab == def.tab)
+                .placed_label(placed_tab)
                 .on_press(Message::SelectTab(def.tab))
                 .on_hover(move |over| Message::Hover(if over { Some(help.clone()) } else { None }));
             layers.push(theme::place(toggle, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height)));

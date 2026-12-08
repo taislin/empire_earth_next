@@ -10,6 +10,12 @@
 # players alive (alive_computers [2, 3]) and both running classic_lua (engines in the game log); a LAN game between two instances through the WON lobby
 # (tools/harness/lan_game.py) "RESULT PASS lan-game"; the script ends "GATES PASS".
 #
+# --iced: the iced UI visual parity gate (tools/iced_compare.py, all 29 ui_iced switches off vs on at tolerance 8,
+# --max-diff 2.0, --size 1024x768) across --exercise tour, --exercise iced, and --exercise won. Writes report.md and
+# report.json under build/gates/iced_compare/{tour,iced,won} (reports are committable without retail PNGs).
+# REQUIRED merge check for every merge touching iced (crates/ee_iced, crates/ee_game/src/iced_ui, or iced harness/gate
+# tooling): run `tools/gates.sh --iced` and state its result in the merge message.
+#
 # --legacy: the debugger harness (game_session.py: record layouts, mangled names, the time shim on the Win32
 # imports), retired from the gates on 2026-12-03 (not required; kept until its guards move to the fixture driver), on the same open tree. Pass: "STOP <windowed session complete> reached",
 # outcome time-cap.
@@ -29,7 +35,9 @@ else
   P=python3
 fi
 if [ "$(uname -s)" = "Linux" ] && [ -z "${DISPLAY:-}" ] && command -v xvfb-run >/dev/null 2>&1; then
-  exec xvfb-run -a -s "-screen 0 1280x1024x24" bash tools/gates.sh "$@"
+  XVFB_RES="1280x1024x24"
+  if [ "$1" = "--iced" ]; then XVFB_RES="1280x960x24"; fi
+  exec xvfb-run -a -s "-screen 0 $XVFB_RES" bash tools/gates.sh "$@"
 fi
 if [ -z "$EE_HARNESS_SLOT" ]; then
   exec "$P" -I tools/harness/slot.py run --owner "gates:$(git rev-parse --abbrev-ref HEAD 2>/dev/null)" -- bash tools/gates.sh "$@"
@@ -47,6 +55,23 @@ case "$(uname -s)" in
 esac
 DATA=""
 if [ -n "$TREE" ]; then DATA="--data $TREE"; fi
+
+if [ "$1" = "--iced" ]; then
+  FAILED=0
+  iced_gate() {   # exercise, data option
+    mkdir -p "build/gates/iced_compare/$1"
+    "$P" -I tools/iced_compare.py --exercise "$1" --all-switches --tolerance 8 --max-diff 2.0 --size 1024x768 \
+        --out "build/gates/iced_compare/$1" $2 > "build/gates/iced_$1.log" 2>&1
+    RC=$?
+    grep -E "^run |^   RESULT |^COMPARE " "build/gates/iced_$1.log"
+    if [ "$RC" != 0 ]; then FAILED=1; fi
+  }
+  echo "== iced parity gate: tour"; iced_gate tour "$DATA"
+  echo "== iced parity gate: iced"; iced_gate iced "$DATA"
+  echo "== iced parity gate: won"; iced_gate won "${DATA:---data build/open_data/tree}"
+  if [ "$FAILED" = 0 ]; then echo "ICED GATES PASS"; else echo "ICED GATES FAIL"; exit 1; fi
+  exit 0
+fi
 
 if [ "$1" = "--legacy" ]; then
   ai() {

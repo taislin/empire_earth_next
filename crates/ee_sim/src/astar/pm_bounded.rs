@@ -95,9 +95,12 @@ fn op(host: &mut dyn PathHost, code: i32, h: &[u64], i: &[i64]) -> i64 {
     ask(host, code, h, i).0
 }
 
-/// A point list from the host (`code`'s list in `h1`), appended to `v` (the C++ `GetPoints` push back).
+/// A point list from the host (`code`'s list in `io.payload`), appended to `v` (the C++ `GetPoints` push back).
 fn points_into(host: &mut dyn PathHost, code: i32, h0: u64, v: &mut Vec<EePathPoint>) {
-    op(host, code, &[h0, core::ptr::from_mut(v) as usize as u64], &[]);
+    let (_, io) = ask(host, code, &[h0], &[]);
+    if let crate::astar::pm::PathPayload::Points(pts) = io.payload {
+        v.extend(pts);
+    }
 }
 
 fn points(host: &mut dyn PathHost, code: i32, h0: u64) -> Vec<EePathPoint> {
@@ -107,7 +110,12 @@ fn points(host: &mut dyn PathHost, code: i32, h0: u64) -> Vec<EePathPoint> {
 }
 
 fn take_path(host: &mut dyn PathHost, unit: u64, path: &[EePathPoint], flag: bool) {
-    op(host, EE_PATH_UNIT_TAKE_PATH, &[unit, path.as_ptr() as usize as u64], &[path.len() as i64, flag as i64]);
+    let mut io = EePathIo::default();
+    io.h[0] = unit;
+    io.i[0] = path.len() as i64;
+    io.i[1] = flag as i64;
+    io.payload = crate::astar::pm::PathPayload::Points(path.to_vec());
+    host.call(EE_PATH_UNIT_TAKE_PATH, &mut io);
 }
 
 fn tile2(io: &EePathIo) -> (i32, i32) {
@@ -150,7 +158,11 @@ impl Record {
     }
     fn commit(self, host: &mut dyn PathHost) {
         if self.on {
-            op(host, EE_PATH_CAPTURE_COMMIT, &[0, self.data.as_ptr() as u64], &[PMSP, self.data.len() as i64]);
+            let mut io = EePathIo::default();
+            io.i[0] = PMSP;
+            io.i[1] = self.data.len() as i64;
+            io.payload = crate::astar::pm::PathPayload::Bytes(self.data);
+            host.call(EE_PATH_CAPTURE_COMMIT, &mut io);
         }
     }
 }
@@ -423,11 +435,11 @@ pub fn find_path(
     from: (i32, i32),
     to: (i32, i32),
     bounds: [i32; 4],
-    out_path: u64,
+    out_path: &mut Vec<crate::astar::continent_grid::EePoint>,
     kind: i64,
     revs: i64,
     modifier: u64,
-    out_visited: u64,
+    out_visited: Option<&mut Vec<crate::astar::continent_grid::EePoint>>,
 ) {
     let clamp = |host: &mut dyn PathHost, t: (i32, i32)| {
         tile2(&ask(host, crate::astar::pm::EE_PATH_CLAMP, &[0, map], &[t.0 as i64, t.1 as i64, 1]).1)
@@ -492,7 +504,13 @@ pub fn find_path(
     }
     set_bounds(host, &EePathBounds { top: b[3], left: b[1], bottom: b[0], right: b[2] });
     op(host, EE_PATH_BM_RUN, &[], &[]);
-    op(host, EE_PATH_BM_PATH, &[0, out_path, out_visited], &[]);
+    let (_, io) = ask(host, EE_PATH_BM_PATH, &[0, 0, u64::from(out_visited.is_some())], &[]);
+    if let crate::astar::pm::PathPayload::TilePair(path, visited) = io.payload {
+        out_path.extend(path);
+        if let Some(v) = out_visited {
+            v.extend(visited);
+        }
+    }
     op(host, EE_PATH_BM_RESET, &[], &[]);
 }
 
@@ -559,20 +577,14 @@ mod tests {
             match code {
                 EE_PATH_CAPTURE_ACTIVE => 1,
                 EE_PATH_CAPTURE_COMMIT => {
-                    let bytes = unsafe {
-                        std::slice::from_raw_parts(
-                            core::ptr::with_exposed_provenance(io.h[1] as usize),
-                            io.i[1] as usize,
-                        )
-                    };
-                    self.records.push(bytes.to_vec());
+                    if let crate::astar::pm::PathPayload::Bytes(bytes) = std::mem::take(&mut io.payload) {
+                        self.records.push(bytes);
+                    }
                     0
                 }
                 EE_PATH_UNIT_WAYPOINTS => self.waypoints.len() as i64,
                 EE_PATH_UNIT_WAYPOINT_POINTS => {
-                    let v =
-                        unsafe { &mut *core::ptr::with_exposed_provenance_mut::<Vec<EePathPoint>>(io.h[1] as usize) };
-                    v.extend_from_slice(&self.waypoints);
+                    io.payload = crate::astar::pm::PathPayload::Points(self.waypoints.clone());
                     0
                 }
                 EE_PATH_UNIT_LOCATION => {

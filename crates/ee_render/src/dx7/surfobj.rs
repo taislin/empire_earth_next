@@ -128,7 +128,7 @@ pub(crate) unsafe fn direct_op(host: EeDx7ObjHostFn, op: EeDx7ObjOp, obj: H, a: 
 }
 
 /// `GEUnpack*`/`GEPackColor` of the bilinear copy: the Graphics Engine's format tables (`ee_ge::pixel`).
-struct FormatOps(u32);
+pub(crate) struct FormatOps(pub(crate) u32);
 
 #[allow(clippy::unnecessary_cast)]
 impl PixelOps for FormatOps {

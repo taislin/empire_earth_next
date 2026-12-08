@@ -365,10 +365,7 @@ fn refresh_pointers(r: &mut EeUnitRecord, action_type_offset: Option<u64>) {
         let command = crate::ids::ActionHandle::opt_raw(member!(p, mCommand));
         r.command = match (command, action_type_offset) {
             (0, _) | (_, None) => 0,
-            (cmd, Some(off)) => {
-                // SAFETY: a live unit's action is live while it points to it
-                i64::from(unsafe { std::ptr::read_volatile((cmd + off as usize) as *const u32) })
-            }
+            (cmd, Some(off)) => i64::from(*crate::world::view::Record::<u32>::at_offset(cmd, off).get()),
         };
         r.active_group = u8::from(member!(p, mActiveGroup).is_some());
         r.herd = u8::from(member!(p, mHerd).is_some());

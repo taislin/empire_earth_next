@@ -82,14 +82,12 @@ pub struct EePhysicsSwapList {
 
 #[cfg_attr(test, allow(dead_code))] // (the tests run no physics)
 fn object<'a>(p: P) -> &'a mut EePhysicsObject {
-    // SAFETY: the live physics (a Rust allocation), used on its thread before the next call that could free it
-    unsafe { &mut *(p as *mut EePhysicsObject) }
+    crate::gamecpp::records::at_head_mut(p, 0)
 }
 
 #[cfg_attr(test, allow(dead_code))] // (the tests run no physics)
 fn lists<'a>(p: P) -> &'a mut Lists {
-    // SAFETY: the live physics' lists (made by ee_physics_new)
-    unsafe { &mut *(object(p).members.mLists as *mut Lists) }
+    crate::gamecpp::records::at_head_mut(object(p).members.mLists as usize, 0)
 }
 
 /// `new EEPhysics(graphics, timer)`: the engine's part first (the thread, its events, the timer: 1 tick a second,
@@ -473,8 +471,7 @@ fn random_seed(p: P) -> u32 {
 
 /// A live player's pointer members (`EeUnitsPlayerObjects`).
 fn objects<'a>(player: P) -> &'a ee_sim::units::player_objects::EeUnitsPlayerObjects {
-    // SAFETY: a live player's record
-    unsafe { &*ee_sim::world::player_fields::objects_of(player as u64) }
+    crate::gamecpp::pobj(player)
 }
 
 /// The player's running groups (`EE_UNITS_PLAYER_GROUPS_RUNNING`)
@@ -519,8 +516,10 @@ fn unit_store_check(at: u64) {
 
 /// `gContinentManagerChecksum`
 fn continent_checksum() -> u32 {
-    // SAFETY: the continent manager's live checksum member
-    unsafe { *(crate::gamecpp::global_objects::gContinentManagerChecksum.0 as *const u32) }
+    *crate::gamecpp::records::at_head_mut::<u32>(
+        crate::gamecpp::global_objects::gContinentManagerChecksum.0 as usize,
+        0,
+    )
 }
 
 /// `gWorld.mGameOptions.CanBuyCivilization()`
@@ -663,8 +662,7 @@ fn unit_id(u: P) -> i64 {
 
 /// `gWorld.mGameOptions`' plain members (the world's options record).
 fn options<'a>() -> &'a crate::app::game_options::EeAppOptionsFields {
-    // SAFETY: the world's options record, read before the next C++ call
-    unsafe { &*crate::gamecpp::records::world_options_at(world()) }
+    crate::gamecpp::records::world_options_mut(world())
 }
 
 /// The client's `mHasLeftGame` (gCommunications an `EEClient`).
@@ -678,7 +676,7 @@ fn client_has_left() -> bool {
 fn send_auto_save(name: &[u8]) {
     use crate::gamecpp::mrecord::{new_record, EeGamecppMrValue as V};
     let net = gc::net::global();
-    let text = gc::hp(gc::O::StrNew, 0, &[]);
+    let text = gc::str_new();
     gc::wstr::append(text, name);
     let cts = net.get(EeNetCommsField::CtsProcessed) as i64;
     let values = [
@@ -691,7 +689,7 @@ fn send_auto_save(name: &[u8]) {
         V::string(text),
     ];
     let record = new_record(ee_sim::message_ids::EEMessageID::kMessageLoadOrSaveGame as u8, &values);
-    gc::h(gc::O::StrFree, text, &[]);
+    gc::str_free(text);
     ee_net::net::ffi_server::ee_net_sv_send_to_all_and_wait(net.server, record, 15000, 12);
 }
 
@@ -853,10 +851,10 @@ const IDS_JUST_IN_TIME_MANUFANUFACTURING_IS_NOW: i64 = 31891;
 
 /// A string of the resource file as a chat log line.
 fn chat(id: i64) {
-    let text = gc::hp(gc::O::StrNew, 0, &[]);
-    gc::h(gc::O::ResString, text, &[id]);
+    let text = gc::str_new();
+    gc::wstr::resource(text, id as i32 as i64);
     gc::wstr::add_chat(text);
-    gc::h(gc::O::StrFree, text, &[]);
+    gc::str_free(text);
 }
 
 /// The shift key is up (no keyboard: not).
@@ -913,7 +911,7 @@ fn save_operation(
     io: &mut ee_sim::units::player_save::EeUnitsPlayerSaveIo,
 ) -> i32 {
     // SAFETY: `load`'s or `save`'s local
-    let c = unsafe { &*(context.as_ptr::<SaveFile>()) };
+    let c = crate::gamecpp::records::at_head_mut::<SaveFile>(context.as_ptr::<SaveFile>() as usize, 0);
     match op {
         ee_sim::units::physics_save::EE_UNITS_PHYSICS_SAVE_RTS_LOAD => sys::physics_load(c.physics, c.file as usize),
         ee_sim::units::physics_save::EE_UNITS_PHYSICS_SAVE_RTS_SAVE => sys::physics_save(c.physics, c.file as usize),
@@ -1064,7 +1062,7 @@ fn flush_world(p: P) {
         if player != 0 {
             // `AddPendingUnits(false, true)`
             // SAFETY: the live player's group lists
-            let groups = unsafe { &mut *objects(player).mGroupLists.as_ptr() };
+            let groups = crate::gamecpp::records::at_head_mut(objects(player).mGroupLists.as_ptr() as usize, 0);
             sys::ee_rts_eeplayer_add_pending_units(player as *mut c_void, groups, false, true);
         }
     }
@@ -1124,120 +1122,132 @@ fn dump_out_of_synch(p: P, flags: u32) {
         t.mSecond as i32
     );
     let name = cstr(&name);
-    // SAFETY: a NUL-terminated name
-    let file = unsafe { sys::PlatFOpen(name.as_ptr().cast(), c"w".as_ptr()) } as P;
-    crate::gamecpp::gameops_direct::verify(0, &[(file != 0) as i64, 544], &[]);
-    for i in 0..num_players() {
-        let player = player_at(i);
-        put(file, "\n");
-        put(
-            file,
-            &format!(
-                "OUT OF SYNCH DUMP:  **************  Player Number: {}  *************\n",
-                player_id(player) as i32
-            ),
-        );
-        let group = active_group(player);
-        if group != 0 {
-            put(file, "\n");
-            let count = group_len(group);
-            put(
-                file,
-                &format!("OUT OF SYNCH DUMP:  **************  Selected Group Count: {}  *************\n", count as i32),
-            );
-            for j in 0..count {
-                let id = unit_id(group_unit(group, j as i32)) as u32;
-                put(file, &format!("OUT OF SYNCH DUMP: Unit #{} has an id of {}({:08x})\n", j as i32, id as i32, id));
-            }
-        }
-        put(file, "\n");
-        // SAFETY: the live player's group lists
-        let groups = unsafe { &*objects(player).mGroupLists.as_ptr() };
-        let running = ee_sim::units::group_obj::ee_units_player_groups_len(groups, RUNNING_GROUPS);
-        put(
-            file,
-            &format!("OUT OF SYNCH DUMP:  **************  Active Group Count: {}  *************\n", running as i32),
-        );
-        for j in 0..running {
-            let group = ee_sim::units::group_obj::ee_units_player_groups_at(groups, RUNNING_GROUPS, j as u32) as P;
-            put(file, "\n");
-            let count = group_len(group);
-            put(
-                file,
-                &format!("OUT OF SYNCH DUMP:  Active Group #{} has a unit count of {}\n", j as i32, count as i32),
-            );
-            for m in 0..count {
-                let id = unit_id(group_unit(group, m as i32)) as u32;
-                put(file, &format!("OUT OF SYNCH DUMP: Unit #{} has an id of {}({:08x})\n", m as i32, id as i32, id));
-            }
-        }
-        for k in 0..4 {
-            // SAFETY: the player's live air traffic control, the open dump file
-            ee_sim::units::atc::ee_units_atc_dump(objects(player).mAirTraffic[k].as_ptr(), file as *mut c_void);
-        }
-    }
-    // SAFETY: the live path manager's Rust object, the open dump file
-    unsafe { ee_sim::astar::pm::dump_file(ee_sim::astar::pm::PathDump::OutOfSynch, file as *mut c_void) };
-    if flags & 4 != 0 {
-        crate::gamecpp::map::map_dump(crate::gamecpp::records::g_rts().mMap as P, file);
-    }
-    if flags & 0x10 != 0 {
-        crate::gamecpp::calamity_objects::calamity_dump_all(crate::gamecpp::calamity_objects::calamity_manager(), file);
-        // the world's contagion manager, the open dump file
-        crate::gamecpp::calamity_objects::contagion_rust()
-            .dump(&mut ee_sim::tech::contagion_store_ffi::CppWorld, file as u64);
-    }
-    let mut unit = crate::gamecpp::records::world_units_first();
-    while unit != 0 {
-        unit_call(
-            ee_sim::units::unit_calls::EE_UNITS_VC_OUT_OF_SYNCH_DUMP,
-            unit,
-            file as i64,
-            flags as i64 as u32 as i64,
-        );
-        unit = hp(O::UnitNext, unit, &[]);
-    }
-    let r = p;
-    put(file, &format!("OUT OF SYNCH DUMP: ******* Dumped on PT {} *******\n", get!(r, mNumTicksDone) as i32));
-    put(file, &format!("OUT OF SYNCH DUMP: ******* Current PT {} *******\n", get!(r, mCurrentTick) as i32));
-    put(
-        file,
-        &format!("OUT OF SYNCH DUMP: ******* Continent Manager Checksum: {} *******\n", continent_checksum() as i32),
-    );
-    put(file, &format!("OUT OF SYNCH DUMP: ******* Overall Checksum: {} *******\n", 0));
-    put(
-        file,
-        &format!(
-            "OUT OF SYNCH DUMP: ******* this->mRandomNumberGenerator.GetSeed(): {} *******\n",
-            random_seed(p) as i32
-        ),
-    );
-    put(
-        file,
-        &format!(
-            "OUT OF SYNCH DUMP: ******* Number of user-input messages processed: {} *******\n",
-            h(O::InputMessages, p, &[]) as i32
-        ),
-    );
-    put(
-        file,
-        &format!(
-            "OUT OF SYNCH DUMP: ******* Number of Messages in Server Queue: {} *******\n",
-            crate::rts::physics::server_queue_len(p)
-        ),
-    );
-    put(
-        file,
-        &format!(
-            "OUT OF SYNCH DUMP: ******* Number of CT Physics Ticks To Process: {} *******\n",
-            get!(r, mTicksToProcess) as i32
-        ),
-    );
     extern "C" {
         fn fclose(file: *mut c_void) -> i32;
     }
-    // SAFETY: the C runtime's file PlatFOpen opened above (FileOpen's FILE*: not an FSFile)
-    unsafe { fclose(file as *mut c_void) };
+    // SAFETY: NUL-terminated name, live player group lists, live path manager, and C runtime FILE*
+    unsafe {
+        let file = sys::PlatFOpen(name.as_ptr().cast(), c"w".as_ptr()) as P;
+        crate::gamecpp::gameops_direct::verify(0, &[(file != 0) as i64, 544], &[]);
+        for i in 0..num_players() {
+            let player = player_at(i);
+            put(file, "\n");
+            put(
+                file,
+                &format!(
+                    "OUT OF SYNCH DUMP:  **************  Player Number: {}  *************\n",
+                    player_id(player) as i32
+                ),
+            );
+            let group = active_group(player);
+            if group != 0 {
+                put(file, "\n");
+                let count = group_len(group);
+                put(
+                    file,
+                    &format!(
+                        "OUT OF SYNCH DUMP:  **************  Selected Group Count: {}  *************\n",
+                        count as i32
+                    ),
+                );
+                for j in 0..count {
+                    let id = unit_id(group_unit(group, j as i32)) as u32;
+                    put(
+                        file,
+                        &format!("OUT OF SYNCH DUMP: Unit #{} has an id of {}({:08x})\n", j as i32, id as i32, id),
+                    );
+                }
+            }
+            put(file, "\n");
+            let groups = &*objects(player).mGroupLists.as_ptr();
+            let running = ee_sim::units::group_obj::ee_units_player_groups_len(groups, RUNNING_GROUPS);
+            put(
+                file,
+                &format!("OUT OF SYNCH DUMP:  **************  Active Group Count: {}  *************\n", running as i32),
+            );
+            for j in 0..running {
+                let group = ee_sim::units::group_obj::ee_units_player_groups_at(groups, RUNNING_GROUPS, j as u32) as P;
+                put(file, "\n");
+                let count = group_len(group);
+                put(
+                    file,
+                    &format!("OUT OF SYNCH DUMP:  Active Group #{} has a unit count of {}\n", j as i32, count as i32),
+                );
+                for m in 0..count {
+                    let id = unit_id(group_unit(group, m as i32)) as u32;
+                    put(
+                        file,
+                        &format!("OUT OF SYNCH DUMP: Unit #{} has an id of {}({:08x})\n", m as i32, id as i32, id),
+                    );
+                }
+            }
+            for k in 0..4 {
+                ee_sim::units::atc::ee_units_atc_dump(objects(player).mAirTraffic[k].as_ptr(), file as *mut c_void);
+            }
+        }
+        ee_sim::astar::pm::dump_file(ee_sim::astar::pm::PathDump::OutOfSynch, file as *mut c_void);
+        if flags & 4 != 0 {
+            crate::gamecpp::map::map_dump(crate::gamecpp::records::g_rts().mMap as P, file);
+        }
+        if flags & 0x10 != 0 {
+            crate::gamecpp::calamity_objects::calamity_dump_all(
+                crate::gamecpp::calamity_objects::calamity_manager(),
+                file,
+            );
+            crate::gamecpp::calamity_objects::contagion_rust()
+                .dump(&mut ee_sim::tech::contagion_store_ffi::CppWorld, file as u64);
+        }
+        let mut unit = crate::gamecpp::records::world_units_first();
+        while unit != 0 {
+            unit_call(
+                ee_sim::units::unit_calls::EE_UNITS_VC_OUT_OF_SYNCH_DUMP,
+                unit,
+                file as i64,
+                flags as i64 as u32 as i64,
+            );
+            unit = hp(O::UnitNext, unit, &[]);
+        }
+        let r = p;
+        put(file, &format!("OUT OF SYNCH DUMP: ******* Dumped on PT {} *******\n", get!(r, mNumTicksDone) as i32));
+        put(file, &format!("OUT OF SYNCH DUMP: ******* Current PT {} *******\n", get!(r, mCurrentTick) as i32));
+        put(
+            file,
+            &format!(
+                "OUT OF SYNCH DUMP: ******* Continent Manager Checksum: {} *******\n",
+                continent_checksum() as i32
+            ),
+        );
+        put(file, &format!("OUT OF SYNCH DUMP: ******* Overall Checksum: {} *******\n", 0));
+        put(
+            file,
+            &format!(
+                "OUT OF SYNCH DUMP: ******* this->mRandomNumberGenerator.GetSeed(): {} *******\n",
+                random_seed(p) as i32
+            ),
+        );
+        put(
+            file,
+            &format!(
+                "OUT OF SYNCH DUMP: ******* Number of user-input messages processed: {} *******\n",
+                h(O::InputMessages, p, &[]) as i32
+            ),
+        );
+        put(
+            file,
+            &format!(
+                "OUT OF SYNCH DUMP: ******* Number of Messages in Server Queue: {} *******\n",
+                crate::rts::physics::server_queue_len(p)
+            ),
+        );
+        put(
+            file,
+            &format!(
+                "OUT OF SYNCH DUMP: ******* Number of CT Physics Ticks To Process: {} *******\n",
+                get!(r, mTicksToProcess) as i32
+            ),
+        );
+        fclose(file as *mut c_void);
+    }
 }
 
 /// `GetOutOfSynchChecksum`: the world's out-of-synch checksum (`flags` picks the parts: map, calamities, air traffic,
@@ -1374,9 +1384,9 @@ fn handle_message(p: P, message: u32, parameter1: usize) {
         0x502 => set!(r, mTimeOfDayRuns, !get!(r, mTimeOfDayRuns)),
         0x503 => {
             set!(r, mTimeOfDayRuns, false);
-            gc::h(gc::O::WorldWriteLock, 0, &[]);
+            gc::world_write_lock(true);
             crate::gamecpp::world::ee_gamecpp_world_set_time_of_day(world() as *mut c_void, 0.35);
-            gc::h(gc::O::WorldWriteUnlock, 0, &[]);
+            gc::world_write_lock(false);
         }
         0x508 => {
             if h0(O::ScenarioCanShowDialog) != 0 {
@@ -1403,10 +1413,10 @@ fn idle(p: P) {
     if !crate::gamecpp::globals::get!(gFreeCamera) {
         return;
     }
-    gc::h(gc::O::WorldWriteLock, 0, &[]);
+    gc::world_write_lock(true);
     drain_input(p);
     flush_world(p);
-    gc::h(gc::O::WorldWriteUnlock, 0, &[]);
+    gc::world_write_lock(false);
 }
 
 /// `UpdateUnits`: the collision period set (the active units spread over `gCollisionDetectionUnit` ticks, at least
@@ -1453,17 +1463,12 @@ pub fn ticks_done() -> Option<u64> {
 fn scenario<'a>() -> &'a mut ee_sim::scenario::manager::EeScenarioManagerFields {
     use ee_sim::scenario::entry::{element_record, EE_SCENARIO_EN_MANAGER_FIELDS};
     let m = crate::gamecpp::records::g_fields().mScenarioManager as u64;
-    // SAFETY: the world's live scenario manager's record, used before the next C++ call
-    unsafe { &mut *(element_record(EE_SCENARIO_EN_MANAGER_FIELDS, m) as usize as *mut _) }
+    crate::gamecpp::records::at_head_mut(element_record(EE_SCENARIO_EN_MANAGER_FIELDS, m) as usize, 0)
 }
 
 /// The world's live effect manager (its Rust object is the first member).
 fn effect_manager() -> *mut ee_render::gfx::ffi_manager::EeGfxEffectManager {
-    // SAFETY: the world's live effect manager
-    unsafe {
-        *(crate::gamecpp::records::g_fields().mEffectManager
-            as *const *mut ee_render::gfx::ffi_manager::EeGfxEffectManager)
-    }
+    *crate::gamecpp::records::at_head_mut(crate::gamecpp::records::g_fields().mEffectManager as usize, 0)
 }
 
 fn tick(p: P) {
@@ -1993,7 +1998,7 @@ fn update_weather(p: P) {
     let manager = crate::gamecpp::records::g_fields().mEnvironmentManager as P;
     let time = get!(r, mGameTime) as u32;
     // SAFETY: the world's live environment manager (set for every game)
-    let env = unsafe { &*crate::gamecpp::records::env_fields(manager) };
+    let env = crate::gamecpp::records::env_mut(manager);
     if env.mNextStep <= time && env.mIsEnabled {
         crate::gamecpp::weather::ee_gamecpp_env_step(manager as *mut c_void, time);
     }

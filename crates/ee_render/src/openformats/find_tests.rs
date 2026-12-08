@@ -205,3 +205,76 @@ fn the_directory_is_the_names_part_up_to_its_last_separator() {
     assert_eq!(directory_of(b"models/b"), b"models/");
     assert_eq!(directory_of(b"b"), b"");
 }
+
+#[test]
+fn cem_to_collision_model_preserves_lods_shared_frames_and_walks() {
+    use crate::ge::model_store::{CemFrame, CemMaterial, CemPolygons, Counts};
+    use ee_base::math::types::{Ge3DLine, Ge3DPoint, GeTransformation, GeVector};
+    use ee_sim::geom::collision::CollisionStore;
+    use ee_sim::geom::physical_walk::{line_walk, Models, TriangleKey};
+
+    let cem = CemModel {
+        result: 0,
+        counts: Some(Counts { polygon: 2, vertex: 4, tag_point: 0, material: 1, frame: 2, sub_model: 0, lod: 2 }),
+        name: b"quad".to_vec(),
+        center: vec![0.0, 0.0, 0.0],
+        lods: vec![
+            CemPolygons { created: None, indices: vec![0, 1, 2, 0, 2, 3] },
+            CemPolygons { created: Some(1), indices: vec![0, 1, 2] },
+        ],
+        materials: vec![CemMaterial {
+            name: b"m0".to_vec(),
+            // texture=0, lod0=(0,2), lod1=(0,1), vertex_start=0, vertex_len=4
+            values: vec![0, 0, 2, 0, 1, 0, 4],
+            texture_filename: vec![],
+        }],
+        tag_point_names: vec![],
+        frames: vec![
+            CemFrame {
+                radius: Some(2.0),
+                target: 0,
+                points: vec![
+                    Ge3DPoint::new(-1.0, -1.0, 0.0),
+                    Ge3DPoint::new(1.0, -1.0, 0.0),
+                    Ge3DPoint::new(1.0, 1.0, 0.0),
+                    Ge3DPoint::new(-1.0, 1.0, 0.0),
+                ],
+                normals: vec![],
+                uvs: vec![],
+                tag_points: vec![],
+                transform: vec![1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+                bbox: vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0],
+            },
+            // Frame 1 shares vertex array with frame 0 via offset -1, shifted +4 along X.
+            CemFrame {
+                radius: Some(2.0),
+                target: 0,
+                points: vec![],
+                normals: vec![],
+                uvs: vec![],
+                tag_points: vec![],
+                transform: vec![1.0, 0.0, 0.0, 4.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+                bbox: vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0],
+            },
+        ],
+        sub_models: vec![],
+    };
+
+    let cm = cem_to_collision_model(&cem, &[(1, -1)], false, vec![]).expect("valid collision model");
+    let mut store = CollisionStore::new();
+    let id = store.insert(cm);
+
+    assert_eq!(store.lod_count(id), 2);
+    assert_eq!(store.polygon_count(id, 0), 2);
+    assert_eq!(store.polygon_count(id, 1), 1);
+    assert_eq!(store.bbox(id, 0).width, 2.0);
+    assert_eq!(
+        store.triangle(id, TriangleKey { frame: 1, lod: 1, polygon: 0, vertex_start: 0 }),
+        [Ge3DPoint::new(-1.0, -1.0, 0.0), Ge3DPoint::new(1.0, -1.0, 0.0), Ge3DPoint::new(1.0, 1.0, 0.0)]
+    );
+
+    let ray = Ge3DLine { start: Ge3DPoint::new(4.0, 0.0, 2.0), direction: GeVector::new(0.0, 0.0, -4.0) };
+    let mut dist = 0.0f32;
+    assert!(line_walk(&store, 1.0, &GeTransformation::IDENTITY, id, 1, &ray, 2, &mut dist, true));
+    assert!((dist - 0.5).abs() < 1e-5);
+}

@@ -9,7 +9,6 @@
 use super::more;
 use super::*;
 use crate::ai::CpHandle;
-use crate::astar::modifier_obj::mod_host_influence;
 use crate::world::{UnitView, WorldView};
 
 // ---- the C++ host's cases these bodies ask (EECPNextUnits.cpp ee_ai_units_host_cpp)
@@ -131,14 +130,9 @@ pub(super) fn place(me: CpHandle, p: &mut more::EeAiUnitsPlace<'_>) -> bool {
 /// player's in the influence regions round the tile (one tile on small island and planet maps), idle searchers left
 /// out -> their count (the enemy influence when it is 0 or less).
 fn enemy_near_all(me: CpHandle, x: i32, y: i32) -> i32 {
-    let (table, size) = mod_host_influence();
-    let table = table.cast::<crate::cp::influence::EeCpInfluence>();
-    if table.is_null() {
-        return 0;
-    }
-    let size = size as i32;
     crate::ai::ai_world_read(|t| {
         let Some(w) = WorldView::global(t) else { return 0 };
+        let Some((table, size)) = w.influence_table() else { return 0 };
         let Some(map) = w.map() else { return 0 };
         let flags: u32 = map.as_map().fields.mMapCharacteristics;
         let height: i32 = map.as_map().rts.mL195610;
@@ -152,17 +146,14 @@ fn enemy_near_all(me: CpHandle, x: i32, y: i32) -> i32 {
             bottom: bottom / size,
         };
         let Some(pid) = crate::ai::player_view(t, me).map(|p| p.id()) else { return 0 };
-        // SAFETY: the live influence table
-        let count = crate::cp::ffi::influence_enemies(unsafe { &*table }, w.handle(), pid, regions, true, true);
+        let count = crate::cp::ffi::influence_enemies(table, w.handle(), pid, regions, true, true);
         if count <= 0 {
             return count;
         }
-        let units_table = map.unit_regions();
-        if units_table.is_null() {
+        let Some(units_table) = map.unit_regions_ref() else {
             return 0;
-        }
-        // SAFETY: the map's live regions
-        let units = unsafe { &*units_table }.collect(left, top, right, bottom);
+        };
+        let units = units_table.collect(left, top, right, bottom);
         let unit_ids: Vec<crate::ids::UnitId> =
             crate::ai::ai_world(|world| units.iter().filter_map(|&u| crate::ai::unit_id_in(world, u as u64)).collect());
         let mut n: i32 = 0;

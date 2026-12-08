@@ -240,13 +240,7 @@ fn footer_and_tribute_buttons_click_and_probe_lists_controls() {
 // ---- Level 3: Pixels
 
 fn check(ui: &mut Simulator<'_, Message, Theme, Cpu>, name: &str) -> String {
-    let path = format!("{}/snapshots/{name}", env!("CARGO_MANIFEST_DIR"));
-    let snapshot = ui.snapshot(&Theme::Dark).expect("a snapshot");
-    assert!(
-        snapshot.matches_hash(&path).expect("the golden"),
-        "{name}: the pixels changed (snapshots/{name}-tiny-skia.sha256)"
-    );
-    std::fs::read_to_string(format!("{path}-tiny-skia.sha256")).expect("the golden")
+    crate::iced_ui::golden::check(ui, name)
 }
 
 #[test]
@@ -264,4 +258,10 @@ fn pixels_active_and_cleared_tributes() {
         check(&mut ui, "diplomacy_cleared")
     };
     assert_ne!(active, cleared);
+}
+
+#[test]
+fn layout_fits_viewport_at_800x600_and_1920x1080() {
+    let d = DiplomacyDialog::new(Assets::synthetic(), sample_snapshot(false));
+    crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080("diplomacy", |size| d.view::<Cpu>(size));
 }

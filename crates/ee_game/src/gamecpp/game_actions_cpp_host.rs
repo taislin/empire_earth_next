@@ -3,7 +3,7 @@
 #![cfg_attr(test, allow(unused_imports, dead_code, unused_variables))]
 
 use core::cell::RefCell;
-use core::ffi::{c_char, c_void, CStr};
+use core::ffi::{c_char, c_void};
 use core::mem::offset_of;
 use core::ptr::{addr_of, addr_of_mut, null_mut};
 
@@ -113,20 +113,16 @@ struct FsMemoryFileObj {
     owns_state: bool,
 }
 
-unsafe fn ga_obj(r: *mut c_void) -> *mut EeARustObj {
+fn ga_obj(r: *mut c_void) -> *mut EeARustObj {
     (r as usize - offset_of!(EeARustObj, fields)) as *mut EeARustObj
 }
 
-unsafe fn cstr_bytes(p: *const c_char) -> &'static [u8] {
-    if p.is_null() {
-        b""
-    } else {
-        CStr::from_ptr(p).to_bytes()
-    }
+fn cstr_bytes(p: *const c_char) -> &'static [u8] {
+    crate::gamecpp::cstr_bytes(p)
 }
 
-unsafe fn set_spec_file_bytes(spec: *mut EeFsSpec, bytes: &[u8]) {
-    (*spec).file.assign_bytes(bytes);
+fn set_spec_file_bytes(spec: *mut EeFsSpec, bytes: &[u8]) {
+    crate::gamecpp::records::ref_mut(spec).file.assign_bytes(bytes);
 }
 
 /// cbindgen:ignore
@@ -165,7 +161,7 @@ thread_local! {
     static GA_SCRATCH: RefCell<GaScratch> = RefCell::new(GaScratch::default());
 }
 
-unsafe fn ga_comms() -> *const NeCommsObj {
+fn ga_comms() -> *const NeCommsObj {
     crate::gamecpp::globals::get!(gCommunications) as *const NeCommsObj
 }
 
@@ -201,12 +197,12 @@ const fn ga_k(op: u32, field: i64) -> u32 {
     (op << 8) | (field as u32)
 }
 
-unsafe fn as_unit(p: *mut c_void, is_complex: i64) -> usize {
+fn as_unit(p: *mut c_void, is_complex: i64) -> usize {
     let _ = is_complex;
     p as usize
 }
 
-unsafe fn as_complex(p: *mut c_void, is_complex: i64) -> usize {
+fn as_complex(p: *mut c_void, is_complex: i64) -> usize {
     if is_complex != 0 {
         p as usize
     } else if !p.is_null() {

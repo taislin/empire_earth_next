@@ -44,8 +44,8 @@ pub const USCK: u32 = u32::from_le_bytes(*b"USCK");
 
 /// The world's objects and the store's checks.
 pub trait UsHost {
-    /// one statement (`EE_UNITS_US_*`); `out` the record or the stances it writes
-    fn us(&mut self, op: i32, a: u64, b: i64, c: u64, out: *mut std::ffi::c_void) -> i64;
+    /// one statement (`EE_UNITS_US_*`); `out` the record it writes
+    fn us(&mut self, op: i32, a: u64, b: i64, c: u64, out: Option<&mut EeUnitRecord>) -> i64;
     /// `ee_units_store_check`
     fn store_check(&mut self, objects: &[EeUnitRecord]) -> EeUnitStoreCheck;
     /// `ee_units_store_unlisted`
@@ -71,17 +71,17 @@ static MOST_UNRECORDED: std::sync::atomic::AtomicU32 = std::sync::atomic::Atomic
 
 fn fill<H: UsHost + ?Sized>(h: &mut H, unit: u64, owner: u32, player: u64) -> EeUnitRecord {
     let mut r = EeUnitRecord::default();
-    h.us(EE_UNITS_US_FILL, unit, i64::from(owner), player, (&mut r as *mut EeUnitRecord).cast());
+    h.us(EE_UNITS_US_FILL, unit, i64::from(owner), player, Some(&mut r));
     r
 }
 
 /// A unit's record with its own player as the list's (`thePlayer != NULL ? thePlayer->mPlayerID : 0`).
 fn fill_own<H: UsHost + ?Sized>(h: &mut H, unit: u64) -> EeUnitRecord {
-    let player = h.us(EE_UNITS_US_UNIT_PLAYER, unit, 0, 0, std::ptr::null_mut()) as u64;
+    let player = h.us(EE_UNITS_US_UNIT_PLAYER, unit, 0, 0, None) as u64;
     let (owner, object) = if player != 0 {
         (
-            h.us(EE_UNITS_US_PLAYER_ID, player, 0, 0, std::ptr::null_mut()) as u32,
-            h.us(EE_UNITS_US_PLAYER_RTS, player, 0, 0, std::ptr::null_mut()) as u64,
+            h.us(EE_UNITS_US_PLAYER_ID, player, 0, 0, None) as u32,
+            h.us(EE_UNITS_US_PLAYER_RTS, player, 0, 0, None) as u64,
         )
     } else {
         (0, 0)
@@ -91,22 +91,21 @@ fn fill_own<H: UsHost + ?Sized>(h: &mut H, unit: u64) -> EeUnitRecord {
 
 /// `EEUnitStoreCheck(where)`: the listed units' count; a difference reports and stops the process (exit 3).
 pub fn check<H: UsHost + ?Sized>(h: &mut H, at: u64) -> u64 {
-    let null = std::ptr::null_mut();
     let mut objects = Vec::new();
     let mut listed: u64 = 0;
     for i in 0..17 {
-        let player = h.us(EE_UNITS_US_PLAYER, 0, i, 0, null) as u64;
+        let player = h.us(EE_UNITS_US_PLAYER, 0, i, 0, None) as u64;
         if player == 0 {
             continue;
         }
         let mut count = 0;
-        let mut unit = h.us(EE_UNITS_US_FIRST_UNIT, player, 0, 0, null) as u64;
+        let mut unit = h.us(EE_UNITS_US_FIRST_UNIT, player, 0, 0, None) as u64;
         while unit != 0 {
-            let owner = h.us(EE_UNITS_US_PLAYER_ID, player, 0, 0, null) as u32;
-            let object = h.us(EE_UNITS_US_PLAYER_RTS, player, 0, 0, null) as u64;
+            let owner = h.us(EE_UNITS_US_PLAYER_ID, player, 0, 0, None) as u32;
+            let object = h.us(EE_UNITS_US_PLAYER_RTS, player, 0, 0, None) as u64;
             objects.push(fill(h, unit, owner, object));
             count += 1;
-            unit = h.us(EE_UNITS_US_NEXT_UNIT, unit, 0, 0, null) as u64;
+            unit = h.us(EE_UNITS_US_NEXT_UNIT, unit, 0, 0, None) as u64;
         }
         listed += count;
     }
@@ -127,13 +126,13 @@ pub fn check<H: UsHost + ?Sized>(h: &mut H, at: u64) -> u64 {
     let mut chain_objects = Vec::new();
     let mut flag1: u32 = 0;
     let mut flag2: u32 = 0;
-    let mut unit = h.us(EE_UNITS_US_CHAIN_FIRST, 0, 0, 0, null) as u64;
+    let mut unit = h.us(EE_UNITS_US_CHAIN_FIRST, 0, 0, 0, None) as u64;
     while unit != 0 {
-        chain_ids.push(h.us(EE_UNITS_US_UNIT_ID, unit, 0, 0, null) as u32);
+        chain_ids.push(h.us(EE_UNITS_US_UNIT_ID, unit, 0, 0, None) as u32);
         chain_objects.push(unit);
-        flag1 = flag1.wrapping_add(h.us(EE_UNITS_US_CHECKSUM, unit, 1, 0, null) as u32);
-        flag2 = flag2.wrapping_add(h.us(EE_UNITS_US_CHECKSUM, unit, 2, 0, null) as u32);
-        unit = h.us(EE_UNITS_US_CHAIN_NEXT, unit, 0, 0, null) as u64;
+        flag1 = flag1.wrapping_add(h.us(EE_UNITS_US_CHECKSUM, unit, 1, 0, None) as u32);
+        flag2 = flag2.wrapping_add(h.us(EE_UNITS_US_CHECKSUM, unit, 2, 0, None) as u32);
+        unit = h.us(EE_UNITS_US_CHAIN_NEXT, unit, 0, 0, None) as u64;
     }
     let off_map = h.store_check_on_map(&chain_ids, &chain_objects);
     let (store1, store2) = h.store_checksum_flags();
@@ -156,12 +155,12 @@ pub fn check<H: UsHost + ?Sized>(h: &mut H, at: u64) -> u64 {
     let mut player_ids = Vec::new();
     let mut enemies = Vec::new();
     for i in 0..17 {
-        let player = h.us(EE_UNITS_US_PLAYER, 0, i, 0, null) as u64;
+        let player = h.us(EE_UNITS_US_PLAYER, 0, i, 0, None) as u64;
         if player == 0 {
             continue;
         }
-        player_objects.push(h.us(EE_UNITS_US_PLAYER_RTS, player, 0, 0, null) as u64);
-        player_ids.push(h.us(EE_UNITS_US_PLAYER_ID, player, 0, 0, null) as u32);
+        player_objects.push(h.us(EE_UNITS_US_PLAYER_RTS, player, 0, 0, None) as u64);
+        player_ids.push(h.us(EE_UNITS_US_PLAYER_ID, player, 0, 0, None) as u32);
         enemies.extend_from_slice(&crate::units::us_fill::enemy_words(h, player));
     }
     let differ = h.player_check(&player_objects, &player_ids, &enemies);
@@ -174,9 +173,9 @@ pub fn check<H: UsHost + ?Sized>(h: &mut H, at: u64) -> u64 {
         check.mismatches = check.mismatches.wrapping_add(differ);
     }
     // the stepped units' deque against the Rust list (order.rs), in order; a difference counts like a field's
-    let order_count = h.us(EE_UNITS_US_ORDER_COUNT, 0, 0, 0, null) as usize;
+    let order_count = h.us(EE_UNITS_US_ORDER_COUNT, 0, 0, 0, None) as usize;
     let order_ids: Vec<u32> =
-        (0..order_count).map(|i| h.us(EE_UNITS_US_ORDER_ID, 0, i as i64, 0, null) as u32).collect();
+        (0..order_count).map(|i| h.us(EE_UNITS_US_ORDER_ID, 0, i as i64, 0, None) as u32).collect();
     let (order_at, unrecorded) = h.order_check(&order_ids);
     if order_at != 0 {
         let rust_count = h.order_count();
@@ -191,7 +190,7 @@ pub fn check<H: UsHost + ?Sized>(h: &mut H, at: u64) -> u64 {
     if unrecorded > MOST_UNRECORDED.load(std::sync::atomic::Ordering::Relaxed) {
         // TEST ONLY: stepped units with no store record (the step's leaves read it)
         MOST_UNRECORDED.store(unrecorded, std::sync::atomic::Ordering::Relaxed);
-        let tick = h.us(EE_UNITS_US_TICK, 0, 0, 0, null) as u32;
+        let tick = h.us(EE_UNITS_US_TICK, 0, 0, 0, None) as u32;
         eprintln!(
             "EE-UNIT-ORDER: {} stepped units without a store record at {} (tick {})",
             unrecorded, at as u32, tick
@@ -208,7 +207,7 @@ pub fn check<H: UsHost + ?Sized>(h: &mut H, at: u64) -> u64 {
             check.mismatches, check.compared, check.records, at as u32, check.first_id, check.first_field
         );
         flush();
-        h.us(EE_UNITS_US_EXIT, 0, 0, 0, null);
+        h.us(EE_UNITS_US_EXIT, 0, 0, 0, None);
     }
     listed
 }
@@ -218,16 +217,13 @@ pub mod game {
     use super::*;
     use crate::units::ffi::*;
     use crate::units::players::check_players;
-    use std::ffi::c_void;
 
     /// the game's host (us_fill.rs's too)
     pub(crate) struct Game;
 
     impl UsHost for Game {
-        fn us(&mut self, op: i32, a: u64, b: i64, c: u64, out: *mut c_void) -> i64 {
-            // SAFETY: the C++ statement over the world's live objects (the check runs on the simulation thread; the
-            // plain record reads first: cu_view.rs)
-            unsafe { crate::units::cu_view::us_view(op, a, b, c, out).unwrap_or(0) }
+        fn us(&mut self, op: i32, a: u64, b: i64, c: u64, out: Option<&mut EeUnitRecord>) -> i64 {
+            crate::units::cu_view::us_view(op, a, b, c, out).unwrap_or(0)
         }
         fn store_check(&mut self, objects: &[EeUnitRecord]) -> EeUnitStoreCheck {
             store_check(objects)

@@ -42,15 +42,18 @@ mod sys {
 fn dump_write(file: *mut c_void, text: &str) {
     #[cfg(not(test))]
     // SAFETY: `file` is the dump's open `FILE*`
-    unsafe {
-        sys::fwrite(text.as_ptr().cast(), 1, text.len(), file);
-    }
+    super::fwrite_bytes(file as usize, text.as_bytes());
     #[cfg(test)]
     let _ = (file, text);
 }
 
-unsafe fn class_name_ptr(cls: usize) -> *const c_char {
-    (*rec::class_ptr(cls)).name_ustring().as_ref().map_or(core::ptr::null(), |r| r.string)
+fn class_name_ptr(cls: usize) -> *const c_char {
+    let u = rec::at_head_mut::<ee_sim::world::UnitClass>(rec::class_ptr(cls) as usize, 0).name_ustring();
+    if u.is_null() {
+        core::ptr::null()
+    } else {
+        rec::at_head_mut::<ee_base::ustring::EeUString>(u as usize, 0).string
+    }
 }
 
 fn write_fs_str(spec: *mut EeFsSpec, s: &[u8]) {
@@ -348,17 +351,14 @@ pub fn cu_host(op: i32, unit: u64, a: u64, b: i64, c: i64, io_f: Option<&mut [f3
 pub fn eu_host(op: i32, unit: u64) -> i64 {
     use ee_sim::units::eu_describe::EE_UNITS_EUM_CLASS_NAME;
     use ee_sim::units::eu_more::EE_UNITS_EUM_DELETE;
-    #[allow(unused_unsafe)]
-    unsafe {
-        match op {
-            EE_UNITS_EUM_DELETE => {
-                #[cfg(not(test))]
-                super::unit_objs::unit_delete(core::ptr::with_exposed_provenance_mut(unit as usize));
-                0
-            }
-            EE_UNITS_EUM_CLASS_NAME => class_name_ptr(rec::unit_class(unit as usize)) as usize as i64,
-            _ => 0,
+    match op {
+        EE_UNITS_EUM_DELETE => {
+            #[cfg(not(test))]
+            super::unit_objs::unit_delete(core::ptr::with_exposed_provenance_mut(unit as usize));
+            0
         }
+        EE_UNITS_EUM_CLASS_NAME => class_name_ptr(rec::unit_class(unit as usize)) as usize as i64,
+        _ => 0,
     }
 }
 
@@ -379,73 +379,66 @@ pub fn dm_host(op: i32, a: u64, b: i64, _c: i64) -> i64 {
     use ee_sim::units::dm_dop::EE_UNITS_DM_DG_DO_RESET;
     use ee_sim::units::dop_calls::EE_UNITS_DC_CLEAR;
     use ee_sim::units::dop_more::EE_UNITS_DOPX_DO_RESET;
-    #[allow(unused_unsafe)]
-    unsafe {
-        match op {
-            EE_UNITS_DM_NUM_DOPPELGANGERS => {
-                let dops = crate::gamecpp::map::tile_doppelgangers(a as usize);
-                dops.len() as i64
-            }
-            EE_UNITS_DM_DOPPELGANGER_AT => {
-                let dops = crate::gamecpp::map::tile_doppelgangers(a as usize);
-                dops[b as usize] as i64
-            }
-            EE_UNITS_DM_NEW => {
-                #[cfg(not(test))]
-                {
-                    let null = core::ptr::null_mut();
-                    if b != 0 {
-                        let mut obj: Box<ComplexDoppelgangerObj> = Box::new(core::mem::zeroed());
-                        let ptr = (&mut *obj as *mut ComplexDoppelgangerObj).cast::<c_void>();
-                        sys::ee_units_dm_dop(EE_UNITS_DM_DG_DO_RESET, ptr, null, null, null);
-                        obj.base.mIsComplex = true;
-                        sys::ee_units_dop_more(EE_UNITS_DOPX_DO_RESET, ptr, 0, 0);
-                        Box::into_raw(obj) as usize as i64
-                    } else {
-                        let mut obj: Box<ee_sim::units::obj_fields::EeUnitsDopFields> = Box::new(core::mem::zeroed());
-                        obj.mIsComplex = false;
-                        let ptr = (&mut *obj as *mut ee_sim::units::obj_fields::EeUnitsDopFields).cast::<c_void>();
-                        sys::ee_units_dm_dop(EE_UNITS_DM_DG_DO_RESET, ptr, null, null, null);
-                        Box::into_raw(obj) as usize as i64
-                    }
-                }
-                #[cfg(test)]
-                0
-            }
-            EE_UNITS_DM_COMPLEX_POOL_DELETE => {
-                #[cfg(not(test))]
-                if a != 0 {
-                    let ptr = core::ptr::with_exposed_provenance_mut::<ComplexDoppelgangerObj>(a as usize);
-                    ee_sim::units::dop_calls::ee_units_dop_call(
-                        EE_UNITS_DC_CLEAR,
-                        ptr.cast(),
-                        core::ptr::null_mut(),
-                        0,
-                        0,
-                    );
-                    (*ptr).base.mIsComplex = false;
-                    drop(Box::from_raw(ptr));
-                }
-                0
-            }
-            EE_UNITS_DM_POOL_DELETE => {
-                #[cfg(not(test))]
-                if a != 0 {
-                    let ptr = core::ptr::with_exposed_provenance_mut::<ee_sim::units::obj_fields::EeUnitsDopFields>(
-                        a as usize,
-                    );
-                    ee_sim::units::dop_calls::ee_units_dop_call(
-                        EE_UNITS_DC_CLEAR,
-                        ptr.cast(),
-                        core::ptr::null_mut(),
-                        0,
-                        0,
-                    );
-                    drop(Box::from_raw(ptr));
-                }
-                0
-            }
-            _ => 0,
+    match op {
+        EE_UNITS_DM_NUM_DOPPELGANGERS => {
+            let dops = crate::gamecpp::map::tile_doppelgangers(a as usize);
+            dops.len() as i64
         }
+        EE_UNITS_DM_DOPPELGANGER_AT => {
+            let dops = crate::gamecpp::map::tile_doppelgangers(a as usize);
+            dops[b as usize] as i64
+        }
+        EE_UNITS_DM_NEW => {
+            #[cfg(not(test))]
+            {
+                let null = core::ptr::null_mut();
+                if b != 0 {
+                    let mut obj: Box<ComplexDoppelgangerObj> = Box::new(super::mem_zeroed());
+                    let ptr = (&mut *obj as *mut ComplexDoppelgangerObj).cast::<c_void>();
+                    sys::ee_units_dm_dop(EE_UNITS_DM_DG_DO_RESET, ptr, null, null, null);
+                    obj.base.mIsComplex = true;
+                    sys::ee_units_dop_more(EE_UNITS_DOPX_DO_RESET, ptr, 0, 0);
+                    Box::into_raw(obj) as usize as i64
+                } else {
+                    let mut obj: Box<ee_sim::units::obj_fields::EeUnitsDopFields> = Box::new(super::mem_zeroed());
+                    obj.mIsComplex = false;
+                    let ptr = (&mut *obj as *mut ee_sim::units::obj_fields::EeUnitsDopFields).cast::<c_void>();
+                    sys::ee_units_dm_dop(EE_UNITS_DM_DG_DO_RESET, ptr, null, null, null);
+                    Box::into_raw(obj) as usize as i64
+                }
+            }
+            #[cfg(test)]
+            0
+        }
+        EE_UNITS_DM_COMPLEX_POOL_DELETE => {
+            #[cfg(not(test))]
+            if a != 0 {
+                let mut obj = super::take_boxed::<ComplexDoppelgangerObj>(a as usize);
+                ee_sim::units::dop_calls::ee_units_dop_call(
+                    EE_UNITS_DC_CLEAR,
+                    core::ptr::from_mut(&mut *obj).cast(),
+                    core::ptr::null_mut(),
+                    0,
+                    0,
+                );
+                obj.base.mIsComplex = false;
+            }
+            0
+        }
+        EE_UNITS_DM_POOL_DELETE => {
+            #[cfg(not(test))]
+            if a != 0 {
+                let mut obj = super::take_boxed::<ee_sim::units::obj_fields::EeUnitsDopFields>(a as usize);
+                ee_sim::units::dop_calls::ee_units_dop_call(
+                    EE_UNITS_DC_CLEAR,
+                    core::ptr::from_mut(&mut *obj).cast(),
+                    core::ptr::null_mut(),
+                    0,
+                    0,
+                );
+            }
+            0
+        }
+        _ => 0,
     }
 }

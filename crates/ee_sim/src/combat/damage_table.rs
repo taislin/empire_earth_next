@@ -159,8 +159,7 @@ mod tests {
         assert_eq!(ee_combat_damage_table_rows(), 3);
         let p = ee_combat_damage_table_row(EE_COMBAT_DAMAGE_SCALED2, 1);
         assert!(!p.is_null());
-        // SAFETY: a live row of DAMAGE_COLUMNS floats
-        let v = unsafe { *p.add(5) };
+        let v = *crate::world::view::Record::<f32>::at_offset(p.wrapping_add(5) as usize, 0).get();
         assert_eq!(v, 2.0 * (rows[1][5] as f32 * 0.01));
         assert_eq!(ee_combat_damage_factor(2, 7), rows[2][7] as f32 * 0.01);
         assert!(ee_combat_damage_table_row(0, 3).is_null());

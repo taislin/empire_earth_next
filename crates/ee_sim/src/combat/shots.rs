@@ -241,8 +241,7 @@ fn xa<H: ShotStatements + ?Sized>(h: &mut H, op: i32, a: u64) -> u64 {
 pub fn compose<H: ShotStatements + ?Sized>(h: &mut H, op: i32) -> Option<i32> {
     match op {
         EE_COMBAT_SHOT_R_FLAMING_SET => {
-            let mut calamity: u64 = 0;
-            xa(h, EE_COMBAT_SHOT_X_FLAMING_CLASS, std::ptr::addr_of_mut!(calamity) as u64);
+            let calamity = xa(h, EE_COMBAT_SHOT_X_FLAMING_CLASS, 0);
             let target = xa(h, EE_COMBAT_SHOT_X_COMPLEX_GOAL_TARGET, 0);
             let set = xa(h, EE_COMBAT_SHOT_X_UNIT_SET, calamity);
             let unit_type = h.x(EE_COMBAT_SHOT_X_UNIT_TYPE_OF, target, 0, &mut [0.0; 4]);

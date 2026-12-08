@@ -100,6 +100,15 @@ pub fn line(start: Ge2DPoint, end: Ge2DPoint, color: Color) -> i64 {
 /// The box selection's eight lines (`EEUICSelectUnits`' `GELine[8]`: four black shadow lines, then four white),
 /// each from `f[i * 4..i * 4 + 4]` (start x, y, end x, y), drawn in that order -> the last draw's result.
 pub fn select_box(f: &[f32]) -> i64 {
+    if f.len() >= 32 {
+        let mut segments = [[0.0f32; 4]; 8];
+        for (i, seg) in segments.iter_mut().enumerate() {
+            seg.copy_from_slice(&f[i * 4..i * 4 + 4]);
+        }
+        if crate::gamecpp::ro_models::record_selection_box(&segments) {
+            return 0;
+        }
+    }
     let mut result = 0;
     for i in 0..8 {
         let p = &f[i * 4..i * 4 + 4];

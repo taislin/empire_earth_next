@@ -173,6 +173,22 @@ pub trait SrHost {
     fn capture(&mut self) -> bool;
     /// a record's `Commit()`
     fn commit(&mut self, record: &Record);
+    /// `EEIsLineToUnitBlocked(unit, target, &line)`
+    fn line_blocked(&mut self, unit: u64, target: u64, line: &mut EeUnitsSrLine) -> bool {
+        op(self, EE_UNITS_SR_LINE_BLOCKED, unit, target, line as *mut EeUnitsSrLine as i64) != 0
+    }
+    /// `EEIsAttackReachable(unit, target, tile)`
+    fn reachable(&mut self, unit: u64, target: u64, tile: &mut [i32; 2]) -> bool {
+        op(self, EE_UNITS_SR_REACHABLE, unit, target, tile.as_mut_ptr() as i64) != 0
+    }
+    /// `EEUUNearestFootprintTile(unit, target, tile)`
+    fn footprint_tile(&mut self, unit: u64, target: u64, tile: &mut [i32; 2]) {
+        op(self, EE_UNITS_SR_FOOTPRINT_TILE, unit, target, tile.as_mut_ptr() as i64);
+    }
+    /// `screen(candidate)` for `find_new_target`
+    fn screen_unit(&mut self, unit: u64, screen: u64, candidate: u64) -> bool {
+        op(self, EE_UNITS_SR_SCREEN, unit, screen, candidate as i64) != 0
+    }
 }
 
 fn op<H: SrHost + ?Sized>(h: &mut H, code: i32, unit: u64, a: u64, c: i64) -> i64 {
@@ -360,16 +376,15 @@ impl<H: SrHost + ?Sized> SearchCallbacks for Search<'_, H> {
     }
     fn line_blocked(&mut self, unit: u64) -> bool {
         let mut line = EeUnitsSrLine { blocker: 0, x: -10000, y: -10000 };
-        op(self.h, EE_UNITS_SR_LINE_BLOCKED, self.unit, unit, &mut line as *mut EeUnitsSrLine as i64) != 0
+        self.h.line_blocked(self.unit, unit, &mut line)
     }
     fn reachable(&mut self, unit: u64) -> bool {
         if self.kind == Kind::Regions {
             let mut tile: [i32; 2] = [0, 0];
-            return op(self.h, EE_UNITS_SR_REACHABLE, self.unit, unit, tile.as_mut_ptr() as i64) != 0;
+            return self.h.reachable(self.unit, unit, &mut tile);
         }
         let x = self.op(EE_UNITS_SR_COMPLEX, unit) as u64;
-        let tile = self.tile.as_mut_ptr() as i64;
-        op(self.h, EE_UNITS_SR_REACHABLE, self.unit, x, tile) != 0
+        self.h.reachable(self.unit, x, &mut self.tile)
     }
     fn ignore(&mut self, unit: u64) {
         let x = self.complex(unit);
@@ -377,7 +392,7 @@ impl<H: SrHost + ?Sized> SearchCallbacks for Search<'_, H> {
     }
     fn footprint_tile(&mut self, unit: u64) -> (i32, i32) {
         let mut tile: [i32; 2] = [0, 0];
-        op(self.h, EE_UNITS_SR_FOOTPRINT_TILE, self.unit, unit, tile.as_mut_ptr() as i64);
+        self.h.footprint_tile(self.unit, unit, &mut tile);
         (tile[0] as i32, tile[1] as i32)
     }
     /// the capture's trace: the candidate's id (a pursuer's complex unit's), its outcome (a pursuer's distance), the
@@ -551,7 +566,7 @@ impl<H: SrHost + ?Sized> NewTarget<'_, H> {
 
 impl<H: SrHost + ?Sized> TargetCallbacks for NewTarget<'_, H> {
     fn screen(&mut self, unit: u64) -> bool {
-        op(self.h, EE_UNITS_SR_SCREEN, self.unit, self.screen, unit as i64) != 0
+        self.h.screen_unit(self.unit, self.screen, unit)
     }
     fn test(&mut self, test: u32, t: u64) -> bool {
         match test {
@@ -639,7 +654,15 @@ pub mod game {
     use crate::combat::search_ffi::SearchWorld;
     use crate::combat::walks_ffi::TargetWorld;
 
-    struct Game;
+    struct Game {
+        screen: Option<TargetScreen>,
+    }
+
+    impl Game {
+        fn new() -> Self {
+            Self { screen: None }
+        }
+    }
 
     impl SrHost for Game {
         fn sr(&mut self, op: i32, unit: u64, a: u64, c: i64, f: &mut [f32; 4]) -> i64 {
@@ -647,85 +670,76 @@ pub mod game {
                 return v;
             }
             use crate::units::rec;
-            use std::ptr::addr_of;
-            // SAFETY: the search runs inside the C++ call that handed over its live objects (the record
-            // members first: units round 15)
-            unsafe {
-                if op == EE_UNITS_SR_ENEMY {
-                    // the searching unit's player at war with unit `a`'s
-                    return i64::from(crate::units::cu_view::units_enemy_state(unit, a) != 0);
+            if op == EE_UNITS_SR_ENEMY {
+                // the searching unit's player at war with unit `a`'s
+                return i64::from(crate::units::cu_view::units_enemy_state(unit, a) != 0);
+            }
+            match op {
+                EE_UNITS_SR_HIT_POINTS => rec::with_unit(a, |u| u.unit.mHitPoints as i64).unwrap_or(0),
+                EE_UNITS_SR_DISABLED => i64::from(rec::with_unit(a, |u| u.complex.mIsDisabled).unwrap_or(false)),
+                EE_UNITS_SR_LAUNCHER => {
+                    i64::from(rec::with_unit(a, |u| u.complex.mLauncherClass.is_some()).unwrap_or(false))
                 }
-                match op {
-                    EE_UNITS_SR_HIT_POINTS => (*rec::unit(a)).mHitPoints as i64,
-                    // units round 16 (fork B): `EEIsLineToUnitBlocked(unit, a, &line->blocker, &line->x, &line->y)`
-                    EE_UNITS_SR_LINE_BLOCKED => {
-                        let line = &mut *(c as usize as *mut EeUnitsSrLine);
-                        i64::from(
-                            crate::units::uu_line::game::ee_units_lf_line_blocked(
-                                unit,
-                                a,
-                                &mut line.blocker,
-                                &mut line.x,
-                                &mut line.y,
-                            ) != 0,
-                        )
-                    }
-                    // `EEIsAttackReachable(unit, a, (U2DPoint<long>*)c)`
-                    EE_UNITS_SR_REACHABLE => {
-                        let tile = c as usize as *mut i32;
-                        i64::from(crate::combat::cg_query::cgq_is_attack_reachable(
-                            unit,
-                            a,
-                            &mut *tile,
-                            &mut *tile.add(1),
-                        ))
-                    }
-                    EE_UNITS_SR_DISABLED => {
-                        i64::from(crate::world::unit_fields::bool_byte(addr_of!((*rec::complex(a)).mIsDisabled)))
-                    }
-                    EE_UNITS_SR_LAUNCHER => i64::from((*rec::complex(a)).mLauncherClass.is_some()),
-                    EE_UNITS_SR_MELEE => {
-                        i64::from(crate::world::unit_fields::bool_byte(addr_of!((*rec::class(unit)).mIsMelee)))
-                    }
-                    EE_UNITS_SR_SHOOTS_HIGH => {
-                        i64::from(crate::world::unit_fields::bool_byte(addr_of!((*rec::class(unit)).mShootsHigh)))
-                    }
-                    EE_UNITS_SR_OVER_WALLS => {
-                        i64::from(crate::world::unit_fields::bool_byte(addr_of!((*rec::stats(unit)).mCanFireOverWalls)))
-                    }
-                    EE_UNITS_SR_TILE_X => (*rec::rts(unit)).mTileX as i64,
-                    EE_UNITS_SR_TILE_Y => (*rec::rts(unit)).mTileY as i64,
-                    EE_UNITS_SR_TICK_RANDOM => rec::tick_random(),
-                    // units round 19: the screen is Rust's
-                    EE_UNITS_SR_SCREEN => i64::from(match *(a as usize as *const TargetScreen) {
-                        TargetScreen::NearOld { target, range } => {
-                            crate::combat::cg_query::cgq_near_old_screen(c as u64, target, range)
-                        }
-                        TargetScreen::Melee { unit, range } => crate::combat::screen::ee_units_melee_screen(
-                            unit,
-                            c as u64,
-                            (*rec::unit(c as u64)).mHitPoints as i32,
-                            range,
-                        ),
-                    }),
-                    // units round 18: owned Vec on the unit's record
-                    EE_UNITS_SR_IGNORED_COUNT => (*rec::complex(unit)).mIgnoredTargets.len() as i64,
-                    _ => {
-                        if let Some(v) = crate::units::uu_cases::sr(op, unit, a, f) {
-                            return v;
-                        }
-                        if let Some(v) = crate::units::uu_cases::calls::sr(op, unit, a, c) {
-                            return v;
-                        }
-                        if let Some(v) = crate::units::uu_cases::views::sr(op, unit, a) {
-                            return v;
-                        }
-                        if let Some(v) = crate::units::host_fwd::sr(op, unit, a, c, f) {
-                            return v;
-                        }
-                        crate::units::fo_fwd_view::sr_fwd(op, a).unwrap_or(0)
-                    }
+                EE_UNITS_SR_MELEE => {
+                    i64::from(rec::with_unit_class(unit, |_, cls| cls.fields.mIsMelee).unwrap_or(false))
                 }
+                EE_UNITS_SR_SHOOTS_HIGH => {
+                    i64::from(rec::with_unit_class(unit, |_, cls| cls.fields.mShootsHigh).unwrap_or(false))
+                }
+                EE_UNITS_SR_OVER_WALLS => {
+                    i64::from(rec::with_unit_stats(unit, |s| s.mCanFireOverWalls).unwrap_or(false))
+                }
+                EE_UNITS_SR_TILE_X => rec::with_unit(unit, |u| u.rts.mTileX as i64).unwrap_or(0),
+                EE_UNITS_SR_TILE_Y => rec::with_unit(unit, |u| u.rts.mTileY as i64).unwrap_or(0),
+                EE_UNITS_SR_TICK_RANDOM => rec::tick_random(),
+                // units round 18: owned Vec on the unit's record
+                EE_UNITS_SR_IGNORED_COUNT => {
+                    rec::with_unit(unit, |u| u.complex.mIgnoredTargets.len() as i64).unwrap_or(0)
+                }
+                _ => {
+                    if let Some(v) = crate::units::uu_cases::sr(op, unit, a, f) {
+                        return v;
+                    }
+                    if let Some(v) = crate::units::uu_cases::calls::sr(op, unit, a, c) {
+                        return v;
+                    }
+                    if let Some(v) = crate::units::uu_cases::views::sr(op, unit, a) {
+                        return v;
+                    }
+                    if let Some(v) = crate::units::host_fwd::sr(op, unit, a, c, f) {
+                        return v;
+                    }
+                    crate::units::fo_fwd_view::sr_fwd(op, a).unwrap_or(0)
+                }
+            }
+        }
+        fn line_blocked(&mut self, unit: u64, target: u64, line: &mut EeUnitsSrLine) -> bool {
+            crate::units::uu_line::game::ee_units_lf_line_blocked(
+                unit,
+                target,
+                &mut line.blocker,
+                &mut line.x,
+                &mut line.y,
+            ) != 0
+        }
+        fn reachable(&mut self, unit: u64, target: u64, tile: &mut [i32; 2]) -> bool {
+            let [tx, ty] = tile;
+            crate::combat::cg_query::cgq_is_attack_reachable(unit, target, tx, ty)
+        }
+        fn footprint_tile(&mut self, unit: u64, target: u64, tile: &mut [i32; 2]) {
+            let [tx, ty] = tile;
+            crate::units::eu_body::game::ee_units_eu_nearest_footprint_tile(unit, target, tx, ty);
+        }
+        fn screen_unit(&mut self, _unit: u64, _screen: u64, candidate: u64) -> bool {
+            match self.screen {
+                Some(TargetScreen::NearOld { target, range }) => {
+                    crate::combat::cg_query::cgq_near_old_screen(candidate, target, range)
+                }
+                Some(TargetScreen::Melee { unit, range }) => {
+                    let hp = crate::units::rec::with_unit(candidate, |u| u.unit.mHitPoints as i32).unwrap_or(0);
+                    crate::combat::screen::ee_units_melee_screen(unit, candidate, hp, range)
+                }
+                None => false,
             }
         }
         fn targetable(&mut self, unit: u64, class: u64) -> bool {
@@ -747,10 +761,6 @@ pub mod game {
         }
     }
 
-    fn regions(r: u64) -> *const crate::combat::regions::EeCombatUnitRegions {
-        r as usize as *const _
-    }
-
     /// `EESearchTarget` (the area left, top, right, bottom; the scale's bits).
     #[allow(clippy::too_many_arguments)]
     pub fn ee_units_sr_search_target(
@@ -764,26 +774,25 @@ pub mod game {
         scale: f32,
     ) -> u64 {
         let area = [left as i32, top as i32, right as i32, bottom as i32];
-        search_target(&mut Game, unit, area, x as i32, y as i32, scale, &mut |i, r, calls| {
-            crate::combat::search::search_target(i, &mut SearchWorld { unit_regions: regions(r), calls })
+        search_target(&mut Game::new(), unit, area, x as i32, y as i32, scale, &mut |i, _r, calls| {
+            crate::units::uu_host::with_regions(|unit_regions| {
+                crate::combat::search::search_target(i, &mut SearchWorld { unit_regions: Some(unit_regions), calls })
+            })
+            .unwrap_or_default()
         })
     }
 
     /// `EESearchTargetAlongList` (`unit` the searching unit, as an `EEUnit*` in the list).
     pub fn ee_units_sr_search_along_list(unit: u64, x: i32, y: i32, scale: f32) -> u64 {
-        search_along_list(&mut Game, unit, x as i32, y as i32, scale, &mut |i, _r, calls| {
-            crate::combat::search::search_along_list(
-                i,
-                unit,
-                &mut SearchWorld { unit_regions: std::ptr::null(), calls },
-            )
+        search_along_list(&mut Game::new(), unit, x as i32, y as i32, scale, &mut |i, _r, calls| {
+            crate::combat::search::search_along_list(i, unit, &mut SearchWorld { unit_regions: None, calls })
         })
     }
 
     /// `EEGetPursuerOf`
     pub fn ee_units_sr_pursuer_of(unit: u64) -> u64 {
-        pursuer_of(&mut Game, unit, &mut |u, x, y, calls| {
-            crate::combat::pursuer::pursuer_of(u, x, y, &mut SearchWorld { unit_regions: std::ptr::null(), calls })
+        pursuer_of(&mut Game::new(), unit, &mut |u, x, y, calls| {
+            crate::combat::pursuer::pursuer_of(u, x, y, &mut SearchWorld { unit_regions: None, calls })
         })
     }
 
@@ -801,21 +810,24 @@ pub mod game {
         ignore_argument: i32,
     ) -> u8 {
         let tile = (x as i32, y as i32);
-        let screen = screen as *const TargetScreen as u64;
+        let mut game = Game { screen: Some(*screen) };
         u8::from(find_new_target(
-            &mut Game,
-            screen,
+            &mut game,
+            0,
             goal,
             unit,
             tile,
             radius as i32,
             skip_kind != 0,
             i64::from(ignore_argument),
-            &mut |i, r, calls| {
-                let mut w = TargetWorld { unit_regions: regions(r), calls };
-                let units = crate::combat::walks::units_in_area(i, &mut w);
-                let choice = crate::combat::walks::choose_target(&units, i.skip_kind != 0, &mut w);
-                (units, choice)
+            &mut |i, _r, calls| {
+                crate::units::uu_host::with_regions(|unit_regions| {
+                    let mut w = TargetWorld { unit_regions, calls };
+                    let units = crate::combat::walks::units_in_area(i, &mut w);
+                    let choice = crate::combat::walks::choose_target(&units, i.skip_kind != 0, &mut w);
+                    (units, choice)
+                })
+                .unwrap_or_default()
             },
         ))
     }

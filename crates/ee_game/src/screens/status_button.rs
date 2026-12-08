@@ -6,6 +6,8 @@
 //! op ([`ButtonHost`], `EE_SCREENS_SB_OP_*`) on the button, asked where and as often as the original asked it. The
 //! messages the presses send are one op with their kind (`EE_SCREENS_SB_SEND_*`) and arguments.
 
+use std::cell::Cell;
+
 use crate::screens::command_panel::{
     self, command_mode, EeScreensButtonFacts, EeScreensButtonUnit, EE_SCREENS_BUTTON_FANATIC, EE_SCREENS_BUTTON_JIT,
     EE_SCREENS_BUTTON_POWER, EE_SCREENS_BUTTON_PRODUCE, EE_SCREENS_BUTTON_TRADE, EE_SCREENS_BUTTON_UNLOAD,
@@ -428,6 +430,31 @@ pub fn button_up(host: &mut impl ButtonHost) {
     h.o(EE_SCREENS_SB_OP_BASE_BUTTON_UP);
 }
 
+thread_local! {
+    /// Explicit Shift modifier override set by iced HUD click dispatch for the duration of a
+    /// synthesized `ButtonUp` / `MouseRButtonUp` slot call, so `tech_up` and `right_button_up`
+    /// honor the modifier captured at click time rather than polling live key state.
+    static SHIFT_OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+/// Runs `f` with an explicit Shift modifier state for [`button_up`] and [`right_button_up`],
+/// restoring any previous override on exit (including unwind).
+pub(crate) fn with_shift_override<R>(shift: bool, f: impl FnOnce() -> R) -> R {
+    struct Guard(Option<bool>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            SHIFT_OVERRIDE.with(|c| c.set(self.0));
+        }
+    }
+    let prev = SHIFT_OVERRIDE.with(|c| c.replace(Some(shift)));
+    let _guard = Guard(prev);
+    f()
+}
+
+fn shift_pressed<H: ButtonHost>(h: &mut Ops<H>) -> bool {
+    SHIFT_OVERRIDE.with(|c| c.get()).unwrap_or_else(|| h.o(EE_SCREENS_SB_OP_SHIFT) != 0)
+}
+
 fn tech_up<H: ButtonHost>(h: &mut Ops<H>) {
     let kind = h.o(EE_SCREENS_SB_OP_NODE_KIND);
     if kind == 5 {
@@ -471,7 +498,7 @@ fn tech_up<H: ButtonHost>(h: &mut Ops<H>) {
             }
             return;
         }
-        if h.o(EE_SCREENS_SB_OP_SHIFT) != 0 {
+        if shift_pressed(h) {
             if h.a(EE_SCREENS_SB_OP_CAN_PRODUCE, 5) != 0 {
                 h.send(EE_SCREENS_SB_SEND_RESEARCH, 1, 0);
                 h.sound(EE_SCREENS_SB_SOUND_BUTTON1);
@@ -509,7 +536,7 @@ pub fn right_button_up(host: &mut impl ButtonHost) {
                 && h.a(EE_SCREENS_SB_OP_CLASS_GATE, class) == 0
                 && kind != 10;
         }
-        let shift = shift && h.o(EE_SCREENS_SB_OP_SHIFT) != 0;
+        let shift = shift && shift_pressed(&mut h);
         h.send(EE_SCREENS_SB_SEND_REMOVE, shift as i64, 0);
     }
     h.o(EE_SCREENS_SB_OP_BASE_BUTTON_UP);

@@ -13,6 +13,7 @@
 //! - **WP-E (Units & effects):** `Arena<UnitId, Unit>`, `BTreeMap<SavedUnitId, UnitId>`, `Arena<EffectId, Effect>`.
 
 use crate::astar::objects::{Area, AreaTable};
+use crate::geom::collision::CollisionStore;
 use crate::ids::{AreaId, ClassId, GoalId, GroupId, PlayerId, SavedUnitId, UnitId};
 use crate::units::patrol_group::PatrolGroups;
 use crate::world::goal::Goals;
@@ -36,7 +37,10 @@ pub struct World {
     pub cp_timers: crate::cp::timers::State,
 
     // ---- WP-C: Map, tiles and areas (TilePos -> Tile, Arena<AreaId, _>) ----
-    map: Option<Box<Map>>,
+    /// Every live map, in install order (the game's `EEMap*`s: a world's and a game state's can live at once, e.g.
+    /// the scenario editor's and its Test game's); the last is the active one.
+    #[allow(clippy::vec_box)] // a map's address is its handle: it must not move when the list grows
+    maps: Vec<Box<Map>>,
     areas: AreaTable,
 
     // ---- WP-D: Goals and groups (Arena<GoalId, _>, Arena<GroupId, _>, Arena<PatrolGroupId, _>) ----
@@ -46,6 +50,8 @@ pub struct World {
 
     // ---- WP-E: Units and effects (Arena<UnitId, _>, BTreeMap<SavedUnitId, UnitId>, Arena<EffectId, _>) ----
     units: Units,
+    /// Sim-owned collision geometry registry indexed by generational [`crate::geom::collision::CollisionModelId`].
+    collision: CollisionStore,
     /// Number of simulation ticks processed through this `World` (WP0 placeholder state).
     tick_count: u64,
 }
@@ -57,12 +63,13 @@ impl Default for World {
             players: std::array::from_fn(|_| None),
             staging_players: [0; PlayerId::MAX_SLOTS],
             cp_timers: crate::cp::timers::State::new(),
-            map: None,
+            maps: Vec::new(),
             areas: AreaTable::default(),
             goals: Goals::new(),
             groups: Groups::new(),
             patrol_groups: PatrolGroups::new(),
             units: Units::new(),
+            collision: CollisionStore::new(),
             tick_count: 0,
         }
     }
@@ -90,7 +97,18 @@ impl World {
         self.groups.clear();
         self.patrol_groups.clear();
         let _ = self.units.drain_all();
+        self.collision.clear();
         self.tick_count = 0;
+    }
+
+    /// Shared access to the world-owned [`CollisionStore`].
+    pub fn collision(&self) -> &CollisionStore {
+        &self.collision
+    }
+
+    /// Mutable access to the world-owned [`CollisionStore`].
+    pub fn collision_mut(&mut self) -> &mut CollisionStore {
+        &mut self.collision
     }
 
     // ---- WP-B: Players and computer players ----
@@ -230,26 +248,33 @@ impl World {
 
     // ---- WP-C: Map and tiles ----
 
-    /// Shared access to the active map, if one exists.
+    /// Shared access to the active map (the last installed), if one exists.
     pub fn map(&self) -> Option<&Map> {
-        self.map.as_deref()
+        self.maps.last().map(|m| &**m)
     }
 
     /// Mutable access to the active map, if one exists.
     pub fn map_mut(&mut self) -> Option<&mut Map> {
-        self.map.as_deref_mut()
+        self.maps.last_mut().map(|m| &mut **m)
     }
 
-    /// Installs an owned [`Map`] in this world, returning its stable transitional handle.
+    /// Installs an owned [`Map`] in this world, returning its stable transitional handle. The maps installed before
+    /// it stay alive (their owners still hold their handles) until each is removed.
     pub fn install_map(&mut self, map: Box<Map>) -> u64 {
         let handle = map.as_handle();
-        self.map = Some(map);
+        self.maps.push(map);
         handle
+    }
+
+    /// Removes and returns the map whose handle is `handle`, if it is one of this world's.
+    pub fn remove_map(&mut self, handle: u64) -> Option<Box<Map>> {
+        let index = self.maps.iter().position(|m| m.as_handle() == handle)?;
+        Some(self.maps.remove(index))
     }
 
     /// Removes and returns the active [`Map`], if any.
     pub fn take_map(&mut self) -> Option<Box<Map>> {
-        self.map.take()
+        self.maps.pop()
     }
 
     /// Shared access to the owned continent-manager area table.
@@ -375,6 +400,20 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_map_keeps_the_ones_installed_before_until_each_is_removed() {
+        let mut w = World::new();
+        let a = w.install_map(Box::new(Map::new(1.0)));
+        let b = w.install_map(Box::new(Map::new(2.0)));
+        assert_eq!(w.map().map(Map::as_handle), Some(b), "the last installed is the active one");
+        // the older map is still alive: removing it by its handle leaves the active one
+        assert_eq!(w.remove_map(a).map(|m| m.as_handle()), Some(a));
+        assert_eq!(w.map().map(Map::as_handle), Some(b));
+        assert!(w.remove_map(a).is_none(), "not twice");
+        assert_eq!(w.remove_map(b).map(|m| m.as_handle()), Some(b));
+        assert!(w.map().is_none());
+    }
 
     #[test]
     fn world_starts_empty_and_resets() {

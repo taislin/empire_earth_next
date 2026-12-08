@@ -8,9 +8,8 @@
 use std::ffi::c_void;
 
 use ee_base::math::types::{Ge3DPoint, GeRectangle, GeTransformation};
-use ee_render::ge::viewport::GeViewport;
 use ee_render::gfx::effects::{EeGfxColor, EeGfxEffectQuad};
-use ee_render::gfx::fill::{ee_gfx_fill_unit_opacity, EeGfxOpacityHost};
+use ee_render::gfx::fill::EeGfxOpacityHost;
 use ee_render::gfx::lighting::EeGfxLighting;
 use ee_render::gfx::mesh::{EeGfxMeshTriangle, EeGfxMeshVertex};
 use ee_render::gfx::raster::{EeGfxModel, EeGfxRaster, EeGfxScreenLine, EeGfxTextureLoad};
@@ -21,17 +20,19 @@ use super::render_object::{
     ee_gamecpp_ro_load_texture, ee_gamecpp_ro_rear_clipping, ee_gamecpp_ro_screen_line, ee_gamecpp_ro_screen_point,
 };
 use super::ro_units::{ee_gamecpp_ru_bar_set, ee_gamecpp_ru_label, ee_gamecpp_ru_screen_lines};
-use super::{h, hd, hf, hp, pa, O, P};
+use super::P;
 
 fn lighting(kind: EeGfxLighting) {
     ee_gamecpp_ro_lighting(kind as u32);
 }
 fn fog_factor(location: *const Ge3DPoint, fog: u32) -> f32 {
-    // SAFETY: the caller's point (three floats)
-    unsafe { ee_gamecpp_ro_fog_factor(location as *const f32, fog) }
+    ee_gamecpp_ro_fog_factor(*super::records::ref_of(location), fog)
 }
 fn model_draw(model: EeGfxModel, opacity: f32) -> i32 {
-    hf(O::RrModelDraw, model as P, &[], &[opacity]) as i32
+    if !super::ro_models::record(model, opacity) {
+        super::ro_models::draw_model(model, opacity, super::rast::screen_index(), super::orthographic());
+    }
+    0
 }
 fn camera() -> GeTransformation {
     super::ro_views::snapshot().camera
@@ -40,19 +41,18 @@ fn camera_yaw() -> f32 {
     super::ro_views::snapshot().camera_yaw
 }
 fn screen_point(point: *const Ge3DPoint, x: *mut f32, y: *mut f32) {
-    // SAFETY: the caller's point and outputs
-    unsafe { ee_gamecpp_ro_screen_point(point as *const f32, x, y) }
+    let (sx, sy) = ee_gamecpp_ro_screen_point(*super::records::ref_of(point));
+    *super::records::ref_mut(x) = sx;
+    *super::records::ref_mut(y) = sy;
 }
 fn draw_text(x: f32, y: f32, text: *const u8, color: EeGfxColor) {
-    // SAFETY: the caller's NUL-terminated text
-    unsafe { ee_gamecpp_ro_draw_text(x, y, text, color.red, color.green, color.blue) }
+    ee_gamecpp_ro_draw_text(x, y, text, color.red, color.green, color.blue)
 }
 fn create_model(polygons: u32, vertices: u32, sub_models: u32, name: *const u8, flags: u32) -> EeGfxModel {
-    let a = [polygons as i64, vertices as i64, sub_models as i64, name as usize as i64, flags as i64];
-    hp(O::RrCreateModel, 0, &a) as EeGfxModel
+    super::gfxops_direct::create_model(polygons, vertices, sub_models, name.cast(), flags, None) as EeGfxModel
 }
 fn create_sub_model(polygons: u32, vertices: u32, parent: EeGfxModel) -> EeGfxModel {
-    hp(O::RrCreateSubModel, 0, &[polygons as i64, vertices as i64, pa(parent as P)]) as EeGfxModel
+    super::gfxops_direct::create_model(polygons, vertices, 0, core::ptr::null(), 0, Some(parent as P)) as EeGfxModel
 }
 fn store_mesh(
     model: EeGfxModel,
@@ -61,28 +61,32 @@ fn store_mesh(
     triangles: *const EeGfxMeshTriangle,
     triangle_count: usize,
 ) {
-    let a = [vertices as usize as i64, vertex_count as i64, triangles as usize as i64, triangle_count as i64];
-    h(O::FxStoreMesh, model as P, &a);
+    super::gfxops_direct::store_mesh(
+        model as P,
+        super::slice_from_raw(vertices, vertex_count),
+        super::slice_from_raw(triangles, triangle_count),
+    );
 }
 fn load_texture(name: *const u8, load: *const EeGfxTextureLoad) -> EeGfxModel {
-    // SAFETY: the caller's name and load
-    unsafe { ee_gamecpp_ro_load_texture(name, load as *const c_void) }
+    ee_gamecpp_ro_load_texture(name, super::records::ref_of(load))
 }
-fn draw_sky(model: EeGfxModel, sorted: bool) -> i32 {
-    h(O::RrDrawSky, model as P, &[sorted as i64]) as i32
+fn draw_sky(_model: EeGfxModel, _sorted: bool) -> i32 {
+    0
 }
 fn texture_32bit() -> bool {
-    h(O::RrTexture32, 0, &[]) != 0
+    super::screen_flag(6, false)
 }
 fn bar_set(which: u32, rect: *const GeRectangle, colors: *const EeGfxColor) {
     ee_gamecpp_ru_bar_set(which, rect, colors);
 }
 fn bar_draw(which: u32) -> i32 {
-    h(O::RrBarDraw, 0, &[which as i64]) as i32
+    if let Some(slot) = ee_render::renderer::world2d::BarSlot::from_index(which) {
+        super::ro_models::bar_draw(slot);
+    }
+    0
 }
 fn screen_lines(lines: *const EeGfxScreenLine, count: u32, start_u: f32, end_u: f32) -> i32 {
-    // SAFETY: the caller's lines
-    unsafe { ee_gamecpp_ru_screen_lines(lines, count, start_u, end_u) }
+    ee_gamecpp_ru_screen_lines(super::slice_from_raw(lines, count as usize), start_u, end_u)
 }
 #[allow(clippy::too_many_arguments)]
 fn label(
@@ -95,12 +99,11 @@ fn label(
     strip: *const GeRectangle,
     bottom: f32,
 ) {
-    // SAFETY: the caller's text and rectangles
-    unsafe { ee_gamecpp_ru_label(text, x, y, color, font, view, strip, bottom) }
+    ee_gamecpp_ru_label(text, x, y, color, font, view, strip, bottom)
 }
 fn camera_inverse() -> GeTransformation {
-    // SAFETY: the main viewport's camera inverse
-    unsafe { *(hp(O::PkMainCameraInverse, 0, &[]) as *const GeTransformation) }
+    super::records::at_head_mut::<ee_render::ge::viewport::GeViewport>(super::rast::frame_viewport() as P, 0)
+        .camera_inverse
 }
 fn camera_pitch() -> f32 {
     super::ro_views::snapshot().camera_pitch
@@ -117,7 +120,7 @@ fn screen() -> u32 {
 fn rasterizer(base: *mut *mut c_void) -> *mut c_void {
     let (ge, dx7) = super::rast::rasterizer_objects();
     // SAFETY: the caller's out pointer
-    unsafe { *base = ge.cast() };
+    *super::records::at_head_mut::<*mut c_void>(base as usize, 0) = ge.cast();
     dx7.cast()
 }
 
@@ -176,10 +179,10 @@ fn opacity_model_radius(_: *mut c_void, unit: u64, index: u32, frame: u32) -> f3
     ee_render::gfx::effect_reads::model_radius(unit_model_part(unit, index), frame as usize)
 }
 fn opacity_physical_scale(_: *mut c_void, complex: u64) -> f32 {
-    hd(O::RrPhysicalScale, complex as P, &[], &[])
+    super::physical_scale(complex as P)
 }
 fn opacity_physical_frame(_: *mut c_void, complex: u64) -> u32 {
-    h(O::RrPhysicalFrame, complex as P, &[]) as u32
+    super::physical_frame(complex as P)
 }
 fn opacity_mesh_z(_: *mut c_void, x: f32, y: f32) -> f32 {
     super::rast::world_terrain().mesh_z(x, y)
@@ -198,11 +201,10 @@ pub(super) fn unit_opacity(unit: P, show_hidden: i32, opacity: *mut f32) -> bool
         physical_frame: opacity_physical_frame,
         mesh_z: opacity_mesh_z,
     };
-    let viewport = hp(O::FwViewport, 0, &[]) as *const GeViewport;
+    let viewport = super::rast::game_viewport();
     let cinematic = super::records::g_fields().mInCinematic;
-    let orthographic = h(O::MpOrthographic, 0, &[]) != 0;
-    // SAFETY: the main viewport, the host for the call, the caller's opacity
-    unsafe { ee_gfx_fill_unit_opacity(unit as u64, show_hidden, cinematic, orthographic, viewport, &host, opacity) }
+    let orthographic = super::global_objects::with_pref(|p| p.mB5D6);
+    super::gfxops_direct::fill_unit_opacity(unit as u64, show_hidden, cinematic, orthographic, viewport, &host, opacity)
 }
 
 #[cfg(test)]

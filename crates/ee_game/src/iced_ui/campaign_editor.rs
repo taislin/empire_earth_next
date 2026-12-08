@@ -10,9 +10,9 @@
 //! Pure safe Rust, generic over [`ee_iced::UiRenderer`], dispatching strictly through
 //! `screens::campaign_editor_ffi::dispatch` and safe toolkit control helpers (never `with_world_mut`).
 
-use ee_iced::{Element, FlatButton, FlatButtonSkin, PanelSkin, ProbeWrap, SkinnedPanel, UiRenderer};
-use iced_core::{alignment, Background, Border, Color, Length, Size};
-use iced_widget::{button, column, container, row, scrollable, text, text_input, Space, Stack};
+use ee_iced::{ButtonSkin, Element, FlatButton, FlatButtonSkin, ProbeWrap, SkinnedButton, UiRenderer};
+use iced_core::{alignment, Background, Border, Color, ContentFit, Length, Rectangle, Size};
+use iced_widget::{button, column, container, image, row, scrollable, text, text_input, Space, Stack};
 
 use super::theme;
 use crate::screens::campaign_editor::{
@@ -125,13 +125,32 @@ impl Snapshot {
 /// GPU/CPU visual assets for [`CampaignEditorScreen`].
 #[derive(Clone, Debug)]
 pub struct Assets {
-    pub panel: PanelSkin,
+    pub background: iced_core::image::Handle,
+    pub button: ButtonSkin,
+    pub controls: theme::ControlSkins,
 }
 
 impl Assets {
-    /// Loads the shared silver panel skin from `Data/Textures/EEGenericBack.png`.
+    /// Loads the tiled `camped` backdrop (cropped to its 800x600 artwork region, scaled 1.28x to 1024x768 per
+    /// `dbuiback.csv`), `eegenericbutton` skin, and `uicontrols` sprites.
     pub fn load() -> Result<Self, String> {
-        Ok(Self { panel: theme::load_panel_skin()? })
+        let mut tiles = Vec::with_capacity(12);
+        for row in 1..=3 {
+            for col in 1..=4 {
+                tiles.push(theme::texture(&format!("camped_{row}_{col}"))?);
+            }
+        }
+        let stitched = ee_iced::Rgba::tiles(&tiles, 4);
+        let background = if stitched.width >= 800 && stitched.height >= 600 {
+            stitched.cut(0..800, 0..600).handle()
+        } else {
+            stitched.handle()
+        };
+        let btn_tex = theme::texture("eegenericbutton")?;
+        let mut button = theme::gold_button_skin(&btn_tex);
+        button.focus_color = Color::from_rgb8(255, 255, 0);
+        let controls = theme::load_control_skins()?;
+        Ok(Self { background, button, controls })
     }
 }
 
@@ -308,400 +327,338 @@ impl CampaignEditorScreen {
         }
     }
 
-    fn flat_skin(&self, active: bool) -> FlatButtonSkin {
-        let mut s = theme::flat_button_skin(if active { 0.85 } else { 0.55 }, 13.0);
-        if active {
-            s.background = Color::from_rgba(0.18, 0.34, 0.54, 0.92);
-            s.border_color = theme::BUTTON_FOCUS_COLOR;
-            s.text_color = Color::from_rgb8(255, 240, 180);
+    fn flat_skin(&self, sy: f32) -> FlatButtonSkin {
+        FlatButtonSkin {
+            background: Color::from_rgba(0.0, 0.0, 0.0, 0.5),
+            pressed_background: Color::from_rgba(0.0, 0.0, 0.0, 0.7),
+            border_color: Color::TRANSPARENT,
+            font: theme::sans(iced_core::font::Weight::Normal),
+            text_size: (14.0 * sy).clamp(10.0, 24.0),
+            text_color: Color::WHITE,
+            focus_color: Color::from_rgb8(255, 255, 0),
         }
-        s
     }
 
-    /// Builds the iced element tree for form 24 (`campaign_editor_form`).
-    pub fn view<R: UiRenderer + 'static>(&self, size: Size) -> Element<'_, Message, R> {
+    /// Builds the iced element tree for form 24 (`campaign_editor_form`), matching `dbuicontrols.csv` geometry.
+    pub fn view<'a, R: UiRenderer + 'static>(&'a self, size: Size) -> Element<'a, Message, R> {
         let sx = size.width / theme::DESIGN.width;
         let sy = size.height / theme::DESIGN.height;
-        let title_font = theme::sans(iced_core::font::Weight::Bold);
+        let label_font = theme::sans(iced_core::font::Weight::Bold);
         let body_font = theme::sans(iced_core::font::Weight::Normal);
+        let label_size = (15.0 * sy).clamp(10.0, 26.0);
+        let body_size = (13.0 * sy).clamp(9.0, 22.0);
+        let flat = self.flat_skin(sy);
 
-        // Header
-        let header = row![
-            text("Campaign Editor").font(title_font).size(20.0).color(theme::BUTTON_FOCUS_COLOR),
-            Space::new().width(Length::Fill),
-            text(&self.snapshot.status_text).font(body_font).size(13.0).color(Color::from_rgb8(210, 220, 225)),
-        ]
-        .align_y(alignment::Vertical::Center);
+        let place = |px: [f32; 4], content: Element<'a, Message, R>| -> Element<'a, Message, R> {
+            let rect =
+                Rectangle { x: px[0] * sx, y: px[1] * sy, width: (px[2] - px[0]) * sx, height: (px[3] - px[1]) * sy };
+            place_rect(rect, content)
+        };
 
-        // Top metadata left column: Name, Civ, Campaign actions, Saved Campaigns list
-        let name_civ_row = row![
-            labeled_input("Campaign Name", "ce_input_name", &self.snapshot.name, Message::NameChanged),
-            labeled_input("Civilization", "ce_input_civ", &self.snapshot.civilization, Message::CivilizationChanged,),
-        ]
-        .spacing(8.0);
+        let mut layers: Vec<Element<'_, Message, R>> = Vec::with_capacity(32);
 
-        let file_actions = row![
-            flat_btn::<R>(
-                self.flat_skin(false),
-                "ce_btn_new",
-                "New",
-                Message::NewCampaign,
-                Length::Fill,
-                Length::Fixed(28.0)
-            ),
-            flat_btn::<R>(
-                self.flat_skin(true),
-                "ce_btn_save",
-                "Save",
-                Message::SaveCampaign,
-                Length::Fill,
-                Length::Fixed(28.0)
-            ),
-            flat_btn::<R>(
-                self.flat_skin(false),
-                "ce_btn_delete",
-                "Delete",
-                Message::DeleteCampaign,
-                Length::Fill,
-                Length::Fixed(28.0),
-            ),
-        ]
-        .spacing(6.0);
-
-        let campaigns_box = list_panel(
-            "Saved Campaigns",
-            "ce_list_campaigns",
-            &self.snapshot.campaigns,
-            self.snapshot.selected_campaign,
-            Message::SelectCampaign,
+        // Full-screen tiled parchment backdrop (`camped_1_1..3_4.png`)
+        layers.push(
+            image::Image::new(self.assets.background.clone())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .content_fit(ContentFit::Fill)
+                .into(),
         );
 
-        let top_left = column![name_civ_row, file_actions, campaigns_box]
-            .spacing(8.0)
-            .width(Length::FillPortion(5))
-            .height(Length::Fill);
-
-        // Top metadata right column: Author, Email, Background, Password, Description
-        let author_email_row = row![
-            labeled_input("Author", "ce_input_author", &self.snapshot.author, Message::AuthorChanged),
-            labeled_input("Email", "ce_input_email", &self.snapshot.email, Message::EmailChanged),
-        ]
-        .spacing(8.0);
-
-        let bg_name =
-            self.snapshot.backgrounds.get(self.snapshot.selected_background).map(String::as_str).unwrap_or("(None)");
-        let bg_picker = column![
-            text("Background Image").font(title_font).size(12.0).color(theme::BUTTON_FOCUS_COLOR),
-            row![
-                flat_btn::<R>(
-                    self.flat_skin(false),
-                    "ce_bg_prev",
-                    "<",
-                    Message::CycleBackground(-1),
-                    Length::Fixed(28.0),
-                    Length::Fixed(28.0),
-                ),
-                container(text(bg_name).font(body_font).size(13.0).color(Color::WHITE))
+        // Static black labels (`dbuicontrols.csv`, `tahoma_16_bold`, RGB 0,0,0)
+        for (px, caption, centered) in [
+            ([12.0, 10.0, 228.2, 29.0], "Campaign Name", false),
+            ([237.2, 10.0, 465.5, 29.0], "Civilization Name", false),
+            ([572.6, 10.0, 786.8, 29.0], "Author's Name", false),
+            ([797.8, 10.0, 1013.0, 29.0], "Author's E-mail", false),
+            ([572.6, 60.1, 786.8, 79.1], "Background Image", false),
+            ([797.8, 60.1, 939.9, 79.1], "Password:", false),
+            ([12.0, 110.1, 452.4, 134.2], "Campaigns", false),
+            ([572.6, 110.1, 1013.0, 134.2], "Campaign Description", false),
+            ([12.0, 395.5, 452.4, 419.5], "Available Scenarios", false),
+            ([562.5, 395.5, 796.8, 419.5], "Scenarios in Campaign", true),
+            ([797.8, 395.5, 1013.0, 419.5], "Custom Assets", true),
+        ] {
+            let align_x = if centered { alignment::Horizontal::Center } else { alignment::Horizontal::Left };
+            layers.push(place(
+                px,
+                container(text(caption).font(label_font).size(label_size).color(Color::BLACK))
                     .width(Length::Fill)
-                    .height(Length::Fixed(28.0))
-                    .padding([4.0, 8.0])
+                    .height(Length::Fill)
+                    .align_x(align_x)
                     .align_y(alignment::Vertical::Center)
-                    .style(|_| box_style()),
-                flat_btn::<R>(
-                    self.flat_skin(false),
-                    "ce_bg_next",
-                    ">",
-                    Message::CycleBackground(1),
-                    Length::Fixed(28.0),
-                    Length::Fixed(28.0),
-                ),
-            ]
-            .spacing(4.0),
-        ]
-        .spacing(3.0)
-        .width(Length::Fill);
+                    .into(),
+            ));
+        }
 
-        let password_row = column![
-            text("Password").font(title_font).size(12.0).color(theme::BUTTON_FOCUS_COLOR),
-            row![
+        // Solid black edit boxes (`alpha = 1.0`, white text)
+        layers.push(place(
+            [12.0, 30.0, 228.2, 54.1],
+            black_input("ce_input_name", &self.snapshot.name, body_size, Message::NameChanged),
+        ));
+        layers.push(place(
+            [237.2, 30.0, 452.4, 54.1],
+            black_input("ce_input_civ", &self.snapshot.civilization, body_size, Message::CivilizationChanged),
+        ));
+        layers.push(place(
+            [572.6, 30.0, 786.8, 54.1],
+            black_input("ce_input_author", &self.snapshot.author, body_size, Message::AuthorChanged),
+        ));
+        layers.push(place(
+            [797.8, 30.0, 1013.0, 54.1],
+            black_input("ce_input_email", &self.snapshot.email, body_size, Message::EmailChanged),
+        ));
+        layers.push(place(
+            [797.8, 80.1, 939.9, 104.1],
+            theme::bevel_frame(
                 ProbeWrap::new(
                     "ce_input_password",
                     &self.snapshot.password,
-                    text_input("Password...", &self.snapshot.password)
+                    text_input("", &self.snapshot.password)
                         .on_input(Message::PasswordChanged)
                         .on_submit(Message::SubmitPassword)
-                        .size(13.0)
-                        .padding([4.0, 6.0]),
-                ),
-                flat_btn::<R>(
-                    self.flat_skin(false),
-                    "ce_btn_password_ok",
-                    "OK",
-                    Message::SubmitPassword,
-                    Length::Fixed(48.0),
-                    Length::Fixed(28.0),
-                ),
-            ]
-            .spacing(4.0),
-        ]
-        .spacing(3.0)
-        .width(Length::Fill);
-
-        let bg_pass_row = row![bg_picker, password_row].spacing(8.0);
-
-        let desc_box = column![
-            text("Campaign Description").font(title_font).size(12.0).color(theme::BUTTON_FOCUS_COLOR),
-            ProbeWrap::new(
-                "ce_input_description",
-                &self.snapshot.description,
-                text_input("Describe this campaign...", &self.snapshot.description)
-                    .on_input(Message::DescriptionChanged)
-                    .size(13.0)
-                    .padding([6.0, 8.0]),
+                        .font(body_font)
+                        .size(body_size)
+                        .padding([1.0 * sy, 3.0 * sx])
+                        .style(black_input_style_borderless),
+                )
+                .into(),
+                2.0,
+                true,
             ),
-        ]
-        .spacing(4.0)
-        .width(Length::Fill);
+        ));
 
-        let top_right = column![author_email_row, bg_pass_row, desc_box]
-            .spacing(8.0)
-            .width(Length::FillPortion(5))
-            .height(Length::Fill);
-
-        let top_half = row![top_left, top_right].spacing(12.0).height(Length::FillPortion(5));
-
-        // Bottom half: Available Scenarios | Transfer/Reorder Buttons | Scenarios in Campaign | Assets
-        let avail_box = list_panel(
-            "Available Scenarios",
-            "ce_list_available",
-            &self.snapshot.available_scenarios,
-            self.snapshot.selected_available,
-            Message::SelectAvailable,
-        );
-
-        let transfer_col = column![
-            Space::new().height(Length::Fixed(20.0)),
-            flat_btn::<R>(
-                self.flat_skin(false),
-                "ce_btn_add",
-                "Add >>",
-                Message::AddScenario,
-                Length::Fixed(96.0),
-                Length::Fixed(30.0),
+        // Campaign Description multi-line black box (leaves 19px scrollbar gutter on right matching toolkit)
+        layers.push(place(
+            [572.6, 135.2, 994.0, 384.5],
+            theme::bevel_frame(
+                container(ProbeWrap::new(
+                    "ce_input_description",
+                    &self.snapshot.description,
+                    text_input("", &self.snapshot.description)
+                        .on_input(Message::DescriptionChanged)
+                        .font(body_font)
+                        .size(body_size)
+                        .padding([2.0 * sy, 3.0 * sx])
+                        .style(black_input_style_borderless),
+                ))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(Background::Color(Color::BLACK)),
+                    ..container::Style::default()
+                })
+                .into(),
+                2.0,
+                true,
             ),
-            flat_btn::<R>(
-                self.flat_skin(false),
-                "ce_btn_remove",
-                "<< Remove",
-                Message::RemoveScenario,
-                Length::Fixed(96.0),
-                Length::Fixed(30.0),
-            ),
-            Space::new().height(Length::Fixed(16.0)),
-            flat_btn::<R>(
-                self.flat_skin(false),
-                "ce_btn_move_up",
-                "Move Up",
-                Message::MoveScenarioUp,
-                Length::Fixed(96.0),
-                Length::Fixed(30.0),
-            ),
-            flat_btn::<R>(
-                self.flat_skin(false),
-                "ce_btn_move_down",
-                "Move Down",
-                Message::MoveScenarioDown,
-                Length::Fixed(96.0),
-                Length::Fixed(30.0),
-            ),
-        ]
-        .spacing(6.0)
-        .align_x(alignment::Horizontal::Center);
+        ));
 
-        let in_camp_box = list_panel(
-            "Scenarios in Campaign",
-            "ce_list_scenarios",
-            &self.snapshot.campaign_scenarios,
-            self.snapshot.selected_scenario,
-            Message::SelectCampaignScenario,
-        );
-
-        let assets_box = readonly_list_panel("Assets in Campaign", "ce_list_assets", &self.snapshot.assets);
-
-        let bottom_half = row![
-            container(avail_box).width(Length::FillPortion(4)).height(Length::Fill),
-            transfer_col,
-            container(in_camp_box).width(Length::FillPortion(3)).height(Length::Fill),
-            container(assets_box).width(Length::FillPortion(3)).height(Length::Fill),
-        ]
-        .spacing(10.0)
-        .height(Length::FillPortion(5));
-
-        // Footer navigation
-        let footer = row![
-            flat_btn::<R>(
-                self.flat_skin(false),
-                "ce_btn_editor",
-                "Scenario Editor",
-                Message::OpenScenarioEditor,
-                Length::Fixed(150.0),
-                Length::Fixed(32.0),
-            ),
-            Space::new().width(Length::Fill),
-            flat_btn::<R>(
-                self.flat_skin(true),
-                "ce_btn_main_menu",
-                "Main Menu",
-                Message::CloseToMainMenu,
-                Length::Fixed(150.0),
-                Length::Fixed(32.0),
-            ),
-        ]
-        .align_y(alignment::Vertical::Center);
-
-        let content = container(
-            column![header, top_half, bottom_half, footer].spacing(10.0).width(Length::Fill).height(Length::Fill),
+        // Background Image combo box (`alpha = 0.5`, white text, dropdown arrow from `uicontrols.png`)
+        let bg_name =
+            self.snapshot.backgrounds.get(self.snapshot.selected_background).map(String::as_str).unwrap_or("<NONE>");
+        let arrow = image::Image::new(self.assets.controls.combo.arrow.clone())
+            .width(Length::Fixed(18.0 * sx))
+            .height(Length::Fixed(18.0 * sy))
+            .content_fit(ContentFit::Fill);
+        let bg_combo = button(
+            row![text(bg_name).font(body_font).size(body_size).color(Color::WHITE).width(Length::Fill), arrow,]
+                .align_y(alignment::Vertical::Center)
+                .width(Length::Fill)
+                .height(Length::Fill),
         )
         .width(Length::Fill)
         .height(Length::Fill)
-        .padding(16.0);
+        .padding([1.0 * sy, 2.0 * sx])
+        .style(|_, _| button::Style {
+            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.5))),
+            text_color: Color::WHITE,
+            border: Border::default(),
+            ..button::Style::default()
+        })
+        .on_press(Message::CycleBackground(1));
+        layers.push(place([572.6, 81.1, 786.8, 100.1], ProbeWrap::new("ce_bg_next", bg_name, bg_combo).into()));
 
-        Stack::new()
-            .push(SkinnedPanel::new(self.assets.panel.clone(), 0.90, false, sx, sy))
-            .push(content)
-            .width(Length::Fixed(size.width))
-            .height(Length::Fixed(size.height))
-            .into()
+        // Flat action buttons (`alpha = 0.5`)
+        for (px, key, label, msg) in [
+            ([12.0, 65.1, 112.1, 104.1], "ce_btn_new", "New", Message::NewCampaign),
+            ([182.2, 65.1, 282.3, 104.1], "ce_btn_save", "Save", Message::SaveCampaign),
+            ([352.3, 65.1, 452.4, 104.1], "ce_btn_delete", "Delete", Message::DeleteCampaign),
+            ([950.9, 65.1, 1013.0, 104.1], "ce_btn_password_ok", "OK", Message::SubmitPassword),
+            ([462.5, 420.5, 562.5, 459.6], "ce_btn_add", "Add", Message::AddScenario),
+            ([462.5, 470.6, 562.5, 509.7], "ce_btn_remove", "Remove", Message::RemoveScenario),
+            ([462.5, 580.8, 562.5, 619.8], "ce_btn_move_up", "Up", Message::MoveScenarioUp),
+            ([462.5, 630.8, 562.5, 669.9], "ce_btn_move_down", "Down", Message::MoveScenarioDown),
+        ] {
+            layers.push(place(
+                px,
+                theme::bevel_frame(FlatButton::new(flat.clone(), key, label).on_press(msg).into(), 2.0, false),
+            ));
+        }
+
+        // Translucent list boxes (`alpha = 0.5`)
+        layers.push(place(
+            [12.0, 135.2, 452.4, 384.5],
+            list_box(
+                "ce_list_campaigns",
+                &self.snapshot.campaigns,
+                self.snapshot.selected_campaign,
+                body_size,
+                Message::SelectCampaign,
+            ),
+        ));
+        layers.push(place(
+            [12.0, 420.5, 452.4, 669.9],
+            list_box(
+                "ce_list_available",
+                &self.snapshot.available_scenarios,
+                self.snapshot.selected_available,
+                body_size,
+                Message::SelectAvailable,
+            ),
+        ));
+        layers.push(place(
+            [572.6, 420.5, 786.8, 669.9],
+            list_box(
+                "ce_list_scenarios",
+                &self.snapshot.campaign_scenarios,
+                self.snapshot.selected_scenario,
+                body_size,
+                Message::SelectCampaignScenario,
+            ),
+        ));
+        layers.push(place(
+            [797.8, 420.5, 1013.0, 669.9],
+            readonly_list_box("ce_list_assets", &self.snapshot.assets, body_size),
+        ));
+
+        // Bottom two laurel buttons (`eegenericbutton.png`)
+        layers.push(place(
+            [52.1, 677.9, 452.4, 761.0],
+            SkinnedButton::new(self.assets.button.clone(), "ce_btn_editor", "Scenario Editor")
+                .on_press(Message::OpenScenarioEditor)
+                .into(),
+        ));
+        layers.push(place(
+            [572.6, 677.9, 973.0, 761.0],
+            SkinnedButton::new(self.assets.button.clone(), "ce_btn_main_menu", "Back")
+                .on_press(Message::CloseToMainMenu)
+                .into(),
+        ));
+
+        Stack::with_children(layers).width(Length::Fixed(size.width)).height(Length::Fixed(size.height)).into()
     }
 }
 
-fn flat_btn<'a, R: UiRenderer + 'a>(
-    skin: FlatButtonSkin,
-    key: &'static str,
-    label: &'static str,
-    msg: Message,
-    width: Length,
-    height: Length,
-) -> Element<'a, Message, R> {
-    container(FlatButton::new(skin, key, label).on_press(msg)).width(width).height(height).into()
-}
-
-fn box_style() -> container::Style {
-    container::Style {
-        background: Some(Background::Color(Color::from_rgba(0.05, 0.06, 0.08, 0.88))),
-        border: Border { color: theme::CONTROL_BORDER_COLOR, width: 1.0, radius: 0.0.into() },
-        ..container::Style::default()
-    }
-}
-
-fn labeled_input<'a, R: UiRenderer + 'a>(
-    label: &'static str,
-    probe_key: &'static str,
-    value: &'a str,
-    on_input: impl Fn(String) -> Message + 'a,
-) -> Element<'a, Message, R> {
-    let title_font = theme::sans(iced_core::font::Weight::Bold);
+fn place_rect<'a, M: 'a, R: UiRenderer + 'a>(rect: Rectangle, content: Element<'a, M, R>) -> Element<'a, M, R> {
     column![
-        text(label).font(title_font).size(12.0).color(theme::BUTTON_FOCUS_COLOR),
-        ProbeWrap::new(probe_key, value, text_input("", value).on_input(on_input).size(13.0).padding([4.0, 6.0])),
+        Space::new().height(Length::Fixed(rect.y)),
+        row![
+            Space::new().width(Length::Fixed(rect.x)),
+            container(content).width(Length::Fixed(rect.width)).height(Length::Fixed(rect.height)),
+        ],
     ]
-    .spacing(3.0)
     .width(Length::Fill)
+    .height(Length::Fill)
     .into()
 }
 
-fn list_panel<'a, R: UiRenderer + 'a>(
-    title: &'static str,
+fn black_input_style_borderless(_theme: &iced_core::Theme, _status: text_input::Status) -> text_input::Style {
+    text_input::Style {
+        background: Background::Color(Color::BLACK),
+        border: Border::default(),
+        icon: Color::WHITE,
+        placeholder: Color::from_rgb8(140, 140, 140),
+        value: Color::WHITE,
+        selection: Color::from_rgba(0.25, 0.45, 0.70, 0.8),
+    }
+}
+
+fn black_input<'a, R: UiRenderer + 'a>(
+    probe_key: &'static str,
+    value: &'a str,
+    text_size: f32,
+    on_input: impl Fn(String) -> Message + 'a,
+) -> Element<'a, Message, R> {
+    let body_font = theme::sans(iced_core::font::Weight::Normal);
+    theme::bevel_frame(
+        ProbeWrap::new(
+            probe_key,
+            value,
+            text_input("", value)
+                .on_input(on_input)
+                .font(body_font)
+                .size(text_size)
+                .padding([1.0, 3.0])
+                .style(black_input_style_borderless),
+        )
+        .into(),
+        2.0,
+        true,
+    )
+}
+
+fn list_box<'a, R: UiRenderer + 'a>(
     probe_key: &'static str,
     items: &'a [String],
     selected: Option<usize>,
+    text_size: f32,
     on_select: impl Fn(usize) -> Message + 'a,
 ) -> Element<'a, Message, R> {
-    let title_font = theme::sans(iced_core::font::Weight::Bold);
     let body_font = theme::sans(iced_core::font::Weight::Normal);
-    let mut rows: Vec<Element<'a, Message, R>> = Vec::with_capacity(items.len().max(1));
-    if items.is_empty() {
-        rows.push(
-            container(text("(none)").font(body_font).size(13.0).color(Color::from_rgb8(170, 175, 180)))
-                .padding([4.0, 8.0])
-                .into(),
-        );
-    } else {
-        for (i, item) in items.iter().enumerate() {
-            let is_sel = selected == Some(i);
-            let bg = if is_sel {
-                Color::from_rgba(0.18, 0.34, 0.54, 0.95)
-            } else if i % 2 == 1 {
-                Color::from_rgba(0.11, 0.13, 0.17, 0.85)
-            } else {
-                Color::from_rgba(0.08, 0.10, 0.13, 0.85)
-            };
-            let fg = if is_sel { Color::from_rgb8(255, 240, 180) } else { Color::WHITE };
-            let btn = button(text(item.as_str()).font(body_font).size(13.0).color(fg))
-                .width(Length::Fill)
-                .padding([3.0, 6.0])
-                .style(move |_theme, _status| button::Style {
-                    background: Some(Background::Color(bg)),
-                    text_color: fg,
-                    border: Border::default(),
-                    ..button::Style::default()
-                })
-                .on_press(on_select(i));
-            rows.push(btn.into());
-        }
+    let mut rows: Vec<Element<'a, Message, R>> = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        let is_sel = selected == Some(i);
+        let fg = if is_sel { Color::WHITE } else { Color::from_rgb8(230, 230, 230) };
+        let bg = if is_sel { Color::from_rgba(0.10, 0.10, 0.10, 0.35) } else { Color::TRANSPARENT };
+        let btn = button(text(item.as_str()).font(body_font).size(text_size).color(fg))
+            .width(Length::Fill)
+            .padding([1.0, 3.0])
+            .style(move |_theme, _status| button::Style {
+                background: Some(Background::Color(bg)),
+                text_color: fg,
+                border: Border::default(),
+                ..button::Style::default()
+            })
+            .on_press(on_select(i));
+        rows.push(btn.into());
     }
     let probe_label = selected.and_then(|i| items.get(i)).cloned().unwrap_or_else(|| format!("{} items", items.len()));
     let box_el = container(scrollable(column(rows).spacing(1.0).width(Length::Fill)).height(Length::Fill))
         .width(Length::Fill)
         .height(Length::Fill)
-        .padding(4.0)
-        .style(|_| box_style());
-    column![
-        text(title).font(title_font).size(12.0).color(theme::BUTTON_FOCUS_COLOR),
-        ProbeWrap::new(probe_key, probe_label, box_el),
-    ]
-    .spacing(3.0)
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .into()
+        .padding([1.0, 2.0])
+        .style(|_| container::Style {
+            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.5))),
+            ..container::Style::default()
+        });
+    ProbeWrap::new(probe_key, probe_label, theme::bevel_frame(box_el.into(), 2.0, true)).into()
 }
 
-fn readonly_list_panel<'a, R: UiRenderer + 'a>(
-    title: &'static str,
+fn readonly_list_box<'a, R: UiRenderer + 'a>(
     probe_key: &'static str,
     items: &'a [String],
+    text_size: f32,
 ) -> Element<'a, Message, R> {
-    let title_font = theme::sans(iced_core::font::Weight::Bold);
     let body_font = theme::sans(iced_core::font::Weight::Normal);
-    let mut rows: Vec<Element<'a, Message, R>> = Vec::with_capacity(items.len().max(1));
-    if items.is_empty() {
+    let mut rows: Vec<Element<'a, Message, R>> = Vec::with_capacity(items.len());
+    for item in items {
         rows.push(
-            container(text("(none)").font(body_font).size(13.0).color(Color::from_rgb8(170, 175, 180)))
-                .padding([4.0, 8.0])
+            container(text(item.as_str()).font(body_font).size(text_size).color(Color::WHITE))
+                .padding([1.0, 3.0])
                 .into(),
         );
-    } else {
-        for item in items {
-            rows.push(
-                container(text(item.as_str()).font(body_font).size(13.0).color(Color::from_rgb8(215, 220, 225)))
-                    .padding([3.0, 6.0])
-                    .into(),
-            );
-        }
     }
     let box_el = container(scrollable(column(rows).spacing(1.0).width(Length::Fill)).height(Length::Fill))
         .width(Length::Fill)
         .height(Length::Fill)
-        .padding(4.0)
-        .style(|_| box_style());
-    column![
-        text(title).font(title_font).size(12.0).color(theme::BUTTON_FOCUS_COLOR),
-        ProbeWrap::new(probe_key, format!("{} assets", items.len()), box_el),
-    ]
-    .spacing(3.0)
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .into()
+        .padding([1.0, 2.0])
+        .style(|_| container::Style {
+            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.5))),
+            ..container::Style::default()
+        });
+    ProbeWrap::new(probe_key, format!("{} assets", items.len()), theme::bevel_frame(box_el.into(), 2.0, true)).into()
 }
 
 #[cfg(test)]

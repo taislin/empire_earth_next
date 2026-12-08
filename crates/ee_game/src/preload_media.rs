@@ -162,13 +162,11 @@ pub struct EeGameMusicObject {
 }
 
 fn graphic_obj<'a>(object: P) -> &'a mut EeGameGraphicObject {
-    // SAFETY: a live graphic object allocated by `graphic_new`
-    unsafe { &mut *(object as *mut EeGameGraphicObject) }
+    crate::gamecpp::records::at_head_mut(object, 0)
 }
 
 fn music_obj<'a>(song: P) -> &'a mut EeGameMusicObject {
-    // SAFETY: a live song allocated by `music_new`
-    unsafe { &mut *(song as *mut EeGameMusicObject) }
+    crate::gamecpp::records::at_head_mut(song, 0)
 }
 
 fn graphic_new() -> P {
@@ -226,7 +224,7 @@ fn graphic_delete(object: P) {
 fn effect_free(p: *mut c_void) {
     if !p.is_null() {
         // SAFETY: allocated by `effect_new`
-        unsafe { drop(Box::from_raw(p as *mut EeGameGraphicEffect)) };
+        drop(crate::gamecpp::take_boxed::<EeGameGraphicEffect>(p as usize));
     }
 }
 
@@ -461,8 +459,7 @@ pub struct EeGameSound {
 }
 
 pub(crate) fn sound_obj<'a>(sound: P) -> &'a mut EeGameSound {
-    // SAFETY: a live sound (one of this module's allocations)
-    unsafe { &mut *(sound as *mut EeGameSound) }
+    crate::gamecpp::records::at_head_mut(sound, 0)
 }
 
 /// `new EESoundObject`: no name, no sample, unloaded.
@@ -614,8 +611,7 @@ pub fn link_effects(effects: &[P], links: &[EeDataGraphicEffectLinks]) {
         if effect == 0 {
             continue;
         }
-        // SAFETY: a live `EeGameGraphicEffect`
-        let eff = unsafe { &mut *(effect as *mut EeGameGraphicEffect) };
+        let eff: &mut EeGameGraphicEffect = crate::gamecpp::records::at_head_mut(effect, 0);
         let at = |idx: u32| effects.get(idx as usize).copied().unwrap_or(0) as *mut c_void;
         eff.mLinkedEffect1 = at(link.linked[0]);
         eff.mLinkedEffect2 = at(link.linked[1]);
@@ -861,7 +857,7 @@ pub fn load_sounds(file: P) -> i32 {
         |_| {
             sound.set(sound_new());
             // SAFETY: the new sound's own handle; the caller's open file
-            unsafe { ee_ustring_load_file(sound_obj(sound.get()).members.mName.us(), file as *mut c_void) };
+            crate::gamecpp::ustring_load_file(sound_obj(sound.get()).members.mName.us(), file);
         },
         |index, record| {
             ee_data::tables::ee_data_sound_from_record(record, &mut sound_obj(sound.get()).fields);
@@ -921,8 +917,7 @@ pub fn load_graphic_objects(file: P) -> i32 {
             }
         },
     );
-    // SAFETY: its own handle
-    unsafe { name.free() };
+    crate::gamecpp::wstr::free_narrow(&mut name);
     result
 }
 
@@ -1085,8 +1080,7 @@ struct MusicUnload {
 }
 
 fn music_unload_step(context: *mut c_void) -> i32 {
-    // SAFETY: `music_unload_score`'s local
-    let unload = unsafe { &mut *(context as *mut MusicUnload) };
+    let unload: &mut MusicUnload = crate::gamecpp::records::at_head_mut(context as usize, 0);
     let m = music_obj(unload.song);
     // SAFETY: live conductor
     let score_id = m.mScoreID;
@@ -1217,8 +1211,7 @@ pub(crate) fn sound_sample_id(sound: usize) -> u32 {
 pub(crate) fn media_load_inner(media: P, load: bool) -> i32 {
     use core::mem::offset_of;
     let media_ptr = media as *mut c_void;
-    // SAFETY: the caller's live object: its kind first
-    let kind = unsafe { *(media_ptr as *const usize) };
+    let kind: usize = *crate::gamecpp::records::at_head_mut(media, 0);
     match kind {
         EE_MEDIA_KIND_SOUND if load => sound_load_media(media),
         EE_MEDIA_KIND_SOUND => sound_unload_media(media),

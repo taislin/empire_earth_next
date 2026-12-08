@@ -124,6 +124,12 @@ pub struct Assets {
 }
 
 impl Assets {
+    /// The pictures the overlay uploads before the screen's first frame (the full-screen background: iced_wgpu
+    /// would upload it on a worker and draw nothing in its place for a few frames).
+    pub fn preload_images(&self) -> Vec<iced_core::image::Handle> {
+        vec![self.background.clone()]
+    }
+
     #[cfg(test)]
     pub(crate) fn synthetic() -> Assets {
         Assets {
@@ -153,6 +159,11 @@ fn button_rect(b: &Button, size: Size) -> Rectangle {
 }
 
 impl CampaignPicker {
+    /// The screen's pictures to upload before its first frame ([`Assets::preload_images`]).
+    pub fn preload_images(&self) -> Vec<iced_core::image::Handle> {
+        self.assets.preload_images()
+    }
+
     pub fn new(assets: Assets, texts: Texts) -> Self {
         CampaignPicker { assets, texts, hovered_campaign: None }
     }
@@ -217,12 +228,12 @@ impl CampaignPicker {
         layers.push(theme::place(
             title,
             title_rect.x,
-            title_rect.y,
+            title_rect.y - 3.0 * sy,
             Length::Fixed(title_rect.width),
             Length::Fixed(title_rect.height),
         ));
 
-        // Description header (`pc_campaign_descrip_label`)
+        // Description header (`pc_campaign_descrip_label`, `tahoma_16_bold`)
         let desc_hdr_rect = theme::scale_frac_rect(RECT_DESC_HEADER, size);
         let desc_hdr = text(self.texts.description_header.clone())
             .size(16.0 * sy)
@@ -231,12 +242,12 @@ impl CampaignPicker {
         layers.push(theme::place(
             desc_hdr,
             desc_hdr_rect.x,
-            desc_hdr_rect.y,
+            desc_hdr_rect.y - 2.0 * sy,
             Length::Fixed(desc_hdr_rect.width),
             Length::Fixed(desc_hdr_rect.height),
         ));
 
-        // Description body (`pc_campaign_intro_multi_line_text`)
+        // Description body (`pc_campaign_intro_multi_line_text`, `tahoma_14`)
         let body = self.current_description();
         if !body.is_empty() {
             let desc_body_rect = theme::scale_frac_rect(RECT_DESC_BODY, size);
@@ -256,13 +267,17 @@ impl CampaignPicker {
             ));
         }
 
-        // Six gold buttons in toolkit control order
+        // Six gold buttons in toolkit control order (`tahoma_22_bold`)
         let mut skin = self.assets.button.clone();
-        skin.text_size = 20.0 * sy;
+        skin.text_size = 22.0 * sy;
         for (n, b) in BUTTONS.iter().enumerate() {
             let label = self.texts.labels.get(n).cloned().unwrap_or_default();
             let r = button_rect(b, size);
-            let button = SkinnedButton::new(skin.clone(), b.key, label)
+            let mut btn_skin = skin.clone();
+            if n == 0 && self.hovered_campaign.is_none() {
+                btn_skin.text_color = btn_skin.focus_color;
+            }
+            let button = SkinnedButton::new(btn_skin, b.key, label)
                 .on_press(Message::Press(b.event))
                 .on_hover(move |over| Message::Hover(n, over));
             layers.push(theme::place(button, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height)));

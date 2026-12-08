@@ -74,13 +74,35 @@ pub(crate) fn game_lobby_op(op: Op, a: *mut c_void, b: *mut c_void, c: isize, d:
             let rows = if op == Op::MessageBoxRows { c } else { crate::lobbyhost::lobby_text(c) };
             let (title, details) =
                 (string_slot((rows & 0xffff) as usize), string_slot(((rows >> 16) & 0xffff) as usize));
+            let kind = if op == Op::YesNo {
+                crate::lanview::LobbyDialogKind::YesNo
+            } else {
+                crate::lanview::LobbyDialogKind::MessageBox
+            };
+            let _dialog = crate::lanview::push_dialog(kind, title, details);
             if op == Op::YesNo {
                 return dlg_call(DC::ShowOkCancel, title, details, 1).map(|r| r as i32 as isize);
             }
             return dlg_call(DC::ShowError, title, details, 0).map(|_| 0);
         }
-        Op::RunOpWithStatusMode => return run_with_status(a as isize, c & 0xffff, (c >> 16) & 0xffff, d, 500),
-        Op::RunOpWithStatusRows => return run_with_status(a as isize, c & 0xffff, (c >> 16) & 0xffff, 1, 0),
+        Op::RunOpWithStatusMode => {
+            let (title_row, details_row) = (c & 0xffff, (c >> 16) & 0xffff);
+            let _dialog = crate::lanview::push_dialog(
+                crate::lanview::LobbyDialogKind::StatusWait { cancelable: true },
+                string_slot(title_row as usize),
+                string_slot(details_row as usize),
+            );
+            return run_with_status(a as isize, title_row, details_row, d, 500);
+        }
+        Op::RunOpWithStatusRows => {
+            let (title_row, details_row) = (c & 0xffff, (c >> 16) & 0xffff);
+            let _dialog = crate::lanview::push_dialog(
+                crate::lanview::LobbyDialogKind::StatusWait { cancelable: true },
+                string_slot(title_row as usize),
+                string_slot(details_row as usize),
+            );
+            return run_with_status(a as isize, title_row, details_row, 1, 0);
+        }
         Op::KillPings => return logic_call(L::Ping, LC::PingKill, 0, 0, 0).map(|_| 0),
         // `LobbyPingGame(g, false)`, `LobbyPingGame(g, true)`, `LobbyQueryGameDetails(g)`: PingGame(g, details, force)
         Op::LanPingGame => return logic_call(L::Ping, LC::PingGame, a as isize, 0, 0).map(|_| 0),

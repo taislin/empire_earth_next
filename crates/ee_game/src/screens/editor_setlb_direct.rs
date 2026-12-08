@@ -403,13 +403,38 @@ pub(crate) fn answer(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4])
                     color_set: 0,
                 }));
             }
+            let mut entries = TERRAIN_TYPE_ENTRIES.lock().unwrap_or_else(|e| e.into_inner());
+            entries.clear();
+            entries.resize(n, (String::new(), String::new()));
         }
         EE_SCREENS_SETNX_LINE_NAME => {
             let idx = i[0] as usize;
             // SAFETY: `p[1]` is an array of `EETerrainTable*` pointers
-            let name_id = unsafe { crate::gamecpp::records::terrain(*(p[1] as *const usize).add(idx)).mNameID };
+            let (name_id, cat_name_id) = unsafe {
+                let rec = crate::gamecpp::records::terrain(*(p[1] as *const usize).add(idx));
+                let cat_id = (rec.mTerrainType >= 0
+                    && (rec.mTerrainType as usize)
+                        < ee_data::tables::ee_data_list_count(ee_data::tables::EeDataList::TerrainTypes))
+                .then(|| {
+                    let tt = ee_data::tables::ee_data_list_get(
+                        ee_data::tables::EeDataList::TerrainTypes,
+                        rec.mTerrainType as usize,
+                    ) as usize;
+                    (tt != 0).then(|| crate::gamecpp::records::terrain_type(tt).mNameID)
+                })
+                .flatten();
+                (rec.mNameID, cat_id)
+            };
+            let cat_name = cat_name_id
+                .and_then(|id| ee_base::util::strings::resource_string_for_get(id as u16))
+                .map(|b| String::from_utf8_lossy(&b).trim_end_matches('\0').to_owned())
+                .unwrap_or_default();
             let g = STAGED_LINES.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(mut bytes) = ee_base::util::strings::resource_string_for_get(name_id as u16) {
+                let mut entries = TERRAIN_TYPE_ENTRIES.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(slot) = entries.get_mut(idx) {
+                    *slot = (String::from_utf8_lossy(&bytes).trim_end_matches('\0').to_owned(), cat_name);
+                }
                 bytes.push(0);
                 // SAFETY: live `UWideString` record and NUL-terminated text
                 unsafe {
@@ -462,6 +487,7 @@ pub(crate) fn answer(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4])
         }
         EE_SCREENS_SETNX_COLOR_LIST_NEW => {
             let g = STAGED_COLORS.lock().unwrap_or_else(|e| e.into_inner());
+            *TERRAIN_COLOR_RAMPS.lock().unwrap_or_else(|e| e.into_inner()) = g.clone();
             let views: Vec<ColorLine> = g
                 .iter()
                 .map(|v| {
@@ -522,6 +548,26 @@ impl Drop for StagedTerrainLine {
 }
 
 static STAGED_LINES: Mutex<Vec<StagedTerrainLine>> = Mutex::new(Vec::new());
+static TERRAIN_TYPE_ENTRIES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+static TERRAIN_COLOR_RAMPS: Mutex<Vec<Vec<[f32; 3]>>> = Mutex::new(Vec::new());
+
+/// Live terrain type names populated into `EESEUITerrainTypeLB` (`0xcc`).
+#[cfg(not(test))]
+pub(crate) fn terrain_type_names() -> Vec<String> {
+    TERRAIN_TYPE_ENTRIES.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(n, _)| n.clone()).collect()
+}
+
+/// Live `(name, category)` pairs populated into `EESEUITerrainTypeLB` (`0xcc`) from `dbterrain` + `dbterraintype`.
+#[cfg(not(test))]
+pub(crate) fn terrain_type_entries() -> Vec<(String, String)> {
+    TERRAIN_TYPE_ENTRIES.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Live terrain color ramps populated into `EESEUITerrainColorLB` (`0xcf`) from `dbterraincolor`.
+#[cfg(not(test))]
+pub(crate) fn terrain_color_ramps() -> Vec<Vec<[f32; 3]>> {
+    TERRAIN_COLOR_RAMPS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
 static STAGED_COLORS: Mutex<Vec<Vec<[f32; 3]>>> = Mutex::new(Vec::new());
 
 extern "C" fn terrain_line_make() -> *mut c_void {

@@ -51,8 +51,7 @@ impl Rec {
         out
     }
     fn set(&self, f: impl FnOnce(&mut EeUnitsRtsPlayerFields)) {
-        // SAFETY: the caller's contract (a live record); the reference ends with the closure, before any host call
-        unsafe { f(&mut *self.0) }
+        f(crate::world::unit_arrays::mut_at::<EeUnitsRtsPlayerFields>(self.0 as usize))
     }
 }
 

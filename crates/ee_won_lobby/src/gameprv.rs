@@ -178,6 +178,11 @@ pub(crate) fn logic_shell(idx: usize) -> usize {
     lock().prv.as_ref().map_or(0, |p| p.logics[idx])
 }
 
+/// The LAN logic's Rust object (its shell is logic 5; None: no lobby).
+pub(crate) fn lan_logic() -> Option<crate::lanobj::LanRef> {
+    logicshell::made_lan(logic_shell(5) as *const c_void)
+}
+
 pub(crate) fn cur_game_type() -> i32 {
     lock().prv.as_ref().map_or(0, |p| p.cur_game_type)
 }
@@ -1115,12 +1120,7 @@ pub(crate) fn ee_won_lobby_room_chat_parser(flags: i32) -> *mut c_void {
     let clients = if ee_won_lobby_on_internet_screen() {
         lobbyprv::route_call(EeWonRouteLogicCall::ClientList, 0, 0).unwrap_or(0)
     } else if ee_won_lobby_on_lan_screen() {
-        let lan = logic_shell(5);
-        if let Some(r) = logicshell::made_lan(lan as *const c_void) {
-            r.call(EeWonLanCall::ClientList, null_mut(), null_mut(), 0, 0)
-        } else {
-            0
-        }
+        lan_logic().map_or(0, |r| r.call(EeWonLanCall::ClientList, null_mut(), null_mut(), 0, 0))
     } else {
         0
     };

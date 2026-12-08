@@ -10,8 +10,6 @@
 
 use std::ffi::c_void;
 
-use ee_base::ustring::{ee_uwstring_load_file, ee_uwstring_save_file};
-
 use ee_sim::units::player_save::{
     EeUnitsPlayerSaveIo, EE_UNITS_PLAYER_SAVE_READ_BOOL, EE_UNITS_PLAYER_SAVE_READ_FLOAT,
     EE_UNITS_PLAYER_SAVE_READ_LONG, EE_UNITS_PLAYER_SAVE_READ_ULONG, EE_UNITS_PLAYER_SAVE_WRITE_BOOL,
@@ -60,7 +58,7 @@ const STRINGS: [usize; 3] = [gobj::OPT_CAMPAIGN_NAME, gobj::OPT_SCENARIO_NAME, g
 
 fn fields<'a>(o: P) -> &'a mut EeAppOptionsFields {
     // SAFETY: the options' plain members (the base), used before the next C++ call that writes them
-    unsafe { &mut *(o as *mut EeAppOptionsFields) }
+    super::records::at_head_mut(o, 0)
 }
 
 pub(crate) struct OptionRulesGuard(std::sync::RwLockReadGuard<'static, ee_data::rules::Rules>);
@@ -148,10 +146,13 @@ fn slot_copy(o: P, src: P, i: u32) {
 /// The lock (`TSScheduler::CreateReadWriteLock`: ee_base's Thread System, asserted at the constructor's line) and
 /// the defaults' plain members.
 fn construct(o: P, line: u32) {
-    let lock = (o + gobj::OPT_LOCK) as *mut *mut ee_base::ts::EeTsLock;
-    // SAFETY: the options' lock member
-    if unsafe { ee_base::ts::ee_ts_lock_new(lock) } != ee_base::ts::EE_TS_OK {
-        ee_base::error::verify_bytes(OPTIONS_CPP.to_bytes(), line, LOCK_EXPRESSION.to_bytes());
+    match ee_base::ts::EeTsLock::create(&ee_base::ts::PlatHost) {
+        Ok(lock) => {
+            *super::records::at_head_mut::<*mut ee_base::ts::EeTsLock>(o, gobj::OPT_LOCK) = Box::into_raw(lock);
+        }
+        Err(_) => {
+            ee_base::error::verify_bytes(OPTIONS_CPP.to_bytes(), line, LOCK_EXPRESSION.to_bytes());
+        }
     }
     let l = defaults();
     *fields(o) = game_options::options_default(&l);
@@ -191,22 +192,19 @@ fn strings_of(o: P) -> impl DoubleEndedIterator<Item = *mut ee_base::ustring::Ee
 pub(crate) fn construct_in_place(o: P) {
     for s in strings_of(o) {
         // SAFETY: the zeroed member of the caller's options
-        unsafe { *s = ee_base::ustring::EeUWideStringObj::new() };
+        *super::records::at_head_mut(s as usize, 0) = ee_base::ustring::EeUWideStringObj::new();
     }
     ee_gamecpp_options_init(o as *mut c_void);
 }
 
 /// `~EEGameOptions()` of options [`construct_in_place`] made: the lock freed, then the strings in reverse order.
 pub(crate) fn destruct_in_place(o: P) {
-    // SAFETY: the live options' lock and strings, not used after
-    unsafe {
-        let lock = *((o + gobj::OPT_LOCK) as *mut *mut ee_base::ts::EeTsLock);
-        if !lock.is_null() {
-            Box::from_raw(lock).destroy(&ee_base::ts::PlatHost);
-        }
-        for s in strings_of(o).rev() {
-            (*s).free();
-        }
+    let lock = *super::records::at_head_mut::<*mut ee_base::ts::EeTsLock>(o, gobj::OPT_LOCK);
+    if !lock.is_null() {
+        super::take_boxed::<ee_base::ts::EeTsLock>(lock as P).destroy(&ee_base::ts::PlatHost);
+    }
+    for s in strings_of(o).rev() {
+        super::wstr::free_wide(super::records::ref_mut(s));
     }
 }
 
@@ -247,8 +245,8 @@ fn first_generator(o: P) {
     if ee_sim::rmap::object::ee_rmap_generator_count() >= 1 {
         // `EERMGetGeneratorName(0)`: a string of the name, assigned
         // SAFETY: the list's C string, copied at once
-        let name = unsafe { std::ffi::CStr::from_ptr(ee_sim::rmap::object::ee_rmap_generator_text(0, false)) };
-        wstr::assign_from(map_type, WStr::from_text(name.to_bytes()).0);
+        let name = super::cstr_bytes(ee_sim::rmap::object::ee_rmap_generator_text(0, false));
+        wstr::assign_from(map_type, WStr::from_text(name).0);
     } else {
         set_text(map_type, true, b"");
     }
@@ -264,8 +262,8 @@ pub fn ee_gamecpp_options_set_defaults(options: *mut c_void) {
     let l = limits(false);
     let settings = gobj::prefs() + gobj::PREFS_SETTINGS;
     // SAFETY: gGamePreferences.mSettings' plain members (gDifficultyLevel is its computer players' level)
-    let difficulty =
-        unsafe { (*(settings as *const crate::app::settings::EeAppSettingsFields)).mComputerPlayerDifficultyLevel };
+    let difficulty = super::records::at_head_mut::<crate::app::settings::EeAppSettingsFields>(settings as P, 0)
+        .mComputerPlayerDifficultyLevel;
     game_options::set_defaults(fields(o), &l, difficulty as u32);
     first_generator(o);
     for op in STRINGS {
@@ -277,16 +275,12 @@ pub fn ee_gamecpp_options_set_defaults(options: *mut c_void) {
 }
 
 /// `GetMapDimensions`: the map's width and height in tiles for the map size (0 x 0 for an unknown size).
-pub unsafe fn ee_gamecpp_options_map_dimensions(options: *mut c_void, width: *mut i32, height: *mut i32) {
+pub fn ee_gamecpp_options_map_dimensions(options: *mut c_void) -> (i32, i32) {
     let size = fields(options as P).mMapSize;
     let rules = option_rules();
     let sizes = &rules.map_sizes;
     let tiles = if (size as usize) < sizes.len() { sizes[size as usize].tiles as i32 } else { 0 };
-    // SAFETY: the caller's out values
-    unsafe {
-        *width = tiles;
-        *height = tiles;
-    }
+    (tiles, tiles)
 }
 
 /// `GetCampaignMapName`: the campaign scenario's map name when the options name a campaign with a checksum and a
@@ -317,39 +311,34 @@ struct OptionsFile {
 
 impl SaveHost for OptionsFile {
     fn call(&mut self, op: i32, index: u32, io: &mut EeAppSaveIo) -> i32 {
-        let file = self.file as *mut c_void;
-        // SAFETY (the loads and saves): a live string of the options and the save's live file
-        (unsafe {
-            match op {
-                EE_APP_OPTIONS_NAME_LOAD => {
-                    ee_uwstring_load_file(wstr::state(gobj::opt_slot_name(self.o, index)), file) as i64
-                }
-                EE_APP_OPTIONS_NAME_SAVE => {
-                    ee_uwstring_save_file(wstr::state(gobj::opt_slot_name(self.o, index)), file) as i64
-                }
-                EE_APP_OPTIONS_STRING_LOAD => {
-                    ee_uwstring_load_file(wstr::state(self.o + STRINGS[index as usize]), file) as i64
-                }
-                EE_APP_OPTIONS_STRING_SAVE => {
-                    ee_uwstring_save_file(wstr::state(self.o + STRINGS[index as usize]), file) as i64
-                }
-                // gGameVariants[index] != NULL
-                EE_APP_OPTIONS_VARIANT_KNOWN => i64::from(
-                    !ee_data::tables::ee_data_list_get(ee_data::tables::EeDataList::GameVariants, index as usize)
-                        .is_null(),
-                ),
-                _ => {
-                    let mut sio = ee_sim::units::player_save::EeUnitsPlayerSaveIo { i: io.i, f: io.f, b: io.b };
-                    let r = ee_sim::units::save_prim::game::ee_units_save_primitive(
-                        ee_sim::units::player_save::SaveCtx(self.file),
-                        op,
-                        &mut sio,
-                    );
-                    io.i = sio.i;
-                    io.f = sio.f;
-                    io.b = sio.b;
-                    i64::from(r)
-                }
+        (match op {
+            EE_APP_OPTIONS_NAME_LOAD => {
+                super::uwide_file_io(wstr::state(gobj::opt_slot_name(self.o, index)).cast(), self.file, false) as i64
+            }
+            EE_APP_OPTIONS_NAME_SAVE => {
+                super::uwide_file_io(wstr::state(gobj::opt_slot_name(self.o, index)).cast(), self.file, true) as i64
+            }
+            EE_APP_OPTIONS_STRING_LOAD => {
+                super::uwide_file_io(wstr::state(self.o + STRINGS[index as usize]).cast(), self.file, false) as i64
+            }
+            EE_APP_OPTIONS_STRING_SAVE => {
+                super::uwide_file_io(wstr::state(self.o + STRINGS[index as usize]).cast(), self.file, true) as i64
+            }
+            // gGameVariants[index] != NULL
+            EE_APP_OPTIONS_VARIANT_KNOWN => i64::from(
+                !ee_data::tables::ee_data_list_get(ee_data::tables::EeDataList::GameVariants, index as usize).is_null(),
+            ),
+            _ => {
+                let mut sio = ee_sim::units::player_save::EeUnitsPlayerSaveIo { i: io.i, f: io.f, b: io.b };
+                let r = ee_sim::units::save_prim::game::ee_units_save_primitive(
+                    ee_sim::units::player_save::SaveCtx(self.file),
+                    op,
+                    &mut sio,
+                );
+                io.i = sio.i;
+                io.f = sio.f;
+                io.b = sio.b;
+                i64::from(r)
             }
         }) as i32
     }

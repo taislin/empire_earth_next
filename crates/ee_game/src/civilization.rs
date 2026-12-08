@@ -17,7 +17,7 @@ use ee_sim::tech::civilization::{apply_all, reapply, EE_TECH_CIV_DEFERRED_INDEX}
 use ee_sim::units::player_lists::{player_op, ListOp, EE_UNITS_LISTS_WONDERS};
 
 use crate::gamecpp::persistent::Pf;
-use crate::gamecpp::{Owned, O, P};
+use crate::gamecpp::P;
 
 /// The upgrade's attribute index bits (ee_sim tech civ.rs `LEVEL_MASK`).
 const CIV_LEVEL_MASK: u32 = 0xffff;
@@ -29,8 +29,7 @@ pub use ee_sim::units::player_civ::EeGameCivFields;
 
 /// The civilization `cv`'s plain members (the callers' live `EECivilization*`).
 pub fn fields<'a>(cv: P) -> &'a mut EeGameCivFields {
-    // SAFETY: the record is the civilization's base, at its address
-    unsafe { &mut *(cv as *mut EeGameCivFields) }
+    crate::gamecpp::records::at_head_mut(cv, 0)
 }
 
 fn available<'a>(cv: P) -> &'a mut u32 {
@@ -141,7 +140,7 @@ pub fn ee_gamecpp_civ_load(civilization: *mut c_void, major: u32, minor: u32, fi
         // SAFETY: the live string/name and the load's live file
         unsafe {
             if major == 0 && minor < 0xd8 {
-                let old = Owned::new(O::UStrNew, O::UStrFree);
+                let old = crate::gamecpp::OwnedPtr::new(crate::gamecpp::ustr_new(), crate::gamecpp::ustr_free);
                 r = ee_base::ustring::ee_ustring_load_file(
                     crate::gamecpp::wstr::narrow::state(old.0),
                     f.0 as *mut c_void,
@@ -192,8 +191,11 @@ pub fn ee_gamecpp_civ_save(civilization: *mut c_void, file: *mut c_void) -> i32 
 
 /// A player's index (`mPlayerID`).
 fn player_id(player: *mut c_void) -> i32 {
-    // SAFETY: a live player's record
-    unsafe { (*crate::gamecpp::records::pl_rts(player as P)).mPlayerID as i32 }
+    crate::gamecpp::records::at_head_mut::<ee_sim::world::player_fields::EeUnitsRtsPlayerFields>(
+        crate::gamecpp::records::pl_rts(player as P) as usize,
+        0,
+    )
+    .mPlayerID as i32
 }
 
 /// `gGameOptions.mAllowCustomCivs` (the lobby's options: off, every upgrade is affordable).
@@ -207,8 +209,7 @@ fn allow_custom() -> bool {
 pub fn ee_gamecpp_civ_can_afford(civilization: *mut c_void, upgrade: u32, out_cost: *mut u32) -> bool {
     let cv = civilization as P;
     let list = purchased(cv);
-    // SAFETY: the caller's cost or null
-    let out = if out_cost.is_null() { None } else { Some(unsafe { &mut *out_cost }) };
+    let out = if out_cost.is_null() { None } else { Some(crate::gamecpp::records::at_head_mut(out_cost as usize, 0)) };
     ee_sim::tech::civilization::ee_tech_civ_can_afford(upgrade, &list, *available(cv), allow_custom(), out)
 }
 
@@ -367,8 +368,7 @@ pub fn ee_gamecpp_wonder_countdown(team: usize, out: *mut u32) -> *mut c_void {
     } else {
         (0, 0)
     };
-    // SAFETY: the caller's out value
-    unsafe { *out = value };
+    *crate::gamecpp::records::at_head_mut(out as usize, 0) = value;
     winner as *mut c_void
 }
 

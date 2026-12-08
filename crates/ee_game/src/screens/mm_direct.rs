@@ -179,9 +179,14 @@ mod round13 {
         // SAFETY: a live EEMiniMap
         unsafe { &*(minimap as *const EeRtsMiniMapFields) }
     }
+    /// `gMiniMap`'s typed record, if initialized.
+    fn try_game_minimap<'a>() -> Option<&'a EeRtsMiniMapFields> {
+        let gm = crate::gamecpp::globals::get!(gMiniMap).cast::<EeRtsMiniMapFields>();
+        (!gm.is_null()).then(|| crate::gamecpp::records::ref_of(gm))
+    }
     /// `gMiniMap`'s record.
     fn game_minimap<'a>() -> &'a EeRtsMiniMapFields {
-        record(crate::gamecpp::globals::get!(gMiniMap) as usize)
+        try_game_minimap().expect("gMiniMap is initialized")
     }
     pub(crate) fn mm_terrain_texture_set(minimap: usize) {
         // SAFETY: the map's live bitmap; the minimap's texture
@@ -220,6 +225,45 @@ mod round13 {
     pub(crate) fn mm_terrain_leave() {
         // SAFETY: as mm_terrain_enter
         unsafe { ee_base::ts::ee_ts_section_leave(terrain_section()) }
+    }
+
+    /// `(width, height, rgba_pixels, camera_trapezoid_lines)` captured from `EEMiniMap`.
+    pub(crate) type MinimapCapture = (u32, u32, Vec<u8>, [[f32; 4]; 4]);
+
+    /// Reads the live CPU minimap pixels (128 x 128 RGBA8) and 4 normalized camera viewport trapezoid lines
+    /// `[[x0, y0, x1, y1]; 4]` for the iced HUD minimap seam (until Renderer R3.8 supplies a GPU texture).
+    pub(crate) fn minimap_snapshot(window_w: u32, window_h: u32, rect_w: f32, rect_h: f32) -> Option<MinimapCapture> {
+        let m = try_game_minimap()?;
+        if m.mRust.is_null() {
+            return None;
+        }
+        struct TerrainSectionGuard(bool);
+        impl Drop for TerrainSectionGuard {
+            fn drop(&mut self) {
+                if self.0 {
+                    mm_terrain_leave();
+                }
+            }
+        }
+        let locked = !m.mTerrainCriticalSection.is_null();
+        if locked {
+            mm_terrain_enter();
+        }
+        let _section_guard = TerrainSectionGuard(locked);
+        let app_mm = crate::gamecpp::records::ref_of(m.mRust);
+        let pixels = app_mm.composite_rgba();
+        let (sx, sy) = ee_render::gfx::minimap::map_scale(window_w, window_h, rect_w, rect_h);
+        let inv_w = if rect_w > 0.0 { sx / rect_w } else { 1.0 / 128.0 };
+        let inv_h = if rect_h > 0.0 { sy / rect_h } else { 1.0 / 128.0 };
+        let pt = |p: Ge2DPoint| [p.x * inv_w, p.y * inv_h];
+        let (c0, c1, c2, c3) = (pt(m.mCorner0), pt(m.mCorner1), pt(m.mCorner2), pt(m.mCorner3));
+        let lines = [
+            [c0[0], c0[1], c2[0], c2[1]],
+            [c2[0], c2[1], c3[0], c3[1]],
+            [c3[0], c3[1], c1[0], c1[1]],
+            [c1[0], c1[1], c0[0], c0[1]],
+        ];
+        Some((128, 128, pixels, lines))
     }
 }
 

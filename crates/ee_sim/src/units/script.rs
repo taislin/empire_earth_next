@@ -510,8 +510,7 @@ mod tests {
         if action == 0 {
             0
         } else {
-            // SAFETY: a test script's action
-            unsafe { &*(action as *const Action) }.kind
+            crate::world::view::Record::<Action>::at_offset(action as usize, 0).get().kind
         }
     }
 
@@ -643,7 +642,7 @@ mod op_source_tests {
                 EE_UNITS_SCRIPT_H_LENGTH => self.length,
                 EE_UNITS_SCRIPT_H_READ => {
                     // SAFETY: the source's buffer of b + 1 bytes
-                    let out = unsafe { std::slice::from_raw_parts_mut(a as usize as *mut u8, b as usize + 1) };
+                    let out = crate::world::unit_arrays::slice_at_mut::<u8>(a as usize, b as usize + 1);
                     out[..b as usize].copy_from_slice(&b"abcdef"[..b as usize]);
                     0
                 }

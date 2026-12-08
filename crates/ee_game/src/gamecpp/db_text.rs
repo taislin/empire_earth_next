@@ -17,7 +17,7 @@ use ee_data::content::{text_extension, Content};
 use ee_data::dump::dump_table;
 use ee_data::spec::find_table;
 
-use ee_base::fs::path_obj::{delete_found_file, new_memory_file, path_find_file_status};
+use ee_base::fs::path_obj::new_memory_file;
 use ee_base::fs::CppFile;
 
 use super::P;
@@ -61,7 +61,7 @@ pub(crate) fn file_length(file: P, length: &mut u32) -> i64 {
 /// `file->Read(bytes, length, read)` into the buffer's first `length` bytes.
 pub(crate) fn file_read(file: P, bytes: *mut u8, length: u32, read: &mut u32) -> i64 {
     // SAFETY: the buffer holds `length` bytes (the callers' contract)
-    let buf = if length == 0 { &mut [] } else { unsafe { std::slice::from_raw_parts_mut(bytes, length as usize) } };
+    let buf = super::slice_from_raw_mut(bytes, length as usize);
     let (status, got) = CppFile(file as *mut _).as_file_mut().read_bytes(buf);
     if let Some(n) = got {
         *read = n;
@@ -72,15 +72,14 @@ pub(crate) fn file_read(file: P, bytes: *mut u8, length: u32, read: &mut u32) ->
 /// `FSDeleteFile(file)` of a file a path found (a memory file too).
 pub(crate) fn file_delete(file: P) {
     // SAFETY: a live file the caller owns (a path was made before it)
-    unsafe { delete_found_file(file as *mut c_void) }
+    ee_base::fs::path_obj::delete_found_file_handle(file);
 }
 
 /// A path's file: the `FSFileSpec*` it found, or 0.
 fn find_file(path: P, name: &[u8]) -> P {
     let c = c_text(name);
     let mut spec: *mut c_void = std::ptr::null_mut();
-    // SAFETY: the caller's live `FSPath`, a C string
-    if unsafe { path_find_file_status(path as *mut c_void, c.as_ptr(), &mut spec) } as i64 != DX_OK {
+    if super::path_find_file_status(path, c.as_ptr(), &mut spec) != DX_OK {
         return 0;
     }
     spec as P
@@ -106,10 +105,7 @@ fn read_whole_file(spec: P) -> Option<Vec<u8>> {
 /// `PlatMessageShow(title, text, PLAT_MESSAGE_ERROR)` and `ESVerify(<EEDataTextFile.cpp>, line, text)`: a db table
 /// or rules document that cannot be served (the game stops at the verification).
 fn stop(title: &CStr, text: &CStr, line: u32) {
-    // SAFETY: C strings
-    unsafe {
-        ee_base::plat_core::message::PlatMessageShow(title.as_ptr(), text.as_ptr(), DX_MESSAGE_ERROR);
-    }
+    super::plat_message_show(title.as_ptr(), text.as_ptr(), DX_MESSAGE_ERROR);
     ee_base::error::verify_bytes(DX_FILE.to_bytes(), line, text.to_bytes());
 }
 
@@ -188,7 +184,7 @@ fn dump_content(table: &[u8], data: &[u8]) {
 fn failed(message: &[u8], out: *mut P) -> i32 {
     stop(c"Empire Earth: db text table", &c_text(message), DX_LINE);
     // SAFETY: the caller's out pointer
-    unsafe { *out = 0 };
+    *super::records::at_head_mut(out as usize, 0) = 0;
     DX_FAILED
 }
 
@@ -253,7 +249,7 @@ pub fn ee_gamecpp_db_find_file(path: *mut c_void, name: *const c_char, out: *mut
     let path = path as P;
     let out = out as *mut P;
     // SAFETY: the UString's NUL-terminated text
-    let name = unsafe { CStr::from_ptr(name) }.to_bytes().to_vec();
+    let name = super::cstr_bytes(name).to_vec();
     let (directory, stem) = split_name(&name);
     let Some(extension) = text_extension(&stem) else {
         let mut m = name.clone();
@@ -299,7 +295,7 @@ pub fn ee_gamecpp_db_find_file(path: *mut c_void, name: *const c_char, out: *mut
     // `new FSMemoryFile(a copy of the data, its length, 1000, true)`
     let mem = Box::into_raw(Box::new(ee_base::fs::EeFsMemFile::over(data.into_boxed_slice(), 1000, true)));
     // SAFETY: the caller's out pointer; `mem` is a freshly boxed `EeFsMemFile`
-    unsafe { *out = new_memory_file(mem) as P };
+    *super::records::at_head_mut(out as usize, 0) = new_memory_file(mem) as P;
     DX_OK as i32
 }
 

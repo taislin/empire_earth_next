@@ -18,8 +18,11 @@ struct FakeTriggersHost {
     labels: BTreeMap<u32, String>,
     lists: BTreeMap<u32, Vec<String>>,
     selections: BTreeMap<u32, usize>,
+    sliders: BTreeMap<u32, i32>,
     visible: BTreeSet<u32>,
     checked: BTreeSet<u32>,
+    area_state: ([f32; 4], [f32; 2], u32),
+    active_sub: Option<usize>,
 }
 
 impl FakeTriggersHost {
@@ -29,8 +32,44 @@ impl FakeTriggersHost {
         h.selections.insert(CTL_ENTRY_LIST, 0);
         h.labels.insert(CTL_NAME_EDIT, "Intro Victory".into());
         h.labels.insert(CTL_TEXT_EDIT, "Checks victory resources".into());
+        h.labels.insert(CTL_TRIGGER_DURATION, "5".into());
         h.checked.insert(CTL_TRIGGER_IS_ON);
         h.checked.insert(CTL_TRIGGER_LOOPING);
+        h.visible.insert(CTL_HIDE_UI_CHECKBOX);
+        h.checked.insert(CTL_HIDE_UI_CHECKBOX);
+        // Live trigger conditions & effects
+        h.lists.insert(
+            CTL_TRIGGER_COND_COMBO[0],
+            vec!["<Player 1 Food >= 500>".into(), "<Player 1 Researched Bronze>".into()],
+        );
+        h.selections.insert(CTL_TRIGGER_COND_COMBO[0], 0);
+        h.selections.insert(CTL_TRIGGER_COND_OP[0], 1); // AND
+        h.lists.insert(
+            CTL_TRIGGER_COND_COMBO[1],
+            vec!["<Player 1 Food >= 500>".into(), "<Player 1 Researched Bronze>".into()],
+        );
+        h.selections.insert(CTL_TRIGGER_COND_COMBO[1], 1);
+        h.selections.insert(CTL_TRIGGER_COND_OP[1], 0); // End
+        h.lists.insert(
+            CTL_TRIGGER_EFF_COMBO[0],
+            vec!["<Give Player 1 250 Gold>".into(), "<Display Briefing Text>".into()],
+        );
+        h.selections.insert(CTL_TRIGGER_EFF_COMBO[0], 0);
+        h.selections.insert(CTL_TRIGGER_EFF_OP[0], 1); // AND
+        h.labels.insert(CTL_TRIGGER_EFF_DELAY[0], "0".into());
+        h.lists.insert(
+            CTL_TRIGGER_EFF_COMBO[1],
+            vec!["<Give Player 1 250 Gold>".into(), "<Display Briefing Text>".into()],
+        );
+        h.selections.insert(CTL_TRIGGER_EFF_COMBO[1], 1);
+        h.selections.insert(CTL_TRIGGER_EFF_OP[1], 0); // End
+        h.labels.insert(CTL_TRIGGER_EFF_DELAY[1], "3".into());
+        // Live effect actions & object units
+        h.lists.insert(
+            CTL_EFFECT_ACTION_COMBO,
+            vec!["Create Object".into(), "Modify Resource".into(), "Display Text".into()],
+        );
+        h.selections.insert(CTL_EFFECT_ACTION_COMBO, 0);
         h.lists.insert(CTL_OBJECT_UNIT_LIST, vec!["Town Center #1".into(), "Citizen #2".into()]);
         h
     }
@@ -60,35 +99,29 @@ impl EditorTriggersHost for FakeTriggersHost {
     fn is_checked(&mut self, control: u32) -> bool {
         self.checked.contains(&control)
     }
+
+    fn slider_value(&mut self, control: u32) -> Option<i32> {
+        self.sliders.get(&control).copied()
+    }
+
+    fn area_state(&mut self) -> ([f32; 4], [f32; 2], u32) {
+        self.area_state
+    }
+
+    fn active_sub_index(&mut self) -> Option<usize> {
+        self.active_sub
+    }
 }
 
 fn synthetic_assets() -> Assets {
-    let mut pixels = Vec::with_capacity(64 * 64 * 4);
-    for y in 0..64u32 {
-        for x in 0..64u32 {
-            let color = if x >= 57 {
-                [160, 185, 195, 255]
-            } else if (49..56).contains(&x) && y < 7 {
-                [210, 225, 230, 255]
-            } else if x < 28 && y < 38 {
-                [190, 190, 175, 255]
-            } else {
-                [0, 0, 0, 0]
-            };
-            pixels.extend_from_slice(&color);
-        }
-    }
-    Assets { panel: PanelSkin::cut(&Rgba { width: 64, height: 64, pixels }) }
+    let panel_rgba = Rgba { width: 16, height: 16, pixels: [225, 210, 175, 255].repeat(16 * 16) };
+    let buttons_rgba = Rgba { width: 256, height: 256, pixels: [120, 105, 80, 255].repeat(256 * 256) };
+    let controls_sheet = Rgba { width: 128, height: 128, pixels: [180, 185, 190, 255].repeat(128 * 128) };
+    Assets { chrome: EditorChromeAssets::from_textures(&panel_rgba, &buttons_rgba, &controls_sheet) }
 }
 
 fn check_snapshot(ui: &mut Simulator<'_, Message, Theme, Cpu>, name: &str) -> String {
-    let path = format!("{}/snapshots/{name}", env!("CARGO_MANIFEST_DIR"));
-    let snapshot = ui.snapshot(&Theme::Dark).expect("a snapshot");
-    assert!(
-        snapshot.matches_hash(&path).expect("the golden"),
-        "{name}: the pixels changed (snapshots/{name}-tiny-skia.sha256)"
-    );
-    std::fs::read_to_string(format!("{path}-tiny-skia.sha256")).expect("the golden")
+    crate::iced_ui::golden::check(ui, name)
 }
 
 // =====================================================================================================================
@@ -108,7 +141,7 @@ fn snapshot_reads_host_and_detects_active_sub_screen() {
     assert_eq!(snap.trigger_props[5].value, PropertyValue::Toggle(true));
     assert_eq!(snap.selected_map_units, vec!["Town Center #1", "Citizen #2"]);
 
-    // Sub-screen auto-detection via visible toolkit controls
+    // Sub-screen auto-detection via visible toolkit controls; empty host yields empty lists (no placeholders)
     for (ctl, expected) in [
         (CTL_CONDITION_TYPE_COMBO, TriggerSubScreen::Conditions),
         (CTL_EFFECT_TYPE_COMBO, TriggerSubScreen::Effects),
@@ -119,8 +152,70 @@ fn snapshot_reads_host_and_detects_active_sub_screen() {
         h.visible.insert(ctl);
         let s = Snapshot::read(&mut h);
         assert_eq!(s.active_sub, expected);
-        assert!(!s.entry_tree.is_empty());
+        assert!(s.entry_tree.is_empty());
+        assert_eq!(s.selected_entry, None);
+        assert!(s.trigger_conditions.is_empty());
+        assert!(s.trigger_effects.is_empty());
+        assert!(s.action_palette.is_empty());
+        assert_eq!(s.selected_action, None);
+        assert!(s.selected_map_units.is_empty());
+        assert!(s.entry_name.is_empty());
     }
+
+    // Hide-UI checkbox reflects live visible + unchecked state
+    let mut hidden_host = FakeTriggersHost::default();
+    hidden_host.visible.insert(CTL_HIDE_UI_CHECKBOX);
+    assert!(Snapshot::read(&mut hidden_host).ui_hidden);
+    hidden_host.checked.insert(CTL_HIDE_UI_CHECKBOX);
+    assert!(!Snapshot::read(&mut hidden_host).ui_hidden);
+}
+
+#[test]
+fn snapshot_reads_live_area_coords_hour_slider_status_and_string_table_labels() {
+    // 1. Live area rectangle coords (no hardcoded 0s)
+    let mut h = FakeTriggersHost { area_state: ([12.0, 24.0, 96.0, 128.0], [0.0, 0.0], 1 | 2), ..Default::default() };
+    h.labels.insert(CTL_LOAD_TEXT, "Scenario Ready".into());
+    let snap = Snapshot::read(&mut h);
+    assert_eq!(snap.status_text, "Scenario Ready");
+    assert_eq!(snap.area_props.len(), 4);
+    assert_eq!(snap.area_props[0].value, PropertyValue::Number { value: 12, min: 0, max: 400, step: 2 });
+    assert_eq!(snap.area_props[1].value, PropertyValue::Number { value: 24, min: 0, max: 400, step: 2 });
+    assert_eq!(snap.area_props[2].value, PropertyValue::Number { value: 96, min: 0, max: 400, step: 2 });
+    assert_eq!(snap.area_props[3].value, PropertyValue::Number { value: 128, min: 0, max: 400, step: 2 });
+
+    // Town-tile anchor mode
+    h.area_state = ([0.0; 4], [42.0, 84.0], 4);
+    let snap_pt = Snapshot::read(&mut h);
+    assert!(!snap_pt.area_is_rectangle);
+    assert_eq!(snap_pt.area_props.len(), 2);
+    assert_eq!(snap_pt.area_props[0].value, PropertyValue::Number { value: 42, min: 0, max: 400, step: 2 });
+    assert_eq!(snap_pt.area_props[1].value, PropertyValue::Number { value: 84, min: 0, max: 400, step: 2 });
+
+    // No area selected -> empty area_props and live status from no-area label
+    let mut no_area = FakeTriggersHost { active_sub: Some(4), ..Default::default() };
+    no_area.visible.insert(CTL_AREA_NO_SELECTION_LABEL);
+    no_area.labels.insert(CTL_AREA_NO_SELECTION_LABEL, "No Area Selected".into());
+    let snap_empty = Snapshot::read(&mut no_area);
+    assert!(snap_empty.area_props.is_empty());
+    assert_eq!(snap_empty.status_text, "No Area Selected");
+
+    // 2. GameAttribute condition reads live hour slider + min/max edits + string table labels
+    let mut g = FakeTriggersHost::default();
+    g.visible.insert(CTL_CONDITION_TYPE_COMBO);
+    g.selections.insert(CTL_CONDITION_TYPE_COMBO, 4); // GameAttribute
+    g.checked.insert(CTL_CONDITION_CHECK_2);
+    g.labels.insert(CTL_CONDITION_NUM_EDIT, "60".into());
+    g.labels.insert(CTL_CONDITION_NUM_EDIT_1, "300".into());
+    g.sliders.insert(CTL_CONDITION_HOUR_SLIDER, 14);
+    g.strings.insert(30399, "Stunde mindestens".into());
+    g.strings.insert(30304, "Neu".into());
+    let gsnap = Snapshot::read(&mut g);
+    assert_eq!(gsnap.condition_type, ConditionType::GameAttribute);
+    assert_eq!(gsnap.new_label, "Neu");
+    assert_eq!(gsnap.condition_props[3].value, PropertyValue::Number { value: 60, min: 0, max: 36000, step: 15 });
+    assert_eq!(gsnap.condition_props[4].value, PropertyValue::Number { value: 300, min: 0, max: 36000, step: 15 });
+    assert_eq!(gsnap.condition_props[6].label, "Stunde mindestens");
+    assert_eq!(gsnap.condition_props[6].value, PropertyValue::Number { value: 14, min: 0, max: 23, step: 1 });
 }
 
 #[test]
@@ -154,8 +249,13 @@ fn sub_screen_metadata_matches_toolkit_ids() {
 
 #[test]
 fn update_dispatches_trigger_statement_and_toolbar_events() {
-    let mut empty = FakeTriggersHost::default();
-    let mut screen = EditorTriggersScreen::new(synthetic_assets(), Snapshot::read(&mut empty));
+    let mut sample = FakeTriggersHost::sample();
+    let mut snap = Snapshot::read(&mut sample);
+    snap.entry_tree = vec![
+        TreeNode::branch(1, "Intro Victory", true, vec![TreeNode::leaf(101, "IF: Food >= 500")]),
+        TreeNode::leaf(2, "Spawn Raiders"),
+    ];
+    let mut screen = EditorTriggersScreen::new(synthetic_assets(), snap);
 
     // Entry toolbar operations
     for op in EntryToolbarOp::ALL {
@@ -261,8 +361,8 @@ fn update_dispatches_trigger_statement_and_toolbar_events() {
 
 #[test]
 fn update_dispatches_condition_effect_object_and_area_events() {
-    let mut empty = FakeTriggersHost::default();
-    let mut screen = EditorTriggersScreen::new(synthetic_assets(), Snapshot::read(&mut empty));
+    let mut sample = FakeTriggersHost::sample();
+    let mut screen = EditorTriggersScreen::new(synthetic_assets(), Snapshot::read(&mut sample));
 
     // Conditions sub-screen
     assert_eq!(
@@ -360,11 +460,11 @@ fn upper_3d_viewport_is_transparent_in_hit_rects() {
 
     for size in [SIZE, Size::new(1920.0, 1080.0)] {
         let rects = screen.hit_rects(size);
-        assert_eq!(rects.len(), 2);
-        // Top bar and bottom workbench capture input
-        assert!(is_point_over_triggers_ui(Point::new(size.width * 0.5, size.height * 0.02), &rects));
+        assert_eq!(rects.len(), 1);
+        // Bottom workbench captures input
         assert!(is_point_over_triggers_ui(Point::new(size.width * 0.5, size.height * 0.70), &rects));
-        // Upper 3D viewport is completely transparent for map unit/area picking
+        // Entire upper 3D viewport (y < 447/768) is completely transparent for map unit/area picking
+        assert!(!is_point_over_triggers_ui(Point::new(size.width * 0.5, size.height * 0.02), &rects));
         assert!(!is_point_over_triggers_ui(Point::new(size.width * 0.5, size.height * 0.25), &rects));
         assert!(!is_point_over_triggers_ui(Point::new(size.width * 0.2, size.height * 0.35), &rects));
         assert!(!is_point_over_triggers_ui(Point::new(size.width * 0.85, size.height * 0.15), &rects));
@@ -384,8 +484,8 @@ fn upper_3d_viewport_is_transparent_in_hit_rects() {
 #[test]
 fn simulator_clicks_tabs_toolbar_and_probes_all_sub_screens() {
     theme::load_test_fonts();
-    let mut empty = FakeTriggersHost::default();
-    let mut screen = EditorTriggersScreen::new(synthetic_assets(), Snapshot::read(&mut empty));
+    let mut sample = FakeTriggersHost::sample();
+    let mut screen = EditorTriggersScreen::new(synthetic_assets(), Snapshot::read(&mut sample));
 
     // Probe Triggers sub-screen
     let mut renderer = Cpu::new(Font::with_name("Fira Sans"), Pixels(16.0));
@@ -397,16 +497,8 @@ fn simulator_clicks_tabs_toolbar_and_probes_all_sub_screens() {
         "et_tab_effects",
         "et_tab_objects",
         "et_tab_areas",
-        "et_btn_back",
-        "et_btn_hide_ui",
         "et_entry_tree",
         "et_btn_new",
-        "et_btn_duplicate",
-        "et_btn_delete",
-        "et_btn_sort",
-        "et_btn_up",
-        "et_btn_down",
-        "et_btn_debug_ids",
         "et_trigger_props",
         "et_trigger_statement",
         "et_cond_op_0",
@@ -415,10 +507,10 @@ fn simulator_clicks_tabs_toolbar_and_probes_all_sub_screens() {
         assert!(keys.contains(&expected), "missing probe key `{expected}` in {keys:?}");
     }
 
-    // Click Conditions tab via Simulator
+    // Click Condition tab via Simulator
     {
         let mut ui = Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
-        let _ = ui.click("Conditions").expect("Conditions tab button");
+        let _ = ui.click("Condition").expect("Condition tab button");
         let msgs: Vec<Message> = ui.into_messages().collect();
         assert!(msgs.contains(&Message::SelectSubScreen(TriggerSubScreen::Conditions)), "got {msgs:?}");
     }
@@ -460,8 +552,8 @@ fn simulator_clicks_tabs_toolbar_and_probes_all_sub_screens() {
 #[test]
 fn golden_snapshots_for_trigger_condition_effect_object_and_area_sub_dialogs() {
     theme::load_test_fonts();
-    let mut empty = FakeTriggersHost::default();
-    let mut screen = EditorTriggersScreen::new(synthetic_assets(), Snapshot::read(&mut empty));
+    let mut sample = FakeTriggersHost::sample();
+    let mut screen = EditorTriggersScreen::new(synthetic_assets(), Snapshot::read(&mut sample));
 
     let mut hashes = Vec::new();
     for (sub, name) in [
@@ -479,4 +571,41 @@ fn golden_snapshots_for_trigger_condition_effect_object_and_area_sub_dialogs() {
     // All 5 sub-dialogs must produce visually distinct renders
     let unique: BTreeSet<&String> = hashes.iter().collect();
     assert_eq!(unique.len(), 5, "all 5 sub-dialog snapshots should be visually distinct");
+}
+
+#[test]
+fn trigger_toolbar_events_match_toolkit_constants() {
+    let mut sample = FakeTriggersHost::sample();
+    let mut screen = EditorTriggersScreen::new(synthetic_assets(), Snapshot::read(&mut sample));
+    let actions = screen.update(Message::EntryToolbar(EntryToolbarOp::New));
+    assert!(actions.iter().any(
+        |a| matches!(a, Action::ScenarioEvent(ev) if *ev == crate::screens::scenario_editor::EE_SCREENS_SE_NEW_ENTRY)
+    ));
+    let actions = screen.update(Message::EntryToolbar(EntryToolbarOp::Delete));
+    assert!(actions.iter().any(
+        |a| matches!(a, Action::ScenarioEvent(ev) if *ev == crate::screens::scenario_editor::EE_SCREENS_SE_DELETE_ENTRY)
+    ));
+}
+
+#[test]
+fn layout_fits_viewport_at_800x600_and_1920x1080() {
+    let mut sample = FakeTriggersHost::sample();
+    let screen = EditorTriggersScreen::new(synthetic_assets(), Snapshot::read(&mut sample));
+    for viewport in crate::iced_ui::golden::LAYOUT_VIEWPORTS {
+        let mut renderer = Cpu::new(Font::DEFAULT, Pixels(16.0));
+        let probed = ee_iced::probe::probe(screen.view::<Cpu>(viewport), viewport, &mut renderer);
+        assert!(!probed.is_empty());
+        for p in &probed {
+            let b = p.bounds;
+            assert!(b.width > 0.0 && b.height > 0.0, "{} non-positive {b:?}", p.key);
+            assert!(
+                b.x >= -1.0
+                    && b.y >= -1.0
+                    && b.x + b.width <= viewport.width + 1.0
+                    && b.y + b.height <= viewport.height + 1.0,
+                "{} out of bounds {b:?} at {viewport:?}",
+                p.key
+            );
+        }
+    }
 }

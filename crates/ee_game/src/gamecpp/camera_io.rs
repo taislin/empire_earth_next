@@ -21,7 +21,7 @@ use crate::app::camera::{
 use crate::app::camera_ffi::{ee_app_camera_unit, set_unit};
 
 use super::camera_host::ee_gamecpp_camera_unit_point;
-use super::{h, hd, ptr, O, P};
+use super::{ptr, P};
 
 /// The tile coordinate of a unit off the map.
 const OFF_MAP: i32 = -10000;
@@ -33,9 +33,8 @@ static FIELDS: AtomicUsize = AtomicUsize::new(0);
 ///
 /// # Safety
 /// `camera` is the EECameraControl being constructed and `rec` its record.
-pub unsafe fn ee_gamecpp_camera_new(camera: *mut c_void, rec: *mut EeAppCameraFields) {
-    // SAFETY: the caller's record
-    unsafe { *rec = EeAppCameraFields::default() };
+pub fn ee_gamecpp_camera_new(camera: *mut c_void, rec: *mut EeAppCameraFields) {
+    *super::records::ref_mut(rec) = EeAppCameraFields::default();
     CAMERA.store(camera as usize, Ordering::Relaxed);
     FIELDS.store(rec as usize, Ordering::Relaxed);
     set_unit(EE_APP_CAMERA_UNIT_A, EE_APP_CAMERA_NO_UNIT);
@@ -54,56 +53,51 @@ pub(crate) fn with_camera<R>(body: impl FnOnce(&mut EeAppCameraFields, &mut Came
 /// The scenario's camera statements (ee_sim scenario world_views.rs `EE_SCENARIO_CAMERA_*`), on the world's camera.
 fn scenario_camera(op: u32, a: i64) -> i64 {
     use ee_sim::scenario::world_views::*;
-    // SAFETY (the point/transformation arms): `a` is the caller's live point or transformation
-    unsafe {
-        match op {
-            EE_SCENARIO_CAMERA_RESET_PATH => reset_path(),
-            EE_SCENARIO_CAMERA_CLEAR_A => clear_unit_a(),
-            EE_SCENARIO_CAMERA_CLEAR_B => clear_unit_b(),
-            EE_SCENARIO_CAMERA_TURN_RESET => fields_mut().mTurnYaw = 0.0,
-            EE_SCENARIO_CAMERA_SET_MODE => set_mode(a as i32),
-            EE_SCENARIO_CAMERA_SET_CHANGED => set_changed(),
-            EE_SCENARIO_CAMERA_SET_OFFSET => {
-                let pt = *(core::ptr::with_exposed_provenance::<Ge3DPoint>(a as usize));
-                with_camera(|c, h| camera::set_offset(c, h, pt, true));
-            }
-            EE_SCENARIO_CAMERA_SET_LOCATION => {
-                set_location(core::ptr::with_exposed_provenance::<Ge3DPoint>(a as usize), true, false)
-            }
-            EE_SCENARIO_CAMERA_SET_VIEW_TURN => {
-                let t = *(core::ptr::with_exposed_provenance::<GeTransformation>(a as usize));
-                set_view_turn(&t, true);
-            }
-            EE_SCENARIO_CAMERA_SET_OFFSET_TURN => {
-                let t = *(core::ptr::with_exposed_provenance::<GeTransformation>(a as usize));
-                set_offset_turn(&t, true);
-            }
-            EE_SCENARIO_CAMERA_GET_OFFSET => {
-                let f = fields_mut();
-                *(core::ptr::with_exposed_provenance_mut::<Ge3DPoint>(a as usize)) = camera::offset(f, f.mFraction);
-            }
-            EE_SCENARIO_CAMERA_GET_LOCATION => {
-                let f = fields_mut();
-                *(core::ptr::with_exposed_provenance_mut::<Ge3DPoint>(a as usize)) = camera::location(f, f.mFraction);
-            }
-            EE_SCENARIO_CAMERA_GET_VIEW_TURN => {
-                let f = fields_mut();
-                *(core::ptr::with_exposed_provenance_mut::<GeTransformation>(a as usize)) =
-                    camera::view_turn(f, f.mFraction);
-            }
-            EE_SCENARIO_CAMERA_GET_OFFSET_TURN => {
-                let f = fields_mut();
-                *(core::ptr::with_exposed_provenance_mut::<GeTransformation>(a as usize)) =
-                    camera::offset_turn(f, f.mFraction);
-            }
-            EE_SCENARIO_CAMERA_UPDATE => update(0.0),
-            EE_SCENARIO_CAMERA_MODE => return fields_mut().mMode as i64,
-            EE_SCENARIO_CAMERA_ZOOM => return zoom().to_bits() as i64,
-            EE_SCENARIO_CAMERA_SET_ZOOM => set_zoom(f32::from_bits(a as u32)),
-            EE_SCENARIO_CAMERA_KEYS => return keys().len() as i64,
-            EE_SCENARIO_CAMERA_PATH_INDEX => return fields_mut().mPathIndex as i64,
-            _ => {}
+    match op {
+        EE_SCENARIO_CAMERA_RESET_PATH => reset_path(),
+        EE_SCENARIO_CAMERA_CLEAR_A => clear_unit_a(),
+        EE_SCENARIO_CAMERA_CLEAR_B => clear_unit_b(),
+        EE_SCENARIO_CAMERA_TURN_RESET => fields_mut().mTurnYaw = 0.0,
+        EE_SCENARIO_CAMERA_SET_MODE => set_mode(a as i32),
+        EE_SCENARIO_CAMERA_SET_CHANGED => set_changed(),
+        EE_SCENARIO_CAMERA_SET_OFFSET => {
+            let pt = *super::records::at_head_mut::<Ge3DPoint>(a as usize, 0);
+            with_camera(|c, h| camera::set_offset(c, h, pt, true));
         }
+        EE_SCENARIO_CAMERA_SET_LOCATION => {
+            set_location(core::ptr::with_exposed_provenance::<Ge3DPoint>(a as usize), true, false)
+        }
+        EE_SCENARIO_CAMERA_SET_VIEW_TURN => {
+            let t = *super::records::at_head_mut::<GeTransformation>(a as usize, 0);
+            set_view_turn(&t, true);
+        }
+        EE_SCENARIO_CAMERA_SET_OFFSET_TURN => {
+            let t = *super::records::at_head_mut::<GeTransformation>(a as usize, 0);
+            set_offset_turn(&t, true);
+        }
+        EE_SCENARIO_CAMERA_GET_OFFSET => {
+            let f = fields_mut();
+            *super::records::at_head_mut::<Ge3DPoint>(a as usize, 0) = camera::offset(f, f.mFraction);
+        }
+        EE_SCENARIO_CAMERA_GET_LOCATION => {
+            let f = fields_mut();
+            *super::records::at_head_mut::<Ge3DPoint>(a as usize, 0) = camera::location(f, f.mFraction);
+        }
+        EE_SCENARIO_CAMERA_GET_VIEW_TURN => {
+            let f = fields_mut();
+            *super::records::at_head_mut::<GeTransformation>(a as usize, 0) = camera::view_turn(f, f.mFraction);
+        }
+        EE_SCENARIO_CAMERA_GET_OFFSET_TURN => {
+            let f = fields_mut();
+            *super::records::at_head_mut::<GeTransformation>(a as usize, 0) = camera::offset_turn(f, f.mFraction);
+        }
+        EE_SCENARIO_CAMERA_UPDATE => update(0.0),
+        EE_SCENARIO_CAMERA_MODE => return fields_mut().mMode as i64,
+        EE_SCENARIO_CAMERA_ZOOM => return zoom().to_bits() as i64,
+        EE_SCENARIO_CAMERA_SET_ZOOM => set_zoom(f32::from_bits(a as u32)),
+        EE_SCENARIO_CAMERA_KEYS => return keys().len() as i64,
+        EE_SCENARIO_CAMERA_PATH_INDEX => return fields_mut().mPathIndex as i64,
+        _ => {}
     }
     0
 }
@@ -114,8 +108,7 @@ pub(crate) fn fields() -> *mut EeAppCameraFields {
 }
 
 fn fields_mut<'a>() -> &'a mut EeAppCameraFields {
-    // SAFETY: the world's live camera record
-    unsafe { &mut *fields() }
+    super::records::at_head_mut(fields() as P, 0)
 }
 
 fn cam() -> *mut c_void {
@@ -177,7 +170,7 @@ pub fn set_offset_turn(t: &GeTransformation, immediate: bool) {
 pub fn unit_turn(id: u32, out: *mut GeTransformation) {
     let t = with_camera(|c, h| camera::unit_turn(c, h, id));
     // SAFETY: caller's output transformation
-    unsafe { *out = t };
+    *super::records::at_head_mut(out as P, 0) = t;
 }
 
 /// `SetChanged`.
@@ -217,7 +210,7 @@ pub fn scroll(dx: f32, dy: f32) {
 
 /// `Update`.
 pub fn update(elapsed: f32) {
-    unsafe { super::camera_host::ee_gamecpp_camera_update(cam(), elapsed) }
+    super::camera_host::ee_gamecpp_camera_update(cam(), elapsed)
 }
 
 /// `GetLocation(mFraction, out)`.
@@ -229,7 +222,7 @@ pub fn location() -> Ge3DPoint {
 /// `SetLocation`.
 pub fn set_location(location: *const Ge3DPoint, immediate: bool, follow_terrain: bool) {
     // SAFETY: caller's point
-    let pt = unsafe { *location };
+    let pt = *super::records::at_head_mut::<Ge3DPoint>(location as P, 0);
     with_camera(|c, h| camera::set_location(c, h, pt, immediate, follow_terrain));
 }
 
@@ -307,10 +300,6 @@ pub fn switches(free: bool, far_rear: bool, cinematic: bool, orthographic: bool,
     ]
     .iter()
     .fold(0, |bits, &(on, bit)| if on { bits | bit } else { bits })
-}
-
-fn on(op: O) -> bool {
-    h(op, 0, &[]) != 0
 }
 
 /// Direct Rust [`CameraHost`] implementation for the world's `EECameraControl`.
@@ -421,7 +410,7 @@ impl CameraHost for CameraIoHost {
             crate::gamecpp::globals::get!(gFreeCamera),
             super::records::settings().mB5C6, // gFarRearClipping
             super::records::g_fields().mInCinematic,
-            on(O::RoOrthographic),
+            super::orthographic(),
             !super::records::g_rts().mMap.is_null(),
         )
     }
@@ -463,27 +452,22 @@ impl CameraHost for CameraIoHost {
         hit.then_some(point)
     }
     fn viewport(&mut self) -> (f32, f32, f32) {
-        let x = hd(O::MpViewXCenter, 0, &[], &[]);
-        let y = hd(O::MpViewYCenter, 0, &[], &[]);
-        // SAFETY: the game's viewport (Rust's storage, for the program's life)
-        let z = unsafe { (*super::rast::game_viewport()).half_height };
+        let x = super::rast::game_viewport_ref().x_center;
+        let y = super::rast::game_viewport_ref().y_center;
+        let z = super::rast::game_viewport_ref().half_height;
         (x, y, z)
     }
     fn viewport_camera(&mut self) -> Ge3DPoint {
-        // SAFETY: as above (the camera's translation: GETransformation's GetX, GetY, GetZ)
-        let camera = unsafe { (*super::rast::game_viewport()).camera.m };
+        let camera = super::rast::game_viewport_ref().camera.m;
         Ge3DPoint::new(camera[0][3], camera[1][3], camera[2][3])
     }
     fn front_clipping(&mut self) -> f32 {
-        hd(O::MpViewFrontClip, 0, &[], &[])
+        super::rast::game_viewport_ref().front_clipping_distance
     }
     fn set_clipping(&mut self, front: f32, rear: f32) {
-        let viewport = super::rast::game_viewport();
-        // SAFETY: the game's viewport (Rust's storage, for the program's life)
-        unsafe {
-            ee_render::geval::viewport_ffi::ee_ge_viewport_set_front(&mut *viewport, front);
-            ee_render::geval::viewport_ffi::ee_ge_viewport_set_rear(&mut *viewport, rear);
-        }
+        let viewport = super::records::at_head_mut(super::rast::game_viewport() as P, 0);
+        ee_render::geval::viewport_ffi::ee_ge_viewport_set_front(viewport, front);
+        ee_render::geval::viewport_ffi::ee_ge_viewport_set_rear(viewport, rear);
     }
 }
 
@@ -495,8 +479,7 @@ pub fn ee_gamecpp_camera_add_key(camera: *mut c_void, key: *const c_void) -> i32
     if locked {
         return 5;
     }
-    // SAFETY: the caller's live key (an EECameraKey: this record's layout)
-    keys().push(unsafe { *(key as *const crate::app::camera::EeAppCameraKey) });
+    keys().push(*super::records::at_head_mut::<crate::app::camera::EeAppCameraKey>(key as P, 0));
     0
 }
 

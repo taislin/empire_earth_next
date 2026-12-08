@@ -10,11 +10,12 @@ use super::lists::EeCpLists;
 
 /// Computer player `cp`'s tuning record in place (`cp` is a live computer `Player` address).
 pub fn fields_of(cp: u64) -> *mut EeCpFields {
-    // SAFETY: `cp` is a live computer `Player` allocated with `computer: Some(...)`
-    unsafe {
-        let player = &mut *std::ptr::with_exposed_provenance_mut::<crate::world::player::Player>(cp as usize);
-        &mut player.computer.as_deref_mut().expect("ee_sim::cp: player is not a computer player").fields
-    }
+    crate::units::player::with_player_mut(cp, |player| {
+        std::ptr::from_mut(
+            &mut player.computer.as_deref_mut().expect("ee_sim::cp: player is not a computer player").fields,
+        )
+    })
+    .expect("ee_sim::cp: null player handle")
 }
 
 /// `EEComputerPlayer`'s plain members, `mLBD4` (+0xbd4) to `mAttackStarted` (+0xf56), in the class's order.

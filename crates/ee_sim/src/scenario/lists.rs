@@ -757,11 +757,7 @@ impl HostLists<'_> {
         (self.0.op)(self.0.ctx, op, list, 0, element as usize, cstr);
     }
     fn c_text(p: *mut c_void) -> Vec<u8> {
-        if p.is_null() {
-            return Vec::new();
-        }
-        // SAFETY: the host answers a NUL-terminated string valid until its next operation
-        unsafe { CStr::from_ptr(p.cast()) }.to_bytes().to_vec()
+        crate::world::unit_arrays::cstr_bytes_at(p as usize)
     }
     fn elem<T>(&mut self, p: Element) -> &mut T {
         crate::scenario::elements::of_handle(p as usize)

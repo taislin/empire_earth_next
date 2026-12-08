@@ -93,7 +93,7 @@ pub(crate) mod plat {
         PlatCursorSetSystem, PlatCursorShow, PlatModifiers, PlatWindowGetClientSize, PlatWindowMinimize,
         PlatWindowWaitEvent, PlatWindowWake,
     };
-    pub use ee_base::plat_sys::thread::imp::PlatCurrentThreadId;
+    pub use ee_base::plat_sys::thread::imp::current_thread_id;
     extern "C" {
         pub fn free(p: *mut std::ffi::c_void);
     }

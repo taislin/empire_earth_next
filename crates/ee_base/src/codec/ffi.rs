@@ -1,7 +1,5 @@
 //! The C ABI behind `UEncryption` string forwarders still called by downstream crates.
 
-#![deny(unsafe_op_in_unsafe_fn)]
-
 use std::ffi::c_void;
 use std::slice;
 
@@ -15,13 +13,10 @@ pub type EeCodecSink = unsafe extern "C" fn(context: *mut c_void, bytes: *const 
 /// # Safety
 /// `text` is valid for `length` bytes; `sink` is called once.
 pub unsafe fn ee_ue_decrypt_ustring(text: *const u8, length: usize, sink: EeCodecSink, context: *mut c_void) -> bool {
-    // SAFETY: caller's contract on `text`/`length` and `sink`/`context`.
-    unsafe {
-        let input = if length == 0 { &[] } else { slice::from_raw_parts(text, length) };
-        let (out, ok) = encryption::decrypt_ustring(input);
-        sink(context, out.as_ptr(), out.len());
-        ok
-    }
+    let input = if length == 0 { &[] } else { slice::from_raw_parts(text, length) };
+    let (out, ok) = encryption::decrypt_ustring(input);
+    sink(context, out.as_ptr(), out.len());
+    ok
 }
 
 #[cfg(test)]
@@ -29,12 +24,9 @@ mod tests {
     use super::*;
 
     unsafe extern "C" fn collect(context: *mut c_void, data: *const u8, length: usize) {
-        // SAFETY: `context` is a `&mut Vec<u8>` passed by the test; `data` is valid for `length` bytes.
-        unsafe {
-            let out = &mut *context.cast::<Vec<u8>>();
-            if length != 0 {
-                out.extend_from_slice(slice::from_raw_parts(data, length));
-            }
+        let out = &mut *context.cast::<Vec<u8>>();
+        if length != 0 {
+            out.extend_from_slice(slice::from_raw_parts(data, length));
         }
     }
 

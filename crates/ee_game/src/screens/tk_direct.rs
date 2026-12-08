@@ -423,6 +423,20 @@ pub(crate) fn mb_is_png() -> bool {
     let name = unsafe { (*file).file.bytes() };
     name.len() >= 4 && name[name.len() - 4..].eq_ignore_ascii_case(b".png")
 }
+/// Keeps the loaded image on the background as a picture for the iced UI (`mPicture`): the found file's bytes (the
+/// toolkit's own image source: the saved game's resource or the file on the search path), decoded once here.
+pub(crate) fn mb_keep_picture(b: usize) {
+    let file = *scratch::<*mut ee_base::fs::spec::EeFsSpec>(S::kScratchMBFile) as usize;
+    let picture = ee_base::fs::spec::read_spec_bytes(file)
+        .and_then(|(_, bytes)| crate::iced_ui::scenario_intro::decode_backdrop_bytes(&bytes));
+    direct::with_background_mut(bg(b).cast(), |r| {
+        r.mPicture = picture.map(|h| Box::new(h) as Box<dyn core::any::Any + Send + Sync>);
+    });
+}
+/// Drops the background's kept picture (a load starting again).
+pub(crate) fn mb_forget_picture(b: usize) {
+    direct::with_background_mut(bg(b).cast(), |r| r.mPicture = None);
+}
 /// `FSDeleteFile(EEScratch<FSFileSpec*>(kScratchMBFile))`.
 pub(crate) fn mb_file_delete() {
     crate::screens::fs_direct::spec_delete(*scratch::<usize>(S::kScratchMBFile));

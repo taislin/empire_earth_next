@@ -6,10 +6,10 @@ use std::ffi::{c_void, CStr, CString};
 
 use ee_base::fs::spec::{EeFsSpec, EeFsString};
 use ee_base::fs::CppFile;
-use ee_base::time::{ee_time_get, ee_time_of_day, EeTimeOfDay};
+use ee_base::time::{ee_time_get, EeTimeOfDay};
 use ee_base::ustring::ee_ustring_startup_path;
 
-use super::{h, Owned, O, P};
+use super::P;
 
 /// The log's first line (the C++'s `%02ld/%02ld/%02ld, %02ld:%02ld.%02ld`, the month counted from 1).
 pub fn saved_games_log_start(t: &EeTimeOfDay) -> String {
@@ -39,20 +39,16 @@ pub fn saved_games_verdict(status: i64) -> &'static str {
 }
 
 fn puts(log: P, text: &[u8]) {
-    let text = CString::new(text.iter().copied().filter(|&b| b != 0).collect::<Vec<u8>>()).unwrap_or_default();
-    // SAFETY: live `FSFileSpec*` and its open `FILE*` stream
-    unsafe {
-        let fp = (*(log as *const EeFsSpec)).stream;
-        if !fp.is_null() {
-            libc::fputs(text.as_ptr(), fp.cast());
-            libc::fflush(fp.cast());
-        }
+    let fp = super::records::at_head_mut::<EeFsSpec>(log, 0).stream;
+    if !fp.is_null() {
+        let bytes: Vec<u8> = text.iter().copied().filter(|&b| b != 0).collect();
+        super::fwrite_bytes(fp as P, &bytes);
     }
 }
 
 /// A spec at the start-up volume and `directory` under the start-up directory.
 fn at(spec: P, directory: &CStr) {
-    h(O::FileSpecSetVolumeStartup, spec, &[]);
+    super::set_volume_startup(spec);
     super::spec_set_startup_dir(spec, directory.to_bytes());
 }
 
@@ -79,28 +75,22 @@ fn convert(directory: &CStr, file: &CStr, new_file: &CStr) -> i64 {
 fn folder(log: P, search: P, file: P, directory: &CStr, pattern: &CStr) {
     let mut names: Vec<CString> = Vec::new();
     at(search, directory);
-    // SAFETY: live `FSFileSpec*` objects and startup path globals
-    let first_ok = unsafe {
-        CppFile(search as *mut c_void).as_file_mut().first_file(
-            pattern,
-            &mut *(file as *mut EeFsSpec),
-            &*(ee_ustring_startup_path(false) as *const EeFsString),
-            &*(ee_ustring_startup_path(true) as *const EeFsString),
-        )
-    };
+    let first_ok = CppFile(search as *mut c_void).as_file_mut().first_file(
+        pattern,
+        super::records::at_head_mut::<EeFsSpec>(file, 0),
+        super::records::at_head_mut::<EeFsString>(ee_ustring_startup_path(false) as P, 0),
+        super::records::at_head_mut::<EeFsString>(ee_ustring_startup_path(true) as P, 0),
+    );
     if first_ok == 0 {
         loop {
-            // SAFETY: the spec's own file name
-            let name = unsafe { CStr::from_ptr((*(file as *const EeFsSpec)).file.string()) };
-            if saved_games_wanted(name.to_bytes()) {
-                names.push(name.to_owned());
+            let name_bytes = super::cstr_bytes(super::records::at_head_mut::<EeFsSpec>(file, 0).file.string());
+            if saved_games_wanted(name_bytes) {
+                names.push(CString::new(name_bytes).unwrap_or_default());
             }
-            // SAFETY: live `EeFsSpec` search and output
-            if unsafe {
-                ee_base::fs::CppFile(search as *mut std::ffi::c_void)
-                    .as_file_mut()
-                    .next_file(&mut *(file as *mut EeFsSpec))
-            } != 0
+            if ee_base::fs::CppFile(search as *mut std::ffi::c_void)
+                .as_file_mut()
+                .next_file(super::records::at_head_mut::<EeFsSpec>(file, 0))
+                != 0
             {
                 break;
             }
@@ -127,17 +117,15 @@ fn folder(log: P, search: P, file: P, directory: &CStr, pattern: &CStr) {
 
 /// EEUpdateSavedGames: under the world's write lock, with the plane models made and a local server started.
 pub fn ee_gamecpp_update_saved_games() {
-    h(O::WorldWriteLock, 0, &[]);
+    super::world_write_lock(true);
     super::startup::create_plane_models();
-    h(O::EntryDeleteCommunicationsKeep, 0, &[]);
-    h(O::EntryNewServer, 0, &[]);
+    super::comm_delete(false);
+    super::entry_new_server();
     ee_net::net::ffi_server::ee_net_sv_start_threads(super::net::global().server);
-    let mut time = EeTimeOfDay { mMonth: 0, mDay: 0, mYear: 0, mHour: 0, mMinute: 0, mSecond: 0 };
-    // SAFETY: a local the call fills
-    unsafe { ee_time_of_day(&mut time) };
-    let log = Owned::new(O::FileSpecNew, O::FxFileSpecDelete);
-    let search = Owned::new(O::FileSpecNew, O::FxFileSpecDelete);
-    let file = Owned::new(O::FileSpecNew, O::FxFileSpecDelete);
+    let time = super::time_of_day();
+    let log = super::OwnedPtr::new(super::file_spec_new(), super::file_spec_delete);
+    let search = super::OwnedPtr::new(super::file_spec_new(), super::file_spec_delete);
+    let file = super::OwnedPtr::new(super::file_spec_new(), super::file_spec_delete);
     at(log.0, c"");
     super::spec_set_file(log.0, c"saved game conversion.log".as_ptr());
     super::spec_delete(log.0);
@@ -149,7 +137,7 @@ pub fn ee_gamecpp_update_saved_games() {
         puts(log.0, b"Conversion completed!\n");
         crate::gamecpp::gameops_direct::file_close(log.0, &[], &[]);
     }
-    h(O::WorldWriteUnlock, 0, &[]);
+    super::world_write_lock(false);
 }
 
 #[cfg(test)]

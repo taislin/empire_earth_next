@@ -132,11 +132,6 @@ fn ptr_mut<T>(h: u64) -> *mut T {
     std::ptr::with_exposed_provenance_mut(h as usize)
 }
 
-#[inline]
-fn ptr_const<T>(h: u64) -> *const T {
-    std::ptr::with_exposed_provenance(h as usize)
-}
-
 fn host(x: &Ctx<'_>, op: i32, a: u64, b: i64, c: i64, f: &mut [f32; 4]) -> i64 {
     uc_host(op, [x.class, x.unit, a], [b, c], f)
 }
@@ -259,9 +254,10 @@ pub(crate) fn scratch_view(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4
         // ProduceUnit's ship and flier: *c = unit a's location at the placement *b's yaw (no pitch or roll), set
         EE_UNITS_UC_ALIGN_YAW => {
             let o = x.o()?;
-            // SAFETY: the body's two transformations (its buffers)
-            let (placement, adjusted) =
-                unsafe { (&*ptr_const::<GeTransformation>(b as u64), &mut *ptr_mut::<GeTransformation>(c as u64)) };
+            let (placement, adjusted) = (
+                crate::world::unit_arrays::ref_at::<GeTransformation>(b as usize),
+                crate::world::unit_arrays::mut_at::<GeTransformation>(c as usize),
+            );
             *adjusted = GeTransformation { m: o.transform() };
             let yaw = placement.orientation().yaw;
             adjusted.set_orientation(RotationOrder::Ypr, yaw, 0.0, 0.0);
@@ -320,8 +316,7 @@ pub(crate) fn scratch_view(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4
             } else {
                 (x.o()?.transform(), b as u64)
             };
-            // SAFETY: the body's transformation buffer
-            unsafe { *ptr_mut::<GeTransformation>(dst) = GeTransformation { m } };
+            *crate::world::unit_arrays::mut_at::<GeTransformation>(dst as usize) = GeTransformation { m };
             0
         }
         // `EEGetRules().mCombat.IsElevationLauncher(b)` (Attacker, Target)
@@ -386,23 +381,19 @@ pub(crate) fn scratch_view(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4
         | EE_UNITS_UC_MODEL_FRAME_TIME
         | EE_UNITS_UC_MODEL_SOUND1_FRAME
         | EE_UNITS_UC_MODEL_SOUND2_FRAME => {
-            let g = crate::units::rec::graphic(unit_model(x)?);
             let i = b as usize;
-            // SAFETY: the unit's live model's record
-            unsafe {
-                match op {
-                    EE_UNITS_UC_MODEL_LOOPS => i64::from((*g).mLoops[i]),
-                    EE_UNITS_UC_MODEL_SPEED_SCALED => i64::from((*g).mIsSpeedScaled[i]),
-                    EE_UNITS_UC_MODEL_SHARES_FRAMES => i64::from((*g).mSharesFrames[i]),
-                    EE_UNITS_UC_MODEL_HOLD_TIME => (*g).mHoldTimes[i] as u64 as i64,
-                    EE_UNITS_UC_MODEL_START_FRAME => (*g).mStartFrames[i] as u64 as i64,
-                    EE_UNITS_UC_MODEL_LAST_FRAME => (*g).mLastFrames[i] as u64 as i64,
-                    EE_UNITS_UC_MODEL_FRAME_COUNT => (*g).mFrameCounts[i] as u64 as i64,
-                    EE_UNITS_UC_MODEL_FRAME_TIME => (*g).mFrameTimes[i] as u64 as i64,
-                    EE_UNITS_UC_MODEL_SOUND1_FRAME => (*g).mSound1Frames[i] as u64 as i64,
-                    _ => (*g).mSound2Frames[i] as u64 as i64,
-                }
-            }
+            crate::units::rec::with_graphic(unit_model(x)?, |g| match op {
+                EE_UNITS_UC_MODEL_LOOPS => i64::from(g.mLoops[i]),
+                EE_UNITS_UC_MODEL_SPEED_SCALED => i64::from(g.mIsSpeedScaled[i]),
+                EE_UNITS_UC_MODEL_SHARES_FRAMES => i64::from(g.mSharesFrames[i]),
+                EE_UNITS_UC_MODEL_HOLD_TIME => g.mHoldTimes[i] as u64 as i64,
+                EE_UNITS_UC_MODEL_START_FRAME => g.mStartFrames[i] as u64 as i64,
+                EE_UNITS_UC_MODEL_LAST_FRAME => g.mLastFrames[i] as u64 as i64,
+                EE_UNITS_UC_MODEL_FRAME_COUNT => g.mFrameCounts[i] as u64 as i64,
+                EE_UNITS_UC_MODEL_FRAME_TIME => g.mFrameTimes[i] as u64 as i64,
+                EE_UNITS_UC_MODEL_SOUND1_FRAME => g.mSound1Frames[i] as u64 as i64,
+                _ => g.mSound2Frames[i] as u64 as i64,
+            })?
         }
         // effect a's `static_cast<unsigned long>(mKind)` (its record); sound a's `mSampleID`
         EE_UNITS_UC_EFFECT_KIND => crate::units::uc_view::effect_fields(x.a).mKind as u32 as u64 as i64,

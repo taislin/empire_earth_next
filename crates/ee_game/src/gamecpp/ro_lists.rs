@@ -118,7 +118,7 @@ static POOLS: LazyLock<Mutex<Pools>> = LazyLock::new(|| {
     Mutex::new(Pools {
         units: (0..UNIT_POOL).map(|_| EeGfxListUnit::default()).collect(),
         // SAFETY: an object is numbers and flags, all valid as zero (the C++ static's)
-        objects: vec![unsafe { std::mem::zeroed::<EeGfxFillObject>() }; OBJECT_POOL],
+        objects: vec![super::mem_zeroed::<EeGfxFillObject>(); OBJECT_POOL],
         unit_count: 0,
         object_count: 0,
         ghosts: Vec::new(),
@@ -171,35 +171,10 @@ pub fn set_label(unit: usize, name: &[u8]) {
     });
 }
 
-/// EEROTerrain::RenderScene's lines: each as a textured polyline (`GERasterizer::Draw3DLine`, perspective).
-#[cfg(test)]
-pub fn draw_lines() {
-    unreachable!("no rasterizer in the tests")
-}
-
-/// EEROTerrain::RenderScene's lines: each as a textured polyline (`GERasterizer::Draw3DLine`, perspective).
+/// Snapshot of the frame's 3D terrain polylines (`points`, `texture`, `width`) for the wgpu terrain pass.
 #[cfg(not(test))]
-pub fn draw_lines() {
-    use ee_render::dx7::draw_ffi::ee_dx7r_draw_3d_line;
-    let rasterizer = super::globals::get!(gRasterizer) as usize;
-    // SAFETY: gScreenIndex's constant address in the live preferences
-    let screen = unsafe { *(super::global_objects::gScreenIndex.0 as *const u32) };
-    with_pools(|p| {
-        for line in &p.lines {
-            // SAFETY: the live rasterizer, the line's points
-            unsafe {
-                ee_dx7r_draw_3d_line(
-                    crate::rts::ge_direct::dx7r(rasterizer),
-                    screen,
-                    line.points.as_ptr(),
-                    line.points.len(),
-                    line.texture as *mut c_void,
-                    line.width,
-                    false,
-                )
-            };
-        }
-    });
+pub(crate) fn lines_snapshot() -> Vec<(Vec<[f32; 4]>, usize, f32)> {
+    with_pools(|p| p.lines.iter().map(|l| (l.points.clone(), l.texture, l.width)).collect())
 }
 
 /// The render lists as ee_gfx reads them in place (rfil.rs, units_lists.rs): the pools and vectors, the maps in

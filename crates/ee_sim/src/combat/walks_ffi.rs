@@ -15,15 +15,14 @@ pub trait TargetCallbacks {
 
 /// `EEFindNewTarget`'s world: the map's unit regions (`gWorld.mMap->mUnitRegions`, regions.rs, live for the walk)
 /// and the callbacks (units/uu_search.rs).
-pub struct TargetWorld<'c, C: TargetCallbacks + ?Sized> {
-    pub unit_regions: *const crate::combat::regions::EeCombatUnitRegions,
+pub struct TargetWorld<'r, 'c, C: TargetCallbacks + ?Sized> {
+    pub unit_regions: &'r crate::combat::regions::EeCombatUnitRegions,
     pub calls: &'c mut C,
 }
 
-impl<C: TargetCallbacks + ?Sized> TargetWorld<'_, C> {
+impl<C: TargetCallbacks + ?Sized> TargetWorld<'_, '_, C> {
     fn table(&self) -> &crate::combat::regions::EeCombatUnitRegions {
-        // SAFETY: the regions are live for the walk
-        unsafe { &*self.unit_regions }
+        self.unit_regions
     }
 }
 
@@ -33,7 +32,7 @@ fn with_unit<R>(unit: EeCombatHandle, f: impl FnOnce(crate::world::UnitView<'_>)
     })
 }
 
-impl<C: TargetCallbacks + ?Sized> TargetHost for TargetWorld<'_, C> {
+impl<C: TargetCallbacks + ?Sized> TargetHost for TargetWorld<'_, '_, C> {
     fn regions(&mut self, left: i32, top: i32, right: i32, bottom: i32) -> (i32, i32, i32, i32) {
         self.table().rect(left, top, right, bottom)
     }

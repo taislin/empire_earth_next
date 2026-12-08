@@ -109,9 +109,6 @@ mod game {
         }
         let mut path: Vec<EePoint> = Vec::new();
         let mut seen: Vec<EePoint> = Vec::new();
-        // the bounded machine's path operation fills the lists (path_search.rs)
-        let path_handle = core::ptr::from_mut(&mut path) as usize as u64;
-        let seen_handle = if visited { core::ptr::from_mut(&mut seen) as usize as u64 } else { 0 };
         let window = [b.bottom, b.left, b.right, b.top];
         with_manager(|_, host| {
             crate::astar::pm_bounded::find_path(
@@ -121,11 +118,11 @@ mod game {
                 from,
                 to,
                 window,
-                path_handle,
+                &mut path,
                 i64::from(kind),
                 i64::from(revs),
                 modifier,
-                seen_handle,
+                visited.then_some(&mut seen),
             )
         });
         if capture {

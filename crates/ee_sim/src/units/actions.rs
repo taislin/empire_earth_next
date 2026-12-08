@@ -1270,7 +1270,7 @@ pub fn ee_units_action_changed(
     kind: i32,
     id: u32,
     object: u64,
-    host: &crate::units::update::EeUnitsUpdateHost,
+    host: &crate::units::update::EeUnitsUpdateHost<'_>,
 ) -> bool {
     let mut h = crate::units::update_views::ViewUpdateHost { host, unit: object };
     let mut record = || with_store(|s| crate::units::step::record_of(s, id, object).copied());

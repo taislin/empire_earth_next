@@ -67,7 +67,7 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
     fn ally(&mut self, player: i64, other: i64, add: bool) {
         self.h.ask(EE_UNITS_PLAYER_ALLY, &[player, other, i64::from(add)]);
     }
-    fn stance(&self, id: usize) -> u32 {
+    fn stance(&mut self, id: usize) -> u32 {
         self.saved_ref(|s| s.mEnemies.get(id).copied().unwrap_or(0))
     }
     fn set_stance(&mut self, id: usize, stance: u32) {
@@ -174,8 +174,7 @@ pub unsafe fn ee_units_player_diplomacy(
     flag: bool,
 ) {
     let other = other as i64;
-    // SAFETY: the caller's contract
-    let r = unsafe { *refs };
+    let r = *refs;
     with_ref(&r, |p| match what {
         0 => p.set_diplomatic_stance(other, stance, flag),
         1 => p.sight_sharer(other, true),

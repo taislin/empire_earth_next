@@ -225,18 +225,20 @@ mod game {
     }
 
     /// the path bodies' C++ calls (`EE_UNITS_WP_*`: statements of the unit host, EEComplexUnit.cpp)
-    fn ee_units_wp_host(op: i32, unit: u64, arg: u64, point: *mut f32) -> i64 {
+    fn ee_units_wp_host(op: i32, unit: u64, arg: u64, point: Option<&mut [f32; 3]>) -> i64 {
         let mut f = [0.0f32; 4];
-        let f = if point.is_null() {
-            &mut f
-        } else {
-            // SAFETY: caller passes null or a live 4-float buffer
-            unsafe { &mut *point.cast::<[f32; 4]>() }
-        };
-        if let Some(v) = crate::units::host_fwd::cu(op, unit, arg, 0, 0, f) {
-            return v;
+        if let Some(p) = point.as_deref() {
+            f[..3].copy_from_slice(p);
         }
-        (crate::host::game().ee_units_cu_host)(op, unit, arg, 0, 0, Some(f))
+        let r = if let Some(v) = crate::units::host_fwd::cu(op, unit, arg, 0, 0, &mut f) {
+            v
+        } else {
+            (crate::host::game().ee_units_cu_host)(op, unit, arg, 0, 0, Some(&mut f))
+        };
+        if let Some(p) = point {
+            p.copy_from_slice(&f[..3]);
+        }
+        r
     }
 
     fn read<R>(f: impl FnOnce(&WorldRead) -> R) -> R {
@@ -269,7 +271,7 @@ mod game {
             }
             _ => {}
         }
-        ee_units_wp_host(op, unit, arg, std::ptr::null_mut())
+        ee_units_wp_host(op, unit, arg, None)
     }
 
     /// `EEComplexUnit::RefreshPath`: the unit's pending group path completed (`CompleteAutoPath` of its active
@@ -278,11 +280,9 @@ mod game {
         let (group, id) = read(|t| unit_view(t, unit).map_or((0, 0), |u| (u.active_group_handle(), u.id())));
         if group != 0 {
             // the group's GetUnitPath (group_obj.rs)
-            // SAFETY: the unit's live active group and its live path request
-            let pending = unsafe {
-                let path = crate::units::group_host::ee_units_group_get(ptr_mut(group), 6, i64::from(id)) as u64;
-                (path != 0 && !crate::astar::request::get(path).r.done).then_some(path)
-            };
+            let path = crate::units::group_host::ee_units_group_get(ptr_mut(group), 6, i64::from(id)) as u64;
+            let pending = (path != 0 && crate::astar::request::with_request(path, |q| !q.r.done).unwrap_or(false))
+                .then_some(path);
             if let Some(path) = pending {
                 pm::call(PathCall::CompleteAutoPath { request: path });
             }
@@ -558,7 +558,7 @@ mod game {
                 return finish(unit);
             }
             let mut at = [0.0f32; 3];
-            ee_units_wp_host(EE_UNITS_WP_GOAL_POINT, unit, current, at.as_mut_ptr());
+            ee_units_wp_host(EE_UNITS_WP_GOAL_POINT, unit, current, Some(&mut at));
             let (x, y) = (i64::from(um::floor(at[0])), i64::from(um::floor(at[1])));
             let tile = read(|t| unit_view(t, unit).map_or((0, 0), |u| u.tile_xy()));
             if tile == (x, y) {
@@ -589,8 +589,7 @@ mod game {
     /// `unit` is a live complex unit; the list is not used across a call that could delete the unit.
     pub fn list<'a>(unit: u64) -> &'a mut EeUnitsWaypoints {
         let ptr = with_unit_mut(unit, |u| u.waypoints_mut_ptr()).expect("live complex unit waypoints");
-        // SAFETY: the caller's contract; `Unit::waypoints` is non-null for every complex unit
-        unsafe { &mut *ptr }
+        crate::world::unit_arrays::mut_at(ptr as usize)
     }
 
     fn reset_collision_count(u: &UnitView<'_>) {

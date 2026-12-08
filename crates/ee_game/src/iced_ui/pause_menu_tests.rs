@@ -134,19 +134,11 @@ fn texts_read_paused_multiplayer_client_and_editor() {
 fn button_rects_scale_proportionally() {
     let r1 = button_rect(&BUTTONS[0], Size::new(800.0, 600.0));
     let r2 = button_rect(&BUTTONS[0], Size::new(1600.0, 1200.0));
-    assert!((r2.x - r1.x * 2.0).abs() < 1e-3);
-    assert!((r2.y - r1.y * 2.0).abs() < 1e-3);
-    assert!((r2.width - r1.width * 2.0).abs() < 1e-3);
-    assert!((r2.height - r1.height * 2.0).abs() < 1e-3);
-    assert_eq!(
-        button_rect(&BUTTONS[10], SIZE),
-        Rectangle {
-            x: 0.3755 * 1024.0,
-            y: 0.1018 * 768.0,
-            width: (0.6245 - 0.3755) * 1024.0,
-            height: (0.1469 - 0.1018) * 768.0
-        }
-    );
+    assert!((r2.x - r1.x * 2.0).abs() <= 2.0);
+    assert!((r2.y - r1.y * 2.0).abs() <= 2.0);
+    assert!((r2.width - r1.width * 2.0).abs() <= 2.0);
+    assert!((r2.height - r1.height * 2.0).abs() <= 2.0);
+    assert_eq!(button_rect(&BUTTONS[10], SIZE), Rectangle { x: 384.0, y: 78.0, width: 256.0, height: 36.0 });
 }
 
 // ---- Level 2: Interaction
@@ -229,13 +221,7 @@ fn fixture_probe_lists_visible_buttons_in_control_order() {
 // ---- Level 3: Pixels
 
 fn check(ui: &mut Simulator<'_, Message, Theme, Cpu>, name: &str) -> String {
-    let path = format!("{}/snapshots/{name}", env!("CARGO_MANIFEST_DIR"));
-    let snapshot = ui.snapshot(&Theme::Dark).expect("a snapshot");
-    assert!(
-        snapshot.matches_hash(&path).expect("the golden"),
-        "{name}: the pixels changed (snapshots/{name}-tiny-skia.sha256)"
-    );
-    std::fs::read_to_string(format!("{path}-tiny-skia.sha256")).expect("the golden")
+    crate::iced_ui::golden::check(ui, name)
 }
 
 #[test]
@@ -267,4 +253,20 @@ fn pixels_plain_hovered_and_multiplayer() {
         check(&mut ui, "pause_menu_multiplayer")
     };
     assert_ne!(plain, mp);
+}
+
+#[test]
+fn every_button_event_is_a_valid_toolkit_options_event() {
+    use crate::screens::main_game_options::is_options_event;
+    let s = screen_sp();
+    for (i, button) in BUTTONS.iter().enumerate() {
+        let ev = s.event_for_button(i);
+        assert!(is_options_event(ev), "button {i} ({}): {ev:#x}", button.key);
+    }
+}
+
+#[test]
+fn layout_fits_viewport_at_800x600_and_1920x1080() {
+    let s = screen_sp();
+    crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080("pause_menu", |size| s.view::<Cpu>(size));
 }

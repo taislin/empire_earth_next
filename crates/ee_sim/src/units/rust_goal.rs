@@ -1833,6 +1833,81 @@ pub const GOAL_CAST_CALAMITY: u8 = 11;
 /// One body of a Rust goal: `op` (`EE_UNITS_GOAL_*`) on the goal object `goal` of kind `kind` (`a`, `b`, `io` as
 /// the operation takes them); its result (a handle, a status, a checksum or a flag; 0 otherwise).
 ///
+/// Safe internal dispatch for all Rust goal kinds (units + combat).
+pub(crate) fn run_goal(
+    dispatch: (i32, u8),
+    goal: u64,
+    targets: (u64, u64),
+    io: &mut EeUnitsGoalIo,
+    host: &EeUnitsGoalHost,
+) -> i64 {
+    let (op, kind) = dispatch;
+    let (a, b) = targets;
+    // the base goal's fields are Rust's (goal_obj.rs): every table is wrapped once in their operations
+    let wrapped;
+    let table = {
+        let base_op = [host.op, crate::units::goal_obj::base_host_op][1];
+        if std::ptr::fn_addr_eq(host.op, base_op) {
+            host
+        } else {
+            wrapped = EeUnitsGoalHost {
+                context: std::ptr::from_ref(host).cast_mut().cast(),
+                op: crate::units::goal_obj::base_host_op,
+            };
+            &wrapped
+        }
+    };
+    // the base goal's record first (EEUnitGoal's Save and Load; not the heal goal's), for every kind
+    if (op == EE_UNITS_GOAL_LOAD || op == EE_UNITS_GOAL_SAVE) && kind != GOAL_HEAL_UNIT {
+        let result = OpHost(table).base_record(op, goal, a, b);
+        if result != 0 {
+            return i64::from(result);
+        }
+    }
+    if op == EE_UNITS_GOAL_UNFINISHED_FARM {
+        return crate::units::world::unfinished_farm(&mut OpHost(table), a) as i64;
+    }
+    if !matches!(
+        kind,
+        GOAL_LOCATION
+            | GOAL_PATROL
+            | GOAL_CAST_CALAMITY
+            | GOAL_EXPLORE
+            | GOAL_UNLOAD_TRANSPORT
+            | GOAL_LOAD_TRANSPORT
+            | GOAL_LOAD_GARRISON
+            | GOAL_BUILD_REPAIR
+            | GOAL_GATHER
+    ) {
+        return crate::combat::goal_dispatch::run_combat_goal((op, kind), goal, (a, b), io, table);
+    }
+    let mut h = OpHost(table);
+    // the base goal's answers for the classes that keep them
+    if kind != GOAL_UNLOAD_TRANSPORT
+        && kind != GOAL_LOAD_TRANSPORT
+        && kind != GOAL_LOAD_GARRISON
+        && kind != GOAL_BUILD_REPAIR
+        && kind != GOAL_GATHER
+    {
+        match op {
+            EE_UNITS_GOAL_MAX_PATH_ATTEMPTS => return 3,
+            EE_UNITS_GOAL_SUITS => return 1,
+            _ => {}
+        }
+    }
+    match kind {
+        GOAL_LOCATION => crate::units::location::body(op, goal, a, b, io, &mut h),
+        GOAL_PATROL => crate::units::patrol::body(op, goal, a, b, io, &mut h),
+        GOAL_CAST_CALAMITY => crate::units::calamity::body(op, goal, a, b, io, &mut h),
+        GOAL_EXPLORE => crate::units::explore::body(op, goal, a, b, io, &mut h),
+        GOAL_UNLOAD_TRANSPORT => crate::units::unload::body(op, goal, a, b, io, &mut h),
+        GOAL_LOAD_TRANSPORT | GOAL_LOAD_GARRISON => crate::units::load::body(op, kind, goal, a, b, io, &mut h),
+        GOAL_BUILD_REPAIR => crate::units::build::body(op, goal, a, b, io, &mut h),
+        GOAL_GATHER => crate::units::gather::body(op, goal, a, b, io, &mut h),
+        _ => 0,
+    }
+}
+
 /// # Safety
 /// `host` points to a valid table for the call, `io` to a valid block.
 pub unsafe fn ee_units_rust_goal(
@@ -1844,85 +1919,11 @@ pub unsafe fn ee_units_rust_goal(
     io: *mut EeUnitsGoalIo,
     host: *const EeUnitsGoalHost,
 ) -> i64 {
-    // the base goal's fields are Rust's (goal_obj.rs): every table is wrapped once in their operations
-    let wrapped;
-    // SAFETY: the caller's contract: `host` and `io` are valid for the call
-    unsafe {
-        let (host_ptr, table) = {
-            let base_op = [(*host).op, crate::units::goal_obj::base_host_op][1];
-            if std::ptr::fn_addr_eq((*host).op, base_op) {
-                (host, &*host)
-            } else {
-                wrapped = EeUnitsGoalHost { context: host.cast_mut().cast(), op: crate::units::goal_obj::base_host_op };
-                (std::ptr::from_ref(&wrapped), &wrapped)
-            }
-        };
-        // the base goal's record first (EEUnitGoal's Save and Load; not the heal goal's), for every kind
-        if (op == EE_UNITS_GOAL_LOAD || op == EE_UNITS_GOAL_SAVE) && kind != GOAL_HEAL_UNIT {
-            let result = OpHost(table).base_record(op, goal, a, b);
-            if result != 0 {
-                return i64::from(result);
-            }
-        }
-        if op == EE_UNITS_GOAL_UNFINISHED_FARM {
-            return crate::units::world::unfinished_farm(&mut OpHost(table), a) as i64;
-        }
-        if !matches!(
-            kind,
-            GOAL_LOCATION
-                | GOAL_PATROL
-                | GOAL_CAST_CALAMITY
-                | GOAL_EXPLORE
-                | GOAL_UNLOAD_TRANSPORT
-                | GOAL_LOAD_TRANSPORT
-                | GOAL_LOAD_GARRISON
-                | GOAL_BUILD_REPAIR
-                | GOAL_GATHER
-        ) {
-            // another crate's kinds (the combat lane's attack goals: ee_combat), through the same host
-            let other = *OTHER_KINDS.lock().unwrap_or_else(|e| e.into_inner());
-            return other.map_or(0, |f| f(op, kind, goal, a, b, io.cast(), host_ptr.cast()));
-        }
-        let io = &mut *io;
-        let mut h = OpHost(table);
-        // the base goal's answers for the classes that keep them
-        if kind != GOAL_UNLOAD_TRANSPORT
-            && kind != GOAL_LOAD_TRANSPORT
-            && kind != GOAL_LOAD_GARRISON
-            && kind != GOAL_BUILD_REPAIR
-            && kind != GOAL_GATHER
-        {
-            match op {
-                EE_UNITS_GOAL_MAX_PATH_ATTEMPTS => return 3,
-                EE_UNITS_GOAL_SUITS => return 1,
-                _ => {}
-            }
-        }
-        match kind {
-            GOAL_LOCATION => crate::units::location::body(op, goal, a, b, io, &mut h),
-            GOAL_PATROL => crate::units::patrol::body(op, goal, a, b, io, &mut h),
-            GOAL_CAST_CALAMITY => crate::units::calamity::body(op, goal, a, b, io, &mut h),
-            GOAL_EXPLORE => crate::units::explore::body(op, goal, a, b, io, &mut h),
-            GOAL_UNLOAD_TRANSPORT => crate::units::unload::body(op, goal, a, b, io, &mut h),
-            GOAL_LOAD_TRANSPORT | GOAL_LOAD_GARRISON => crate::units::load::body(op, kind, goal, a, b, io, &mut h),
-            GOAL_BUILD_REPAIR => crate::units::build::body(op, goal, a, b, io, &mut h),
-            GOAL_GATHER => crate::units::gather::body(op, goal, a, b, io, &mut h),
-            _ => 0,
-        }
-    }
+    run_goal((op, kind), goal, (a, b), &mut *io, &*host)
 }
 
-/// The bodies of the goal kinds other crates own: `f(op, kind, goal, a, b, io, host)` with the `EeUnitsGoalIo` and
-/// `EeUnitsGoalHost` pointers (ee_combat's goal_objects.rs mirrors their layout). ee_rust registers them at start-up
-/// (ee_units cannot depend on ee_combat, whose bridges are ee_rust's).
-#[allow(clippy::type_complexity)]
-static OTHER_KINDS: std::sync::Mutex<Option<unsafe fn(i32, u8, u64, u64, u64, *mut c_void, *const c_void) -> i64>> =
-    std::sync::Mutex::new(None);
-
-/// Registers the other crates' goal bodies (see `OTHER_KINDS`).
-pub fn register_other_goal_kinds(f: unsafe fn(i32, u8, u64, u64, u64, *mut c_void, *const c_void) -> i64) {
-    *OTHER_KINDS.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
-}
+/// No-op compatibility shim: combat goal kinds are now dispatched directly in [`run_goal`].
+pub fn register_other_goal_kinds(_f: unsafe fn(i32, u8, u64, u64, u64, *mut c_void, *const c_void) -> i64) {}
 
 /// `%08lx` of an `unsigned long`
 pub fn hex8(value: u32) -> String {

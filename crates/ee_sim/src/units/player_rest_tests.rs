@@ -63,9 +63,9 @@ impl RestHost for World {
     fn media_warnings(&mut self, _: u64) -> Vec<std::ffi::CString> {
         self.warnings.clone()
     }
-    fn saved(&mut self, _: u64) -> *mut EeUnitsPlayerSaved {
+    fn with_saved_mut(&mut self, _: u64, f: &mut dyn FnMut(&mut EeUnitsPlayerSaved)) {
         let s = self.saved.get_or_insert_with(|| Box::new(EeUnitsPlayerSaved::default()));
-        &mut **s
+        f(s);
     }
     fn is_complex(&mut self, _: u64) -> bool {
         self.complex
@@ -170,11 +170,9 @@ fn the_nearest_town_is_the_last_of_equals_from_the_end() {
 #[test]
 fn the_checksum_sums_the_resources_and_population_unsigned() {
     let mut w = World::default();
-    unsafe {
-        let s = w.saved(1);
-        (*s).mResourceCaps = [1, 2, 3, 4, 5, 6, -1];
-        (*s).mPopulationCount = 10;
-    }
+    let s = w.saved.get_or_insert_with(|| Box::new(EeUnitsPlayerSaved::default()));
+    s.mResourceCaps = [1, 2, 3, 4, 5, 6, -1];
+    s.mPopulationCount = 10;
     checksum(&mut w, 1, 99);
     assert_eq!(
         w.ops(),
@@ -257,7 +255,7 @@ fn wonder_timers_and_resources() {
     assert_eq!(w.calls.iter().filter(|c| *c == &(EE_UNITS_PLAYER_BODY_SET_CLOAKED, 30, 555, 0)).count(), 2);
     assert_eq!(run(&mut w, 1, EE_UNITS_PLAYER_REST_WONDER_TIME, 0, 0, 0), 100);
     set_all_resources(&mut w, 1, 7);
-    assert_eq!(unsafe { (*w.saved(1)).mResourceCaps }, [0, 0, 7, 7, 7, 7, 7]);
+    assert_eq!(w.saved.as_deref().unwrap().mResourceCaps, [0, 0, 7, 7, 7, 7, 7]);
 }
 
 #[test]
@@ -276,9 +274,9 @@ fn a_game_result_is_announced_once_for_another_player() {
     set_game_result(&mut w, 1, 1);
     set_game_result(&mut w, 1, 1);
     assert_eq!(w.calls.iter().filter(|c| c.0 == EE_UNITS_PLAYER_BODY_CHAT_RESULT).count(), 1);
-    assert_eq!(unsafe { (*w.saved(1)).mGameResult }, 1);
+    assert_eq!(w.saved.as_deref().unwrap().mGameResult, 1);
     set_game_result(&mut w, 1, 0);
-    assert_eq!(unsafe { (*w.saved(1)).mGameResult }, 0);
+    assert_eq!(w.saved.as_deref().map_or(0, |s| s.mGameResult), 0);
     // the local player is never announced; the headless simulation keeps it undefeated
     let mut w = World::default().answer(EE_UNITS_PLAYER_BODY_IS_LOCAL, None, None, 1).answer(
         EE_UNITS_PLAYER_BODY_NO_HUMAN_DEFEAT,
@@ -288,7 +286,7 @@ fn a_game_result_is_announced_once_for_another_player() {
     );
     set_game_result(&mut w, 1, 2);
     assert!(w.ops().contains(&EE_UNITS_PLAYER_BODY_NO_DEFEAT_HIT));
-    assert_eq!(unsafe { (*w.saved(1)).mGameResult }, 0);
+    assert_eq!(w.saved.as_deref().map_or(0, |s| s.mGameResult), 0);
 }
 
 #[test]

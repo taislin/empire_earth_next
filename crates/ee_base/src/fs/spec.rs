@@ -50,8 +50,7 @@ const PLAT_SEEK_END: c_int = 2;
 
 use crate::plat_sys::constants::{PlatFileResult, PlatFindData};
 use crate::plat_sys::file::imp::{
-    PlatFileClose, PlatFileGetSize, PlatFileRead, PlatFileSeek, PlatFileTruncate, PlatFileWrite, PlatFindClose,
-    PlatFindNext,
+    file_close, file_get_size, file_read, file_seek, file_truncate, file_write, find_close, find_next,
 };
 use crate::plat_sys::file::safe as plat_file;
 
@@ -322,8 +321,7 @@ impl EeFsSpec {
 
     /// `CloseSearchHandle`.
     pub fn close_search(&mut self) {
-        // SAFETY: `handle` is null or a live `PlatFind*`.
-        unsafe { PlatFindClose(self.handle.cast()) };
+        find_close(self.handle.cast());
         self.handle = ptr::null_mut();
     }
 
@@ -374,8 +372,7 @@ impl EeFsSpec {
             return status::OK;
         }
         if !self.handle.is_null() {
-            // SAFETY: `handle` is a live `PlatFile*`.
-            if unsafe { PlatFileClose(self.handle.cast()) } != 0 {
+            if file_close(self.handle.cast()) {
                 self.handle = ptr::null_mut();
                 self.is_open = false;
                 return status::OK;
@@ -499,8 +496,7 @@ impl EeFsSpec {
         }
         loop {
             let mut data = zeroed_find_data();
-            // SAFETY: `self.handle` is a live `PlatFind*`.
-            let next = unsafe { PlatFindNext(self.handle.cast(), &mut data) };
+            let next = find_next(self.handle.cast(), &mut data);
             if next != PLAT_FILE_OK {
                 self.close_search();
                 if next == PLAT_FILE_NO_MORE {
@@ -529,8 +525,7 @@ impl EeFsSpec {
         if self.handle.is_null() {
             return status::FAILED;
         }
-        // SAFETY: `self.handle` is a live `PlatFile*`.
-        let length = unsafe { PlatFileGetSize(self.handle.cast()) };
+        let length = file_get_size(self.handle.cast());
         if length == 0xFFFF_FFFF {
             record_native();
             return code::NATIVE_ERROR;
@@ -561,8 +556,7 @@ impl EeFsSpec {
         if self.handle.is_null() {
             return status::FAILED;
         }
-        // SAFETY: `self.handle` is a live `PlatFile*`.
-        let position = unsafe { PlatFileSeek(self.handle.cast(), 0, PLAT_SEEK_CURRENT) };
+        let position = file_seek(self.handle.cast(), 0, PLAT_SEEK_CURRENT);
         if position == 0xFFFF_FFFF {
             record_native();
             return code::NATIVE_ERROR;
@@ -614,10 +608,8 @@ impl EeFsSpec {
             record_native();
             return code::NATIVE_ERROR;
         }
-        // SAFETY: `file` is a live `PlatFile*` opened above.
-        if access & FS_ACCESS_APPEND != 0 && unsafe { PlatFileSeek(file, 0, PLAT_SEEK_END) } == 0xFFFF_FFFF {
-            // SAFETY: `file` is a live `PlatFile*` opened above.
-            unsafe { PlatFileClose(file) };
+        if access & FS_ACCESS_APPEND != 0 && file_seek(file, 0, PLAT_SEEK_END) == 0xFFFF_FFFF {
+            file_close(file);
             self.handle = ptr::null_mut();
             self.is_open = false;
             record_native();
@@ -637,11 +629,9 @@ impl EeFsSpec {
         if self.file_access & FS_ACCESS_READ == 0 {
             return (code::NOT_READABLE, 0);
         }
-        let mut count = 0u32;
-        // SAFETY: `self.handle` is a live `PlatFile*` and `out` is valid for its length.
-        let ok = unsafe { PlatFileRead(self.handle.cast(), out.as_mut_ptr().cast(), out.len() as u32, &mut count) };
+        let (ok, count) = file_read(self.handle.cast(), out);
         if count == 0 {
-            if ok != 0 {
+            if ok {
                 return (status::END_OF_FILE, 0);
             }
             record_native();
@@ -670,11 +660,9 @@ impl EeFsSpec {
         if self.file_access & 6 == 0 {
             return code::NOT_WRITABLE;
         }
-        // SAFETY: `self.handle` is a live `PlatFile*`.
-        if unsafe {
-            PlatFileSeek(self.handle.cast(), length as i32, PLAT_SEEK_BEGIN) == 0xFFFF_FFFF
-                || PlatFileTruncate(self.handle.cast()) == 0
-        } {
+        if file_seek(self.handle.cast(), length as i32, PLAT_SEEK_BEGIN) == 0xFFFF_FFFF
+            || !file_truncate(self.handle.cast())
+        {
             record_native();
             return code::NATIVE_ERROR;
         }
@@ -690,32 +678,29 @@ impl EeFsSpec {
         if self.handle.is_null() {
             return status::FAILED;
         }
-        // SAFETY: `self.handle` is a live `PlatFile*`.
-        unsafe {
-            let length = PlatFileGetSize(self.handle.cast());
-            if length == 0xFFFF_FFFF {
-                record_native();
-                return code::NATIVE_ERROR;
-            }
-            let method = match origin {
-                0 => PLAT_SEEK_BEGIN,
-                2 => PLAT_SEEK_CURRENT,
-                _ => PLAT_SEEK_END,
-            };
-            let position = PlatFileSeek(self.handle.cast(), 0, method);
-            if position == 0xFFFF_FFFF {
-                record_native();
-                return code::NATIVE_ERROR;
-            }
-            if position.wrapping_add(offset as u32) > length
-                && !(extend && self.file_access & (FS_ACCESS_WRITE | FS_ACCESS_APPEND) != 0)
-            {
-                return status::BEYOND_END;
-            }
-            if PlatFileSeek(self.handle.cast(), offset, method) == 0xFFFF_FFFF {
-                record_native();
-                return code::NATIVE_ERROR;
-            }
+        let length = file_get_size(self.handle.cast());
+        if length == 0xFFFF_FFFF {
+            record_native();
+            return code::NATIVE_ERROR;
+        }
+        let method = match origin {
+            0 => PLAT_SEEK_BEGIN,
+            2 => PLAT_SEEK_CURRENT,
+            _ => PLAT_SEEK_END,
+        };
+        let position = file_seek(self.handle.cast(), 0, method);
+        if position == 0xFFFF_FFFF {
+            record_native();
+            return code::NATIVE_ERROR;
+        }
+        if position.wrapping_add(offset as u32) > length
+            && !(extend && self.file_access & (FS_ACCESS_WRITE | FS_ACCESS_APPEND) != 0)
+        {
+            return status::BEYOND_END;
+        }
+        if file_seek(self.handle.cast(), offset, method) == 0xFFFF_FFFF {
+            record_native();
+            return code::NATIVE_ERROR;
         }
         status::OK
     }
@@ -731,10 +716,8 @@ impl EeFsSpec {
         if self.file_access & 6 == 0 {
             return (code::NOT_WRITABLE, 0);
         }
-        let mut count = 0u32;
-        // SAFETY: `self.handle` is a live `PlatFile*` and `data` is valid for its length.
-        let ok = unsafe { PlatFileWrite(self.handle.cast(), data.as_ptr().cast(), data.len() as u32, &mut count) };
-        if ok == 0 || count != data.len() as u32 {
+        let (ok, count) = file_write(self.handle.cast(), data);
+        if !ok || count != data.len() as u32 {
             record_native();
             return (code::NATIVE_ERROR, count);
         }
@@ -802,31 +785,29 @@ pub fn read_spec_bytes(spec: usize) -> Option<(Vec<u8>, Vec<u8>)> {
     }
 }
 
-/// Safe helper: reads a file at `path` through `PlatFOpen` (preserving platform path forms).
+/// Safe helper: reads a file at `path` through `PlatFile` (preserving platform path forms).
 pub fn read_plat_file(path: &[u8]) -> Option<Vec<u8>> {
     let mut z = path.to_vec();
     if z.last() != Some(&0) {
         z.push(0);
     }
-    let stream = plat_file::fopen(cstr(&z), c"rb");
-    if stream.is_null() {
+    let handle = plat_file::file_open(cstr(&z), PLAT_FILE_READ);
+    if handle.is_null() {
         return None;
     }
-    // SAFETY: `stream` is a live `FILE*` opened above.
-    unsafe {
-        libc::fseek(stream.cast(), 0, libc::SEEK_END);
-        let length = libc::ftell(stream.cast());
-        libc::fseek(stream.cast(), 0, libc::SEEK_SET);
-        let mut file = Vec::new();
-        let mut size = 0usize;
-        if length > 0 {
-            file.resize(length as usize, 0);
-            size = libc::fread(file.as_mut_ptr().cast(), 1, length as usize, stream.cast());
+    let length = file_get_size(handle);
+    let mut file = Vec::new();
+    let mut size = 0usize;
+    if length != 0xFFFF_FFFF && length > 0 {
+        file.resize(length as usize, 0);
+        let (ok, read) = file_read(handle, &mut file);
+        if ok {
+            size = read as usize;
         }
-        libc::fclose(stream.cast());
-        file.truncate(size);
-        (size != 0).then_some(file)
     }
+    file_close(handle);
+    file.truncate(size);
+    (size != 0).then_some(file)
 }
 
 /// A temporary `FSFileSpec` of the original's (`FSFileSpec theSpec(thePath)`): its strings are freed on drop, it is

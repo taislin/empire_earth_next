@@ -385,29 +385,24 @@ pub struct EeScenarioMessages {
     pub mCapacity: usize,
 }
 
+impl RawArray for EeScenarioMessages {
+    type T = EESMDialogMessage;
+    fn parts(&mut self) -> (&mut *mut Self::T, &mut usize, &mut usize) {
+        (&mut self.mData, &mut self.mCount, &mut self.mCapacity)
+    }
+    fn data(&self) -> (*mut Self::T, usize) {
+        (self.mData, self.mCount)
+    }
+}
+
 impl EeScenarioMessages {
     /// `f` on the messages as a `Vec` (its storage kept or handed back; the elements are moved, never dropped).
     pub fn with<R>(&mut self, f: impl FnOnce(&mut Vec<EESMDialogMessage>) -> R) -> R {
-        let mut v = if self.mData.is_null() || self.mCapacity == 0 {
-            Vec::new()
-        } else {
-            // SAFETY: the parts of a Vec this function made
-            unsafe { Vec::from_raw_parts(self.mData, self.mCount, self.mCapacity) }
-        };
-        let r = f(&mut v);
-        let mut v = std::mem::ManuallyDrop::new(v);
-        self.mCapacity = v.capacity();
-        self.mCount = v.len();
-        self.mData = if self.mCapacity == 0 { std::ptr::null_mut() } else { v.as_mut_ptr() };
-        r
+        RawArray::with(self, f)
     }
     /// The messages.
     pub fn as_mut_slice(&mut self) -> &mut [EESMDialogMessage] {
-        if self.mData.is_null() || self.mCount == 0 {
-            return &mut [];
-        }
-        // SAFETY: `mCount` live messages at `mData`
-        unsafe { std::slice::from_raw_parts_mut(self.mData, self.mCount) }
+        RawArray::as_mut_slice(self)
     }
     /// `resize(n)`: new messages default, the dropped ones destroyed.
     pub fn resize(&mut self, n: usize) {
@@ -463,38 +458,29 @@ pub struct EeScenarioStrings {
     pub mCapacity: usize,
 }
 
-impl EeScenarioStrings {
-    /// `f` on the strings as a `Vec` (its storage kept or handed back; the handles are moved, never dropped).
-    fn with<R>(&mut self, f: impl FnOnce(&mut Vec<EeUWideStringObj>) -> R) -> R {
-        let mut v = if self.mData.is_null() || self.mCapacity == 0 {
-            Vec::new()
-        } else {
-            // SAFETY: the parts of a Vec this function made
-            unsafe { Vec::from_raw_parts(self.mData, self.mCount, self.mCapacity) }
-        };
-        let r = f(&mut v);
-        let mut v = std::mem::ManuallyDrop::new(v);
-        self.mCapacity = v.capacity();
-        self.mCount = v.len();
-        self.mData = if self.mCapacity == 0 { std::ptr::null_mut() } else { v.as_mut_ptr() };
-        r
+impl RawArray for EeScenarioStrings {
+    type T = EeUWideStringObj;
+    fn parts(&mut self) -> (&mut *mut Self::T, &mut usize, &mut usize) {
+        (&mut self.mData, &mut self.mCount, &mut self.mCapacity)
     }
+    fn data(&self) -> (*mut Self::T, usize) {
+        (self.mData, self.mCount)
+    }
+}
+
+impl EeScenarioStrings {
     /// The strings.
     pub fn as_slice(&self) -> &[EeUWideStringObj] {
-        if self.mData.is_null() || self.mCount == 0 {
-            return &[];
-        }
-        // SAFETY: `mCount` live handles at `mData`
-        unsafe { std::slice::from_raw_parts(self.mData, self.mCount) }
+        RawArray::as_slice(self)
     }
     /// `push_back(UWideString(text))`.
     pub fn push(&mut self, text: &[u8]) {
         let s = EeUWideStringObj::from_bytes(text);
-        self.with(|v| v.push(s));
+        RawArray::with(self, |v| v.push(s));
     }
     /// `clear()` (every string freed; the storage kept).
     pub fn clear(&mut self) {
-        self.with(|v| {
+        RawArray::with(self, |v| {
             for mut s in v.drain(..) {
                 free_wide(&mut s);
             }
@@ -503,7 +489,7 @@ impl EeScenarioStrings {
     /// The strings and the storage freed.
     pub fn free(&mut self) {
         self.clear();
-        self.with(|v| *v = Vec::new());
+        RawArray::with(self, |v| *v = Vec::new());
     }
 }
 
@@ -573,8 +559,7 @@ impl EESMMediaStrings {
 
 /// The element at handle `h` as its record (`T`), borrowed until the next call that may free it.
 pub fn of_handle<'a, T>(h: usize) -> &'a mut T {
-    // SAFETY: `h` is a live element handle of type `T` on the simulation thread
-    unsafe { &mut *core::ptr::with_exposed_provenance_mut::<T>(h) }
+    crate::world::unit_arrays::mut_at(h)
 }
 
 /// Whether `kind` names a list of elements (`EE_SCENARIO_LIST_*`: every element is a Rust record).
@@ -757,11 +742,20 @@ mod tests {
         member(g, q as i64, EE_SCENARIO_TRM_COPY, 0, p as i64, 0, 0);
         let c = of_handle::<EESMTrigger>(q);
         assert_eq!((c.mName.bytes(), c.mFields.mID, c.mEffects.len()), (&b"Start"[..], 5, 2));
-        // SAFETY: trigger condition and effect wrapper pointers are owned by `t` and `c`
-        unsafe {
-            assert_eq!(*t.mConditions.as_slice()[0], EeScenarioTConditionWrapper::default());
-            assert_eq!((*c.mEffects.as_slice()[0]).mOperator, 1);
-        }
+        assert_eq!(
+            *crate::world::view::Record::<EeScenarioTConditionWrapper>::at_offset(
+                t.mConditions.as_slice()[0] as usize,
+                0
+            )
+            .get(),
+            EeScenarioTConditionWrapper::default()
+        );
+        assert_eq!(
+            crate::world::view::Record::<EeScenarioTEffectWrapper>::at_offset(c.mEffects.as_slice()[0] as usize, 0)
+                .get()
+                .mOperator,
+            1
+        );
         free(EE_SCENARIO_LIST_TRIGGERS, p);
         free(EE_SCENARIO_LIST_TRIGGERS, q);
     }

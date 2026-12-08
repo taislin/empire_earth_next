@@ -17,8 +17,14 @@ iced_runtime = "0.14.0"
 iced_graphics = "0.14.0"
 iced_wgpu = { version = "0.14.0", default-features = false, features = ["image", "web-colors"] }
 iced_widget = { version = "0.14.0", default-features = false, features = ["image", "wgpu"] }
+# a face's line metrics for glyphs placed at the toolkit's positions (placed_text.rs; cosmic-text's own version)
+ttf-parser = { version = "0.25.1", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 # the widget tests: iced's headless simulator on its CPU renderer (the same pixels on every machine)
 iced_test = "0.14.0"
 iced_tiny_skia = { version = "0.14.1", features = ["image"] }
+# the overlay tests' kept back buffer (the version iced_tiny_skia uses)
+tiny-skia = "0.11.4"
+# the built-in Liberation faces for the text tests
+ee_base = { path = "../ee_base" }

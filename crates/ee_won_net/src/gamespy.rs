@@ -327,8 +327,10 @@ pub fn qr_init(
             saddr.set_ip(Ipv4Addr::UNSPECIFIED); // localhost: INADDR_ANY instead
         }
         if let Ok(sock) = runtime::block_on(UdpSocket::bind(SocketAddr::V4(saddr))) {
-            bound_sock = Some(sock);
-            break;
+            if ee_base::plat_sys::udp::ignore_port_unreachable(&sock).is_ok() {
+                bound_sock = Some(sock);
+                break;
+            }
         }
         baseport += 1;
     }

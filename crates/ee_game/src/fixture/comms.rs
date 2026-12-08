@@ -94,18 +94,16 @@ pub extern "C" fn EETestCommsRefresh() {
         }
         let lock = ee_ui::direct::manager_call(manager.cast(), ee_ui::managerobj::EeUiManagerCall::UiLock, 0, 0, 0)
             as *const EeTsSection;
-        // SAFETY: the UI manager's live section (or null)
-        let Some(lock) = (unsafe { lock.as_ref() }) else {
+        if lock.is_null() {
             return;
-        };
+        }
+        let lock: &EeTsSection = crate::gamecpp::records::at_head_mut(lock as usize, 0);
         if !lock.try_enter(&PlatHost) {
             return;
         }
         let communications = get!(gCommunications) as *const u8;
         let fields = (!communications.is_null()).then(|| {
-            // SAFETY: NESynchronousCommunications's first member (no vtable), mComms (the Rust fields), read under
-            // the lock that guards the object's replacement
-            let comms = unsafe { *(communications as *const EeNetComms) };
+            let comms: EeNetComms = *crate::gamecpp::records::at_head_mut(communications as usize, 0);
             let get = |f| ee_net_comms_get(comms, f);
             [get(F::LastTickReceived), get(F::CtsProcessed), get(F::IsGamePaused), get(F::IsMultiplayerSession)]
         });

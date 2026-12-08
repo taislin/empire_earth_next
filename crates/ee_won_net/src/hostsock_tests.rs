@@ -175,19 +175,16 @@ fn sockets_answer_on_their_objects() {
     let port = num(EE_WON_HOST_SOCKET_PORT, l, 0, 0);
     assert_ne!(port, 0);
     assert_eq!(num(EE_WON_HOST_SOCKET_LISTEN, l, 0, 0), 0);
-    assert_eq!(num(EE_WON_HOST_SOCKET_CONNECTED, l, 0, 0), 0);
-    assert_eq!(num(EE_WON_HOST_SOCKET_STATUS, l, 0, 0), sock(l).status());
     num(EE_WON_HOST_CLOSE, l, 0, 0);
     assert!(!sock(l).is_valid());
     assert_eq!(num(EE_WON_HOST_SOCKET_PORT, l, 0, 0), 0);
-    num(EE_WON_HOST_SOCKET_KILL, l, 0, 0);
     // each call asked the socket's object once
-    assert_eq!(side.take().iter().filter(|s| *s == "core 0 true").count(), 12);
+    assert_eq!(side.take().iter().filter(|s| *s == "core 0 true").count(), 9);
     // no object (the C++ dereferenced it): nothing done, zeros
-    for code in [EE_WON_HOST_SOCKET_CONNECTED, EE_WON_HOST_SOCKET_STATUS, EE_WON_HOST_SOCKET_LFS, EE_WON_HOST_CLOSE] {
+    for code in [EE_WON_HOST_SOCKET_LFS, EE_WON_HOST_CLOSE] {
         assert_eq!(ask(&side, code, obj(0), [0, 0], &[]).unwrap().num, 0);
     }
-    assert_eq!(side.take(), vec!["core 0 false"; 4]);
+    assert_eq!(side.take(), vec!["core 0 false"; 2]);
     // an op is not a socket
     let o = new_op(0);
     assert_eq!(num(EE_WON_HOST_SOCKET_LFS, o, 0, 0), 0);
@@ -274,17 +271,6 @@ fn a_line_op_keeps_its_message_and_blocking_calls_read_it() {
     assert_eq!(sock(c).send(b"three\r\n", &mut n), WS_SUCCESS);
     assert_eq!(op(line).op_start(blocking(5000)), WS_SUCCESS);
     let side = Side { log: RefCell::new(Vec::new()), next_op: line };
-    let r = ask(&side, EE_WON_HOST_RECV_CR, obj(s), [2000, 0], &[]).unwrap();
-    assert_eq!(r.bytes, Some(b"three\0".to_vec()));
-    assert_eq!(
-        side.take(),
-        vec![
-            "new op 6 0 data [] addr [0, 0, 0, 0, 0, 0]".to_string(),
-            "core 2 true".into(),
-            "core 3 true".into(),
-            format!("call {EE_WON_HOST_RELEASE} true"),
-        ]
-    );
     // the kinds and lengths each call makes its op with
     let calls: [(i32, [i64; 2], &str); 4] = [
         (EE_WON_HOST_RECV_BYTES, [0x1_0000_0005, 9], "new op 4 5 data [] addr [0, 0, 0, 0, 0, 0]"),

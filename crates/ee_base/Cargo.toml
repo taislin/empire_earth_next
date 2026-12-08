@@ -18,8 +18,7 @@ png = "0.18.1"
 # (docs/MODERNIZATION_PLAN.md A5). 2.2: 3.0 is still a release candidate (3.0.0-rc.1, 2026-11-18)
 serde = "1.0.229"
 serde-saphyr = { version = "2.2.0", default-features = false, features = ["serialize", "deserialize"] }
-# plat_sys/socket_shared.rs (plan item C1): the socket options and the host name
-socket2 = { version = "0.6.5", features = ["all"] }
+# net_info.rs: local host name
 gethostname = "1.1.0"
 
 [build-dependencies]
@@ -32,11 +31,11 @@ cmake = "0.1"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Media", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Diagnostics_Debug", "Win32_System_Environment", "Win32_System_IO", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Time", "Win32_UI_WindowsAndMessaging"] }
 
-# the adapter list (socket_shared.rs): the adapters' descriptions, as GetAdaptersInfo gave them (if-addrs has only
+# the adapter list (net_info.rs): the adapters' descriptions, as GetAdaptersInfo gave them (if-addrs has only
 # the friendly name, "Ethernet"); netdev's POSIX side would bring netlink and plist, so if-addrs there
 netdev = { version = "0.48.1", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-# the adapter list (socket_shared.rs): getifaddrs
+# the adapter list (net_info.rs): getifaddrs
 if-addrs = "0.15.0"

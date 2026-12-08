@@ -118,9 +118,9 @@ fn set_is_space_on_row_zero_recomputes_no_shoreline() {
 fn colour_sets_pick_by_the_fractal_and_the_water_by_depth() {
     let (mut f, log) = field(2, 2);
     let colors: [u32; 5] = [10, 11, 12, 13, 14];
-    assert_eq!(f.register_color_set(&colors), 0);
+    assert_eq!(f.register_color_set(&colors), ColorSetId(0));
     let (x, y) = valid_points(&f, 6)[2];
-    f.set_color_set(x, y, 0);
+    f.set_color_set(x, y, ColorSetId(0));
     assert_eq!(*log.lock().unwrap(), vec![format!("value {} {}", x & 63, y & 63)]);
     // 0.5 * (5 - 1) = 2
     assert_eq!(f.point(x, y).color_table_index, 12);
@@ -142,7 +142,7 @@ fn the_water_colours_recolour_underwater_points() {
     f.set_z(x, y, -0.5);
     let (dx, dy) = valid_points(&f, 8)[5];
     f.set_color_index(dx, dy, 77);
-    f.set_water_colors(0, 2.0);
+    f.set_water_colors(ColorSetId(0), 2.0);
     let index = mesh::water_color_index(0.5, -0.5, 3);
     assert_eq!(f.point(x, y).color_table_index as u32, colors[index as usize]);
     assert_eq!(f.point(dx, dy).color_table_index, 77, "a dry point keeps its colour");

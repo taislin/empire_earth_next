@@ -1,12 +1,11 @@
-//! The switch between the two renderers (config.yaml `render.engine`).
+//! Legacy `config.yaml` `render.engine` enum kept only for backward config compatibility (all 3D, in-world 2D, and
+//! pointer rendering runs unconditionally on `wgpu`).
 
-/// Which renderer draws the frame. `Classic` is the Graphics Engine over DX7 and GX, the original's path; `Wgpu` is
-/// the new renderer, which draws the passes it has ported and lets the classic path draw the rest into the same
-/// targets (docs/progress/renderer-simplification-plan.md R2).
+/// Backward-compatibility enum for `config.yaml`'s accepted-and-ignored `render.engine` key.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Engine {
-    #[default]
     Classic,
+    #[default]
     Wgpu,
 }
 

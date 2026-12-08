@@ -326,12 +326,10 @@ pub mod game {
             }
         }
         fn fields(&mut self) -> &mut crate::world::stats_fields::EeUnitsUnitClassUpgradeFields {
-            // SAFETY: the live object's record; the borrow ends before any host call
-            unsafe { &mut *self.0.fields }
+            crate::world::unit_arrays::mut_at(self.0.fields as usize)
         }
         fn slots_mut(&mut self) -> &mut [*mut c_void; 8] {
-            // SAFETY: the live object's eight media slots
-            unsafe { &mut *self.0.slots.cast::<[*mut c_void; 8]>() }
+            crate::world::unit_arrays::mut_at(self.0.slots as usize)
         }
     }
 
@@ -429,8 +427,7 @@ pub mod game {
         arg: i32,
         value: *mut c_void,
     ) -> u64 {
-        // SAFETY: the caller's contract
-        let mut h = Game(unsafe { &*media });
+        let mut h = Game(crate::world::view::Record::<EeUnitsUpgradeMedia>::at_offset(media as usize, 0).get());
         match op {
             EE_UNITS_UPGRADE_MEDIA_SET => set(&mut h, arg as usize, value as u64),
             EE_UNITS_UPGRADE_MEDIA_LOAD => load_media(&mut h, arg),

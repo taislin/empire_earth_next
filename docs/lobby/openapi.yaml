@@ -1,0 +1,986 @@
+openapi: 3.1.0
+info:
+  title: Empire Earth lobby service
+  version: 0.1.0-draft
+  summary: Accounts, rooms, chat, the game list, staging, files and the game relay, all over HTTPS.
+  description: |
+    Draft for docs/progress/lobby-protocol-plan.md. Every request is HTTPS (http:// only on loopback when the client
+    allows it for tests). Authenticated requests carry `Authorization: Bearer <access token>`.
+
+    Pushed changes arrive on the event stream (`GET /v1/events`, server-sent events). The game's lockstep traffic goes
+    through the relay (`GET /v1/games/{gameId}/relay`, a WebSocket upgrade); its binary frames are
+    `[u8 channel][u16 peer, big-endian][payload]`, channel 0 = game stream, 1 = transfer stream, 2 = control.
+
+    Errors are RFC 9457 problem details with a stable `code` (see the Problem schema).
+  license:
+    name: Same as the repository
+servers:
+  - url: https://{host}
+    variables:
+      host:
+        default: lobby.example.org
+        description: The configured server (config.yaml lobby.server).
+security:
+  - bearer: []
+tags:
+  - name: info
+  - name: accounts
+  - name: rooms
+  - name: chat
+  - name: users
+  - name: games
+  - name: staging
+  - name: files
+  - name: events
+  - name: relay
+
+paths:
+  /v1/info:
+    get:
+      tags: [info]
+      operationId: getInfo
+      summary: The server's name, MOTD, news, terms of use and the minimum client version.
+      security: []
+      responses:
+        "200":
+          description: Server information.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ServerInfo" }
+
+  /v1/accounts:
+    post:
+      tags: [accounts]
+      operationId: createAccount
+      summary: Create an account (the terms of use must be accepted).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateAccount" }
+      responses:
+        "201":
+          description: Created; signed in.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Session" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/Problem" }
+
+  /v1/accounts/me:
+    get:
+      tags: [accounts]
+      operationId: getMe
+      responses:
+        "200":
+          description: The signed-in account.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Account" }
+        "401": { $ref: "#/components/responses/Problem" }
+    patch:
+      tags: [accounts]
+      operationId: updateMe
+      summary: Change the password or the email.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateAccount" }
+      responses:
+        "200":
+          description: Updated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Account" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+
+  /v1/session:
+    post:
+      tags: [accounts]
+      operationId: signIn
+      summary: Sign in with a password, or refresh with a refresh token.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/PasswordGrant"
+                - $ref: "#/components/schemas/RefreshGrant"
+              discriminator:
+                propertyName: grant
+                mapping:
+                  password: "#/components/schemas/PasswordGrant"
+                  refresh: "#/components/schemas/RefreshGrant"
+      responses:
+        "200":
+          description: Signed in.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Session" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "426": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/Problem" }
+    delete:
+      tags: [accounts]
+      operationId: signOut
+      summary: Sign out (revokes the refresh token).
+      responses:
+        "204": { description: Signed out. }
+
+  /v1/rooms:
+    get:
+      tags: [rooms]
+      operationId: listRooms
+      responses:
+        "200":
+          description: The rooms.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Room" }
+    post:
+      tags: [rooms]
+      operationId: createRoom
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateRoom" }
+      responses:
+        "201":
+          description: Created and joined.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Room" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+
+  /v1/rooms/{roomId}/members:
+    parameters:
+      - $ref: "#/components/parameters/RoomId"
+    get:
+      tags: [rooms]
+      operationId: listRoomMembers
+      responses:
+        "200":
+          description: The members.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/UserSummary" }
+    post:
+      tags: [rooms]
+      operationId: joinRoom
+      summary: Join the room (leaves the current room).
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PasswordOnly" }
+      responses:
+        "204": { description: Joined. }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+
+  /v1/rooms/{roomId}/members/me:
+    parameters:
+      - $ref: "#/components/parameters/RoomId"
+    delete:
+      tags: [rooms]
+      operationId: leaveRoom
+      responses:
+        "204": { description: Left. }
+
+  /v1/rooms/{roomId}/messages:
+    parameters:
+      - $ref: "#/components/parameters/RoomId"
+    post:
+      tags: [chat]
+      operationId: sendRoomMessage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ChatText" }
+      responses:
+        "202": { description: Sent; delivered as a chat event. }
+        "403": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/Problem" }
+
+  /v1/users/{userId}/messages:
+    parameters:
+      - $ref: "#/components/parameters/UserId"
+    post:
+      tags: [chat]
+      operationId: whisper
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ChatText" }
+      responses:
+        "202": { description: Sent. }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/Problem" }
+
+  /v1/users:
+    get:
+      tags: [users]
+      operationId: findUsers
+      parameters:
+        - name: name
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 32 }
+      responses:
+        "200":
+          description: Matching users.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/UserSummary" }
+
+  /v1/friends:
+    get:
+      tags: [users]
+      operationId: listFriends
+      responses:
+        "200":
+          description: Friends with their presence.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/UserSummary" }
+
+  /v1/friends/{userId}:
+    parameters:
+      - $ref: "#/components/parameters/UserId"
+    put:
+      tags: [users]
+      operationId: addFriend
+      responses:
+        "204": { description: Added. }
+        "404": { $ref: "#/components/responses/Problem" }
+    delete:
+      tags: [users]
+      operationId: removeFriend
+      responses:
+        "204": { description: Removed. }
+
+  /v1/ignored/{userId}:
+    parameters:
+      - $ref: "#/components/parameters/UserId"
+    put:
+      tags: [users]
+      operationId: ignoreUser
+      responses:
+        "204": { description: Ignored (no chat or invites from them). }
+    delete:
+      tags: [users]
+      operationId: unignoreUser
+      responses:
+        "204": { description: No longer ignored. }
+
+  /v1/reports:
+    post:
+      tags: [users]
+      operationId: reportUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Report" }
+      responses:
+        "202": { description: Recorded. }
+
+  /v1/games:
+    get:
+      tags: [games]
+      operationId: listGames
+      parameters:
+        - name: status
+          in: query
+          schema: { $ref: "#/components/schemas/GameStatus" }
+        - name: roomId
+          in: query
+          schema: { $ref: "#/components/schemas/Id" }
+        - name: q
+          in: query
+          description: Text in the game's name.
+          schema: { type: string, maxLength: 32 }
+      responses:
+        "200":
+          description: The game list.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/GameSummary" }
+    post:
+      tags: [games]
+      operationId: hostGame
+      summary: Create a game; the caller is its host and enters its staging room.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateGame" }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Staging" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+
+  /v1/games/{gameId}:
+    parameters:
+      - $ref: "#/components/parameters/GameId"
+    get:
+      tags: [staging]
+      operationId: getStaging
+      summary: The staging room's state (players in the game only).
+      responses:
+        "200":
+          description: The state.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Staging" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+    delete:
+      tags: [staging]
+      operationId: dissolveGame
+      summary: The host dissolves the game.
+      responses:
+        "204": { description: Dissolved. }
+        "403": { $ref: "#/components/responses/Problem" }
+
+  /v1/games/{gameId}/players:
+    parameters:
+      - $ref: "#/components/parameters/GameId"
+    post:
+      tags: [games]
+      operationId: joinGame
+      summary: Join; the password and the identity (build, data, mods) must match the host's.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/JoinGame" }
+      responses:
+        "200":
+          description: Joined.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Staging" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+
+  /v1/games/{gameId}/players/me:
+    parameters:
+      - $ref: "#/components/parameters/GameId"
+    delete:
+      tags: [games]
+      operationId: leaveGame
+      responses:
+        "204": { description: Left. }
+
+  /v1/games/{gameId}/players/{userId}:
+    parameters:
+      - $ref: "#/components/parameters/GameId"
+      - $ref: "#/components/parameters/UserId"
+    delete:
+      tags: [staging]
+      operationId: kickPlayer
+      summary: The host removes a player (optionally banning them from this game).
+      parameters:
+        - name: ban
+          in: query
+          schema: { type: boolean, default: false }
+      responses:
+        "204": { description: Removed. }
+        "403": { $ref: "#/components/responses/Problem" }
+
+  /v1/games/{gameId}/settings:
+    parameters:
+      - $ref: "#/components/parameters/GameId"
+    patch:
+      tags: [staging]
+      operationId: updateSettings
+      summary: The host changes the game's settings (JSON merge patch); everyone's ready flag clears.
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema: { $ref: "#/components/schemas/GameSettings" }
+      responses:
+        "200":
+          description: The new state.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Staging" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+
+  /v1/games/{gameId}/slots/{slot}:
+    parameters:
+      - $ref: "#/components/parameters/GameId"
+      - name: slot
+        in: path
+        required: true
+        schema: { type: integer, minimum: 0, maximum: 15 }
+    patch:
+      tags: [staging]
+      operationId: updateSlot
+      summary: Change a slot (the host: any slot; a player: their own team and colour).
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema: { $ref: "#/components/schemas/SlotPatch" }
+      responses:
+        "200":
+          description: The new state.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Staging" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+
+  /v1/games/{gameId}/ready:
+    parameters:
+      - $ref: "#/components/parameters/GameId"
+    put:
+      tags: [staging]
+      operationId: setReady
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ready]
+              properties:
+                ready: { type: boolean }
+      responses:
+        "204": { description: Set. }
+
+  /v1/games/{gameId}/messages:
+    parameters:
+      - $ref: "#/components/parameters/GameId"
+    post:
+      tags: [chat]
+      operationId: sendGameMessage
+      summary: Staging chat (to everyone, or to the sender's team).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/ChatText"
+                - type: object
+                  properties:
+                    teamOnly: { type: boolean, default: false }
+      responses:
+        "202": { description: Sent. }
+        "429": { $ref: "#/components/responses/Problem" }
+
+  /v1/games/{gameId}/launch:
+    parameters:
+      - $ref: "#/components/parameters/GameId"
+    post:
+      tags: [staging]
+      operationId: launchGame
+      summary: The host starts; every player must be ready and have the game's files. Each player gets a launch event.
+      responses:
+        "202": { description: Launching. }
+        "403": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+
+  /v1/games/{gameId}/relay:
+    parameters:
+      - $ref: "#/components/parameters/GameId"
+    get:
+      tags: [relay]
+      operationId: openRelay
+      summary: The game's relay, a WebSocket (RFC 6455) upgrade on this HTTPS origin.
+      description: |
+        Authenticated by the launch event's ticket (`?ticket=`), not the bearer token. Binary messages carry the
+        lockstep streams unchanged: `[u8 channel][u16 peer][payload]`; channel 0 = game, 1 = transfer, 2 = control
+        (JSON control messages: peerJoined, peerLeft, keepAlive). The host's connection carries every peer; a
+        client's only its own (peer 0 = the host).
+      security: []
+      parameters:
+        - name: ticket
+          in: query
+          required: true
+          schema: { type: string }
+        - name: Upgrade
+          in: header
+          required: true
+          schema: { type: string, const: websocket }
+      responses:
+        "101": { description: Switching protocols (WebSocket). }
+        "401": { $ref: "#/components/responses/Problem" }
+        "410": { $ref: "#/components/responses/Problem" }
+
+  /v1/files/{sha256}:
+    parameters:
+      - name: sha256
+        in: path
+        required: true
+        schema: { type: string, pattern: "^[0-9a-f]{64}$" }
+    head:
+      tags: [files]
+      operationId: hasFile
+      responses:
+        "200": { description: The server has it. }
+        "404": { description: Not stored. }
+    put:
+      tags: [files]
+      operationId: uploadFile
+      summary: Upload a scenario or saved game (content-addressed; the server checks the hash).
+      parameters:
+        - name: gameId
+          in: query
+          required: true
+          description: The game the file belongs to (files live as long as games that use them).
+          schema: { $ref: "#/components/schemas/Id" }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, contentMediaType: application/octet-stream }
+      responses:
+        "201": { description: Stored. }
+        "413": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+    get:
+      tags: [files]
+      operationId: downloadFile
+      responses:
+        "200":
+          description: The file (supports Range).
+          content:
+            application/octet-stream:
+              schema: { type: string, contentMediaType: application/octet-stream }
+        "404": { $ref: "#/components/responses/Problem" }
+
+  /v1/events:
+    get:
+      tags: [events]
+      operationId: events
+      summary: The signed-in client's event stream (server-sent events).
+      description: |
+        One stream per session. Each SSE message has `id` (resume with `Last-Event-ID`), `event` (the Event's
+        `type`) and `data` (the Event as JSON). A keep-alive comment is sent every 15 s.
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          schema: { type: string }
+      responses:
+        "200":
+          description: The stream.
+          content:
+            text/event-stream:
+              itemSchema: { $ref: "#/components/schemas/Event" }
+        "401": { $ref: "#/components/responses/Problem" }
+
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+
+  parameters:
+    RoomId:
+      name: roomId
+      in: path
+      required: true
+      schema: { $ref: "#/components/schemas/Id" }
+    UserId:
+      name: userId
+      in: path
+      required: true
+      schema: { $ref: "#/components/schemas/Id" }
+    GameId:
+      name: gameId
+      in: path
+      required: true
+      schema: { $ref: "#/components/schemas/Id" }
+
+  responses:
+    Problem:
+      description: An error (RFC 9457).
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+
+  schemas:
+    Id:
+      type: string
+      description: An opaque, server-assigned id.
+      pattern: "^[A-Za-z0-9_-]{8,32}$"
+
+    Problem:
+      type: object
+      required: [type, title, status, code]
+      properties:
+        type: { type: string, format: uri-reference }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        code:
+          type: string
+          description: Stable code the client maps to a translated message.
+          enum:
+            - bad_credentials
+            - name_taken
+            - weak_password
+            - terms_not_accepted
+            - client_too_old
+            - unauthorized
+            - forbidden
+            - not_found
+            - wrong_password
+            - banned
+            - game_full
+            - game_started
+            - identity_mismatch
+            - not_ready
+            - files_missing
+            - too_large
+            - rate_limited
+            - invalid
+
+    ServerInfo:
+      type: object
+      required: [name, apiVersion, minClientVersion]
+      properties:
+        name: { type: string }
+        apiVersion: { type: string, example: "1" }
+        minClientVersion: { type: string }
+        motd: { type: string }
+        news:
+          type: array
+          items:
+            type: object
+            required: [title, body, published]
+            properties:
+              title: { type: string }
+              body: { type: string }
+              published: { type: string, format: date-time }
+        termsOfUse: { type: string }
+        termsVersion: { type: integer }
+
+    CreateAccount:
+      type: object
+      required: [name, password, acceptTermsVersion]
+      properties:
+        name: { type: string, minLength: 3, maxLength: 16, pattern: "^[A-Za-z0-9_ .-]+$" }
+        password: { type: string, minLength: 8, maxLength: 128, writeOnly: true }
+        email: { type: string, format: email, description: Optional; only for password reset. }
+        acceptTermsVersion: { type: integer }
+
+    UpdateAccount:
+      type: object
+      properties:
+        currentPassword: { type: string, writeOnly: true }
+        newPassword: { type: string, minLength: 8, maxLength: 128, writeOnly: true }
+        email: { type: [string, "null"], format: email }
+
+    Account:
+      type: object
+      required: [id, name, created]
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+        name: { type: string }
+        email: { type: [string, "null"] }
+        created: { type: string, format: date-time }
+
+    PasswordGrant:
+      type: object
+      required: [grant, name, password, clientVersion]
+      properties:
+        grant: { type: string, const: password }
+        name: { type: string }
+        password: { type: string, writeOnly: true }
+        clientVersion: { type: string }
+
+    RefreshGrant:
+      type: object
+      required: [grant, refreshToken, clientVersion]
+      properties:
+        grant: { type: string, const: refresh }
+        refreshToken: { type: string, writeOnly: true }
+        clientVersion: { type: string }
+
+    Session:
+      type: object
+      required: [accessToken, expiresIn, refreshToken, account]
+      properties:
+        accessToken: { type: string }
+        expiresIn: { type: integer, description: Seconds. }
+        refreshToken: { type: string, description: Rotates on every refresh. }
+        account: { $ref: "#/components/schemas/Account" }
+
+    Presence:
+      type: string
+      enum: [online, in_room, in_staging, in_game, away]
+
+    UserSummary:
+      type: object
+      required: [id, name, presence]
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+        name: { type: string }
+        presence: { $ref: "#/components/schemas/Presence" }
+        roomId: { $ref: "#/components/schemas/Id" }
+        gameId: { $ref: "#/components/schemas/Id" }
+
+    Room:
+      type: object
+      required: [id, name, members, passwordProtected]
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+        name: { type: string }
+        members: { type: integer }
+        passwordProtected: { type: boolean }
+        official: { type: boolean, description: A server-defined room (cannot be dissolved). }
+
+    CreateRoom:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 32 }
+        password: { type: string, maxLength: 32, writeOnly: true }
+
+    PasswordOnly:
+      type: object
+      properties:
+        password: { type: string, writeOnly: true }
+
+    ChatText:
+      type: object
+      required: [text]
+      properties:
+        text: { type: string, minLength: 1, maxLength: 256 }
+
+    Report:
+      type: object
+      required: [userId, reason]
+      properties:
+        userId: { $ref: "#/components/schemas/Id" }
+        reason: { type: string, enum: [abuse, cheating, spam, name, other] }
+        detail: { type: string, maxLength: 512 }
+
+    Identity:
+      type: object
+      description: What must match between host and joiners (MODERNIZATION_PLAN G7/G8, H7).
+      required: [build, data]
+      properties:
+        build: { type: string, description: The build's commit. }
+        data: { type: string, description: "The data identity (db, rules, AI scripts)." }
+        mods: { type: string, description: The active mod set's hash (once mod packages exist). }
+
+    GameStatus:
+      type: string
+      enum: [open, full, in_progress]
+
+    SkillLevel:
+      type: string
+      enum: [beginner, intermediate, advanced, expert]
+
+    GameSummary:
+      type: object
+      required: [id, name, host, players, maxPlayers, status, passwordProtected]
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+        name: { type: string }
+        host: { $ref: "#/components/schemas/UserSummary" }
+        players: { type: integer }
+        maxPlayers: { type: integer }
+        status: { $ref: "#/components/schemas/GameStatus" }
+        passwordProtected: { type: boolean }
+        skill: { $ref: "#/components/schemas/SkillLevel" }
+        roomId: { $ref: "#/components/schemas/Id" }
+        relayRttMs: { type: integer, description: Round trip from the host to the relay. }
+        identity: { $ref: "#/components/schemas/Identity" }
+
+    GameSettings:
+      type: object
+      description: The staging room's options (the values the game's settings tables define).
+      properties:
+        mode: { type: string, enum: [random_map, scenario, saved_game] }
+        file: { type: [string, "null"], description: The scenario or saved game's sha256. }
+        fileName: { type: [string, "null"] }
+        mapType: { type: integer }
+        mapSize: { type: integer }
+        startEpoch: { type: integer }
+        endEpoch: { type: integer }
+        resources: { type: integer }
+        variant: { type: integer }
+        difficulty: { type: integer }
+        speed: { type: integer }
+        unitLimit: { type: integer }
+        wonders: { type: integer }
+        flags:
+          type: object
+          description: Named on/off options (reveal map, lock teams, lock speed, custom civs, cheats...).
+          additionalProperties: { type: boolean }
+
+    CreateGame:
+      type: object
+      required: [name, maxPlayers, identity, settings]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 32 }
+        password: { type: string, maxLength: 32, writeOnly: true }
+        maxPlayers: { type: integer, minimum: 2, maximum: 8 }
+        skill: { $ref: "#/components/schemas/SkillLevel" }
+        roomId: { $ref: "#/components/schemas/Id" }
+        identity: { $ref: "#/components/schemas/Identity" }
+        settings: { $ref: "#/components/schemas/GameSettings" }
+
+    JoinGame:
+      type: object
+      required: [identity]
+      properties:
+        password: { type: string, writeOnly: true }
+        identity: { $ref: "#/components/schemas/Identity" }
+        observer: { type: boolean, default: false }
+
+    SlotKind:
+      type: string
+      enum: [open, closed, human, computer, observer]
+
+    Slot:
+      type: object
+      required: [index, kind]
+      properties:
+        index: { type: integer }
+        kind: { $ref: "#/components/schemas/SlotKind" }
+        user: { $ref: "#/components/schemas/UserSummary" }
+        computerDifficulty: { type: integer }
+        team: { type: integer, description: "0 = no team." }
+        color: { type: integer, description: An index into the game's player colours. }
+        civilization: { type: [string, "null"] }
+        ready: { type: boolean }
+        hasFiles: { type: boolean }
+
+    SlotPatch:
+      type: object
+      properties:
+        kind: { $ref: "#/components/schemas/SlotKind" }
+        computerDifficulty: { type: integer }
+        team: { type: integer }
+        color: { type: integer }
+        civilization: { type: [string, "null"] }
+
+    Staging:
+      type: object
+      required: [game, slots, settings, revision]
+      properties:
+        game: { $ref: "#/components/schemas/GameSummary" }
+        slots:
+          type: array
+          items: { $ref: "#/components/schemas/Slot" }
+        settings: { $ref: "#/components/schemas/GameSettings" }
+        revision: { type: integer, description: Increases with every change (events carry it too). }
+
+    ChatLine:
+      type: object
+      required: [from, text, at, scope]
+      properties:
+        from: { $ref: "#/components/schemas/UserSummary" }
+        text: { type: string }
+        at: { type: string, format: date-time }
+        scope: { type: string, enum: [room, whisper, game, team, announcement] }
+
+    Launch:
+      type: object
+      required: [gameId, ticket, relay, peer, hostPeer]
+      properties:
+        gameId: { $ref: "#/components/schemas/Id" }
+        ticket: { type: string, description: "Single use, short-lived." }
+        relay: { type: string, format: uri, description: The relay's wss:// URL. }
+        peer: { type: integer, description: This player's peer number on the relay (0 = the host). }
+        hostPeer: { type: integer, const: 0 }
+
+    Event:
+      type: object
+      required: [type]
+      discriminator:
+        propertyName: type
+      oneOf:
+        - type: object
+          required: [type, line]
+          properties:
+            type: { const: chat }
+            roomId: { $ref: "#/components/schemas/Id" }
+            gameId: { $ref: "#/components/schemas/Id" }
+            line: { $ref: "#/components/schemas/ChatLine" }
+        - type: object
+          required: [type, user]
+          properties:
+            type: { const: presence }
+            user: { $ref: "#/components/schemas/UserSummary" }
+        - type: object
+          required: [type, room]
+          properties:
+            type: { const: room_updated }
+            room: { $ref: "#/components/schemas/Room" }
+        - type: object
+          required: [type, roomId]
+          properties:
+            type: { const: room_removed }
+            roomId: { $ref: "#/components/schemas/Id" }
+        - type: object
+          required: [type, game]
+          properties:
+            type: { const: game_listed }
+            game: { $ref: "#/components/schemas/GameSummary" }
+        - type: object
+          required: [type, gameId]
+          properties:
+            type: { const: game_unlisted }
+            gameId: { $ref: "#/components/schemas/Id" }
+        - type: object
+          required: [type, staging]
+          properties:
+            type: { const: staging }
+            staging: { $ref: "#/components/schemas/Staging" }
+        - type: object
+          required: [type, gameId, reason]
+          properties:
+            type: { const: removed_from_game }
+            gameId: { $ref: "#/components/schemas/Id" }
+            reason: { type: string, enum: [kicked, banned, dissolved, host_left] }
+        - type: object
+          required: [type, launch]
+          properties:
+            type: { const: launch }
+            launch: { $ref: "#/components/schemas/Launch" }
+        - type: object
+          required: [type, text]
+          properties:
+            type: { const: announcement }
+            text: { type: string }
+        - type: object
+          required: [type]
+          properties:
+            type: { const: session_ended }
+            reason: { type: string, enum: [signed_in_elsewhere, banned, server_shutdown] }

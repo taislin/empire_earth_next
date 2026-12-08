@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use crate::ge::viewport::GeViewport;
-use ee_base::math::types::{Ge3DPoint, GeBoundingBox, GeTransformation, GeVector};
+use ee_base::math::types::{Ge3DPoint, GeTransformation};
 
 /// `GEColor`: red, green, blue.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -175,8 +175,6 @@ pub enum EeGeRastOp {
     TextSetLocation,
     /// The owner's `ActivateRasterizer()`.
     ActivateRasterizer,
-    /// `new GEFontBitmap(owner, (GEFont*)a, b)`.
-    FontBitmapNew,
     /// `obj->Dereference()` (a surface).
     SurfaceDereference,
     /// `obj->Dereference()` (a texture: GETexture's own).
@@ -187,10 +185,6 @@ pub enum EeGeRastOp {
     ModelBoundingRadius,
     /// `obj->GetGraphicsBoundingRadius()`, as its bits.
     ModelGraphicsRadius,
-    /// `*(GEBoundingBox*)a = obj->GetGraphicsBoundingBox()`.
-    ModelGraphicsBox,
-    /// `obj->SetClipToPlane(a, b != 0)`.
-    ModelSetClip,
     /// `*(GETransformation*)b = obj->GetInternalTransform(a)`.
     ModelInternalTransform,
     /// `obj->GetScale()` (a placed model), as its bits.
@@ -261,14 +255,6 @@ pub enum EeGeRastState {
     ZCompare,
 }
 
-/// `GEModel::SetClipToPlane`'s planes.
-const RAST_CLIP_FRONT: isize = 0;
-const RAST_CLIP_REAR: isize = 1;
-const RAST_CLIP_TOP: isize = 2;
-const RAST_CLIP_BOTTOM: isize = 3;
-const RAST_CLIP_LEFT: isize = 4;
-const RAST_CLIP_RIGHT: isize = 5;
-
 /// `kTextAlignLeft`.
 const TEXT_ALIGN_LEFT: isize = 0;
 /// `kCullCCW`.
@@ -319,11 +305,6 @@ fn orthographic_x(v: &GeViewport, p: Ge3DPoint) -> f32 {
     p.x * v.orthographic_scale
 }
 
-/// `GEVector::Scale(s, out)`.
-fn scaled(v: GeVector, s: f32) -> GeVector {
-    GeVector { x: s * v.x, y: s * v.y, z: s * v.z }
-}
-
 /// The width in pixels of a sphere of `radius` around the camera point `camera` (the end of both `GetPixelSize`s).
 fn pixel_width(v: &GeViewport, mut camera: Ge3DPoint, radius: f32, orthographic: bool) -> f32 {
     let x = camera.x;
@@ -356,13 +337,12 @@ fn pixel_width(v: &GeViewport, mut camera: Ge3DPoint, radius: f32, orthographic:
 /// # Safety
 /// The operation's objects and arguments are as `EeGeRastOp` describes.
 unsafe fn direct_op(owner: usize, op: EeGeRastOp, obj: usize, a: isize, b: isize) -> Option<isize> {
+    let _ = owner;
     if cfg!(test) {
         return None;
     }
     use crate::ge::cppobj;
-    use crate::ge::modobj::{
-        ee_ge_mod_get, ee_ge_mod_ptr, ee_ge_mod_set_clip, EeGeModPtr, EeGeModVal, EeGeModel, PlacedModel,
-    };
+    use crate::ge::modobj::{ee_ge_mod_get, ee_ge_mod_ptr, EeGeModPtr, EeGeModVal, EeGeModel, PlacedModel};
     use crate::ge::smallobj::{
         ee_ge_text_color, ee_ge_text_location, ee_ge_text_set_alignment, ee_ge_text_set_font,
         ee_ge_text_set_transparent, EeGeText,
@@ -422,10 +402,6 @@ unsafe fn direct_op(owner: usize, op: EeGeRastOp, obj: usize, a: isize, b: isize
                 0
             }
         }
-        EeGeRastOp::FontBitmapNew => {
-            cppobj::made::font_bitmap_make(owner as *mut c_void, a as *mut c_void, b as u32);
-            0
-        }
         EeGeRastOp::TextSetAlignment => {
             ee_ge_text_set_alignment(text(), a as u32);
             0
@@ -459,14 +435,6 @@ unsafe fn direct_op(owner: usize, op: EeGeRastOp, obj: usize, a: isize, b: isize
         EeGeRastOp::ModelGraphicsRadius => {
             let frame = ee_ge_mod_get(model(), EeGeModVal::CurrentFrame) as u32 as usize;
             (*ptr(EeGeModPtr::BoundingRadii).cast::<f32>().add(frame)).to_bits() as isize
-        }
-        EeGeRastOp::ModelGraphicsBox => {
-            *(a as *mut GeBoundingBox) = *ptr(EeGeModPtr::GraphicsBoundingBox).cast::<GeBoundingBox>();
-            0
-        }
-        EeGeRastOp::ModelSetClip => {
-            ee_ge_mod_set_clip(&mut *model(), a as u32, b != 0);
-            0
         }
         EeGeRastOp::ModelInternalTransform => {
             *(b as *mut GeTransformation) =
@@ -678,91 +646,6 @@ impl EeGeRasterizer {
         pixel_width(v, camera, radius, orthographic)
     }
 
-    /// `IsOrthographicModelVisible`: the model's box in camera space against the clipping distances and the
-    /// orthographic rectangle, plane by plane; each plane crossed is set on the model as a clip plane.
-    ///
-    /// # Safety
-    /// `model` is a C++ model.
-    pub unsafe fn orthographic_visible(&self, model: usize, v: &GeViewport, t: &GeTransformation) -> (bool, bool) {
-        let front = v.front_clipping_distance;
-        let rear = v.rear_clipping_distance;
-        let camera = v.camera_inverse.compose(t);
-        let mut source = GeBoundingBox::default();
-        self.op(EeGeRastOp::ModelGraphicsBox, model, std::ptr::from_mut(&mut source) as isize, 0);
-        let b = source.transform(&camera);
-        let rect = v.orthographic_rectangle;
-        let y_clip = -v.y_clipping_plane;
-        let top = rect.top * y_clip;
-        let bottom = rect.bottom * y_clip;
-        let (lo, hi) = (b.bottom_left_front, b.top_right_back);
-        // (low, high, minimum, maximum, the planes at each end) in the original's order: y, x, z
-        let tests = [
-            (lo.y, hi.y, front, rear, RAST_CLIP_FRONT, RAST_CLIP_REAR),
-            (lo.x, hi.x, rect.left, rect.right, RAST_CLIP_LEFT, RAST_CLIP_RIGHT),
-            (lo.z, hi.z, bottom, top, RAST_CLIP_BOTTOM, RAST_CLIP_TOP),
-        ];
-        let mut clipped = false;
-        for (low, high, minimum, maximum, min_plane, max_plane) in tests {
-            if !(high >= minimum) {
-                return (false, clipped);
-            }
-            let crosses = !(low >= minimum);
-            self.op(EeGeRastOp::ModelSetClip, model, min_plane, crosses as isize);
-            clipped |= crosses;
-            if !(low <= maximum) {
-                return (false, clipped);
-            }
-            let crosses = !(high <= maximum);
-            self.op(EeGeRastOp::ModelSetClip, model, max_plane, crosses as isize);
-            clipped |= crosses;
-        }
-        (true, clipped)
-    }
-
-    /// `IsPerspectiveModelVisible`: the model's sphere against the clipping distances and the four side planes;
-    /// when visible, each plane the sphere crosses is set on the model as a clip plane.
-    ///
-    /// # Safety
-    /// `model` is a C++ model.
-    pub unsafe fn perspective_visible(
-        &self,
-        model: usize,
-        scale: f32,
-        v: &GeViewport,
-        t: &GeTransformation,
-    ) -> (bool, bool) {
-        let planes = [v.left_plane, v.right_plane, v.top_plane, v.bottom_plane];
-        let mut normals = planes.map(|plane| plane.normal);
-        let center = self.camera_center(model, v, t);
-        let radius = self.float(EeGeRastOp::ModelGraphicsRadius, model, 0) * scale;
-        for n in &mut normals {
-            *n = scaled(*n, radius);
-        }
-        if !(center.y + radius >= v.front_clipping_distance) || !(center.y - radius <= v.rear_clipping_distance) {
-            return (false, false);
-        }
-        for (plane, n) in planes.iter().zip(&normals) {
-            let point = Ge3DPoint { x: center.x + n.x, y: center.y + n.y, z: center.z + n.z };
-            if !plane.is_point_on_or_above(point) {
-                return (false, false);
-            }
-        }
-        let mut count = 0u32;
-        let mut clip = |plane: isize, crosses: bool| {
-            self.op(EeGeRastOp::ModelSetClip, model, plane, crosses as isize);
-            count += crosses as u32;
-        };
-        clip(RAST_CLIP_FRONT, center.y - radius < v.front_clipping_distance);
-        clip(RAST_CLIP_REAR, center.y + radius > v.rear_clipping_distance);
-        for ((plane, n), id) in
-            planes.iter().zip(&normals).zip([RAST_CLIP_LEFT, RAST_CLIP_RIGHT, RAST_CLIP_TOP, RAST_CLIP_BOTTOM])
-        {
-            let point = Ge3DPoint { x: center.x - n.x, y: center.y - n.y, z: center.z - n.z };
-            clip(id, plane.is_point_on_or_below(point));
-        }
-        (true, count != 0)
-    }
-
     /// `SetAmbientColor` / `SetAmbientIntensity`: the computed colour is the colour times the intensity.
     fn compute_ambient(&mut self) {
         let (c, i) = (self.ambient_color, self.ambient_intensity);
@@ -804,14 +687,6 @@ pub unsafe fn ee_ge_rast_new_drawing(
 pub unsafe fn ee_ge_rast_add_screen(p: *mut EeGeRasterizer, screen: *mut c_void) {
     let record = Box::into_raw(Box::new(EeGeRastScreen::new(screen)));
     rs(p).screens.push(record);
-}
-
-/// `CreateFontBitmap(inFont, inScreen)`: a font bitmap (it registers itself).
-///
-/// # Safety
-/// `p` is live; `font` is a C++ font.
-pub unsafe fn ee_ge_rast_create_font_bitmap(p: *mut EeGeRasterizer, font: *mut c_void, screen: u32) {
-    (&*p).op(EeGeRastOp::FontBitmapNew, 0, font as isize, screen as isize);
 }
 
 /// `GetScreenState(inScreen)`: the screen's record (`GERScreenState`'s layout), NULL past the screens.
@@ -984,22 +859,6 @@ pub unsafe fn ee_ge_rast_set_viewport(p: *mut EeGeRasterizer, screen: u32, viewp
     (*(&*p).screen(screen)).viewport = *viewport;
 }
 
-/// `GetPixelSize(inModel, inViewport, inTransformation, inScale, inOrthographic)`.
-///
-/// # Safety
-/// `p` is live; `model` is a C++ model; the pointers are valid.
-pub unsafe fn ee_ge_rast_pixel_size(
-    p: *mut EeGeRasterizer,
-    model: *mut c_void,
-    viewport: *const GeViewport,
-    transformation: *const GeTransformation,
-    scale: f32,
-    orthographic: bool,
-) -> f32 {
-    let (v, t) = (*viewport, *transformation);
-    (&*p).pixel_size(model as usize, &v, &t, scale, orthographic)
-}
-
 /// `GetPixelSize(inModel, inViewport, inOrthographic)` of a placed model.
 ///
 /// # Safety
@@ -1012,31 +871,6 @@ pub unsafe fn ee_ge_rast_placed_pixel_size(
 ) -> f32 {
     let v = *viewport;
     (&*p).placed_pixel_size(placed as usize, &v, orthographic)
-}
-
-/// `IsPerspectiveModelVisible` (`orthographic` false, `scale` used) or `IsOrthographicModelVisible`.
-///
-/// # Safety
-/// `p` is live; `model` is a C++ model; the pointers are valid.
-#[allow(clippy::too_many_arguments)]
-pub unsafe fn ee_ge_rast_model_visible(
-    p: *mut EeGeRasterizer,
-    model: *mut c_void,
-    scale: f32,
-    viewport: *const GeViewport,
-    transformation: *const GeTransformation,
-    orthographic: bool,
-    out_visible: *mut bool,
-    out_clipped: *mut bool,
-) {
-    let (v, t) = (*viewport, *transformation);
-    let (visible, clipped) = if orthographic {
-        (&*p).orthographic_visible(model as usize, &v, &t)
-    } else {
-        (&*p).perspective_visible(model as usize, scale, &v, &t)
-    };
-    *out_visible = visible;
-    *out_clipped = clipped;
 }
 
 /// `GERasterizer::GetActiveRasterizer()`.

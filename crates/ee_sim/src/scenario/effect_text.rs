@@ -104,10 +104,7 @@ pub fn compose(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: [i64; 6]) 
     };
     // the context effect's numbers, read at once
     let effect = |w: &mut dyn FnMut(u32, &[i64]) -> i64| -> EeScenarioEffectFields {
-        let e =
-            core::ptr::with_exposed_provenance::<EeScenarioEffectFields>(w(EE_SCENARIO_WY_EFFECT_FIELDS, &[]) as usize);
-        // SAFETY: the run's live effect record, copied before the next C++ call
-        unsafe { *e }
+        *crate::scenario::elements::of_handle::<EeScenarioEffectFields>(w(EE_SCENARIO_WY_EFFECT_FIELDS, &[]) as usize)
     };
     Some(match op {
         EE_SCENARIO_WORLD_FLARE => {
@@ -201,12 +198,11 @@ pub fn compose(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: [i64; 6]) 
         EE_SCENARIO_WORLD_ADD_PENDING_PLAYER => {
             let copy = w(EE_SCENARIO_WK_EFFECT_NEW, &[]);
             w(EE_SCENARIO_RX_EFFECT_COPY, &[copy]);
-            let f = core::ptr::with_exposed_provenance_mut::<EeScenarioEffectFields>(w(
+            let f = crate::scenario::elements::of_handle::<EeScenarioEffectFields>(w(
                 EE_SCENARIO_WK_EFFECT_FIELDS,
                 &[copy],
             ) as usize);
-            // SAFETY: the copy's record, written before the next C++ call
-            unsafe { (*f).mPlayer = a[0] as u32 };
+            f.mPlayer = a[0] as u32;
             w(EE_SCENARIO_WK_EFFECT_ADD, &[copy]);
             w(EE_SCENARIO_WK_EFFECT_FREE, &[copy]);
             0

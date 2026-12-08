@@ -158,30 +158,15 @@ fn a_frame_references_its_textures_and_the_next_releases_them() {
         let refs: Vec<String> = take_log().into_iter().filter(|l| l.starts_with("ref")).collect();
         let materials = ee_ge_tm_get(p, EeGeTmVal::TerrainMaterialCount);
         assert!(materials > 0 && ee_ge_tm_get(p, EeGeTmVal::NumVisibleTiles) > 0);
-        assert_eq!(refs.len() as u32, obj(p).terrain_materials.iter().filter(|m| m.texture != 0).count() as u32);
-        // every material's two index lists hold its polygon count plus two NULLs
-        for k in 0..materials {
-            let mut view = std::mem::zeroed::<EeGeTmMaterialView>();
-            ee_ge_tm_material(p, false, k, &mut view);
-            assert_eq!(view.indices_length, view.polygon_count + 2);
-            assert_eq!(view.strips_length, view.polygon_count + 2);
-            assert!((0..view.strips_length).all(|i| (*view.strips.add(i)).is_null()));
-        }
+        assert_eq!(refs.len() as u32, obj(p).terrain_materials.iter().filter(|&&t| t != 0).count() as u32);
         // the map: one entry per texture, in address order, at its first index
-        let mut textures = vec![std::ptr::null_mut(); materials as usize];
-        let mut indices = vec![0; materials as usize];
-        let n = ee_ge_tm_material_map(p, textures.as_mut_ptr(), indices.as_mut_ptr(), materials as usize);
-        assert!(n >= 1 && textures[..n].windows(2).all(|w| (w[0] as usize) < (w[1] as usize)));
-        // skirt vertices start black, visible and clipped everywhere
-        for i in 0..ee_ge_tm_get(p, EeGeTmVal::EdgeVertexCount) as usize {
-            let e = &**ee_ge_tm_edge_vertices(p, false).add(i);
-            assert_eq!((e.color, e.visibility, e.clip_flags), ([0.0; 3], 1.0, 0x3f));
-        }
+        let entries = obj(p).material_map_in_order();
+        assert!(!entries.is_empty() && entries.windows(2).all(|w| w[0].0 < w[1].0));
         // the fog of war writes the visible vertices' visibility
         obj(p).update_fog_of_war(&terrain, true);
-        assert!(obj(p).a.terrain_vertices.iter().flatten().any(|v| v.visibility == 1.0));
+        assert!(obj(p).a.terrain_visibility.iter().flatten().any(|&v| v == 1.0));
         // the next frame releases each texture of the map once (not the untextured material's NULL)
-        let n = textures[..n].iter().filter(|t| !t.is_null()).count();
+        let n = entries.iter().filter(|&&(t, _)| t != 0).count();
         crate::ge::tmobj::EeGeTerrainMesh::update_visible_terrain(p, &terrain, &v, false);
         let derefs = take_log().into_iter().filter(|l| l.starts_with("deref")).count();
         assert_eq!(derefs, n);
@@ -200,7 +185,7 @@ fn the_water_animation_steps_by_whole_periods() {
         ee_ge_tm_register_texture_set(&mut *p, 0x1211 as *mut c_void);
         terrain.register_color_set(&[1]);
         crate::ge::tmobj::EeGeTerrainMesh::set_global_water_state(p, &mut terrain, 0, 0, 100, 1.0);
-        obj(p).water_materials = vec![Material::of(0), Material::of(0)];
+        obj(p).water_materials = vec![0, 0];
         WATER_LAST_TIME.store(1000, Ordering::Relaxed);
         CLOCK.with(|c| *c.borrow_mut() = 1099);
         crate::ge::tmobj::EeGeTerrainMesh::update_water_animation(p);
@@ -210,8 +195,32 @@ fn the_water_animation_steps_by_whole_periods() {
         assert_eq!(obj(p).water_animation_frame, 1, "three periods over two frames");
         assert_eq!(WATER_LAST_TIME.load(Ordering::Relaxed), 1300);
         // each material shows frame (frame + i) % 2 of the set's second column
-        assert_eq!(obj(p).water_materials[0].texture, 111);
+        assert_eq!(obj(p).water_materials[0], 111);
         assert_eq!(obj(p).water_animation[1], 101);
+        CLOCK.with(|c| *c.borrow_mut() = 5000);
+        crate::ge::tmobj::EeGeTerrainMesh::destroy(p);
+    }
+}
+
+#[test]
+fn a_restarted_water_animation_runs_from_time_and_frame_zero() {
+    let _lock = WATER_CLOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (p, mut terrain) = mesh(2, 2);
+    // SAFETY: `p` is live
+    unsafe {
+        ee_ge_tm_register_texture_set(&mut *p, 0x1211 as *mut c_void);
+        terrain.register_color_set(&[1]);
+        crate::ge::tmobj::EeGeTerrainMesh::set_global_water_state(p, &mut terrain, 0, 0, 100, 1.0);
+        obj(p).water_materials = vec![0, 0];
+        // a history: the shared clock at 1050 and this mesh's frame at 1
+        WATER_LAST_TIME.store(1050, Ordering::Relaxed);
+        obj(p).water_animation_frame = 1;
+        crate::ge::tmobj::EeGeTerrainMesh::restart_water_animation();
+        CLOCK.with(|c| *c.borrow_mut() = 1350);
+        crate::ge::tmobj::EeGeTerrainMesh::update_water_animation(p);
+        // 13 periods from 0 over two frames, whatever came before
+        assert_eq!(obj(p).water_animation_frame, 1);
+        assert_eq!(WATER_LAST_TIME.load(Ordering::Relaxed), 1300);
         CLOCK.with(|c| *c.borrow_mut() = 5000);
         crate::ge::tmobj::EeGeTerrainMesh::destroy(p);
     }

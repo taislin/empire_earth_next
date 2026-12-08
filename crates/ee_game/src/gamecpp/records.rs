@@ -33,6 +33,16 @@ pub(crate) fn at_head_mut<'a, T>(object: P, offset: usize) -> &'a mut T {
     unsafe { &mut *at_head(object, offset) }
 }
 
+/// Borrows a live typed raw pointer as `&mut T` (type inferred from `ptr`).
+pub(crate) fn ref_mut<'a, T>(ptr: *mut T) -> &'a mut T {
+    at_head_mut(ptr as P, 0)
+}
+
+/// Borrows a live typed raw pointer as `&T` (type inferred from `ptr`).
+pub(crate) fn ref_of<'a, T>(ptr: *const T) -> &'a T {
+    at_head_mut(ptr as P, 0)
+}
+
 /// Acquires a `WorldRead` token on a thread that already holds the world lock (or on the simulation thread).
 pub(crate) fn world_read() -> ee_sim::world::WorldRead {
     // SAFETY: `ee_game` callers run on the simulation thread or on the UI thread under the world read/write lock.
@@ -109,6 +119,11 @@ pub fn uc_mut<'a>(uc: P) -> &'a mut EeUnitsUnitClassFields {
 /// A player's `RTSPlayer` record.
 pub fn pl_rts_mut<'a>(pl: P) -> &'a mut EeUnitsRtsPlayerFields {
     at_head_mut(pl, core::mem::offset_of!(Player, rts))
+}
+
+/// A player's saved members (mutable).
+pub fn pl_saved_mut<'a>(pl: P) -> &'a mut EeUnitsPlayerSaved {
+    at_head_mut(pl, core::mem::offset_of!(Player, saved))
 }
 
 /// A player's other plain members.
@@ -245,18 +260,18 @@ pub fn ghost_fields(g: P) -> *mut EeUnitsGhostFields {
 ///
 /// # Safety
 /// `c` is a live computer `Player`.
-pub unsafe fn cp_fields(c: P) -> *mut ee_sim::cp::fields::EeCpFields {
-    // SAFETY: `c` is a live computer `Player` allocated with `computer: Some(...)`
-    unsafe {
-        let player = &mut *at_head::<Player>(c, 0);
-        &mut player.computer.as_deref_mut().expect("cp_fields: player is not a computer player").fields
-    }
+pub fn cp_fields(c: P) -> *mut ee_sim::cp::fields::EeCpFields {
+    cp_fields_mut(c)
+}
+
+/// Computer player `c`'s record (`EeCpFields`), mutable.
+pub fn cp_fields_mut<'a>(c: P) -> &'a mut ee_sim::cp::fields::EeCpFields {
+    &mut at_head_mut::<Player>(c, 0).computer.as_deref_mut().expect("cp_fields: player is not a computer player").fields
 }
 
 /// The record of a live `UIEvent*` (`ee_ui::eventobj::EeUiEventFields`).
 pub fn ui_event<'a>(event: P) -> &'a mut ee_ui::eventobj::EeUiEventFields {
-    // SAFETY: the caller's live `UIEvent*`
-    unsafe { &mut *ee_ui::eventobj::fields_of(event as *mut core::ffi::c_void) }
+    at_head_mut(ee_ui::eventobj::fields_of(event as *mut core::ffi::c_void) as P, 0)
 }
 
 /// Player `index`'s computer player (`gWorld.mPlayers[index]->mComputerPlayer`; 0 for none).
@@ -265,7 +280,12 @@ pub fn world_computer(index: usize) -> P {
     let t = world_read();
     ee_sim::world::view::WorldView::global(&t).and_then(|w| w.player(index)).map_or(0, |pl| {
         // SAFETY: the live player's pointer member
-        unsafe { (*ee_sim::world::player_fields::objects_of(pl.handle())).mComputerPlayer.raw() }
+        at_head_mut::<ee_sim::units::player_objects::EeUnitsPlayerObjects>(
+            ee_sim::world::player_fields::objects_of(pl.handle()) as P,
+            0,
+        )
+        .mComputerPlayer
+        .raw()
     })
 }
 
@@ -463,7 +483,7 @@ pub fn unit_next(u: P) -> P {
 fn tile_link(u: P, which: usize) -> P {
     let node = ee_sim::ids::TileNodeHandle::opt_raw(rts(u).mTileNode) as *const P;
     // SAFETY: a chained unit's live node (RTSUnitLink: mNext, mPrev)
-    unsafe { *node.add(which) }
+    *at_head_mut::<P>(node as P, which * core::mem::size_of::<P>())
 }
 
 /// `static_cast<EEUnit*>(unit->mTileNode->mNext)`
@@ -696,21 +716,18 @@ mod tests {
     #[test]
     fn the_records_are_the_object_plus_the_struct_offsets() {
         let o: P = 0x1000;
-        // SAFETY: only the addresses are computed, nothing is read
-        unsafe {
-            // a unit's records are at `Unit`'s field offsets
-            assert_eq!(un_rts(o) as P, 0x1000 + core::mem::offset_of!(Unit, rts));
-            assert_eq!(un_fields(o) as P, 0x1000 + core::mem::offset_of!(Unit, unit));
-            assert_eq!(cx_fields(o) as P, 0x1000 + core::mem::offset_of!(Unit, complex));
-            assert_eq!(uc_fields(o) as P, 0x1000 + std::mem::offset_of!(ee_sim::world::UnitClass, fields));
-            assert_eq!(pl_rts(o) as P, 0x1000 + std::mem::offset_of!(Player, rts));
-            assert_eq!(pl_fields(o) as P, 0x1000 + std::mem::offset_of!(Player, fields));
-            let mut cp_player = Player::new_computer();
-            let cp_addr = &mut cp_player as *mut Player as P;
-            let expected_cp = &mut cp_player.computer_mut().unwrap().fields as *mut _ as P;
-            assert_eq!(cp_fields(cp_addr) as P, expected_cp);
-            assert_eq!(ghost_fields(o) as P, 0x1000);
-        }
+        // a unit's records are at `Unit`'s field offsets
+        assert_eq!(un_rts(o) as P, 0x1000 + core::mem::offset_of!(Unit, rts));
+        assert_eq!(un_fields(o) as P, 0x1000 + core::mem::offset_of!(Unit, unit));
+        assert_eq!(cx_fields(o) as P, 0x1000 + core::mem::offset_of!(Unit, complex));
+        assert_eq!(uc_fields(o) as P, 0x1000 + std::mem::offset_of!(ee_sim::world::UnitClass, fields));
+        assert_eq!(pl_rts(o) as P, 0x1000 + std::mem::offset_of!(Player, rts));
+        assert_eq!(pl_fields(o) as P, 0x1000 + std::mem::offset_of!(Player, fields));
+        let mut cp_player = Player::new_computer();
+        let cp_addr = &mut cp_player as *mut Player as P;
+        let expected_cp = &mut cp_player.computer_mut().unwrap().fields as *mut _ as P;
+        assert_eq!(cp_fields(cp_addr) as P, expected_cp);
+        assert_eq!(ghost_fields(o) as P, 0x1000);
     }
 
     #[test]
@@ -733,14 +750,12 @@ pub mod dop {
     use ee_sim::units::obj_fields::{EeUnitsComplexDopFields, EeUnitsDopFields};
 
     fn fields(d: P) -> &'static EeUnitsDopFields {
-        // SAFETY: the callers' live doppelganger
-        unsafe { &*EeUnitsDopFields::of(d as u64) }
+        super::at_head_mut(EeUnitsDopFields::of(d as u64) as P, 0)
     }
 
     /// The complex doppelganger's record (`GetComplexDoppelganger()`), None for a simple one.
     fn complex(d: P) -> Option<&'static EeUnitsComplexDopFields> {
-        // SAFETY: as above; the kind tag says the second record is there
-        fields(d).mIsComplex.then(|| unsafe { &*EeUnitsComplexDopFields::of(d as u64) })
+        fields(d).mIsComplex.then(|| &*super::at_head_mut(EeUnitsComplexDopFields::of(d as u64) as P, 0))
     }
 
     /// `mUnit`

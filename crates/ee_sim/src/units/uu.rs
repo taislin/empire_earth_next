@@ -148,8 +148,7 @@ macro_rules! class_flag {
 
 impl UuClassView {
     fn fields(&self) -> &EeUnitsUnitClassFields {
-        // SAFETY: the host's record of a live class (the db's classes live for the game)
-        unsafe { &*self.0 }
+        crate::world::view::Record::<EeUnitsUnitClassFields>::at_offset(self.0 as usize, 0).get()
     }
     class_field!(unit_type, mUnitType, u32);
     class_field!(category, mCategory, u32);
@@ -197,8 +196,7 @@ impl UuView {
         UuClassView(self.0.class_fields, self.0.class_obj)
     }
     fn rts(&self) -> &EeUnitsRtsUnitFields {
-        // SAFETY: the host's records of a live unit
-        unsafe { &*self.0.rts }
+        crate::world::view::Record::<EeUnitsRtsUnitFields>::at_offset(self.0.rts as usize, 0).get()
     }
     pub fn id(&self) -> u32 {
         self.rts().mUnitID as u32
@@ -213,8 +211,7 @@ impl UuView {
         self.rts().mIsValid
     }
     fn unit_fields(&self) -> &EeUnitsUnitFields {
-        // SAFETY: the host's records of a live unit
-        unsafe { &*self.0.unit }
+        crate::world::view::Record::<EeUnitsUnitFields>::at_offset(self.0.unit as usize, 0).get()
     }
     pub fn hit_points(&self) -> i32 {
         self.unit_fields().mHitPoints as i32
@@ -230,8 +227,7 @@ impl UuView {
     }
     /// the complex unit's fields (the caller checked `has_complex`)
     fn cx(&self) -> &EeUnitsComplexUnitFields {
-        // SAFETY: a non-null record of a live complex unit; the reference ends with the read that takes it
-        unsafe { &*self.0.cx }
+        crate::world::view::Record::<EeUnitsComplexUnitFields>::at_offset(self.0.cx as usize, 0).get()
     }
     pub fn garrison_count(&self) -> i32 {
         if self.has_complex() {

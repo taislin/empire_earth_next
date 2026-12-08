@@ -279,15 +279,11 @@ impl TimerHost for PlatTimers {
     fn milliseconds(&self) -> u32 {
         plat::PlatTimeMilliseconds()
     }
-    #[allow(clippy::not_unsafe_ptr_arg_deref)]
     fn start_callback(&self, interval: u32, periodic: bool, user: *mut c_void) -> u32 {
-        // SAFETY: the procedure takes the timer the C++ owner keeps alive until it stops the timer
-        unsafe { plat::PlatTimerStartCallback(interval, periodic as c_int, Some(ee_time_timer_proc), user) }
+        plat::start_callback(interval, periodic, Some(ee_time_timer_proc), user)
     }
-    #[allow(clippy::not_unsafe_ptr_arg_deref)]
     fn start_event(&self, interval: u32, periodic: bool, event: *mut c_void) -> u32 {
-        // SAFETY: a live event of the Thread System (or NULL, which the platform refuses)
-        unsafe { plat::PlatTimerStartEvent(interval, periodic as c_int, event) }
+        plat::start_event(interval, periodic, event)
     }
     fn stop(&self, id: u32) -> bool {
         plat::PlatTimerStop(id) != 0
@@ -443,12 +439,15 @@ impl EeTimeTimer {
     }
 }
 
-/// The system timer's procedure (the original's `TMTimer::TimerCallback`): `user` is the timer.
-///
-/// # Safety
-/// `user` is a live [`EeTimeTimer`].
-unsafe fn ee_time_timer_proc(user: *mut c_void) {
-    (*user.cast::<EeTimeTimer>()).fire(&PlatTimers)
+/// The system timer's procedure (the original's `TMTimer::TimerCallback`): `user` is the timer's address.
+fn ee_time_timer_proc(user: *mut c_void) {
+    let timer = {
+        let slots = TIMERS.lock().unwrap_or_else(|e| e.into_inner());
+        slots.iter().flatten().find(|t| std::ptr::eq(Arc::as_ptr(t), user.cast::<EeTimeTimer>())).cloned()
+    };
+    if let Some(t) = timer {
+        t.fire(&PlatTimers);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------

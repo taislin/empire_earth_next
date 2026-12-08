@@ -223,19 +223,15 @@ fn record() -> EeHerdFields {
         mID: 0,
         mBreeds: false,
         mIsActive: false,
-        mLists: new_lists(),
+        mLists: EeHerdLists::default(),
     }
 }
 
 fn units_of(f: &EeHerdFields) -> Vec<u32> {
-    // SAFETY: the test's record
-    unsafe { (*f.mLists).units.to_vec() }
+    f.mLists.units.to_vec()
 }
 
-fn free(f: &EeHerdFields) {
-    // SAFETY: the test's record, dropped once
-    unsafe { free_lists(f.mLists) };
-}
+fn free(_f: &EeHerdFields) {}
 
 /// A herd of the given units made by the constructor (draws at their minimum unless scripted).
 fn herd_of(w: &mut World, units: &[u64]) -> EeHerdFields {

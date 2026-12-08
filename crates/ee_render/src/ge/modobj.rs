@@ -257,6 +257,8 @@ pub struct EeGeModel {
     lod_count: u32,
     /// `mClipToPlane` (unset by the original's constructors: false here).
     clip: [bool; 6],
+    /// Generational handle in `World::collision` (NULL for procedural / unloaded models).
+    collision_id: ee_sim::geom::collision::CollisionModelId,
 }
 
 /// Every access to an object is one short statement: a host call may come back in and use it.
@@ -554,6 +556,7 @@ impl EeGeModel {
             tag_count: 0,
             lod_count: 1,
             clip: [false; 6],
+            collision_id: ee_sim::geom::collision::CollisionModelId::NULL,
         }
     }
 
@@ -602,6 +605,20 @@ impl EeGeModel {
     /// `p` is live; it is freed.
     pub unsafe fn destroy(p: *mut Self) {
         let mut m = Box::from_raw(p);
+        if !m.collision_id.is_null() {
+            let cid = m.collision_id;
+            ee_sim::world::game_hooks::with_world_mut(|w| {
+                w.collision_mut().remove(cid);
+            });
+            m.collision_id = ee_sim::geom::collision::CollisionModelId::NULL;
+        }
+        #[cfg(not(test))]
+        {
+            let handle = m.owner as u64;
+            crate::gx::ffi::with_active_renderer(|r| {
+                r.unregister_model_handle(handle);
+            });
+        }
         for i in 0..m.frame_count {
             if !m.is_shared(i) {
                 let array = at(&m.vertices, i);
@@ -886,6 +903,35 @@ impl EeGeModel {
             let object = &mut *self.obj(created);
             object.parent = self.owner;
             object.store_loaded(sub, shared);
+        }
+        let mut sub_ids = Vec::with_capacity(self.sub_count as usize);
+        if let Some(subs) = self.subs.as_ref() {
+            for &sub in subs {
+                let id = if sub != 0 {
+                    (*self.obj(sub)).collision_id
+                } else {
+                    ee_sim::geom::collision::CollisionModelId::NULL
+                };
+                sub_ids.push(id);
+            }
+        }
+        if let Some(collision) =
+            crate::openformats::find::cem_to_collision_model(model, shared, self.parent != 0, sub_ids)
+        {
+            let old = self.collision_id;
+            self.collision_id = ee_sim::world::game_hooks::with_world_mut(|w| {
+                if !old.is_null() {
+                    w.collision_mut().remove(old);
+                }
+                w.collision_mut().insert(collision)
+            });
+        }
+        #[cfg(not(test))]
+        if self.parent == 0 {
+            let handle = self.owner as u64;
+            crate::gx::ffi::with_active_renderer(|r| {
+                r.register_cem_model(handle, model, shared);
+            });
         }
         model.result
     }
@@ -1310,36 +1356,6 @@ impl EeGeModel {
 
 // ---- the C++ forwarders' entry points
 
-/// The physical walks' triangle (`EeGePhysicalModels::triangle`, physical_walk.rs): the three corners of polygon
-/// `polygon` of LOD `lod`'s array at frame `frame`'s vertices, each index plus the material's first vertex
-/// `vertex_start` (`unsigned long` arithmetic), as `GetVertexArray(frame)->GetPoint(GetPolygonArray(lod)->
-/// GetVertexIndex1..3(polygon) + vertex_start)` read them.
-///
-/// # Safety
-/// `model` is a live C++ `GEModel*` with arrays at `frame` and `lod`; `out` holds three points.
-#[allow(clippy::unnecessary_cast)] // c_ulong is u64 on LP64
-pub unsafe fn ee_ge_mod_triangle(
-    model: *const c_void,
-    frame: u32,
-    lod: u32,
-    polygon: u32,
-    vertex_start: u32,
-    out: *mut Ge3DPoint,
-) {
-    use crate::ge::vertarr::{ee_ge_pa_index, ee_ge_va_get, EeGePolygonArray, EeGeVaField, EeGeVertexArray};
-    let m = &*cppobj::counted::<EeGeModel>(model as usize);
-    let vertices = m.vertices.as_ref().expect("a model's vertex arrays")[frame as usize];
-    let polygons = m.polygons.as_ref().expect("a model's polygon arrays")[lod as usize];
-    let v = &*(*(vertices as *const cppobj::CppArray)).rust.cast::<EeGeVertexArray>();
-    let p = &*(*(polygons as *const cppobj::CppArray)).rust.cast::<EeGePolygonArray>();
-    for corner in 0..3 {
-        let index = ee_ge_pa_index(p, polygon, corner).wrapping_add(vertex_start);
-        let mut pt = [0.0f32; 3];
-        ee_ge_va_get(v, EeGeVaField::Point, index, &mut pt);
-        *out.add(corner as usize) = Ge3DPoint { x: pt[0], y: pt[1], z: pt[2] };
-    }
-}
-
 /// `GEModel(manager)`.
 ///
 /// # Safety
@@ -1395,11 +1411,15 @@ pub unsafe fn ee_ge_mod_dereference(p: *mut EeGeModel) {
 }
 
 /// `GEPhysicalModel::SetModel` (and its constructor's, assignment's and destructor's model): the old model in
-/// `slot` released (`Dereference`), the new one stored and referenced; NULL for none.
+/// `slot` released (`Dereference`), the new one stored and referenced; NULL for none. Returns the new model's
+/// [`ee_sim::geom::collision::CollisionModelId`].
 ///
 /// # Safety
 /// `slot` is a placed model's model member; the models are NULL or live C++ `GEModel`s.
-pub unsafe fn ee_ge_pm_set_model(slot: *mut *mut c_void, model: *mut c_void) {
+pub unsafe fn ee_ge_pm_set_model(
+    slot: *mut *mut c_void,
+    model: *mut c_void,
+) -> ee_sim::geom::collision::CollisionModelId {
     let old = *slot;
     if !old.is_null() {
         ee_ge_mod_dereference(crate::ge::cppobj::counted::<EeGeModel>(old as usize));
@@ -1407,6 +1427,9 @@ pub unsafe fn ee_ge_pm_set_model(slot: *mut *mut c_void, model: *mut c_void) {
     *slot = model;
     if !model.is_null() {
         crate::ge::cppobj::reference(model as usize);
+        (*crate::ge::cppobj::counted::<EeGeModel>(model as usize)).collision_id
+    } else {
+        ee_sim::geom::collision::CollisionModelId::NULL
     }
 }
 
@@ -1599,6 +1622,70 @@ pub unsafe fn ee_ge_mod_set_tag_point(p: *mut EeGeModel, frame: i32, index: u32,
     let tags = if frame < 0 { m.tags } else { at(&m.frame_tags, frame as u32) };
     if !tags.is_null() && (index as usize) < m.tag_len {
         *tags.add(index as usize) = *point;
+    }
+}
+
+impl EeGeModel {
+    /// Typed read-only accessors for the new renderer (no integer dispatch).
+    pub fn name_handle(&self) -> usize {
+        self.name
+    }
+    pub fn vertex_count(&self) -> u32 {
+        self.vertex_count
+    }
+    pub fn frame_count(&self) -> u32 {
+        self.frame_count
+    }
+    pub fn polygon_count(&self) -> u32 {
+        self.polygon_count
+    }
+    pub fn lod_count(&self) -> u32 {
+        self.lod_count
+    }
+    pub fn material_count(&self) -> u32 {
+        self.material_count
+    }
+    pub fn center(&self) -> [f32; 3] {
+        [self.center.x, self.center.y, self.center.z]
+    }
+    pub fn vertex_array_handle(&self, frame: u32) -> usize {
+        self.vertices.as_ref().and_then(|v| v.get(frame as usize).copied()).unwrap_or(0)
+    }
+    pub fn polygon_array_handle(&self, lod: u32) -> usize {
+        self.polygons.as_ref().and_then(|p| p.get(lod as usize).copied()).unwrap_or(0)
+    }
+    pub fn graphics_transform(&self) -> [[f32; 4]; 4] {
+        self.graphics.m
+    }
+    pub fn graphics_scale(&self) -> f32 {
+        self.graphics_scale
+    }
+    pub fn opacity(&self) -> f32 {
+        self.opacity
+    }
+    pub fn current_frame(&self) -> u32 {
+        self.current_frame
+    }
+    pub fn next_frame(&self) -> u32 {
+        self.next_frame
+    }
+    pub fn fractional(&self) -> f32 {
+        self.fractional
+    }
+    pub fn sub_model_handles(&self) -> &[usize] {
+        self.subs.as_deref().unwrap_or(&[])
+    }
+    pub fn material_handles(&self) -> &[usize] {
+        self.materials.as_deref().unwrap_or(&[])
+    }
+    pub fn frame_radii(&self) -> &[f32] {
+        self.radii.as_deref().unwrap_or(&[])
+    }
+    pub fn frame_boxes(&self) -> &[GeBoundingBox] {
+        self.boxes.as_deref().unwrap_or(&[])
+    }
+    pub fn internal_transforms(&self) -> &[GeTransformation] {
+        self.internal.as_deref().unwrap_or(&[])
     }
 }
 

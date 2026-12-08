@@ -412,8 +412,8 @@ pub fn step(w: &[String], out: &mut Vec<String>) -> bool {
                 if player != 0 { ee_sim::units::player_objects::civilization_of(player as u64) as usize } else { 0 },
             ));
             if player != 0 {
-                // SAFETY: the current player's saved numbers
-                let saved = unsafe { *gc::records::pl_saved(player) };
+                let saved: ee_sim::world::player_fields::EeUnitsPlayerSaved =
+                    *gc::records::at_head_mut(gc::records::pl_saved(player) as usize, 0);
                 out.push(format!(
                     "  chosen={} locked={} file={}",
                     saved.mCivilizationChosen as i64,

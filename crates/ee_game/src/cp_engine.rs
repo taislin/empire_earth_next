@@ -5,7 +5,6 @@
 //! folder's hash and the engine's log lines. The seats' own state (EEComputerPlayer::mEngine, the next state's AI id)
 //! stays with the computer player (EECPNext.cpp).
 
-use std::ffi::{c_char, CStr};
 use std::sync::OnceLock;
 
 use ee_sim::ai::json;
@@ -317,14 +316,9 @@ pub fn ee_cp_engine_choice_count() -> u64 {
     CHOICE_FIRST_AI + ais().entries.len() as u64
 }
 
-/// The manifest's entries (EE-SIM's list of ids).
-pub fn ee_cp_engine_ai_count() -> usize {
-    ais().entries.len()
-}
-
-/// The manifest's entry `k` (NULL past them).
-pub fn ee_cp_engine_ai_at(k: usize) -> *const EeCpAiEntry {
-    entry_ptr((k < ais().entries.len()).then_some(k))
+/// The manifest's AI ids in order (EE-SIM's list of ids).
+pub fn engine_ids() -> Vec<String> {
+    ais().entries.iter().map(|e| String::from_utf8_lossy(&e.id).into_owned()).collect()
 }
 
 /// `EECPAIByChoice` (NULL: random or out of range; choice 0: the "classic" AI, NULL when the manifest marks none).
@@ -349,14 +343,6 @@ pub fn ee_cp_engine_classic() -> *const EeCpAiEntry {
 pub unsafe fn ee_cp_engine_by_id(id: *const u8, len: usize) -> *const EeCpAiEntry {
     let id = if id.is_null() || len == 0 { &[][..] } else { std::slice::from_raw_parts(id, len) };
     entry_ptr(by_id(id))
-}
-
-/// `EECPChoiceByName` (-1: none).
-///
-/// # Safety
-/// `name` is NUL ended.
-pub unsafe fn ee_cp_engine_choice_by_name(name: *const c_char) -> i64 {
-    choice_by_name(CStr::from_ptr(name).to_bytes())
 }
 
 // ---- the folder's hash

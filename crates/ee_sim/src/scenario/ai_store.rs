@@ -250,18 +250,13 @@ pub fn compose(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: [i64; 6]) 
     if op != EE_SCENARIO_WORLD_AI_STORE {
         return None;
     }
-    // SAFETY: a1 is the caller's live write (effect.rs)
-    let write = unsafe { *core::ptr::with_exposed_provenance::<EeScenarioAiWrite>(a[1] as usize) };
-    let fields = core::ptr::with_exposed_provenance_mut::<EeCpFields>(cpp(
-        EE_SCENARIO_WK_AI_FIELDS,
-        [a[0], 0, 0, 0, 0, 0],
-    ) as usize);
+    let write = *crate::scenario::elements::of_handle::<EeScenarioAiWrite>(a[1] as usize);
+    let fields = cpp(EE_SCENARIO_WK_AI_FIELDS, [a[0], 0, 0, 0, 0, 0]) as usize;
     if write.kind == EE_SCENARIO_AI_KIND_CALL && write.field == EE_SCENARIO_AI_CALL_NEXT_ATTACK_TIME_NOW {
         cpp(EE_SCENARIO_WK_AI_NEXT_ATTACK_NOW, [a[0], 0, 0, 0, 0, 0]);
         return Some(0);
     }
-    // SAFETY: the live computer player's record; no C++ call runs while the reference lives
-    store(unsafe { &mut *fields }, &write, &mut || {});
+    store(crate::scenario::elements::of_handle::<EeCpFields>(fields), &write, &mut || {});
     Some(0)
 }
 

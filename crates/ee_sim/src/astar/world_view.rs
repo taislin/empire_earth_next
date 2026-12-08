@@ -86,8 +86,7 @@ pub fn cm_ptr() -> *mut EeAStarCmRecord {
 
 pub fn cm() -> Option<&'static EeAStarCmRecord> {
     let p = CM_RECORD.load(Ordering::Acquire);
-    // SAFETY: the registered global record (it outlives every search)
-    unsafe { p.as_ref() }
+    (!p.is_null()).then(|| crate::world::view::Record::<EeAStarCmRecord>::at_offset(p as usize, 0).get())
 }
 
 /// The registered record, once the game has made it (its queries' callers run after).
@@ -525,8 +524,9 @@ fn path_area(v: &EeAStarWorldView, id: u16) -> EeAStarPathAreaInfo {
 }
 
 fn stored_path_area_id(v: &EeAStarWorldView, storage: *const c_void, x: i32, y: i32) -> u16 {
-    // SAFETY: the sector fill's path area fill
-    let a = unsafe { &*storage.cast::<crate::astar::flood::EeAStarFlood>() }.id_at(x, y);
+    let a = crate::world::view::Record::<crate::astar::flood::EeAStarFlood>::at_offset(storage as usize, 0)
+        .get()
+        .id_at(x, y);
     note(v, Q_STORED_PATH_AREA_ID, x, y, a as i32, 0, 0) as u16
 }
 
@@ -766,18 +766,15 @@ fn step_blocker(v: &EeAStarWorldView, walker: Unit, sea: bool, x: i32, y: i32) -
 fn unit_region_state(v: &EeAStarWorldView, x: i32, y: i32) -> i32 {
     let t = token();
     let Some(m) = map(&t, v) else { return -1 };
-    let regions = m.unit_regions();
-    // SAFETY: the map's live region table
-    unsafe {
-        let size = (*regions).size();
-        let n = (*regions).region((x / size) as u32, (y / size) as u32).map_or(-1, |r| r.len() as i32);
-        if n < 0 {
-            -1
-        } else if n == 0 {
-            0
-        } else {
-            1
-        }
+    let Some(regions) = m.unit_regions_ref() else { return -1 };
+    let size = regions.size();
+    let n = regions.region((x / size) as u32, (y / size) as u32).map_or(-1, |r| r.len() as i32);
+    if n < 0 {
+        -1
+    } else if n == 0 {
+        0
+    } else {
+        1
     }
 }
 

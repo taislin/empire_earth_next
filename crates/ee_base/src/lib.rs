@@ -20,6 +20,9 @@ pub mod jpeg;
 /// The LLE's named constants (input codes, file origins, OS types, music transitions) for its C++ headers.
 pub mod lle_enums;
 pub mod math;
+/// Host name, IPv4 parsing/formatting, DNS resolution, reverse lookup, and local adapter enumeration.
+/// cbindgen:ignore
+pub mod net_info;
 /// The crate ee_panic before the restructure.
 /// cbindgen:ignore
 pub mod panic;

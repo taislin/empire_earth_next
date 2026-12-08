@@ -1,0 +1,536 @@
+{
+  "exercise": "won",
+  "a": "/home/ubuntu/empire_earth_next/.dev/worktree/wise-forest/build/lan_game/20261208-111505-s0",
+  "b": "/home/ubuntu/empire_earth_next/.dev/worktree/wise-forest/build/lan_game/20261208-111546-s0",
+  "switches": [
+    "ui_iced.main_menu",
+    "ui_iced.single_player",
+    "ui_iced.settings",
+    "ui_iced.random_map",
+    "ui_iced.campaign",
+    "ui_iced.load_save",
+    "ui_iced.scenario_picker",
+    "ui_iced.pause_menu",
+    "ui_iced.chat_log",
+    "ui_iced.post_game",
+    "ui_iced.civ_builder",
+    "ui_iced.hud",
+    "ui_iced.save_game",
+    "ui_iced.game_tools",
+    "ui_iced.scenario_intro",
+    "ui_iced.diplomacy",
+    "ui_iced.scenario_editor",
+    "ui_iced.custom_campaign",
+    "ui_iced.campaign_scenario",
+    "ui_iced.civ_choice",
+    "ui_iced.chat_input",
+    "ui_iced.splash",
+    "ui_iced.editor_subscreens",
+    "ui_iced.campaign_editor",
+    "ui_iced.editor_triggers",
+    "ui_iced.lan_lobby",
+    "ui_iced.won_internet",
+    "ui_iced.won_dialogs",
+    "ui_iced.won_staging"
+  ],
+  "tolerance": 8,
+  "max_diff": 2.0,
+  "expected_size": [
+    1024,
+    768
+  ],
+  "overrides": {},
+  "passed": false,
+  "failures": [
+    "host-staging-host: diff 2.74% > limit 2.00%",
+    "host-staging-ready: diff 3.03% > limit 2.00%",
+    "joiner-staging-joiner: diff 2.81% > limit 2.00%"
+  ],
+  "milestones": {
+    "host-create-dialog": {
+      "share": 0.018796284993489582,
+      "diff_pct": 1.8796,
+      "pixels": 14782,
+      "box": [
+        11,
+        50,
+        1012,
+        742
+      ],
+      "size_a": [
+        1024,
+        768
+      ],
+      "size_b": [
+        1024,
+        768
+      ],
+      "size_match": true,
+      "size_mismatch_reason": null,
+      "missing": null,
+      "missing_reason": null,
+      "limit_pct": 2.0,
+      "override_reason": null,
+      "gameplay": false,
+      "state_a": {
+        "form": null,
+        "stack": null,
+        "pt": null,
+        "selection": null
+      },
+      "state_b": {
+        "form": null,
+        "stack": null,
+        "pt": null,
+        "selection": null
+      },
+      "state_match": null,
+      "state_mismatch_reason": null,
+      "status": "PASS",
+      "text_breakdown": {
+        "total_pixels": 14782,
+        "thin_pixels": 12118,
+        "solid_pixels": 2664,
+        "high_grad_pixels": 14482,
+        "flat_pixels": 300,
+        "total_pct": 1.8796,
+        "thin_stroke_pct": 1.5409,
+        "solid_block_pct": 0.3387,
+        "high_grad_pct": 1.8415,
+        "flat_region_pct": 0.0381
+      }
+    },
+    "host-lan-screen": {
+      "share": 0.01151275634765625,
+      "diff_pct": 1.1513,
+      "pixels": 9054,
+      "box": [
+        11,
+        50,
+        1012,
+        742
+      ],
+      "size_a": [
+        1024,
+        768
+      ],
+      "size_b": [
+        1024,
+        768
+      ],
+      "size_match": true,
+      "size_mismatch_reason": null,
+      "missing": null,
+      "missing_reason": null,
+      "limit_pct": 2.0,
+      "override_reason": null,
+      "gameplay": false,
+      "state_a": {
+        "form": null,
+        "stack": null,
+        "pt": null,
+        "selection": null
+      },
+      "state_b": {
+        "form": null,
+        "stack": null,
+        "pt": null,
+        "selection": null
+      },
+      "state_match": null,
+      "state_mismatch_reason": null,
+      "status": "PASS",
+      "text_breakdown": {
+        "total_pixels": 9054,
+        "thin_pixels": 7266,
+        "solid_pixels": 1788,
+        "high_grad_pixels": 8770,
+        "flat_pixels": 284,
+        "total_pct": 1.1513,
+        "thin_stroke_pct": 0.9239,
+        "solid_block_pct": 0.2274,
+        "high_grad_pct": 1.1152,
+        "flat_region_pct": 0.0361
+      }
+    },
+    "host-lobby-open": {
+      "share": 0.017457326253255207,
+      "diff_pct": 1.7457,
+      "pixels": 13729,
+      "box": [
+        162,
+        201,
+        798,
+        651
+      ],
+      "size_a": [
+        1024,
+        768
+      ],
+      "size_b": [
+        1024,
+        768
+      ],
+      "size_match": true,
+      "size_mismatch_reason": null,
+      "missing": null,
+      "missing_reason": null,
+      "limit_pct": 2.0,
+      "override_reason": null,
+      "gameplay": false,
+      "state_a": {
+        "form": null,
+        "stack": null,
+        "pt": null,
+        "selection": null
+      },
+      "state_b": {
+        "form": null,
+        "stack": null,
+        "pt": null,
+        "selection": null
+      },
+      "state_match": null,
+      "state_mismatch_reason": null,
+      "status": "PASS",
+      "text_breakdown": {
+        "total_pixels": 13729,
+        "thin_pixels": 12107,
+        "solid_pixels": 1622,
+        "high_grad_pixels": 13674,
+        "flat_pixels": 55,
+        "total_pct": 1.7457,
+        "thin_stroke_pct": 1.5395,
+        "solid_block_pct": 0.2062,
+        "high_grad_pct": 1.7387,
+        "flat_region_pct": 0.007
+      }
+    },
+    "host-staging-host": {
+      "share": 0.027385711669921875,
+      "diff_pct": 2.7386,
+      "pixels": 21537,
+      "box": [
+        11,
+        50,
+        968,
+        742
+      ],
+      "size_a": [
+        1024,
+        768
+      ],
+      "size_b": [
+        1024,
+        768
+      ],
+      "size_match": true,
+      "size_mismatch_reason": null,
+      "missing": null,
+      "missing_reason": null,
+      "limit_pct": 2.0,
+      "override_reason": null,
+      "gameplay": false,
+      "state_a": {
+        "form": null,
+        "stack": null,
+        "pt": null,
+        "selection": null
+      },
+      "state_b": {
+        "form": null,
+        "stack": null,
+        "pt": null,
+        "selection": null
+      },
+      "state_match": null,
+      "state_mismatch_reason": null,
+      "status": "FAIL",
+      "text_breakdown": {
+        "total_pixels": 21537,
+        "thin_pixels": 18893,
+        "solid_pixels": 2644,
+        "high_grad_pixels": 21234,
+        "flat_pixels": 303,
+        "total_pct": 2.7386,
+        "thin_stroke_pct": 2.4024,
+        "solid_block_pct": 0.3362,
+        "high_grad_pct": 2.7,
+        "flat_region_pct": 0.0385
+      }
+    },
+    "host-staging-ready": {
+      "share": 0.030300140380859375,
+      "diff_pct": 3.03,
+      "pixels": 23829,
+      "box": [
+        11,
+        50,
+        997,
+        742
+      ],
+      "size_a": [
+        1024,
+        768
+      ],
+      "size_b": [
+        1024,
+        768
+      ],
+      "size_match": true,
+      "size_mismatch_reason": null,
+      "missing": null,
+      "missing_reason": null,
+      "limit_pct": 2.0,
+      "override_reason": null,
+      "gameplay": false,
+      "state_a": {
+        "form": null,
+        "stack": null,
+        "pt": null,
+        "selection": null
+      },
+      "state_b": {
+        "form": null,
+        "stack": null,
+        "pt": null,
+        "selection": null
+      },
+      "state_match": null,
+      "state_mismatch_reason": null,
+      "status": "FAIL",
+      "text_breakdown": {
+        "total_pixels": 23829,
+        "thin_pixels": 20726,
+        "solid_pixels": 3103,
+        "high_grad_pixels": 23488,
+        "flat_pixels": 341,
+        "total_pct": 3.03,
+        "thin_stroke_pct": 2.6354,
+        "solid_block_pct": 0.3946,
+        "high_grad_pct": 2.9867,
+        "flat_region_pct": 0.0434
+      }
+    },
+    "joiner-lan-list": {
+      "share": 0.012889862060546875,
+      "diff_pct": 1.289,
+      "pixels": 10137,
+      "box": [
+        11,
+        50,
+        1012,
+        742
+      ],
+      "size_a": [
+        1024,
+        768
+      ],
+      "size_b": [
+        1024,
+        768
+      ],
+      "size_match": true,
+      "size_mismatch_reason": null,
+      "missing": null,
+      "missing_reason": null,
+      "limit_pct": 2.0,
+      "override_reason": null,
+      "gameplay": false,
+      "state_a": {
+        "form": null,
+        "stack": null,
+        "pt": null,
+        "selection": null
+      },
+      "state_b": {
+        "form": null,
+        "stack": null,
+        "pt": null,
+        "selection": null
+      },
+      "state_match": null,
+      "state_mismatch_reason": null,
+      "status": "PASS",
+      "text_breakdown": {
+        "total_pixels": 10137,
+        "thin_pixels": 8283,
+        "solid_pixels": 1854,
+        "high_grad_pixels": 9824,
+        "flat_pixels": 313,
+        "total_pct": 1.289,
+        "thin_stroke_pct": 1.0532,
+        "solid_block_pct": 0.2357,
+        "high_grad_pct": 1.2492,
+        "flat_region_pct": 0.0398
+      }
+    },
+    "joiner-lan-screen": {
+      "share": 0.01151275634765625,
+      "diff_pct": 1.1513,
+      "pixels": 9054,
+      "box": [
+        11,
+        50,
+        1012,
+        742
+      ],
+      "size_a": [
+        1024,
+        768
+      ],
+      "size_b": [
+        1024,
+        768
+      ],
+      "size_match": true,
+      "size_mismatch_reason": null,
+      "missing": null,
+      "missing_reason": null,
+      "limit_pct": 2.0,
+      "override_reason": null,
+      "gameplay": false,
+      "state_a": {
+        "form": null,
+        "stack": null,
+        "pt": null,
+        "selection": null
+      },
+      "state_b": {
+        "form": null,
+        "stack": null,
+        "pt": null,
+        "selection": null
+      },
+      "state_match": null,
+      "state_mismatch_reason": null,
+      "status": "PASS",
+      "text_breakdown": {
+        "total_pixels": 9054,
+        "thin_pixels": 7266,
+        "solid_pixels": 1788,
+        "high_grad_pixels": 8770,
+        "flat_pixels": 284,
+        "total_pct": 1.1513,
+        "thin_stroke_pct": 0.9239,
+        "solid_block_pct": 0.2274,
+        "high_grad_pct": 1.1152,
+        "flat_region_pct": 0.0361
+      }
+    },
+    "joiner-lobby-open": {
+      "share": 0.017457326253255207,
+      "diff_pct": 1.7457,
+      "pixels": 13729,
+      "box": [
+        162,
+        201,
+        798,
+        651
+      ],
+      "size_a": [
+        1024,
+        768
+      ],
+      "size_b": [
+        1024,
+        768
+      ],
+      "size_match": true,
+      "size_mismatch_reason": null,
+      "missing": null,
+      "missing_reason": null,
+      "limit_pct": 2.0,
+      "override_reason": null,
+      "gameplay": false,
+      "state_a": {
+        "form": null,
+        "stack": null,
+        "pt": null,
+        "selection": null
+      },
+      "state_b": {
+        "form": null,
+        "stack": null,
+        "pt": null,
+        "selection": null
+      },
+      "state_match": null,
+      "state_mismatch_reason": null,
+      "status": "PASS",
+      "text_breakdown": {
+        "total_pixels": 13729,
+        "thin_pixels": 12107,
+        "solid_pixels": 1622,
+        "high_grad_pixels": 13674,
+        "flat_pixels": 55,
+        "total_pct": 1.7457,
+        "thin_stroke_pct": 1.5395,
+        "solid_block_pct": 0.2062,
+        "high_grad_pct": 1.7387,
+        "flat_region_pct": 0.007
+      }
+    },
+    "joiner-staging-joiner": {
+      "share": 0.02809906005859375,
+      "diff_pct": 2.8099,
+      "pixels": 22098,
+      "box": [
+        11,
+        50,
+        968,
+        742
+      ],
+      "size_a": [
+        1024,
+        768
+      ],
+      "size_b": [
+        1024,
+        768
+      ],
+      "size_match": true,
+      "size_mismatch_reason": null,
+      "missing": null,
+      "missing_reason": null,
+      "limit_pct": 2.0,
+      "override_reason": null,
+      "gameplay": false,
+      "state_a": {
+        "form": null,
+        "stack": null,
+        "pt": null,
+        "selection": null
+      },
+      "state_b": {
+        "form": null,
+        "stack": null,
+        "pt": null,
+        "selection": null
+      },
+      "state_match": null,
+      "state_mismatch_reason": null,
+      "status": "FAIL",
+      "text_breakdown": {
+        "total_pixels": 22098,
+        "thin_pixels": 19352,
+        "solid_pixels": 2746,
+        "high_grad_pixels": 21813,
+        "flat_pixels": 285,
+        "total_pct": 2.8099,
+        "thin_stroke_pct": 2.4607,
+        "solid_block_pct": 0.3492,
+        "high_grad_pct": 2.7737,
+        "flat_region_pct": 0.0362
+      }
+    }
+  },
+  "summary": {
+    "total": 9,
+    "passed": 6,
+    "failed": 3,
+    "state_mismatches": 0,
+    "size_mismatches": 0,
+    "missing_milestones": 0
+  }
+}

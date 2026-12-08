@@ -110,16 +110,21 @@ pub fn save(op: i32, p: u64, index: u32, io: &mut EeUnitsPlayerSaveIo) -> Option
 
 /// Unit `u`'s player's upgrade of its class (`u->GetPlayer()->mUnitClassUpgrades[u->GetUnitClass()->mUnitType]`).
 fn unit_upgrade(u: u64) -> Option<u64> {
-    let (player, ty) = crate::world::game_hooks::with_world(|w| {
+    let player = crate::units::rec::unit_player_handle(u);
+    class_upgrade(player, u)
+}
+
+/// `player`'s upgrade of unit `u`'s class (`player->mUnitClassUpgrades[u->GetUnitClass()->mUnitType]`).
+fn class_upgrade(player: u64, u: u64) -> Option<u64> {
+    let ty = crate::world::game_hooks::with_world(|w| {
         let unit = crate::units::rec::unit_in(w, u)?;
-        let cls = w.class(unit.unit.mUnitClass?)?;
-        Some((crate::units::rec::player_handle_in(w, unit.rts.mPlayer), cls.fields.mUnitType as usize))
+        Some(w.class(unit.unit.mUnitClass?)?.fields.mUnitType as usize)
     })?;
     Some(at(player, ty))
 }
 
-/// The unit host's statement `op` on unit `unit` (`a` the other unit) (EEUnit.cpp `ee_units_eum_host`): the
-/// upgrade's maximum hit points, the unit's stats set to its upgrade.
+/// The unit host's statement `op` on unit `unit` (EEUnit.cpp `ee_units_eum_host`): the upgrade's maximum hit points
+/// (`a` the other unit), the unit's stats set to its player's upgrade (`a` the player `Init` just gave it).
 pub fn eum(op: i32, unit: u64, a: u64) -> Option<i64> {
     use crate::units::eu_more::{EE_UNITS_EUM_SET_STATS, EE_UNITS_EUM_UPGRADE_MAX_HIT_POINTS};
     match op {
@@ -128,7 +133,12 @@ pub fn eum(op: i32, unit: u64, a: u64) -> Option<i64> {
             crate::units::rec::with_stats(upgrade, |s| s.upgrade().fields.mMaxHitPoints as i64)
         }
         EE_UNITS_EUM_SET_STATS => {
-            let upgrade = unit_upgrade(unit)?;
+            // the upgrade of the player object `Init` was given (the original's `mPlayer`, a pointer), not of the
+            // unit's player id: while a reload loads its game state (`ReloadSavedGame`: the save loaded, then the
+            // old world cleared), the id's world slot still holds the old world's player, whose upgrades the clear
+            // frees (the scenario editor's Return to Editor read a freed upgrade's model)
+            let player = if a != 0 { a } else { crate::units::rec::unit_player_handle(unit) };
+            let upgrade = class_upgrade(player, unit)?;
             crate::units::rec::with_unit_mut(unit, |u| {
                 u.unit.mStats = crate::ids::StatsHandle::from_u64(upgrade);
             });
@@ -154,3 +164,7 @@ pub fn ucs(op: i32, unit: u64, f: &mut [f32; 4]) -> Option<i64> {
     f[0] = crate::units::rec::with_stats(upgrade, |s| s.upgrade().fields.mLaunchSpeed)?;
     Some(0)
 }
+
+#[cfg(test)]
+#[path = "player_upgrades_tests.rs"]
+mod tests;

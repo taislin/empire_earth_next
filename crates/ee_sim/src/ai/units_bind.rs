@@ -99,77 +99,69 @@ impl EeAiUnitsFacts {
 fn host_out_abc(op: i32, player: CpHandle, args: [i64; 3], out: *mut c_void) -> i64 {
     use crate::astar::cm::EeAStarCmTable;
     let [a, b, c] = args;
-    // SAFETY: the host switch over the live game (the simulation thread, inside a call from it)
-    unsafe {
-        if let Some(r) = tech_ops::op(op, player, a, b) {
-            return r;
+    if let Some(r) = tech_ops::op(op, player, a, b) {
+        return r;
+    }
+    let player_ptr = player.as_ptr();
+    if let Some(r) = host_ops::op(op, player, args, out as usize) {
+        return r;
+    }
+    if let Some(r) = world_ops::op(op, player, a, b, c) {
+        return r;
+    }
+    if let Some(r) = case_ops::op(op, player, args, out as usize) {
+        return r;
+    }
+    let t = crate::world::WorldRead::begin();
+    let cm = crate::astar::world_view::cm();
+    let continents = || cm.map_or(&[][..], |r| &r.tables().tables[EeAStarCmTable::Continents as usize][..]);
+    match op {
+        EE_AI_UNITS_HOST_NOW => crate::world::WorldView::global(&t).map_or(0, |w| w.game_time()),
+        EE_AI_UNITS_HOST_CONTINENT => {
+            // `GetContinent(tile, c ? kAIPathWaterBody : kAIPathLandMass)`, its CNTQ record and all
+            let Some(r) = cm else { return 0 };
+            i64::from(r.region_id(a as i32, b as i32, if c != 0 { 1 } else { 2 }))
         }
-        let player_ptr = player.as_ptr();
-        if let Some(r) = host_ops::op(op, player_ptr, a, b, c, out) {
-            return r;
+        EE_AI_UNITS_HOST_LAST_ATTACKER => crate::ai::ai_world(|w| {
+            let units = w.units();
+            crate::ai::unit_id_in(w, a as u64)
+                .and_then(|id| units.get(id))
+                .map_or(0, |u| units.handle_of_opt(u.complex.mLastAttacker) as i64)
+        }),
+        EE_AI_UNITS_HOST_IS_TRANSPORT => {
+            let category = crate::world::ClassView::of(&t, a as u64).map_or(0, |k| k.category());
+            i64::from([0x10, 0x11, 0x12, 0x21, 0x1d].contains(&category))
         }
-        if let Some(r) = world_ops::op(op, player, a, b, c) {
-            return r;
-        }
-        if let Some(r) = case_ops::op(op, player_ptr, a, b, c, out) {
-            return r;
-        }
-        let t = crate::world::WorldRead::begin();
-        let cm = crate::astar::world_view::cm();
-        let continents = || cm.map_or(&[][..], |r| &r.tables().tables[EeAStarCmTable::Continents as usize][..]);
-        match op {
-            EE_AI_UNITS_HOST_NOW => crate::world::WorldView::global(&t).map_or(0, |w| w.game_time()),
-            EE_AI_UNITS_HOST_CONTINENT => {
-                // `GetContinent(tile, c ? kAIPathWaterBody : kAIPathLandMass)`, its CNTQ record and all
-                let Some(r) = cm else { return 0 };
-                i64::from(r.region_id(a as i32, b as i32, if c != 0 { 1 } else { 2 }))
-            }
-            EE_AI_UNITS_HOST_LAST_ATTACKER => crate::ai::ai_world(|w| {
-                let units = w.units();
-                crate::ai::unit_id_in(w, a as u64)
-                    .and_then(|id| units.get(id))
-                    .map_or(0, |u| units.handle_of_opt(u.complex.mLastAttacker) as i64)
-            }),
-            EE_AI_UNITS_HOST_IS_TRANSPORT => {
-                let category = crate::world::ClassView::of(&t, a as u64).map_or(0, |k| k.category());
-                i64::from([0x10, 0x11, 0x12, 0x21, 0x1d].contains(&category))
-            }
-            more::EE_AI_UNITS_HOST_AREA_AT => {
-                let id = cm.map_or(0, |r| r.continent_id_at(a as i32, b as i32));
-                if id == 0 {
-                    0
-                } else {
-                    continents().get(id as usize).copied().unwrap_or(0) as i64
-                }
-            }
-            more::EE_AI_UNITS_HOST_AREA_BY_ID => {
-                if a <= 0 || a as usize >= continents().len() {
-                    0
-                } else {
-                    continents()[a as usize] as i64
-                }
-            }
-            more::EE_AI_UNITS_HOST_AREA_INFO => {
-                let h = a as u64;
-                let r = &mut *out.cast::<more::EeAiUnitsArea>();
-                if let Some((id, category)) = crate::astar::objects::with_continent(h, |c| (c.id, c.category)) {
-                    r.id = id as i32;
-                    r.category = category as i32;
-                }
-                r.tiles = crate::astar::objects::with_area(h, |_, tiles| tiles.set.size()).unwrap_or(0);
+        more::EE_AI_UNITS_HOST_AREA_AT => {
+            let id = cm.map_or(0, |r| r.continent_id_at(a as i32, b as i32));
+            if id == 0 {
                 0
+            } else {
+                continents().get(id as usize).copied().unwrap_or(0) as i64
             }
-            more::EE_AI_UNITS_HOST_FOREST_AT => {
-                let Some(r) = cm else { return 0 };
-                i64::from(r.area_at(crate::astar::cm_queries::CmArea::Forest, a as i32, b as i32) != 0)
-            }
-            _ => (crate::host::game().ee_ai_units_host_cpp)(
-                op,
-                player_ptr as usize as u64,
-                [a, b, c],
-                out as usize as u64,
-            ),
         }
+        more::EE_AI_UNITS_HOST_AREA_BY_ID => {
+            if a <= 0 || a as usize >= continents().len() {
+                0
+            } else {
+                continents()[a as usize] as i64
+            }
+        }
+        more::EE_AI_UNITS_HOST_AREA_INFO => {
+            let h = a as u64;
+            let r = crate::world::unit_arrays::mut_at::<more::EeAiUnitsArea>(out as usize);
+            if let Some((id, category)) = crate::astar::objects::with_continent(h, |c| (c.id, c.category)) {
+                r.id = id as i32;
+                r.category = category as i32;
+            }
+            r.tiles = crate::astar::objects::with_area(h, |_, tiles| tiles.set.size()).unwrap_or(0);
+            0
+        }
+        more::EE_AI_UNITS_HOST_FOREST_AT => {
+            let Some(r) = cm else { return 0 };
+            i64::from(r.area_at(crate::astar::cm_queries::CmArea::Forest, a as i32, b as i32) != 0)
+        }
+        _ => (crate::host::game().ee_ai_units_host_cpp)(op, player_ptr as usize as u64, [a, b, c], out as usize as u64),
     }
 }
 
@@ -244,8 +236,7 @@ impl StateRef {
 
     #[allow(clippy::mut_from_ref)]
     fn get_mut(&self) -> &mut UnitsState {
-        // SAFETY: live per-player UnitsState; short-lived borrow not held across Lua calls
-        unsafe { &mut *self.0 }
+        crate::world::unit_arrays::mut_at(self.0 as usize)
     }
 }
 
@@ -685,8 +676,7 @@ fn with_units_state_mut<R>(me: CpHandle, f: impl FnOnce(&mut UnitsState) -> R) -
     if s.is_null() {
         return None;
     }
-    // SAFETY: `s` is `me`'s live `UnitsState`; short-lived borrow not held across Lua calls.
-    Some(f(unsafe { &mut *s.cast::<UnitsState>() }))
+    Some(f(crate::world::unit_arrays::mut_at(s as usize)))
 }
 
 /// Frees `me`'s per-unit state if present.
@@ -799,18 +789,22 @@ pub(crate) fn on_damage(me: CpHandle, attacker_player: i32, amount: i32, unit: u
 /// `EECPUnitsOnDealt`: a hit one of the player's units dealt to `victim`.
 ///
 /// # Safety
-/// `s` is a live state, `me` its live player, `victim` a live unit.
-pub unsafe fn ee_ai_units_on_dealt(s: *mut c_void, me: *mut c_void, amount: i32, victim: u64) {
-    crate::ai::ai_world_read(|t| {
-        let Some(g) = Game::new(t, CpHandle::from_ptr(me)) else { return };
-        let Some(v) = g.unit(victim) else { return };
-        let Some(p) = v.player() else { return };
+/// `EECPUnitsOnDealt(me, amount, victim)`: records damage dealt by `me` to an enemy `victim`.
+pub(crate) fn ee_ai_units_on_dealt(me: u64, amount: i32, victim: u64) {
+    let cp = CpHandle(me);
+    let hit = crate::ai::ai_world_read(|t| {
+        let g = Game::new(t, cp)?;
+        let v = g.unit(victim)?;
+        let p = v.player()?;
         if p.handle() == g.me.handle() || p.handle() == g.gaia() || g.is_ally(&p) {
-            return;
+            return None;
         }
         let (x, y) = v.tile_xy();
-        (*s.cast::<UnitsState>()).trade(Game::on_map(&v), x as i32, y as i32, 0, amount, now());
+        Some((Game::on_map(&v), x as i32, y as i32))
     });
+    if let Some((on_map, x, y)) = hit {
+        with_units_state_mut(cp, |s| s.trade(on_map, x, y, 0, amount, now()));
+    }
 }
 
 /// `EECPUnitsOnPlaced` (`created`), `EECPUnitsOnCompleted` (`built`, a building only) and `EECPUnitsOnGoalDone`

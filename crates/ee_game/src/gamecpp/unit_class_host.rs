@@ -36,8 +36,6 @@ struct ImpCtx {
 #[cfg(not(test))]
 mod sys {
     pub(crate) use crate::screens::area_effect_ffi::ee_screens_ae_covers;
-    pub(crate) use ee_base::ustring::fileio::ee_uwstring_load_file;
-    pub(crate) use ee_base::ustring::fileio::ee_uwstring_save_file;
     pub(crate) use ee_render::gfx::geffect_table::ee_gfx_geffect_get;
     pub(crate) use ee_sim::units::improve::ee_units_improve_change_level_records;
     pub(crate) use ee_sim::units::improvement::ee_units_improvement;
@@ -50,30 +48,33 @@ mod sys {
     pub(crate) use ee_sim::units::upgrade_media::game::ee_units_upgrade_media;
 }
 
-unsafe fn uc_ref<'a>(cls: *mut c_void) -> &'a UnitClass {
-    &*(cls as *const UnitClass)
+fn uc_ref<'a>(cls: *mut c_void) -> &'a UnitClass {
+    rec::at_head_mut(cls as usize, 0)
 }
 
-unsafe fn uc_mut<'a>(cls: *mut c_void) -> &'a mut UnitClass {
-    &mut *(cls as *mut UnitClass)
+fn uc_mut<'a>(cls: *mut c_void) -> &'a mut UnitClass {
+    rec::at_head_mut(cls as usize, 0)
 }
 
-unsafe fn change_level(upg: *mut UnitClassUpgrade, imp: i32, delta: i32) {
+fn change_level(upg: *mut UnitClassUpgrade, imp: i32, delta: i32) {
     #[cfg(not(test))]
     {
-        let cls = rec::class_handle((*upg).links.mUnitClass);
+        let upg = rec::ref_mut(upg);
+        let cls = rec::class_handle(upg.links.mUnitClass);
         let cls_fields = rec::uc(cls);
         let cls_links = rec::uc_links(cls);
         let proj = rec::class_handle(cls_links.mProjectileClass);
         let proj_fields = if proj == 0 { None } else { Some(rec::uc(proj)) };
+        let imps =
+            if cls_links.mImprovements.is_null() { None } else { Some(rec::ref_of(cls_links.mImprovements.as_ptr())) };
         sys::ee_units_improve_change_level_records(
             cls_fields,
-            cls_links.mImprovements.as_ptr().as_ref(),
-            &mut (*upg).fields,
+            imps,
+            &mut upg.fields,
             cls_fields,
             proj_fields,
-            &mut (*upg).levels,
-            &mut (*upg).total_cost,
+            &mut upg.levels,
+            &mut upg.total_cost,
             imp,
             delta,
         );
@@ -91,40 +92,35 @@ fn improvement_host(
     use ee_sim::units::improvement::{
         EE_UNITS_IMPROVEMENT_CHANGE_LEVEL, EE_UNITS_IMPROVEMENT_NAME_LOAD, EE_UNITS_IMPROVEMENT_NAME_SAVE,
     };
-    // SAFETY: live ImpCtx for this upgrade call
-    unsafe {
-        let c = &*(ctx.as_ptr::<ImpCtx>());
-        match op {
-            EE_UNITS_IMPROVEMENT_CHANGE_LEVEL => {
-                change_level(c.upgrade, index as i32, io.i as i32);
-                0
+    let c = rec::ref_of(ctx.as_ptr::<ImpCtx>());
+    match op {
+        EE_UNITS_IMPROVEMENT_CHANGE_LEVEL => {
+            change_level(c.upgrade, index as i32, io.i as i32);
+            0
+        }
+        EE_UNITS_IMPROVEMENT_NAME_LOAD => {
+            #[cfg(not(test))]
+            {
+                super::uwide_file_io(rec::ref_of(c.upgrade).name_rec().cast(), c.file as usize, false)
             }
-            EE_UNITS_IMPROVEMENT_NAME_LOAD => {
-                #[cfg(not(test))]
-                #[allow(clippy::unnecessary_cast)]
-                {
-                    sys::ee_uwstring_load_file((*c.upgrade).name_rec().cast(), c.file) as i32
-                }
-                #[cfg(test)]
-                0
+            #[cfg(test)]
+            0
+        }
+        EE_UNITS_IMPROVEMENT_NAME_SAVE => {
+            #[cfg(not(test))]
+            {
+                super::uwide_file_io(rec::ref_of(c.upgrade).name_rec().cast(), c.file as usize, true)
             }
-            EE_UNITS_IMPROVEMENT_NAME_SAVE => {
-                #[cfg(not(test))]
-                #[allow(clippy::unnecessary_cast)]
-                {
-                    sys::ee_uwstring_save_file((*c.upgrade).name_rec().cast(), c.file) as i32
-                }
-                #[cfg(test)]
-                0
+            #[cfg(test)]
+            0
+        }
+        _ => {
+            #[cfg(not(test))]
+            {
+                sys::ee_units_save_primitive(ee_sim::units::player_save::SaveCtx::from_ptr(c.file), op, io)
             }
-            _ => {
-                #[cfg(not(test))]
-                {
-                    sys::ee_units_save_primitive(ee_sim::units::player_save::SaveCtx::from_ptr(c.file), op, io)
-                }
-                #[cfg(test)]
-                0
-            }
+            #[cfg(test)]
+            0
         }
     }
 }

@@ -13,7 +13,6 @@ mod sys {
 
     pub(crate) use ee_sim::units::uc_class::game::ee_units_uc_class;
     pub(crate) use ee_sim::units::uc_rest::game::call as uc_rest_call;
-    pub(crate) use ee_sim::units::uck_dispatch::game::ee_units_uck_dispatch;
     pub(crate) use ee_sim::units::unit_calls::game::ee_units_unit_call;
     pub(crate) use ee_sim::units::uu_cloak::game::ee_units_ck_body;
 }
@@ -54,18 +53,7 @@ pub fn unit_call(what: i32, unit: P, a: i64) {
 
 /// `ee_units_uck_dispatch(row, class, NULL, unit, 0, 0, NULL)` (AddToTile, AddToRegion)
 pub fn class_dispatch(row: usize, class: P, unit: P) {
-    // SAFETY: a live class and unit
-    unsafe {
-        sys::ee_units_uck_dispatch(
-            row,
-            class as *mut c_void,
-            std::ptr::null_mut(),
-            unit as u64,
-            0,
-            0,
-            std::ptr::null_mut(),
-        )
-    };
+    super::uck_dispatch(row, class, unit as u64, 0, 0, std::ptr::null_mut());
 }
 
 /// `ee_units_cu_tiny(EE_UNITS_CU_T_DO_SET_SCALED_MODEL, complex, model, ...)`
@@ -91,10 +79,7 @@ pub fn ck_translucent(complex: P, opacity: u64, own: bool) -> i64 {
 
 /// `ee_units_uck_dispatch(row, class, NULL, 0, 0, 0, NULL)` (IsPickable)
 pub fn class_ask(row: usize, class: P) -> i64 {
-    // SAFETY: a live class
-    unsafe {
-        sys::ee_units_uck_dispatch(row, class as *mut c_void, std::ptr::null_mut(), 0, 0, 0, std::ptr::null_mut())
-    }
+    super::uck_dispatch(row, class, 0, 0, 0, std::ptr::null_mut())
 }
 
 /// `ee_units_group_len(group)`
@@ -106,7 +91,7 @@ pub fn group_len(group: P) -> u64 {
 /// `ee_units_group_contains(player->mSelectedGroup, complex)`
 pub fn selected_contains(player: P, complex: P) -> bool {
     // SAFETY: a live player's objects
-    let group = unsafe { (*ee_sim::units::player_objects::objects_of(player as u64)).mSelectedGroup };
+    let group = super::pobj(player).mSelectedGroup;
     // SAFETY: the player's live group
     ee_sim::units::group_host::ee_units_group_contains(group.cast(), complex as *mut c_void)
 }
@@ -118,9 +103,7 @@ pub fn picker_reset() {
 
 /// `ee_won_wonnet_call(gWonNet, call, 0, 0, 0)` (gWonNet is the Rust object)
 pub fn won_call(call: ee_won_lobby::wonnet::EeWonNetCall) {
-    let won = super::globals::get!(gWonNet);
-    // SAFETY: the live WON front end (the callers checked it, or it is set while a lobby runs)
-    unsafe { ee_won_lobby::wonnet::ee_won_wonnet_call(won as *const _, call, 0, 0, 0) };
+    super::won_call(super::globals::get!(gWonNet), call, 0);
 }
 
 /// `ee_screens_aem_clear(&gAEManager)` (`effects` false) or `ee_screens_aem_clear_effects(&gAEManager)` (true)

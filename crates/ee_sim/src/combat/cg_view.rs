@@ -22,18 +22,13 @@ fn p(h: u64) -> *mut c_void {
     core::ptr::with_exposed_provenance_mut(h as usize)
 }
 
-fn ptr_of<T>(h: u64) -> *const T {
-    core::ptr::with_exposed_provenance(h as usize)
-}
-
 fn ptr_mut<T>(h: u64) -> *mut T {
     core::ptr::with_exposed_provenance_mut(h as usize)
 }
 
 /// `ee_units_cg_host`'s statement `op` (`unit` the goal's unit, `a` an object, `b`, `c` values, `f` floats out).
 pub(crate) fn cg_plain(op: i32, unit: u64, a: u64, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
-    // SAFETY: the goal's step runs inside the C++ call that handed over its live objects (the world held)
-    unsafe {
+    {
         let t = WorldRead::begin();
         let u = || unit_view(&t, unit);
         let o = || unit_view(&t, a);
@@ -47,8 +42,7 @@ pub(crate) fn cg_plain(op: i32, unit: u64, a: u64, b: i64, c: i64, f: &mut [f32;
                 } else {
                     EE_UNITS_BODY_CHECK_WATER_IMPACT
                 };
-                let none = std::ptr::null_mut();
-                let r = crate::units::uck_dispatch::game::ee_units_uck_dispatch(row, p(a), p(unit), 0, 0, 0, none);
+                let r = crate::units::uck_dispatch::game::run_dispatch(row, (a, unit), (0, 0, 0), None);
                 i64::from(r != 0)
             }
             EE_UNITS_CG_ATTACK_IMPACT => {
@@ -92,7 +86,7 @@ pub(crate) fn cg_plain(op: i32, unit: u64, a: u64, b: i64, c: i64, f: &mut [f32;
             }
             EE_UNITS_CG_SOUND_FRAME => {
                 let model = crate::units::host_fwd::unit_model(unit);
-                (*crate::units::rec::graphic(model)).mSound1Frames[b as usize] as i32 as i64
+                crate::units::rec::with_graphic(model, |g| g.mSound1Frames[b as usize] as i32 as i64).unwrap_or(0)
             }
             EE_UNITS_CG_FACES_POINT => {
                 let class = u()?.class()?.handle();
@@ -111,7 +105,7 @@ pub(crate) fn cg_plain(op: i32, unit: u64, a: u64, b: i64, c: i64, f: &mut [f32;
             }
             EE_UNITS_CG_SET_TRANSFORMATION => {
                 // SetTransformation(t, true): the transformation's x and y (its last column)
-                let m = &*ptr_of::<[[f32; 4]; 4]>(b as u64);
+                let m = crate::world::view::Record::<[[f32; 4]; 4]>::at_offset(b as usize, 0).get();
                 let w = crate::units::u12a_small::EE_UNITS_CU_T_DO_SET_TRANSFORMATION;
                 crate::units::u12a_small::game::ee_units_cu_tiny(w, p(unit), p(b as u64), 1, 0, m[0][3], m[1][3], 0.0);
                 0
@@ -178,7 +172,7 @@ pub(crate) fn cg_plain(op: i32, unit: u64, a: u64, b: i64, c: i64, f: &mut [f32;
             }
             EE_UNITS_CG_LOCATION => {
                 let rows = u()?.transform();
-                std::ptr::write(ptr_mut::<[[f32; 4]; 4]>(b as u64), rows);
+                *crate::world::unit_arrays::mut_at::<[[f32; 4]; 4]>(b as usize) = rows;
                 0
             }
             // the goals' accessors and the unit's timers, each inline over a Rust entry point or a record member
@@ -191,7 +185,7 @@ pub(crate) fn cg_plain(op: i32, unit: u64, a: u64, b: i64, c: i64, f: &mut [f32;
             EE_UNITS_CG_HEAL_TARGET => crate::combat::goal_heal::ee_combat_heal_target(a) as i64,
             EE_UNITS_CG_GROUND_TARGET => {
                 let point = crate::combat::goal_objects::ee_combat_ground_target_point(a);
-                std::ptr::write(ptr_mut::<ee_base::math::types::Ge3DPoint>(b as u64), point);
+                *crate::world::unit_arrays::mut_at::<ee_base::math::types::Ge3DPoint>(b as usize) = point;
                 0
             }
             EE_UNITS_CG_PATH_ATTEMPTS => {
@@ -226,17 +220,13 @@ pub(crate) fn query_plain_read(t: &WorldRead, code: i32, object: u64) -> Option<
         EE_COMBAT_Q_CONTACT_X => o()?.contact_location()[0].to_bits(),
         EE_COMBAT_Q_CONTACT_Y => o()?.contact_location()[1].to_bits(),
         EE_COMBAT_Q_CONTACT_Z => o()?.contact_location()[2].to_bits(),
-        EE_COMBAT_Q_PROJECTILE_CATEGORY | EE_COMBAT_Q_TARGETS_ENEMIES => {
-            // SAFETY: simulation-thread read of the live projectile class / complex unit behaviour
-            unsafe {
-                if code == EE_COMBAT_Q_PROJECTILE_CATEGORY {
-                    let class = o()?.class()?;
-                    ClassView::of(t, class.projectile_class_handle()).map_or(EE_COMBAT_Q_NONE, |k| k.category() as u32)
-                } else {
-                    let behavior = crate::world::unit_fields::behavior_ptr(read_unit(object, |u| u.complex.mBehavior)?);
-                    u32::from(crate::world::unit_fields::bool_byte(std::ptr::addr_of!((*behavior).mCanTargetEnemies)))
-                }
-            }
+        EE_COMBAT_Q_PROJECTILE_CATEGORY => {
+            let class = o()?.class()?;
+            ClassView::of(t, class.projectile_class_handle()).map_or(EE_COMBAT_Q_NONE, |k| k.category() as u32)
+        }
+        EE_COMBAT_Q_TARGETS_ENEMIES => {
+            let b = crate::world::unit_fields::behavior_fields(read_unit(object, |u| u.complex.mBehavior)?)?;
+            u32::from(b.mCanTargetEnemies)
         }
         EE_COMBAT_Q_SPARKS_EFFECT => u32::from(!o()?.class()?.links().mImpactSparksEffect.is_null()),
         _ => return None,
@@ -355,8 +345,7 @@ pub(crate) fn world_context(
 ) -> Option<u64> {
     let class_h = ctx.borrow().class;
     let class = p(class_h);
-    // SAFETY: (every access and call below) the live handles in the call's context
-    unsafe {
+    {
         Some(match code {
             EE_COMBAT_W_UE_CLEAR => {
                 ctx.borrow_mut().effect = 0;
@@ -397,7 +386,10 @@ pub(crate) fn world_context(
             }
             crate::combat::damage::EE_COMBAT_W_TAKE_HIT => {
                 let owner = crate::units::cu_fwd_view::owner(other);
-                let id = (*crate::world::player_fields::rts_of(owner)).mPlayerID as u32;
+                let id = crate::world::unit_arrays::ref_at::<crate::world::player_fields::EeUnitsRtsPlayerFields>(
+                    crate::world::player_fields::rts_of(owner) as usize,
+                )
+                .mPlayerID as u32;
                 crate::units::eu_hit::game::ee_units_eu_take_hit(p(object), p(other), a[0] as i32 as i64, id, 1);
                 0
             }
@@ -441,9 +433,9 @@ pub(crate) fn world_context(
                 crate::units::uu_line::game::ee_units_lf_line_blocked(
                     object,
                     other,
-                    &mut *ptr_mut(a[0] as u64),
-                    &mut *ptr_mut(a[1] as u64),
-                    &mut *ptr_mut(a[2] as u64),
+                    crate::world::unit_arrays::mut_at(a[0] as usize),
+                    crate::world::unit_arrays::mut_at(a[1] as usize),
+                    crate::world::unit_arrays::mut_at(a[2] as usize),
                 ) != 0,
             ),
             EE_COMBAT_W_LAUNCH_SHOT | EE_COMBAT_W_LAUNCH_FROM_TURRET => {
@@ -513,9 +505,12 @@ pub(crate) fn query_plain_handle(code: i32, object: u64) -> Option<u64> {
             // target (units round 14)
             EE_COMBAT_H_TILE_PREV | EE_COMBAT_H_TILE_NEXT => {
                 let node = read_unit(object, |u| crate::ids::TileNodeHandle::opt_raw(u.rts.mTileNode))?;
-                let slot = if code == EE_COMBAT_H_TILE_NEXT { 0 } else { std::mem::size_of::<usize>() };
-                // SAFETY: the live unit's tile node (RTSUnitLink: mNext, then mPrev)
-                unsafe { *ptr_of::<usize>((node + slot) as u64) as u64 }
+                let (next, prev) = crate::units::rec::tile_node_links(node as u64);
+                if code == EE_COMBAT_H_TILE_NEXT {
+                    next
+                } else {
+                    prev
+                }
             }
             crate::combat::leaves::EE_COMBAT_H_ACTIVE_GOAL_TARGET => {
                 crate::combat::goal_attack::ee_combat_attack_of(o()?.active_goal_handle()).target

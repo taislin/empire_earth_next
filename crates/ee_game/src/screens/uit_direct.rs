@@ -289,6 +289,51 @@ pub(crate) fn sba_copied_enabled(bar: usize) -> bool {
 pub(crate) fn sba_show_count(bar: usize) -> bool {
     with_rec!(bar, StatusBar, SbaF, |r| r.mShowCount)
 }
+/// Typed snapshot of an `EEUIFMGStatusBar` control's inner bar, value labels, and enabled flag.
+pub(crate) struct HudStatusBarRefs {
+    pub bar: Cpp,
+    pub value_bottom: Cpp,
+    pub value_top: Cpp,
+    pub enabled: bool,
+}
+
+/// Typed snapshot of an `EEUIFMGStatusButton` control's icon, availability, and queue count.
+pub(crate) struct HudStatusButtonState {
+    pub icon_id: Option<i32>,
+    pub draw_icon: bool,
+    pub available: bool,
+    pub show_count: bool,
+    pub count: i32,
+}
+
+/// Reads an `EEUIFMGStatusBar` control's inner bar, value labels, and enabled flag.
+pub(crate) fn hud_status_bar_refs(ctl: Cpp) -> HudStatusBarRefs {
+    with_rec!(ctl as usize, StatusBar, SbaF, |r| HudStatusBarRefs {
+        bar: r.mBar,
+        value_bottom: r.mValue,
+        value_top: r.mValue2,
+        enabled: r.mEnabled,
+    })
+}
+
+/// Reads the button object icon ID of an `EEUICPortrait` control, if any.
+pub(crate) fn hud_portrait_icon_id(ctl: Cpp) -> Option<i32> {
+    let btn = with_rec!(ctl as usize, Portrait, PtF, |r| r.mButton);
+    (!btn.is_null()).then(|| mg_object_id(btn as usize) as i32)
+}
+
+/// Reads an `EEUIFMGStatusButton` control's icon ID, availability, and queue count.
+pub(crate) fn hud_status_button_state(ctl: Cpp) -> HudStatusButtonState {
+    let (draw_icon, available, show_count, count) =
+        with_rec!(ctl as usize, StatusButton, SbbF, |r| (r.mDrawIcon, r.mAvailable, r.mShowCount, r.mCount));
+    let icon_id = if draw_icon {
+        let btn = with_rec!(ctl as usize, StatusButtonObjects, SboF, |r| r.mButtonObject);
+        (!btn.is_null()).then(|| mg_object_id(btn as usize) as i32)
+    } else {
+        None
+    };
+    HudStatusButtonState { icon_id, draw_icon, available, show_count, count }
+}
 
 pub(crate) fn sbt_object_clear(button: usize) {
     with_rec!(button, StatusButtonObjects, SboF, |r| r.mButtonObject = core::ptr::null_mut())

@@ -5,7 +5,7 @@
 
 use ee_iced::{Element, FlatButton, PanelSkin, ProbeWrap, SkinnedPanel, UiRenderer};
 use iced_core::{alignment, Border, Color, Length, Size};
-use iced_widget::{button, column, container, scrollable, text, Stack};
+use iced_widget::{button, column, container, image, scrollable, text, Stack};
 
 use super::theme::{self, DESIGN};
 use crate::screens::civ_choice::{EE_SCREENS_PDCS_CANCEL, EE_SCREENS_PDCS_OK, EE_SCREENS_PDCS_SELECT};
@@ -103,21 +103,34 @@ impl Snapshot {
     }
 }
 
-/// Graphics assets for the Civilization Choice screen (`EEGenericBack_gold.png`).
+/// Graphics assets for the Civilization Choice screen (`camped` 4 x 3 tiles and `EEGenericBack_gold.png`).
 #[derive(Clone)]
 pub struct Assets {
+    background: iced_core::image::Handle,
     panel: PanelSkin,
 }
 
 impl Assets {
     #[cfg(test)]
     pub(crate) fn synthetic() -> Assets {
-        Assets { panel: theme::synthetic_panel_skin() }
+        Assets { background: theme::synthetic_background(190), panel: theme::synthetic_panel_skin() }
     }
 
     pub fn load() -> Result<Assets, String> {
+        // `dbuiback.csv` row 156: `camped.sst` is 4x3 tiles of 256x256 with active artwork in `0..800 x 0..600`.
+        let mut tiles = Vec::with_capacity(12);
+        for row in 1..=3 {
+            for col in 1..=4 {
+                tiles.push(theme::texture(&format!("camped_{row}_{col}"))?);
+            }
+        }
+        let tile_scale = (tiles[0].width / 256).max(1);
+        let stitched = ee_iced::Rgba::tiles(&tiles, 4);
+        let cw = (800 * tile_scale).min(stitched.width);
+        let ch = (600 * tile_scale).min(stitched.height);
+        let background = stitched.cut(0..cw, 0..ch).handle();
         let panel = theme::load_gold_panel_skin()?;
-        Ok(Assets { panel })
+        Ok(Assets { background, panel })
     }
 }
 
@@ -178,8 +191,18 @@ impl CivChoiceScreen {
         let (sx, sy) = (size.width / DESIGN.width, size.height / DESIGN.height);
         let mut layers: Vec<Element<'_, Message, R>> = Vec::new();
 
-        // Full-screen gold-bordered panel (`predefined_civ_form_border`)
-        let panel = SkinnedPanel::new(self.assets.panel.clone(), 0.88, true, sx, sy);
+        // Full-screen tiled parchment background (`predefined_civ_form_bg`, `camped.sst`)
+        layers.push(
+            image(self.assets.background.clone())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .content_fit(iced_core::ContentFit::Fill)
+                .into(),
+        );
+
+        // Full-screen gold-bordered panel (`predefined_civ_form_border`, opacity 0.15, 800x600 design scale)
+        let (panel_sx, panel_sy) = (size.width / 800.0, size.height / 600.0);
+        let panel = SkinnedPanel::new(self.assets.panel.clone(), 0.15, true, panel_sx, panel_sy);
         layers.push(theme::place(panel, 0.0, 0.0, Length::Fixed(size.width), Length::Fixed(size.height)));
 
         let mut btn_skin = theme::flat_button_skin(0.5, 13.0 * sy);
@@ -198,16 +221,17 @@ impl CivChoiceScreen {
         let ok_btn = FlatButton::new(btn_skin, "ok", self.snapshot.ok_label.clone()).on_press(Message::Ok);
         layers.push(theme::place(ok_btn, or.x, or.y, Length::Fixed(or.width), Length::Fixed(or.height)));
 
-        // Title (`predefined_text_label`, control 2)
+        // Title (`predefined_text_label`, control 2: `tahoma_30`, RGB 0,0,0)
         let tr = theme::scale_frac_rect(RECT_TITLE, size);
         let title = container(
             text(self.snapshot.title.clone())
-                .size(22.0 * sy)
-                .font(theme::sans(iced_core::font::Weight::Bold))
-                .color(Color::WHITE),
+                .size(20.0 * sy)
+                .font(theme::sans(iced_core::font::Weight::Normal))
+                .color(Color::BLACK),
         )
         .center_x(Length::Fill)
-        .center_y(Length::Fill);
+        .align_y(alignment::Vertical::Top)
+        .padding(iced_core::Padding { top: 1.0 * sy, right: 0.0, bottom: 0.0, left: 0.0 });
         layers.push(theme::place(title, tr.x, tr.y, Length::Fixed(tr.width), Length::Fixed(tr.height)));
 
         // Loading indicator (`predefined_loading_text_label`, control 5)
@@ -226,7 +250,7 @@ impl CivChoiceScreen {
 
         // Civilization list (`predefined_list_box`, control 3)
         let cl = theme::scale_frac_rect(RECT_CIV_LIST, size);
-        let civ_rows: Vec<Element<'_, Message, R>> = self
+        let mut civ_rows: Vec<Element<'_, Message, R>> = self
             .snapshot
             .civs
             .iter()
@@ -255,12 +279,29 @@ impl CivChoiceScreen {
                     .into()
             })
             .collect();
+        // Toolkit `predefined_list_box` (`mStartChecked = 1`) draws an initial focus highlight bar when empty.
+        if civ_rows.is_empty() {
+            civ_rows.push(
+                container(
+                    container(iced_widget::Space::new()).width(Length::Fill).height(Length::Fixed(18.0 * sy)).style(
+                        |_| container::Style {
+                            background: Some(Color::WHITE.into()),
+                            border: Border { color: Color::from_rgb8(200, 200, 0), width: 1.0, radius: 0.0.into() },
+                            ..Default::default()
+                        },
+                    ),
+                )
+                .padding(iced_core::Padding { top: 16.0 * sy, right: 2.0 * sx, bottom: 0.0, left: 2.0 * sx })
+                .width(Length::Fill)
+                .into(),
+            );
+        }
         let civ_box = container(scrollable(column(civ_rows).spacing(1.0)).width(Length::Fill).height(Length::Fill))
             .width(Length::Fill)
             .height(Length::Fill)
             .style(|_| container::Style {
-                background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.4).into()),
-                border: Border { color: theme::CONTROL_BORDER_COLOR, width: 1.0, radius: 0.0.into() },
+                background: Some(Color::from_rgba(110.0 / 255.0, 125.0 / 255.0, 110.0 / 255.0, 0.4).into()),
+                border: Border { color: Color::from_rgb8(89, 101, 100), width: 1.0, radius: 0.0.into() },
                 ..Default::default()
             });
         layers.push(theme::place(
@@ -293,8 +334,8 @@ impl CivChoiceScreen {
         .width(Length::Fill)
         .height(Length::Fill)
         .style(|_| container::Style {
-            background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.4).into()),
-            border: Border { color: theme::CONTROL_BORDER_COLOR, width: 1.0, radius: 0.0.into() },
+            background: Some(Color::from_rgba(110.0 / 255.0, 125.0 / 255.0, 110.0 / 255.0, 0.4).into()),
+            border: Border { color: Color::from_rgb8(89, 101, 100), width: 1.0, radius: 0.0.into() },
             ..Default::default()
         });
         layers.push(theme::place(

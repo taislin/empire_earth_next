@@ -6,7 +6,7 @@
 use std::ffi::c_void;
 
 use ee_base::math::types::Ge2DPoint;
-use ee_base::ts::{EeTsLock, EeTsSection, EeTsThread};
+use ee_base::ts::{EeTsSection, EeTsThread};
 
 use super::globals::get;
 use super::records;
@@ -109,7 +109,7 @@ pub(crate) fn main_form_update_help() {
 /// `group->Reset()` (the main group's `mReset`: the record at the object's address).
 pub(crate) fn main_group_reset(group: P) {
     // SAFETY: a live EEUIFMGMainGroup, whose record is its base at its address
-    unsafe { (*(group as *mut crate::screens::main_form_fields::EeScreensMainGroupFields)).mReset = true };
+    super::records::at_head_mut::<crate::screens::main_form_fields::EeScreensMainGroupFields>(group, 0).mReset = true;
 }
 
 /// `gEEGameUI.mShowCommands(group, the group's shown unit)` (now direct to Rust `ee_screens_mg_show_commands`).
@@ -144,7 +144,7 @@ pub(crate) fn mouse_update() {
     {
         let mouse = get!(gMouse) as *mut c_void;
         // SAFETY: the live mouse
-        unsafe { crate::rts::mouse::ffi::ee_rts_mouse_update(mouse) };
+        crate::rts::mouse::update_direct(mouse as usize);
     }
 }
 
@@ -165,21 +165,18 @@ pub(crate) fn lobby_slot(i: i64) -> P {
     super::global_objects::opt_slot(records::lobby_options_ptr(), i as u32)
 }
 
-fn lobby_lock() -> *const EeTsLock {
-    // SAFETY: the options' lock member (made by their constructor)
-    unsafe { *((records::lobby_options_ptr() + super::global_objects::OPT_LOCK) as *const *const EeTsLock) }
+fn lobby_lock() -> P {
+    *records::at_head_mut::<P>(records::lobby_options_ptr(), super::global_objects::OPT_LOCK)
 }
 
 /// `gWorld.mLobbyOptions.mLock->ReadLock()`.
 pub(crate) fn lobby_read_lock() {
-    // SAFETY: the options' live lock
-    unsafe { ee_base::ts::ee_ts_lock_read(lobby_lock()) }
+    super::ts_lock(lobby_lock()).read_lock(&ee_base::ts::PlatHost);
 }
 
 /// `gWorld.mLobbyOptions.mLock->ReadUnlock()`.
 pub(crate) fn lobby_read_unlock() {
-    // SAFETY: as above
-    unsafe { ee_base::ts::ee_ts_lock_read_unlock(lobby_lock()) }
+    super::ts_lock(lobby_lock()).read_unlock(&ee_base::ts::PlatHost);
 }
 
 /// The communications' `mFastSelectionLock` (the server's or the client's) entered or left.
@@ -191,12 +188,11 @@ pub(crate) fn fast_selection_lock(server: bool, enter: bool) {
         super::session_objs::client_fast_lock(comms)
     };
     // SAFETY: the live communications' lock
-    unsafe {
-        if enter {
-            ee_base::ts::ee_ts_section_enter(lock)
-        } else {
-            ee_base::ts::ee_ts_section_leave(lock)
-        }
+    let sec = super::ts_section(lock as P);
+    if enter {
+        sec.enter(&ee_base::ts::PlatHost);
+    } else {
+        sec.leave(&ee_base::ts::PlatHost);
     }
 }
 
@@ -204,7 +200,7 @@ pub(crate) fn fast_selection_lock(server: bool, enter: bool) {
 
 fn thread_post(thread: *mut EeTsThread, message: u32, p1: usize, p2: usize) {
     // SAFETY: a live thread of the game
-    unsafe { ee_base::ts::ee_ts_thread_post(thread, message, p1 as *mut c_void, p2 as *mut c_void, true) };
+    super::ts_thread_post(thread.cast(), message, p1 as P, p2 as P);
 }
 
 /// `gPhysics->mThread->Post(message, NULL, NULL, true)`.
@@ -237,7 +233,7 @@ pub(crate) fn graphics_post_flag_5b(flag: bool) {
 pub(crate) fn preload_post_class(load: bool, player: u32, class: u32) {
     let preloading = get!(gDataPreLoading) as *const *mut EeTsThread;
     // SAFETY: the live preloading object's first member
-    let thread = unsafe { *preloading };
+    let thread = *super::records::at_head_mut(preloading as usize, 0);
     thread_post(
         thread,
         if load { 0x404 } else { 0x409 },
@@ -250,7 +246,7 @@ pub(crate) fn preload_post_class(load: bool, player: u32, class: u32) {
 pub(crate) fn voting_propose(edict: u16) {
     let voting = records::g_world() + core::mem::offset_of!(super::global_objects::WorldM, mVoting);
     // SAFETY: the world's live vote (its record at the member's address)
-    unsafe { ee_sim::app::voting::propose(&mut *(voting as *mut ee_sim::app::voting::EeAppVoting), edict, 15) };
+    ee_sim::app::voting::propose(super::records::at_head_mut(voting, 0), edict, 15);
 }
 
 /// `gWorld.mScenarioManager->mLastChatText = text` (a live UWideString).
@@ -289,11 +285,9 @@ pub(crate) fn statistics_record(pl: P, op: u32, series: i32, value: i32) {
     } else {
         0
     };
-    // SAFETY: the live player's statistics series
-    unsafe {
-        let stats = &mut *(*ee_sim::units::player_objects::statistics_of(pl as u64)).mStats.as_ptr();
-        ee_sim::units::player_stats::ee_units_stats_set(stats, op, series, value, time, flags)
-    }
+    let st = super::records::ref_of(ee_sim::units::player_objects::statistics_of(pl as u64));
+    let stats = super::records::ref_mut(st.mStats.as_ptr());
+    ee_sim::units::player_stats::ee_units_stats_set(stats, op, series, value, time, flags)
 }
 
 /// `pl->AddTribute(direction, resource, amount)`: the tribute statistics (direction 0 paid, 1 received).
@@ -401,6 +395,7 @@ pub(crate) fn sound_play(sound: P) {
 
 /// `unit->mGoalQueues[queue].mGoals.back()` (the graphics host's queue reads: its size, then its last goal).
 pub(crate) fn queue_back(unit: P, queue: i64) -> P {
-    let size = super::h(super::O::FxQueueGoalCount, unit, &[queue]);
-    super::hp(super::O::FxQueueGoalAt, unit, &[queue, size - 1])
+    let q = super::goal_queue(unit, queue as usize);
+    let size = q.len();
+    q.goal(size - 1).unwrap_or(0) as P
 }

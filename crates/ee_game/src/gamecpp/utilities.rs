@@ -8,11 +8,11 @@
 //! UI and graphics threads (only a live game reaches them: the tour).
 #![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
 
-use std::ffi::{c_char, c_void, CStr};
+use std::ffi::{c_char, c_void};
 
 use ee_base::math::types::Ge3DPoint;
 
-use super::{h, hf, hp, pa, ptr, O, P};
+use super::{pa, ptr, P};
 
 /// `kGraphicEffectCommandConfirmationMouseClickNoUnit`, `...Unit`.
 const EFFECT_CLICK_NO_UNIT: i64 = 0xd1;
@@ -40,7 +40,7 @@ fn c_text(t: P) -> Vec<u8> {
         return Vec::new();
     }
     // SAFETY: a C string the C++ answered, read before its next call
-    unsafe { CStr::from_ptr(t as *const c_char) }.to_bytes().to_vec()
+    super::cstr_bytes(t as *const c_char).to_vec()
 }
 
 #[cfg(test)]
@@ -53,7 +53,7 @@ fn c_string(bytes: &[u8]) -> std::ffi::CString {
 pub fn ee_gamecpp_play_for_local(player: *mut c_void, sound: *mut c_void) -> u32 {
     if player as P == super::records::world_current_player(super::records::g_world()) && !sound.is_null() {
         // SAFETY: live `EESound*`
-        let s = unsafe { &*(sound as *const crate::preload_media::EeGameSound) };
+        let s = super::records::at_head_mut::<crate::preload_media::EeGameSound>(sound as usize, 0);
         let sm = super::globals::get!(gSoundManager) as usize;
         return ee_audio::sound::managerobj::ee_sound_manager_play(
             sm,
@@ -70,15 +70,11 @@ pub fn ee_gamecpp_play_for_local(player: *mut c_void, sound: *mut c_void) -> u32
 /// Populates `checksum_handle` (a `*mut *mut EeErrorChecksum`) with `gWorld.Checksum` + UI random seed.
 pub(crate) fn world_checksum(checksum_handle: P) {
     #[cfg(not(test))]
-    // SAFETY: live `gWorld` and checksum handle
-    unsafe {
-        crate::rts::world::ffi::ee_rts_world_checksum(
-            super::global_objects::gWorld.as_mut_ptr().cast(),
-            checksum_handle as *mut c_void,
-        );
+    {
+        crate::rts::world::ffi::checksum_direct(super::global_objects::gWorld.as_mut_ptr() as usize, checksum_handle);
         let seed = super::records::user_interface().mRandomSeed;
-        let c = *(checksum_handle as *const *mut ee_base::error::checksum::EeErrorChecksum);
-        (*c).add(b"EEWorld", seed);
+        let c = *super::records::at_head_mut::<*mut ee_base::error::checksum::EeErrorChecksum>(checksum_handle, 0);
+        super::records::ref_mut(c).add(b"EEWorld", seed);
     }
     #[cfg(test)]
     let _ = checksum_handle;
@@ -102,16 +98,19 @@ pub fn ee_gamecpp_report_load_failure(message: *const c_char, lock: bool, checks
     let expected = checksum as P;
     if expected != 0 {
         // SAFETY: live expected checksum (`*mut *mut EeErrorChecksum`)
-        let expected_ref = unsafe { &**(expected as *const *mut ee_base::error::checksum::EeErrorChecksum) };
+        let expected_ref = super::records::at_head_mut::<ee_base::error::checksum::EeErrorChecksum>(
+            *super::records::at_head_mut::<usize>(expected as usize, 0),
+            0,
+        );
         let verbose = expected_ref.verbose;
         let mut state = ee_base::error::checksum::EeErrorChecksum::new(verbose);
         let mut state_ptr: *mut ee_base::error::checksum::EeErrorChecksum = &mut state;
         if lock {
-            h(O::WorldReadLock, 0, &[]);
+            super::world_read_lock(true);
         }
         world_checksum(&mut state_ptr as *mut *mut ee_base::error::checksum::EeErrorChecksum as P);
         if lock {
-            h(O::WorldReadUnlock, 0, &[]);
+            super::world_read_lock(false);
         }
         let total = state.total();
         text.extend_from_slice(format!(" Game state checksum: {total} ").as_bytes());
@@ -213,7 +212,6 @@ pub fn ee_gamecpp_enumerate_display_devices() {
         pixel_format: ee_render::gestate::GEPixelFormatID::kPixelFormatA8R8G8B8 as u32,
         ..EeGamecppVideoMode::default()
     };
-    use ee_render::dx7::scrobj::{ee_dx7sc_flag, ee_dx7sc_mode, ee_dx7sc_mode_count, ee_dx7sc_name};
     use ee_render::ge::rastobj::{ee_ge_rast_active, ee_ge_rast_list};
     if !ee_ge_rast_active().is_null() {
         return;
@@ -229,20 +227,14 @@ pub fn ee_gamecpp_enumerate_display_devices() {
         for j in 0..super::rast::rast_of(rasterizer, 0).screen_count() as i64 {
             let on_screen = super::rast::rast_of(rasterizer, j as u32);
             let dx7 = super::rast::screen_dx7(on_screen.screen_object());
-            // SAFETY: the rasterizer's live screen
-            let name = super::rast::ustring_bytes(unsafe { ee_dx7sc_name(dx7) });
+            let (name, supports_32, modes) = super::gfxops_direct::dx7_screen_info(dx7);
             let mut screen = DisplayScreen { name, modes: Vec::new(), index: j as u32 };
             let (r, mut memory) = on_screen.total_video_memory();
             let known = r == 0;
             if memory < VIDEO_MEMORY_MINIMUM {
                 memory = VIDEO_MEMORY_MINIMUM;
             }
-            // SAFETY: the live screen
-            let supports_32 = unsafe { ee_dx7sc_flag(dx7, 5) };
-            // SAFETY: the live screen
-            for k in 0..unsafe { ee_dx7sc_mode_count(dx7) } {
-                // SAFETY: one of its modes (a GEVideoMode)
-                let mode = unsafe { *(ee_dx7sc_mode(dx7, k) as *const EeGamecppVideoMode) };
+            for (k, mode) in modes {
                 if mode_listed(&mode, &last, mode.bit_count == 32 && supports_32)
                     && mode_fits(&mode, known.then_some(memory))
                 {
@@ -259,11 +251,9 @@ pub fn ee_gamecpp_enumerate_display_devices() {
 
 /// The volume, pan and pitch of a sound at a location (falloff 4).
 fn parameters(sound: P, location: P) -> [f32; 3] {
-    let mut out = [0f32; 3];
     let volume = crate::gamecpp::gameops_direct::so_volume_f(sound, &[], &[]) as f32;
-    // the falloff: the graphic sounds' 4 (was EEGameUtilities.cpp's kGraphicSoundFalloff)
-    hf(O::FxComputeSound, 0, &[pa(location), ptr(&mut out[0]), ptr(&mut out[1]), ptr(&mut out[2])], &[volume, 4.0]);
-    out
+    let pt = *super::records::at_head_mut::<[f32; 3]>(location, 0);
+    super::compute_sound(volume, pt)
 }
 
 /// `PlayAnimationSound`: an animation frame's sound at a location started, restarted or updated; the referenced
@@ -284,7 +274,7 @@ pub fn ee_gamecpp_play_animation_sound(
     let anim = animation as usize;
     let sm = super::globals::get!(gSoundManager) as usize;
     // SAFETY: live `EEGraphicObject*`
-    let go_ref = unsafe { &*(go as *const crate::preload_media::EeGameGraphicObject) };
+    let go_ref = super::records::at_head_mut::<crate::preload_media::EeGameGraphicObject>(go, 0);
     if start {
         let sound = if frame == go_ref.fields.mSound1Frames[anim] {
             go_ref.mSounds1[anim] as P
@@ -343,14 +333,11 @@ pub fn by_depth(p: Ge3DPoint, depth: f32) -> Ge3DPoint {
 
 /// `EEGetCameraPoint`: a world point in camera space, divided by its depth, and the depth.
 pub fn ee_gamecpp_camera_point(point: *const c_void, out: *mut c_void, depth: *mut f32) {
-    // SAFETY: live frame viewport and caller's GE3DPoint / float pointers
-    unsafe {
-        let vp = &*super::rast::frame_viewport();
-        let camera = vp.camera_inverse.apply_point(*(point as *const Ge3DPoint));
-        let (normalized, d) = vp.normalize_camera_point(camera, !super::global_objects::with_pref(|p| p.mB5D6));
-        *(out as *mut Ge3DPoint) = by_depth(normalized, d);
-        *depth = d;
-    }
+    let vp = super::records::ref_of(super::rast::frame_viewport());
+    let camera = vp.camera_inverse.apply_point(*super::records::at_head_mut::<Ge3DPoint>(point as P, 0));
+    let (normalized, d) = vp.normalize_camera_point(camera, !super::global_objects::with_pref(|p| p.mB5D6));
+    *super::records::at_head_mut::<Ge3DPoint>(out as P, 0) = by_depth(normalized, d);
+    *super::records::ref_mut(depth) = d;
 }
 
 /// `EEOrderAtCursor`: the click confirmation at the ground point under the cursor.
@@ -368,9 +355,8 @@ pub fn ee_gamecpp_order_at_cursor(screen: *const c_void, unit: *mut c_void) {
 
 /// `EEMakeCalamityEffect`: the local-only click confirmation on a unit or on the ground.
 pub fn ee_gamecpp_make_click_effect(location: *const c_void, unit: *mut c_void) {
-    // SAFETY: the caller's GE3DPoint
-    let mut at = unsafe { *(location as *const Ge3DPoint) };
     let u = unit as P;
+    let mut at = *super::records::at_head_mut::<Ge3DPoint>(location as P, 0);
     let graphic = if u == 0 {
         let graphic = crate::gamecpp::gameops_direct::gfx_effect_get(0, &[EFFECT_CLICK_NO_UNIT], &[]) as usize;
         at.z = crate::gamecpp::gameops_direct::mesh_z_f(0, &[], &[at.x, at.y]) as f32;
@@ -387,10 +373,8 @@ pub fn ee_gamecpp_make_click_effect(location: *const c_void, unit: *mut c_void) 
     let mut handle: u32 = 0;
     crate::gamecpp::gameops_direct::eff_at(u, &[ptr(&mut at), pa(graphic), ptr(&mut handle), 0], &[]);
     let flare = crate::gamecpp::gameops_direct::eff_get(0, &[handle as i64], &[]) as usize;
-    // SAFETY: the live effect's record (`EEEffect::mRecord`, its first member)
-    let record = unsafe { *(flare as *const *mut _) };
+    let record = *super::records::at_head_mut(flare, 0);
     let local = crate::gamecpp::records::world_current_player(crate::gamecpp::records::g_world());
-    // SAFETY: the world's live current player
     let id = crate::gamecpp::records::pl_rts_mut(local).mPlayerID;
     super::fx_world::ee_gamecpp_fw_set_local(record, id as i32);
 }
@@ -409,7 +393,7 @@ pub fn ee_gamecpp_first_selected_unit(out: *mut *mut c_void) -> bool {
         return false;
     }
     // SAFETY: the caller's out pointer
-    unsafe { *out = hp(O::FxGroupUnit, group, &[0]) as *mut c_void };
+    *super::records::at_head_mut(out as usize, 0) = super::group_unit(group, 0) as *mut c_void;
     true
 }
 
@@ -423,14 +407,15 @@ pub fn ee_gamecpp_point_tile_xy(
     flag: bool,
 ) -> bool {
     let picked = super::map_more::ee_gamecpp_mx_pick_tile(world_map(), screen.cast(), x, y, flag) as P;
+    let found = picked != 0;
+    let out_tile = if found {
+        picked as *mut c_void
+    } else {
+        super::map::ee_gamecpp_map_tile_at(world_map(), screen.cast(), x, y)
+    };
     // SAFETY: the caller's out pointer
-    unsafe { *tile = picked as *mut c_void };
-    if picked != 0 {
-        return true;
-    }
-    // SAFETY: as above
-    unsafe { *tile = super::map::ee_gamecpp_map_tile_at(world_map(), screen.cast(), x, y) };
-    false
+    *super::records::at_head_mut(tile as usize, 0) = out_tile;
+    found
 }
 
 /// `EEPointUnitOrTile`: the ground point under a screen point; without a pick the tile centre at terrain height,
@@ -442,21 +427,18 @@ pub fn ee_gamecpp_point_unit_or_tile(
     flag: bool,
 ) -> bool {
     let at = super::map_more::ee_gamecpp_mx_location_at(world_map(), screen.cast(), out.cast(), flag) as P;
-    // SAFETY: the caller's out pointers
-    unsafe { *tile = at as *mut c_void };
     if at != 0 {
+        // SAFETY: the caller's out pointer
+        *super::records::at_head_mut(tile as usize, 0) = at as *mut c_void;
         return true;
     }
     let (mut x, mut y): (i32, i32) = (0, 0);
     let t = super::map::ee_gamecpp_map_tile_at(world_map(), screen.cast(), &mut x, &mut y) as P;
-    // SAFETY: as above
-    unsafe {
-        *tile = t as *mut c_void;
-        let p = &mut *(out as *mut Ge3DPoint);
-        p.x = x as f32 + 0.5;
-        p.y = y as f32 + 0.5;
-        p.z = crate::gamecpp::gameops_direct::mesh_z_f(0, &[], &[p.x, p.y]) as f32;
-    }
+    let px = x as f32 + 0.5;
+    let py = y as f32 + 0.5;
+    let pz = crate::gamecpp::gameops_direct::mesh_z_f(0, &[], &[px, py]) as f32;
+    *super::records::ref_mut(tile) = t as *mut c_void;
+    *super::records::at_head_mut::<Ge3DPoint>(out as P, 0) = Ge3DPoint::new(px, py, pz);
     false
 }
 
@@ -478,8 +460,8 @@ pub fn ee_gamecpp_exit_game() {
         let state = super::net::global().sv_get(ee_net::net::ffi_server::EeNetSvGet::GameState) as i64;
         if state == SERVER_OPEN || state == SERVER_RUNNING || state == SERVER_PAUSED {
             let action = super::app_direct::remove_player_action(0xfe, true);
-            h(O::EntryPostAction, action, &[]);
-            h(O::EntryDereferenceAction, action, &[]);
+            super::post_action(action);
+            super::release_counted(action);
         }
     }
 }

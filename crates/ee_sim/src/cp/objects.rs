@@ -54,12 +54,10 @@ pub fn objects_of(cp: u64) -> *mut EeCpObjects {
 
 /// Runs `f` with a short-lived exclusive borrow of computer player `cp`'s runtime objects.
 pub(crate) fn with_objects<R>(cp: u64, f: impl FnOnce(&mut EeCpObjects) -> R) -> R {
-    // SAFETY: `cp` is a live computer `Player` allocated by `Player::new_computer` / `ee_cp_pl_construct`
-    let o = unsafe {
-        let player = &mut *std::ptr::with_exposed_provenance_mut::<crate::world::player::Player>(cp as usize);
-        &mut player.computer.as_deref_mut().expect("ee_sim::cp: player is not a computer player").objects
-    };
-    f(o)
+    crate::units::player::with_player_mut(cp, |player| {
+        f(&mut player.computer.as_deref_mut().expect("ee_sim::cp: player is not a computer player").objects)
+    })
+    .expect("ee_sim::cp: null player handle")
 }
 
 #[cfg(test)]

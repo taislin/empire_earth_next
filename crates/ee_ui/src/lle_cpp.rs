@@ -569,8 +569,7 @@ pub(crate) mod own {
     pub(super) fn num_lock_off() -> bool {
         use ee_base::plat_sdl::exports::PlatKeyIsToggled;
         const VK_NUMLOCK: u32 = 0x90;
-        // SAFETY: the platform's query, no arguments to keep alive
-        unsafe { PlatKeyIsToggled(VK_NUMLOCK) == 0 }
+        PlatKeyIsToggled(VK_NUMLOCK) == 0
     }
 
     // the shared keys' slots (`UIControl::Key`)

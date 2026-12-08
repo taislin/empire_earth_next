@@ -150,19 +150,12 @@ pub fn compose(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: [i64; 6]) 
     }
     let with_upgrade = |w: &mut dyn FnMut(u32, &[i64]) -> i64,
                         f: &mut dyn FnMut(&mut EeUnitsUnitClassUpgradeFields)| {
-        let p = core::ptr::with_exposed_provenance_mut::<EeUnitsUnitClassUpgradeFields>(w(
-            EE_SCENARIO_WK_UPGRADE_FIELDS,
-            &[upgrade],
-        ) as usize);
-        // SAFETY: the upgrade's live record, borrowed for the closure (no host call inside)
-        f(unsafe { &mut *p });
+        let h = w(EE_SCENARIO_WK_UPGRADE_FIELDS, &[upgrade]) as usize;
+        f(crate::scenario::elements::of_handle::<EeUnitsUnitClassUpgradeFields>(h));
     };
     let with_class = |w: &mut dyn FnMut(u32, &[i64]) -> i64, class: i64, f: &mut dyn FnMut(&EeUnitsUnitClassFields)| {
-        let p = core::ptr::with_exposed_provenance::<EeUnitsUnitClassFields>(
-            w(EE_SCENARIO_WK_CLASS_FIELDS, &[class]) as usize
-        );
-        // SAFETY: the class's live record, borrowed for the closure (no host call inside)
-        f(unsafe { &*p });
+        let h = w(EE_SCENARIO_WK_CLASS_FIELDS, &[class]) as usize;
+        f(crate::scenario::elements::of_handle::<EeUnitsUnitClassFields>(h));
     };
     if op == EE_SCENARIO_WORLD_CA_CAPTURE {
         // TEST ONLY: SMCU (ee/EEScenarioCapture.h)
@@ -182,23 +175,20 @@ pub fn compose(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: [i64; 6]) 
         with_class(&mut w, class, &mut |c| unit_type = c.mUnitType);
         let id = w(EE_SCENARIO_WK_PLAYER_ID, &[player]) as i32;
         let effect = w(EE_SCENARIO_WK_EFFECT_NEW, &[]);
-        let e = core::ptr::with_exposed_provenance_mut::<EeScenarioEffectFields>(w(
+        let e = crate::scenario::elements::of_handle::<EeScenarioEffectFields>(w(
             EE_SCENARIO_WK_EFFECT_FIELDS,
             &[effect],
         ) as usize);
-        // SAFETY: the new effect's record, written before the next host call
-        unsafe {
-            (*e).mAttributeUnit = u32::MAX;
-            (*e).mType = EFFECT_OBJECT;
-            (*e).mObjectAction = OBJECT_ACTION_UNIT_ATTRIBUTE;
-            (*e).mAttributeUnitType = unit_type;
-            (*e).mAttributePlayer = id;
-            (*e).mObject = 0;
-            (*e).mAttribute = a[2] as u32;
-            (*e).mUsesPercent = a[3] != 0;
-            (*e).mAttributeAmount = a[4] as u32;
-            (*e).mAttributeMode = a[5] as u32;
-        }
+        e.mAttributeUnit = u32::MAX;
+        e.mType = EFFECT_OBJECT;
+        e.mObjectAction = OBJECT_ACTION_UNIT_ATTRIBUTE;
+        e.mAttributeUnitType = unit_type;
+        e.mAttributePlayer = id;
+        e.mObject = 0;
+        e.mAttribute = a[2] as u32;
+        e.mUsesPercent = a[3] != 0;
+        e.mAttributeAmount = a[4] as u32;
+        e.mAttributeMode = a[5] as u32;
         w(EE_SCENARIO_WK_EFFECT_ADD, &[effect]);
         w(EE_SCENARIO_WK_EFFECT_FREE, &[effect]);
         return Some(0);

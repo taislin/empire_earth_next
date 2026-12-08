@@ -19,8 +19,7 @@ use crate::cfile::{c_path, CFile};
 use crate::hostop::Obj;
 use crate::hostop::{
     Reply, EE_WON_HOST_FILE_CLOSE, EE_WON_HOST_FILE_FIRST_CHAR, EE_WON_HOST_FILE_OPEN, EE_WON_HOST_FILE_READ,
-    EE_WON_HOST_FILE_SIZE, EE_WON_HOST_FILE_STAT, EE_WON_HOST_HTTP_PROXY, EE_WON_HOST_RAND, EE_WON_HOST_RESOLVE,
-    EE_WON_HOST_SRAND, EE_WON_HOST_TICK, EE_WON_HOST_TIME,
+    EE_WON_HOST_FILE_SIZE, EE_WON_HOST_RAND, EE_WON_HOST_RESOLVE, EE_WON_HOST_SRAND, EE_WON_HOST_TICK,
 };
 
 /// cbindgen:ignore
@@ -169,6 +168,11 @@ fn first_char(path: &[u8]) -> i64 {
 /// The web proxy host (`HTTPGetOp::mStaticProxyHost`) and whether its file was read.
 static PROXY: Mutex<(bool, Vec<u8>)> = Mutex::new((false, Vec::new()));
 
+/// Returns the cached web proxy host read from `_wonwebproxy.txt` (empty if unset).
+pub(crate) fn proxy_host() -> Vec<u8> {
+    PROXY.lock().unwrap_or_else(|e| e.into_inner()).1.clone()
+}
+
 /// `HTTPGetOp::ReadProxyHostFile(false)` as the constructors ran it: `_wonwebproxy.txt` in `dir` (the WON
 /// directory, with its separator), its first line (`fgets` of up to 499 characters, cut at the newline), once per
 /// process.
@@ -297,7 +301,6 @@ pub(crate) fn answer(file: &OpFile, code: i32, n: [i64; 2], data: &[u8]) -> Opti
             lcg_srand(now() as u32);
             num(0)
         }
-        EE_WON_HOST_TIME => num(now()),
         EE_WON_HOST_RESOLVE => {
             let mut a = crate::ipobj::EeWonIpAddr::default();
             let ok = a.set_with_default_port(data, n[0] as u16);
@@ -313,9 +316,7 @@ pub(crate) fn answer(file: &OpFile, code: i32, n: [i64; 2], data: &[u8]) -> Opti
             num(0)
         }
         EE_WON_HOST_FILE_SIZE => num(stat_size(&c_path(data))),
-        EE_WON_HOST_FILE_STAT => num(won_file(data, n[0].clamp(0, 2))),
         EE_WON_HOST_FILE_FIRST_CHAR => num(first_char(data)),
-        EE_WON_HOST_HTTP_PROXY => bytes(PROXY.lock().unwrap_or_else(|e| e.into_inner()).1.clone()),
         _ => None,
     }
 }
@@ -347,10 +348,8 @@ mod tests {
         answer(&f, EE_WON_HOST_FILE_CLOSE, [0, 0], &[]);
         assert_eq!(answer(&f, EE_WON_HOST_FILE_SIZE, [0, 0], &p).unwrap().num, 6);
         assert_eq!(answer(&f, EE_WON_HOST_FILE_SIZE, [0, 0], b"no such file here").unwrap().num, -1);
-        assert_eq!(answer(&f, EE_WON_HOST_FILE_STAT, [0, 0], &p).unwrap().num, 1);
-        assert_eq!(answer(&f, EE_WON_HOST_FILE_STAT, [1, 0], &p).unwrap().num, 6);
-        assert!(answer(&f, EE_WON_HOST_FILE_STAT, [2, 0], &p).unwrap().num > 1_600_000_000);
-        assert_eq!(answer(&f, EE_WON_HOST_FILE_STAT, [1, 0], b"no such file here").unwrap().num, 0);
+        assert!(won_file_modify_time(&p) > 1_600_000_000);
+        assert_eq!(won_file_modify_time(b"no such file here"), 0);
         assert_eq!(answer(&f, EE_WON_HOST_FILE_FIRST_CHAR, [0, 0], &p).unwrap().num, i64::from(b'a'));
         assert_eq!(answer(&f, EE_WON_HOST_FILE_FIRST_CHAR, [0, 0], b"no such file here").unwrap().num, -2);
         let _ = std::fs::remove_dir_all(&d);
@@ -365,8 +364,7 @@ mod tests {
         read_proxy_file(&dir);
         std::fs::write(d.join("_wonwebproxy.txt"), b"changed\n").unwrap();
         read_proxy_file(&dir);
-        let f = OpFile::default();
-        assert_eq!(answer(&f, EE_WON_HOST_HTTP_PROXY, [0, 0], &[]).unwrap().bytes.unwrap(), b"host:81");
+        assert_eq!(proxy_host(), b"host:81");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -390,7 +388,5 @@ mod tests {
         let a = answer(&f, EE_WON_HOST_RAND, [0, 0], &[]).unwrap().num;
         lcg_srand(4242);
         assert_eq!(a, i64::from(lcg_rand()));
-        let t = answer(&f, EE_WON_HOST_TIME, [0, 0], &[]).unwrap().num;
-        assert!((t - now()).abs() <= 1);
     }
 }

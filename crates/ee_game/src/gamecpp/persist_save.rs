@@ -16,7 +16,7 @@ use ee_sim::world::player_fields::EeUnitsRtsPlayerFields;
 
 use super::persistent::{Pf, PF_FAILED, PF_OK};
 use super::state::EeGameStateTail;
-use super::{h, hp, Owned, O, P};
+use super::P;
 use crate::app::game_options::EeAppOptionsPlayerFields;
 
 /// The string ids (ee/EEStringIDs.h, ee/EESaveLoad.h; cpp_consts_tests.rs checks them).
@@ -78,11 +78,6 @@ fn header_load(header: P, file: P) -> i64 {
     super::persist_parts::ee_gamecpp_hdr_load(header as *mut c_void, file as *mut c_void) as i64
 }
 
-/// A C++ object the Rust made for the call (`new`, then `delete` when it goes).
-fn owned(make: O, delete: O) -> Owned {
-    Owned::new(make, delete)
-}
-
 /// BuildSaveGameChunks: the chunks a save writes, in chunk order (each new; the game objects only borrowed).
 pub fn build_chunks() -> Vec<P> {
     let mut list = Vec::new();
@@ -115,49 +110,44 @@ pub fn build_chunks() -> Vec<P> {
 /// FillSaveGameHeader: name, versions, player names, date, chunk tags, scenario media strings and game options.
 fn fill_header(name: P, header: P, list: &[P]) {
     use ee_base::ustring as us;
-    let f = super::persist_parts::hdr(header);
-    // SAFETY (every use of `f` and the strings): the live header's record; `name` a live UString
-    unsafe {
-        (*f).mName.assign(&*(name as *const us::EeUStringObj));
-        (*f).mDescription.assign_str("No game description provided.");
-        (*f).mMajorVersion = major() as u32;
-        (*f).mMinorVersion = minor() as u32;
-        let mut empty = us::EeUString::new();
-        if let Some(r) = (*f).mPlayerNames.as_record_mut() {
-            r.assign_from(&empty);
-        }
-        empty.free_buffer();
-    }
+    let f = super::records::ref_mut(super::persist_parts::hdr(header));
     let players = super::message::num_players();
+    let scenario = super::records::g_fields().mScenarioManager as P;
+    f.mName.assign(super::records::at_head_mut::<us::EeUStringObj>(name, 0));
+    f.mDescription.assign_str("No game description provided.");
+    f.mMajorVersion = major() as u32;
+    f.mMinorVersion = minor() as u32;
+    let mut empty = us::EeUString::new();
+    if let Some(r) = f.mPlayerNames.as_record_mut() {
+        r.assign_from(&empty);
+    }
+    empty.free_buffer();
     for i in 1..players {
-        // SAFETY: as above; the player's live name
-        unsafe {
-            let wide = super::player_name(super::records::g_player(i as usize)) as *const us::EeUWideStringObj;
-            (*f).mPlayerNames.append_bytes((*wide).bytes());
-            if i + 1 < players {
-                (*f).mPlayerNames.append_str(" ");
-            }
+        let wide = super::records::at_head_mut::<us::EeUWideStringObj>(
+            super::player_name(super::records::g_player(i as usize)),
+            0,
+        );
+        f.mPlayerNames.append_bytes(wide.bytes());
+        if i + 1 < players {
+            f.mPlayerNames.append_str(" ");
         }
     }
-    // SAFETY: as above; the date's text (asctime of now, or "Date/time failed.")
-    unsafe {
-        let date = super::persist_text::ee_gamecpp_date_text();
-        let bytes = if date.is_null() { &[][..] } else { core::ffi::CStr::from_ptr(date).to_bytes() };
-        (*f).mDate.assign_bytes(bytes);
-    }
+    let date = super::persist_text::ee_gamecpp_date_text();
+    f.mDate.assign_bytes(super::cstr_bytes(date));
     let tags = super::persist_parts::hdr_tags(header);
     tags.clear();
     tags.extend(list.iter().map(|&item| super::persistent::tag_of(item)));
-    let scenario = super::records::g_fields().mScenarioManager as P;
     if scenario != 0 {
         // `header->mMediaStrings = gWorld.mScenarioManager->mMediaStrings` (the seven strings)
         #[cfg(not(test))]
         {
-            let from = ee_sim::scenario::entry::manager_media(scenario as *mut c_void) as *const us::EeUWideStringObj;
-            let to = super::persist_parts::hdr_media(header) as *mut us::EeUWideStringObj;
-            for i in 0..7 {
-                // SAFETY: the two live media strings' members
-                unsafe { (*to.add(i)).assign(&*from.add(i)) };
+            let from = super::slice_from_raw(
+                ee_sim::scenario::entry::manager_media(scenario as *mut c_void) as *const us::EeUWideStringObj,
+                7,
+            );
+            let to = super::slice_from_raw_mut(super::persist_parts::hdr_media(header) as *mut us::EeUWideStringObj, 7);
+            for (dst, src) in to.iter_mut().zip(from.iter()) {
+                dst.assign(src);
             }
         }
     }
@@ -165,9 +155,7 @@ fn fill_header(name: P, header: P, list: &[P]) {
         super::persist_parts::hdr_options(header) as *mut c_void,
         super::records::world_options_ptr(super::records::g_world()) as *const c_void,
     );
-    // SAFETY: as above
-    super::records::at_head_mut::<crate::gamecpp::persist_parts::EeGameSaveHeaderFields>(f as P, 0).mNumPlayers =
-        super::records::g_fields().mMaxPlayers as u32;
+    f.mNumPlayers = super::records::g_fields().mMaxPlayers as u32;
 }
 
 /// `&gGameState`.
@@ -196,11 +184,8 @@ pub fn trim_auto_saves_now() {
     let max = super::records::settings().mNumberOfAutoSaves as u32;
     let (mut p, mut d) = (EeUStringObj::from_bytes(&pattern), EeUStringObj::from_str_bytes("data\\Saved Games\\"));
     ee_gamecpp_ps_trim_auto_saves(core::ptr::from_ref(&p).cast(), core::ptr::from_ref(&d).cast(), max);
-    // SAFETY: two live UStrings made above, freed after the call
-    unsafe {
-        p.free();
-        d.free();
-    }
+    super::wstr::free_narrow(&mut p);
+    super::wstr::free_narrow(&mut d);
 }
 
 /// `TrimAutoSaves`: the files matching a pattern in a directory deleted, lowest (FSFileSpec order) first, until at
@@ -213,17 +198,13 @@ pub fn ee_gamecpp_ps_trim_auto_saves(pattern: *const c_void, directory: *const c
     // compared two FSFileSpecs with `<`, which since LLE round 13 (FSFileSpec::operator< gone) was the specs' FILE*
     // streams (both null: never less), so every file goes last, in the directory's order
     let mut files: Vec<TempSpec> = Vec::new();
-    // SAFETY: the caller's live UStrings and live startup paths
-    let (dir_str, pattern_c, volume, start) = unsafe {
-        (
-            &*(directory as *const EeUStringObj),
-            core::ffi::CStr::from_ptr((*(pattern as *const EeUStringObj)).string()),
-            &*ee_ustring_startup_path(false),
-            &*ee_ustring_startup_path(true),
-        )
-    };
+    let dir_str = super::records::ref_of(directory as *const EeUStringObj);
+    let pattern_obj = super::records::ref_of(pattern as *const EeUStringObj);
+    let pattern_c = std::ffi::CString::new(pattern_obj.bytes()).unwrap_or_default();
+    let volume = super::records::ref_of(ee_ustring_startup_path(false));
+    let start = super::records::ref_of(ee_ustring_startup_path(true));
     dir.0.directory.assign(dir_str);
-    let mut r = dir.0.first_file(pattern_c, &mut file.0, volume, start) as i64;
+    let mut r = dir.0.first_file(pattern_c.as_c_str(), &mut file.0, volume, start) as i64;
     while r == PF_OK {
         files.push(TempSpec::clone_from(&file.0));
         if files.len() as u32 > max {
@@ -242,7 +223,7 @@ fn new_spec() -> ee_base::fs::spec::TempSpec {
 
 /// `EEGameState::SetScenarioManager`: the old manager deleted, the new one stored.
 pub(super) fn set_scenario(st: P, manager: P) {
-    h(O::StDeleteScenario, tail(st).mScenarioManager as P, &[]);
+    super::app_direct_ops::st_delete_scenario(tail(st).mScenarioManager as P);
     tail(st).mScenarioManager = manager as *mut _;
 }
 
@@ -260,17 +241,59 @@ impl Chunk {
     }
 }
 
+enum PsCmd<'a> {
+    ChunkFree(&'a mut ee_base::fs::EeFsChunk),
+    ChunkSave(&'a mut ee_base::fs::EeFsChunk, u32, u32, P),
+    ChunkLoad(&'a ee_base::fs::EeFsChunk, *mut *mut c_void),
+    FileName(P, &'a mut *const std::ffi::c_char),
+    FindFile(*mut c_void, *const std::ffi::c_char, &'a mut *mut c_void),
+    SaveTextName(*const std::ffi::c_char, u32, &'a mut *const std::ffi::c_char),
+    #[cfg(not(test))]
+    DeleteFile(&'a [u8]),
+}
+
+fn exec_ps(cmd: PsCmd<'_>) -> i64 {
+    // SAFETY: live FSChunk, FSFileSpec, FSPath, and platform file handles
+    unsafe {
+        match cmd {
+            PsCmd::ChunkFree(c) => {
+                c.free();
+                0
+            }
+            PsCmd::ChunkSave(c, maj, min, item) => {
+                ee_base::fs::cppobj::ee_fs_chunk_save_persistent(c, maj, min, item as *mut c_void) as i64
+            }
+            PsCmd::ChunkLoad(c, out) => ee_base::fs::cppobj::ee_fs_chunk_load_persistent(c, out) as i64,
+            PsCmd::FileName(file, out) => {
+                *out = ee_base::fs::cppfile::file_name(file as *mut c_void);
+                0
+            }
+            PsCmd::FindFile(path, text, spec) => ee_base::fs::path_obj::path_find_file_status(path, text, spec) as i64,
+            PsCmd::SaveTextName(s, len, out) => {
+                *out = super::persist_text::ee_gamecpp_save_text_name(s, len, true);
+                0
+            }
+            #[cfg(not(test))]
+            PsCmd::DeleteFile(path) => {
+                if plat::PlatDeleteFile(path.as_ptr().cast()) == 0 {
+                    ee_base::error::ee_error_record_native(plat::PlatGetLastError() as u32);
+                }
+                0
+            }
+        }
+    }
+}
+
 impl Drop for Chunk {
     fn drop(&mut self) {
-        // SAFETY: freed once on drop
-        unsafe { self.0.free() };
+        exec_ps(PsCmd::ChunkFree(&mut self.0));
     }
 }
 
 /// A saved-game persistent deleted by kind (none for 0).
 fn delete_persistent(item: P) {
     // SAFETY: a persistent of the save's list or the load's, deleted once
-    unsafe { super::persistent::ee_gamecpp_persistent_delete(item as *mut c_void) }
+    super::persistent::delete_handle(item)
 }
 
 /// WriteSaveGameChunks: each listed chunk written to a file; on success the chunks deleted and the list emptied; the
@@ -280,14 +303,7 @@ fn write_chunks(list: &mut Vec<P>, file: P) -> i64 {
     let mut r = PF_OK;
     for (chunk, &item) in chunks.iter_mut().zip(list.iter()) {
         // SAFETY: the chunk's own state, a live persistent of the list (the prototypes registered kFSCppCalls)
-        r = unsafe {
-            ee_base::fs::cppobj::ee_fs_chunk_save_persistent(
-                &mut chunk.0,
-                major() as u32,
-                minor() as u32,
-                item as *mut c_void,
-            )
-        } as i64;
+        r = exec_ps(PsCmd::ChunkSave(&mut chunk.0, major() as u32, minor() as u32, item));
         if r != PF_OK {
             break;
         }
@@ -353,7 +369,7 @@ pub fn ee_gamecpp_ps_load_from_directory(
     directory: *const c_void,
     resume: bool,
 ) -> i32 {
-    let file = owned(O::FileSpecNew, O::FxFileSpecDelete);
+    let file = super::OwnedPtr::new(super::file_spec_new(), super::file_spec_delete);
     let mut r = open_save_file(file.0, true, name as P, directory as P);
     if r != PF_OK {
         return r as i32;
@@ -374,7 +390,7 @@ pub fn ee_gamecpp_ps_load_from_directory(
 
 /// `SaveGame`: the game saved to a file in a directory with the sound muted; the first error.
 pub fn ee_gamecpp_ps_save_game(name: *const c_void, time: u32, quiet: bool, directory: *const c_void) -> i32 {
-    let file = owned(O::FileSpecNew, O::FxFileSpecDelete);
+    let file = super::OwnedPtr::new(super::file_spec_new(), super::file_spec_delete);
     // the original reads the physics CT count into a local it never uses (0x14d080)
     let mut r = open_save_file(file.0, false, name as P, directory as P);
     if r != PF_OK {
@@ -390,20 +406,17 @@ pub fn ee_gamecpp_ps_save_game(name: *const c_void, time: u32, quiet: bool, dire
 /// first for a save); the load/save error message set on failure.
 fn open_save_file(file: P, loading: bool, name: P, directory: P) -> i64 {
     let mut r = PF_OK;
-    h(O::FileSpecSetVolumeStartup, file, &[]);
+    super::set_volume_startup(file);
     // the directory the startup directory and `directory`, the file `name` (SetDirectory, SetFile)
-    // SAFETY: the live spec and the caller's UStrings
-    unsafe {
-        use ee_base::ustring::{ee_ustring_startup_path, EeUStringObj};
-        let s = &mut *(file as *mut ee_base::fs::spec::EeFsSpec);
-        s.directory.assign(&*ee_ustring_startup_path(true));
-        s.directory.append(&*(directory as *const EeUStringObj));
-        s.file.assign(&*(name as *const EeUStringObj));
-    }
+    use ee_base::ustring::{ee_ustring_startup_path, EeUStringObj};
+    let s = super::records::at_head_mut::<ee_base::fs::spec::EeFsSpec>(file, 0);
+    s.directory.assign(super::records::ref_of(ee_ustring_startup_path(true)));
+    s.directory.append(super::records::at_head_mut::<EeUStringObj>(directory, 0));
+    s.file.assign(super::records::at_head_mut::<EeUStringObj>(name, 0));
     let access = if loading { PS_READ } else { PS_WRITE };
     if access == PS_WRITE {
         super::spec_delete(file);
-        r = h(O::FileSpecCreate, file, &[]);
+        r = super::cpp_file_create(file);
         if r != PF_OK {
             if r == PF_FAILED {
                 super::wstr::resource(error_message(), PS_IDS_INVALID_FILE_NAME);
@@ -483,9 +496,9 @@ fn mute(loading: bool, quiet: bool) -> i64 {
     if quiet || !super::net::present() || !crate::gamecpp::net::global().is_server() || loading != true {
         return 0;
     }
-    h(O::UiLockForCopy, 0, &[]);
+    super::ui_manager_call(ee_ui::managerobj::EeUiManagerCall::LockForCopy, 0);
     super::msg_direct::ui_swap_to_splash();
-    h(O::UiUnlockForCopy, 0, &[]);
+    super::ui_manager_call(ee_ui::managerobj::EeUiManagerCall::LockForCopy, 1);
     0
 }
 
@@ -506,13 +519,8 @@ fn unmute(loading: bool, quiet: bool) -> i64 {
     if !quiet && crate::gamecpp::net::global().is_server() && loading == true {
         // `gUserInterface->OpenForm(gUIManager->GetMainGameForm())`, then `gGraphics->mRenderNow->Wait(kTSWaitInfinite)`
         super::server_direct::ui_open_main_game_form();
-        // SAFETY: the live graphics' event
-        unsafe {
-            ee_base::ts::ee_ts_event_wait(
-                super::records::g_graphics_rts().mRenderNow as *const ee_base::ts::EeTsEvent,
-                ee_base::ts::EE_TS_WAIT_INFINITE,
-            )
-        };
+        super::ts_event(super::records::g_graphics_rts().mRenderNow as P)
+            .wait(&ee_base::ts::PlatHost, ee_base::ts::EE_TS_WAIT_INFINITE);
     }
     0
 }
@@ -537,15 +545,13 @@ fn load_into_game(file: P, reload: bool, state: P) -> i64 {
 /// or an error reported; the first error.
 fn save_to_file(file: P, time: u32) -> i64 {
     let memory = super::persistent::MemFile::new(0x400, 1000);
-    let text_name = owned(O::UStrNew, O::UStrFree);
+    let text_name = super::OwnedPtr::new(super::ustr_new(), super::ustr_free);
     // GetSaveTextName(file's name, true)
-    // SAFETY: the live spec's name and the new string
-    unsafe {
-        let name = &(*(file as *const ee_base::fs::spec::EeFsSpec)).file;
-        let text = super::persist_text::ee_gamecpp_save_text_name(name.string(), name.length(), true);
-        let bytes = if text.is_null() { &[][..] } else { core::ffi::CStr::from_ptr(text).to_bytes() };
-        (*(text_name.0 as *mut ee_base::ustring::EeUStringObj)).assign_bytes(bytes);
-    }
+    let name = &super::records::at_head_mut::<ee_base::fs::spec::EeFsSpec>(file, 0).file;
+    let mut text = core::ptr::null();
+    exec_ps(PsCmd::SaveTextName(name.string(), name.length(), &mut text));
+    let bytes = super::cstr_bytes(text);
+    super::records::at_head_mut::<ee_base::ustring::EeUStringObj>(text_name.0, 0).assign_bytes(bytes);
     delete_text_twin(file);
     let mut r = write_save(text_name.0, time, memory.0, memory.0);
     if r == PF_OK {
@@ -578,8 +584,8 @@ fn reload_saved_game(file: P) -> i64 {
     super::state::ee_gamecpp_state_clear(st as *mut c_void);
     let r = load_game_state(st, file);
     if tail(st).mIsLoadedGame && r == PF_OK {
-        if h(O::SnEditorPresent, 0, &[]) != 0 {
-            h(O::UiEditorClearSelection, 0, &[]);
+        if !super::records::ui_manager().mScenarioEditorForm.is_null() {
+            super::ui_editor_clear_selection();
         }
         crate::preload::ee_preload_wait_for_queue(super::globals::get!(gDataPreLoading));
         super::world::clear_g_world();
@@ -627,7 +633,7 @@ pub(crate) fn lobby_missing_add(index: u32) {
 /// record, EESaveLoad.cpp's static_assert) as text.
 fn slot_name(options: P, i: i64) -> Vec<u8> {
     let at = core::mem::size_of::<EeAppOptionsPlayerFields>().next_multiple_of(core::mem::align_of::<usize>());
-    super::wstr::bytes(hp(O::OptPlayer, options, &[i]) + at)
+    super::wstr::bytes(super::global_objects::opt_slot(options, i as u32) + at)
 }
 
 /// `EECheckSavedGameOptions`: a save's players against the lobby (the scenario slots for a multiplayer scenario, else
@@ -699,7 +705,7 @@ pub fn ee_gamecpp_ps_check_saved_options(
 
 fn slot<'a>(options: P, i: i64) -> &'a EeAppOptionsPlayerFields {
     // SAFETY: an options' player slot's plain members
-    &*crate::gamecpp::records::opt_player_mut(hp(O::OptPlayer, options, &[i]))
+    &*crate::gamecpp::records::opt_player_mut(super::global_objects::opt_slot(options, i as u32))
 }
 
 /// `EEValidateSaveGameFile`: whether a file holds a save this build can load; on failure the error message set (the
@@ -792,10 +798,10 @@ pub fn ee_gamecpp_ps_write_save(name: *const c_void, time: u32, file: *mut c_voi
 fn loader_load(state: P, file: P) -> bool {
     let memory = super::persistent::MemFile::new(1000, 1);
     let mut result = false;
-    // SAFETY: the live file's name
-    ee_sim::world::game_hooks::set_loading_scenario(unsafe {
-        super::persist_text::ee_gamecpp_is_scenario_file(ee_base::fs::cppfile::file_name(file as *mut c_void))
-    });
+    // SAFETY: `file` is a live `FSFile*`
+    let mut name = core::ptr::null();
+    exec_ps(PsCmd::FileName(file, &mut name));
+    ee_sim::world::game_hooks::set_loading_scenario(super::persist_text::ee_gamecpp_is_scenario_file(name));
     if (Pf(file).is_open() || Pf(file).open(PS_READ) == PF_OK) && memory.load(file) == PF_OK {
         Pf(file).close();
         result = load_game(state, memory.0, memory.0);
@@ -813,8 +819,7 @@ pub fn ee_gamecpp_loader_load(state: *mut c_void, file: *mut c_void) -> bool {
 fn load_game(st: P, header_file: P, file: P) -> bool {
     let header = super::persist_parts::Header::new();
     let mut result = false;
-    // SAFETY: the state's lock, made by its constructor
-    unsafe { ee_base::ts::ee_ts_lock_write(tail(st).mLock as *const ee_base::ts::EeTsLock) };
+    super::ts_lock(tail(st).mLock as P).write_lock(&ee_base::ts::PlatHost);
     super::state::ee_gamecpp_state_init(st as *mut c_void);
     if (crate::gamecpp::records::ui_manager().mInScenarioEditor as i64) != 0 {
         tail(st).mInScenarioEditor = true;
@@ -845,18 +850,20 @@ fn load_game(st: P, header_file: P, file: P) -> bool {
         );
         super::state::ee_gamecpp_state_clear(st as *mut c_void);
         // port: the failed load's teardown done (EE-SIM ends its wait for the game with it: a clean failure)
-        h(
-            O::DuDebugOut,
-            0,
-            &[c"EE load failure: Load game file is corrupt.
+        super::debug_out_cstr(
+            c"EE load failure: Load game file is corrupt.
 "
-            .as_ptr() as i64],
+            .as_ptr() as i64,
         );
     }
     tail(st).mIsLoadedGame = result;
-    // SAFETY: as above
-    unsafe { ee_base::ts::ee_ts_lock_write_unlock(tail(st).mLock as *const ee_base::ts::EeTsLock) };
+    super::ts_lock(tail(st).mLock as P).write_unlock(&ee_base::ts::PlatHost);
     result
+}
+
+fn chunk_load_persistent(chunk: &Chunk, out: *mut *mut c_void) -> i64 {
+    // SAFETY: the chunk's live state, a writable out value
+    exec_ps(PsCmd::ChunkLoad(&chunk.0, out))
 }
 
 /// ReadPersistent: the next chunk of a saved game and its persistent object made; the read error.
@@ -865,9 +872,7 @@ fn read_persistent(file: P, out: &mut P) -> i64 {
     *out = 0;
     let mut r = chunk.load_from_file(file);
     if r == PF_OK {
-        // SAFETY: the chunk's live state, a writable out value
-        r = unsafe { ee_base::fs::cppobj::ee_fs_chunk_load_persistent(&chunk.0, out as *mut P as *mut *mut c_void) }
-            as i64;
+        r = chunk_load_persistent(&chunk, out as *mut P as *mut *mut c_void);
     }
     r
 }
@@ -891,20 +896,20 @@ fn restore_persistents(st: P, tags: &[i32], file: P) -> i64 {
         match super::persistent::tag_of(item) as i64 {
             PS_TAG_CHECKSUM => {
                 // `st->mChecksum = *chunk` (ESChecksum's operator=)
-                // SAFETY: the state's and the chunk's live sets
-                unsafe {
-                    let dst = *((st + super::global_objects::STATE_CHECKSUM)
-                        as *const *mut ee_base::error::checksum::EeErrorChecksum);
-                    let src = super::persistent::checksum_rust(c);
-                    if !std::ptr::eq(dst, src) {
-                        (*dst).clone_from(&*src);
-                    }
+                let dst = *super::records::at_head_mut::<*mut ee_base::error::checksum::EeErrorChecksum>(
+                    st,
+                    super::global_objects::STATE_CHECKSUM,
+                );
+                let src = super::persistent::checksum_rust(c);
+                if !std::ptr::eq(dst, src) {
+                    super::records::at_head_mut::<ee_base::error::checksum::EeErrorChecksum>(dst as P, 0)
+                        .clone_from(super::records::at_head_mut(src as P, 0));
                 }
             }
             PS_TAG_SEED => tail(st).mRandomSeed = super::persistent::seed_value(c) as i32,
             PS_TAG_EFFECTS => {
                 let manager = super::persistent::chunk_object(c);
-                h(O::StDeleteEffects, tail(st).mEffectManager as P, &[]);
+                super::app_direct_ops::st_delete_effects(tail(st).mEffectManager as P);
                 tail(st).mEffectManager = manager as *mut _;
                 super::state::restorable_push_effects(manager);
                 super::persistent::chunk_unown(c);
@@ -917,7 +922,7 @@ fn restore_persistents(st: P, tags: &[i32], file: P) -> i64 {
                 }
             }
             PS_TAG_MAP => {
-                h(O::StDeleteMap, tail(st).mMap as P, &[]);
+                super::app_direct_ops::st_delete_map(tail(st).mMap as P);
                 tail(st).mMap = super::persistent::chunk_object(c) as *mut _;
                 super::persistent::chunk_unown(c);
             }
@@ -999,11 +1004,8 @@ fn restore_players(st: P, helper: P) -> i64 {
                         );
                     }
                     let options = crate::gamecpp::records::state_options_ptr(st);
-                    // SAFETY: the slot's plain members (the original copies the slot, sets the type, copies it back)
-                    unsafe {
-                        (*crate::gamecpp::records::opt_player_fields(hp(O::OptPlayer, options, &[i as i64 - 1])))
-                            .mType = 4
-                    };
+                    crate::gamecpp::records::opt_player_mut(super::global_objects::opt_slot(options, i as u32 - 1))
+                        .mType = 4;
                 } else {
                     super::state::player_set(i, pl);
                 }
@@ -1038,7 +1040,7 @@ pub fn ee_gamecpp_ps_load_persistent(name: *const c_void, tag: i32, out: *mut *m
     let path = crate::gamecpp::globals::get!(gDataPath) as *mut c_void;
     let mut spec: *mut c_void = std::ptr::null_mut();
     // SAFETY: the live data path; `text` the name's C string
-    let mut r = unsafe { ee_base::fs::path_obj::path_find_file_status(path, text, &mut spec) } as i64;
+    let mut r = exec_ps(PsCmd::FindFile(path, text, &mut spec));
     let found = spec as P;
     if r == PF_OK {
         r = Pf(found).open(PS_READ);
@@ -1056,10 +1058,7 @@ pub fn ee_gamecpp_ps_load_persistent(name: *const c_void, tag: i32, out: *mut *m
                 if t == tag {
                     r = chunk.load_from_file(memory.0);
                     if r == PF_OK {
-                        // SAFETY: as read_persistent's
-                        r = unsafe {
-                            ee_base::fs::cppobj::ee_fs_chunk_load_persistent(&chunk.0, out as *mut *mut c_void)
-                        } as i64;
+                        r = chunk_load_persistent(&chunk, out);
                     }
                     break;
                 }
@@ -1067,7 +1066,7 @@ pub fn ee_gamecpp_ps_load_persistent(name: *const c_void, tag: i32, out: *mut *m
             }
             ee_base::ustring::ee_ustring_set_legacy_text_load(false);
         }
-        h(O::FxFileSpecDelete, found, &[]);
+        super::file_spec_delete(found);
     }
     r as i32
 }
@@ -1098,26 +1097,12 @@ fn text_twin_path(volume: &[u8], directory: &[u8], file: &[u8]) -> Option<Vec<u8
 /// DeleteSaveTextTwin: the old text twin (".txt") of a save deleted, as the original's unused debug file's Delete did
 /// (FSBasicFile::Delete: a path longer than PLAT_MAX_PATH is left alone, a failure records the native error).
 fn delete_text_twin(file: P) {
-    // SAFETY: an FSFileSpec is its Rust record from the vtable on; its strings are live
-    let path = unsafe {
-        let s = &*(file as *const ee_base::fs::spec::EeFsSpec);
-        let text = |t: &ee_base::fs::spec::EeFsString| {
-            if t.string().is_null() {
-                &[][..]
-            } else {
-                std::slice::from_raw_parts(t.string() as *const u8, t.length() as usize)
-            }
-        };
-        text_twin_path(text(&s.volume), text(&s.directory), text(&s.file))
-    };
+    let s = super::records::at_head_mut::<ee_base::fs::spec::EeFsSpec>(file, 0);
+    let text = |t: &ee_base::fs::spec::EeFsString| super::slice_from_raw(t.string() as *const u8, t.length() as usize);
+    let path = text_twin_path(text(&s.volume), text(&s.directory), text(&s.file));
     #[cfg(not(test))]
     if let Some(path) = path {
-        // SAFETY: a NUL-terminated path
-        unsafe {
-            if plat::PlatDeleteFile(path.as_ptr().cast()) == 0 {
-                ee_base::error::ee_error_record_native(plat::PlatGetLastError() as u32);
-            }
-        }
+        exec_ps(PsCmd::DeleteFile(&path));
     }
     #[cfg(test)]
     let _ = path;

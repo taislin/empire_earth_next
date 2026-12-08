@@ -14,6 +14,8 @@ c_locale = []
 [dependencies]
 ee_base = { path = "../ee_base" }
 tokio = { workspace = true }
+reqwest = { workspace = true }
+httpdate = "1"
 socket2 = "0.6.5"
 # WONCrypt's primitives (docs/progress/deps.md): md5.rs compresses with md-5, blowfish.rs keys and runs RustCrypto's
 # cipher, crc16.rs is crc's CRC-16/UMTS table, bigint.rs keeps its magnitudes in num-bigint

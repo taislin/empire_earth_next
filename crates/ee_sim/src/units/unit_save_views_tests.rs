@@ -55,16 +55,14 @@ fn ids_from_pointer_members() {
     let tclass_id = crate::ids::ClassId::new(1);
     world.unit_classes_mut().insert(tclass_id, tclass);
     world.units_mut().get_mut(transport_id).unwrap().unit.mUnitClass = Some(tclass_id);
-    let mut herd = Box::new(crate::cp::herd::EeCpHerdObj {
-        area: crate::astar::objects::EeAStarAreaObj::default(),
-        herd: crate::cp::herd::EeHerdFields::default(),
-    });
-    herd.herd.mID = 321;
+    let herd = crate::astar::objects::new_herd(0);
+    // SAFETY: `herd` was just allocated by `new_herd`.
+    unsafe { (*crate::astar::objects::herd_fields_ptr(herd)).mID = 321 };
     {
         let u = world.units_mut().get_mut(u_id).unwrap();
         u.complex.mHomeBase = Some(base_id);
         u.complex.mContainer = Some(transport_id);
-        u.complex.mHerd = crate::ids::HerdHandle::from_raw(addr(&*herd));
+        u.complex.mHerd = crate::ids::HerdHandle::from_raw(herd as usize);
         u.physical_model.frame = 6;
         u.complex.mConversionEffect = crate::world::unit_fields::EeUnitsEffectHandle { mValue: 0xffff_ffff };
         u.complex.mHealEffect = crate::world::unit_fields::EeUnitsEffectHandle { mValue: 3 };
@@ -81,6 +79,7 @@ fn ids_from_pointer_members() {
     world.class_mut(tclass_id).unwrap().fields.mTransportCapacity = 0;
     assert_eq!(ask(&world, u_id, EE_UNITS_UNIT_SAVE_ID, EE_UNITS_UNIT_SAVE_ID_CONTAINER).0, NONE_ID);
     assert_eq!(ask(&world, u_id, EE_UNITS_UNIT_SAVE_ID, EE_UNITS_UNIT_SAVE_ID_HERD).0, 321);
+    crate::astar::objects::delete_herd_storage(herd);
     assert_eq!(ask(&world, u_id, EE_UNITS_UNIT_SAVE_ID, EE_UNITS_UNIT_SAVE_ID_FRAME).0, 6);
     assert_eq!(ask(&world, u_id, EE_UNITS_UNIT_SAVE_ID, EE_UNITS_UNIT_SAVE_ID_COMMAND).0, 0);
     assert_eq!(ask(&world, u_id, EE_UNITS_UNIT_SAVE_ID, EE_UNITS_UNIT_SAVE_ID_LAUNCHER_CLASS).0, 0);

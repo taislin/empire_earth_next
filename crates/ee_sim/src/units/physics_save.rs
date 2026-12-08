@@ -72,15 +72,12 @@ struct Rec(*mut EeUnitsPhysicsSaved);
 
 macro_rules! get {
     ($r:expr, $f:ident) => {
-        // SAFETY: the record is live for the call (the caller's contract)
-        unsafe { std::ptr::addr_of!((*$r.0).$f).read() }
+        crate::world::view::Record::<EeUnitsPhysicsSaved>::at_offset($r.0 as usize, 0).get().$f
     };
 }
 macro_rules! set {
     ($r:expr, $f:ident, $v:expr) => {{
-        let v = $v;
-        // SAFETY: as get!
-        unsafe { std::ptr::addr_of_mut!((*$r.0).$f).write(v) }
+        crate::world::unit_arrays::mut_at::<EeUnitsPhysicsSaved>($r.0 as usize).$f = $v;
     }};
 }
 /// A primitive read into a field (the field's value in, the read value out).

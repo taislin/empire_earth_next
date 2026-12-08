@@ -55,7 +55,7 @@ pub const EE_UNITS_TOWN_REORDER: i32 = 314;
 pub const EE_UNITS_TOWN_DEBUG: i32 = 315;
 
 /// One town as the host reads, writes or makes it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct EeUnitsTownIo {
     /// the file's primitives (player_save.rs's operations)
     pub prim: EeUnitsPlayerSaveIo,
@@ -70,6 +70,8 @@ pub struct EeUnitsTownIo {
     pub y: i32,
     pub bytes: *mut u8,
     pub len: usize,
+    pub slots: Vec<i32>,
+    pub text: Vec<u8>,
 }
 
 impl Default for EeUnitsTownIo {
@@ -86,6 +88,8 @@ impl Default for EeUnitsTownIo {
             y: 0,
             bytes: std::ptr::null_mut(),
             len: 0,
+            slots: Vec::new(),
+            text: Vec::new(),
         }
     }
 }
@@ -301,8 +305,7 @@ fn town_io(saved: &SavedTown) -> EeUnitsTownIo {
 }
 
 fn debug(host: &mut dyn TownHost, player: u32, text: &str) {
-    let mut bytes = text.as_bytes().to_vec();
-    let mut io = EeUnitsTownIo { bytes: bytes.as_mut_ptr(), len: bytes.len(), ..Default::default() };
+    let mut io = EeUnitsTownIo { text: text.as_bytes().to_vec(), ..Default::default() };
     host.call(EE_UNITS_TOWN_DEBUG, player, 0, &mut io);
 }
 
@@ -378,8 +381,8 @@ pub fn apply(host: &mut dyn TownHost, pending: Option<&PendingTowns>, player: u3
     }
     host.call(EE_UNITS_TOWN_REINDEX, player, 0, &mut io);
     if matched == saved.len() && loaded == saved.len() {
-        let mut slots: Vec<i32> = order.iter().map(|t| t.map_or(-1, |t| t as i32)).collect();
-        let mut io = EeUnitsTownIo { bytes: slots.as_mut_ptr().cast(), len: slots.len(), ..Default::default() };
+        let slots: Vec<i32> = order.iter().map(|t| t.map_or(-1, |t| t as i32)).collect();
+        let mut io = EeUnitsTownIo { slots, ..Default::default() };
         host.call(EE_UNITS_TOWN_REORDER, player, 0, &mut io);
     } else {
         debug(

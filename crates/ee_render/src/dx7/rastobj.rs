@@ -325,7 +325,7 @@ impl EeDx7Rasterizer {
         unsafe { ee_ge_rast_screen_set(self.base, screen, state, value) };
     }
 
-    fn device_of(&self, screen: u32) -> H {
+    pub(crate) fn device_of(&self, screen: u32) -> H {
         self.screens[screen as usize].mDevice
     }
 
@@ -950,6 +950,13 @@ impl EeDx7Rasterizer {
     pub(crate) fn with_water_time<R>(f: impl FnOnce(&mut f32) -> R) -> R {
         f(&mut WATER_TIME.lock().unwrap_or_else(|e| e.into_inner()))
     }
+
+    /// TEST ONLY (the renderer's reference scenes: `ee_game` fixture/scene.rs's freeze): `sWaterTime` at 0. The
+    /// ripple's clock advances by each frame's scaled time since the game began, so a frozen frame showed the
+    /// waves of the run's history.
+    pub fn restart_water_time() {
+        Self::with_water_time(|t| *t = 0.0);
+    }
 }
 
 /// `ActivateScreen`'s host: the base record's screen and the activation's surfaces.
@@ -1247,11 +1254,6 @@ pub unsafe fn ee_dx7r_set_culling(p: *mut EeDx7Rasterizer, value: u32) {
 
 pub unsafe fn ee_dx7r_set_fog_range(p: *mut EeDx7Rasterizer, start: f32, end: f32, screen: u32) {
     (&*p).set_fog_range(start, end, screen)
-}
-
-/// `SetViewport`: `viewport` is a `GEViewport`.
-pub unsafe fn ee_dx7r_set_viewport(p: *mut EeDx7Rasterizer, viewport: *const c_void, screen: u32) {
-    (&mut *p).set_viewport(&*viewport.cast::<GeViewport>(), screen)
 }
 
 pub unsafe fn ee_dx7r_show_scene(p: *mut EeDx7Rasterizer, screen: u32) -> i32 {

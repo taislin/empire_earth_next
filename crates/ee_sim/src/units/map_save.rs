@@ -60,15 +60,15 @@ pub struct Recs {
 
 macro_rules! get {
     ($p:expr, $f:ident) => {
-        // SAFETY: the records are live for the call (the caller's contract)
-        unsafe { std::ptr::addr_of!((*$p).$f).read() }
+        crate::world::view::Record::from_ptr($p).get().$f
     };
+}
+fn mut_rec<'a, T>(r: crate::world::view::Record<'_, T>) -> &'a mut T {
+    crate::world::unit_arrays::mut_at(r.ptr() as usize)
 }
 macro_rules! set {
     ($p:expr, $f:ident, $v:expr) => {{
-        let v = $v;
-        // SAFETY: as get!
-        unsafe { std::ptr::addr_of_mut!((*$p).$f).write(v) }
+        mut_rec(crate::world::view::Record::from_ptr($p)).$f = $v;
     }};
 }
 macro_rules! read {
@@ -324,9 +324,8 @@ mod tests {
                 }
                 EE_UNITS_MAP_SAVE_CREATE => {
                     // Create: the size is width + height
-                    let rts = self.rts.unwrap();
-                    // SAFETY: the test's record
-                    unsafe { (*rts).mSize = (*rts).mL195614 + (*rts).mL195610 };
+                    let rts = crate::world::unit_arrays::mut_at::<EeUnitsRtsMapFields>(self.rts.unwrap() as usize);
+                    rts.mSize = rts.mL195614 + rts.mL195610;
                     self.log.push((op, 0, 0));
                     0
                 }

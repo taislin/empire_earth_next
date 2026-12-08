@@ -1,7 +1,5 @@
 //! FFI shims for `FSMemoryFile`, `FSChunk` and `FSArchive`, plus `FSMemoryFile`'s disk-copy helpers.
 
-#![deny(unsafe_op_in_unsafe_fn)]
-
 use std::ffi::{c_void, CStr};
 
 use crate::fs::memfile::EeFsMemFile;
@@ -21,21 +19,6 @@ pub fn ee_fs_mem_new(block_size: usize, grow_by_doubling: bool, block_count: usi
 mod disk {
     pub use crate::plat_sys::file::safe::{create_temp_file, delete_file, fopen, get_temp_directory};
     pub use crate::plat_sys::thread::last_error;
-}
-
-/// The memory file's contents, compacted, written to a stdio stream (none when empty); the compaction's result.
-unsafe fn write_contents(file: &mut EeFsMemFile, stream: *mut c_void) -> i32 {
-    let result = file.compact();
-    if result == status::OK {
-        if let Some(data) = file.data() {
-            let length = file.length();
-            if length > 0 {
-                // SAFETY: the caller's contract
-                unsafe { libc::fwrite(data.cast(), 1, length, stream.cast()) };
-            }
-        }
-    }
-    result
 }
 
 /// `FSMemoryFile::Close`: the memory file closed; an `FOpen` stream closed and its temporary file deleted.
@@ -67,12 +50,9 @@ pub unsafe fn ee_fs_mem_finish(
     temporary: *const EeFsString,
 ) {
     if owns {
-        // SAFETY: the caller's contract
-        unsafe {
-            mem_close_disk(&mut *file, &mut *stream, &*temporary);
-            if !file.is_null() {
-                drop(Box::from_raw(file));
-            }
+        mem_close_disk(&mut *file, &mut *stream, &*temporary);
+        if !file.is_null() {
+            drop(Box::from_raw(file));
         }
     }
 }
@@ -90,7 +70,16 @@ pub fn mem_copy_disk(file: &mut EeFsMemFile, destination: &CStr, fail_if_exists:
             if stream.is_null() {
                 (1, stream) // kErrorNativeError
             } else {
-                (write_contents(file, stream), stream)
+                let r = file.compact();
+                if r == status::OK {
+                    if let Some(data) = file.data() {
+                        let length = file.length();
+                        if length > 0 {
+                            libc::fwrite(data.cast(), 1, length, stream.cast());
+                        }
+                    }
+                }
+                (r, stream)
             }
         };
         file.set_position(0, 0);
@@ -125,7 +114,15 @@ pub fn mem_fopen_disk(
             if !(*stream).is_null() {
                 // SAFETY: `*stream` was just opened by `disk::fopen`.
                 unsafe {
-                    result = write_contents(file, *stream);
+                    result = file.compact();
+                    if result == status::OK {
+                        if let Some(data) = file.data() {
+                            let length = file.length();
+                            if length > 0 {
+                                libc::fwrite(data.cast(), 1, length, (*stream).cast());
+                            }
+                        }
+                    }
                     if result == status::OK {
                         // the C++ left the position at the end after writing the contents out
                         file.set_position(file.length() as i64, 0);

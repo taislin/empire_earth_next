@@ -68,8 +68,7 @@ pub struct EeCpLists {
 
 /// Runs `f` on the live centre identified by handle `c`.
 pub(crate) fn with_center<R>(c: u64, f: impl FnOnce(&mut CpCenter) -> R) -> R {
-    // SAFETY: `c` is a live centre handle owned by `EeCpLists`; no other borrow of it is live.
-    f(unsafe { &mut *std::ptr::with_exposed_provenance_mut::<CpCenter>(c as usize) })
+    f(crate::world::unit_arrays::mut_at::<CpCenter>(c as usize))
 }
 
 pub fn center_addr(c: &CpCenter) -> u64 {

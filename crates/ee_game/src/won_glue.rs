@@ -21,14 +21,12 @@ fn lobby<'a>() -> &'a mut EeAppOptionsFields {
 
 /// `sEELobbyPlayer`'s record (the player being made).
 fn made<'a>(out: Out) -> &'a mut EeAppOptionsPlayerFields {
-    // SAFETY: the glue host's static, alive for the process
-    unsafe { &mut *(out(Op::PlayerRecord, 0, 0, 0, 0, 0, 0) as *mut EeAppOptionsPlayerFields) }
+    crate::gamecpp::records::at_head_mut(out(Op::PlayerRecord, 0, 0, 0, 0, 0, 0) as usize, 0)
 }
 
 /// `sEELobbyHostMe`'s record (the host's own player: `HostMe`).
 fn host_me<'a>(out: Out) -> &'a mut EeAppOptionsPlayerFields {
-    // SAFETY: the glue host's static, alive for the process
-    unsafe { &mut *(out(Op::HostMe, 0, 0, 0, 0, 0, 0) as *mut EeAppOptionsPlayerFields) }
+    crate::gamecpp::records::at_head_mut(out(Op::HostMe, 0, 0, 0, 0, 0, 0) as usize, 0)
 }
 
 /// The start's copied player's type (the glue host's `sEELobbyStartPlayer.mType`; the copy had no other reader).
@@ -37,10 +35,7 @@ static START_TYPE: AtomicUsize = AtomicUsize::new(0);
 /// `gMouse->mPointer = (long)a`.
 #[cfg(not(test))]
 fn mouse_set_pointer(a: isize) {
-    use crate::rts::mouse::MouseCpp;
-    let mouse = crate::gamecpp::globals::get!(gMouse) as usize;
-    // SAFETY: the game's live mouse (the lobby sets its pointer only while it runs), its record
-    unsafe { (*ee_base::shim::ShimFfi.fields(mouse)).mPointer = a as i32 };
+    crate::gamecpp::records::g_mouse_rts().mPointer = a as i32;
 }
 #[cfg(test)]
 fn mouse_set_pointer(_: isize) {}
@@ -59,8 +54,8 @@ fn to_ul(a: isize) -> u32 {
 fn field(op: Op, a: isize, out: Out) -> Option<isize> {
     // SAFETY: the ops' contract: `a` is a live `EEGameOptions*` (the options' reads) or `EEGameOptionsPlayer*` (a
     // player's reads), each its record's address
-    let o = || unsafe { &*(a as *const EeAppOptionsFields) };
-    let p = || unsafe { &*(a as *const EeAppOptionsPlayerFields) };
+    let o = || crate::gamecpp::records::at_head_mut::<EeAppOptionsFields>(a as usize, 0);
+    let p = || crate::gamecpp::records::at_head_mut::<EeAppOptionsPlayerFields>(a as usize, 0);
     Some(match op {
         Op::OptGetMapSize => ul(o().mMapSize),
         Op::OptGetResources => ul(o().mResources),
@@ -127,8 +122,10 @@ fn set(op: Op, a: isize, out: Out) -> Option<isize> {
         Op::StartPlayerCopy => {
             let lobby = lobby() as *mut EeAppOptionsFields as isize;
             // SAFETY: `&mPlayers[a]` of the live options, a player's record address
-            let player =
-                unsafe { &*(out(Op::OptionsPlayerAt, lobby, a, 0, 0, 0, 0) as *const EeAppOptionsPlayerFields) };
+            let player = crate::gamecpp::records::at_head_mut::<EeAppOptionsPlayerFields>(
+                out(Op::OptionsPlayerAt, lobby, a, 0, 0, 0, 0) as usize,
+                0,
+            );
             START_TYPE.store(player.mType as usize, Ordering::Relaxed);
         }
         Op::StartPlayerType => return Some(START_TYPE.load(Ordering::Relaxed) as isize),
@@ -139,10 +136,6 @@ fn set(op: Op, a: isize, out: Out) -> Option<isize> {
     }
     Some(0)
 }
-
-/// The game's `ServerNew` callback (constructs `EEServer` via C++ `new` so `EEDeleteCommunications` can `delete` it).
-#[cfg(not(test))]
-static SERVER_NEW: AtomicUsize = AtomicUsize::new(0);
 
 /// Rust-owned `EEGameOptionsPlayer` (`EeAppOptionsPlayerFields` followed by `UWideString`).
 #[cfg(not(test))]
@@ -282,36 +275,37 @@ const WON_CORE_HOOKS: ee_won_net::cppcore::EeWonCoreHooks = ee_won_net::cppcore:
 pub(crate) fn init_won_glue() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        ee_app_won_glue_init(None);
+        ee_app_won_glue_init();
     });
 }
 
 /// One-time static initialization for the WON lobby in the game (replaces `WONLobbyPrv.cpp`'s static initializers).
-pub fn ee_app_won_glue_init(server_new: Option<unsafe extern "C" fn()>) {
+pub fn ee_app_won_glue_init() {
     #[cfg(not(test))]
     {
-        SERVER_NEW.store(server_new.map_or(0, |f| f as usize), Ordering::Release);
         ee_won_net::rc::ee_won_rc_set_free(Some(won_rc_free));
-        // SAFETY: `&WON_CORE_HOOKS` is a `'static` table of Rust hooks
-        unsafe { ee_won_net::netmade::ee_won_netmade_bind(&WON_CORE_HOOKS) };
-        ee_won_lobby::wonfront::ee_won_front_set_host(Some(crate::won_front::front_host));
-        ee_won_lobby::resource::init_rust_slots();
-        ee_won_gui::gamewin::ee_won_wm_set_image_host(pack_shift_host);
-        ee_won_gui::gfxrun::ee_won_graphics_register(None, ee_won_gui::records::EE_WON_SCHEME_COLORS_AT);
-        ee_won_gui::compobj::ee_won_comp_host_register(Some(ee_won_gui::compobj::ee_won_comp_game_host));
-        ee_won_gui::gamewin::ee_won_gui_ref_register(Some(won_gui_ref));
-        let alloc_hosts =
-            ee_won_lobby::lobbyalloc::EeWonLobbyAllocHosts { ctl: None, dialog: None, browse: Some(img_text_browse) };
-        // SAFETY: valid struct pointer for the duration of the call
-        unsafe { ee_won_lobby::lobbyalloc::ee_won_lobby_alloc_hosts(&alloc_hosts) };
+        // SAFETY: `&WON_CORE_HOOKS` is `'static` and `&alloc_hosts` is valid for the duration of the call
+        unsafe {
+            ee_won_net::netmade::ee_won_netmade_bind(&WON_CORE_HOOKS);
+            ee_won_lobby::wonfront::ee_won_front_set_host(Some(crate::won_front::front_host));
+            ee_won_lobby::resource::init_rust_slots();
+            ee_won_gui::gamewin::ee_won_wm_set_image_host(pack_shift_host);
+            ee_won_gui::gfxrun::ee_won_graphics_register(None, ee_won_gui::records::EE_WON_SCHEME_COLORS_AT);
+            ee_won_gui::compobj::ee_won_comp_host_register(Some(ee_won_gui::compobj::ee_won_comp_game_host));
+            ee_won_gui::gamewin::ee_won_gui_ref_register(Some(won_gui_ref));
+            let alloc_hosts = ee_won_lobby::lobbyalloc::EeWonLobbyAllocHosts {
+                ctl: None,
+                dialog: None,
+                browse: Some(img_text_browse),
+            };
+            ee_won_lobby::lobbyalloc::ee_won_lobby_alloc_hosts(&alloc_hosts);
+        }
         ee_won_lobby::lobbytext::ee_won_lobbytext_dialog_at(1, ee_won_gui::records::EE_WON_COMBO_PARTS_AT);
         ee_won_lobby::gluesplit::set_field_layer(field);
         ee_won_lobby::eesound::ee_won_eesound_register(Some(sound_host));
         ee_won_lobby::eegame::set_game_layer(eegame_layer);
         ee_won_lobby::eeglue::ee_won_eeglue_set_game_host(Some(glue_host));
     }
-    #[cfg(test)]
-    let _ = server_new;
 }
 
 /// The EE game host's ops on the game (EELobbyGlueHost.cpp's EELobbyGameHost cases until R6 WON lobby and network
@@ -352,25 +346,22 @@ pub fn ee_app_won_lobby_state(which: i32) -> bool {
 pub mod entry {
     use super::*;
     use core::ffi::c_int;
-    use ee_base::plat_sys::thread::imp as plat;
     use ee_won_gui::platwm::{self as wm, PlatWmRef};
     use ee_won_lobby::eeglue::EeWonEeGlueCall as GL;
 
-    /// `gEELobbyCriticalSection` (the platform's recursive mutex, made at its first use).
-    fn mutex() -> *mut plat::PlatMutex {
-        static MUTEX: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-        // SAFETY: a new mutex, kept for the process
-        *MUTEX.get_or_init(|| unsafe { plat::PlatMutexCreate() } as usize) as *mut plat::PlatMutex
+    /// `gEELobbyCriticalSection` (a recursive critical section, made at its first use).
+    fn section() -> &'static ee_base::ts::EeTsSection {
+        static SECTION: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        let raw = *SECTION.get_or_init(|| ee_base::ts::ee_ts_section_new() as usize);
+        crate::gamecpp::records::at_head_mut(raw, 0)
     }
     /// `EELobbyLock()`: the lobby's lock (shared with the renderer).
     pub fn lobby_lock() {
-        // SAFETY: the process's mutex
-        unsafe { plat::PlatMutexLock(mutex()) };
+        section().enter(&ee_base::ts::PlatHost);
     }
     /// `EELobbyUnlock()`.
     pub fn lobby_unlock() {
-        // SAFETY: the process's mutex, entered by this thread
-        unsafe { plat::PlatMutexUnlock(mutex()) };
+        section().leave(&ee_base::ts::PlatHost);
     }
     /// `EELobbyIsShown()`.
     pub fn lobby_shown() -> bool {
@@ -384,7 +375,8 @@ pub mod entry {
     /// RenderLobby shows it letterboxed in the window.
     pub fn lobby_surface_size(width: ee_base::shim::ShimOut<c_int>, height: ee_base::shim::ShimOut<c_int>) {
         // SAFETY: the caller's outputs
-        unsafe { (*width.0, *height.0) = (1024, 768) };
+        *crate::gamecpp::records::at_head_mut(width.0 as usize, 0) = 1024;
+        *crate::gamecpp::records::at_head_mut(height.0 as usize, 0) = 768;
     }
     /// The lobby root window's platform manager (none before the root is made or after it is gone).
     fn root() -> Option<PlatWmRef> {
@@ -521,16 +513,12 @@ static MAP_INDEX: AtomicUsize = AtomicUsize::new(0);
 /// write (2) or write unlock (3).
 #[cfg(not(test))]
 fn rw_lock(at: usize, how: u8) -> isize {
-    use ee_base::ts::{ee_ts_lock_read, ee_ts_lock_read_unlock, ee_ts_lock_write, ee_ts_lock_write_unlock, EeTsLock};
-    // SAFETY: the live object's lock member (made by its constructor)
-    unsafe {
-        let lock = *(at as *const *const EeTsLock);
-        match how {
-            0 => ee_ts_lock_read(lock),
-            1 => ee_ts_lock_read_unlock(lock),
-            2 => ee_ts_lock_write(lock),
-            _ => ee_ts_lock_write_unlock(lock),
-        }
+    let lock = crate::gamecpp::ts_lock(*crate::gamecpp::records::at_head_mut::<usize>(at, 0));
+    match how {
+        0 => lock.read_lock(&ee_base::ts::PlatHost),
+        1 => lock.read_unlock(&ee_base::ts::PlatHost),
+        2 => lock.write_lock(&ee_base::ts::PlatHost),
+        _ => lock.write_unlock(&ee_base::ts::PlatHost),
     }
     0
 }
@@ -541,7 +529,8 @@ fn copy_player(to: usize, from: usize) -> isize {
     use crate::gamecpp::global_objects as gobj;
     let name = gobj::opt_slot_name(0, 0) - gobj::opt_slot(0, 0);
     // SAFETY: two live slots' records
-    unsafe { *(to as *mut EeAppOptionsPlayerFields) = *(from as *const EeAppOptionsPlayerFields) };
+    *crate::gamecpp::records::at_head_mut::<EeAppOptionsPlayerFields>(to, 0) =
+        *crate::gamecpp::records::at_head_mut::<EeAppOptionsPlayerFields>(from, 0);
     crate::gamecpp::wstr::assign_from(to + name, from + name);
     0
 }
@@ -551,7 +540,8 @@ fn copy_player(to: usize, from: usize) -> isize {
 fn clear_player(p: usize) -> isize {
     use crate::gamecpp::global_objects as gobj;
     // SAFETY: a live slot's record
-    unsafe { *(p as *mut EeAppOptionsPlayerFields) = crate::app::game_options::player_default() };
+    *crate::gamecpp::records::at_head_mut::<EeAppOptionsPlayerFields>(p, 0) =
+        crate::app::game_options::player_default();
     crate::gamecpp::preferences::set_text(p + gobj::opt_slot_name(0, 0) - gobj::opt_slot(0, 0), true, b"");
     0
 }
@@ -610,20 +600,13 @@ fn game_host(op: Op, a: isize, b: isize, _out: Out) -> Option<isize> {
             Op::PlayerRecord => lobby_player_record(),
             Op::HostMe => lobby_host_me(),
             Op::ServerNew => {
-                let f = SERVER_NEW.load(Ordering::Acquire);
-                if f != 0 {
-                    // SAFETY: callback registered by `ee_app_won_glue_init`
-                    std::mem::transmute::<usize, unsafe extern "C" fn()>(f)();
-                } else {
-                    #[cfg(not(test))]
-                    // SAFETY: pure-Rust replacement for `EEWonFrontHost.inl`'s `WonLobbyServerNew`
-                    {
-                        let adapter = crate::gamecpp::global_objects::with_pref(|p| p.mNetworkAdapter as u32);
-                        crate::gamecpp::globals::set!(
-                            gCommunications,
-                            crate::gamecpp::session_objs::server_new(c"TestGame".as_ptr(), adapter, 0, 0, false, false)
-                        );
-                    }
+                #[cfg(not(test))]
+                {
+                    let adapter = crate::gamecpp::global_objects::with_pref(|p| p.mNetworkAdapter as u32);
+                    crate::gamecpp::globals::set!(
+                        gCommunications,
+                        crate::gamecpp::session_objs::server_new(c"TestGame".as_ptr(), adapter, 0, 0, false, false)
+                    );
                 }
                 0
             }
@@ -812,7 +795,7 @@ struct SavedGame {
 #[cfg(not(test))]
 fn save<'a>(s: isize) -> &'a SavedGame {
     // SAFETY: the glue's live saved game
-    unsafe { &*(s as *const SavedGame) }
+    crate::gamecpp::records::at_head_mut::<SavedGame>(s as usize, 0)
 }
 
 /// `sEELobbySaveLength` (the file's length GetLength wrote).
@@ -1357,7 +1340,11 @@ fn host(op: Op, a: isize, b: isize, c: isize) -> Option<isize> {
                 match op {
                     Op::RootNoPopupWindows => made::set_popups_in_own_window(m, false),
                     Op::RootAddJpg | Op::RootAddPng => made::add_decoder(m, op == Op::RootAddJpg),
-                    Op::RootSetEventForward => made::set_event_forward(m, Some(forward_event)),
+                    Op::RootSetEventForward => {
+                        // the iced screens that stand in for the lobby's windows (iced_ui/won)
+                        crate::iced_ui::install_lobby_filter();
+                        made::set_event_forward(m, Some(forward_event))
+                    }
                     _ => made::close_all(m),
                 }
                 0
@@ -1559,8 +1546,7 @@ mod tests {
         assert_eq!(field(Op::PlayerSetColor, 5, &out), Some(0));
         assert_eq!(field(Op::PlayerSetIsReady, 7, &out), Some(0));
         assert_eq!(field(Op::PlayerType, 0, &out), Some(0));
-        // SAFETY: the test's own record, no other reference live
-        let r = unsafe { &*pl.get() };
+        let r: &EeAppOptionsPlayerFields = crate::gamecpp::records::at_head_mut(at as usize, 0);
         assert_eq!((r.mColor, r.mIsReady), (5, true));
     }
 

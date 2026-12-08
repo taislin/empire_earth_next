@@ -103,8 +103,8 @@ pub(crate) fn cls_mv_view(op: i32, a: u64, b: u64, c: i64, d: i64, io: &mut EeUn
             EE_UNITS_CLS_R_ATC => air_traffic(&u()?)? as i64,
             EE_UNITS_CLS_CR_ATC_SLOTS => {
                 let atc = air_traffic(&u()?)?;
-                // SAFETY: the player's live air traffic state
-                unsafe { (*(atc as usize as *const crate::units::atc::EeUnitsAtc)).slot_count() as u64 as i64 }
+                crate::units::atc::AtcRef(atc as usize as *mut crate::units::atc::EeUnitsAtc)
+                    .with(|a| a.slot_count() as u64 as i64)
             }
             EE_UNITS_CLS_ST_CINEMATIC_INTERVAL => i64::from(WorldView::global(t)?.in_cinematic()),
             EE_UNITS_CLS_ST_CLOAKED_ENEMY => {
@@ -151,67 +151,59 @@ fn calls(op: i32, a: u64, b: u64, c: i64, d: i64, io: &mut EeUnitsClsIo) -> Opti
     use crate::units::uck_kinds::*;
     use std::os::raw::c_void;
     let (u, o) = (a as usize as *mut c_void, b as usize as *mut c_void);
-    // SAFETY: the Rust entry points the C++ members called, with the live unit and objects the body handed over,
-    // as the members passed them on
-    unsafe {
-        match op {
-            EE_UNITS_CLS_MV_IGNORE_TARGET => {
-                ee_units_cu_small(EE_UNITS_CU_S_DO_IGNORE_TARGET, u, o, 0);
-            }
-            EE_UNITS_CLS_MV_SET_BLOCKING => {
-                ee_units_cu_body(EE_UNITS_CU_DO_SET_BLOCKING_UNIT, u, b as i64, 0, 0);
-            }
-            EE_UNITS_CLS_MV_SET_VELOCITY => {
-                // SAFETY: the live unit (its two records, as the member passed them)
-                let t = WorldRead::begin();
-                let v = crate::units::rec::unit_view(&t, a)?;
-                crate::units::cu_inline::ee_units_cu_set_velocity(
-                    &*v.fields().ptr(),
-                    &mut *v.complex().ptr().cast_mut(),
-                    io.f,
-                );
-            }
-            EE_UNITS_CLS_MV_START_ACTION => {
-                ee_units_cu_body(EE_UNITS_CU_DO_START_ACTION, u, c as i32 as i64, 0, 0);
-            }
-            EE_UNITS_CLS_MV_ACTION_CHANGED => {
-                ee_units_uck_call(EE_UNITS_UCK_DO_ACTION_CHANGED, o, u, 0, 0, 0, 0.0);
-            }
-            EE_UNITS_CLS_MV_UPDATE_WATER_STATE => {
-                ee_units_cu_body(EE_UNITS_CU_DO_UPDATE_WATER_STATE, u, 1, 0, 0);
-            }
-            EE_UNITS_CLS_CR_ROUTE_DOCK => crate::units::ucn_noted::ee_units_ucn_route_dock_waypoint(b, a),
-            EE_UNITS_CLS_CR_CLEAR_GOAL_QUEUE => {
-                ee_units_cu_body(EE_UNITS_CU_DO_CLEAR_GOAL_QUEUE, u, 0, 0, 0);
-            }
-            EE_UNITS_CLS_CR_SET_GOAL => crate::units::goals::ee_units_unit_set_goal(a, b, false, 0),
-            EE_UNITS_CLS_R_SET_GOAL_KEEP => crate::units::goals::ee_units_unit_set_goal(a, b, c != 0, 0),
-            EE_UNITS_CLS_CR_KILL => {
-                ee_units_cu_body(EE_UNITS_CU_DO_KILL, u, 1, 0, 0);
-            }
-            EE_UNITS_CLS_CR_HOME_FIRST_SLOT => {
-                let t = WorldRead::begin();
-                let atc = air_traffic(&crate::units::rec::unit_view(&t, a)?)?;
-                drop(t);
-                let airport = (*(atc as usize as *const crate::units::atc::EeUnitsAtc)).slot_airport(0);
-                ee_units_cu_body(EE_UNITS_CU_DO_SET_HOME_BASE, u, airport as usize as i64, 0, 0);
-            }
-            EE_UNITS_CLS_LV_LINK_PART => {
-                ee_units_cu_body(EE_UNITS_CU_DO_LINK_PART, u, b as i64, 0, 0);
-            }
-            EE_UNITS_CLS_ST_CHAIN => crate::units::player_rest::game::ee_units_cloak_chain(a, 0, d != 0),
-            EE_UNITS_CLS_ST_CLOAKED_CHAIN => crate::units::player_rest::game::ee_units_cloak_chain(a, 1, d != 0),
-            EE_UNITS_CLS_ST_OPACITY_CHAIN => {
-                let mut f = [io.f, 0.0, 0.0];
-                run_uca(EE_UNITS_UCA_DO_OPACITY_CHAIN, (0, a), &mut f);
-            }
-            EE_UNITS_CLS_ST_CLOAK_DETECTION => ee_units_st_cloak_detection(b, a),
-            EE_UNITS_CLS_ST_HAS_AREA_CLOAK => {
-                let has = ee_units_cu_tiny(EE_UNITS_CU_T_DO_HAS_EFFECT, u, std::ptr::null(), 8, 0, 0.0, 0.0, 0.0);
-                return Some(i64::from(has != 0));
-            }
-            _ => return None,
+    match op {
+        EE_UNITS_CLS_MV_IGNORE_TARGET => {
+            ee_units_cu_small(EE_UNITS_CU_S_DO_IGNORE_TARGET, u, o, 0);
         }
+        EE_UNITS_CLS_MV_SET_BLOCKING => {
+            ee_units_cu_body(EE_UNITS_CU_DO_SET_BLOCKING_UNIT, u, b as i64, 0, 0);
+        }
+        EE_UNITS_CLS_MV_SET_VELOCITY => {
+            crate::units::rec::with_unit_mut(a, |u| {
+                crate::units::cu_inline::ee_units_cu_set_velocity(&u.unit, &mut u.complex, io.f);
+            })?;
+        }
+        EE_UNITS_CLS_MV_START_ACTION => {
+            ee_units_cu_body(EE_UNITS_CU_DO_START_ACTION, u, c as i32 as i64, 0, 0);
+        }
+        EE_UNITS_CLS_MV_ACTION_CHANGED => {
+            ee_units_uck_call(EE_UNITS_UCK_DO_ACTION_CHANGED, o, u, 0, 0, 0, 0.0);
+        }
+        EE_UNITS_CLS_MV_UPDATE_WATER_STATE => {
+            ee_units_cu_body(EE_UNITS_CU_DO_UPDATE_WATER_STATE, u, 1, 0, 0);
+        }
+        EE_UNITS_CLS_CR_ROUTE_DOCK => crate::units::ucn_noted::ee_units_ucn_route_dock_waypoint(b, a),
+        EE_UNITS_CLS_CR_CLEAR_GOAL_QUEUE => {
+            ee_units_cu_body(EE_UNITS_CU_DO_CLEAR_GOAL_QUEUE, u, 0, 0, 0);
+        }
+        EE_UNITS_CLS_CR_SET_GOAL => crate::units::goals::ee_units_unit_set_goal(a, b, false, 0),
+        EE_UNITS_CLS_R_SET_GOAL_KEEP => crate::units::goals::ee_units_unit_set_goal(a, b, c != 0, 0),
+        EE_UNITS_CLS_CR_KILL => {
+            ee_units_cu_body(EE_UNITS_CU_DO_KILL, u, 1, 0, 0);
+        }
+        EE_UNITS_CLS_CR_HOME_FIRST_SLOT => {
+            let t = WorldRead::begin();
+            let atc = air_traffic(&crate::units::rec::unit_view(&t, a)?)?;
+            drop(t);
+            let airport = crate::units::atc::AtcRef(atc as usize as *mut crate::units::atc::EeUnitsAtc)
+                .with(|a| a.slot_airport(0));
+            ee_units_cu_body(EE_UNITS_CU_DO_SET_HOME_BASE, u, airport as usize as i64, 0, 0);
+        }
+        EE_UNITS_CLS_LV_LINK_PART => {
+            ee_units_cu_body(EE_UNITS_CU_DO_LINK_PART, u, b as i64, 0, 0);
+        }
+        EE_UNITS_CLS_ST_CHAIN => crate::units::player_rest::game::ee_units_cloak_chain(a, 0, d != 0),
+        EE_UNITS_CLS_ST_CLOAKED_CHAIN => crate::units::player_rest::game::ee_units_cloak_chain(a, 1, d != 0),
+        EE_UNITS_CLS_ST_OPACITY_CHAIN => {
+            let mut f = [io.f, 0.0, 0.0];
+            run_uca(EE_UNITS_UCA_DO_OPACITY_CHAIN, (0, a), &mut f);
+        }
+        EE_UNITS_CLS_ST_CLOAK_DETECTION => ee_units_st_cloak_detection(b, a),
+        EE_UNITS_CLS_ST_HAS_AREA_CLOAK => {
+            let has = ee_units_cu_tiny(EE_UNITS_CU_T_DO_HAS_EFFECT, u, std::ptr::null(), 8, 0, 0.0, 0.0, 0.0);
+            return Some(i64::from(has != 0));
+        }
+        _ => return None,
     }
     Some(0)
 }

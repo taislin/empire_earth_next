@@ -239,17 +239,14 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
     fn state(&mut self, bit: i64) -> bool {
         self.h.ask(EE_UNITS_PLAYER_STATE, &[]) & bit != 0
     }
-    pub(crate) fn saved_ref<R>(&self, f: impl FnOnce(&EeUnitsPlayerSaved) -> R) -> R {
-        // SAFETY: the player's record for the call; the reference ends before any host call
-        f(unsafe { &*self.saved })
+    pub(crate) fn saved_ref<R>(&mut self, f: impl FnOnce(&EeUnitsPlayerSaved) -> R) -> R {
+        self.saved_mut(|s| f(s))
     }
     pub(crate) fn saved_mut<R>(&mut self, f: impl FnOnce(&mut EeUnitsPlayerSaved) -> R) -> R {
-        // SAFETY: the player's record for the call; the reference ends before any host call
-        f(unsafe { &mut *self.saved })
+        f(crate::world::unit_arrays::mut_at::<EeUnitsPlayerSaved>(self.saved as usize))
     }
     pub(crate) fn fields_mut<R>(&mut self, f: impl FnOnce(&mut EeUnitsPlayerFields) -> R) -> R {
-        // SAFETY: as saved_mut
-        f(unsafe { &mut *self.fields })
+        f(crate::world::unit_arrays::mut_at::<EeUnitsPlayerFields>(self.fields as usize))
     }
     pub(crate) fn wonders<R>(&mut self, f: impl FnOnce(&mut EeUnitsPlayerWonders) -> R) -> R {
         self.fields_mut(|fl| f(&mut fl.mWonderState))
@@ -980,24 +977,23 @@ pub fn ee_units_player_units(refs: &EeUnitsPlayerRefs, what: u32, unit: *mut c_v
 /// (by id; a null `fields` for no player) has its `mShareBonus` changed by its balance
 /// ([`share_balance`], [`share_change`]).
 pub fn ee_units_player_share_bonus(refs: &[EeUnitsPlayerRefs], remove: bool, bonus: f32, bonus2: f32, limit: i32) {
-    // SAFETY: the caller's live player records
-    unsafe {
-        let views: Vec<Option<ShareView>> = refs
-            .iter()
-            .map(|r| {
-                (!r.fields.is_null()).then(|| ShareView {
-                    holds: (*r.fields).mWonderState.powers.contains(&4),
-                    enemies: (*r.saved).mEnemies,
-                })
+    use crate::world::unit_arrays::{mut_at, ref_at};
+    let views: Vec<Option<ShareView>> = refs
+        .iter()
+        .map(|r| {
+            (!r.fields.is_null()).then(|| ShareView {
+                holds: ref_at::<EeUnitsPlayerFields>(r.fields as usize).mWonderState.powers.contains(&4),
+                enemies: ref_at::<EeUnitsPlayerSaved>(r.saved as usize).mEnemies,
             })
-            .collect();
-        for i in 1..refs.len() {
-            if views[i].is_none() {
-                continue;
-            }
-            let change = share_change(share_balance(&views, i), remove, bonus, bonus2, limit);
-            (*refs[i].fields).mShareBonus = (*refs[i].fields).mShareBonus.wrapping_add(change);
+        })
+        .collect();
+    for i in 1..refs.len() {
+        if views[i].is_none() {
+            continue;
         }
+        let change = share_change(share_balance(&views, i), remove, bonus, bonus2, limit);
+        let f = mut_at::<EeUnitsPlayerFields>(refs[i].fields as usize);
+        f.mShareBonus = f.mShareBonus.wrapping_add(change);
     }
 }
 

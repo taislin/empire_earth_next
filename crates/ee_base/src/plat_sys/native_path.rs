@@ -1,12 +1,12 @@
 //! POSIX: the game's paths on the native file system, through PlatPath (`plat_core::path`). Isolated here so that
 //! the unit tests can substitute a stand-in for it.
 
-use std::ffi::{c_char, CStr, CString};
+use std::ffi::{CStr, CString};
 
 #[cfg(not(test))]
 use crate::plat_core::path::{from_native_path, resolve_path};
 
-/// Safe variant of [`to_native`]: resolves a game-path byte slice to a native `CString`.
+/// Resolves a game-path byte slice to a native `CString`.
 pub fn to_native_bytes(path: &[u8]) -> Option<CString> {
     #[cfg(not(test))]
     {
@@ -16,19 +16,6 @@ pub fn to_native_bytes(path: &[u8]) -> Option<CString> {
     {
         stand_in::to_native_bytes(path)
     }
-}
-
-/// `PlatPosix::ResolvePath`: the native path of a game path -> `None` (with the last error set) when the path is
-/// empty, NULL or too long.
-///
-/// # Safety
-/// `path` must be NULL or a valid NUL-terminated string.
-pub unsafe fn to_native(path: *const c_char) -> Option<CString> {
-    if path.is_null() {
-        crate::plat_sys::last_error::set(crate::plat_sys::last_error::ERROR_PATH_NOT_FOUND);
-        return None;
-    }
-    to_native_bytes(CStr::from_ptr(path).to_bytes())
 }
 
 /// `PlatPosix::GameForm`: the game form of a native absolute path -> `None` (with the last error set) when no volume

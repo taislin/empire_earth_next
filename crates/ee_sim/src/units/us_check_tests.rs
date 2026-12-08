@@ -1,5 +1,4 @@
 use super::*;
-use std::ffi::c_void;
 
 /// A world of one player (handle 100, id 1) with units 11, 12 listed, the chain 11 -> 12, every checksum 3; the store
 /// agrees unless told otherwise.
@@ -13,7 +12,7 @@ struct Mock {
 }
 
 impl UsHost for Mock {
-    fn us(&mut self, op: i32, a: u64, b: i64, c: u64, out: *mut c_void) -> i64 {
+    fn us(&mut self, op: i32, a: u64, b: i64, c: u64, out: Option<&mut EeUnitRecord>) -> i64 {
         self.log.push(op);
         match op {
             EE_UNITS_US_PLAYER => i64::from(b == 1) * 100,
@@ -23,8 +22,9 @@ impl UsHost for Mock {
             EE_UNITS_US_NEXT_UNIT | EE_UNITS_US_CHAIN_NEXT => i64::from(a == 11) * 12,
             EE_UNITS_US_FILL => {
                 self.filled.push((a, b, c));
-                // SAFETY: the check's record
-                unsafe { (*out.cast::<EeUnitRecord>()).id = a as u32 };
+                if let Some(r) = out {
+                    r.id = a as u32;
+                }
                 0
             }
             EE_UNITS_US_UNIT_ID => a as i64,

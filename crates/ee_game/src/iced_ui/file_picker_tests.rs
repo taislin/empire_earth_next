@@ -144,10 +144,10 @@ fn snapshot_reads_strings_files_and_selection_from_host() {
 #[test]
 fn layout_scales_fractionally_with_viewport() {
     let r = theme::scale_frac_rect(RECT_BTN_LOAD, Size::new(800.0, 600.0));
-    assert!((r.x - 0.37546933 * 800.0).abs() < 1e-2);
-    assert!((r.y - 0.9282137 * 600.0).abs() < 1e-2);
+    assert_eq!(r.x, 300.0);
+    assert_eq!(r.y, 556.0);
     let r2 = theme::scale_frac_rect(RECT_PANEL, SIZE);
-    assert!((r2.width - (0.8760951 - 0.12515645) * 1024.0).abs() < 1e-2);
+    assert_eq!(r2, iced_core::Rectangle { x: 128.0, y: 96.0, width: 769.0, height: 596.0 });
 }
 
 // ---- Level 2: interaction
@@ -194,13 +194,7 @@ fn the_fixture_lists_controls_in_toolkit_order() {
 // ---- Level 3: pixels
 
 fn check(ui: &mut Simulator<'_, Message, Theme, Cpu>, name: &str) -> String {
-    let path = format!("{}/snapshots/{name}", env!("CARGO_MANIFEST_DIR"));
-    let snapshot = ui.snapshot(&Theme::Dark).expect("a snapshot");
-    assert!(
-        snapshot.matches_hash(&path).expect("the golden"),
-        "{name}: the pixels changed (snapshots/{name}-tiny-skia.sha256)"
-    );
-    std::fs::read_to_string(format!("{path}-tiny-skia.sha256")).expect("the golden")
+    crate::iced_ui::golden::check(ui, name)
 }
 
 #[test]
@@ -222,4 +216,12 @@ fn pixels_load_game_and_scenario_picker() {
     };
     assert_ne!(load_plain, load_selected);
     assert_ne!(load_plain, scen_plain);
+}
+
+#[test]
+fn layout_fits_viewport_at_800x600_and_1920x1080() {
+    let s = screen(FilePickerKind::LoadGame, load_game_snapshot(Some(0)));
+    crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080("file_picker_load", |size| s.view::<Cpu>(size));
+    let s2 = screen(FilePickerKind::Scenario, scenario_snapshot(Some(0)));
+    crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080("file_picker_scenario", |size| s2.view::<Cpu>(size));
 }

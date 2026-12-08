@@ -9,7 +9,6 @@ use crate::gamecpp as gc;
 use ee_sim::units::patrol_group as pg;
 use ee_sim::units::player_lists::{player_list, EE_UNITS_LISTS_PATROLS, EE_UNITS_LISTS_TOWNS};
 use ee_sim::world::player_fields::EeUnitsPlayerSaved;
-use ee_sim::world::unit_fields::EeUnitsComplexUnitFields;
 
 /// A patrol group's id (`EEPPatrolGroup`: ee_sim units patrol_group.rs).
 fn pg_id(group: usize) -> i64 {
@@ -265,7 +264,7 @@ fn dump_players(o: &mut Out) {
                 if point != 0 {
                     s.push_str(&format!(
                         "{}@{},{} ",
-                        lu(gc::h(gc::O::RoUnitId, point, &[])),
+                        lu(gc::unit_id(point)),
                         ld(crate::gamecpp::records::rts(point).mTileX as i64),
                         ld(crate::gamecpp::records::rts(point).mTileY as i64)
                     ));
@@ -284,17 +283,12 @@ fn dump_players(o: &mut Out) {
         let mut s = format!("PLAYERUNITS {i}:");
         let mut u = gc::pobj(p).mFirstUnit.raw();
         while u != 0 {
-            s.push_str(&format!(" {}", lu(gc::h(gc::O::RoUnitId, u, &[]))));
+            s.push_str(&format!(" {}", lu(gc::unit_id(u))));
             u = crate::gamecpp::records::unit_next(u);
         }
         s.push('\n');
         o.push(&s);
     }
-}
-
-/// The complex unit's Rust record (`static_cast<EeUnitsComplexUnitFields*>`).
-pub(super) fn cx_fields(c: usize) -> *const EeUnitsComplexUnitFields {
-    gc::records::cx_fields(c)
 }
 
 /// A player's saved numbers (`static_cast<EeUnitsPlayerSaved*>`).
@@ -320,7 +314,7 @@ fn unit_id(u: usize) -> u32 {
     if u == 0 {
         0
     } else {
-        gc::h(gc::O::RoUnitId, u, &[]) as u32
+        gc::unit_id(u) as u32
     }
 }
 
@@ -328,14 +322,14 @@ fn dump_unit(o: &mut Out, u: usize) {
     let player = h(O::DmUnitPlayerId, u, &[]);
     let mut s = format!(
         "U {} type={} player={} hp={} tile={},{}",
-        lu(gc::h(gc::O::RoUnitId, u, &[])),
+        lu(gc::unit_id(u)),
         ld(unit_type_raw(u)),
         ld(player),
         hexf(gc::records::with_unit(u, |un| un.unit.mHitPoints) as f64),
         ld(crate::gamecpp::records::rts(u).mTileX as i64),
         ld(crate::gamecpp::records::rts(u).mTileY as i64)
     );
-    let c = gc::h(gc::O::FxDynComplex, u, &[]) as usize;
+    let c = gc::complex_cast(u);
     // SAFETY (the unit records here): the live unit's (complex unit's) Rust record, read under the world lock
     let x = crate::gamecpp::records::complex_of(c);
     if x == 0 {
@@ -425,7 +419,7 @@ fn dump_unit(o: &mut Out, u: usize) {
     s.push_str("\n  raw "); // the unit's bytes (pointers differ by run; build/clang/layout.json names offsets)
     s.push_str(&raw(c, h(O::DmCxSize, 0, &[]) as usize));
     s.push('\n');
-    let id = lu(gc::h(gc::O::RoUnitId, u, &[]));
+    let id = lu(gc::unit_id(u));
     o.push(&s);
     for q in 0..i64::from(queues) {
         // each goal's own out-of-synch dump
@@ -493,8 +487,7 @@ fn dump_regions(o: &mut Out) {
     if table.is_null() {
         return;
     }
-    // SAFETY: the map's live region table, under the world's lock
-    let order = ee_sim::combat::regions::regions_order(unsafe { table.as_ref() });
+    let order = ee_sim::combat::regions::regions_order(Some(crate::gamecpp::records::at_head_mut(table as usize, 0)));
     let mut k = 1;
     while k < order.len() {
         let count = order[k + 1] as usize;

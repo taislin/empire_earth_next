@@ -29,18 +29,11 @@ struct V { @builtin(position) p: vec4f, @location(0) uv: vec2f };
 "#;
 
 const FIXED_FUNCTION_SHADER: &str = r#"
-struct Light { diffuse: vec4f, specular: vec4f, ambient: vec4f, position: vec4f, direction: vec4f, atten: vec4f,
-               kind: vec4u };
 struct FF {
-    wvp: mat4x4f, wv: mat4x4f,
-    matDiffuse: vec4f, matAmbient: vec4f, matSpecular: vec4f, matEmissive: vec4f,
-    ambient: vec4f, fogColor: vec4f,
-    fog: vec4f,      // start, end, enabled, specular power
+    wvp: mat4x4f,
     pixel: vec4f,    // 1 / viewport width, 1 / viewport height, alpha reference (0..255), mip bias
-    mode: vec4u,     // lighting, diffuse from vertex, ambient from vertex, specular
     stage: vec4u,    // colour op, colour arg 1, colour arg 2, alpha op
     stage2: vec4u,   // alpha arg 1, alpha arg 2, alpha function (0 = no test), colour key
-    lights: array<Light, 8>,
 };
 @group(0) @binding(0) var<uniform> u: FF;
 @group(0) @binding(1) var tex: texture_2d<f32>;
@@ -50,9 +43,7 @@ struct VIn { @location(0) pos: vec3f, @location(1) nrm: vec3f, @location(2) bgra
 struct VOut {
     @builtin(position) pos: vec4f,
     @location(0) INTERP diffuse: vec4f,
-    @location(1) INTERP specular: vec4f,
-    @location(2) uv: vec2f,
-    @location(3) fog: f32,
+    @location(1) uv: vec2f,
 };
 
 @vertex fn vertex_main(v: VIn) -> VOut {
@@ -62,44 +53,7 @@ struct VOut {
     clip.y = clip.y - u.pixel.y * clip.w;
     o.pos = clip;
     o.uv = v.uv;
-    let P = (u.wv * vec4f(v.pos, 1.0)).xyz;
-    let col = v.bgra.zyxw;   // the ARGB dword's bytes are B, G, R, A
-    var diffuse = col;
-    var spec = vec4f(0.0);
-    if (u.mode.x != 0u) {
-        let N = normalize((u.wv * vec4f(v.nrm, 0.0)).xyz);
-        let md = select(u.matDiffuse, col, u.mode.y != 0u);
-        let ma = select(u.matAmbient, col, u.mode.z != 0u);
-        var acc = u.matEmissive.rgb + ma.rgb * u.ambient.rgb;
-        var sacc = vec3f(0.0);
-        for (var i = 0u; i < 8u; i = i + 1u) {
-            let L = u.lights[i];
-            if (L.kind.y == 0u) { continue; }
-            var dir = -L.direction.xyz;
-            var att = 1.0;
-            if (L.kind.x != 3u) {
-                let d = L.position.xyz - P;
-                let dist = length(d);
-                if (dist > L.atten.w) { continue; }
-                dir = d / max(dist, 1e-6);
-                att = 1.0 / max(L.atten.x + L.atten.y * dist + L.atten.z * dist * dist, 1e-6);
-            }
-            let ndl = dot(N, dir);
-            acc = acc + att * (ma.rgb * L.ambient.rgb + md.rgb * L.diffuse.rgb * max(ndl, 0.0));
-            if (u.mode.w != 0u && ndl > 0.0) {
-                let H = normalize(dir + vec3f(0.0, 0.0, -1.0));
-                sacc = sacc + att * u.matSpecular.rgb * L.specular.rgb * pow(max(dot(N, H), 0.0), u.fog.w);
-            }
-        }
-        diffuse = vec4f(clamp(acc, vec3f(0.0), vec3f(1.0)), md.a);
-        spec = vec4f(clamp(sacc, vec3f(0.0), vec3f(1.0)), 0.0);
-    }
-    o.diffuse = diffuse;
-    o.specular = spec;
-    o.fog = 1.0;
-    if (u.fog.z != 0.0) {
-        o.fog = clamp((u.fog.y - P.z) / max(u.fog.y - u.fog.x, 1e-6), 0.0, 1.0);
-    }
+    o.diffuse = v.bgra.zyxw;   // the ARGB dword's bytes are B, G, R, A
     return o;
 }
 
@@ -140,11 +94,8 @@ fn passes(f: u32, a: f32, r: f32) -> bool {
         c = vec4f(rgb, a);
         if (u.stage2.w != 0u && t.a == 0.0) { discard; }
     }
-    var rgb = c.rgb;
-    if (u.mode.w != 0u) { rgb = min(rgb + i.specular.rgb, vec3f(1.0)); }
-    rgb = mix(u.fogColor.rgb, rgb, i.fog);
     if (u.stage2.z != 0u && !passes(u.stage2.z, round(c.a * 255.0), u.pixel.z)) { discard; }
-    return vec4f(rgb, c.a);
+    return c;
 }
 "#;
 
@@ -179,17 +130,7 @@ mod tests {
     fn the_variants_differ_only_in_interpolation() {
         let (smooth, flat) = (fixed_function_shader(false), fixed_function_shader(true));
         assert!(!smooth.contains("INTERP") && !flat.contains("INTERP"));
-        assert_eq!(flat.matches("@interpolate(flat)").count(), 2);
+        assert_eq!(flat.matches("@interpolate(flat)").count(), 1);
         assert_eq!(flat.replace("@interpolate(flat)", ""), smooth);
-    }
-
-    /// Pins the shaders to the C++ sources they were taken from (GXDevice.cpp, GX.cpp) by a checksum of their text.
-    #[test]
-    fn shader_text_matches_the_cpp_checksum() {
-        let sum = |text: &str| text.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
-        let golden = include_str!("golden_shaders.txt");
-        let mut lines = golden.lines();
-        assert_eq!(sum(BLIT_SHADER), lines.next().unwrap().parse::<u32>().unwrap(), "blit");
-        assert_eq!(sum(FIXED_FUNCTION_SHADER), lines.next().unwrap().parse::<u32>().unwrap(), "fixed function");
     }
 }

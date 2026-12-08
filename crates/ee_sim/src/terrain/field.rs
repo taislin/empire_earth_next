@@ -9,6 +9,7 @@
 //! is the caller's error, as it was).
 
 use std::fmt;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use ee_base::fs::field_io::FieldIo;
 use ee_base::math::types::{Ge3DLine, Ge3DPlane, Ge3DPoint, GeVector};
@@ -22,6 +23,10 @@ use crate::terrain::view::{edge_planes, GeTerrainView, GeTmPoint, GeTmRow};
 const WATER: u8 = 1;
 const WATER_MASK: u8 = 0x7f;
 const SPACE: u8 = 0x80;
+
+/// A registered colour set (`RegisterColorSet`'s id: its index).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ColorSetId(pub u32);
 
 /// An edge of the map's diamond (`any`: one of the four).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +64,14 @@ fn quantized(v: GeVector) -> Option<&'static GeVector> {
     q
 }
 
+/// Last frame's terrain visibility statistics published by the renderer for ambient audio and UI reads.
+#[derive(Debug, Default)]
+struct VisibilityStats {
+    num_visible_tiles: AtomicU32,
+    visible_water_bits: AtomicU32,
+    visible_space_bits: AtomicU32,
+}
+
 /// The terrain of a map.
 pub struct TerrainField {
     /// `mPointRows` (each row owns its points).
@@ -79,6 +92,7 @@ pub struct TerrainField {
     maximum_z: f32,
     playable_width: i32,
     playable_height: i32,
+    visibility: VisibilityStats,
 }
 
 impl fmt::Debug for TerrainField {
@@ -114,6 +128,7 @@ impl Default for TerrainField {
             maximum_z: -f32::MAX,
             playable_width: 0,
             playable_height: 0,
+            visibility: VisibilityStats::default(),
         }
     }
 }
@@ -414,16 +429,17 @@ impl TerrainField {
         self.tile_mut(x, y).texture_set_id = id;
     }
 
-    /// `RegisterColorSet(set, id)`: returns the new id.
-    pub fn register_color_set(&mut self, colors: &[u32]) -> u32 {
-        let id = self.color_sets.len() as u32;
+    /// `RegisterColorSet(set, id)`: returns the new set's id.
+    pub fn register_color_set(&mut self, colors: &[u32]) -> ColorSetId {
+        let id = ColorSetId(self.color_sets.len() as u32);
         self.color_sets.push(colors.to_vec());
         id
     }
 
     /// `SetColorSet(x, y, id)`: the point's colour from colour set `id`, picked by the fractal at the point (the
     /// point and the set exist).
-    pub fn set_color_set(&mut self, x: u32, y: u32, id: u32) {
+    pub fn set_color_set(&mut self, x: u32, y: u32, set: ColorSetId) {
+        let id = set.0;
         let count = self.color_sets[id as usize].len() as u32;
         let value = self.fractal.as_ref().map_or(0.0, |f| f.value(x & 63, y & 63));
         let index = lrintf(value * (count as f32 - 1.0));
@@ -442,8 +458,8 @@ impl TerrainField {
 
     /// `SetGlobalWaterState`'s terrain part: the water's colour set and depth scale (`1 / scale`), then every
     /// underwater point recoloured.
-    pub fn set_water_colors(&mut self, color_id: u32, scale: f32) {
-        self.water_color_set_id = color_id;
+    pub fn set_water_colors(&mut self, set: ColorSetId, scale: f32) {
+        self.water_color_set_id = set.0;
         self.water_texture_scale = 1.0 / scale;
         for j in 0..self.point_rows.len() {
             let (start, count) = (self.point_rows[j].start, self.point_rows[j].count);
@@ -495,7 +511,33 @@ impl TerrainField {
 
     /// `Save(file)`: the map size, the tiles, the points and the fractal seed; returns the first write error.
     pub fn save(&self, io: &mut impl FieldIo) -> i32 {
-        mesh::save(io, &self.view(), self.playable_width, self.playable_height, self.fractal_seed)
+        mesh::save(io, &self.view(), (self.playable_width, self.playable_height), self.fractal_seed)
+    }
+
+    /// Publishes the last frame's visible tile count from the renderer.
+    pub fn set_visible_tile_count(&self, count: u32) {
+        self.visibility.num_visible_tiles.store(count, Ordering::Relaxed);
+    }
+
+    /// Publishes the last frame's visible water and space shares from the renderer.
+    pub fn set_visible_percentages(&self, water: f32, space: f32) {
+        self.visibility.visible_water_bits.store(water.to_bits(), Ordering::Relaxed);
+        self.visibility.visible_space_bits.store(space.to_bits(), Ordering::Relaxed);
+    }
+
+    /// The last frame's visible tile count (`NumVisibleTiles`).
+    pub fn num_visible_tiles(&self) -> u32 {
+        self.visibility.num_visible_tiles.load(Ordering::Relaxed)
+    }
+
+    /// The last frame's visible water tile share (`VisibleWaterPercentage`).
+    pub fn visible_water_percentage(&self) -> f32 {
+        f32::from_bits(self.visibility.visible_water_bits.load(Ordering::Relaxed))
+    }
+
+    /// The last frame's visible space tile share (`VisibleSpacePercentage`).
+    pub fn visible_space_percentage(&self) -> f32 {
+        f32::from_bits(self.visibility.visible_space_bits.load(Ordering::Relaxed))
     }
 }
 

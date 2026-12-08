@@ -16,15 +16,17 @@ use std::collections::BTreeMap;
 use ee_base::math::types::{Ge3DPoint, GeTransformation};
 
 use crate::arena::Arena;
+use crate::geom::collision::CollisionModelId;
 use crate::ids::{SavedUnitId, UnitId};
 use crate::records::EeAreaEffectList;
 use crate::world::unit_fields::{EeUnitsComplexUnitFields, EeUnitsRtsUnitFields, EeUnitsUnitFields};
 
-/// `GEPhysicalModel` embedded in a complex unit (`location`, `model`, `scale`, `frame`).
+/// `GEPhysicalModel` embedded in a complex unit (`location`, `model`, `collision_model`, `scale`, `frame`).
 #[derive(Debug)]
 pub struct UnitPhysicalModel {
     pub location: GeTransformation,
     pub model: usize,
+    pub collision_model: CollisionModelId,
     pub scale: f32,
     pub frame: u32,
 }
@@ -38,7 +40,13 @@ impl Default for UnitPhysicalModel {
 impl UnitPhysicalModel {
     /// Identity transformation, no model, scale `1.0`, frame `0`.
     pub const fn new() -> Self {
-        Self { location: GeTransformation::IDENTITY, model: 0, scale: 1.0, frame: 0 }
+        Self {
+            location: GeTransformation::IDENTITY,
+            model: 0,
+            collision_model: CollisionModelId::NULL,
+            scale: 1.0,
+            frame: 0,
+        }
     }
 }
 

@@ -563,6 +563,20 @@ pub fn cell_texture(i: usize) -> i64 {
     }
 }
 
+/// Texture stem and texel rectangle `[left, top, right, bottom]` of unit-improvement icon cell `i` (`0..50`).
+pub fn icon_cell_spec(i: usize) -> Option<(&'static str, [i32; 4])> {
+    let cell = CELLS.get(i)?;
+    let tex = match cell_texture(i) {
+        2 => "unit improvements_02",
+        3 => "unit upgrades_03",
+        _ => "unit improvements_01",
+    };
+    Some((
+        tex,
+        [cell.top_left.0 as i32, cell.top_left.1 as i32, cell.bottom_right.0 as i32, cell.bottom_right.1 as i32],
+    ))
+}
+
 /// Two f32s as one argument (`lo` in the low 32 bits).
 pub fn pack(lo: f32, hi: f32) -> i64 {
     ((hi.to_bits() as u64) << 32 | lo.to_bits() as u64) as i64

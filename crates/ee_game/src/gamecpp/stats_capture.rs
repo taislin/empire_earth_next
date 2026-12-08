@@ -92,7 +92,8 @@ pub fn ee_gamecpp_capture_statistics_sweep() {
         }
         let s = ee_sim::units::player_objects::statistics_of(p as u64) as *const EeUnitsPlayerStatistics;
         // SAFETY: the player's live statistics (its record at its address) and series
-        let (series, end_time) = unsafe { (&*(*s).mStats.as_ptr(), (*s).mEndTime) };
+        let st = super::records::ref_of(s);
+        let (series, end_time) = (super::records::ref_of(st.mStats.as_ptr()), st.mEndTime);
         statistics(&mut r, series, end_time);
     }
     r.u32(physics_seed());
@@ -103,8 +104,7 @@ pub fn ee_gamecpp_capture_statistics_sweep() {
 /// `EwPhysicsSeed` case).
 pub(crate) fn physics_seed() -> u32 {
     let physics = super::globals::get!(gPhysics) as *const crate::physics::EePhysicsObject;
-    // SAFETY: the live physics' generator
-    unsafe { (*(core::ptr::addr_of!((*physics).random) as *const ee_base::random::EeURandom)).seed }
+    super::records::ref_of(physics).random[0]
 }
 
 #[cfg(test)]

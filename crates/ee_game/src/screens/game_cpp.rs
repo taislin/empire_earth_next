@@ -1457,6 +1457,8 @@ shims! {
     fn mb_image_dereference() = obj_direct::mb_image_dereference;
     fn mb_file() -> bool = obj_direct::mb_file;
     fn mb_file_delete() = tk_direct::mb_file_delete;
+    fn mb_keep_picture(bg: usize) = tk_direct::mb_keep_picture;
+    fn mb_forget_picture(bg: usize) = tk_direct::mb_forget_picture;
     // EEScreens.cpp's campaign editor model (campaign_model_calls.rs)
     fn cem_kept_clear() = str_direct::cem_kept_clear;
     fn cem_string(id: u32) -> u32 = str_direct::cem_string;

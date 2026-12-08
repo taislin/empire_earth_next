@@ -168,12 +168,7 @@ impl AgHost for AgGame {
         })
     }
     fn regions_size(&mut self) -> i32 {
-        let regions = crate::units::host_fwd::with_map(|m| {
-            std::ptr::with_exposed_provenance::<crate::combat::regions::EeCombatUnitRegions>(m.unit_regions_handle())
-        })
-        .unwrap_or(std::ptr::null());
-        // SAFETY: the map's unit regions (`ee_combat_regions_size(gWorld.mMap->mUnitRegions)`)
-        unsafe { &*regions }.size()
+        crate::units::uu_host::with_regions(|r| r.size()).unwrap_or(0)
     }
     fn cap_factor(&mut self) -> f32 {
         ee_data::tables::ee_data_world_entry(
@@ -339,8 +334,7 @@ impl AgHost for AgGame {
     }
     fn can_cast(&mut self, u: u64, calamity: u64, node: u64) -> bool {
         // the class's `GetCost()`: its record, at its address (no vtable)
-        // SAFETY: a live calamity class
-        let cost = unsafe { (*(calamity as *const crate::tech::calamity_class::EeCalamityClassFields)).mCost } as i64;
+        let cost = crate::units::rec::with_calamity_class(calamity, |c| c.mCost as i64).unwrap_or(0);
         self.op(EE_UNITS_AG_POWER, u, 0, 0, 0) >= cost && self.op(EE_UNITS_AG_NODE_HAS_TYPE, node, u, 0, 0) != 0
     }
     fn reference(&mut self, u: u64) {

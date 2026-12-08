@@ -11,7 +11,7 @@ use std::ffi::c_void;
 use ee_base::math::types::{Ge3DPoint, GeTransformation};
 use ee_render::gfx::ffi_manager::EeGfxEffectManager;
 use ee_render::gfx::geffect_table::ee_gfx_geffect_get;
-use ee_render::gfx::tags::{ee_gfx_tag_point, ee_gfx_tags_scale, EeGfxTagList, EeGfxTagPoint};
+use ee_render::gfx::tags::{EeGfxTagList, EeGfxTagPoint};
 use ee_sim::world::view::UnitView;
 
 use super::{map, rast, records as rec, P};
@@ -35,7 +35,7 @@ fn with_unit<R: Default>(obj: u64, f: impl FnOnce(&UnitView<'_>) -> R) -> R {
 /// `gWorld.mEffectManager->mRust`.
 fn effects() -> *mut EeGfxEffectManager {
     // SAFETY: the world's live effect manager (`EEEffectManager`'s only member, `mRust`)
-    unsafe { *(rec::g_fields().mEffectManager as *const *mut EeGfxEffectManager) }
+    *rec::at_head_mut::<*mut EeGfxEffectManager>(rec::g_fields().mEffectManager as usize, 0)
 }
 
 /// The collision period (`gCollisionPeriod`, flags 0) or the world's collision detection flags (the tick's).
@@ -135,9 +135,8 @@ fn carrier_tags(unit: u64) -> *const EeGfxTagList {
     let model = super::gameops_direct::un_get_model(unit as P, &[], &[]) as usize;
     let animation = rec::cx(unit as P).mAnimation as usize;
     // SAFETY: the live model's tag list pointer for the animation (as the C++ subscript)
-    unsafe {
-        (*(model as *const crate::preload_media::EeGameGraphicObject)).mTagPoints[animation] as *const EeGfxTagList
-    }
+    super::records::at_head_mut::<crate::preload_media::EeGameGraphicObject>(model as P, 0).mTagPoints[animation]
+        as *const EeGfxTagList
 }
 
 /// The carrier's tag points (`which`): 0 the unit's tag point list (`of` the unit), 1 the list's count (`of` the
@@ -152,14 +151,11 @@ pub fn ee_units_pm_host_carrier(
 ) -> u64 {
     match which {
         0 => carrier_tags(of) as u64,
-        // SAFETY: a live tag list
-        1 => unsafe { (*(core::ptr::with_exposed_provenance::<EeGfxTagList>(of as usize))).len() as u64 },
+        1 => super::records::at_head_mut::<EeGfxTagList>(of as usize, 0).len() as u64,
         2 => {
             let scale = with_unit(of, |u| u.stats().map_or(0.0, |s| s.scale()));
             if let Some(m) = m {
-                // SAFETY: `[f32; 16]` has the exact same layout as `GeTransformation`
-                let t = unsafe { &mut *(m.as_mut_ptr() as *mut GeTransformation) };
-                ee_gfx_tags_scale(t, scale);
+                super::tags_scale(m.as_mut_ptr() as *mut GeTransformation, scale);
             }
             0
         }
@@ -167,13 +163,9 @@ pub fn ee_units_pm_host_carrier(
             let tags = carrier_tags(of);
             let m_ptr = m.map_or(std::ptr::null(), |m| m.as_ptr() as *const GeTransformation);
             let out_ptr = out.map_or(std::ptr::null_mut(), |o| o.as_mut_ptr() as *mut Ge3DPoint);
-            // SAFETY: the live unit's frame, its model's live tag list and point (the index is in range, as the C++
-            // subscript), the caller's transformation and point
-            unsafe {
-                let frame = (*(of as *const ee_sim::world::unit::Unit)).physical_model.frame;
-                let point: *const EeGfxTagPoint = (*tags).point(index as usize);
-                ee_gfx_tag_point(point, frame, m_ptr, std::ptr::null(), out_ptr);
-            }
+            let frame = super::records::at_head_mut::<ee_sim::world::unit::Unit>(of as usize, 0).physical_model.frame;
+            let point: *const EeGfxTagPoint = super::records::ref_of(tags).point(index as usize);
+            super::tag_point(point, frame, m_ptr, out_ptr);
             0
         }
     }

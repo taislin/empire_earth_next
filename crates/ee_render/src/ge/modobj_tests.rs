@@ -863,38 +863,6 @@ fn prepare_transforms_applies_the_graphics_scale() {
     }
 }
 
-/// The physical walks' table reads a model in place (`physical_walk.rs`, `GameModels`).
-#[test]
-fn the_physical_table_reads_the_model_in_place() {
-    use crate::ge::physical_walk::{GameModels, Models};
-    with(|w| *w = World::default());
-    let n = testing::new_ustring("p");
-    let h = new_object(Kind::Model(std::ptr::null_mut()));
-    // SAFETY: the mock host; the table reads the live model
-    unsafe {
-        let p = EeGeModel::create_with_counts(host, h, [3, 2, 1, 0, 2, 0], n, 0, MODEL_MANAGER + 1);
-        new_model(p, h);
-        let m: *mut EeGeMat = cppobj::counted(*(ee_ge_mod_ptr(p, EeGeModPtr::Materials) as *const usize));
-        ee_ge_mat_set(m, EeGeMatField::VertexStart, 0, 7);
-        ee_ge_mat_set(m, EeGeMatField::PolygonLength, 0, 3);
-        let model = h as *const c_void;
-        assert!(!GameModels.has_parent(model));
-        assert_eq!(GameModels.material_count(model), 1);
-        assert_eq!(GameModels.lod_count(model), 1);
-        assert_eq!(GameModels.sub_model_count(model), 0);
-        assert_eq!(GameModels.polygon_count(model, 0), 3);
-        let out = GameModels.material(model, 0, 0);
-        assert_eq!((out.vertex_start, out.polygon_start, out.polygon_length), (7, 0, 3));
-        let b = GameModels.bbox(model, 1);
-        assert_eq!((b.width, b.height, b.depth), (1.0, 1.0, 1.0));
-        let x = GameModels.internal_transform(model, 1);
-        assert_eq!(x, GeTransformation::IDENTITY);
-        assert_eq!(GameModels.radius(model, 0), *(ee_ge_mod_ptr(p, EeGeModPtr::BoundingRadii) as *const f32));
-        EeGeModel::destroy(p);
-        testing::delete_ustring(n);
-    }
-}
-
 #[test]
 fn the_arrays_calls_go_to_their_rust_arrays() {
     use crate::ge::vertarr::{ee_ge_pa_destroy, ee_ge_va_destroy};

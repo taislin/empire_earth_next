@@ -5,7 +5,6 @@
 #![cfg(not(test))]
 
 use crate::units::uu_world_ops;
-use std::ffi::c_void;
 
 use ee_base::math::types::GeTransformation;
 
@@ -62,8 +61,7 @@ pub(crate) fn ee_units_uu_host_mesh_z(map: u64, x: i32, y: i32) -> f32 {
 pub(crate) fn with_regions<R>(f: impl FnOnce(&crate::combat::regions::EeCombatUnitRegions) -> R) -> Option<R> {
     read(|t| {
         let map = WorldView::global(t)?.map()?;
-        // SAFETY: the map's live table (the map owns it)
-        unsafe { map.unit_regions().as_ref() }.map(f)
+        map.unit_regions_ref().map(f)
     })
 }
 
@@ -757,19 +755,13 @@ fn long_pairs(tiles: &[Tile]) -> Vec<[i32; 2]> {
 /// (EEWorldLayout.cpp checks that), a tile two longs.
 #[allow(clippy::unnecessary_cast)]
 pub(crate) fn tiles_of_handle(h: u64) -> Vec<Tile> {
-    let v = ptr_mut::<c_void>(h);
-    // SAFETY: live tile vector handle; [begin, end) holds the vector's tiles
-    unsafe {
-        let words = v.cast::<*const [i32; 2]>();
-        let (begin, end) = (*words, *words.add(1));
-        if begin.is_null() {
-            return Vec::new();
-        }
-        std::slice::from_raw_parts(begin, end.offset_from(begin) as usize)
-            .iter()
-            .map(|t| [t[0] as i32, t[1] as i32])
-            .collect()
+    let words = crate::world::view::Record::<[usize; 2]>::at_offset(h as usize, 0).get();
+    let (begin, end) = (words[0], words[1]);
+    if begin == 0 || end <= begin {
+        return Vec::new();
     }
+    let count = (end - begin) / std::mem::size_of::<[i32; 2]>();
+    crate::world::unit_arrays::slice_at::<[i32; 2]>(begin, count).iter().map(|t| [t[0] as i32, t[1] as i32]).collect()
 }
 
 /// Replaces a `std::vector<U2DPoint<long> >`'s tiles.

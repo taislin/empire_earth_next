@@ -6,7 +6,7 @@
 
 #![allow(clippy::unnecessary_cast)] // c_long is i32 on Windows, i64 on LP64
 
-use std::ffi::{c_void, CStr};
+use std::ffi::c_void;
 
 use super::more;
 use super::*;
@@ -61,10 +61,10 @@ pub const MESSAGE_TYPES: [u8; 31] = [
 use super::cpp_call as cpp;
 
 /// The operations whose bodies are Rust (None: the others').
-///
-/// # Safety
-/// As `ee_ai_units_host`.
-pub(super) unsafe fn op(op: i32, me: *mut c_void, a: i64, b: i64, c: i64, out: *mut c_void) -> Option<i64> {
+pub(super) fn op(op: i32, player: crate::ai::CpHandle, args: [i64; 3], out: usize) -> Option<i64> {
+    use crate::world::unit_arrays::{cstr_bytes_at, mut_at, ref_at};
+    let me = player.as_ptr();
+    let [a, b, c] = args;
     let null = std::ptr::null_mut();
     Some(match op {
         EE_AI_UNITS_HOST_MAP_SIZE => {
@@ -77,17 +77,11 @@ pub(super) unsafe fn op(op: i32, me: *mut c_void, a: i64, b: i64, c: i64, out: *
             };
             pack(w, h)
         }
-        EE_AI_UNITS_HOST_CLASS_BY_NAME => {
-            names_db::class_by_name(CStr::from_ptr(std::ptr::with_exposed_provenance(a as usize)).to_bytes())
-        }
-        EE_AI_UNITS_HOST_TECH_BY_NAME => {
-            names_db::tech_by_name(CStr::from_ptr(std::ptr::with_exposed_provenance(a as usize)).to_bytes())
-        }
-        EE_AI_UNITS_HOST_CLASS_NAME => {
-            name_into(&mut *out.cast::<[u8; 1024]>(), &names_db::class_name(i64::from(a as i32)))
-        }
+        EE_AI_UNITS_HOST_CLASS_BY_NAME => names_db::class_by_name(&cstr_bytes_at(a as usize)),
+        EE_AI_UNITS_HOST_TECH_BY_NAME => names_db::tech_by_name(&cstr_bytes_at(a as usize)),
+        EE_AI_UNITS_HOST_CLASS_NAME => name_into(mut_at::<[u8; 1024]>(out), &names_db::class_name(i64::from(a as i32))),
         more::EE_AI_UNITS_HOST_TECH_NAME => {
-            name_into(&mut *out.cast::<[u8; 1024]>(), &names_db::tech_name(i64::from(a as i32)))
+            name_into(mut_at::<[u8; 1024]>(out), &names_db::tech_name(i64::from(a as i32)))
         }
         // the gather safety (ee_ai next_game.rs)
         #[cfg(not(test))]
@@ -105,7 +99,7 @@ pub(super) unsafe fn op(op: i32, me: *mut c_void, a: i64, b: i64, c: i64, out: *
             i64::from(crate::ai::next_game::next_site_threat(me, a as i32, b as i32, false).0)
         }
         more::EE_AI_UNITS_HOST_IMPROVE_COST => {
-            i64::from(improve_cost(me, a as i32, b as i32, &mut *out.cast::<more::EeAiUnitsImproveCost>()))
+            i64::from(improve_cost(me, a as i32, b as i32, mut_at::<more::EeAiUnitsImproveCost>(out)))
         }
         EE_AI_UNITS_HOST_ATTACH => {
             // `mIsDetachedFromAI` cleared when set
@@ -157,12 +151,12 @@ pub(super) unsafe fn op(op: i32, me: *mut c_void, a: i64, b: i64, c: i64, out: *
             }
         }
         EE_AI_UNITS_HOST_EXEC => {
-            exec(me, &*out.cast::<EeAiUnitsMessage>(), out);
+            exec(me, ref_at::<EeAiUnitsMessage>(out), std::ptr::with_exposed_provenance_mut(out));
             0
         }
         EE_AI_UNITS_HOST_BLOCK_TAKES => {
             // a building of type `a` and size `*out` with its margin at (b, c)
-            let size = *out.cast::<i32>();
+            let size = *ref_at::<i32>(out);
             let me64 = me as usize as u64;
             let x = (b as i32 as i32).wrapping_sub(1);
             let y = (c as i32 as i32).wrapping_sub(1);
@@ -224,10 +218,9 @@ fn improve_cost(me: *mut c_void, ty: i32, imp: i32, out: &mut more::EeAiUnitsImp
     }
     let upgrade = cpp(EE_AI_UNITS_HOST_UPGRADE_AT, me, me as usize as i64, ty as i64, 0, null);
     out.level = cpp(EE_AI_UNITS_HOST_IMPROVE_LEVEL, me, ty as i64, imp as i64, 0, null) as i32;
-    // SAFETY: the class's live improvement table (an EeDataUpgradeFields)
-    out.max = unsafe {
-        (*std::ptr::with_exposed_provenance::<ee_data::tables::EeDataUpgradeFields>(table as usize)).mMaxLevel
-    } as i32;
+    out.max = crate::world::view::Record::<ee_data::tables::EeDataUpgradeFields>::at_offset(table as usize, 0)
+        .get()
+        .mMaxLevel as i32;
     let mut cost_factor = 0.0f32;
     cpp(EE_AI_UNITS_HOST_IMPROVE_FACTOR, me, table, imp as i64, 0, std::ptr::from_mut(&mut cost_factor).cast());
     let factor = cost_factor * out.level as f32;

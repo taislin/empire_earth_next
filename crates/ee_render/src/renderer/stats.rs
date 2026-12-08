@@ -6,11 +6,9 @@ use super::plan::Pass;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FrameStats {
     pub frames: u64,
-    /// passes the new renderer drew
+    /// passes the wgpu renderer drew
     pub new_passes: u64,
-    /// passes the classic path drew
-    pub classic_passes: u64,
-    /// the new passes' draw calls and instances
+    /// the passes' draw calls and instances
     pub draws: u64,
     pub instances: u64,
 }
@@ -19,7 +17,6 @@ impl FrameStats {
     pub fn add(&mut self, other: &FrameStats) {
         self.frames += other.frames;
         self.new_passes += other.new_passes;
-        self.classic_passes += other.classic_passes;
         self.draws += other.draws;
         self.instances += other.instances;
     }
@@ -28,10 +25,9 @@ impl FrameStats {
     pub fn line(&self, ported: &[Pass]) -> String {
         let names: Vec<&str> = ported.iter().map(|p| p.name()).collect();
         format!(
-            "renderer: {} frames, {} new passes, {} classic passes, {} draws, {} instances; ported [{}]",
+            "renderer: {} frames, {} passes, {} draws, {} instances; passes [{}]",
             self.frames,
             self.new_passes,
-            self.classic_passes,
             self.draws,
             self.instances,
             names.join(", ")

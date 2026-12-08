@@ -417,8 +417,11 @@ fn sample(l: &mut Log, world: &WorldView, time: u64) {
 
 /// A player's id.
 fn player_id(pl: P) -> u32 {
-    // SAFETY: the player's record, read at once
-    unsafe { (*crate::gamecpp::records::pl_rts(pl)).mPlayerID }
+    crate::gamecpp::records::at_head_mut::<ee_sim::world::player_fields::EeUnitsRtsPlayerFields>(
+        crate::gamecpp::records::pl_rts(pl) as usize,
+        0,
+    )
+    .mPlayerID
 }
 
 /// A gather goal's resource's type (0: none).
@@ -436,8 +439,11 @@ fn gather_type(goal: P) -> u64 {
     if r == 0 {
         return 0;
     }
-    // SAFETY: the resource's record, read at once
-    unsafe { (*crate::gamecpp::records::un_fields(r)).mResourceType as u64 }
+    crate::gamecpp::records::at_head_mut::<ee_sim::world::unit_fields::EeUnitsUnitFields>(
+        crate::gamecpp::records::un_fields(r) as usize,
+        0,
+    )
+    .mResourceType as u64
 }
 
 /// Who took a unit: 0 a human's unit, 1 a computer player's, 2 none or the world's (player 0).

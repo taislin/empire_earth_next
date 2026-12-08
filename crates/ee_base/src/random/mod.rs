@@ -3,8 +3,6 @@
 //! The sequence must equal the C++ bit for bit (RUST_PLAN 2.1): `Generate` divides in `f64`, and the integer form
 //! rounds with `lrintf` (round half to even).
 
-#![deny(unsafe_op_in_unsafe_fn)]
-
 /// The LCG constants of the C++ `URandom`.
 const MULTIPLIER: u32 = 0x343fd;
 const MODULUS: u32 = 0x8000_0000;
@@ -123,8 +121,7 @@ pub fn set_trace_hook(hook: EeURandomTraceHook) {
 /// # Safety
 /// `r` is a live `URandom`.
 pub unsafe fn ee_urandom_generate(r: *mut EeURandom) -> f32 {
-    // SAFETY: the caller's contract
-    unsafe { (*r).generate() }
+    (*r).generate()
 }
 
 /// `URandomIntegers::Generate(inMinimum, inMaximum)`: integers in `min..=max` (`long` arithmetic, `UMFloatToLong`).
@@ -132,8 +129,7 @@ pub unsafe fn ee_urandom_generate(r: *mut EeURandom) -> f32 {
 /// # Safety
 /// `r` is a live `URandom`.
 pub unsafe fn ee_urandom_generate_int(r: *mut EeURandom, min: i32, max: i32) -> i32 {
-    // SAFETY: the caller's contract
-    unsafe { (*r).generate_int(min, max) }
+    (*r).generate_int(min, max)
 }
 
 #[cfg(test)]

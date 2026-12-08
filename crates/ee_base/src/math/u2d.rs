@@ -4,8 +4,6 @@
 //! `GetClosestPointOnSegment` and `ProjectOnSegment`), in the C++'s float operations and order. The C++ templates
 //! forward their one instantiation each here.
 
-#![deny(unsafe_op_in_unsafe_fn)]
-
 use std::ffi::c_void;
 
 use crate::fs::cppfile::CppFile;
@@ -172,13 +170,10 @@ fn rect_io(file: &mut CppFile, open: bool, mut fields: RectFields<'_>, write: bo
 /// # Safety
 /// `file` is a live C++ `FSFile*`; `rect` points at the four members.
 pub unsafe fn ee_u2d_rect_io(file: *mut c_void, open: bool, rect: *mut c_void, float: bool, write: bool) -> i32 {
-    // SAFETY: caller's contract on `rect`
-    let fields = unsafe {
-        if float {
-            RectFields::Float(&mut *rect.cast::<[f32; 4]>())
-        } else {
-            RectFields::Long(&mut *rect.cast::<[i32; 4]>())
-        }
+    let fields = if float {
+        RectFields::Float(&mut *rect.cast::<[f32; 4]>())
+    } else {
+        RectFields::Long(&mut *rect.cast::<[i32; 4]>())
     };
     rect_io(&mut CppFile(file), open, fields, write)
 }
@@ -213,13 +208,10 @@ fn point_io(file: &mut CppFile, mut fields: PointFields<'_>, write: bool) -> i32
 /// # Safety
 /// `file` is a live C++ `FSFile*`; `point` points at the two members.
 pub unsafe fn ee_u2d_point_io(file: *mut c_void, point: *mut c_void, float: bool, write: bool) -> i32 {
-    // SAFETY: caller's contract on `point`
-    let fields = unsafe {
-        if float {
-            PointFields::Float(&mut *point.cast::<[f32; 2]>())
-        } else {
-            PointFields::Long(&mut *point.cast::<[i32; 2]>())
-        }
+    let fields = if float {
+        PointFields::Float(&mut *point.cast::<[f32; 2]>())
+    } else {
+        PointFields::Long(&mut *point.cast::<[i32; 2]>())
     };
     point_io(&mut CppFile(file), fields, write)
 }

@@ -1,8 +1,6 @@
 //! Thin math FFI wrappers still called by a handful of `ee_game` / `ee_render` sites.
 //! All other math callers use the safe Rust methods on `crate::math::types::*` and `crate::math::um::*` directly.
 
-#![deny(unsafe_op_in_unsafe_fn)]
-
 use crate::math::transform::RotationOrder;
 use crate::math::types::{GeRectangle, GeTransformation, GeVector};
 use crate::math::um;
@@ -72,8 +70,7 @@ pub unsafe fn ee_ge_t_set_orientation(t: *mut GeTransformation, order: u32, yaw:
         4 => RotationOrder::Ypr,
         _ => RotationOrder::Yrp,
     };
-    // SAFETY: the function's contract
-    unsafe { (*t).set_orientation(order, yaw, pitch, roll) }
+    (*t).set_orientation(order, yaw, pitch, roll)
 }
 
 // ---- GERectangle ----
@@ -83,15 +80,12 @@ pub unsafe fn ee_ge_t_set_orientation(t: *mut GeTransformation, order: u32, yaw:
 /// # Safety
 /// The pointers are valid; `out` may equal either input.
 pub unsafe fn ee_ge_rect_and(r: *const GeRectangle, other: *const GeRectangle, out: *mut GeRectangle) -> bool {
-    // SAFETY: the function's contract (inputs copied before the store)
-    unsafe {
-        match (*r).and(&*other) {
-            Some(v) => {
-                *out = v;
-                true
-            }
-            None => false,
+    match (*r).and(&*other) {
+        Some(v) => {
+            *out = v;
+            true
         }
+        None => false,
     }
 }
 

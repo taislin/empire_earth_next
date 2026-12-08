@@ -245,6 +245,13 @@ next merge.
   address resolution with the real-time monotonic clock, eliminating all `PlatSocket*` calls from GameSpy; covered
   by `ee_won_net/tests/gamespy_loopback.rs` verifying heartbeat out, `\basic\\info\\secure\` query answered,
   `\statechanged\` heartbeat, and clean shutdown on loopback).
+- 2026-12-07: **C2.5 landed** (`reqwest` 0.12 with `rustls-tls` / `ring` backend and `httpdate` added to workspace
+  and `ee_won_net`, with zero `tokio`/`reqwest` in `ee_sim` and zero `aws-lc-rs`/`native-tls` in `ee_won_net`;
+  deleted custom WON HTTP engine and cache files `http.rs`, `httpengine.rs`, `httpcpp.rs`, `httpcache.rs`,
+  `cachemap.rs` and their obsolete goldens; rewrote `httpget.rs` as a thin async op on `ee_won_net::runtime` with
+  streaming progress callbacks, redirects, chunked bodies, range resume, HTTP proxy routing, and lightweight
+  sidecar `.etag` / `Last-Modified` conditional GET (`304 Not Modified`, no `cachemap.dat`); `httpdoc.rs` runs on
+  the same `httpget` op; covered by local-server integration tests in `ee_won_net/tests/http_reqwest.rs`).
 - 2026-12-07: **C2.6 landed** (`reqwest` 0.12 with `default-features = false`, `features = ["rustls-tls", "http2"]`
   using `rustls` + `ring` added to workspace and `ee_net`; HTTP/HTTPS LLM transport moved out of `ee_sim` into
   `ee_net::llm` (`#![forbid(unsafe_code)]`, 0 `unsafe`, running on `NetHandle` with real-time `tokio::time::timeout`
@@ -253,3 +260,10 @@ next merge.
   `drain_responses()` queue wired to `ee_net::llm` via `ee_sim::ai::llm::register_transport` in `ee_game`;
   `ee_sim` has zero `tokio`/`reqwest`/`native-tls`/`openssl` dependencies; covered by `ee_net::llm::tests` local
   `tokio::net::TcpListener` tests and `ee_sim::ai::llm::tests`).
+- 2026-12-07: **C2.7 landed — Phase C2 complete** (deleted `crates/ee_base/src/plat_sys/socket*.rs` —
+  `socket.rs`, `socket_posix.rs`, `socket_shared.rs`, `socket_win32.rs` — including the POSIX poll thread,
+  self-pipe, and Winsock error-numbering table; removed `socket2` from `ee_base/Cargo.toml` and `PLAT_SOCK_*` /
+  `PlatSocket*` constants from `ee_base/src/plat_sys/constants.rs`; extracted minimal host/IP/adapter helpers into
+  `ee_base::net_info` for `ee_net::net::tokio_host` and `ee_won_net::ipaddr` (removing 5 `unsafe` blocks from
+  `ipaddr.rs`); `ee_won_net::status_codes::of_io_error` maps `std::io::ErrorKind` directly; removed 14 dead
+  `EE_WON_HOST_*` HTTP/cache/socket host calls from `hostop.rs`/`hostsock.rs`/`hostnative.rs`).

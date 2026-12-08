@@ -159,6 +159,47 @@ const POINTER_FILES: [&core::ffi::CStr; 10] = [
     c"Textures\\Blank Pointer.png",
 ];
 
+/// The fourteen game-specific pointer pictures (slots 10..24, matching `gamecpp/ro_views.rs::MO_POINTER_FILES`).
+const EXTRA_POINTER_FILES: [&str; 14] = [
+    "Textures\\Convert Pointer.png",
+    "Textures\\Board Transport Pointer.png",
+    "Textures\\Leave Transport Pointer.png",
+    "Textures\\Calamity Pointer.png",
+    "Textures\\Invalid Calamity Pointer.png",
+    "Textures\\Rally Point Pointer.png",
+    "Textures\\Protected Conversion Pointer.png",
+    "Textures\\Protected Calamity Pointer.png",
+    "Textures\\Heal.png",
+    "Textures\\Invalid Heal.png",
+    "Textures\\Patrol Pointer.png",
+    "Textures\\Garrison Pointer.png",
+    "Textures\\Flare Pointer.png",
+    "Textures\\Attack Ground Pointer.png",
+];
+
+/// Pointer PNG path for slot `index` (0..24), used by the wgpu pointer sprite pass (R3.9).
+pub fn pointer_file(index: u32) -> Option<&'static str> {
+    let idx = index as usize;
+    if idx < POINTER_FILES.len() {
+        POINTER_FILES[idx].to_str().ok()
+    } else {
+        EXTRA_POINTER_FILES.get(idx - POINTER_FILES.len()).copied()
+    }
+}
+
+/// Live pointer state `(position, pointer_index, overlay_index, shift_mode)` for `mouse` (R3.9).
+#[cfg(not(test))]
+pub fn pointer_state(mouse: usize) -> Option<([f32; 2], u32, u32, bool)> {
+    if mouse == 0 {
+        return None;
+    }
+    let f = mf(&mut ee_base::shim::ShimFfi, mouse);
+    // Slot 6 is Blank Pointer; still valid (draws transparent).
+    let pointer = f.mPointer.max(0) as u32;
+    let overlay = f.mOverlay.max(0) as u32;
+    Some(([f.mPosition.x, f.mPosition.y], pointer, overlay, f.mShiftMode))
+}
+
 /// The smallest moves seen (`sMinXValue`, `sMinYValue`: 100 at the start).
 static MIN_X: AtomicI32 = AtomicI32::new(100);
 static MIN_Y: AtomicI32 = AtomicI32::new(100);
@@ -189,12 +230,10 @@ fn texture_pack_log() -> bool {
 }
 
 fn mf<'a, C: MouseCpp>(c: &mut C, mouse: usize) -> &'a mut EeRtsMouseFields {
-    // SAFETY: the live mouse object's record
-    unsafe { &mut *c.fields(mouse) }
+    crate::gamecpp::records::at_head_mut(c.fields(mouse) as usize, 0)
 }
 fn slot_mut<'a>(slot: *mut *mut c_void) -> &'a mut *mut c_void {
-    // SAFETY: a live mouse object's pointer slot
-    unsafe { &mut *slot }
+    crate::gamecpp::records::at_head_mut(slot as usize, 0)
 }
 
 /// `RTSMouse::RTSMouse` (after its frame): the locks, the desktop's size, the defaults.
@@ -337,7 +376,7 @@ fn pack_text<C: MouseCpp>(c: &mut C, text: usize) -> String {
         return String::new();
     }
     // SAFETY: the live UString's characters
-    unsafe { core::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned()
+    String::from_utf8_lossy(crate::gamecpp::cstr_bytes(p)).into_owned()
 }
 
 /// `RTSMouse::LoadPointer`: a 32x32 pointer picture (PNG, the texture pack's first) from the texture path into
@@ -485,8 +524,7 @@ pub(crate) fn update_direct(mouse: usize) {
 
 #[cfg(not(test))]
 fn section_ref(s: *mut c_void) -> &'static ee_base::ts::EeTsSection {
-    // SAFETY: live mouse render lock
-    unsafe { &*(s as *const ee_base::ts::EeTsSection) }
+    crate::gamecpp::records::at_head_mut(s as usize, 0)
 }
 
 #[cfg(not(test))]
@@ -513,14 +551,9 @@ pub(crate) mod ffi {
     }
 
     /// `RTSMouse::Load`.
-    ///
-    /// # Safety
-    /// `mouse` is the live object, `screen` a live screen.
-    pub unsafe fn ee_rts_mouse_load(mouse: *mut c_void, screen: *mut c_void) -> i32 {
-        let m = mouse as usize;
-        let s = screen as usize;
-        let mut one = |c: &mut Ffi, file: &core::ffi::CStr, slot: &mut *mut c_void| load_pointer(c, file, s, slot);
-        load(&mut Ffi, m, s, &mut one, &mut verify)
+    pub fn load_direct(mouse: usize, screen: usize) -> i32 {
+        let mut one = |c: &mut Ffi, file: &core::ffi::CStr, slot: &mut *mut c_void| load_pointer(c, file, screen, slot);
+        load(&mut Ffi, mouse, screen, &mut one, &mut verify)
     }
 
     /// The Rust mouse device.
@@ -540,30 +573,6 @@ pub(crate) mod ffi {
         fn value(&mut self, entity: usize) -> i32 {
             ee_base::input::ffi::ee_input_entity_value(entity as *const _)
         }
-    }
-
-    /// `RTSMouse::Update`.
-    ///
-    /// # Safety
-    /// `mouse` is the live object.
-    pub unsafe fn ee_rts_mouse_update(mouse: *mut c_void) {
-        update_direct(mouse as usize)
-    }
-
-    /// `RTSMouse::BeginFrame`.
-    ///
-    /// # Safety
-    /// `mouse` is the live object.
-    pub unsafe fn ee_rts_mouse_begin_frame(mouse: *mut c_void) {
-        begin_frame_direct(mouse as usize)
-    }
-
-    /// `RTSMouse::EndFrame`.
-    ///
-    /// # Safety
-    /// `mouse` is the live object.
-    pub unsafe fn ee_rts_mouse_end_frame(mouse: *mut c_void) {
-        end_frame_direct(mouse as usize)
     }
 }
 

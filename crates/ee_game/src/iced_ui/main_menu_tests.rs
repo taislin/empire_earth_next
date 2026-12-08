@@ -96,14 +96,13 @@ fn texts_come_from_the_host_in_the_games_language() {
 #[test]
 fn the_buttons_scale_with_the_menu() {
     let first = button_rect(&BUTTONS[0], SIZE);
-    assert!((first.x - 312.3).abs() < 1e-3 && (first.y - 225.3).abs() < 1e-3);
-    assert!((first.width - 399.4).abs() < 1e-3 && (first.height - 83.1).abs() < 1e-3);
+    assert_eq!(first, Rectangle { x: 312.0, y: 225.0, width: 400.0, height: 84.0 });
     // a wide menu: the toolkit's fraction offsets stretch the buttons with the width
     let wide = button_rect(&BUTTONS[4], Size::new(1366.0, 768.0));
-    assert!((wide.x - 312.3 * 1366.0 / 1024.0).abs() < 1e-3 && (wide.width - 399.4 * 1366.0 / 1024.0).abs() < 1e-3);
-    assert!((wide.y - 637.8).abs() < 1e-3 && (wide.height - 83.1).abs() < 1e-3);
+    assert!((wide.x - 312.0 * 1366.0 / 1024.0).abs() < 1e-3 && (wide.width - 400.0 * 1366.0 / 1024.0).abs() < 1e-3);
+    assert_eq!((wide.y, wide.height), (637.0, 84.0));
     let small = button_rect(&BUTTONS[2], Size::new(800.0, 600.0));
-    assert!((small.y - 431.6 * 600.0 / 768.0).abs() < 1e-3);
+    assert!((small.y - 431.0 * 600.0 / 768.0).abs() < 1e-3);
 }
 
 // ---- interaction
@@ -155,13 +154,7 @@ fn the_fixture_lists_the_buttons_in_the_forms_control_order() {
 // ---- pixels
 
 fn check(ui: &mut Simulator<'_, Message, Theme, Cpu>, name: &str) -> String {
-    let path = format!("{}/snapshots/{name}", env!("CARGO_MANIFEST_DIR"));
-    let snapshot = ui.snapshot(&Theme::Dark).expect("a snapshot");
-    assert!(
-        snapshot.matches_hash(&path).expect("the golden"),
-        "{name}: the pixels changed (snapshots/{name}-tiny-skia.sha256)"
-    );
-    std::fs::read_to_string(format!("{path}-tiny-skia.sha256")).expect("the golden")
+    crate::iced_ui::golden::check(ui, name)
 }
 
 #[test]
@@ -178,4 +171,10 @@ fn pixels_plain_and_hovered() {
     ui.simulate([iced_core::Event::Mouse(iced_core::mouse::Event::CursorMoved { position: centre })]);
     let hovered = check(&mut ui, "main_menu_hovered");
     assert_ne!(plain, hovered);
+}
+
+#[test]
+fn layout_fits_viewport_at_800x600_and_1920x1080() {
+    let m = menu();
+    crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080("main_menu", |size| m.view::<Cpu>(size));
 }

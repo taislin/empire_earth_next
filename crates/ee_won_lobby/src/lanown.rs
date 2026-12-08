@@ -37,6 +37,9 @@ pub(crate) struct LanOwned {
     clients: isize,
     my_client: SyncCell<isize>,
     join_password: StateCell<Vec<u16>>,
+    /// the password an outside UI gave for the next join (`lanview::join`): the password dialog's answer once, then
+    /// a cancel (`Some(None)`) so a wrong one ends the join instead of asking a dialog no one sees
+    preset_password: StateCell<Option<Option<Vec<u16>>>>,
     /// the last discovery packet's sender (`LanRecvFrom`'s; the original's reference into the op)
     recv_from: StateCell<EeWonIpAddr>,
 }
@@ -81,6 +84,7 @@ impl LanOwned {
             clients,
             my_client: SyncCell::new(0),
             join_password: StateCell::new(Vec::new()),
+            preset_password: StateCell::new(None),
             recv_from: StateCell::new(EeWonIpAddr::default()),
         }
     }
@@ -101,6 +105,16 @@ impl LanOwned {
 
     pub(crate) fn clients(&self) -> isize {
         self.clients
+    }
+
+    /// The games LAN discovery found (a game list's shell).
+    pub(crate) fn lan_games(&self) -> isize {
+        self.lan_games
+    }
+
+    /// Gives the next join `password` in place of the password dialog (`None`: no preset, the dialog asks).
+    pub(crate) fn preset_password(&self, password: Option<Vec<u16>>) {
+        *self.preset_password.borrow_mut() = password.map(Some);
     }
 
     /// This player's client's id for the room event (the original read it through a NULL client when a join reply
@@ -457,6 +471,13 @@ impl LanOwned {
                 0
             }
             Op::LanPasswordDialogRun => {
+                let preset = self.preset_password.borrow_mut().as_mut().map(Option::take);
+                if let Some(answer) = preset {
+                    // an outside UI's password: its answer once, then a cancel
+                    let Some(units) = answer else { return Some(0) };
+                    *self.join_password.borrow_mut() = units;
+                    return Some(DIALOG_OK);
+                }
                 let r = h.get(Op::LanPasswordDialog);
                 if r == DIALOG_OK {
                     let bytes = take(h, Op::LanPasswordTake, 0);

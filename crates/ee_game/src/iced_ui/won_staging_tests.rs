@@ -1,6 +1,9 @@
-//! Unit tests (Levels 1–3) for the iced EE Multiplayer Staging Room & Scenario Transfer screen (`won_staging.rs`).
+//! Unit tests (Levels 1–3) for the iced EE Multiplayer Staging Room & Scenario Transfer screen (`won_staging.rs`):
+//! its texts from the lobby's English resource files, its messages and actions, the widgets and their probe keys,
+//! the pixels.
 
 use super::*;
+use ee_won_lobby::lobbystrings::LobbyStrings;
 use iced_core::{Settings, Theme};
 use iced_test::simulator::Simulator;
 
@@ -8,6 +11,28 @@ type Cpu = iced_tiny_skia::Renderer;
 
 const SIZE_1024: Size = Size::new(1024.0, 768.0);
 const SIZE_800: Size = Size::new(800.0, 600.0);
+
+const EN_LOBBY: &str = include_str!("../../../../src/Empire Earth/Language/WONLobby/en/_LobbyResource.cfg");
+const EN_GAME: &str = include_str!("../../../../src/Empire Earth/Language/WONLobby/en/_GameResource.cfg");
+
+/// The English texts, from the committed resource files (the ids the old GUI uses).
+fn english() -> Texts {
+    let mut s = LobbyStrings::default();
+    s.parse(EN_LOBBY);
+    s.parse(EN_GAME);
+    Texts::read(|r, n| s.get(r, n).map(str::to_owned))
+}
+
+/// The game's map types as a test stands them in (the real ones are the game's random map generators).
+fn map_types() -> Vec<String> {
+    ["Continental", "Plains", "Islands", "Mediterranean", "Highlands"].map(String::from).to_vec()
+}
+
+/// A stand-in for the lobby's palette: sixteen distinct colours.
+fn colors() -> Vec<[u8; 3]> {
+    let base = [[40, 90, 230], [220, 40, 40], [235, 205, 40], [50, 185, 70], [235, 130, 30], [45, 200, 215]];
+    (0..16usize).map(|i| base[i % base.len()].map(|c: u8| c.saturating_sub((i / base.len()) as u8 * 60))).collect()
+}
 
 struct FakeWonStagingHost {
     local_player_id: u16,
@@ -22,6 +47,15 @@ struct FakeWonStagingHost {
 }
 
 impl WonStagingHost for FakeWonStagingHost {
+    fn texts(&mut self) -> Texts {
+        english()
+    }
+    fn map_types(&mut self) -> Vec<String> {
+        map_types()
+    }
+    fn colors(&mut self) -> Vec<[u8; 3]> {
+        colors()
+    }
     fn local_player_id(&mut self) -> u16 {
         self.local_player_id
     }
@@ -62,9 +96,9 @@ fn sample_slots(local_is_host: bool, client_ready: bool) -> Vec<PlayerSlot> {
             is_host: true,
             is_local: local_is_host,
         },
-        civ: "Ancient Greece".into(),
         team: TeamChoice::Numbered(1),
-        color_idx: 0, // Blue
+        color_idx: 0,
+        citizens: 5,
         ready: true,
     };
     slots[1] = PlayerSlot {
@@ -76,17 +110,17 @@ fn sample_slots(local_is_host: bool, client_ready: bool) -> Vec<PlayerSlot> {
             is_host: false,
             is_local: !local_is_host,
         },
-        civ: "Babylon".into(),
         team: TeamChoice::Numbered(2),
-        color_idx: 1, // Red
+        color_idx: 1,
+        citizens: 5,
         ready: client_ready,
     };
     slots[2] = PlayerSlot {
         slot_index: 2,
-        kind: SlotKind::Computer(AiDifficulty::Hard),
-        civ: "Germany".into(),
+        kind: SlotKind::Computer,
         team: TeamChoice::Numbered(2),
-        color_idx: 2, // Yellow
+        color_idx: 2,
+        citizens: 5,
         ready: false,
     };
     slots[3].kind = SlotKind::Open;
@@ -137,26 +171,29 @@ fn sample_host_snapshot(with_transfer: bool, client_ready: bool) -> Snapshot {
         game_name: "Mediterranean Conquest 2v2".into(),
         game_mode: if with_transfer { GameMode::Scenario } else { GameMode::RandomMap },
         selected_file: with_transfer.then(|| "Battle_of_Zama.scn".into()),
-        map_type_idx: 3,       // Mediterranean
-        map_size_idx: 3,       // Large
-        starting_epoch_idx: 2, // Copper Age
-        ending_epoch_idx: 7,   // Imperial Age
-        resources_idx: 1,      // Standard
-        pop_limit_idx: 3,      // 800
-        game_speed_idx: 2,     // Normal
-        victory_idx: 1,        // Conquest
-        difficulty_idx: 2,     // Hard
+        map_type_idx: 3,
+        map_size_idx: 3,
+        starting_epoch_idx: 2,
+        ending_epoch_idx: 7,
+        resources_idx: 1,
+        variant_idx: 1,
+        difficulty_idx: 2,
+        game_speed_idx: 2,
+        unit_limit: 800,
+        wonders_idx: 0,
         reveal_map: false,
         lock_teams: false,
         lock_speed: true,
-        allow_cheats: false,
-        record_game: true,
         custom_civs_allowed: true,
+        victory_allowed: false,
     };
     if !with_transfer {
         settings.selected_file = None;
     }
     Snapshot {
+        texts: english(),
+        map_types: map_types(),
+        colors: colors(),
         local_player_id: 1,
         local_player_name: "Caesar".into(),
         is_host: true,
@@ -165,17 +202,18 @@ fn sample_host_snapshot(with_transfer: bool, client_ready: bool) -> Snapshot {
         settings,
         file_transfer: with_transfer.then(|| sample_transfer(64, TransferStatus::Transferring)),
         chat: vec![
-            ChatEntry { sender: String::new(), text: "Hannibal joined the game.".into(), is_system: true },
-            ChatEntry { sender: "Caesar".into(), text: "Pick your civs and ready up!".into(), is_system: false },
+            ChatEntry { sender: "Caesar".into(), text: "Pick your teams and ready up!".into(), is_system: false },
             ChatEntry { sender: "Hannibal".into(), text: "Downloading scenario now.".into(), is_system: false },
         ],
-        status_banner: "Hosting Game (3/8)".into(),
-        countdown_secs: None,
+        status_banner: String::new(),
     }
 }
 
 fn sample_client_snapshot(client_ready: bool, transfer: Option<FileTransferState>) -> Snapshot {
     Snapshot {
+        texts: english(),
+        map_types: map_types(),
+        colors: colors(),
         local_player_id: 2,
         local_player_name: "Hannibal".into(),
         is_host: false,
@@ -191,12 +229,8 @@ fn sample_client_snapshot(client_ready: bool, transfer: Option<FileTransferState
             ..GameSettings::default()
         },
         file_transfer: transfer,
-        chat: vec![
-            ChatEntry { sender: String::new(), text: "Connected to Caesar's game.".into(), is_system: true },
-            ChatEntry { sender: "Caesar".into(), text: "Ready when you are!".into(), is_system: false },
-        ],
-        status_banner: "Connected to Host".into(),
-        countdown_secs: None,
+        chat: vec![ChatEntry { sender: "Caesar".into(), text: "Ready when you are!".into(), is_system: false }],
+        status_banner: String::new(),
     }
 }
 
@@ -207,7 +241,7 @@ fn simulator(s: &WonStagingScreen, size: Size) -> Simulator<'_, Message, Theme, 
 // ---- Level 1: Pure Logic
 
 #[test]
-fn snapshot_read_pads_slots_and_observers_from_host() {
+fn snapshot_read_pads_slots_and_keeps_the_hosts_observers() {
     let mut host = FakeWonStagingHost {
         local_player_id: 1,
         local_player_name: "Scipio".into(),
@@ -216,13 +250,17 @@ fn snapshot_read_pads_slots_and_observers_from_host() {
         observers: Vec::new(),
         settings: GameSettings::default(),
         file_transfer: None,
-        chat: vec![ChatEntry { sender: String::new(), text: "Room created.".into(), is_system: true }],
-        status_banner: "Hosting".into(),
+        chat: Vec::new(),
+        status_banner: String::new(),
     };
 
     let snap = Snapshot::read(&mut host);
     assert_eq!(snap.slots.len(), MAX_PLAYER_SLOTS);
-    assert_eq!(snap.observers.len(), MAX_OBSERVER_SLOTS);
+    // no observers from the lobby: none shown (none invented)
+    assert!(snap.observers.is_empty());
+    assert_eq!(snap.texts, english());
+    assert_eq!(snap.map_types, map_types());
+    assert_eq!(snap.color_count(), 16);
     assert_eq!(snap.local_player_name, "Scipio");
     assert!(snap.is_host);
     assert_eq!(snap.active_player_count(), 1);
@@ -233,18 +271,8 @@ fn snapshot_read_pads_slots_and_observers_from_host() {
 fn host_vs_client_permissions_for_slots_and_settings() {
     // Host can cycle empty/AI slots, observers, and change all game settings
     let mut host = WonStagingScreen::new(Assets::synthetic(), sample_host_snapshot(false, true));
-    assert_eq!(
-        host.update(Message::CycleSlotKind(3)),
-        vec![Action::SetSlotKind { slot: 3, kind: SlotKind::Computer(AiDifficulty::Easy) }]
-    );
-    assert_eq!(
-        host.update(Message::CycleSlotKind(3)),
-        vec![Action::SetSlotKind { slot: 3, kind: SlotKind::Computer(AiDifficulty::Standard) }]
-    );
-    assert_eq!(
-        host.update(Message::CycleSlotKind(3)),
-        vec![Action::SetSlotKind { slot: 3, kind: SlotKind::Computer(AiDifficulty::Hard) }]
-    );
+    // the lobby's order (`PlayerOptionsCtrl.UserNameCombo1..3`): open, computer, closed
+    assert_eq!(host.update(Message::CycleSlotKind(3)), vec![Action::SetSlotKind { slot: 3, kind: SlotKind::Computer }]);
     assert_eq!(host.update(Message::CycleSlotKind(3)), vec![Action::SetSlotKind { slot: 3, kind: SlotKind::Closed }]);
     assert_eq!(host.update(Message::CycleSlotKind(3)), vec![Action::SetSlotKind { slot: 3, kind: SlotKind::Open }]);
 
@@ -256,18 +284,27 @@ fn host_vs_client_permissions_for_slots_and_settings() {
 
     // Host edits settings & flags
     assert_eq!(host.update(Message::MapSizeSelected(5)), vec![Action::SetMapSize(5)]);
-    assert_eq!(host.snapshot().settings.map_size_label(), "Gigantic");
-    assert_eq!(host.update(Message::ResourcesSelected(3)), vec![Action::SetResources(3)]);
-    assert_eq!(host.update(Message::PopLimitSelected(5)), vec![Action::SetPopLimit(1200)]);
-    assert_eq!(host.update(Message::GameSpeedSelected(4)), vec![Action::SetGameSpeed(4)]);
-    assert_eq!(host.update(Message::VictorySelected(2)), vec![Action::SetVictory(2)]);
+    assert_eq!(host.snapshot().map_size_label(), "Gigantic");
+    assert!(host.update(Message::MapSizeSelected(6)).is_empty(), "past the lobby's six sizes");
+    assert_eq!(host.update(Message::ResourcesSelected(4)), vec![Action::SetResources(4)]);
+    assert!(host.update(Message::ResourcesSelected(5)).is_empty(), "past the lobby's five resource levels");
+    assert_eq!(host.update(Message::GameSpeedSelected(3)), vec![Action::SetGameSpeed(3)]);
+    assert!(host.update(Message::GameSpeedSelected(4)).is_empty(), "past the lobby's four speeds");
+    assert_eq!(host.update(Message::VariantSelected(0)), vec![Action::SetVariant(0)]);
     assert_eq!(host.update(Message::DifficultySelected(0)), vec![Action::SetDifficulty(0)]);
+    assert_eq!(host.update(Message::MapTypeSelected(4)), vec![Action::SetMapType(4)]);
+    assert_eq!(host.snapshot().map_type_label(), "Highlands");
+    assert!(host.update(Message::MapTypeSelected(5)).is_empty(), "past the game's map types");
     assert_eq!(host.update(Message::ToggleRevealMap), vec![Action::SetFlag { name: "reveal_map", value: true }]);
     assert_eq!(host.update(Message::ToggleLockTeams), vec![Action::SetFlag { name: "lock_teams", value: true }]);
-    assert_eq!(host.update(Message::ToggleAllowCheats), vec![Action::SetFlag { name: "allow_cheats", value: true }]);
+    assert_eq!(
+        host.update(Message::ToggleCustomCivs),
+        vec![Action::SetFlag { name: "custom_civs_allowed", value: false }]
+    );
 
-    // Host switches to Scenario mode and requests file browse
-    assert_eq!(host.update(Message::GameModeSelected(1)), vec![Action::SetGameMode(GameMode::Scenario)]);
+    // Host switches to Scenario mode (the lobby's third game type) and requests file browse
+    assert_eq!(host.update(Message::GameModeSelected(2)), vec![Action::SetGameMode(GameMode::Scenario)]);
+    assert_eq!(host.snapshot().game_type_label(), "Scenario");
     assert_eq!(host.update(Message::RequestLoadFile), vec![Action::BrowseGameFile(GameMode::Scenario)]);
 
     // Client cannot edit any game setting, slot kind, other player's slot, kick, ban, or launch
@@ -278,13 +315,12 @@ fn host_vs_client_permissions_for_slots_and_settings() {
     assert!(client.update(Message::ToggleRevealMap).is_empty());
     assert!(client.update(Message::CycleSlotKind(3)).is_empty());
     assert!(client.update(Message::CycleObserverKind(1)).is_empty());
-    assert!(client.update(Message::CycleSlotCiv(0)).is_empty(), "client cannot edit host slot");
+    assert!(client.update(Message::CycleSlotTeam(0)).is_empty(), "client cannot edit host slot");
     assert!(client.update(Message::KickPlayer(1)).is_empty());
     assert!(client.update(Message::BanPlayer(1)).is_empty());
     assert!(client.update(Message::LaunchGame).is_empty());
 
     // Client CAN edit own slot (slot 1) and toggle Ready
-    assert_eq!(client.update(Message::CycleSlotCiv(1)), vec![Action::SetSlotCiv { slot: 1, civ: "Byzantine".into() }]);
     assert_eq!(
         client.update(Message::CycleSlotTeam(1)),
         vec![Action::SetSlotTeam { slot: 1, team: TeamChoice::Numbered(3) }]
@@ -319,10 +355,8 @@ fn color_conflict_handling_swaps_and_skips_taken() {
 }
 
 #[test]
-fn epoch_range_clamping_and_custom_civs_toggle() {
-    let mut snap = sample_host_snapshot(false, true);
-    snap.slots[1].civ = CUSTOM_CIV_OPTIONS[0].into();
-    let mut host = WonStagingScreen::new(Assets::synthetic(), snap);
+fn epoch_range_clamping() {
+    let mut host = WonStagingScreen::new(Assets::synthetic(), sample_host_snapshot(false, true));
 
     // Start epoch > end epoch clamps end epoch upward
     assert_eq!(host.update(Message::StartEpochSelected(12)), vec![Action::SetEpochRange { start: 12, end: 12 }]);
@@ -332,12 +366,9 @@ fn epoch_range_clamping_and_custom_civs_toggle() {
     assert_eq!(host.update(Message::EndEpochSelected(4)), vec![Action::SetEpochRange { start: 4, end: 4 }]);
     assert_eq!(host.snapshot().settings.starting_epoch_idx, 4);
 
-    // Disabling custom_civs_allowed resets custom civ slot back to Random
-    assert_eq!(
-        host.update(Message::ToggleCustomCivs),
-        vec![Action::SetFlag { name: "custom_civs_allowed", value: false }]
-    );
-    assert_eq!(host.snapshot().slots[1].civ, "Random");
+    // the lobby's sixteen epochs (Epoch16 is the random one); none past them
+    assert_eq!(host.snapshot().texts.epochs.len(), 16);
+    assert!(host.update(Message::StartEpochSelected(16)).is_empty());
 }
 
 #[test]
@@ -377,30 +408,22 @@ fn launch_readiness_gating_ready_transfers_players_and_teams() {
 }
 
 #[test]
-fn countdown_ticking_and_cancellation() {
+fn launch_starts_directly_and_unit_limit_and_wonders_update() {
     let mut host = WonStagingScreen::new(Assets::synthetic(), sample_host_snapshot(false, true));
-    assert_eq!(host.update(Message::LaunchGame), vec![Action::StartCountdown(5)]);
-    assert_eq!(host.snapshot().countdown_secs, Some(5));
+    assert_eq!(host.update(Message::LaunchGame), vec![Action::LaunchGame]);
 
-    // Ticking 5 -> 4 -> 3 -> 2 -> 1
-    for expected in [4u8, 3, 2, 1] {
-        assert!(host.update(Message::TickCountdown).is_empty());
-        assert_eq!(host.snapshot().countdown_secs, Some(expected));
-    }
-    // Final tick 1 -> 0 emits LaunchGame
-    assert_eq!(host.update(Message::TickCountdown), vec![Action::LaunchGame]);
-    assert_eq!(host.snapshot().countdown_secs, None);
+    // Unit limit picker: 50..=1200 in steps of 50 (`EELobbyGameOptionsCtrl` option 9)
+    assert_eq!(unit_limit_options().len(), UNIT_LIMIT_COUNT);
+    assert_eq!(unit_limit_options().first().map(String::as_str), Some("50"));
+    assert_eq!(unit_limit_options().last().map(String::as_str), Some("1200"));
+    assert_eq!(host.update(Message::UnitLimitSelected(15)), vec![Action::SetUnitLimit(800)]);
+    assert_eq!(host.snapshot().settings.unit_limit, 800);
+    assert_eq!(unit_limit_index(800), 15);
 
-    // Changing a setting mid-countdown cancels it
-    assert_eq!(host.update(Message::LaunchGame), vec![Action::StartCountdown(5)]);
-    let actions = host.update(Message::MapTypeSelected(1));
-    assert_eq!(actions, vec![Action::CancelCountdown, Action::SetMapType(1)]);
-    assert_eq!(host.snapshot().countdown_secs, None);
-
-    // Explicit cancel button cancels countdown
-    assert_eq!(host.update(Message::LaunchGame), vec![Action::StartCountdown(5)]);
-    assert_eq!(host.update(Message::CancelCountdown), vec![Action::CancelCountdown]);
-    assert_eq!(host.snapshot().countdown_secs, None);
+    // Wonders picker: Off, 1..=6 (`EELobbyGameOptionsCtrl` option 10)
+    assert_eq!(host.update(Message::WondersSelected(3)), vec![Action::SetWonders(3)]);
+    assert_eq!(host.snapshot().settings.wonders_idx, 3);
+    assert!(host.update(Message::WondersSelected(WONDERS_COUNT)).is_empty());
 }
 
 #[test]
@@ -427,15 +450,150 @@ fn chat_kick_ban_and_system_messages() {
     // Host bans Hannibal (id 2): removes from slot & transfer list, posts system chat
     assert_eq!(host.update(Message::BanPlayer(2)), vec![Action::KickPlayer { player_id: 2, ban: true }]);
     assert_eq!(host.snapshot().slots[1].kind, SlotKind::Open);
-    assert!(host.snapshot().chat.last().unwrap().is_system);
-    assert!(host.snapshot().chat.last().unwrap().text.contains("banned"));
+    let line = host.snapshot().chat.last().unwrap();
+    assert!(line.is_system);
+    // the lobby's words, its markup gone (`ChatCtrl.PlayerBanned`)
+    assert_eq!(line.text, "Hannibal was banned from the game.");
 
     // Host kicks Observer Herodotus (id 9)
     assert_eq!(host.update(Message::KickPlayer(9)), vec![Action::KickPlayer { player_id: 9, ban: false }]);
     assert_eq!(host.snapshot().observers[0].kind, ObserverKind::Open);
+    assert_eq!(host.snapshot().chat.last().unwrap().text, "Herodotus was kicked from the game.");
 
     // Leave game emits Action::LeaveGame
     assert_eq!(host.update(Message::LeaveGame), vec![Action::LeaveGame]);
+}
+
+#[test]
+fn texts_are_the_lobbys_by_the_old_guis_ids() {
+    let t = english();
+    assert_eq!(t.game_types, ["Random Map", "Saved Game", "Scenario"]);
+    assert_eq!(t.map_sizes, ["Tiny", "Small", "Medium", "Large", "Huge", "Gigantic"]);
+    assert_eq!((t.epochs.first().map(String::as_str), t.epochs.len()), (Some("Prehistoric Age"), 16));
+    assert_eq!(t.resources.len(), 5);
+    assert_eq!(t.variants, ["Tournament", "Standard"]);
+    assert_eq!(t.difficulties, ["Easy", "Medium", "Hard"]);
+    assert_eq!(t.speeds, ["Slow", "Standard", "Fast", "Very Fast"]);
+    assert_eq!(t.start_game, "Start Game");
+    assert_eq!(t.dissolve_game, "Dissolve Game");
+    assert_eq!(t.slot_computer, "Computer");
+    assert_eq!(t.percent(42), "42%");
+    let all = [
+        &t.game_type,
+        &t.map_type,
+        &t.map_size,
+        &t.starting_epoch,
+        &t.ending_epoch,
+        &t.resources_label,
+        &t.game_variant,
+        &t.difficulty,
+        &t.game_speed,
+        &t.unit_limit,
+        &t.reveal_map,
+        &t.lock_teams,
+        &t.lock_speed,
+        &t.custom_civs,
+        &t.game_options,
+        &t.lobby_chat,
+        &t.ready,
+        &t.not_ready,
+        &t.start_game,
+        &t.leave_game,
+        &t.dissolve_game,
+        &t.players_heading,
+        &t.team_heading,
+        &t.slot_open,
+        &t.slot_computer,
+        &t.slot_closed,
+        &t.observe,
+        &t.transfer_percent,
+        &t.kick,
+        &t.ban,
+        &t.player_kicked,
+        &t.player_banned,
+        &t.send,
+        &t.load,
+        &t.everyone_on_same_team,
+        &t.cancel,
+    ];
+    for text in all {
+        assert!(!text.is_empty() && !text.contains("Ctrl.") && !text.contains("Global."), "missing: {text}");
+    }
+    for list in [&t.game_types, &t.map_sizes, &t.epochs, &t.resources, &t.variants, &t.difficulties, &t.speeds] {
+        assert!(!list.is_empty());
+    }
+}
+
+#[test]
+fn a_missing_text_shows_its_id_and_a_missing_list_is_empty() {
+    let t = Texts::read(|_, _| None);
+    assert_eq!(t.start_game, "GameStagingCtrl.StartGame");
+    assert_eq!(t.everyone_on_same_team, "EELobbyGame.EveryoneOnSameTeam");
+    assert!(t.epochs.is_empty() && t.map_sizes.is_empty());
+}
+
+#[test]
+fn chat_markup_becomes_plain_text() {
+    assert_eq!(chat_text("<l1> <c5>was kicked from the game.", "Hannibal"), "Hannibal was kicked from the game.");
+    assert_eq!(chat_text("<c5><f3>A <f1>b", "x"), "A b");
+    // other marks and a lone bracket stay
+    assert_eq!(chat_text("a <l2> b < c", "x"), "a <l2> b < c");
+    assert_eq!(chat_text("<c", "x"), "<c");
+}
+
+#[test]
+fn the_screen_source_has_no_literal_user_facing_text() {
+    // every string literal outside the tests is a probe key, a mark without words, a format of values, or a text's
+    // id in a lookup
+    let source = include_str!("won_staging.rs");
+    let code = &source[..source
+        .find(
+            "#[cfg(test)]
+#[path",
+        )
+        .expect("the tests' module")];
+    for (n, line) in code.lines().enumerate() {
+        let line = line.trim();
+        if line.starts_with("//") {
+            continue;
+        }
+        let mut rest = line;
+        while let Some(start) = rest.find('"') {
+            let after = &rest[start + 1..];
+            let Some(end) = after.find('"') else { break };
+            let literal = &after[..end];
+            rest = &after[end + 1..];
+            let key_like = literal.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+            // a format's placeholders ("{r}.{n}") are values, not words
+            let mut bare = String::new();
+            let mut depth = 0;
+            for c in literal.chars() {
+                match c {
+                    '{' => depth += 1,
+                    '}' => depth -= 1,
+                    _ if depth == 0 => bare.push(c),
+                    _ => {}
+                }
+            }
+            let no_words = !bare.chars().any(|c| c.is_alphabetic());
+            let lookup_id = (line.contains("get(") || line.contains("lookup("))
+                && literal.chars().all(|c| c.is_ascii_alphanumeric() || c == '{' || c == '}');
+            assert!(key_like || no_words || lookup_id, "line {}: a literal text: {literal:?}", n + 1);
+        }
+    }
+}
+
+#[test]
+fn the_launch_summary_says_why_in_the_lobbys_words() {
+    let mut snap = sample_host_snapshot(false, true);
+    for slot in snap.slots.iter_mut().take(3) {
+        slot.team = TeamChoice::Numbered(1);
+    }
+    assert_eq!(snap.launch_readiness(), Err(LaunchBlockReason::AllSameTeam));
+    theme::load_test_fonts();
+    let s = WonStagingScreen::new(Assets::synthetic(), snap);
+    let mut ui = simulator(&s, SIZE_1024);
+    ui.find("All players can't be on the same team.").expect("EELobbyGame.EveryoneOnSameTeam");
 }
 
 // ---- Level 2: Interaction & Probes
@@ -446,13 +604,14 @@ fn host_view_interaction_and_probes() {
     let host = WonStagingScreen::new(Assets::synthetic(), sample_host_snapshot(true, true));
     let mut ui = simulator(&host, SIZE_1024);
 
-    ui.find("STAGING ROOM - Mediterranean Conquest 2v2").expect("staging header");
-    ui.find("Scenario Transfer: Battle_of_Zama.scn (249 KB)").expect("transfer banner");
-    ui.click("Load Scenario").expect("Load Scenario button");
+    ui.find("Mediterranean Conquest 2v2").expect("the game's name");
+    ui.find("Battle_of_Zama.scn").expect("the transfer's file");
+    ui.find("Game Options").expect("the options' title");
+    ui.click("Load").expect("Load button");
     ui.click("Reveal Map").expect("Reveal Map checkbox");
     ui.click("Lock Teams").expect("Lock Teams checkbox");
     ui.click("Send").expect("Send chat button");
-    ui.click("Leave Game").expect("Leave Game button");
+    ui.click("Dissolve Game").expect("the host's Dissolve Game button");
 
     let msgs: Vec<Message> = ui.into_messages().collect();
     assert_eq!(
@@ -472,9 +631,9 @@ fn host_view_interaction_and_probes() {
         .map(|p| p.key)
         .collect();
     for expected in [
-        "ws_slot_civ_0",
         "ws_slot_team_0",
         "ws_slot_color_0",
+        "ws_slot_citizens_0",
         "ws_slot_kick_1",
         "ws_slot_ban_1",
         "ws_slot_kind_3",
@@ -485,16 +644,14 @@ fn host_view_interaction_and_probes() {
         "ws_epoch_start",
         "ws_epoch_end",
         "ws_resources",
-        "ws_pop_limit",
-        "ws_game_speed",
-        "ws_victory",
+        "ws_variant",
         "ws_difficulty",
+        "ws_game_speed",
         "ws_reveal_map",
         "ws_lock_teams",
         "ws_lock_speed",
-        "ws_allow_cheats",
-        "ws_record_game",
         "ws_custom_civs",
+        "ws_victory",
         "ws_chat_input",
         "ws_chat_send",
         "ws_launch",
@@ -511,7 +668,7 @@ fn host_launch_and_kick_interactive_simulator() {
     let mut ui = simulator(&host, SIZE_1024);
 
     ui.click("Kick").expect("Kick button on slot 1");
-    ui.click("Launch Game").expect("Launch Game button");
+    ui.click("Start Game").expect("Start Game button");
 
     let msgs: Vec<Message> = ui.into_messages().collect();
     assert_eq!(msgs, vec![Message::KickPlayer(2), Message::LaunchGame]);
@@ -523,7 +680,10 @@ fn client_view_interaction_and_probes() {
     let client = WonStagingScreen::new(Assets::synthetic(), sample_client_snapshot(false, None));
     let mut ui = simulator(&client, SIZE_1024);
 
-    ui.find("GAME SETTINGS (Read-Only)").expect("read-only settings header");
+    ui.find("Game Options").expect("the options' title");
+    assert!(ui.find("Gigantic").is_err(), "a client sees the chosen size only");
+    ui.find("Large").expect("the chosen map size, read only");
+    ui.find("Mediterranean").expect("the chosen map type, read only");
     ui.click("Ready").expect("Ready button");
     ui.click("Send").expect("Send chat button");
     ui.click("Leave Game").expect("Leave Game button");
@@ -586,4 +746,69 @@ fn pixels_host_and_client_at_800x600_and_1024x768() {
     assert_ne!(host_1024, client_1024);
     assert_ne!(client_1024, client_800);
     assert_ne!(host_800, client_800);
+}
+
+#[test]
+fn victory_check_toggles_option_15_for_host_only() {
+    let mut host = WonStagingScreen::new(Assets::synthetic(), sample_host_snapshot(false, true));
+    assert!(!host.snapshot().settings.victory_allowed);
+    let actions = host.update(Message::ToggleVictory);
+    assert!(host.snapshot().settings.victory_allowed);
+    assert_eq!(actions, vec![Action::SetFlag { name: "victory_allowed", value: true }]);
+
+    let actions = host.update(Message::ToggleVictory);
+    assert!(!host.snapshot().settings.victory_allowed);
+    assert_eq!(actions, vec![Action::SetFlag { name: "victory_allowed", value: false }]);
+
+    let mut client = WonStagingScreen::new(Assets::synthetic(), sample_client_snapshot(false, None));
+    assert!(client.update(Message::ToggleVictory).is_empty());
+    assert!(!client.snapshot().settings.victory_allowed);
+}
+
+#[test]
+fn citizen_combo_displays_live_count_and_updates_host_in_random_map() {
+    let mut snap = sample_host_snapshot(false, true);
+    snap.slots[0].citizens = 12;
+    snap.slots[2].citizens = 20;
+    let mut host = WonStagingScreen::new(Assets::synthetic(), snap);
+
+    // Displays live citizen count instead of hardcoded "5"
+    theme::load_test_fonts();
+    {
+        let mut ui = simulator(&host, SIZE_1024);
+        ui.find("12").expect("live citizen count 12 on slot 0");
+        ui.find("20").expect("live citizen count 20 on slot 2");
+    }
+
+    // Host cycles slot 0 from 12 -> 13 and slot 2 wraps 20 -> 1
+    assert_eq!(host.update(Message::CycleSlotCitizens(0)), vec![Action::SetSlotCitizens { slot: 0, citizens: 13 }]);
+    assert_eq!(host.snapshot().slots[0].citizens, 13);
+    assert_eq!(host.update(Message::CycleSlotCitizens(2)), vec![Action::SetSlotCitizens { slot: 2, citizens: 1 }]);
+    assert_eq!(host.snapshot().slots[2].citizens, 1);
+
+    // Out-of-range values clamp to 1..=20; inactive slots ignored
+    assert_eq!(host.update(Message::SetSlotCitizens(0, 99)), vec![Action::SetSlotCitizens { slot: 0, citizens: 20 }]);
+    assert_eq!(host.snapshot().slots[0].citizens, 20);
+    assert!(host.update(Message::CycleSlotCitizens(3)).is_empty(), "open slot has no citizens combo");
+
+    // Non-RandomMap mode disables citizen changes (matching lobbyctl.rs:2924)
+    let mut scen = WonStagingScreen::new(Assets::synthetic(), sample_host_snapshot(true, true));
+    assert!(scen.update(Message::CycleSlotCitizens(0)).is_empty());
+
+    // Non-host client cannot change citizens
+    let mut client = WonStagingScreen::new(Assets::synthetic(), sample_client_snapshot(false, None));
+    assert!(client.update(Message::CycleSlotCitizens(0)).is_empty());
+    assert!(client.update(Message::SetSlotCitizens(1, 8)).is_empty());
+}
+
+#[test]
+fn staging_controls_dispatch_expected_actions() {
+    let mut host = WonStagingScreen::new(Assets::synthetic(), sample_host_snapshot(false, true));
+    assert!(host.update(Message::CycleSlotColor(0)).iter().any(|a| matches!(a, Action::SetSlotColor { .. })));
+}
+
+#[test]
+fn layout_fits_viewport_at_800x600_and_1920x1080() {
+    let host = WonStagingScreen::new(Assets::synthetic(), sample_host_snapshot(false, true));
+    crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080("won_staging", |size| host.view::<Cpu>(size));
 }

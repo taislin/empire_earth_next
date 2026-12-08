@@ -20,16 +20,12 @@ pub fn builds_record(record_class: u32, message_class: u32) -> bool {
 }
 
 /// The ids of a selection's compact buffer (at most 256).
-///
-/// # Safety
-/// `data` holds `size` bytes (NULL when 0).
-unsafe fn select_ids(data: *const u8, size: usize) -> Vec<i32> {
+fn select_ids(data: &[u8]) -> Vec<i32> {
     let mut buffer = [0u8; 0x100];
-    if size != 0 {
-        std::ptr::copy_nonoverlapping(data, buffer.as_mut_ptr(), size.min(0x100));
-    }
+    let n_in = data.len().min(0x100);
+    buffer[..n_in].copy_from_slice(&data[..n_in]);
     let mut ids = [0i32; SELECT_IDS];
-    let n = ee_netmsg_decompress_units(&buffer, size as u8, &mut ids);
+    let n = ee_netmsg_decompress_units(&buffer, data.len() as u8, &mut ids);
     ids[..n.min(SELECT_IDS)].to_vec()
 }
 
@@ -87,7 +83,7 @@ pub unsafe fn ee_gamecpp_msg_select_units(rectangle: *const c_void, unit_type: i
     );
     if crate::fixture::boxsel::LASSO_ON.load(std::sync::atomic::Ordering::SeqCst) {
         // TEST ONLY: the UI fixture's box selection (the message's list, as EESelectUnitsIDs decodes it)
-        let ids: Vec<i64> = select_ids(buffer.as_ptr(), size as usize).into_iter().map(i64::from).collect();
+        let ids: Vec<i64> = select_ids(&buffer[..usize::from(size)]).into_iter().map(i64::from).collect();
         crate::fixture::boxsel::lasso(&ids);
     }
     message as *mut c_void
@@ -97,8 +93,7 @@ pub unsafe fn ee_gamecpp_msg_select_units(rectangle: *const c_void, unit_type: i
 pub(super) fn selection_ids(m: P) -> Vec<i32> {
     let (data, size) = super::mrecord::list_bytes(m);
     let size = size as u8 as usize;
-    // SAFETY: the record's list holds `size` bytes
-    unsafe { select_ids(data, size) }
+    select_ids(super::slice_from_raw(data, size))
 }
 
 // (the farms' sort key and order: ee_sim units uh_body.rs, units round 22)
@@ -119,9 +114,9 @@ mod tests {
         let ids = [0x0102_0304u32 & 0xff_ffff, 0x0102_0305 & 0xff_ffff, 0x0102_0400 & 0xff_ffff];
         let mut buffer = [0u8; 0x100];
         let size = ee_netmsg_compress_units(&ids, 2, &mut buffer);
-        let back = unsafe { select_ids(buffer.as_ptr(), size as usize) };
+        let back = select_ids(&buffer[..size as usize]);
         assert_eq!(back.len(), 3);
         assert!(back.iter().zip(&ids).all(|(&b, &i)| b as u32 & 0xff_ffff == i));
-        assert!(unsafe { select_ids(std::ptr::null(), 0) }.is_empty());
+        assert!(select_ids(&[]).is_empty());
     }
 }

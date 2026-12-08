@@ -51,7 +51,7 @@ def run_set(set_name, label, configs, data, extra, owner, only=(), into=None):
                '--timeout', '1200', '--out', str(folder)]
         if data:
             cmd += ['--data', data]
-        for c in configs:
+        for c in list(session.get('config', ())) + list(configs):
             cmd += ['--config', c]
         cmd += extra
         print(f'run {label} {session["name"]}: {" ".join(cmd[9:])}', flush=True)
@@ -92,6 +92,25 @@ def difference(a, b, tolerance):
     return rows, w, h, stats
 
 
+def region_diff(a, b, box, tolerance):
+    """Differing pixel share and max channel delta inside box (x0, y0, x1, y1)."""
+    wa, ha, ra = a
+    wb, hb, rb = b
+    x0, y0, x1, y1 = max(0, box[0]), max(0, box[1]), min(wa, wb, box[2]), min(ha, hb, box[3])
+    diff, total, worst = 0, 0, 0
+    for y in range(y0, y1):
+        row_a, row_b = ra[y], rb[y]
+        for x in range(x0, x1):
+            i = x * 3
+            d = max(abs(row_a[i] - row_b[i]), abs(row_a[i + 1] - row_b[i + 1]), abs(row_a[i + 2] - row_b[i + 2]))
+            if d > worst:
+                worst = d
+            if d > tolerance:
+                diff += 1
+            total += 1
+    return dict(box=[x0, y0, x1, y1], differing=diff, total=total, share=diff / total if total else 0.0, max_delta=worst)
+
+
 def compare_runs(run_a, run_b, out, tolerance):
     a_shots, b_shots = shots_of(run_a), shots_of(run_b)
     names = [n for n in a_shots if n in b_shots]
@@ -106,17 +125,22 @@ def compare_runs(run_a, run_b, out, tolerance):
              '|---|---|---|---|---|---|---|']
     for name in names:
         (path_a, row_a), (path_b, row_b) = a_shots[name], b_shots[name]
-        rows, w, h, stats = difference(iced_compare.read_bmp(path_a), iced_compare.read_bmp(path_b), tolerance)
+        img_a, img_b = iced_compare.read_bmp(path_a), iced_compare.read_bmp(path_b)
+        rows, w, h, stats = difference(img_a, img_b, tolerance)
         iced_compare.write_png(out / f'{name}.png', w, h, rows)
         stats.update(pt_a=row_a.get('pt'), pt_b=row_b.get('pt'), steady_a=row_a.get('steady'),
                      steady_b=row_b.get('steady'))
+        mm = row_a.get('minimap') or row_b.get('minimap')
+        if mm and 'box' in mm:
+            stats['minimap'] = region_diff(img_a, img_b, mm['box'], tolerance)
         report['shots'][name] = stats
         box = ', '.join(map(str, stats['box'])) if stats['box'] else '-'
         steady = f'{"yes" if stats["steady_a"] else "NO"}/{"yes" if stats["steady_b"] else "NO"}'
         pt = stats['pt_a'] if stats['pt_a'] == stats['pt_b'] else f'{stats["pt_a"]}/{stats["pt_b"]}'
         lines.append(f'| {name} | {pt} | {stats["share"]:.4%} | {stats["max_delta"]} | {box} | {steady} | '
                      f'[{name}.png]({name}.png) |')
-        print(f'{name:28} {stats["share"]:8.4%}  max {stats["max_delta"]:3}  box {box}  steady {steady}', flush=True)
+        mm_note = f'  mm {stats["minimap"]["share"]:.4%}' if 'minimap' in stats else ''
+        print(f'{name:28} {stats["share"]:8.4%}  max {stats["max_delta"]:3}  box {box}  steady {steady}{mm_note}', flush=True)
     for side in ('only_a', 'only_b'):
         if report[side]:
             lines.append(f'\n{side}: {", ".join(report[side])}')

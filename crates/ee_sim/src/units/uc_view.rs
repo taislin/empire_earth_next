@@ -20,14 +20,8 @@ use crate::units::uc_media::*;
 use crate::units::uc_produce::*;
 use crate::units::uc_rest::*;
 use crate::world::unit_class_fields::{EeUnitsUnitClassFields, EeUnitsUnitClassLinks};
-use crate::world::unit_fields::EeUnitsComplexUnitFields;
 use crate::world::view::{ClassView, PlayerView, TileView, UnitView, WorldRead, WorldView};
 use ee_data::tables::DbUnitClass;
-
-/// A complex unit's record, for a store.
-pub(crate) fn complex_mut(u: &UnitView<'_>) -> *mut EeUnitsComplexUnitFields {
-    u.complex().ptr().cast_mut()
-}
 
 /// A class's record, for a store.
 pub(crate) fn class_mut(c: &ClassView<'_>) -> *mut EeUnitsUnitClassFields {
@@ -36,8 +30,10 @@ pub(crate) fn class_mut(c: &ClassView<'_>) -> *mut EeUnitsUnitClassFields {
 
 /// Mutates a class's `UnitClass` in place.
 fn with_unit_class_mut<R>(c: &ClassView<'_>, f: impl FnOnce(&mut crate::world::UnitClass) -> R) -> R {
-    // SAFETY: live class under simulation thread ownership
-    f(unsafe { &mut *std::ptr::with_exposed_provenance_mut::<crate::world::UnitClass>(c.handle() as usize) })
+    let handle = c.handle();
+    crate::world::game_hooks::with_world_mut(|w| {
+        f(w.unit_classes_mut().by_handle_mut(handle).expect("live unit class"))
+    })
 }
 
 /// Mutates a class's `EeUnitsUnitClassLinks` record in place.
@@ -75,8 +71,8 @@ pub(crate) fn physics_random_range(min: i32, max: i32) -> i32 {
 
 /// A live graphic effect's record (`EeDataGraphicEffectFields`).
 pub(crate) fn effect_fields<'a>(effect: u64) -> &'a ee_data::tables::EeDataGraphicEffectFields {
-    // SAFETY: live graphic effect handle
-    unsafe { &*crate::world::game_hooks::graphic_effect_fields(effect) }
+    let ptr = crate::world::game_hooks::graphic_effect_fields(effect);
+    crate::world::view::Record::<ee_data::tables::EeDataGraphicEffectFields>::at_offset(ptr as usize, 0).get()
 }
 
 /// `effect->mDetailLevel <= gEffectDetail` (a `long` with an `unsigned long`: unsigned) for a live effect.
@@ -238,10 +234,7 @@ fn base(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
     let u = || x.u();
     let o = || x.o();
     let oc = || x.oc();
-    let row = |p: u64| {
-        // SAFETY: the dbobjects row the constructor / CreateUnitClasses handed over
-        unsafe { &*std::ptr::with_exposed_provenance::<DbUnitClass>(p as usize) }
-    };
+    let row = |p: u64| crate::world::view::Record::<DbUnitClass>::at_offset(p as usize, 0).get();
     let world = || x.world();
     Some(match op {
         // the constructor's (the unit is the class's db row)
@@ -279,16 +272,17 @@ fn base(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
         }
         EE_UNITS_UC_AI_SCRIPT => cls()?.links().mAIScript.raw() as i64,
         EE_UNITS_UC_CLASS_FILL => {
-            // SAFETY: the class's record base, its db row and the fill's inputs (the constructor's)
-            let filled = unsafe {
-                let r = &*std::ptr::with_exposed_provenance::<ee_data::generated::specs_gen::records::EEUnitClassRecord>(
-                    unit as usize,
-                );
-                let input = &*std::ptr::with_exposed_provenance::<
-                    crate::units::unit_class_fields::EeUnitsUnitClassFillIn,
-                >(a as usize);
-                crate::units::unit_class_fields::fill(r, input)
-            };
+            let r = crate::world::view::Record::<ee_data::generated::specs_gen::records::EEUnitClassRecord>::at_offset(
+                unit as usize,
+                0,
+            )
+            .get();
+            let input =
+                crate::world::view::Record::<crate::units::unit_class_fields::EeUnitsUnitClassFillIn>::at_offset(
+                    a as usize, 0,
+                )
+                .get();
+            let filled = crate::units::unit_class_fields::fill(r, input);
             with_class_mut(&cls()?, |f| *f = filled);
             0
         }

@@ -15,9 +15,7 @@ use ee_sim::tech::capture_rec::{capture_node, capture_tree};
 use ee_sim::tech::tech_ids::ee_tech_epoch_count;
 
 use super::P;
-use crate::tech_tree::load::{
-    data_of, ee_gamecpp_tech_sum_costs_captured, node_data, node_fields, tree_fields, TbRecord,
-};
+use crate::tech_tree::load::{data_of, node_data, node_fields, tree_fields, TbRecord};
 use crate::tech_tree::objects as ob;
 use ee_sim::tech::nodes::{EeTechNodeOp, EeTechTreeOp};
 
@@ -28,21 +26,24 @@ const TC_NONE: i32 = 100000;
 /// The tree's bytes (EETechCaptureTree): its player index and epochs.
 fn tree_bytes(r: &mut TbRecord, tree: P) {
     // SAFETY: the tree's live record
-    r.bytes(&capture_tree(unsafe { &*tree_fields(tree) }, crate::tech_tree::load::player_index(tree)));
+    r.bytes(&capture_tree(
+        super::records::at_head_mut(tree_fields(tree) as usize, 0),
+        crate::tech_tree::load::player_index(tree),
+    ));
 }
 
 /// The node's bytes (EETechCaptureNode): its state and its tree's epochs.
 fn node_bytes(r: &mut TbRecord, node: P) {
     let tree = ob::tree_of(node);
     // SAFETY: the node's, its data's and its tree's live records (NULL ones allowed)
-    let bytes = unsafe {
-        capture_node(
-            &*node_fields(node),
-            node_data(node).as_ref(),
-            tree_fields(tree).as_ref(),
-            ee_tech_epoch_count() as i32,
-        )
-    };
+    let nd = node_data(node);
+    let tf = tree_fields(tree);
+    let bytes = capture_node(
+        super::records::ref_of(node_fields(node)),
+        if nd.is_null() { None } else { Some(super::records::ref_of(nd)) },
+        if tf.is_null() { None } else { Some(super::records::ref_of(tf)) },
+        ee_tech_epoch_count() as i32,
+    );
     r.bytes(&bytes);
 }
 
@@ -136,10 +137,7 @@ pub fn ee_gamecpp_tech_capture_sweep() {
             let mut visiting = BTreeSet::new();
             if sum_costs_safe(tree, id, &mut visiting) {
                 let mut costs: [i32; 7] = [0; 7];
-                // SAFETY: the tree and seven costs
-                unsafe {
-                    ee_gamecpp_tech_sum_costs_captured(tree as *mut c_void, id, class as i32, costs.as_mut_ptr())
-                };
+                super::tech_sum_costs_captured(tree, id, class as i32, costs.as_mut_ptr());
                 r.u32(1);
                 for c in costs {
                     r.i32(c as i32);
@@ -182,7 +180,7 @@ pub(crate) fn tree_nodes_record(player: P) -> Vec<u8> {
             continue;
         }
         // SAFETY: the live node's record
-        let f = unsafe { *node_fields(node) };
+        let f = *crate::tech_tree::objects::nf(node);
         r.u32(
             f.mIsResearched as u32
                 | (f.mIsObsolete as u32) << 1

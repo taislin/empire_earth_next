@@ -8,8 +8,6 @@ pub mod api;
 pub mod digest2d;
 pub mod draw;
 pub mod draw2d;
-pub mod draw_model;
-pub mod draw_terrain;
 pub mod filter;
 pub mod raster;
 pub mod screen;

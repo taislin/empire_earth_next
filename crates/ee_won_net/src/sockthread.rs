@@ -177,7 +177,9 @@ pub struct EeWonApiSocketThread {
     stopped: AtomicBool,
     running: AtomicBool,
     notify: Notify,
-    done: (Mutex<bool>, Condvar),
+    /// Set by the pump task once it has let go of its reference: after `stop(true)`, dropping the last caller's
+    /// reference purges the ops there and then (`~SocketThreadSimple`), not later on a runtime thread.
+    done: Arc<(Mutex<bool>, Condvar)>,
 }
 
 // SAFETY: `ops` is synchronized by its `PlatLock`; the rest are atomics, Notify, and Mutex/Condvar.
@@ -192,7 +194,7 @@ impl EeWonApiSocketThread {
             stopped: AtomicBool::new(true),
             running: AtomicBool::new(false),
             notify: Notify::new(),
-            done: (Mutex::new(true), Condvar::new()),
+            done: Arc::new((Mutex::new(true), Condvar::new())),
         })
     }
 
@@ -217,9 +219,10 @@ impl EeWonApiSocketThread {
                 }
             }
             t.running.store(false, Ordering::SeqCst);
-            let mut done = t.done.0.lock().unwrap_or_else(|e| e.into_inner());
-            *done = true;
-            t.done.1.notify_all();
+            let done = Arc::clone(&t.done);
+            drop(t);
+            *done.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            done.1.notify_all();
         });
     }
 

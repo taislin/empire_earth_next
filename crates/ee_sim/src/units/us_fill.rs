@@ -35,17 +35,17 @@ pub const EE_UNITS_US_B_ENEMY: i32 = 10303;
 
 /// The one-statement part of the store's host (`UsHost::us`).
 pub trait UsOps {
-    fn us(&mut self, op: i32, a: u64, b: i64, c: u64, out: *mut std::ffi::c_void) -> i64;
+    fn us(&mut self, op: i32, a: u64, b: i64, c: u64, out: Option<&mut EeUnitRecord>) -> i64;
 }
 
 impl<T: UsHost + ?Sized> UsOps for T {
-    fn us(&mut self, op: i32, a: u64, b: i64, c: u64, out: *mut std::ffi::c_void) -> i64 {
+    fn us(&mut self, op: i32, a: u64, b: i64, c: u64, out: Option<&mut EeUnitRecord>) -> i64 {
         UsHost::us(self, op, a, b, c, out)
     }
 }
 
 fn q<H: UsOps + ?Sized>(h: &mut H, op: i32, a: u64, b: i64) -> i64 {
-    h.us(op, a, b, 0, std::ptr::null_mut())
+    h.us(op, a, b, 0, None)
 }
 
 /// `Fill(unit, owner, player, record)`: `record` (zeroed by the caller) filled as the unit's object is now; the base
@@ -280,7 +280,7 @@ mod tests {
     }
 
     impl UsOps for Rec {
-        fn us(&mut self, op: i32, a: u64, b: i64, _c: u64, _out: *mut std::ffi::c_void) -> i64 {
+        fn us(&mut self, op: i32, a: u64, b: i64, _c: u64, _out: Option<&mut EeUnitRecord>) -> i64 {
             self.log.push((op, a, b));
             match op {
                 EE_UNITS_US_F_OBJECT_KIND => self.kind,

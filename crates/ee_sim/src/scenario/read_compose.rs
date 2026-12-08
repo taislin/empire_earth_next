@@ -176,15 +176,12 @@ pub fn compose_write(w: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, b: i64, c
     let mut x = |op: u32, a0: i64| w(op, [a0, 0, 0, 0, 0, 0]);
     let effect = x(EE_SCENARIO_WK_EFFECT_NEW, 0);
     x(EE_SCENARIO_RX_EFFECT_COPY, effect);
-    let e = core::ptr::with_exposed_provenance_mut::<EeScenarioEffectFields>(
+    let e = crate::scenario::elements::of_handle::<EeScenarioEffectFields>(
         x(EE_SCENARIO_WK_EFFECT_FIELDS, effect) as usize
     );
-    // SAFETY: the new effect's record, written before the next C++ call
-    unsafe {
-        (*e).mPlayer = b as u32;
-        (*e).mPlayerAttributeMode = 0;
-        (*e).mPlayerAttributeAmount = c as u32;
-    }
+    e.mPlayer = b as u32;
+    e.mPlayerAttributeMode = 0;
+    e.mPlayerAttributeAmount = c as u32;
     x(EE_SCENARIO_WK_EFFECT_ADD, effect);
     x(EE_SCENARIO_WK_EFFECT_FREE, effect);
     true

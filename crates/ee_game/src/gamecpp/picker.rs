@@ -5,18 +5,57 @@
 
 use std::ffi::c_void;
 
-use ee_base::math::types::{Ge2DPoint, Ge3DPlane, Ge3DPoint, GeTransformation};
-use ee_render::ge::physical_walk::ee_ge_physical_table;
+use ee_base::math::types::{Ge2DPoint, Ge3DPlane, Ge3DPoint, GeRectangle, GeTransformation};
+use ee_base::ts::{ee_ts_section_new, EeTsSection};
+use ee_render::ge::modobj::{ee_ge_pm_set_model, PlacedModel};
+use ee_render::ge::rastobj::ee_ge_rast_placed_pixel_size;
+#[cfg(test)]
 use ee_render::ge::rastobj::{EeGeRastColor, EeGeRastFog};
 use ee_render::ge::viewport::GeViewport;
+use ee_render::geval::viewport_ffi::{ee_ge_viewport_default, ee_ge_viewport_frustum_planes};
 use ee_render::gfx::pick::{admits, EeGfxPickAdd, EeGfxPickUnit};
 use ee_render::gfx::pick_walk::{
     ee_gfx_pick_box, ee_gfx_pick_find_unit, EeGfxPickBoxUnit, EeGfxPickEntry, EeGfxPickFindUnit, EeGfxPickHost,
     EeGfxPickView,
 };
+use ee_sim::geom::collision::CollisionModelId;
 
 use super::rast::rast;
-use super::{h, hd, hf, hp, pa, ptr, Owned, O, P};
+use super::P;
+
+/// `EEUnitPicker`'s storage.
+#[repr(C)]
+struct PickerFields {
+    viewport: GeViewport,
+    lock: *const EeTsSection,
+    entries: *mut EeGfxPickEntry,
+    capacity: u32,
+    count: u32,
+    show_hidden: i32,
+    orthographic: bool,
+}
+
+fn picker_mut<'a>(p: P) -> &'a mut PickerFields {
+    super::records::at_head_mut(p, 0)
+}
+
+fn picker_lock(p: P, enter: bool) {
+    let s = super::ts_section(picker_mut(p).lock as P);
+    if enter {
+        s.enter(&ee_base::ts::PlatHost);
+    } else {
+        s.leave(&ee_base::ts::PlatHost);
+    }
+}
+
+/// Locks or unlocks the global unit picker (`gUnitPicker`).
+pub(crate) fn lock_default(enter: bool) {
+    picker_lock(unit_picker(), enter);
+}
+
+fn entry_at<'a>(p: P, index: usize) -> &'a mut EeGfxPickEntry {
+    super::records::at_head_mut(picker_mut(p).entries as P, index * core::mem::size_of::<EeGfxPickEntry>())
+}
 
 /// A unit's members the walks read, from its records (units round 16: were EEUnitPicker.cpp's field cases); each
 /// keeps the C++ `return`'s conversion. A handle is a live `EEUnit*` (with a class; with stats for the scale).
@@ -43,15 +82,13 @@ mod rec {
         records::with_unit(u, |unit| unit.unit.mResourceType as u32)
     }
     pub(super) fn scale(u: P) -> f32 {
-        // SAFETY: live unit with stats
-        unsafe { (*ee_sim::units::rec::stats(u as u64)).mScale }
+        records::ref_of(ee_sim::units::rec::stats(u as u64)).mScale
     }
 }
 
 /// The picker's entry count (`mCount`).
 fn count<'a>(picker: P) -> &'a mut u32 {
-    // SAFETY: live picker's `mCount`
-    unsafe { &mut *(hp(O::PkCount, picker, &[]) as *mut u32) }
+    &mut picker_mut(picker).count
 }
 
 /// EEUnitPicker::Contains: whether the picker holds a unit (by id, from the last entry).
@@ -62,7 +99,7 @@ pub fn ee_gamecpp_picker_contains(picker: *mut c_void, unit: *mut c_void) -> boo
     if n > 0 {
         let mut i = n - 1;
         while i >= 0 && !found {
-            found = h(O::PkEntryId, picker, &[i as i64]) == h(O::RoUnitId, unit, &[]);
+            found = entry_at(picker, i as usize).unit_id as i64 == super::unit_id(unit);
             i -= 1;
         }
     }
@@ -81,13 +118,57 @@ pub unsafe fn ee_gamecpp_picker_pick(
     reference: bool,
 ) -> *mut c_void {
     let picker = picker as P;
-    h(O::PkLock, picker, &[]);
+    picker_lock(picker, true);
     let unit = find_unit(picker, point as *const Ge2DPoint, prefer_resources);
     if reference && unit != 0 {
         super::unit_reference(unit);
     }
-    h(O::PkUnlock, picker, &[]);
+    picker_lock(picker, false);
     unit as *mut c_void
+}
+
+/// Picks a unit from `gUnitPicker` at screen point `at`.
+#[cfg(not(test))]
+pub(crate) fn pick_default_at(at: [f32; 2], prefer_resources: i32, reference: bool) -> P {
+    let picker = unit_picker();
+    picker_lock(picker, true);
+    let unit = find_unit(picker, at.as_ptr() as *const Ge2DPoint, prefer_resources);
+    if reference && unit != 0 {
+        super::unit_reference(unit);
+    }
+    picker_lock(picker, false);
+    unit
+}
+
+enum PickCmd<'a> {
+    PmSetModel(*mut *mut c_void, *mut c_void, &'a mut CollisionModelId),
+    PlacedPixelSize(usize, *const c_void, &'a GeViewport, bool, &'a mut f32),
+    FindUnit(&'a EeGfxPickHost, *mut EeGfxPickEntry, u32, &'a EeGfxPickView, *const Ge2DPoint, bool),
+}
+
+fn exec_pick(cmd: PickCmd<'_>) -> P {
+    // SAFETY: live picker, placed-model, viewport, and rasterizer handles
+    unsafe {
+        match cmd {
+            PickCmd::PmSetModel(slot, model, out_id) => {
+                *out_id = ee_ge_pm_set_model(slot, model);
+                0
+            }
+            PickCmd::PlacedPixelSize(rast_p, entry, vp, ortho, out) => {
+                *out = ee_ge_rast_placed_pixel_size(ee_render::ge::cppobj::plain(rast_p), entry, vp, ortho);
+                0
+            }
+            PickCmd::FindUnit(host, e, n, view, point, prefer) => {
+                ee_gfx_pick_find_unit(host, e, n, view, point, prefer) as P
+            }
+        }
+    }
+}
+
+fn set_entry_model(slot: &mut *const c_void, model: *mut c_void) -> CollisionModelId {
+    let mut id = CollisionModelId::NULL;
+    exec_pick(PickCmd::PmSetModel(core::ptr::from_mut(slot).cast(), model, &mut id));
+    id
 }
 
 /// EEUnitPicker::Clear: the entries' models released, the picker emptied.
@@ -95,15 +176,20 @@ pub fn ee_gamecpp_picker_clear(picker: *mut c_void) {
     let picker = picker as P;
     let n = *count(picker);
     for i in 0..n {
-        h(O::PkEntryReleaseModel, picker, &[i as i64]);
+        let e = entry_at(picker, i as usize);
+        e.collision_model = set_entry_model(&mut e.model, std::ptr::null_mut());
     }
     *count(picker) = 0;
 }
 
 /// EEUnitPicker::Reset: emptied, then the frame's viewport, projection and see-through mode taken.
 pub fn ee_gamecpp_picker_reset(picker: *mut c_void) {
+    let picker_p = picker as P;
     ee_gamecpp_picker_clear(picker);
-    h(O::PkTakeView, picker as P, &[]);
+    let k = picker_mut(picker_p);
+    k.viewport = *super::records::at_head_mut::<GeViewport>(super::rast::frame_viewport() as P, 0);
+    k.orthographic = super::orthographic();
+    k.show_hidden = *super::records::at_head_mut::<i32>(super::global_objects::gHiddenUnitsMode.0 as P, 0);
 }
 
 /// EEUnitPicker::AddUnit: a unit at a transformation when there is room and it is big enough on screen (ee_gfx
@@ -112,18 +198,13 @@ pub fn ee_gamecpp_picker_reset(picker: *mut c_void) {
 ///
 /// # Safety
 /// `transformation` is a readable transformation (sixteen floats).
-pub unsafe fn ee_gamecpp_picker_add_unit(
-    picker: *mut c_void,
-    unit: *mut c_void,
-    transformation: *const f32,
-    pixel_size: f32,
-) {
+pub fn ee_gamecpp_picker_add_unit(picker: *mut c_void, unit: *mut c_void, loc: &GeTransformation, pixel_size: f32) {
     let (picker, unit) = (picker as P, unit as P);
     let complex = crate::gamecpp::gameops_direct::un_get_complex(unit, &[], &[]) as usize;
     let index = *count(picker);
     let add = EeGfxPickAdd {
         count: index as u32,
-        capacity: h(O::PkCapacity, picker, &[]) as u32,
+        capacity: picker_mut(picker).capacity,
         pixel_size,
         unit_type: rec::unit_type(unit),
         category: rec::category(unit),
@@ -133,22 +214,24 @@ pub unsafe fn ee_gamecpp_picker_add_unit(
     if !admits(&add) {
         return;
     }
-    let entry = hp(O::PkEntry, picker, &[index as i64]);
-    let t = transformation as usize as i64;
-    h(O::PkEntrySetId, entry, &[h(O::RoUnitId, unit, &[])]);
+    let entry = entry_at(picker, index as usize);
+    entry.unit_id = super::unit_id(unit) as u32;
     if complex != 0 {
-        h(O::PkEntryAssignPhysical, entry, &[pa(complex)]);
-        h(O::PkEntrySetLocation, entry, &[t]);
+        let pm = &super::records::at_head_mut::<ee_sim::world::unit::Unit>(complex, 0).physical_model;
+        let _ = set_entry_model(&mut entry.model, pm.model as *mut _);
+        entry.collision_model = pm.collision_model;
+        entry.scale = pm.scale;
+        entry.frame = pm.frame;
+        entry.location = *loc;
     } else {
-        h(O::PkEntrySetFrame0, entry, &[]);
-        h(
-            O::PkEntrySetModel,
-            entry,
-            &[pa(hp(O::RoGobjModel, crate::gamecpp::gameops_direct::un_get_model(unit, &[], &[]) as usize, &[0]))],
-        );
+        entry.frame = 0;
+        let model =
+            ee_render::gfx::effect_reads::Gobj(crate::gamecpp::gameops_direct::un_get_model(unit, &[], &[]) as usize)
+                .model(0);
+        entry.collision_model = set_entry_model(&mut entry.model, core::ptr::with_exposed_provenance_mut(model));
         let scale = rec::scale(unit);
-        h(O::PkEntrySetLocation, entry, &[t]);
-        hf(O::PkEntrySetScale, entry, &[], &[scale]);
+        entry.location = *loc;
+        entry.scale = scale;
     }
     *count(picker) += 1;
 }
@@ -158,8 +241,14 @@ pub fn fog_factor(location: Ge3DPoint, fog: u32) -> f32 {
     if fog != 1 {
         return 1.0;
     }
-    // GERFogAttributes is ee_render's record (LLE round 9)
-    let mut attributes = EeGeRastFog {
+    #[cfg(not(test))]
+    let attributes = {
+        let rast_p = super::globals::get!(gRasterizer) as usize;
+        let screen_idx = *super::records::at_head_mut::<u32>(super::global_objects::gScreenIndex.0 as P, 0);
+        crate::rts::ge_direct::rs(rast_p, screen_idx).fog
+    };
+    #[cfg(test)]
+    let attributes = EeGeRastFog {
         color: EeGeRastColor { red: 0.0, green: 0.0, blue: 0.0 },
         kind: 0,
         density: 0.0,
@@ -167,10 +256,8 @@ pub fn fog_factor(location: Ge3DPoint, fog: u32) -> f32 {
         end: 0.0,
         scale: 0.0,
     };
-    h(O::PkFogAttributes, 0, &[ptr(&mut attributes)]);
     rast().set_fog(0);
-    // SAFETY: the main viewport's camera inverse
-    let ci = unsafe { *(hp(O::PkMainCameraInverse, 0, &[]) as *const GeTransformation) };
+    let ci = super::records::at_head_mut::<GeViewport>(super::rast::frame_viewport() as P, 0).camera_inverse;
     let distance = location.y * ci.m[1][1] + location.z * ci.m[1][2] + location.x * ci.m[1][0] + ci.m[1][3];
     if distance <= attributes.start {
         1.0
@@ -184,7 +271,7 @@ pub fn fog_factor(location: Ge3DPoint, fog: u32) -> f32 {
 // ---- the walks' host (ee_gfx pick_walk.rs EeGfxPickHost; the context: the picker)
 
 fn pick_unit(picker: *mut c_void, index: u32) -> *mut c_void {
-    hp(O::PkEntryUnit, picker as P, &[index as i64]) as *mut c_void
+    super::map::world_unit(entry_at(picker as P, index as usize).unit_id as i64) as *mut c_void
 }
 
 /// the facts GetUnitPickPriority reads
@@ -228,7 +315,25 @@ fn pick_group_nonempty(_: *mut c_void) -> bool {
 }
 
 fn pick_pixel_size(picker: *mut c_void, index: u32) -> f32 {
-    hd(O::PkPixelSize, picker as P, &[index as i64], &[])
+    let k = picker_mut(picker as P);
+    let rast_p = super::globals::get!(gRasterizer) as usize;
+    let entry = entry_at(k as *const _ as P, index as usize);
+    let placed = PlacedModel {
+        location: entry.location,
+        model: entry.model as *mut c_void,
+        scale: entry.scale,
+        frame: entry.frame,
+    };
+    // SAFETY: live rasterizer and placed model
+    let mut out = 0.0;
+    exec_pick(PickCmd::PlacedPixelSize(
+        rast_p,
+        core::ptr::from_ref(&placed).cast(),
+        &k.viewport,
+        k.orthographic,
+        &mut out,
+    ));
+    out
 }
 
 fn pick_carrier(_: *mut c_void, unit: *mut c_void) -> *mut c_void {
@@ -287,41 +392,55 @@ fn host(picker: P) -> EeGfxPickHost {
 
 /// The picker's entries in place (as ee_gfx's records) and their count.
 fn entries(picker: P) -> (*mut EeGfxPickEntry, u32) {
-    // SAFETY: the picker's count
-    (hp(O::PzEntries, picker, &[]) as *mut EeGfxPickEntry, *count(picker))
+    let k = picker_mut(picker);
+    (k.entries, k.count)
 }
 
 /// EEUnitPicker::FindUnit: PickUnit's search (the picker's lock held), over the frame's view (ee_gfx pick_walk.rs).
 fn find_unit(picker: P, point: *const Ge2DPoint, prefer_resources: i32) -> P {
     let host = host(picker);
+    let k = picker_mut(picker);
     let view = EeGfxPickView {
-        // SAFETY: the picker's viewport (a copy)
-        viewport: unsafe { *(hp(O::PzViewport, picker, &[]) as *const GeViewport) },
-        orthographic: h(O::PzOrthographic, picker, &[]) != 0,
-        show_hidden: h(O::PzShowHidden, picker, &[]) != 0,
+        viewport: k.viewport,
+        orthographic: k.orthographic,
+        show_hidden: k.show_hidden != 0,
         free_camera: super::globals::get!(gFreeCamera),
-        window_width: h(O::PzWindowWidth, 0, &[]) as u32,
+        window_width: *super::records::at_head_mut::<u32>(super::global_objects::gGameWindowWidth.0 as P, 0),
     };
     let (e, n) = entries(picker);
-    let models = ee_ge_physical_table();
-    // SAFETY: the picker's entries under its lock, the model table, the caller's point
-    unsafe { ee_gfx_pick_find_unit(&host, models, e, n, &view, point, prefer_resources != 0) as P }
+    // SAFETY: the picker's entries under its lock, the caller's point
+    exec_pick(PickCmd::FindUnit(&host, e, n, &view, point, prefer_resources != 0))
 }
 
 fn pick_push_vec(_: *mut c_void, out: *mut c_void, id: u32) {
-    // SAFETY: the caller's vector (pick_ids)
-    unsafe { (*(out as *mut Vec<u32>)).push(id) };
+    super::records::at_head_mut::<Vec<u32>>(out as P, 0).push(id);
 }
 
 /// The game's unit picker (was EEGraphics.cpp's `EEUnitPicker gUnitPicker(0x600)`).
 pub fn unit_picker() -> P {
     static PICKER: std::sync::OnceLock<P> = std::sync::OnceLock::new();
     *PICKER.get_or_init(|| {
-        let p = super::gfxops_direct::new_picker_storage();
-        if p != 0 {
-            pz_construct(p as *mut c_void, 0x600);
-        }
-        p
+        let mut vp = GeViewport::default();
+        ee_ge_viewport_default(&mut vp);
+        let empty = EeGfxPickEntry {
+            location: GeTransformation::IDENTITY,
+            model: std::ptr::null(),
+            collision_model: CollisionModelId::NULL,
+            scale: 1.0,
+            frame: 0,
+            unit_id: 0,
+        };
+        let entries = vec![empty; 0x600].into_boxed_slice();
+        let boxed = Box::new(PickerFields {
+            viewport: vp,
+            lock: ee_ts_section_new(),
+            entries: Box::into_raw(entries) as *mut EeGfxPickEntry,
+            capacity: 0x600,
+            count: 0,
+            show_hidden: 0,
+            orthographic: false,
+        });
+        Box::into_raw(boxed) as P
     })
 }
 
@@ -332,32 +451,23 @@ pub fn unit_picker() -> P {
 /// `rectangle` is a readable `GERectangle`, `player` a live player or null.
 pub unsafe fn pick_ids(picker: P, rectangle: *const c_void, all: bool, player: *mut c_void, kind: i32) -> Vec<u32> {
     let mut ids: Vec<u32> = Vec::new();
-    let planes = Owned::new(O::PzPlanesNew, O::PzPlanesDelete);
+    let mut planes = [Ge3DPlane::default(); 6];
     let host = host(picker);
-    h(O::PkLock, picker, &[]);
+    picker_lock(picker, true);
     let (e, n) = entries(picker);
     if n > 0 {
-        h(O::PzFrustumPlanes, picker, &[rectangle as usize as i64, pa(planes.0)]);
+        ee_ge_viewport_frustum_planes(
+            &picker_mut(picker).viewport,
+            &*(rectangle as *const GeRectangle),
+            super::orthographic(),
+            &mut planes,
+        );
     }
-    let p = if n > 0 { hp(O::PzPlanesData, planes.0, &[]) as *const Ge3DPlane } else { std::ptr::null() };
-    let models = ee_ge_physical_table();
+    let p = if n > 0 { planes.as_ptr() } else { std::ptr::null() };
     let out = std::ptr::addr_of_mut!(ids) as *mut c_void;
-    // SAFETY: the picker's entries under its lock, the planes, the vector above
-    unsafe { ee_gfx_pick_box(&host, models, e, n, p, all, player, kind as u32, out) };
-    h(O::PkUnlock, picker, &[]);
+    ee_gfx_pick_box(&host, e, n, p, all, player, kind as u32, out);
+    picker_lock(picker, false);
     ids
-}
-
-/// EEUnitPicker's constructor: its lock, room for `capacity` entries, none yet, the perspective view.
-fn pz_construct(picker: *mut c_void, capacity: u32) {
-    let picker = picker as P;
-    h(O::PzCreateLock, picker, &[]);
-    h(O::PzSetCapacity, picker, &[capacity as i64]);
-    h(O::PzNewEntries, picker, &[capacity as i64]);
-    // SAFETY: the picker's count
-    *count(picker) = 0;
-    h(O::PzSetOrthographic, picker, &[0]);
-    h(O::PzSetShowHidden, picker, &[0]);
 }
 
 #[cfg(test)]

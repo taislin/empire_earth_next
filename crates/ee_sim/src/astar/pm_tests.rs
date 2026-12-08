@@ -221,7 +221,8 @@ fn short_path_settles() {
 fn graph_requests() {
     let mut host = Fake::new(3, 1);
     let mut m = PathManager::default();
-    let r = m.request_path(&mut host, 2, (0, 0), (9, 9), 0xf1a6, 1, -1, 0, false);
+    let r =
+        m.request_path(&mut host, 2, (0, 0), (9, 9), crate::astar::request::EePathAsgFlags::default(), 1, -1, 0, false);
     assert_eq!(r, 0x5000);
     assert_eq!(m.next_request_id, 1);
     assert_eq!(m.auto_paths.len(), 1);
@@ -229,7 +230,8 @@ fn graph_requests() {
     // a node without a unit: `HasAutoPath(NULL)` sees it, as the C++'s handle compare did
     assert!(m.has_auto_path(&mut host, 0));
     assert!(!m.has_auto_path(&mut host, unit(3)));
-    let r2 = m.request_path(&mut host, 2, (0, 0), (8, 8), 0xf1a6, 1, -1, 0, false);
+    let r2 =
+        m.request_path(&mut host, 2, (0, 0), (8, 8), crate::astar::request::EePathAsgFlags::default(), 1, -1, 0, false);
     m.complete_auto_path(&mut host, r2);
     assert_eq!(m.auto_paths.len(), 1);
     assert_eq!(host.count(EE_PATH_REQUEST_UNIT_PATHS), 1);

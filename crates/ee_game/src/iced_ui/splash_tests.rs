@@ -149,13 +149,7 @@ fn splash_renders_label_and_probe_order_matches_toolkit() {
 // ---- Level 3: Pixels
 
 fn check(ui: &mut Simulator<'_, Message, Theme, Cpu>, name: &str) -> String {
-    let path = format!("{}/snapshots/{name}", env!("CARGO_MANIFEST_DIR"));
-    let snapshot = ui.snapshot(&Theme::Dark).expect("a snapshot");
-    assert!(
-        snapshot.matches_hash(&path).expect("the golden"),
-        "{name}: the pixels changed (snapshots/{name}-tiny-skia.sha256)"
-    );
-    std::fs::read_to_string(format!("{path}-tiny-skia.sha256")).expect("the golden")
+    crate::iced_ui::golden::check(ui, name)
 }
 
 #[test]
@@ -172,4 +166,73 @@ fn pixels_single_player_and_multiplayer() {
         check(&mut ui, "splash_multiplayer")
     };
     assert_ne!(sp, mp, "single-player and multiplayer splash screens should render differently");
+}
+
+#[test]
+fn splash_screen_state_preload_and_snapshot_updates_rendered_probes() {
+    theme::load_test_fonts();
+
+    // Hidden registration/copyright lines and hidden player rows are omitted by Snapshot::read.
+    let mut hidden_host = FakeSplashHost {
+        registered_to: None,
+        copyright: None,
+        load_cur: 25,
+        load_max: 100,
+        load_label: "Initializing...".into(),
+        players: Vec::new(),
+    };
+    let initial = Snapshot::read(&mut hidden_host);
+    assert!(initial.registered_to.is_empty());
+    assert!(initial.copyright.is_empty());
+    assert!(initial.players.is_empty());
+    assert_eq!(initial.load_fraction(), 0.25);
+
+    let mut s = SplashScreen::new(Assets::synthetic(), initial);
+    assert_eq!(s.preload_images().len(), 1, "splash background must be preloaded");
+
+    let mut renderer = Cpu::new(iced_core::Font::DEFAULT, iced_core::Pixels(16.0));
+    let before = ee_iced::probe::probe(s.view::<Cpu>(SIZE), SIZE, &mut renderer);
+    assert_eq!(before.iter().map(|p| p.key).collect::<Vec<_>>(), vec!["load_progress", "load_label"]);
+    assert_eq!(before[1].label, "Initializing...");
+
+    // Updating the snapshot refreshes both rendered text and probed widget metadata.
+    s.set_snapshot(multiplayer_snapshot());
+    let mut ui = simulator(&s);
+    ui.find("Registered to: Commander").expect("registered_to line");
+    ui.find("Empire Earth").expect("copyright line");
+    ui.find("Synchronizing Players...").expect("updated load label");
+    ui.find("Alexander").expect("third multiplayer player");
+
+    let after = ee_iced::probe::probe(s.view::<Cpu>(SIZE), SIZE, &mut renderer);
+    assert_eq!(after.iter().map(|p| p.key).collect::<Vec<_>>(), vec!["load_progress", "load_label"]);
+    assert_eq!(after[0].bounds, load_status_rect(SIZE));
+    assert_eq!(after[1].bounds, load_label_rect(SIZE));
+    assert_eq!(after[1].label, "Synchronizing Players...");
+}
+
+#[test]
+fn layout_renders_cleanly_at_800x600_and_1920x1080() {
+    theme::load_test_fonts();
+    for (name, snap, expected_label) in [
+        ("splash_single_player", single_player_snapshot(), "Loading Terrain..."),
+        ("splash_multiplayer", multiplayer_snapshot(), "Synchronizing Players..."),
+    ] {
+        let s = SplashScreen::new(Assets::synthetic(), snap);
+        crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080(name, |vp| s.view::<Cpu>(vp));
+
+        for viewport in crate::iced_ui::golden::LAYOUT_VIEWPORTS {
+            let mut ui: Simulator<'_, Message, Theme, Cpu> =
+                Simulator::with_size(Settings::default(), viewport, s.view::<Cpu>(viewport));
+            ui.find(expected_label).unwrap_or_else(|e| panic!("{name} @ {viewport:?}: missing label: {e}"));
+
+            let mut renderer = Cpu::new(iced_core::Font::DEFAULT, iced_core::Pixels(16.0));
+            let found = ee_iced::probe::probe(s.view::<Cpu>(viewport), viewport, &mut renderer);
+            assert_eq!(found.iter().map(|p| p.key).collect::<Vec<_>>(), vec!["load_progress", "load_label"]);
+            assert_eq!(found[0].bounds, load_status_rect(viewport));
+            assert_eq!(found[1].bounds, load_label_rect(viewport));
+            assert_eq!(found[1].label, expected_label);
+
+            let _snap_img = ui.snapshot(&Theme::Dark).expect("splash snapshot");
+        }
+    }
 }

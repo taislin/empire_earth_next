@@ -64,33 +64,15 @@ fn ui(call: EeUiManagerCall) {
     ee_ui::direct::manager_call(ui_manager().cast(), call, 0, 0, 0);
 }
 
-/// Whether the classic path draws the new renderer's `pass` (rts/frame.rs; always under the classic engine).
-#[cfg(not(test))]
-fn classic(pass: ee_render::renderer::Pass) -> bool {
-    super::frame::classic(pass)
-}
-#[cfg(test)]
-fn classic(_: ee_render::renderer::Pass) -> bool {
-    true
-}
-
-/// The render object `kind`'s pass `which` (0 FrameStarting, 1 SceneStarting, 2 RenderScene, 3 FrameDone). Each
-/// RenderScene first asks the new renderer whether the classic path still draws its pass (render.engine).
+/// The render object `kind`'s pass `which` (0 FrameStarting, 1 SceneStarting, 2 RenderScene, 3 FrameDone).
 pub fn pass(kind: u8, which: u32) {
-    use ee_render::renderer::Pass;
     let ro = core::ptr::null_mut();
-    if which == 2 {
-        let classic = match kind {
-            // the sky and the terrain are one classic draw until R3 splits them
-            TERRAIN => classic(Pass::Sky) | classic(Pass::Terrain),
-            GROUND_SHADOWS => classic(Pass::Shadows),
-            UNITS => classic(Pass::Models),
-            WATER => classic(Pass::Water),
-            USER_INTERFACE => classic(Pass::World2d),
-            _ => true,
-        };
-        if !classic {
-            return;
+    if which == 2 && kind == TERRAIN {
+        #[cfg(not(test))]
+        {
+            ro_views::te_place_sky();
+            ro_views::te_place_terrain();
+            super::frame::run_pass(ee_render::renderer::Pass::Sky);
         }
     }
     match (kind, which) {

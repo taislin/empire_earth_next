@@ -273,7 +273,7 @@ pub fn prepare_human(human_out: bool) {
 /// Tick: DrainInput executes it, ServeLoadSaveRequests saves), between two communications ticks.
 pub fn request_save(name: &str) {
     use crate::gamecpp::mrecord::{new_record, EeGamecppMrValue as V};
-    let text = gc::Owned::new(gc::O::StrNew, gc::O::StrFree);
+    let text = gc::OwnedPtr::new(gc::str_new(), gc::str_free);
     crate::gamecpp::preferences::set_text(text.0, true, name.as_bytes());
     let tick = i64::from(crate::gamecpp::net::global().get(ee_net::net::ffi_comms::EeNetCommsField::CtsProcessed));
     let time = i64::from(ee_base::time::ee_time_get());
@@ -322,21 +322,10 @@ pub(super) const WORLD_WONDER_SIGHT_RADIUS: u32 = 74;
 pub(super) const WORLD_TRADE_RATE_STONE_IRON: u32 = 91;
 pub(super) const WORLD_TRADE_RATE_FOOD_WOOD: u32 = 92;
 
-/// The unit's Rust record (`static_cast<EeUnitsUnitFields*>`; the live unit's, read on the thread that owns it).
-fn unit_fields(u: usize) -> *const ee_sim::world::unit_fields::EeUnitsUnitFields {
-    gc::records::un_fields(u)
-}
-
-/// The complex unit's Rust record (`static_cast<EeUnitsComplexUnitFields*>`).
-fn cx_fields(c: usize) -> *const ee_sim::world::unit_fields::EeUnitsComplexUnitFields {
-    gc::records::cx_fields(c)
-}
-
 /// gPhysics' saved block (EE-SIM's reads while the physics lives).
 pub(super) fn physics_record() -> ee_sim::units::physics_save::EeUnitsPhysicsSaved {
     let physics = crate::gamecpp::globals::get!(gPhysics) as usize;
-    // SAFETY: the live physics' record, copied now
-    unsafe { *crate::physics::rec(physics) }
+    *crate::gamecpp::records::at_head_mut(crate::physics::rec(physics) as usize, 0)
 }
 
 /// The complex unit's class category (`mUnitClass->mCategory`).
@@ -419,7 +408,7 @@ pub fn volcano_boulders() -> Vec<u32> {
         let mut u = if p != 0 { gc::pobj(p).mFirstUnit.raw() } else { 0 };
         while u != 0 {
             if h(O::UnitType, u, &[]) == boulder {
-                out.push(gc::h(gc::O::RoUnitId, u, &[]) as u32);
+                out.push(gc::unit_id(u) as u32);
             }
             u = crate::gamecpp::records::unit_next(u);
         }
@@ -444,8 +433,8 @@ pub fn world_map_and_lock() -> (usize, *const ee_base::ts::EeTsLock) {
     {
         use crate::rts::world::WorldCpp;
         let world = crate::gamecpp::global_objects::gWorld.as_mut_ptr() as usize;
-        // SAFETY: the game's world object's record (RTSWorld.cpp's cast)
-        let r = unsafe { &*ee_base::shim::ShimFfi.fields(world) };
+        let r: &ee_sim::records::EeRtsWorldFields =
+            crate::gamecpp::records::at_head_mut(ee_base::shim::ShimFfi.fields(world) as usize, 0);
         (r.mMap as usize, r.mLock as *const ee_base::ts::EeTsLock)
     }
     #[cfg(test)]
@@ -455,19 +444,16 @@ pub fn world_map_and_lock() -> (usize, *const ee_base::ts::EeTsLock) {
 /// `gWorld.mLock`'s `EE_SIM_DRIVER_*_LOCK` (was EESim.cpp's HostLock): the world's read-write lock, which the world's
 /// constructor made.
 pub fn world_lock(op: i32) {
-    use ee_base::ts::{ee_ts_lock_read, ee_ts_lock_read_unlock, ee_ts_lock_write, ee_ts_lock_write_unlock};
     let lock = world_map_and_lock().1;
     if lock.is_null() {
         return;
     }
-    // SAFETY: the world's live lock
-    unsafe {
-        match op {
-            EE_SIM_DRIVER_WRITE_LOCK => ee_ts_lock_write(lock),
-            EE_SIM_DRIVER_WRITE_UNLOCK => ee_ts_lock_write_unlock(lock),
-            EE_SIM_DRIVER_READ_LOCK => ee_ts_lock_read(lock),
-            _ => ee_ts_lock_read_unlock(lock),
-        }
+    let lock = crate::gamecpp::ts_lock(lock as usize);
+    match op {
+        EE_SIM_DRIVER_WRITE_LOCK => lock.write_lock(&ee_base::ts::PlatHost),
+        EE_SIM_DRIVER_WRITE_UNLOCK => lock.write_unlock(&ee_base::ts::PlatHost),
+        EE_SIM_DRIVER_READ_LOCK => lock.read_lock(&ee_base::ts::PlatHost),
+        _ => lock.read_unlock(&ee_base::ts::PlatHost),
     }
 }
 
@@ -502,13 +488,7 @@ pub fn wonders(player: u64) -> i32 {
 
 /// The AI manifest's ids.
 pub fn engine_ids() -> Vec<String> {
-    (0..crate::cp_engine::ee_cp_engine_ai_count())
-        .map(|k| {
-            let ai = crate::cp_engine::ee_cp_engine_ai_at(k);
-            // SAFETY: the manifest's entry and its id (bytes, no terminator), alive for the program
-            unsafe { String::from_utf8_lossy(std::slice::from_raw_parts((*ai).id, (*ai).id_len)).into_owned() }
-        })
-        .collect()
+    crate::cp_engine::engine_ids()
 }
 
 /// A unit class's value in a sample: the cost of the player's tech node of the class's technology, every resource.
@@ -572,14 +552,23 @@ fn rules() -> std::sync::RwLockReadGuard<'static, ee_data::rules::Rules> {
 
 /// An upgrade's class (`EEUnitClassUpgrade::mUnitClass`).
 fn upgrade_class(upgrade: usize) -> usize {
-    // SAFETY: a live upgrade (a unit's stats)
-    unsafe { crate::gamecpp::records::upgrade_ptr(upgrade).as_ref() }.map_or(0, |u| u.class_handle() as usize)
+    let p = crate::gamecpp::records::upgrade_ptr(upgrade);
+    if p.is_null() {
+        0
+    } else {
+        crate::gamecpp::records::at_head_mut::<ee_sim::world::UnitClassUpgrade>(p as usize, 0).class_handle() as usize
+    }
 }
 
 /// A class's projectile class (`EEUnitClass::mProjectileClass`).
 fn class_projectile(class: usize) -> usize {
-    // SAFETY: a live unit class
-    unsafe { crate::gamecpp::records::class_ptr(class).as_ref() }.map_or(0, |c| c.projectile_class_handle() as usize)
+    let p = crate::gamecpp::records::class_ptr(class);
+    if p.is_null() {
+        0
+    } else {
+        crate::gamecpp::records::at_head_mut::<ee_sim::world::unit_class::UnitClass>(p as usize, 0)
+            .projectile_class_handle() as usize
+    }
 }
 
 /// The combat formulas' sweep of the simulation capture (combat_sweep.rs, over the world views).
@@ -604,7 +593,7 @@ fn armed_units(player: usize, priests: bool, missiles: bool) -> Vec<usize> {
         let c = crate::gamecpp::records::complex_of(u);
         if c != 0
             && (crate::gamecpp::records::un(u).mHitPoints as i64) as i32 > 0
-            && unsafe { (*unit_fields(u)).mStats }.is_some()
+            && crate::gamecpp::records::un(u).mStats.is_some()
             && h(O::ComplexOnMap, c, &[]) != 0
             && (crate::gamecpp::records::rts(c).mTileX as i64) as i32 != -10000
             && hd(O::ComplexAttack, c, &[], &[]) > 0.0
@@ -635,19 +624,15 @@ fn list_search_sweep() {
         let all = armed_units(player, false, true);
         let first = all.len().saturating_sub(64);
         for &a in &all[first..] {
-            let ignored = || cx_fields(a).cast_mut();
-            // SAFETY: the live complex unit's record (its ignored targets, owned Vec)
-            let saved = unsafe { (*ignored()).mIgnoredTargets.clone() };
+            let saved = crate::gamecpp::records::cx(a).mIgnoredTargets.clone();
             let (x, y) =
                 ((crate::gamecpp::records::rts(a).mTileX as i64), (crate::gamecpp::records::rts(a).mTileY as i64));
             hf(O::SearchAlongList, a, &[x, y], &[1.0]);
-            // SAFETY: as above
-            unsafe { (*ignored()).mIgnoredTargets.clone_from(&saved) };
+            crate::gamecpp::records::cx(a).mIgnoredTargets.clone_from(&saved);
             let (x, y) =
                 ((crate::gamecpp::records::rts(a).mTileX as i64), (crate::gamecpp::records::rts(a).mTileY as i64));
             hf(O::SearchAlongList, a, &[x + 2, y - 2], &[1.5]);
-            // SAFETY: as above
-            unsafe { (*ignored()).mIgnoredTargets = saved };
+            crate::gamecpp::records::cx(a).mIgnoredTargets = saved;
         }
     }
     capture_only(0);
@@ -711,7 +696,7 @@ fn missile_sweep() {
                     &[
                         (crate::gamecpp::records::rts(a).mTileX as i64),
                         (crate::gamecpp::records::rts(a).mTileY as i64),
-                        gc::h(gc::O::RoPlayerId, owner, &[]),
+                        gc::player_id(owner),
                         a as i64,
                     ],
                 ) as usize;
@@ -743,7 +728,7 @@ fn missile_sweep() {
                 h(O::ComplexSetGoal, m, &[goal]);
                 crate::gamecpp::gameops_direct::cx_set_velocity(m, &[], &[crate::gamecpp::records::cx(a).mVelocity]);
                 hf(O::ClassLaunchProjectile, class, &[m as i64], &at);
-                if unsafe { (*cx_fields(m)).mFlightTime } == 0 {
+                if crate::gamecpp::records::cx(m).mFlightTime == 0 {
                     crate::gamecpp::gameops_direct::cx_set_flight_time(m, &[300], &[]);
                 }
                 // onto the map, as the next tick's EEPhysics::FlushWorld puts a launched shot
@@ -754,12 +739,12 @@ fn missile_sweep() {
                 let mut t = 0;
                 while t < 120
                     && (crate::gamecpp::records::rts(m).mTileX as i64) as i32 != -10000
-                    && unsafe { (*cx_fields(m)).mGoalState }.is_some()
+                    && crate::gamecpp::records::cx(m).mGoalState.is_some()
                 {
                     h(O::ClassStep, class, &[m as i64]);
                     let tick = physics_record().mTickTimeMs;
                     let elapsed = if tick != 0 { tick } else { 1 };
-                    let flight = unsafe { (*cx_fields(m)).mFlightTime };
+                    let flight = crate::gamecpp::records::cx(m).mFlightTime;
                     if flight != 0 {
                         crate::gamecpp::gameops_direct::cx_set_flight_time(
                             m,

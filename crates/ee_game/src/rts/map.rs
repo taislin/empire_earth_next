@@ -42,21 +42,25 @@ pub fn tile_size() -> f32 {
 }
 
 /// Borrows the live [`Map`] at transitional handle `map`.
+/// Borrows the live [`Map`] at transitional handle `map`.
 ///
 /// # Safety
 /// `map` is a live `Map` owned by `World`.
 #[inline]
 pub unsafe fn map_ref<'a>(map: usize) -> &'a Map {
-    &*(map as *const Map)
+    crate::gamecpp::records::at_head_mut(map, 0)
+}
+
+/// Borrows the live [`Map`] at transitional handle `map`.
+#[inline]
+pub fn map<'a>(map: usize) -> &'a Map {
+    crate::gamecpp::records::at_head_mut(map, 0)
 }
 
 /// Mutably borrows the live [`Map`] at transitional handle `map`.
-///
-/// # Safety
-/// `map` is a live `Map` owned by `World` with no aliasing references.
 #[inline]
-pub unsafe fn map_mut<'a>(map: usize) -> &'a mut Map {
-    &mut *(map as *mut Map)
+pub fn map_mut<'a>(map: usize) -> &'a mut Map {
+    crate::gamecpp::records::at_head_mut(map, 0)
 }
 
 /// `RTSMap::RTSMap`: starting values, coloured rectangles lock, tile size copied to `gMapTileSize`.

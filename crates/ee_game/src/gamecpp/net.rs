@@ -21,9 +21,8 @@ pub struct Net {
 /// `mServer`, `mClient`, from its address (NESynchronousCommunications.h: no vtable; the subclasses add no member
 /// before them: single inheritance, the base first); the fixture's EETestCommsRefresh reads `mComms` the same way.
 pub fn net(communications: *const c_void) -> Net {
-    let at = communications as *const usize;
-    // SAFETY: the caller's live communications object: its three handles
-    unsafe { Net { comms: *at, server: *at.add(1), client: *at.add(2) } }
+    let [comms, server, client] = *super::records::at_head_mut::<[usize; 3]>(communications as usize, 0);
+    Net { comms, server, client }
 }
 
 /// Whether `gCommunications` is set.

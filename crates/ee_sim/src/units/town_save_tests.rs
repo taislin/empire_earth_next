@@ -125,17 +125,14 @@ impl TownHost for Mock {
                 0
             }
             EE_UNITS_TOWN_REORDER => {
-                // SAFETY: the walk's slots
-                let order = unsafe { std::slice::from_raw_parts(io.bytes.cast::<i32>(), io.len) }.to_vec();
+                let order = io.slots.clone();
                 let old = std::mem::take(&mut self.towns[p]);
                 self.towns[p] = order.iter().map(|&s| old[s as usize].clone()).collect();
                 self.log.push(format!("reorder {order:?}"));
                 0
             }
             EE_UNITS_TOWN_DEBUG => {
-                // SAFETY: the walk's text
-                let text = unsafe { std::slice::from_raw_parts(io.bytes, io.len) };
-                self.log.push(String::from_utf8_lossy(text).into_owned());
+                self.log.push(String::from_utf8_lossy(&io.text).into_owned());
                 0
             }
             _ => panic!("op {op}"),

@@ -14,14 +14,14 @@
 //!   `screens::scenario_editor_ffi` / safe toolkit control ops (never `with_world_mut`).
 
 use ee_iced::{
-    toggle_tree_node, EditorWidgetSkin, Element, FlatButton, FlatButtonSkin, PaletteItem, PaletteList, PanelSkin,
-    ProbeWrap, PropertyChange, PropertyGrid, PropertyRow, PropertyValue, SkinnedPanel, TreeNode, TreeView, UiRenderer,
+    toggle_tree_node, EditorWidgetSkin, Element, FlatButton, FlatButtonSkin, PaletteItem, PaletteList, ProbeWrap,
+    PropertyChange, PropertyGrid, PropertyRow, PropertyValue, TreeNode, TreeView, UiRenderer,
 };
-use iced_core::{alignment, Background, Border, Color, Length, Point, Rectangle, Size};
-use iced_widget::{button, column, container, row, scrollable, text, Space, Stack};
+use iced_core::{alignment, Background, Border, Color, ContentFit, Length, Point, Rectangle, Size};
+use iced_widget::{button, column, container, image, row, scrollable, text, Space, Stack};
 
-use super::hud::is_point_in_rects;
-use super::scenario_editor::CTL_TAB_BASE;
+use super::hud::{is_point_in_rects, MinimapSnapshot};
+use super::scenario_editor::{self, EditorChromeAssets, ToolbarAction, CTL_TAB_BASE, RECT_BOTTOM_PANEL};
 use super::theme::{self, DESIGN};
 use crate::screens::editor_ids::{
     EE_SCREENS_SE_ENTITY_GROUP_AREA, EE_SCREENS_SE_ENTITY_GROUP_CONDITION, EE_SCREENS_SE_ENTITY_GROUP_EFFECT,
@@ -47,14 +47,10 @@ use crate::screens::scenario_editor::{
     EE_SCREENS_SE_TRIGGER_REMOVE,
 };
 
-/// Synthetic form ID for the iced Scenario Editor Triggers / Conditions / Effects / Actions sub-dialog overlay.
-///
-/// Activated by `iced_ui::pump_begin` when `EEUIFScenarioEditor` (`u32::MAX`) is on top, `ui_iced.editor_triggers` is
-/// enabled, and the Triggers tab (`EESETriggerScreen`, control `0x7da`) is visible.
-pub const FORM_EDITOR_TRIGGERS: u32 = 0xEE00_07D0;
-
 // Toolkit control IDs on `EESETriggerScreen` and its five sub-screens (`editor_tscreen.rs`, `editor_trigger.rs`,
 // `editor_subscreens.rs`, `editor_conditions.rs`, `editor_object.rs`, `editor_area.rs`).
+pub const CTL_HIDE_UI_CHECKBOX: u32 =
+    crate::screens::editor_ids::EE_SCREENS_SE_SCENARIO_EDITOR_HIDE_UI_CHECK_BOX as u32;
 pub const CTL_TAB_TRIGGER: u32 = EE_SCREENS_SE_TRIGGER_TAB_TRIGGER as u32;
 pub const CTL_TAB_CONDITION: u32 = EE_SCREENS_SE_TRIGGER_TAB_CONDITION as u32;
 pub const CTL_TAB_EFFECT: u32 = EE_SCREENS_SE_TRIGGER_TAB_EFFECT as u32;
@@ -65,9 +61,21 @@ pub const CTL_DUPLICATE_BUTTON: u32 = 0x7d6;
 pub const CTL_DELETE_BUTTON: u32 = 0x7d7;
 pub const CTL_ENTRY_LIST: u32 = 0x7da;
 pub const CTL_NAME_EDIT: u32 = 0x7db;
+pub const CTL_NAME_LABEL: u32 = 0x7dc;
+pub const CTL_SHOW_DEBUG_IDS: u32 = 0x7de;
+pub const CTL_TEXT_LABEL: u32 = 0x962;
 pub const CTL_TEXT_EDIT: u32 = 0x963;
+pub const CTL_LOAD_TEXT: u32 = 9;
 
 // Trigger sub-screen controls (`editor_trigger.rs`, group 9)
+pub const CTL_TRIGGER_COND_NOT: [u32; 2] = [0x9cc, 0x9cd];
+pub const CTL_TRIGGER_COND_COMBO: [u32; 2] = [0x9ce, 0x9cf];
+pub const CTL_TRIGGER_COND_OP: [u32; 2] =
+    [EE_SCREENS_SETR_FIRST_CONDITION_OPERATOR, EE_SCREENS_SETR_SECOND_CONDITION_OPERATOR];
+pub const CTL_TRIGGER_EFF_DELAY: [u32; 2] = [0x9d2, 0x9d3];
+pub const CTL_TRIGGER_EFF_COMBO: [u32; 2] = [0x9d4, 0x9d5];
+pub const CTL_TRIGGER_EFF_OP: [u32; 2] =
+    [EE_SCREENS_SETR_FIRST_EFFECT_OPERATOR, EE_SCREENS_SETR_SECOND_EFFECT_OPERATOR];
 pub const CTL_TRIGGER_IS_ON: u32 = 0x9e0;
 pub const CTL_TRIGGER_TIMER: u32 = 0x9e1;
 pub const CTL_TRIGGER_DURATION: u32 = 0x9e2;
@@ -78,24 +86,97 @@ pub const CTL_TRIGGER_COND_NEXT: u32 = 0x9dd;
 pub const CTL_TRIGGER_EFF_PREV: u32 = 0x9de;
 pub const CTL_TRIGGER_EFF_NEXT: u32 = 0x9df;
 
-// Condition & Effect type combo boxes (`editor_subscreens.rs`, groups 12 & 13)
+// Condition & Effect type combo boxes and parameter controls (`editor_subscreens.rs`, `editor_controls.rs`, groups 12 & 13)
 pub const CTL_CONDITION_TYPE_COMBO: u32 = 0x8fd;
+pub const CTL_CONDITION_HOUR_LABEL: u32 = 0x909;
+pub const CTL_CONDITION_NUM_EDIT: u32 = 0x910;
+pub const CTL_CONDITION_NUM_EDIT_1: u32 = 0x911;
+pub const CTL_CONDITION_CHAT_EDIT: u32 = 0x915;
 pub const CTL_CONDITION_USE_AMOUNT: u32 = 0x91a;
 pub const CTL_CONDITION_USE_ATTR: u32 = 0x91b;
+pub const CTL_CONDITION_CHECK_0: u32 = 0x924;
+pub const CTL_CONDITION_CHECK_1: u32 = 0x925;
+pub const CTL_CONDITION_CHECK_2: u32 = 0x926;
+pub const CTL_CONDITION_PLAYER_COMBO: u32 = 0x92e;
+pub const CTL_CONDITION_PLAYER2_COMBO: u32 = 0x92f;
+pub const CTL_CONDITION_COMBO_0: u32 = 0x933;
+pub const CTL_CONDITION_COMBO_1: u32 = 0x934;
+pub const CTL_CONDITION_SCEN_COMBO: u32 = 0x936;
+pub const CTL_CONDITION_HOUR_SLIDER: u32 = 0x942;
 pub const CTL_EFFECT_TYPE_COMBO: u32 = 0x961;
+pub const CTL_EFFECT_NUM_EDIT: u32 = 0x979;
+pub const CTL_EFFECT_TEXT_EDIT: u32 = 0x983;
 pub const CTL_EFFECT_AREA_RADIO: u32 = 0x988;
 pub const CTL_EFFECT_OBJECT_RADIO: u32 = 0x989;
+pub const CTL_EFFECT_PLAYER_COMBO: u32 = 0x992;
+pub const CTL_EFFECT_ACTION_COMBO: u32 = 0x997;
+pub const CTL_EFFECT_COMBO_1: u32 = 0x998;
+pub const CTL_EFFECT_SCEN_COMBO: u32 = 0x99d;
+pub const CTL_EFFECT_CHECK_0: u32 = 0x9b5;
 
 // Object & Area controls (`editor_object.rs` & `editor_area.rs`, groups 10 & 11)
 pub const CTL_OBJECT_UNITS_RADIO: u32 = 0x834;
 pub const CTL_OBJECT_SPEC_RADIO: u32 = 0x835;
-pub const CTL_OBJECT_UNIT_LIST: u32 = 0x83a;
-pub const CTL_AREA_MODE_COMBO: u32 = 0x89a;
+pub const CTL_OBJECT_UNIT_LIST: u32 = 0x836;
+pub const CTL_OBJECT_MIN_EDIT: u32 = 0x837;
+pub const CTL_OBJECT_OWNER_COMBO: u32 = 0x841;
+pub const CTL_OBJECT_AREA_CHECK: u32 = 0x846;
+pub const CTL_OBJECT_ATTR_CHECK: u32 = 0x84a;
+pub const CTL_AREA_MODE_COMBO: u32 = 0x898;
+pub const CTL_AREA_CENTER_BUTTON: u32 = 0x89a;
+pub const CTL_AREA_NO_SELECTION_LABEL: u32 = 0x89b;
+
+// String table IDs (`ee/EEStringIDs.h` via `editor_effects_ids.rs`, `editor_tscreen.rs`, `editor_trigger.rs`).
+const IDS_TAB_TRIGGER: u32 = 30299;
+const IDS_TAB_CONDITION: u32 = 30300;
+const IDS_TAB_EFFECT: u32 = 30301;
+const IDS_TAB_OBJECT: u32 = 30302;
+const IDS_TAB_AREA: u32 = 30303;
+const IDS_NEW: u32 = 30304;
+const IDS_NAME: u32 = 30307;
+const IDS_SELECT_ON_MAP: u32 = 30308;
+const IDS_OBJECT_SPEC: u32 = 30309;
+const IDS_OWNER: u32 = 30310;
+const IDS_MIN: u32 = 30313;
+const IDS_MAX: u32 = 30314;
+const IDS_CENTER_CAMERA: u32 = 30325;
+const IDS_TARGET_TRIGGER: u32 = 30328;
+const IDS_IS_ON: u32 = 30329;
+const IDS_HAS_FIRED: u32 = 30330;
+const IDS_ATTRIBUTE: u32 = 30332;
+const IDS_AMOUNT: u32 = 30335;
+const IDS_USE_AMOUNT: u32 = 30337;
+const IDS_TECHNOLOGY: u32 = 30341;
+const IDS_TOWARDS: u32 = 30343;
+const IDS_DIFFICULTY_LEVEL_AT: u32 = 30346;
+const IDS_ELAPSED_TIME_IS: u32 = 30347;
+const IDS_USE_PERCENT: u32 = 30361;
+const IDS_DIPLOMACY: u32 = 30365;
+const IDS_MESSAGE: u32 = 30368;
+const IDS_DURATION_SECS: u32 = 30369;
+const IDS_CLEAR: u32 = 30371;
+const IDS_DESCRIPTION: u32 = 30376;
+const IDS_SECONDS: u32 = 30379;
+const IDS_USE_AREA: u32 = 30382;
+const IDS_STATE: u32 = 30384;
+const IDS_TRIGGER_IS_ON: u32 = 30393;
+const IDS_CONDITIONS_TRUE_FOR: u32 = 30394;
+const IDS_LOOPING: u32 = 30395;
+const IDS_HOUR_AT_LEAST: u32 = 30399;
+const IDS_GAME_CHAT: u32 = 30406;
+const IDS_AI_TOGGLE: u32 = 30460;
+const IDS_SELECT_RECT_AREA: u32 = 30700;
+const IDS_SELECT_TOWN_TILE: u32 = 30702;
+const IDS_WEATHER: u32 = 31231;
+const IDS_GAME_SPEED: u32 = 31700;
+const IDS_INCLUDE_IN_CINEMATIC: u32 = 31701;
+const IDS_SE_PLAYER: u32 = 20523;
+const IDS_SET_INT_VALUE_1: u32 = 20569;
 
 // Fractional layout rectangles (1024 x 768 design).
-// Leaves `y = 0.044..0.440` transparent so the user can click units / drag areas on the 3D map.
-pub const RECT_TOP_BAR: [f32; 4] = [0.0, 0.0, 1.0, 0.044];
-pub const RECT_WORKBENCH: [f32; 4] = [0.0, 0.440, 1.0, 1.0];
+// Leaves `y = 0..447` completely transparent so the user can see the 3D map, click units, and drag areas.
+pub const RECT_UPPER_PANEL: [f32; 4] = [0.0, 447.0 / 768.0, 1.0, 606.0 / 768.0];
+pub const RECT_WORKBENCH: [f32; 4] = [0.0, 447.0 / 768.0, 1.0, 1.0];
 pub const RECT_SHOW_UI_BTN: [f32; 4] = [0.90, 0.0, 1.0, 0.044];
 
 /// The five trigger-editor sub-screens (`EESETriggerScreenKind`, `editor_ids.rs`).
@@ -156,6 +237,37 @@ impl TriggerSubScreen {
             TriggerSubScreen::Effects => EE_SCREENS_SE_TRIGGER_SCREEN_EFFECT,
             TriggerSubScreen::Objects => EE_SCREENS_SE_TRIGGER_SCREEN_OBJECT,
             TriggerSubScreen::Areas => EE_SCREENS_SE_TRIGGER_SCREEN_AREA,
+        }
+    }
+
+    pub const fn string_id(self) -> u32 {
+        match self {
+            TriggerSubScreen::Triggers => IDS_TAB_TRIGGER,
+            TriggerSubScreen::Conditions => IDS_TAB_CONDITION,
+            TriggerSubScreen::Effects => IDS_TAB_EFFECT,
+            TriggerSubScreen::Objects => IDS_TAB_OBJECT,
+            TriggerSubScreen::Areas => IDS_TAB_AREA,
+        }
+    }
+
+    pub const fn short_fallback(self) -> &'static str {
+        match self {
+            TriggerSubScreen::Triggers => "Trigger",
+            TriggerSubScreen::Conditions => "Condition",
+            TriggerSubScreen::Effects => "Effect",
+            TriggerSubScreen::Objects => "Object",
+            TriggerSubScreen::Areas => "Area",
+        }
+    }
+
+    pub const fn from_screen_index(idx: usize) -> Option<Self> {
+        match idx {
+            0 => Some(TriggerSubScreen::Triggers),
+            1 => Some(TriggerSubScreen::Conditions),
+            2 => Some(TriggerSubScreen::Effects),
+            3 => Some(TriggerSubScreen::Objects),
+            4 => Some(TriggerSubScreen::Areas),
+            _ => None,
         }
     }
 
@@ -276,6 +388,17 @@ impl ConditionType {
             ConditionType::ChatMessage => 5,
         }
     }
+
+    pub const fn from_combo_index(idx: usize) -> Self {
+        match idx {
+            1 => ConditionType::PlayerTechnology,
+            2 => ConditionType::TriggerAttribute,
+            3 => ConditionType::PlayerDiplomacy,
+            4 => ConditionType::GameAttribute,
+            5 => ConditionType::ChatMessage,
+            _ => ConditionType::PlayerAttribute,
+        }
+    }
 }
 
 /// Effect types from `editor_subscreens.rs` / `editor_effects.rs` (`EESETSEffect`).
@@ -329,6 +452,18 @@ impl EffectType {
             EffectType::Game => 3,
             EffectType::Ai => 4,
             EffectType::Trigger => 5,
+        }
+    }
+
+    pub const fn from_combo_index(idx: usize) -> Self {
+        match idx {
+            0 => EffectType::Object,
+            1 => EffectType::Player,
+            2 => EffectType::Media,
+            3 => EffectType::Game,
+            4 => EffectType::Ai,
+            5 => EffectType::Trigger,
+            _ => EffectType::Object,
         }
     }
 }
@@ -401,12 +536,29 @@ pub trait EditorTriggersHost {
     fn list_selection(&mut self, control: u32) -> Option<usize>;
     fn is_visible(&mut self, control: u32) -> bool;
     fn is_checked(&mut self, control: u32) -> bool;
+    fn slider_value(&mut self, _control: u32) -> Option<i32> {
+        None
+    }
+    fn area_state(&mut self) -> ([f32; 4], [f32; 2], u32) {
+        ([0.0; 4], [0.0; 2], 0)
+    }
+    fn active_sub_index(&mut self) -> Option<usize> {
+        None
+    }
+    fn minimap(&mut self, _rect_w: f32, _rect_h: f32) -> MinimapSnapshot {
+        MinimapSnapshot::default()
+    }
 }
 
 /// Immutable snapshot of the Scenario Editor Trigger / Condition / Effect / Action workbench.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
     pub active_sub: TriggerSubScreen,
+    pub tab_labels: [String; 5],
+    pub new_label: String,
+    pub object_mode_labels: [String; 2],
+    pub area_mode_labels: [String; 2],
+    pub area_center_label: String,
     pub ui_hidden: bool,
     pub show_debug_ids: bool,
     pub entry_tree: Vec<TreeNode>,
@@ -434,90 +586,165 @@ pub struct Snapshot {
     // Area sub-screen state
     pub area_is_rectangle: bool,
     pub area_props: Vec<PropertyRow>,
+    pub has_live_entries: bool,
     pub status_text: String,
+    pub minimap: MinimapSnapshot,
+}
+
+fn tr(host: &mut impl EditorTriggersHost, id: u32, fallback: &str) -> String {
+    let s = host.string(id);
+    if s.is_empty() {
+        fallback.to_string()
+    } else {
+        s
+    }
+}
+
+fn ctl_or_str(host: &mut impl EditorTriggersHost, control: u32, id: u32, fallback: &str) -> String {
+    let s = host.label_text(control);
+    if !s.is_empty() {
+        s
+    } else {
+        tr(host, id, fallback)
+    }
 }
 
 impl Snapshot {
-    /// Reads the live trigger workbench state from `host`, falling back to clean defaults when the toolkit form has
-    /// not yet populated its sub-screen lists.
+    /// Reads the live trigger workbench state from `host`. Empty live lists stay empty (no demo/placeholder data).
     pub fn read(host: &mut impl EditorTriggersHost) -> Self {
         let active_sub = detect_active_sub(host);
+        let tab_labels = core::array::from_fn(|i| {
+            let sub = TriggerSubScreen::ALL[i];
+            ctl_or_str(host, sub.tab_control_id(), sub.string_id(), sub.short_fallback())
+        });
+        let new_label = ctl_or_str(host, CTL_NEW_BUTTON, IDS_NEW, "New");
+        let object_mode_labels = [
+            ctl_or_str(host, CTL_OBJECT_UNITS_RADIO, IDS_SELECT_ON_MAP, "Select on Map"),
+            ctl_or_str(host, CTL_OBJECT_SPEC_RADIO, IDS_OBJECT_SPEC, "Object Specification"),
+        ];
+        let area_modes = host.list_lines(CTL_AREA_MODE_COMBO);
+        let area_mode_labels = [
+            area_modes
+                .first()
+                .filter(|s| !s.is_empty())
+                .cloned()
+                .unwrap_or_else(|| tr(host, IDS_SELECT_RECT_AREA, "Rectangular Area")),
+            area_modes
+                .get(1)
+                .filter(|s| !s.is_empty())
+                .cloned()
+                .unwrap_or_else(|| tr(host, IDS_SELECT_TOWN_TILE, "Town Tile Anchor")),
+        ];
+        let area_center_label = ctl_or_str(host, CTL_AREA_CENTER_BUTTON, IDS_CENTER_CAMERA, "Center Camera");
+
+        let ui_hidden = host.is_visible(CTL_HIDE_UI_CHECKBOX) && !host.is_checked(CTL_HIDE_UI_CHECKBOX);
+        let show_debug_ids = host.is_checked(CTL_SHOW_DEBUG_IDS);
+
         let raw_entries = host.list_lines(CTL_ENTRY_LIST);
-        let raw_empty = raw_entries.is_empty();
-        let entry_tree = if raw_empty {
-            default_entry_tree(active_sub)
-        } else {
-            raw_entries.into_iter().enumerate().map(|(i, label)| TreeNode::leaf(i as u32 + 1, label)).collect()
-        };
+        let has_live_entries = !raw_entries.is_empty();
+        let entry_tree: Vec<TreeNode> =
+            raw_entries.into_iter().enumerate().map(|(i, label)| TreeNode::leaf(i as u32 + 1, label)).collect();
         let selected_entry =
-            host.list_selection(CTL_ENTRY_LIST).map(|i| i as u32 + 1).or_else(|| entry_tree.first().map(|n| n.id));
-        let entry_name = {
-            let live = host.label_text(CTL_NAME_EDIT);
-            if live.is_empty() {
-                entry_tree.first().map(|n| n.label.clone()).unwrap_or_else(|| "Trigger 1".into())
-            } else {
-                live
-            }
-        };
+            host.list_selection(CTL_ENTRY_LIST).filter(|&i| i < entry_tree.len()).map(|i| i as u32 + 1);
+        let entry_name = host.label_text(CTL_NAME_EDIT);
         let entry_description = host.label_text(CTL_TEXT_EDIT);
-        let is_on = host.is_checked(CTL_TRIGGER_IS_ON);
-        let has_timer = host.is_checked(CTL_TRIGGER_TIMER);
-        let looping = host.is_checked(CTL_TRIGGER_LOOPING);
-        let cinematic = host.is_checked(CTL_TRIGGER_CINEMATIC);
-        let mut trigger_props = default_trigger_props(&entry_name, &entry_description);
-        if let Some(row) = trigger_props.iter_mut().find(|r| r.id == 3) {
-            row.value = PropertyValue::Toggle(is_on || raw_empty);
-        }
-        if let Some(row) = trigger_props.iter_mut().find(|r| r.id == 4) {
-            row.value = PropertyValue::Toggle(has_timer);
-        }
-        if let Some(row) = trigger_props.iter_mut().find(|r| r.id == 6) {
-            row.value = PropertyValue::Toggle(looping);
-        }
-        if let Some(row) = trigger_props.iter_mut().find(|r| r.id == 7) {
-            row.value = PropertyValue::Toggle(cinematic);
-        }
-        let selected_map_units = {
-            let live = host.list_lines(CTL_OBJECT_UNIT_LIST);
-            if live.is_empty() {
-                vec!["Citizen #104".into(), "Town Center #101".into()]
+
+        let trigger_props = read_trigger_props(host, &entry_name, &entry_description);
+        let trigger_conditions = read_trigger_conditions(host);
+        let trigger_effects = read_trigger_effects(host);
+
+        let condition_type = if let Some(sel) = host.list_selection(CTL_CONDITION_TYPE_COMBO) {
+            ConditionType::from_combo_index(sel)
+        } else if active_sub == TriggerSubScreen::Conditions && !host.is_visible(CTL_CONDITION_TYPE_COMBO) {
+            ConditionType::AlwaysTrue
+        } else {
+            ConditionType::PlayerAttribute
+        };
+        let condition_props = read_condition_props(host, condition_type);
+
+        let effect_type =
+            host.list_selection(CTL_EFFECT_TYPE_COMBO).map(EffectType::from_combo_index).unwrap_or(EffectType::Object);
+        let effect_type_names = host.list_lines(CTL_EFFECT_TYPE_COMBO);
+        let effect_category = effect_type_names
+            .get(effect_type.combo_index() as usize)
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .unwrap_or_else(|| effect_type.label().to_string());
+        let action_palette: Vec<PaletteItem> = host
+            .list_lines(CTL_EFFECT_ACTION_COMBO)
+            .into_iter()
+            .enumerate()
+            .map(|(i, label)| PaletteItem::new(i as u32, effect_category.clone(), label))
+            .collect();
+        let selected_action =
+            host.list_selection(CTL_EFFECT_ACTION_COMBO).filter(|&i| i < action_palette.len()).map(|i| i as u32);
+        let effect_props = read_effect_props(host, effect_type);
+
+        let object_select_on_map = host.is_checked(CTL_OBJECT_UNITS_RADIO) || !host.is_checked(CTL_OBJECT_SPEC_RADIO);
+        let object_props = read_object_props(host);
+        let selected_map_units = host.list_lines(CTL_OBJECT_UNIT_LIST);
+
+        let (area_rect, area_point, area_flags) = host.area_state();
+        let area_is_rectangle = host.list_selection(CTL_AREA_MODE_COMBO).map(|s| s == 0).unwrap_or_else(|| {
+            if area_flags != 0 {
+                (area_flags & 1) != 0
             } else {
-                live
+                true
+            }
+        });
+        let area_props = read_area_props(area_rect, area_point, area_flags);
+
+        let status_text = {
+            let load = host.label_text(CTL_LOAD_TEXT);
+            if !load.is_empty() {
+                load
+            } else if active_sub == TriggerSubScreen::Areas && host.is_visible(CTL_AREA_NO_SELECTION_LABEL) {
+                host.label_text(CTL_AREA_NO_SELECTION_LABEL)
+            } else {
+                String::new()
             }
         };
-        let action_palette = default_effect_actions();
-        let selected_action = action_palette.first().map(|a| a.id);
 
         Self {
             active_sub,
-            ui_hidden: false,
-            show_debug_ids: false,
+            tab_labels,
+            new_label,
+            object_mode_labels,
+            area_mode_labels,
+            area_center_label,
+            ui_hidden,
+            show_debug_ids,
             entry_tree,
             selected_entry,
             entry_name,
             entry_description,
             trigger_props,
-            trigger_conditions: default_trigger_conditions(),
-            trigger_effects: default_trigger_effects(),
+            trigger_conditions,
+            trigger_effects,
             first_condition: 0,
             first_effect: 0,
-            condition_type: ConditionType::PlayerAttribute,
-            condition_props: default_condition_props(ConditionType::PlayerAttribute),
-            effect_type: EffectType::Player,
+            condition_type,
+            condition_props,
+            effect_type,
             action_palette,
             selected_action,
-            effect_props: default_effect_props(EffectType::Player),
-            object_select_on_map: true,
-            object_props: default_object_props(),
+            effect_props,
+            object_select_on_map,
+            object_props,
             selected_map_units,
-            area_is_rectangle: true,
-            area_props: default_area_props(),
-            status_text: format!("Trigger Editor — {}", active_sub.label()),
+            area_is_rectangle,
+            area_props,
+            has_live_entries,
+            status_text,
+            minimap: host.minimap(169.84, 169.84),
         }
     }
 }
 
 fn detect_active_sub(host: &mut impl EditorTriggersHost) -> TriggerSubScreen {
+    if let Some(sub) = host.active_sub_index().and_then(TriggerSubScreen::from_screen_index) {
+        return sub;
+    }
     if host.is_visible(CTL_CONDITION_TYPE_COMBO) {
         TriggerSubScreen::Conditions
     } else if host.is_visible(CTL_EFFECT_TYPE_COMBO) {
@@ -531,397 +758,398 @@ fn detect_active_sub(host: &mut impl EditorTriggersHost) -> TriggerSubScreen {
     }
 }
 
-fn default_entry_tree(sub: TriggerSubScreen) -> Vec<TreeNode> {
-    match sub {
-        TriggerSubScreen::Triggers => vec![
-            TreeNode::branch(
-                1,
-                "Intro Victory Check",
-                true,
-                vec![TreeNode::leaf(101, "IF: Player 1 Food >= 500"), TreeNode::leaf(102, "THEN: Display Victory")],
-            ),
-            TreeNode::branch(
-                2,
-                "Reinforcements Wave",
-                false,
-                vec![TreeNode::leaf(201, "IF: Elapsed Time >= 300s"), TreeNode::leaf(202, "THEN: Create Army")],
-            ),
-            TreeNode::leaf(3, "Cinematic Camera Pan"),
-        ],
-        TriggerSubScreen::Conditions => vec![
-            TreeNode::leaf(1, "<Player 1 Food >= 500>"),
-            TreeNode::leaf(2, "<Player 1 Researched Bronze>"),
-            TreeNode::leaf(3, "<Game Elapsed >= 300s>"),
-        ],
-        TriggerSubScreen::Effects => vec![
-            TreeNode::leaf(1, "<Give Player 1 250 Gold>"),
-            TreeNode::leaf(2, "<Display Briefing Text>"),
-            TreeNode::leaf(3, "<Activate Wave Trigger>"),
-        ],
-        TriggerSubScreen::Objects => {
-            vec![TreeNode::leaf(1, "<Player 1 Town Center>"), TreeNode::leaf(2, "<Enemy Garrison Units>")]
-        }
-        TriggerSubScreen::Areas => vec![TreeNode::leaf(1, "Start Base Area"), TreeNode::leaf(2, "Ambush Pass")],
+fn read_combo_row(host: &mut impl EditorTriggersHost, ids: (u32, u32, u32), fallback: &str) -> PropertyRow {
+    let (id, label_id, control) = ids;
+    let label = tr(host, label_id, fallback);
+    let options = host.list_lines(control);
+    let selected = host.list_selection(control).filter(|&i| i < options.len()).unwrap_or(0);
+    PropertyRow { id, label, value: PropertyValue::Cycle { options, selected } }
+}
+
+fn read_number_edit(host: &mut impl EditorTriggersHost, control: u32) -> i32 {
+    host.label_text(control).trim().parse::<i32>().unwrap_or(0)
+}
+
+fn read_trigger_props(host: &mut impl EditorTriggersHost, name: &str, desc: &str) -> Vec<PropertyRow> {
+    vec![
+        PropertyRow {
+            id: 1,
+            label: ctl_or_str(host, CTL_NAME_LABEL, IDS_NAME, "Name"),
+            value: PropertyValue::Text(name.into()),
+        },
+        PropertyRow {
+            id: 2,
+            label: ctl_or_str(host, CTL_TEXT_LABEL, IDS_DESCRIPTION, "Description"),
+            value: PropertyValue::Text(desc.into()),
+        },
+        PropertyRow {
+            id: 3,
+            label: ctl_or_str(host, CTL_TRIGGER_IS_ON, IDS_TRIGGER_IS_ON, "Trigger Is On"),
+            value: PropertyValue::Toggle(host.is_checked(CTL_TRIGGER_IS_ON)),
+        },
+        PropertyRow {
+            id: 4,
+            label: ctl_or_str(host, CTL_TRIGGER_TIMER, IDS_CONDITIONS_TRUE_FOR, "Conditions True For"),
+            value: PropertyValue::Toggle(host.is_checked(CTL_TRIGGER_TIMER)),
+        },
+        PropertyRow {
+            id: 5,
+            label: tr(host, IDS_SECONDS, "Duration (sec)"),
+            value: PropertyValue::Number {
+                value: read_number_edit(host, CTL_TRIGGER_DURATION),
+                min: 0,
+                max: 3600,
+                step: 5,
+            },
+        },
+        PropertyRow {
+            id: 6,
+            label: ctl_or_str(host, CTL_TRIGGER_LOOPING, IDS_LOOPING, "Looping"),
+            value: PropertyValue::Toggle(host.is_checked(CTL_TRIGGER_LOOPING)),
+        },
+        PropertyRow {
+            id: 7,
+            label: ctl_or_str(host, CTL_TRIGGER_CINEMATIC, IDS_INCLUDE_IN_CINEMATIC, "Include in Cinematic"),
+            value: PropertyValue::Toggle(host.is_checked(CTL_TRIGGER_CINEMATIC)),
+        },
+    ]
+}
+
+fn logical_op_from_selection(sel: Option<usize>) -> LogicalOp {
+    match sel {
+        Some(1) => LogicalOp::And,
+        Some(2) => LogicalOp::Or,
+        _ => LogicalOp::End,
     }
 }
 
-fn default_trigger_props(name: &str, desc: &str) -> Vec<PropertyRow> {
-    vec![
-        PropertyRow { id: 1, label: "Name".into(), value: PropertyValue::Text(name.into()) },
-        PropertyRow { id: 2, label: "Description".into(), value: PropertyValue::Text(desc.into()) },
-        PropertyRow { id: 3, label: "Trigger Is On".into(), value: PropertyValue::Toggle(true) },
-        PropertyRow { id: 4, label: "Conditions True For".into(), value: PropertyValue::Toggle(false) },
-        PropertyRow {
-            id: 5,
-            label: "Duration (sec)".into(),
-            value: PropertyValue::Number { value: 5, min: 0, max: 3600, step: 5 },
-        },
-        PropertyRow { id: 6, label: "Looping".into(), value: PropertyValue::Toggle(false) },
-        PropertyRow { id: 7, label: "Include in Cinematic".into(), value: PropertyValue::Toggle(false) },
-    ]
-}
-
-fn default_trigger_conditions() -> Vec<TriggerConditionClause> {
-    vec![
-        TriggerConditionClause {
-            negated: false,
-            condition_name: "<Player 1 Food >= 500>".into(),
-            operator: LogicalOp::And,
-        },
-        TriggerConditionClause {
-            negated: false,
-            condition_name: "<Player 1 Researched Bronze>".into(),
-            operator: LogicalOp::End,
-        },
-    ]
-}
-
-fn default_trigger_effects() -> Vec<TriggerEffectClause> {
-    vec![
-        TriggerEffectClause { delay_secs: 0, effect_name: "<Give Player 1 250 Gold>".into(), operator: LogicalOp::And },
-        TriggerEffectClause { delay_secs: 3, effect_name: "<Display Briefing Text>".into(), operator: LogicalOp::End },
-    ]
-}
-
-fn default_condition_props(ty: ConditionType) -> Vec<PropertyRow> {
-    match ty {
-        ConditionType::AlwaysTrue => {
-            vec![PropertyRow { id: 1, label: "Always Evaluates True".into(), value: PropertyValue::Toggle(true) }]
+fn read_trigger_conditions(host: &mut impl EditorTriggersHost) -> Vec<TriggerConditionClause> {
+    let mut out = Vec::new();
+    for slot in 0..2 {
+        let combo = CTL_TRIGGER_COND_COMBO[slot];
+        let lines = host.list_lines(combo);
+        let sel = host.list_selection(combo);
+        if let Some(name) = sel.and_then(|i| lines.get(i).cloned()).filter(|n| !n.is_empty()) {
+            out.push(TriggerConditionClause {
+                negated: host.is_checked(CTL_TRIGGER_COND_NOT[slot]),
+                condition_name: name,
+                operator: logical_op_from_selection(host.list_selection(CTL_TRIGGER_COND_OP[slot])),
+            });
         }
+    }
+    out
+}
+
+fn read_trigger_effects(host: &mut impl EditorTriggersHost) -> Vec<TriggerEffectClause> {
+    let mut out = Vec::new();
+    for slot in 0..2 {
+        let combo = CTL_TRIGGER_EFF_COMBO[slot];
+        let lines = host.list_lines(combo);
+        let sel = host.list_selection(combo);
+        if let Some(name) = sel.and_then(|i| lines.get(i).cloned()).filter(|n| !n.is_empty()) {
+            let delay_secs = host.label_text(CTL_TRIGGER_EFF_DELAY[slot]).trim().parse::<u32>().unwrap_or(0);
+            out.push(TriggerEffectClause {
+                delay_secs,
+                effect_name: name,
+                operator: logical_op_from_selection(host.list_selection(CTL_TRIGGER_EFF_OP[slot])),
+            });
+        }
+    }
+    out
+}
+
+fn read_condition_props(host: &mut impl EditorTriggersHost, ty: ConditionType) -> Vec<PropertyRow> {
+    match ty {
+        ConditionType::AlwaysTrue => Vec::new(),
         ConditionType::Object => vec![
-            PropertyRow {
-                id: 1,
-                label: "Scenario Object".into(),
-                value: PropertyValue::Cycle {
-                    options: vec!["<Player 1 Town Center>".into(), "<Enemy Garrison Units>".into()],
-                    selected: 0,
-                },
-            },
+            read_combo_row(host, (1, IDS_TAB_OBJECT, CTL_CONDITION_SCEN_COMBO), "Object"),
             PropertyRow {
                 id: 2,
-                label: "Min Count".into(),
-                value: PropertyValue::Number { value: 1, min: 0, max: 500, step: 1 },
+                label: tr(host, IDS_MIN, "Min"),
+                value: PropertyValue::Number {
+                    value: read_number_edit(host, CTL_CONDITION_NUM_EDIT),
+                    min: 0,
+                    max: 500,
+                    step: 1,
+                },
             },
         ],
         ConditionType::PlayerAttribute => vec![
+            read_combo_row(host, (1, IDS_SE_PLAYER, CTL_CONDITION_PLAYER_COMBO), "Player"),
+            read_combo_row(host, (2, IDS_ATTRIBUTE, CTL_CONDITION_COMBO_0), "Attribute"),
+            read_combo_row(host, (3, IDS_STATE, CTL_CONDITION_COMBO_1), "Comparison"),
             PropertyRow {
-                id: 1,
-                label: "Player".into(),
-                value: PropertyValue::Cycle {
-                    options: vec!["Player 1".into(), "Player 2".into(), "Any Human".into(), "Any Computer".into()],
-                    selected: 0,
-                },
+                id: 4,
+                label: ctl_or_str(host, CTL_CONDITION_USE_AMOUNT, IDS_USE_AMOUNT, "Use Amount"),
+                value: PropertyValue::Toggle(host.is_checked(CTL_CONDITION_USE_AMOUNT)),
             },
-            PropertyRow {
-                id: 2,
-                label: "Attribute".into(),
-                value: PropertyValue::Cycle {
-                    options: vec!["Food".into(), "Wood".into(), "Stone".into(), "Gold".into(), "Iron".into()],
-                    selected: 0,
-                },
-            },
-            PropertyRow {
-                id: 3,
-                label: "Comparison".into(),
-                value: PropertyValue::Cycle {
-                    options: vec![">=".into(), ">".into(), "==".into(), "<=".into(), "<".into()],
-                    selected: 0,
-                },
-            },
-            PropertyRow { id: 4, label: "Use Amount".into(), value: PropertyValue::Toggle(true) },
             PropertyRow {
                 id: 5,
-                label: "Amount".into(),
-                value: PropertyValue::Number { value: 500, min: 0, max: 100000, step: 50 },
+                label: tr(host, IDS_AMOUNT, "Amount"),
+                value: PropertyValue::Number {
+                    value: read_number_edit(host, CTL_CONDITION_NUM_EDIT),
+                    min: 0,
+                    max: 100000,
+                    step: 50,
+                },
             },
         ],
         ConditionType::PlayerTechnology => vec![
-            PropertyRow {
-                id: 1,
-                label: "Player".into(),
-                value: PropertyValue::Cycle { options: vec!["Player 1".into(), "Player 2".into()], selected: 0 },
-            },
-            PropertyRow {
-                id: 2,
-                label: "Technology".into(),
-                value: PropertyValue::Cycle {
-                    options: vec!["Bronze Age".into(), "Iron Age".into(), "Granary".into(), "Barracks".into()],
-                    selected: 0,
-                },
-            },
+            read_combo_row(host, (1, IDS_SE_PLAYER, CTL_CONDITION_PLAYER_COMBO), "Player"),
+            read_combo_row(host, (2, IDS_TECHNOLOGY, CTL_CONDITION_COMBO_0), "Technology"),
         ],
         ConditionType::TriggerAttribute => vec![
+            read_combo_row(host, (1, IDS_TARGET_TRIGGER, CTL_CONDITION_SCEN_COMBO), "Trigger"),
             PropertyRow {
-                id: 1,
-                label: "Target Trigger".into(),
-                value: PropertyValue::Cycle {
-                    options: vec!["Intro Victory Check".into(), "Reinforcements Wave".into()],
-                    selected: 0,
-                },
+                id: 2,
+                label: ctl_or_str(host, CTL_CONDITION_CHECK_0, IDS_IS_ON, "Is On"),
+                value: PropertyValue::Toggle(host.is_checked(CTL_CONDITION_CHECK_0)),
             },
-            PropertyRow { id: 2, label: "Is On".into(), value: PropertyValue::Toggle(true) },
-            PropertyRow { id: 3, label: "Has Fired".into(), value: PropertyValue::Toggle(false) },
+            PropertyRow {
+                id: 3,
+                label: ctl_or_str(host, CTL_CONDITION_CHECK_1, IDS_HAS_FIRED, "Has Fired"),
+                value: PropertyValue::Toggle(host.is_checked(CTL_CONDITION_CHECK_1)),
+            },
         ],
         ConditionType::PlayerDiplomacy => vec![
-            PropertyRow {
-                id: 1,
-                label: "Player".into(),
-                value: PropertyValue::Cycle { options: vec!["Player 1".into(), "Player 2".into()], selected: 0 },
-            },
-            PropertyRow {
-                id: 2,
-                label: "Towards".into(),
-                value: PropertyValue::Cycle { options: vec!["Player 2".into(), "Player 1".into()], selected: 0 },
-            },
-            PropertyRow {
-                id: 3,
-                label: "Stance".into(),
-                value: PropertyValue::Cycle {
-                    options: vec!["Allied".into(), "Neutral".into(), "Enemy".into()],
-                    selected: 2,
-                },
-            },
+            read_combo_row(host, (1, IDS_SE_PLAYER, CTL_CONDITION_PLAYER_COMBO), "Player"),
+            read_combo_row(host, (2, IDS_TOWARDS, CTL_CONDITION_PLAYER2_COMBO), "Towards"),
+            read_combo_row(host, (3, IDS_DIPLOMACY, CTL_CONDITION_COMBO_0), "Diplomacy"),
         ],
-        ConditionType::GameAttribute => vec![
-            PropertyRow {
-                id: 1,
-                label: "Difficulty".into(),
-                value: PropertyValue::Cycle {
-                    options: vec!["Easy".into(), "Normal".into(), "Hard".into()],
-                    selected: 1,
+        ConditionType::GameAttribute => {
+            let hour = host
+                .slider_value(CTL_CONDITION_HOUR_SLIDER)
+                .unwrap_or_else(|| read_number_edit(host, CTL_CONDITION_HOUR_LABEL));
+            vec![
+                PropertyRow {
+                    id: 1,
+                    label: ctl_or_str(host, CTL_CONDITION_CHECK_0, IDS_DIFFICULTY_LEVEL_AT, "Difficulty"),
+                    value: PropertyValue::Toggle(host.is_checked(CTL_CONDITION_CHECK_0)),
                 },
-            },
-            PropertyRow {
-                id: 2,
-                label: "Elapsed Min (s)".into(),
-                value: PropertyValue::Number { value: 60, min: 0, max: 36000, step: 15 },
-            },
-            PropertyRow {
-                id: 3,
-                label: "Hour At Least".into(),
-                value: PropertyValue::Number { value: 0, min: 0, max: 23, step: 1 },
-            },
-        ],
-        ConditionType::ChatMessage => {
-            vec![PropertyRow { id: 1, label: "Chat Contains".into(), value: PropertyValue::Text("attack now".into()) }]
+                read_combo_row(host, (2, IDS_DIFFICULTY_LEVEL_AT, CTL_CONDITION_COMBO_0), "Difficulty"),
+                PropertyRow {
+                    id: 3,
+                    label: ctl_or_str(host, CTL_CONDITION_CHECK_1, IDS_ELAPSED_TIME_IS, "Elapsed Time"),
+                    value: PropertyValue::Toggle(host.is_checked(CTL_CONDITION_CHECK_1)),
+                },
+                PropertyRow {
+                    id: 4,
+                    label: tr(host, IDS_MIN, "Min"),
+                    value: PropertyValue::Number {
+                        value: read_number_edit(host, CTL_CONDITION_NUM_EDIT),
+                        min: 0,
+                        max: 36000,
+                        step: 15,
+                    },
+                },
+                PropertyRow {
+                    id: 5,
+                    label: tr(host, IDS_MAX, "Max"),
+                    value: PropertyValue::Number {
+                        value: read_number_edit(host, CTL_CONDITION_NUM_EDIT_1),
+                        min: 0,
+                        max: 36000,
+                        step: 15,
+                    },
+                },
+                PropertyRow {
+                    id: 6,
+                    label: ctl_or_str(host, CTL_CONDITION_CHECK_2, IDS_HOUR_AT_LEAST, "Hour At Least"),
+                    value: PropertyValue::Toggle(host.is_checked(CTL_CONDITION_CHECK_2)),
+                },
+                PropertyRow {
+                    id: 7,
+                    label: tr(host, IDS_HOUR_AT_LEAST, "Hour At Least"),
+                    value: PropertyValue::Number { value: hour.clamp(0, 23), min: 0, max: 23, step: 1 },
+                },
+            ]
         }
+        ConditionType::ChatMessage => vec![PropertyRow {
+            id: 1,
+            label: tr(host, IDS_GAME_CHAT, "Chat"),
+            value: PropertyValue::Text(host.label_text(CTL_CONDITION_CHAT_EDIT)),
+        }],
     }
 }
 
-/// Built-in Empire Earth effect action catalog (`editor_effects.rs` / `editor_effects_ids.rs`).
-pub fn default_effect_actions() -> Vec<PaletteItem> {
-    vec![
-        PaletteItem::new(0, "Object", "Create Object").with_subtitle("Spawn unit in area"),
-        PaletteItem::new(1, "Object", "Remove Object").with_subtitle("Delete matching units"),
-        PaletteItem::new(2, "Object", "Change Owner").with_subtitle("Transfer ownership"),
-        PaletteItem::new(3, "Object", "Set Object Stance").with_subtitle("Aggressive / Defensive"),
-        PaletteItem::new(4, "Object", "Change Attribute").with_subtitle("HP / Attack / Speed"),
-        PaletteItem::new(5, "Player", "Modify Resource").with_subtitle("Food / Wood / Gold"),
-        PaletteItem::new(6, "Player", "Set Diplomacy").with_subtitle("Allied / Neutral / Enemy"),
-        PaletteItem::new(7, "Player", "Grant Technology").with_subtitle("Instant research"),
-        PaletteItem::new(8, "Player", "Minimap Flare").with_subtitle("Alert area on minimap"),
-        PaletteItem::new(9, "Media", "Display Text").with_subtitle("HUD / Objective message"),
-        PaletteItem::new(10, "Media", "Play Sound").with_subtitle("WAV / MP3 audio clip"),
-        PaletteItem::new(11, "Media", "Move Camera").with_subtitle("Pan / Snap to area"),
-        PaletteItem::new(12, "Media", "Send Chat Message").with_subtitle("In-game dialogue"),
-        PaletteItem::new(13, "Game", "Declare Victory").with_subtitle("Win scenario for player"),
-        PaletteItem::new(14, "Game", "Ambient Weather").with_subtitle("Rain / Snow / Clear"),
-        PaletteItem::new(15, "Game", "Trigger Calamity").with_subtitle("Earthquake / Plague"),
-        PaletteItem::new(16, "AI", "Toggle AI Behavior").with_subtitle("Active / Gather / Attack"),
-        PaletteItem::new(17, "AI", "Set Favorite Units").with_subtitle("Land / Air / Sea"),
-        PaletteItem::new(18, "Trigger", "Set Trigger State").with_subtitle("On / Off / Fired"),
-    ]
-}
-
-fn default_effect_props(ty: EffectType) -> Vec<PropertyRow> {
+fn read_effect_props(host: &mut impl EditorTriggersHost, ty: EffectType) -> Vec<PropertyRow> {
     match ty {
         EffectType::Object => vec![
-            PropertyRow {
-                id: 1,
-                label: "Target Object".into(),
-                value: PropertyValue::Cycle {
-                    options: vec!["<Player 1 Town Center>".into(), "<Enemy Garrison Units>".into()],
-                    selected: 0,
-                },
-            },
-            PropertyRow { id: 2, label: "Use Area".into(), value: PropertyValue::Toggle(true) },
-            PropertyRow { id: 3, label: "Use Percent".into(), value: PropertyValue::Toggle(false) },
-            PropertyRow {
-                id: 4,
-                label: "Amount".into(),
-                value: PropertyValue::Number { value: 100, min: -10000, max: 10000, step: 25 },
-            },
-        ],
-        EffectType::Player => vec![
-            PropertyRow {
-                id: 1,
-                label: "Player".into(),
-                value: PropertyValue::Cycle { options: vec!["Player 1".into(), "Player 2".into()], selected: 0 },
-            },
+            read_combo_row(host, (1, IDS_TAB_OBJECT, CTL_EFFECT_SCEN_COMBO), "Object"),
             PropertyRow {
                 id: 2,
-                label: "Resource".into(),
-                value: PropertyValue::Cycle {
-                    options: vec!["Gold".into(), "Food".into(), "Wood".into(), "Stone".into(), "Iron".into()],
-                    selected: 0,
-                },
+                label: ctl_or_str(host, CTL_EFFECT_AREA_RADIO, IDS_USE_AREA, "Use Area"),
+                value: PropertyValue::Toggle(host.is_checked(CTL_EFFECT_AREA_RADIO)),
             },
             PropertyRow {
                 id: 3,
-                label: "Amount".into(),
-                value: PropertyValue::Number { value: 250, min: -50000, max: 50000, step: 50 },
+                label: ctl_or_str(host, CTL_EFFECT_CHECK_0, IDS_USE_PERCENT, "Use Percent"),
+                value: PropertyValue::Toggle(host.is_checked(CTL_EFFECT_CHECK_0)),
+            },
+            PropertyRow {
+                id: 4,
+                label: tr(host, IDS_AMOUNT, "Amount"),
+                value: PropertyValue::Number {
+                    value: read_number_edit(host, CTL_EFFECT_NUM_EDIT),
+                    min: -10000,
+                    max: 10000,
+                    step: 25,
+                },
+            },
+        ],
+        EffectType::Player => vec![
+            read_combo_row(host, (1, IDS_SE_PLAYER, CTL_EFFECT_PLAYER_COMBO), "Player"),
+            read_combo_row(host, (2, IDS_ATTRIBUTE, CTL_EFFECT_COMBO_1), "Attribute"),
+            PropertyRow {
+                id: 3,
+                label: tr(host, IDS_AMOUNT, "Amount"),
+                value: PropertyValue::Number {
+                    value: read_number_edit(host, CTL_EFFECT_NUM_EDIT),
+                    min: -50000,
+                    max: 50000,
+                    step: 50,
+                },
             },
         ],
         EffectType::Media => vec![
             PropertyRow {
                 id: 1,
-                label: "Message".into(),
-                value: PropertyValue::Text("Hold the pass until reinforcements arrive!".into()),
+                label: tr(host, IDS_MESSAGE, "Message"),
+                value: PropertyValue::Text(host.label_text(CTL_EFFECT_TEXT_EDIT)),
             },
-            PropertyRow { id: 2, label: "Clear Existing".into(), value: PropertyValue::Toggle(false) },
+            PropertyRow {
+                id: 2,
+                label: ctl_or_str(host, CTL_EFFECT_AREA_RADIO, IDS_CLEAR, "Clear"),
+                value: PropertyValue::Toggle(host.is_checked(CTL_EFFECT_AREA_RADIO)),
+            },
             PropertyRow {
                 id: 3,
-                label: "Duration (sec)".into(),
-                value: PropertyValue::Number { value: 8, min: 1, max: 120, step: 1 },
+                label: tr(host, IDS_DURATION_SECS, "Duration"),
+                value: PropertyValue::Number {
+                    value: read_number_edit(host, CTL_EFFECT_NUM_EDIT),
+                    min: 0,
+                    max: 120,
+                    step: 1,
+                },
             },
         ],
         EffectType::Game => vec![
-            PropertyRow {
-                id: 1,
-                label: "Player".into(),
-                value: PropertyValue::Cycle { options: vec!["Player 1".into(), "Player 2".into()], selected: 0 },
-            },
-            PropertyRow {
-                id: 2,
-                label: "Weather".into(),
-                value: PropertyValue::Cycle {
-                    options: vec!["Clear".into(), "Rain".into(), "Snow".into()],
-                    selected: 0,
-                },
-            },
+            read_combo_row(host, (1, IDS_SE_PLAYER, CTL_EFFECT_PLAYER_COMBO), "Player"),
+            read_combo_row(host, (2, IDS_WEATHER, CTL_EFFECT_COMBO_1), "Weather"),
             PropertyRow {
                 id: 3,
-                label: "Game Speed".into(),
-                value: PropertyValue::Number { value: 10, min: 1, max: 20, step: 1 },
+                label: tr(host, IDS_GAME_SPEED, "Game Speed"),
+                value: PropertyValue::Number {
+                    value: read_number_edit(host, CTL_EFFECT_NUM_EDIT),
+                    min: 0,
+                    max: 20,
+                    step: 1,
+                },
             },
         ],
         EffectType::Ai => vec![
+            read_combo_row(host, (1, IDS_SE_PLAYER, CTL_EFFECT_PLAYER_COMBO), "Player"),
             PropertyRow {
-                id: 1,
-                label: "AI Player".into(),
-                value: PropertyValue::Cycle { options: vec!["Player 2".into(), "Player 3".into()], selected: 0 },
+                id: 2,
+                label: ctl_or_str(host, CTL_EFFECT_CHECK_0, IDS_AI_TOGGLE, "AI Active"),
+                value: PropertyValue::Toggle(host.is_checked(CTL_EFFECT_CHECK_0)),
             },
-            PropertyRow { id: 2, label: "AI Active".into(), value: PropertyValue::Toggle(true) },
             PropertyRow {
                 id: 3,
-                label: "Int Value".into(),
-                value: PropertyValue::Number { value: 5, min: 0, max: 100, step: 1 },
+                label: tr(host, IDS_SET_INT_VALUE_1, "Value"),
+                value: PropertyValue::Number {
+                    value: read_number_edit(host, CTL_EFFECT_NUM_EDIT),
+                    min: 0,
+                    max: 100,
+                    step: 1,
+                },
             },
         ],
         EffectType::Trigger => vec![
-            PropertyRow {
-                id: 1,
-                label: "Target Trigger".into(),
-                value: PropertyValue::Cycle {
-                    options: vec!["Intro Victory Check".into(), "Reinforcements Wave".into()],
-                    selected: 1,
-                },
-            },
-            PropertyRow {
-                id: 2,
-                label: "State".into(),
-                value: PropertyValue::Cycle {
-                    options: vec!["On".into(), "Off".into(), "Fired".into(), "Not Fired".into()],
-                    selected: 0,
-                },
-            },
+            read_combo_row(host, (1, IDS_TARGET_TRIGGER, CTL_EFFECT_SCEN_COMBO), "Trigger"),
+            read_combo_row(host, (2, IDS_STATE, CTL_EFFECT_COMBO_1), "State"),
         ],
     }
 }
 
-fn default_object_props() -> Vec<PropertyRow> {
+fn read_object_props(host: &mut impl EditorTriggersHost) -> Vec<PropertyRow> {
     vec![
-        PropertyRow {
-            id: 1,
-            label: "Owner".into(),
-            value: PropertyValue::Cycle {
-                options: vec!["Player 1".into(), "Player 2".into(), "Any Player".into()],
-                selected: 0,
-            },
-        },
-        PropertyRow {
-            id: 2,
-            label: "Class".into(),
-            value: PropertyValue::Cycle {
-                options: vec!["Any Class".into(), "Citizen".into(), "Swordsman".into(), "Town Center".into()],
-                selected: 0,
-            },
-        },
+        read_combo_row(host, (1, IDS_OWNER, CTL_OBJECT_OWNER_COMBO), "Owner"),
         PropertyRow {
             id: 3,
-            label: "Min Count".into(),
-            value: PropertyValue::Number { value: 1, min: 0, max: 500, step: 1 },
-        },
-        PropertyRow { id: 4, label: "In Area Filter".into(), value: PropertyValue::Toggle(false) },
-        PropertyRow { id: 5, label: "Has Attribute Filter".into(), value: PropertyValue::Toggle(false) },
-    ]
-}
-
-fn default_area_props() -> Vec<PropertyRow> {
-    vec![
-        PropertyRow {
-            id: 1,
-            label: "Left X".into(),
-            value: PropertyValue::Number { value: 12, min: 0, max: 400, step: 2 },
-        },
-        PropertyRow {
-            id: 2,
-            label: "Top Y".into(),
-            value: PropertyValue::Number { value: 24, min: 0, max: 400, step: 2 },
-        },
-        PropertyRow {
-            id: 3,
-            label: "Right X".into(),
-            value: PropertyValue::Number { value: 36, min: 0, max: 400, step: 2 },
+            label: tr(host, IDS_MIN, "Min"),
+            value: PropertyValue::Number {
+                value: read_number_edit(host, CTL_OBJECT_MIN_EDIT),
+                min: 0,
+                max: 500,
+                step: 1,
+            },
         },
         PropertyRow {
             id: 4,
-            label: "Bottom Y".into(),
-            value: PropertyValue::Number { value: 48, min: 0, max: 400, step: 2 },
+            label: ctl_or_str(host, CTL_OBJECT_AREA_CHECK, IDS_TAB_AREA, "Area"),
+            value: PropertyValue::Toggle(host.is_checked(CTL_OBJECT_AREA_CHECK)),
+        },
+        PropertyRow {
+            id: 5,
+            label: ctl_or_str(host, CTL_OBJECT_ATTR_CHECK, IDS_ATTRIBUTE, "Attribute"),
+            value: PropertyValue::Toggle(host.is_checked(CTL_OBJECT_ATTR_CHECK)),
         },
     ]
+}
+
+fn read_area_props(rect: [f32; 4], point: [f32; 2], flags: u32) -> Vec<PropertyRow> {
+    if (flags & 2) != 0 {
+        vec![
+            PropertyRow {
+                id: 1,
+                label: "X1".into(),
+                value: PropertyValue::Number { value: rect[0].round() as i32, min: 0, max: 400, step: 2 },
+            },
+            PropertyRow {
+                id: 2,
+                label: "Y1".into(),
+                value: PropertyValue::Number { value: rect[1].round() as i32, min: 0, max: 400, step: 2 },
+            },
+            PropertyRow {
+                id: 3,
+                label: "X2".into(),
+                value: PropertyValue::Number { value: rect[2].round() as i32, min: 0, max: 400, step: 2 },
+            },
+            PropertyRow {
+                id: 4,
+                label: "Y2".into(),
+                value: PropertyValue::Number { value: rect[3].round() as i32, min: 0, max: 400, step: 2 },
+            },
+        ]
+    } else if (flags & 4) != 0 {
+        vec![
+            PropertyRow {
+                id: 1,
+                label: "X".into(),
+                value: PropertyValue::Number { value: point[0].round() as i32, min: 0, max: 400, step: 2 },
+            },
+            PropertyRow {
+                id: 2,
+                label: "Y".into(),
+                value: PropertyValue::Number { value: point[1].round() as i32, min: 0, max: 400, step: 2 },
+            },
+        ]
+    } else {
+        Vec::new()
+    }
 }
 
 /// GPU/CPU visual assets for [`EditorTriggersScreen`].
 #[derive(Clone, Debug)]
 pub struct Assets {
-    pub panel: PanelSkin,
+    pub chrome: EditorChromeAssets,
 }
 
 impl Assets {
-    /// Loads the shared silver panel skin from `Data/Textures/EEGenericBack.png`.
+    /// Loads `scenpart.png`, `se buttons.png`, and `uicontrols.png`.
     pub fn load() -> Result<Self, String> {
-        Ok(Self { panel: theme::load_panel_skin()? })
+        Ok(Self { chrome: EditorChromeAssets::load()? })
     }
 }
 
@@ -945,6 +1173,7 @@ pub enum Action {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Message {
     SelectSubScreen(TriggerSubScreen),
+    SwitchFormTab(usize),
     BackToEditor,
     ToggleHideUi,
     EntryToolbar(EntryToolbarOp),
@@ -1001,13 +1230,30 @@ fn place_rect<'a, M: 'a, R: UiRenderer + 'a>(
 pub struct EditorTriggersScreen {
     assets: Assets,
     snapshot: Snapshot,
+    gpu_minimap: Option<(u64, MinimapSnapshot)>,
     action_category: Option<String>,
     action_filter: String,
 }
 
 impl EditorTriggersScreen {
     pub fn new(assets: Assets, snapshot: Snapshot) -> Self {
-        Self { assets, snapshot, action_category: None, action_filter: String::new() }
+        Self { assets, snapshot, gpu_minimap: None, action_category: None, action_filter: String::new() }
+    }
+
+    pub fn gpu_minimap_revision(&self) -> u64 {
+        self.gpu_minimap.as_ref().map(|(rev, _)| *rev).unwrap_or(0)
+    }
+
+    pub fn set_gpu_minimap(&mut self, revision: u64, snapshot: MinimapSnapshot) {
+        self.gpu_minimap = Some((revision, snapshot));
+    }
+
+    pub fn clear_gpu_minimap(&mut self) {
+        self.gpu_minimap = None;
+    }
+
+    pub fn active_minimap(&self) -> &MinimapSnapshot {
+        self.gpu_minimap.as_ref().map(|(_, m)| m).unwrap_or(&self.snapshot.minimap)
     }
 
     pub fn snapshot(&self) -> &Snapshot {
@@ -1018,19 +1264,48 @@ impl EditorTriggersScreen {
         self.snapshot = snapshot;
     }
 
-    /// Refreshes live status/list fields from the UI thread without clobbering local filter/expansion state.
+    /// Refreshes live fields from the UI thread without clobbering local filter state.
     pub fn refresh_snapshot(&mut self, snapshot: Snapshot) {
-        self.snapshot.status_text = snapshot.status_text;
+        self.snapshot.active_sub = snapshot.active_sub;
+        self.snapshot.tab_labels = snapshot.tab_labels;
+        self.snapshot.new_label = snapshot.new_label;
+        self.snapshot.object_mode_labels = snapshot.object_mode_labels;
+        self.snapshot.area_mode_labels = snapshot.area_mode_labels;
+        self.snapshot.area_center_label = snapshot.area_center_label;
+        self.snapshot.ui_hidden = snapshot.ui_hidden;
+        self.snapshot.show_debug_ids = snapshot.show_debug_ids;
+        self.snapshot.entry_tree = snapshot.entry_tree;
+        self.snapshot.selected_entry = snapshot.selected_entry;
+        self.snapshot.has_live_entries = snapshot.has_live_entries;
+        self.snapshot.entry_name = snapshot.entry_name;
+        self.snapshot.entry_description = snapshot.entry_description;
+        self.snapshot.trigger_props = snapshot.trigger_props;
+        self.snapshot.trigger_conditions = snapshot.trigger_conditions;
+        self.snapshot.trigger_effects = snapshot.trigger_effects;
+        self.snapshot.condition_type = snapshot.condition_type;
+        self.snapshot.condition_props = snapshot.condition_props;
+        self.snapshot.effect_type = snapshot.effect_type;
+        self.snapshot.action_palette = snapshot.action_palette;
+        self.snapshot.selected_action = snapshot.selected_action;
+        self.snapshot.effect_props = snapshot.effect_props;
+        self.snapshot.object_select_on_map = snapshot.object_select_on_map;
+        self.snapshot.object_props = snapshot.object_props;
         self.snapshot.selected_map_units = snapshot.selected_map_units;
+        self.snapshot.area_is_rectangle = snapshot.area_is_rectangle;
+        self.snapshot.area_props = snapshot.area_props;
+        self.snapshot.status_text = snapshot.status_text;
+        if snapshot.minimap.source.to_handle().is_some() || snapshot.minimap.source.gpu_view().is_some() {
+            self.snapshot.minimap = snapshot.minimap;
+        }
     }
 
-    /// Logical rectangles occupied by visible Trigger Editor panels so `iced_ui::offer` lets 3D map clicks pass
-    /// through to the upper viewport.
+    /// Logical rectangles occupied by visible Trigger Editor panels (`y = 447..768`) so `iced_ui::offer` lets 3D map
+    /// clicks pass through to the upper viewport (`y = 0..447`).
     pub fn hit_rects(&self, size: Size) -> Vec<Rectangle> {
         if self.snapshot.ui_hidden {
             vec![scale_rect(RECT_SHOW_UI_BTN, size)]
         } else {
-            vec![scale_rect(RECT_TOP_BAR, size), scale_rect(RECT_WORKBENCH, size)]
+            vec![scale_rect(RECT_WORKBENCH, size)]
         }
     }
 
@@ -1039,11 +1314,9 @@ impl EditorTriggersScreen {
         match msg {
             Message::SelectSubScreen(sub) => {
                 self.snapshot.active_sub = sub;
-                self.snapshot.entry_tree = default_entry_tree(sub);
-                self.snapshot.selected_entry = self.snapshot.entry_tree.first().map(|n| n.id);
-                self.snapshot.status_text = format!("Trigger Editor — {}", sub.label());
                 vec![Action::ScenarioControlEvent { control: sub.tab_control_id(), event: EE_SCREENS_SE_SHOW_TAB }]
             }
+            Message::SwitchFormTab(idx) => vec![Action::TriggerControl(CTL_TAB_BASE + idx as u32)],
             Message::BackToEditor => {
                 // Switch back to the Map tab (index 0) on `EEUIFScenarioEditor`.
                 vec![Action::TriggerControl(CTL_TAB_BASE)]
@@ -1136,7 +1409,6 @@ impl EditorTriggersScreen {
             }
             Message::SelectConditionType(ty) => {
                 self.snapshot.condition_type = ty;
-                self.snapshot.condition_props = default_condition_props(ty);
                 vec![Action::SelectListLine {
                     control: CTL_CONDITION_TYPE_COMBO,
                     line: ty.combo_index(),
@@ -1145,7 +1417,6 @@ impl EditorTriggersScreen {
             }
             Message::SelectEffectType(ty) => {
                 self.snapshot.effect_type = ty;
-                self.snapshot.effect_props = default_effect_props(ty);
                 self.action_category = Some(ty.label().into());
                 vec![Action::SelectListLine {
                     control: CTL_EFFECT_TYPE_COMBO,
@@ -1246,15 +1517,17 @@ impl EditorTriggersScreen {
         }
     }
 
-    /// Builds the iced element tree for the Trigger / Condition / Effect / Action sub-dialogs at `size`.
-    pub fn view<R: UiRenderer + 'static>(&self, size: Size) -> Element<'_, Message, R> {
+    /// Builds the iced element tree for the Trigger / Condition / Effect / Action sub-dialogs at `size`, matching the
+    /// original double-`scenpart.png` parchment layout (`y = 447..606` + `y = 606..768`) with `y = 0..447` 100%
+    /// transparent over the 3D world.
+    pub fn view<'a, R: UiRenderer + 'static>(&'a self, size: Size) -> Element<'a, Message, R> {
         let sx = (size.width / DESIGN.width).max(0.5);
         let sy = (size.height / DESIGN.height).max(0.5);
         let editor_skin = EditorWidgetSkin {
             font: theme::sans(iced_core::font::Weight::Normal),
-            text_size: (12.0 * sy).clamp(10.0, 18.0),
-            row_height: (23.0 * sy).clamp(18.0, 32.0),
-            indent_px: (12.0 * sx).clamp(8.0, 20.0),
+            text_size: (11.5 * sy).clamp(9.5, 16.0),
+            row_height: (20.0 * sy).clamp(16.0, 28.0),
+            indent_px: (10.0 * sx).clamp(6.0, 18.0),
             ..EditorWidgetSkin::default()
         };
 
@@ -1265,127 +1538,200 @@ impl EditorTriggersScreen {
             return Stack::new().width(Length::Fill).height(Length::Fill).push(place_rect(show_rect, btn)).into();
         }
 
-        let top_rect = scale_rect(RECT_TOP_BAR, size);
-        let work_rect = scale_rect(RECT_WORKBENCH, size);
-
-        Stack::new()
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .push(place_rect(top_rect, self.view_top_bar::<R>(sx, sy)))
-            .push(place_rect(work_rect, self.view_workbench::<R>(sx, sy, &editor_skin)))
-            .into()
-    }
-
-    fn view_top_bar<R: UiRenderer + 'static>(&self, sx: f32, sy: f32) -> Element<'_, Message, R> {
-        let bg = SkinnedPanel::new(self.assets.panel.clone(), 0.88, false, sx, sy);
-        let mut bar_items: Vec<Element<'_, Message, R>> = Vec::with_capacity(TriggerSubScreen::ALL.len() + 4);
-        bar_items.push(
-            text("TRIGGER EDITOR")
-                .font(theme::sans(iced_core::font::Weight::Bold))
-                .size((12.0 * sy).clamp(10.0, 18.0))
-                .color(theme::BUTTON_FOCUS_COLOR)
-                .into(),
-        );
-        for sub in TriggerSubScreen::ALL {
-            let active = self.snapshot.active_sub == sub;
-            let w = if sub == TriggerSubScreen::Effects { 116.0 } else { 78.0 };
-            bar_items.push(
-                container(
-                    FlatButton::new(flat_btn_skin(sy, active), sub.probe_key(), sub.label())
-                        .on_press(Message::SelectSubScreen(sub)),
-                )
-                .width(Length::Fixed(w * sx))
-                .height(Length::Fill)
-                .into(),
-            );
-        }
-        bar_items.push(Space::new().width(Length::Fill).into());
-        bar_items.push(
-            text(&self.snapshot.status_text)
-                .font(theme::sans(iced_core::font::Weight::Normal))
-                .size((11.0 * sy).clamp(9.0, 15.0))
-                .color(Color::from_rgb8(210, 220, 230))
-                .into(),
-        );
-        bar_items.push(
-            container(FlatButton::new(flat_btn_skin(sy, false), "et_btn_back", "Back").on_press(Message::BackToEditor))
-                .width(Length::Fixed(52.0 * sx))
-                .height(Length::Fill)
-                .into(),
-        );
-        bar_items.push(
-            container(
-                FlatButton::new(flat_btn_skin(sy, false), "et_btn_hide_ui", "Hide").on_press(Message::ToggleHideUi),
-            )
-            .width(Length::Fixed(48.0 * sx))
-            .height(Length::Fill)
-            .into(),
-        );
-
-        let inner = container(row(bar_items).spacing(4.0 * sx).align_y(alignment::Vertical::Center))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .padding([3.0 * sy, 8.0 * sx]);
-        Stack::with_children(vec![bg.into(), inner.into()]).width(Length::Fill).height(Length::Fill).into()
-    }
-
-    fn view_workbench<R: UiRenderer + 'static>(
-        &self,
-        sx: f32,
-        sy: f32,
-        skin: &EditorWidgetSkin,
-    ) -> Element<'_, Message, R> {
-        let bg = SkinnedPanel::new(self.assets.panel.clone(), 0.88, false, sx, sy);
-
-        // Left column (30%): Entry TreeView + Entry Toolbar (New/Dup/Del/Sort/Up/Dn/IDs)
-        let mut toolbar_btns: Vec<Element<'_, Message, R>> = Vec::with_capacity(EntryToolbarOp::ALL.len());
-        for op in EntryToolbarOp::ALL {
-            let active = op == EntryToolbarOp::ShowDebugIds && self.snapshot.show_debug_ids;
-            toolbar_btns.push(
-                container(
-                    FlatButton::new(flat_btn_skin(sy, active), op.probe_key(), op.label())
-                        .on_press(Message::EntryToolbar(op)),
-                )
-                .width(Length::Fill)
-                .height(Length::Fixed(22.0 * sy))
-                .into(),
-            );
-        }
-        let tree = TreeView::new(
-            skin.clone(),
-            "et_entry_tree",
-            &self.snapshot.entry_tree,
-            self.snapshot.selected_entry,
-            Message::TreeSelect,
-            Message::TreeToggle,
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .view::<R>();
-
-        let left_pane = column![
-            section_heading(&format!("{} List", self.snapshot.active_sub.label()), sy),
-            tree,
-            row(toolbar_btns).spacing(3.0 * sx).width(Length::Fill),
-        ]
-        .spacing(5.0 * sy)
-        .width(Length::FillPortion(3))
-        .height(Length::Fill);
-
-        // Right column (70%): Sub-screen specific editor body
-        let right_pane: Element<'_, Message, R> = match self.snapshot.active_sub {
-            TriggerSubScreen::Triggers => self.view_triggers_pane::<R>(sx, sy, skin),
-            TriggerSubScreen::Conditions => self.view_conditions_pane::<R>(sx, sy, skin),
-            TriggerSubScreen::Effects => self.view_effects_pane::<R>(sx, sy, skin),
-            TriggerSubScreen::Objects => self.view_objects_pane::<R>(sx, sy, skin),
-            TriggerSubScreen::Areas => self.view_areas_pane::<R>(sx, sy, skin),
+        let font = theme::sans(iced_core::font::Weight::Normal);
+        let text_sz = (11.0 * sy).clamp(8.5, 15.0);
+        let gold = Color::from_rgb8(245, 225, 145);
+        let place = |x: f32, y: f32, w: f32, h: f32, el: Element<'a, Message, R>| -> Element<'a, Message, R> {
+            place_rect(Rectangle { x: x * sx, y: y * sy, width: w * sx, height: h * sy }, el)
         };
 
-        let body = container(row![left_pane, right_pane].spacing(8.0 * sx).height(Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .padding([8.0 * sy, 10.0 * sx]);
-        Stack::with_children(vec![bg.into(), body.into()]).width(Length::Fill).height(Length::Fill).into()
+        let mut layers: Vec<Element<'_, Message, R>> = Vec::with_capacity(32);
+
+        // 1. Upper `scenpart.png` panel (`y = 448..610`, exact 162px tile height starting at y=448 per
+        //    `editor_trigx.rs:294`; the lower panel drawn next at `y = 606..768` cleanly covers rows 606..610).
+        layers.push(place_rect(
+            Rectangle { x: 0.0, y: 448.0 * sy, width: size.width, height: 162.0 * sy },
+            image::Image::new(self.assets.chrome.panel_bg.clone())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .content_fit(ContentFit::Fill),
+        ));
+
+        // 2. Lower `scenpart.png` panel (`y = 606..768`)
+        layers.push(place_rect(
+            scale_rect(RECT_BOTTOM_PANEL, size),
+            image::Image::new(self.assets.chrome.panel_bg.clone())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .content_fit(ContentFit::Fill),
+        ));
+
+        // 3. Five trigger sub-tab buttons (`Trigger`, `Condition`, `Effect`, `Object`, `Area`) at exact
+        //    `editor_trigx.rs:1482-1485` coords (`left = k * 60 + 4, y = 458..477`, 58x20, bg 0.4)
+        for (i, sub) in TriggerSubScreen::ALL.into_iter().enumerate() {
+            let active = self.snapshot.active_sub == sub;
+            let skin = FlatButtonSkin {
+                background: Color::from_rgba(0.0, 0.0, 0.0, 0.40),
+                pressed_background: Color::from_rgba(0.0, 0.0, 0.0, 0.65),
+                border_color: if active { Color::from_rgba(0.75, 0.75, 0.75, 0.65) } else { Color::TRANSPARENT },
+                font,
+                text_size: text_sz,
+                text_color: gold,
+                focus_color: theme::BUTTON_FOCUS_COLOR,
+            };
+            layers.push(place(
+                4.0 + i as f32 * 60.0,
+                458.0,
+                58.0,
+                20.0,
+                FlatButton::new(skin, sub.probe_key(), self.snapshot.tab_labels[i].as_str())
+                    .on_press(Message::SelectSubScreen(sub))
+                    .into(),
+            ));
+        }
+
+        // 4. Entry list box (`editor_tscreen.rs:158`: x = 4..304, y = 480..585)
+        let entry_box: Element<'_, Message, R> = if self.snapshot.has_live_entries {
+            TreeView::new(
+                editor_skin.clone(),
+                "et_entry_tree",
+                &self.snapshot.entry_tree,
+                self.snapshot.selected_entry,
+                Message::TreeSelect,
+                Message::TreeToggle,
+            )
+            .view::<R>()
+        } else {
+            ProbeWrap::new(
+                "et_entry_tree",
+                "Entries",
+                container(Space::new().width(Length::Fill).height(Length::Fill))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(|_| container::Style {
+                        background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.40))),
+                        border: Border {
+                            color: Color::from_rgba(0.75, 0.75, 0.75, 0.65),
+                            width: 1.0,
+                            radius: 0.0.into(),
+                        },
+                        ..container::Style::default()
+                    }),
+            )
+            .into()
+        };
+        layers.push(place(4.0, 480.0, 300.0, 105.0, entry_box));
+
+        // 4b. Side buttons right of the entry list (`editor_tscreen.rs:183-194`, `editor_shells.rs:536-548`:
+        //     priority up, priority down, debug IDs checkbox at x = 305, y = 500/520/540, 20x19)
+        let up_btn = button(
+            image::Image::new(self.assets.chrome.scroll_up.clone())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .content_fit(ContentFit::Fill),
+        )
+        .padding(0)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_, _| button::Style { background: None, border: Border::default(), ..button::Style::default() })
+        .on_press(Message::EntryToolbar(EntryToolbarOp::PriorityUp));
+        layers.push(place(305.0, 500.0, 20.0, 19.0, ProbeWrap::new("et_btn_up", "Up", up_btn).into()));
+
+        let down_btn = button(
+            image::Image::new(self.assets.chrome.scroll_down.clone())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .content_fit(ContentFit::Fill),
+        )
+        .padding(0)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_, _| button::Style { background: None, border: Border::default(), ..button::Style::default() })
+        .on_press(Message::EntryToolbar(EntryToolbarOp::PriorityDown));
+        layers.push(place(305.0, 520.0, 20.0, 19.0, ProbeWrap::new("et_btn_down", "Down", down_btn).into()));
+
+        let ids_icon = if self.snapshot.show_debug_ids {
+            &self.assets.chrome.controls.checkbox.checked
+        } else {
+            &self.assets.chrome.controls.checkbox.unchecked
+        };
+        let ids_btn = button(
+            image::Image::new(ids_icon.clone()).width(Length::Fill).height(Length::Fill).content_fit(ContentFit::Fill),
+        )
+        .padding(0)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_, _| button::Style { background: None, border: Border::default(), ..button::Style::default() })
+        .on_press(Message::EntryToolbar(EntryToolbarOp::ShowDebugIds));
+        layers.push(place(305.0, 540.0, 20.0, 19.0, ProbeWrap::new("et_chk_debug_ids", "Show IDs", ids_btn).into()));
+
+        // 5. `New` button (`editor_tscreen.rs:132`: x = 4..94, y = 586..606, 90x20)
+        let new_skin = FlatButtonSkin {
+            background: Color::from_rgba(0.0, 0.0, 0.0, 0.40),
+            pressed_background: Color::from_rgba(0.0, 0.0, 0.0, 0.70),
+            border_color: Color::from_rgba(0.65, 0.65, 0.65, 0.6),
+            font,
+            text_size: text_sz,
+            text_color: gold,
+            focus_color: theme::BUTTON_FOCUS_COLOR,
+        };
+        layers.push(place(
+            4.0,
+            586.0,
+            90.0,
+            20.0,
+            FlatButton::new(new_skin, "et_btn_new", self.snapshot.new_label.as_str())
+                .on_press(Message::EntryToolbar(EntryToolbarOp::New))
+                .into(),
+        ));
+
+        // 6. Right-side detail editor (only shown when entries exist, matching toolkit blank parchment on empty scenario)
+        if self.snapshot.has_live_entries {
+            let detail: Element<'a, Message, R> = match self.snapshot.active_sub {
+                TriggerSubScreen::Triggers => self.view_triggers_pane::<R>(sx, sy, &editor_skin),
+                TriggerSubScreen::Conditions => self.view_conditions_pane::<R>(sx, sy, &editor_skin),
+                TriggerSubScreen::Effects => self.view_effects_pane::<R>(sx, sy, &editor_skin),
+                TriggerSubScreen::Objects => self.view_objects_pane::<R>(sx, sy, &editor_skin),
+                TriggerSubScreen::Areas => self.view_areas_pane::<R>(sx, sy, &editor_skin),
+            };
+            layers.push(place(328.0, 454.0, 688.0, 148.0, detail));
+        }
+
+        // 7. Bottom-left 7 tab icons + Civ Builder + bottom-right 6 toolbar icons (`se buttons.png`)
+        layers.extend(scenario_editor::view_editor_icon_strip::<Message, R>(
+            &self.assets.chrome,
+            sx,
+            sy,
+            Some(4),
+            Message::SwitchFormTab,
+            Message::BackToEditor,
+            |act| match act {
+                ToolbarAction::MenuExit => Message::BackToEditor,
+                _ => Message::BackToEditor,
+            },
+        ));
+
+        // 8. Bottom-right minimap (`854.16..1024, 598.16..768`) + Hide-UI corner checkbox (`850, 718, 18x18`)
+        layers.push(scenario_editor::view_editor_minimap::<Message, R>(size, self.active_minimap()));
+        let hide_ui_icon = if self.snapshot.ui_hidden {
+            &self.assets.chrome.controls.checkbox.unchecked
+        } else {
+            &self.assets.chrome.controls.checkbox.checked
+        };
+        let hide_ui_btn = button(
+            image::Image::new(hide_ui_icon.clone())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .content_fit(ContentFit::Fill),
+        )
+        .padding(0)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_, _| button::Style { background: None, border: Border::default(), ..button::Style::default() })
+        .on_press(Message::ToggleHideUi);
+        layers.push(place(851.0, 719.0, 16.0, 16.0, ProbeWrap::new("et_chk_hide_ui", "Hide UI", hide_ui_btn).into()));
+
+        Stack::with_children(layers).width(Length::Fill).height(Length::Fill).into()
     }
 
     fn view_triggers_pane<R: UiRenderer + 'static>(
@@ -1544,8 +1890,17 @@ impl EditorTriggersScreen {
         }
 
         let statement = container(
-            column![cond_header, column(cond_slots).spacing(3.0 * sy), eff_header, column(eff_slots).spacing(3.0 * sy)]
+            iced_widget::scrollable(
+                column![
+                    cond_header,
+                    column(cond_slots).spacing(3.0 * sy),
+                    eff_header,
+                    column(eff_slots).spacing(3.0 * sy),
+                ]
                 .spacing(4.0 * sy),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill),
         )
         .width(Length::Fill)
         .height(Length::FillPortion(5))
@@ -1681,7 +2036,7 @@ impl EditorTriggersScreen {
                 FlatButton::new(
                     flat_btn_skin(sy, self.snapshot.object_select_on_map),
                     "et_obj_mode_map",
-                    "Select on Map",
+                    self.snapshot.object_mode_labels[0].as_str(),
                 )
                 .on_press(Message::SetObjectSelectOnMap(true)),
             )
@@ -1691,7 +2046,7 @@ impl EditorTriggersScreen {
                 FlatButton::new(
                     flat_btn_skin(sy, !self.snapshot.object_select_on_map),
                     "et_obj_mode_spec",
-                    "Object Specification",
+                    self.snapshot.object_mode_labels[1].as_str(),
                 )
                 .on_press(Message::SetObjectSelectOnMap(false)),
             )
@@ -1762,7 +2117,7 @@ impl EditorTriggersScreen {
                 FlatButton::new(
                     flat_btn_skin(sy, self.snapshot.area_is_rectangle),
                     "et_area_mode_rect",
-                    "Rectangular Area",
+                    self.snapshot.area_mode_labels[0].as_str(),
                 )
                 .on_press(Message::SetAreaMode(true)),
             )
@@ -1772,7 +2127,7 @@ impl EditorTriggersScreen {
                 FlatButton::new(
                     flat_btn_skin(sy, !self.snapshot.area_is_rectangle),
                     "et_area_mode_town",
-                    "Town Tile Anchor",
+                    self.snapshot.area_mode_labels[1].as_str(),
                 )
                 .on_press(Message::SetAreaMode(false)),
             )
@@ -1780,8 +2135,12 @@ impl EditorTriggersScreen {
             .height(Length::Fixed(22.0 * sy)),
             Space::new().width(Length::Fill),
             container(
-                FlatButton::new(flat_btn_skin(sy, false), "et_area_center_cam", "Center Camera")
-                    .on_press(Message::CenterCameraOnArea),
+                FlatButton::new(
+                    flat_btn_skin(sy, false),
+                    "et_area_center_cam",
+                    self.snapshot.area_center_label.as_str()
+                )
+                .on_press(Message::CenterCameraOnArea),
             )
             .width(Length::Fixed(120.0 * sx))
             .height(Length::Fixed(22.0 * sy)),

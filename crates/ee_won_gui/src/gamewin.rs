@@ -724,7 +724,7 @@ pub(crate) unsafe fn ee_won_wm_bind(
     if has_plat {
         // the manager's thread (its constructor's: `WindowManager::mThreadId`)
         // SAFETY: no arguments
-        UI_THREAD.store(unsafe { crate::gamehost::plat::PlatCurrentThreadId() }, std::sync::atomic::Ordering::Relaxed);
+        UI_THREAD.store(crate::gamehost::plat::current_thread_id(), std::sync::atomic::Ordering::Relaxed);
     }
     if let Ok(mut g) = IMAGE_HOST.write() {
         *g = Some(images);
@@ -828,7 +828,7 @@ pub(crate) fn plat_manager_of(window: isize) -> Option<Option<PlatWmRef>> {
 /// (the manager's), else posted there as a call event with the loop signalled; dropped without a manager.
 pub fn run_on_window_thread(call: Box<dyn FnOnce() + Send>) {
     // SAFETY: no arguments
-    let me = unsafe { crate::gamehost::plat::PlatCurrentThreadId() };
+    let me = crate::gamehost::plat::current_thread_id();
     if me == UI_THREAD.load(std::sync::atomic::Ordering::Relaxed) {
         call();
         return;
@@ -1226,12 +1226,11 @@ pub(crate) fn plat_wm_op(op: EeWonPlatWmOp, window: isize, b: isize, c: isize, d
         // platform's calls)
         O::IsUiThread if manager().is_some() => {
             // SAFETY: no arguments
-            let me = unsafe { plat::PlatCurrentThreadId() };
+            let me = plat::current_thread_id();
             return Some(isize::from(me == UI_THREAD.load(std::sync::atomic::Ordering::Relaxed)));
         }
         O::ClosePopup => return parts(window).and_then(|_| wm(EeWonWmCall::EndPopup, 0, 0)).map(z),
-        // SAFETY: no arguments
-        O::Modifiers if manager().is_some() => return Some(unsafe { plat::PlatModifiers() } as isize),
+        O::Modifiers if manager().is_some() => return Some(plat::PlatModifiers() as isize),
         // SAFETY: `window` the live platform window, `b` two ints (the op's contract)
         O::ClientSize if manager().is_some() => {
             unsafe { plat::PlatWindowGetClientSize(window as *mut _, b as *mut i32, (b as *mut i32).add(1)) };

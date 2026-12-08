@@ -2080,7 +2080,7 @@ pub fn sed_direct(op: EeSimDriverSed, p: usize, a: &[i64; 6], f: &[f32; 4], s: O
                 // SAFETY: p is a live EEUIFScenarioEditor*
                 let id = {
                     crate::sim_driver::sed_host::ee_screens_sefm_selected(
-                        (*(cptr::<SeEditorForm>(p))).rust,
+                        (*(cptr::<SeEditorForm>(p))).rust as usize,
                         a[0] as u32 as isize,
                     )
                 };
@@ -2108,11 +2108,13 @@ pub fn sed_direct(op: EeSimDriverSed, p: usize, a: &[i64; 6], f: &[f32; 4], s: O
                 {
                     let non_empty = i32::from(w.length() > 0);
                     crate::sim_driver::sed_host::ee_screens_sefm_call(
-                        (*(cptr::<SeEditorForm>(p))).rust,
-                        crate::screens::editor_form::EE_SCREENS_SEFM_SET_LOAD_TEXT,
-                        non_empty,
-                        core::ptr::from_mut(&mut w).cast::<c_void>(),
-                        core::ptr::null(),
+                        (*(cptr::<SeEditorForm>(p))).rust as usize,
+                        (
+                            crate::screens::editor_form::EE_SCREENS_SEFM_SET_LOAD_TEXT,
+                            non_empty,
+                            core::ptr::from_mut(&mut w) as usize,
+                        ),
+                        None,
                     );
                     w.free();
                 }

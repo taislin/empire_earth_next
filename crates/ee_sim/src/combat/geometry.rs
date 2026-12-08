@@ -525,10 +525,7 @@ mod tests {
         use crate::combat::capture::{replay, tag, Record};
         let w = weapon(EE_COMBAT_WEAPON_KIND_POINT);
         let mut p: Vec<u8> = 3i32.to_le_bytes().to_vec();
-        // SAFETY: a plain record of 4-byte fields
-        p.extend_from_slice(unsafe {
-            std::slice::from_raw_parts(core::ptr::from_ref(&w).cast::<u8>(), std::mem::size_of::<EeCombatWeaponIn>())
-        });
+        p.extend_from_slice(crate::combat::captured::bytes_of(&w));
         for v in [10.0f32, 22.0, 4.0] {
             p.extend_from_slice(&v.to_le_bytes());
         }
@@ -550,11 +547,7 @@ mod tests {
         p[28] = 9;
         assert_eq!(replay(&Record { tag: tag(b"CBTL"), payload: &p }), Some(Ok(false)));
         let w = weapon(EE_COMBAT_WEAPON_KIND_POINT);
-        // SAFETY: a plain record of 4-byte fields
-        let bytes = unsafe {
-            std::slice::from_raw_parts(core::ptr::from_ref(&w).cast::<u8>(), std::mem::size_of::<EeCombatWeaponIn>())
-        };
-        let mut p = bytes.to_vec();
+        let mut p = crate::combat::captured::bytes_of(&w).to_vec();
         p.extend_from_slice(&4.0f32.to_le_bytes());
         assert_eq!(replay(&Record { tag: tag(b"CBWP"), payload: &p }), Some(Ok(true)));
     }

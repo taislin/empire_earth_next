@@ -46443,3 +46443,176 @@ docs/progress/scenario-rts.md "Round 6" has the round. What cost time or would h
 - **The census and a move**: moving code between crates moves its crust counts too (`crust_untyped_fns` +11 in
   ee_sim, -17 in ee_render for the same functions); `&'static mut` matches the `static mut` pattern, so the accessors
   use a lifetime parameter as `map_mut` does.
+
+
+## WON sockets on tokio: would-block read as a hard error on Windows (fix-won-sockets, 2026-12-07)
+
+- **Symptom**: after C2.3 (67ba14f5c, first-parent via 8975360ca / 5d6ef94b8) 11 loopback tests in `ee_won_net`
+  failed on Windows with status 10100 (`PLAT_SOCK_OTHER`) where `WS_TimedOut` or success was due, and the gates'
+  LAN game stopped: the joiner joined `lantest`, the host never saw it. macOS passed.
+- **Cause**: tokio's `try_read` / `try_recv` / `try_send_to` report a socket that is not ready as
+  `io::ErrorKind::WouldBlock` made *without* an OS code. Windows' `winsock_of` used only `raw_os_error()` (a
+  Winsock call's error is a WSA code already), so these became `PLAT_SOCK_OTHER`; POSIX's mapped by kind first and
+  was right. Every would-block in WON's sockets was a hard socket error.
+- **Fix**: the kind table is `socket_shared.rs`'s `winsock_of_kind`, used by both systems; Windows takes the system
+  code when there is one, else the kind. `status_codes`' test checks kind-only errors on every system.
+- **The second fault behind it**: with the join seen, the host died at Start Game (c0000005 in
+  `session_objs::send_ping_stat`). H1b wave 2 (c52b9ae86) had replaced `sd::lobby_player_fields(player)` (the lobby
+  slot's player by index) with `opt_player_mut(player as P)`: the index taken as an address. Fixed with
+  `opt_player_mut(sd::lobby_player(player))`. Only the LAN gate reaches it, and the first bug hid it.
+- **A race found on the way**: `golden_asyncop`'s "the game's socket thread" failed about once in 24 runs under
+  load: the socket pump task held its `Arc<EeWonApiSocketThread>` until after it set `done`, so `stop(true)` returned
+  while the task still held the thread and the caller's drop did not purge (the purge ran later on a runtime
+  thread). The task now drops its reference before it signals (`done` is its own `Arc`).
+- **ICMP port-unreachable on Windows UDP**: `gamespy_loopback` failed on Windows: after `qr_shutdown` the client's
+  `recv_from` read the ICMP reply to its query as WSAECONNRESET instead of timing out. Every UDP socket the game makes
+  (tokio's in `ee_net` and `ee_won_net`) now goes through `ee_base::plat_sys::udp::ignore_port_unreachable`
+  (`SIO_UDP_CONNRESET` off; nothing to do on POSIX), and the test's client is made the same way.
+- **Still open (Windows runs)**: four iced pixel snapshots in `ee_game`; `golden_asyncop`'s "wait time below an
+  hour+1" under heavy parallel load (a millisecond passes between the add and `wait_time`); and `ee_net`
+  `tokio_host::udp_lan_query_collect_datagrams_real_time_window`, which is not the ICMP reset (its receiver never
+  sends): under machine load the responder task's 15 ms sleep ran 85-177 ms, so both datagrams land after the
+  120 ms window (7/10 passes without the UDP change, 5/10 with it, in the same loaded minute).
+- **Lesson**: an `io::Error` from an async runtime may carry only a kind; map by kind whenever `raw_os_error()` is
+  None. A platform branch that only one machine's test run covers needs the other machine's run before a merge.
+
+## The renderer R3.1: the sky pass (r1-renderer, 2026-12-07)
+
+- **The sky's description comes from the classic models' own facts, split over the frame.** The classic path
+  stores the dome's colours, the cloud layer's points and scrolled coordinates and the star boxes into GE models at
+  the terrain's `FrameStarting`, and draws them at `RenderScene` with the camera and lights of that moment. The new
+  path does the same in two steps: `ro_terrain::sky_meshes` (the same `sky_frame` / `cloud_layer` over the same
+  `EeGfxTerrainFrame`) into `FrameDesc::sky` at the frame start, `place_sky` (the frame viewport's camera at the
+  sky's rear clipping 20000, the view rectangle, the ambients at the light fade) just before the scene. A unit test
+  compares the meshes with the classic models a `LogRaster` got from the same frame.
+- **What the fixed-function emulation did to the sky, as plain data:** the vertex colours are bytes
+  (`lrintf(c * 255)`), the ambient is a byte colour (`SetAmbientColor` x intensity, `lrintf`), lit = clamp(vertex x
+  ambient) per vertex, then modulated by the texture; Direct3D 7's pixel centres shift clip x by +1/width and y by
+  -1/height (times w); depth range 1..1, LESS_EQUAL, no writes, no culling. Nothing else of GX's 160 states matters
+  to the sky.
+- **Matrices:** GE's transformations are column-vector (`m[row][column]`, `compose` = product); `to_d3d` transposes
+  them for D3D's row vectors and GX hands D3D's row-major array to WGSL, which reads it column-major: the shader
+  sees P x V x W again. The new pass computes P x (swap x camera inverse) in GE's convention and uploads it by
+  columns.
+- **A frozen frame still had clocks:** the trees' sway clock steps on the graphics thread's time since the game
+  began (map-forest differed by 4.6% between two classic runs); the freeze restarts it with the water's last step
+  time (shared by every terrain mesh the process made: the menu's, earlier games').
+- **Merging a fix the other side also fixed:** the render-unit pool's head offset was fixed twice in opposite ways
+  (here `unit_at` handing out the head; on rust the fills taking `.head`); the merge took one side's `unit_at` and
+  the other's casts and every game faulted at its first frame. After a merge that touches the same pointer
+  arithmetic from both sides, read the result as one piece, not hunk by hunk.
+
+## The renderer R3.2: the terrain pass (r1-renderer, 2026-12-07)
+
+- **Addresses compared as order are noise.** The classic plan chose a tile's base layer by the lowest `GETexture*`
+  and drew the materials in `std::map` order of those addresses. Allocation order differs between runs (threads),
+  so two runs of one build blended some tiles' layers differently (0.1-3.7% of a shot). Any port of a C++ map keyed
+  by pointers keeps this: a deterministic key (here the textures' first appearance over the texture sets) is
+  needed wherever a frame must be reproducible; it is TEST ONLY here (`EE_SIM_CAPTURE`), as the fractal seed.
+- **The classic's per-vertex results are what to match, not its states.** The terrain's look is: lit colour = the
+  colour table's entry x clamp(ambient + sum of N.L), times the fog of war's visibility, rounded to a byte
+  (`lrintf(c * 255)`: WGSL `round` is ties-to-even too); a negative layer alpha is the fog's own black at 1 - v;
+  the texture modulates colour and alpha; linear vertex fog on the camera's y, interpolated per vertex. With the
+  arithmetic shared (the classic `Light` now calls `TerrainLights`) the shots matched to a channel step.
+- **A surface without alpha ignores its file's alpha.** Some terrain PNGs carry alpha (even zero) where the terrain's
+  record says none; the classic made those surfaces `A8R8G8B8` with `mNoAlpha` and read alpha as 255. A texture the
+  new renderer loads from the same PNG must force it (`TextureLoad::opaque`, from the GE texture's surface).
+- **MIP levels: copy the classic's filter, not a box mean.** The classic levels are its bilinear filtered copy
+  rounded to even; a rounded-up mean differs by 1 on some texels. `Image::half` calls the same copy.
+- **Data that only reaches the device when a pass draws.** The chunk cache records what was uploaded; a frame whose
+  terrain pass never ran (no scene target) must forget its uploads (`PointCache::forget`), else the chunks are
+  never sent.
+- **origin/rust can fail to build on one platform**: wave 4 left `window_pump.rs` using gamecpp's `P` without an
+  import in a `cfg(windows)` function (the test build and the POSIX build did not see it). The merge fixed it in its
+  own commit.
+
+## Phase C2 complete: networking on Tokio and `PlatSocket*` deleted (c2-7-delete-sockets, 2026-12-07)
+
+- **Deleting `PlatSocket*` (`ee_base/src/plat_sys/socket*.rs`) cleanly**: once `ee_net` (C2.2), `ee_won_net`
+  sockets/threads (C2.3), GameSpy (C2.4), WON HTTP (C2.5), and the LLM client (C2.6) were on Tokio + `reqwest`,
+  the only remaining callers of `ee_base::plat_sys::socket` were 6 host/IP/adapter helpers in `tokio_host.rs` and
+  `ipaddr.rs` plus `winsock_of` in `status_codes.rs`/`socket.rs`. Extracting the host/IP/adapter helpers into a
+  small `ee_base::net_info` module and mapping `std::io::ErrorKind` directly in `status_codes.rs` let us delete
+  all 4 `plat_sys/socket*.rs` files (1,557 lines, POSIX poll thread, self-pipe, Winsock numbering) and drop
+  `socket2` from `ee_base/Cargo.toml`.
+- **Dead hostop cleanup**: deleting the custom WON HTTP engine and disk cache in C2.5 left 14 `EE_WON_HOST_*`
+  constants/handlers (`EE_WON_HOST_SOCKET_CONNECTED`, `SOCKET_KILL`, `SOCKET_STATUS`, `RECV_CR`, `FILE_STAT`,
+  `TIME`, `CACHE_ENTRY`, `ENTRY_GET`, `ENTRY_SET`, `CACHE_UPDATE`, `RECV_SKIP`, `RECV_BINARY`,
+  `RECV_MODIFY_TIME`, `HTTP_PROXY`) with no non-test callers; removing them in C2.7 keeps `hostop.rs` /
+  `hostsock.rs` / `hostnative.rs` aligned with the active op set.
+
+## The editor's Return to Editor and its game view (fix-editor-reload, 2026-12-07)
+
+- **A player id names whichever player holds the world's slot, and a reload has two.** `ReloadSavedGame` loads the
+  save into the game state while the old world is still up, then clears the world and installs the loaded players.
+  `World::stage_player` leaves an occupied slot alone, so during the load a loaded unit's `mPlayer` (a `PlayerId`)
+  resolves to the old world's player. `Init`'s `mStats = mPlayer->mUnitClassUpgrades[type]` took the old player's
+  upgrade, freed by the clear; the start of game's `LoadMedia` read a model pointer out of freed memory (pixel
+  bytes, `ee_units_gobj_model`). The original's `mPlayer` was the pointer `Init` was given: SET_STATS now takes that
+  player (`a`), not the id's. A value cached from a player during a load must come from the player object in hand,
+  not from the id (the units' `SHADOWED` and the maps' `Vec<Box<Map>>` are the same two-generations problem).
+- **A dissolved FFI seam can carry a conversion.** `ee_dx7r_clear` turned a `GERectangle` (bottom, left, right, top)
+  into the rasterizer's left, top, right, bottom, and `ee_dx7r_card_flag(.., true)` picked the second card flag
+  (dirty rectangles). Calling the methods directly dropped both: nothing in the scenario editor's view was cleared
+  or drawn (the tour still passed). Read the wrapper's body before inlining its callee.
+
+## The renderer R3.3 and R3.4: water, models; a blank game view found by the scenes (r1-renderer, 2026-12-07)
+
+- **A rendering check that counts lit pixels and colours cannot tell a drawn world from a stale picture.** After
+  59b022549 (H1b wave 4) the game view's z buffer was never cleared (the clears got a `GERectangle`'s members in
+  their own order, bottom, left, right, top, where the device takes left, top, right, bottom; `ee_dx7r_clear` had
+  converted them), so every 3D draw failed its depth test and the view kept the last 2D picture under the HUD: the
+  loading map in the tour, the cancelled civilization builder in the reference scenes. The tour's check passed
+  ("95.9% lit, 2570 colours"), both engines. The scenes caught it only because they were compared with references
+  taken before. The tour now moves the camera 8 tiles after play and requires the view to change
+  (`fixture_game.py` `view_moves`: at most 80% of the view's sampled pixels the same; a stale picture is 100%, a
+  drawn world far less). A change between two captures with the camera still is no test: a drawn Prehistoric view
+  after 120 s of play was 99.9% the same.
+- **When a rectangle crosses from a record to an array, name the order** (`rast.rs` `device_rect`, with its test).
+- **A scene shot can be begun before the camera moved** on a busy machine (WARP draws a frame for seconds): the
+  exercise takes frames until two in a row agree (`render_scenes.SETTLE_FRAMES`).
+- **The water rides on the terrain's textures.** The classic water vertices are the terrain points' visibility
+  (`UpdateFogOfWar` gives a water point its terrain point's value) at the wave's height (`TransformToCamera`), lit
+  by one colour (the mesh's water colour, white, times the light from above). The water pass reads the terrain's
+  window texture (a fourth channel: the wave) and a uniform colour; its polygons are the plan's water polygons, each
+  material's texture its frame of the animation, read at the water's scene (the animation steps at the water's
+  frame start, which may come after the terrain's).
+- **A pass ported inside a classic scene must leave the scene's other draws in place.** `render_objects::pass`
+  skipped a whole RenderScene when its pass was ported: for the water and the units that also skipped the effects'
+  queues drawn there. The water and the models are now drawn at their place inside the classic scene.
+- **Models: the classic scene keeps its decisions, the model draw is recorded.** The units' scene
+  (`gfx/ro_units.rs` `render_scene`) still sets the GE state, frames, textures, player colours and transforms per
+  unit; between `models(true)` and `models(false)` each `model_draw` walks the hierarchy as `DrawModelHierarchy`
+  (`renderer::models::model_pieces` over `ModelSource`: transforms composed, the root's LOD from its size, the
+  invisible skipped) and records pieces with the state of that moment read from GE's screen state (lighting,
+  colour source, fog, blending, depth test/write/range, alpha test, culling) into typed fields; the pass draws them
+  at `models(false)`, between the classic rings before and the placements and bars after. Meshes go up once, by a
+  key of name, sub-model path and counts.
+- **Textures without names.** A unit's materials show frames of its texture (`frame_textures`): GE textures of
+  their own that the texture manager has no name for. The new renderer names a frame `<name>@<frame>` (its file,
+  `<name>@<frame>.png`) by finding the cached texture whose frame it is; textures are found on the data path
+  (`find_texture_in_path`), not under `Data/Textures` only.
+- **Python on Windows writes CRLF** (`Path.write_text` translates newlines): an edit script turned whole files to
+  CRLF and a commit showed every line changed. Write with `newline=''` or strip the CRs before staging.
+
+## The renderer R3.5–R3.9, terrain grid/lines, and model specular (2026-12-08)
+
+- **Content-hash `MeshKey` for shared node names and dynamic meshes.** Many distinct models (e.g. maple vs spruce
+  trees) share `"Scene Root"` and identical vertex/frame/polygon counts, and selection/area rings mutate vertex
+  colours per unit. Including an FNV-1a 64-bit hash over frame-0 vertices, LOD-0 indices, center, and LOD/material
+  counts in `MeshKey` prevents silent GPU mesh collisions without ever using raw pointer addresses.
+- **Port effects by draw primitive, not by effect kind.** The ~40 effect kinds in `gfx/effect_*.rs` all emit either
+  camera/ground quad batches or 3D models. Recording quad batches (`EffectBatchKind`) and 3D models in submission
+  order into `EffectDraws` ports all ~40 kinds at once while preserving their existing state logic.
+- **Terrain overlay lines (`DrawTerrainGrid`, `DrawGridLines`, `Draw3DLine`) share one GPU state.** All three run in
+  `EEROTerrain::RenderScene` right after highlights under `depth_range(0.0, 0.0)`, `BLEND_ONE / BLEND_ZERO` (replace),
+  `ZBUFFER_TEST_ONLY`, and `COMPARE_LESS`. Depth 0.0 < depth_buffer draws them over all terrain while still clipping
+  them against the UI panels' `z = 0.0` clears. `AreaEffect` uses `STAGE_OP_TEXTURE` with point filtering and wrap
+  addressing, so textured grid-run lines use white vertex colour (`texture * 1 == texture`) and a `Nearest + Repeat`
+  sampler.
+- **D3D7 view-space specular maps directly to GE camera space.** D3D7 view space swaps GE camera Y and Z
+  (`z_d3d = y_cam`), which is an orthogonal reflection preserving dot products. Thus GX's infinite-viewer vector
+  `(0, 0, -1)` in D3D7 view space is `(0, -1, 0)` in GE camera space (`f.camera_inverse`), and `ModelPass` reproduces
+  `gx/shaders.rs` Blinn-Phong specular (`min(rgb + clamp(sacc, 0, 1), 1)` before fog) without a separate view matrix.
+- **Readback targets in `renderer::test_gpu` are `Bgra8Unorm`.** Pixel assertions in GPU unit tests read `[B, G, R, A]`
+  order, not RGBA.

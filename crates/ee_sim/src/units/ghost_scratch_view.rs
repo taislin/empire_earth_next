@@ -10,8 +10,7 @@
 #![allow(clippy::unnecessary_cast)]
 
 use std::cell::{Cell, RefCell};
-use std::ffi::CStr;
-use std::os::raw::{c_char, c_void};
+use std::os::raw::c_void;
 
 use crate::units::ghost_body::*;
 use crate::units::ghost_make::*;
@@ -44,9 +43,8 @@ thread_local! {
 /// The ghost's player's `mPlayerID` (`%ld`).
 fn player_id(ghost: u64) -> i32 {
     // the record is the ghost's first base, at offset 0 (units round 19: no vtable)
-    let fields = ghost as usize as *const EeUnitsGhostFields;
-    // SAFETY: the live ghost's record
-    let player = unsafe { (*fields).mPlayer as usize as u64 };
+    let player =
+        crate::world::view::Record::<EeUnitsGhostFields>::at_offset(ghost as usize, 0).get().mPlayer as usize as u64;
     crate::units::host_fwd::player_id_of(player) as i32
 }
 
@@ -154,82 +152,79 @@ pub(crate) fn ghost_scratch_view(op: i32, ghost: u64, a: u64, b: i64, c: i64) ->
         _ => {}
     }
 
-    // SAFETY: live ghost transformation / live handles passed by the host
-    unsafe {
-        let t = || &mut *transform(ghost);
-        Some(match op {
-            EE_UNITS_GHOST_POSITION_FROM_TRANSFORM => {
-                let m = &t().m;
-                FILL.set([m[0][3], m[1][3], m[2][3]]);
-                0
-            }
-            EE_UNITS_GHOST_SET_YAW => {
-                t().set_orientation(ee_base::math::transform::RotationOrder::Ypr, fl(b), 0.0, 0.0);
-                0
-            }
-            EE_UNITS_GHOST_SET_POSITION => {
-                let [x, y, z] = POSITION.get();
-                let m = &mut t().m;
-                (m[0][3], m[1][3], m[2][3]) = (x, y, z);
-                0
-            }
-            EE_UNITS_GHOST_SET_POSITION_XYZ => {
-                let m = &mut t().m;
-                (m[0][3], m[1][3], m[2][3]) = (fl(b), fl(c), fl(a as i64));
-                0
-            }
-            EE_UNITS_GHOST_SET_X | EE_UNITS_GHOST_SET_Y | EE_UNITS_GHOST_SET_Z => {
-                let row = match op {
-                    EE_UNITS_GHOST_SET_X => 0,
-                    EE_UNITS_GHOST_SET_Y => 1,
-                    _ => 2,
-                };
-                t().m[row][3] = fl(b);
-                0
-            }
-            EE_UNITS_GHOST_M_LOAD_CLASS_MEDIA => {
-                crate::units::player_rest::game::ee_units_player_rest(
-                    a as usize as *mut c_void,
-                    crate::units::player_rest::EE_UNITS_PLAYER_REST_MEDIA_CHECK,
-                    b as i32 as i64 as u64,
-                    0,
-                    0,
-                );
-                0
-            }
-            EE_UNITS_GHOST_WALL_PIECE_PART => {
-                let mut flag = PIECE.get();
-                let part = crate::units::ucb_release::game::ee_units_ucb_wall_piece_part(b as i32, &mut flag);
-                PIECE.set(flag);
-                i64::from(part)
-            }
-            EE_UNITS_GHOST_SCRATCH_TRANSFORM_GET => {
-                TRANSFORM.set(*transform(ghost));
-                0
-            }
-            EE_UNITS_GHOST_SCRATCH_TRANSFORM_SET => {
-                *transform(ghost) = TRANSFORM.get();
-                0
-            }
-            EE_UNITS_GHOST_ORIENT_WALL => {
-                let set = crate::units::uu_ffi::orient_wall_piece(&mut *transform(ghost), b as i32 as i32);
-                more(EE_UNITS_GHOST_M_DO_SET_ANIMATION, ghost, set as i64)
-            }
-            EE_UNITS_GHOST_M_CHECKSUM_CLASS_TEXT => {
-                let name = host(EE_UNITS_GHOST_M_CLASS_NAME, ghost, a, b, c) as usize as *const c_char;
-                let mut text = b"The Object Type was ".to_vec();
-                text.extend_from_slice(CStr::from_ptr(name).to_bytes());
-                TEXT.set(text);
-                0
-            }
-            EE_UNITS_GHOST_M_CHECKSUM_ADD => {
-                let set = *(a as usize as *const *mut EeErrorChecksum);
-                #[allow(clippy::unnecessary_cast)] // the original's `(long)` into an `unsigned long`, kept in 32 bits
-                let value = b as i32 as u32 as u32;
-                TEXT.with_borrow(|t| (*set).add(t, value));
-                0
-            }
-            _ => return None,
-        })
-    }
+    let t = || crate::world::unit_arrays::mut_at::<GeTransformation>(transform(ghost) as usize);
+    Some(match op {
+        EE_UNITS_GHOST_POSITION_FROM_TRANSFORM => {
+            let m = &t().m;
+            FILL.set([m[0][3], m[1][3], m[2][3]]);
+            0
+        }
+        EE_UNITS_GHOST_SET_YAW => {
+            t().set_orientation(ee_base::math::transform::RotationOrder::Ypr, fl(b), 0.0, 0.0);
+            0
+        }
+        EE_UNITS_GHOST_SET_POSITION => {
+            let [x, y, z] = POSITION.get();
+            let m = &mut t().m;
+            (m[0][3], m[1][3], m[2][3]) = (x, y, z);
+            0
+        }
+        EE_UNITS_GHOST_SET_POSITION_XYZ => {
+            let m = &mut t().m;
+            (m[0][3], m[1][3], m[2][3]) = (fl(b), fl(c), fl(a as i64));
+            0
+        }
+        EE_UNITS_GHOST_SET_X | EE_UNITS_GHOST_SET_Y | EE_UNITS_GHOST_SET_Z => {
+            let row = match op {
+                EE_UNITS_GHOST_SET_X => 0,
+                EE_UNITS_GHOST_SET_Y => 1,
+                _ => 2,
+            };
+            t().m[row][3] = fl(b);
+            0
+        }
+        EE_UNITS_GHOST_M_LOAD_CLASS_MEDIA => {
+            crate::units::player_rest::game::ee_units_player_rest(
+                a as usize as *mut c_void,
+                crate::units::player_rest::EE_UNITS_PLAYER_REST_MEDIA_CHECK,
+                b as i32 as i64 as u64,
+                0,
+                0,
+            );
+            0
+        }
+        EE_UNITS_GHOST_WALL_PIECE_PART => {
+            let mut flag = PIECE.get();
+            let part = crate::units::ucb_release::game::ee_units_ucb_wall_piece_part(b as i32, &mut flag);
+            PIECE.set(flag);
+            i64::from(part)
+        }
+        EE_UNITS_GHOST_SCRATCH_TRANSFORM_GET => {
+            TRANSFORM.set(*t());
+            0
+        }
+        EE_UNITS_GHOST_SCRATCH_TRANSFORM_SET => {
+            *t() = TRANSFORM.get();
+            0
+        }
+        EE_UNITS_GHOST_ORIENT_WALL => {
+            let set = crate::units::uu_ffi::orient_wall_piece(t(), b as i32 as i32);
+            more(EE_UNITS_GHOST_M_DO_SET_ANIMATION, ghost, set as i64)
+        }
+        EE_UNITS_GHOST_M_CHECKSUM_CLASS_TEXT => {
+            let name = host(EE_UNITS_GHOST_M_CLASS_NAME, ghost, a, b, c) as usize;
+            let mut text = b"The Object Type was ".to_vec();
+            text.extend_from_slice(&crate::world::unit_arrays::cstr_bytes_at(name));
+            TEXT.set(text);
+            0
+        }
+        EE_UNITS_GHOST_M_CHECKSUM_ADD => {
+            let set = *crate::world::unit_arrays::ref_at::<*mut EeErrorChecksum>(a as usize);
+            #[allow(clippy::unnecessary_cast)] // the original's `(long)` into an `unsigned long`, kept in 32 bits
+            let value = b as i32 as u32 as u32;
+            TEXT.with_borrow(|t| crate::world::unit_arrays::mut_at::<EeErrorChecksum>(set as usize).add(t, value));
+            0
+        }
+        _ => return None,
+    })
 }

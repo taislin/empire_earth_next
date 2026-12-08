@@ -12,7 +12,7 @@
 // `c_ulong` is `u32` here but `u64` on LP64: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::ge::terrain_volume::tile_rows_in_volume_rows;
 use crate::ge::texture::texture_set_slot;
@@ -46,6 +46,45 @@ pub struct GeVisibleInput<'a> {
     pub water_texture_indices: &'a [u32],
     /// `GETM_VISIBLE_POINTS`: the side of the visible point arrays.
     pub side: u32,
+    /// How textures are ordered where the original compared their addresses (a tile's base layer, the material
+    /// map's draw order).
+    pub order: TextureOrder<'a>,
+}
+
+/// How the plan orders textures where the original compared `GETexture*` addresses: the base layer of a tile is
+/// the lowest, and the material map (the draw order) runs from the lowest up.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum TextureOrder<'a> {
+    /// by address, as the original (allocation order: it can differ between two runs of one build)
+    #[default]
+    Address,
+    /// TEST ONLY (the reference scenes, `EE_SIM_CAPTURE` set, as the colour fractal's seed): by rank, the order of
+    /// first appearance over the texture sets (id order, slot order) then the space cliffs' ([`texture_ranks`])
+    Ranked(&'a HashMap<usize, u32>),
+}
+
+impl TextureOrder<'_> {
+    /// The key a texture is compared by (no texture, 0, is the lowest in both orders).
+    pub fn key(self, texture: usize) -> u64 {
+        match self {
+            TextureOrder::Address => texture as u64,
+            TextureOrder::Ranked(_) if texture == 0 => 0,
+            TextureOrder::Ranked(ranks) => ranks.get(&texture).map_or(u64::MAX, |&r| u64::from(r) + 1),
+        }
+    }
+}
+
+/// The textures' ranks for [`TextureOrder::Ranked`]: each texture's first appearance over the sets (id order, then
+/// their slots in order) and then the space cliff textures, from 0.
+pub fn texture_ranks(sets: &[GeTextureSetView<'_>], cliffs: &[usize]) -> HashMap<usize, u32> {
+    let mut ranks = HashMap::new();
+    for &texture in sets.iter().flat_map(|s| s.textures.iter()).chain(cliffs) {
+        if texture != 0 {
+            let next = ranks.len() as u32;
+            ranks.entry(texture).or_insert(next);
+        }
+    }
+    ranks
 }
 
 /// A polygon corner: a render vertex of the terrain array (`kind` 0, `[a][b]`), of the water array (1), a skirt
@@ -80,6 +119,7 @@ pub struct VisiblePlan {
     pub num_visible_tiles: u32,
     pub visible_poly_count: u32,
     /// `side * side` flags each, `[a][b]` at `a * side + b`.
+    pub side: usize,
     pub terrain_visible: Vec<u8>,
     pub water_visible: Vec<u8>,
     /// The terrain materials' textures (0 for the untextured first one); a material's index is its position.
@@ -93,6 +133,16 @@ pub struct VisiblePlan {
     pub cliff_points: Vec<Ge3DPoint>,
     /// Per cliff vertex, the terrain render vertex (`[a][b]`) whose visibility it follows.
     pub cliff_links: Vec<u32>,
+}
+
+impl VisiblePlan {
+    /// Whether terrain point `(x, y)` (in map coordinates) is marked visible in this plan.
+    pub fn is_point_visible(&self, x: u32, y: u32) -> bool {
+        let a = x.wrapping_sub(self.bottom_left_x) as usize;
+        let b = y.wrapping_sub(self.bottom_left_y) as usize;
+        let side = self.side;
+        a < side && b < side && self.terrain_visible[a * side + b] != 0
+    }
 }
 
 /// `GETerrainMesh::mTerrainPolygons`' and `mWaterPolygons`' sizes.
@@ -706,6 +756,7 @@ pub fn update_visible_terrain(input: &GeVisibleInput<'_>, viewport: &GeViewport,
     let water_indices = input.water_texture_indices;
     let mesh = Mesh { input, sets, water_indices };
     let mut plan = VisiblePlan {
+        side,
         terrain_visible: vec![0; side * side],
         water_visible: vec![0; side * side],
         ..VisiblePlan::default()
@@ -826,7 +877,8 @@ pub fn update_visible_terrain(input: &GeVisibleInput<'_>, viewport: &GeViewport,
                         if layers[layer].texture_set_id as u32 != u32::MAX {
                             layers[layer].texture = b.mesh.set_texture(layers[layer].texture_set_id, x, y);
                         }
-                        if best == -1 || layers[layer].texture < layers[best as usize].texture {
+                        let order = input.order;
+                        if best == -1 || order.key(layers[layer].texture) < order.key(layers[best as usize].texture) {
                             best = layer as i32;
                         }
                     }
@@ -966,6 +1018,7 @@ mod tests {
             space_cliff_textures: &[],
             water_texture_indices: &[],
             side: 257,
+            order: TextureOrder::Address,
         };
         let m = Mesh { input: &input, sets: &[], water_indices: &[] };
         let mut t = EdgeTrack::default();
@@ -999,6 +1052,7 @@ mod tests {
             space_cliff_textures: &[],
             water_texture_indices: &[],
             side: 257,
+            order: TextureOrder::Address,
         };
         let textures: [usize; 6] = [11, 12, 13, 21, 22, 23];
         // slot 0 is NULL in the C++ vector (an empty view), slot 1 a 2 x 3 set covering 4 tiles a texture
@@ -1010,6 +1064,28 @@ mod tests {
         assert_eq!(m.set_texture(0, 5, 13), 0);
         assert_eq!(m.set_texture(1, 5, 13), 21);
         assert_eq!(m.set_texture(2, 5, 13), 0);
+    }
+
+    #[test]
+    fn ranks_follow_the_sets_then_the_cliffs_whatever_the_addresses() {
+        // the second set's textures were allocated first (lower addresses), and one is shared with the first set
+        let first: [usize; 2] = [0x9000, 0x200];
+        let second: [usize; 3] = [0x100, 0x9000, 0];
+        let sets = [
+            GeTextureSetView { textures: &first, width: 1, height: 2, coverage: 1 },
+            GeTextureSetView { textures: &second, width: 1, height: 3, coverage: 1 },
+        ];
+        let ranks = texture_ranks(&sets, &[0x50, 0x200]);
+        assert_eq!(ranks.len(), 4);
+        assert_eq!((ranks[&0x9000], ranks[&0x200], ranks[&0x100], ranks[&0x50]), (0, 1, 2, 3));
+        let ranked = TextureOrder::Ranked(&ranks);
+        // by rank the first set's first texture is the lowest; by address the second set's
+        assert!(ranked.key(0x9000) < ranked.key(0x100));
+        assert!(TextureOrder::Address.key(0x100) < TextureOrder::Address.key(0x9000));
+        // no texture is the lowest in both; a texture of no set the highest by rank
+        assert_eq!(ranked.key(0), 0);
+        assert_eq!(TextureOrder::Address.key(0), 0);
+        assert_eq!(ranked.key(0x7777), u64::MAX);
     }
 
     use ee_base::math::types::GeRectangle;

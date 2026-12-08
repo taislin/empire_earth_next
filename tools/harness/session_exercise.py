@@ -203,8 +203,27 @@ def frame_regions(pixels):
     return dict(width=w,height=H,view=measure(VIEW_REGION),minimap=measure(MINIMAP_REGION))
 
 
+def view_unchanged_share(pixels,before):
+    """The share of the game view's pixels (sampled every 4th row and column) within 8 per channel of the same pixel
+    of an earlier frame `before` (0 when the frames differ in size): how much of the view stayed as it was."""
+    def layout(d):
+        off=struct.unpack_from('<I',d,10)[0];w,h=struct.unpack_from('<ii',d,18);b=struct.unpack_from('<H',d,28)[0]//8
+        return off,w,h,b,(w*b+3)&~3
+    (o1,w,h,b1,s1),(o2,w2,h2,b2,s2)=layout(pixels),layout(before)
+    if (w,h)!=(w2,h2) or b1 not in (3,4) or b2 not in (3,4):return 0.0
+    H=abs(h);x0,y0,x1,y1=int(VIEW_REGION[0]*w),int(VIEW_REGION[1]*H),int(VIEW_REGION[2]*w),int(VIEW_REGION[3]*H)
+    n=same=0
+    for y in range(y0,y1,4):
+        r=(H-1-y) if h>0 else y
+        for x in range(x0,x1,4):
+            p=pixels[o1+r*s1+x*b1:o1+r*s1+x*b1+3];q=before[o2+r*s2+x*b2:o2+r*s2+x*b2+3];n+=1
+            if all(abs(p[i]-q[i])<=8 for i in range(3)):same+=1
+    return same/n if n else 0.0
+
+
 def check_rendering(pixels,label,minimap):
-    """Fails the session when the game view is black or uniform (and, after play, when the mini map shows no terrain)."""
+    """Fails the session when the game view is black or uniform (and, after play, when the mini map shows no terrain).
+    A view that keeps an old picture passes here: fixture_game.py's view_moves checks that the view follows the camera."""
     found=frame_regions(pixels);view=found['view'];problems=[]
     if view['lit']<VIEW_MIN_LIT or view['colours']<VIEW_MIN_COLOURS:
         problems.append(f"game view black or uniform: {view['lit']:.1%} lit (need {VIEW_MIN_LIT:.0%}), "

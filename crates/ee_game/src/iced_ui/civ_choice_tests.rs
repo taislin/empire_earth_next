@@ -136,13 +136,7 @@ fn hidden_cancel_omits_cancel_from_probe() {
 // ---- Level 3: Pixels
 
 fn check(ui: &mut Simulator<'_, Message, Theme, Cpu>, name: &str) -> String {
-    let path = format!("{}/snapshots/{name}", env!("CARGO_MANIFEST_DIR"));
-    let snapshot = ui.snapshot(&Theme::Dark).expect("a snapshot");
-    assert!(
-        snapshot.matches_hash(&path).expect("the golden"),
-        "{name}: the pixels changed (snapshots/{name}-tiny-skia.sha256)"
-    );
-    std::fs::read_to_string(format!("{path}-tiny-skia.sha256")).expect("the golden")
+    crate::iced_ui::golden::check(ui, name)
 }
 
 #[test]
@@ -161,4 +155,19 @@ fn pixels_default_and_with_cancel_loading() {
         check(&mut ui, "civ_choice_cancel_loading")
     };
     assert_ne!(default, with_cancel, "different selection, cancel button and loading text should change pixels");
+}
+
+#[test]
+fn emitted_events_are_valid_toolkit_civ_choice_events() {
+    use crate::screens::civ_choice::is_civ_choice_event;
+    let mut s = CivChoiceScreen::new(Assets::synthetic(), sample_snapshot(Some(0), true));
+    assert!(is_civ_choice_event(EVENT_SELECT));
+    assert!(matches!(s.update(Message::Ok), Some(Action::Event(ev)) if is_civ_choice_event(ev)));
+    assert!(matches!(s.update(Message::Cancel), Some(Action::Event(ev)) if is_civ_choice_event(ev)));
+}
+
+#[test]
+fn layout_fits_viewport_at_800x600_and_1920x1080() {
+    let s = CivChoiceScreen::new(Assets::synthetic(), sample_snapshot(Some(0), false));
+    crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080("civ_choice", |size| s.view::<Cpu>(size));
 }

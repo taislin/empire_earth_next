@@ -1014,9 +1014,11 @@ impl<B: Backend, P: Platform> Gx<B, P> {
     /// target and its depth buffer (the target of the frame's 3D draws) after GX's own work is submitted, so that
     /// GX's later draws load what the pass drew. False when no scene was drawn yet.
     pub fn draw_into_frame(&mut self, draw: &mut dyn FnMut(&crate::renderer::FrameTargets<'_>)) -> bool {
-        let Some(target) = self.scene_target else { return false };
+        let Some(target) = self.scene_target.or(self.last_present_source) else { return false };
         if self.surfaces.get(target).is_none_or(Option::is_none) {
-            self.scene_target = None;
+            if self.scene_target == Some(target) {
+                self.scene_target = None;
+            }
             return false;
         }
         self.for_gpu_write(target);

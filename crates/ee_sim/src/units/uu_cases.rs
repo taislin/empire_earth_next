@@ -15,8 +15,7 @@ use crate::world::unit_class_fields::EeUnitsUnitClassFields;
 
 /// The record at `object + offset`.
 fn rec<'a, T>(object: usize, offset: u64) -> &'a mut T {
-    // SAFETY: a live object's record (the C++ statement dereferenced the object; the handles are its pointers)
-    unsafe { &mut *std::ptr::with_exposed_provenance_mut::<T>(object + offset as usize) }
+    crate::world::unit_arrays::mut_at(object + offset as usize)
 }
 
 /// A unit class's record (`c` a `UnitClass` handle).
@@ -290,24 +289,15 @@ pub(crate) fn spot(which: i32, unit: u64) -> Option<i32> {
 pub(crate) mod calls {
     use std::os::raw::c_void;
 
-    use super::{with_unit, with_unit_mut};
+    use super::with_unit_mut;
     use crate::units::cu_body::game::ee_units_cu_body;
     use crate::units::cu_small::game::ee_units_cu_small;
     use crate::units::dm_body::game::ee_units_dm_body;
-    use crate::units::eu_body::game::ee_units_eu_nearest_footprint_tile;
-    use crate::units::ucp_people::game::ee_units_ucp_can_convert;
     use crate::units::uu_body::game::ee_units_ub_body;
-    use crate::units::uu_fill::game::{ee_units_lf_attach_point, ee_units_lf_ballistic_pitch};
-
-    use crate::units::uu_line::game::ee_units_lf_line_blocked;
     use crate::units::uu_search::game::ee_units_sr_search_along_list;
 
     fn p(handle: u64) -> *mut c_void {
         std::ptr::with_exposed_provenance_mut(handle as usize)
-    }
-
-    fn ptr_ref<T>(addr: u64) -> *const T {
-        std::ptr::with_exposed_provenance(addr as usize)
     }
 
     fn ptr_mut<T>(addr: u64) -> *mut T {
@@ -315,39 +305,20 @@ pub(crate) mod calls {
     }
 
     /// `ee_units_sr_host`'s.
-    pub(crate) fn sr(op: i32, unit: u64, a: u64, c: i64) -> Option<i64> {
+    pub(crate) fn sr(op: i32, unit: u64, a: u64, _c: i64) -> Option<i64> {
         use crate::units::cu_small::EE_UNITS_CU_S_DO_IGNORE_TARGET;
         use crate::units::uu_body::EE_UNITS_UB_DO_CAN_PRIEST_CONVERT;
-        use crate::units::uu_search::{
-            EeUnitsSrLine, EE_UNITS_SR_CAN_PRIEST_CONVERT, EE_UNITS_SR_FOOTPRINT_TILE, EE_UNITS_SR_IGNORE,
-            EE_UNITS_SR_LINE_BLOCKED, EE_UNITS_SR_REACHABLE,
-        };
-        // SAFETY: the search runs inside the C++ call that handed over its live objects; `c` is the case's out record
-        unsafe {
-            Some(match op {
-                EE_UNITS_SR_CAN_PRIEST_CONVERT => {
-                    i64::from(ee_units_ub_body(EE_UNITS_UB_DO_CAN_PRIEST_CONVERT, unit, a, 0, 0, 0) != 0)
-                }
-                EE_UNITS_SR_LINE_BLOCKED => {
-                    let line = &mut *ptr_mut::<EeUnitsSrLine>(c as u64);
-                    i64::from(ee_units_lf_line_blocked(unit, a, &mut line.blocker, &mut line.x, &mut line.y) != 0)
-                }
-                EE_UNITS_SR_REACHABLE => {
-                    let tile = ptr_mut::<i32>(c as u64);
-                    i64::from(crate::combat::cg_query::cgq_is_attack_reachable(unit, a, &mut *tile, &mut *tile.add(1)))
-                }
-                EE_UNITS_SR_IGNORE => {
-                    ee_units_cu_small(EE_UNITS_CU_S_DO_IGNORE_TARGET, p(unit), p(a), 0);
-                    0
-                }
-                EE_UNITS_SR_FOOTPRINT_TILE => {
-                    let tile = ptr_mut::<i32>(c as u64);
-                    ee_units_eu_nearest_footprint_tile(unit, a, &mut *tile, &mut *tile.add(1));
-                    0
-                }
-                _ => return None,
-            })
-        }
+        use crate::units::uu_search::{EE_UNITS_SR_CAN_PRIEST_CONVERT, EE_UNITS_SR_IGNORE};
+        Some(match op {
+            EE_UNITS_SR_CAN_PRIEST_CONVERT => {
+                i64::from(ee_units_ub_body(EE_UNITS_UB_DO_CAN_PRIEST_CONVERT, unit, a, 0, 0, 0) != 0)
+            }
+            EE_UNITS_SR_IGNORE => {
+                ee_units_cu_small(EE_UNITS_CU_S_DO_IGNORE_TARGET, p(unit), p(a), 0);
+                0
+            }
+            _ => return None,
+        })
     }
 
     /// `ee_units_ub_host`'s.
@@ -355,103 +326,72 @@ pub(crate) mod calls {
         use crate::units::cu_small::{EE_UNITS_CU_S_DO_CLEAR_ALL_GOAL_QUEUES, EE_UNITS_CU_S_DO_IGNORE_TARGET};
         use crate::units::dm_body::EE_UNITS_DM_DO_ADD_FOR_UNSEEN;
         use crate::units::uu_body::{
-            EE_UNITS_UB_ADD_FOR_UNSEEN, EE_UNITS_UB_APPROACH_ATTACH_POINT, EE_UNITS_UB_BALLISTIC_PITCH,
-            EE_UNITS_UB_CAN_CONVERT, EE_UNITS_UB_CLEAR_ALL_GOAL_QUEUES, EE_UNITS_UB_CLEAR_BLOCKING,
+            EE_UNITS_UB_ADD_FOR_UNSEEN, EE_UNITS_UB_CLEAR_ALL_GOAL_QUEUES, EE_UNITS_UB_CLEAR_BLOCKING,
             EE_UNITS_UB_CLEAR_BUILD_TARGETS, EE_UNITS_UB_CLEAR_GARRISON, EE_UNITS_UB_DROP_PATH, EE_UNITS_UB_DROP_TILES,
-            EE_UNITS_UB_DROP_UNSUITED_GOALS, EE_UNITS_UB_IGNORE_TARGET, EE_UNITS_UB_LINE_TO_UNIT_BLOCKED,
-            EE_UNITS_UB_NUM_POWERS, EE_UNITS_UB_OUTERMOST_CARRIER, EE_UNITS_UB_PLAY_EFFECT,
-            EE_UNITS_UB_REPLACE_RESEARCH, EE_UNITS_UB_SEARCH_ALONG_LIST,
+            EE_UNITS_UB_DROP_UNSUITED_GOALS, EE_UNITS_UB_IGNORE_TARGET, EE_UNITS_UB_NUM_POWERS,
+            EE_UNITS_UB_OUTERMOST_CARRIER, EE_UNITS_UB_PLAY_EFFECT, EE_UNITS_UB_REPLACE_RESEARCH,
+            EE_UNITS_UB_SEARCH_ALONG_LIST,
         };
-        // SAFETY: the body runs inside the C++ function that handed over its live objects; the pointers are its own
-        unsafe {
-            Some(match op {
-                EE_UNITS_UB_CLEAR_GARRISON => {
-                    with_unit_mut(a, |u| crate::units::u12a_small::clear_garrison(&mut u.complex));
-                    0
-                }
-                EE_UNITS_UB_CLEAR_ALL_GOAL_QUEUES => {
-                    ee_units_cu_small(EE_UNITS_CU_S_DO_CLEAR_ALL_GOAL_QUEUES, p(a), std::ptr::null_mut(), 0);
-                    0
-                }
-                EE_UNITS_UB_CLEAR_BUILD_TARGETS => {
-                    ee_units_cu_body(crate::units::cu_world::EE_UNITS_CU_DO_CLEAR_BUILD_TARGETS, p(a), 0, 0, 0);
-                    0
-                }
-                EE_UNITS_UB_PLAY_EFFECT => {
-                    ee_units_cu_body(crate::units::cu_misc::EE_UNITS_CU_DO_PLAY_EFFECT, p(a), c as i32 as i64, 0, 0);
-                    0
-                }
-                EE_UNITS_UB_DROP_UNSUITED_GOALS => {
-                    crate::units::goals::ee_units_unit_drop_unsuited_goals(a, 0);
-                    0
-                }
-                EE_UNITS_UB_ADD_FOR_UNSEEN => {
-                    ee_units_dm_body(EE_UNITS_DM_DO_ADD_FOR_UNSEEN, p(a), 0, 0, 0);
-                    0
-                }
-                EE_UNITS_UB_REPLACE_RESEARCH => {
-                    ee_units_cu_body(
-                        crate::units::cu_cargo::EE_UNITS_CU_DO_REPLACE_RESEARCH,
-                        p(a),
-                        c as i32 as i64,
-                        d as i32 as i64,
-                        0,
-                    );
-                    0
-                }
-                EE_UNITS_UB_CLEAR_BLOCKING => {
-                    ee_units_cu_body(crate::units::cu_world::EE_UNITS_CU_DO_SET_BLOCKING_UNIT, p(a), 0, 0, 0);
-                    0
-                }
-                EE_UNITS_UB_DROP_PATH => {
-                    crate::units::waypoints::ee_units_waypoints_drop(a);
-                    0
-                }
-                EE_UNITS_UB_IGNORE_TARGET => {
-                    ee_units_cu_small(EE_UNITS_CU_S_DO_IGNORE_TARGET, p(a), p(b), 0);
-                    0
-                }
-                EE_UNITS_UB_OUTERMOST_CARRIER => {
-                    crate::units::cu_inline::ee_units_cu_outermost_carrier(ptr_mut(a)) as usize as i64
-                }
-                EE_UNITS_UB_APPROACH_ATTACH_POINT => {
-                    i64::from(ee_units_lf_attach_point(a, &mut *ptr_mut::<[f32; 3]>(b)) != 0)
-                }
-                EE_UNITS_UB_BALLISTIC_PITCH => {
-                    let st = with_unit(a, |u| crate::ids::StatsHandle::opt_u64(u.unit.mStats)).unwrap_or(0);
-                    i64::from(
-                        ee_units_lf_ballistic_pitch(
-                            a,
-                            st,
-                            *ptr_ref::<[f32; 3]>(b),
-                            *ptr_ref::<[f32; 3]>(c as u64),
-                            &mut *ptr_mut::<f32>(d as u64),
-                        ) != 0,
-                    )
-                }
-                EE_UNITS_UB_LINE_TO_UNIT_BLOCKED => i64::from(
-                    ee_units_lf_line_blocked(
-                        a,
-                        b,
-                        &mut *ptr_mut::<u64>(c as u64),
-                        &mut *ptr_mut::<i32>(d as u64),
-                        &mut *ptr_mut::<i32>(e as u64),
-                    ) != 0,
-                ),
-                EE_UNITS_UB_CAN_CONVERT => {
-                    i64::from(ee_units_ucp_can_convert(p(a), p(b), &mut *ptr_mut::<bool>(c as u64)))
-                }
-                EE_UNITS_UB_SEARCH_ALONG_LIST => {
-                    ee_units_sr_search_along_list(a, c as i32 as i32, d as i32 as i32, f32::from_bits(e as u32)) as i64
-                }
-                EE_UNITS_UB_DROP_TILES => {
-                    crate::units::uu_ffi::drop_tiles_handle(c as i32, a);
-                    0
-                }
-                EE_UNITS_UB_NUM_POWERS => crate::tech::civ::ee_tech_civ_power_count() as i64,
-                _ => return None,
-            })
-        }
+        Some(match op {
+            EE_UNITS_UB_CLEAR_GARRISON => {
+                with_unit_mut(a, |u| crate::units::u12a_small::clear_garrison(&mut u.complex));
+                0
+            }
+            EE_UNITS_UB_CLEAR_ALL_GOAL_QUEUES => {
+                ee_units_cu_small(EE_UNITS_CU_S_DO_CLEAR_ALL_GOAL_QUEUES, p(a), std::ptr::null_mut(), 0);
+                0
+            }
+            EE_UNITS_UB_CLEAR_BUILD_TARGETS => {
+                ee_units_cu_body(crate::units::cu_world::EE_UNITS_CU_DO_CLEAR_BUILD_TARGETS, p(a), 0, 0, 0);
+                0
+            }
+            EE_UNITS_UB_PLAY_EFFECT => {
+                ee_units_cu_body(crate::units::cu_misc::EE_UNITS_CU_DO_PLAY_EFFECT, p(a), c as i32 as i64, 0, 0);
+                0
+            }
+            EE_UNITS_UB_DROP_UNSUITED_GOALS => {
+                crate::units::goals::ee_units_unit_drop_unsuited_goals(a, 0);
+                0
+            }
+            EE_UNITS_UB_ADD_FOR_UNSEEN => {
+                ee_units_dm_body(EE_UNITS_DM_DO_ADD_FOR_UNSEEN, p(a), 0, 0, 0);
+                0
+            }
+            EE_UNITS_UB_REPLACE_RESEARCH => {
+                ee_units_cu_body(
+                    crate::units::cu_cargo::EE_UNITS_CU_DO_REPLACE_RESEARCH,
+                    p(a),
+                    c as i32 as i64,
+                    d as i32 as i64,
+                    0,
+                );
+                0
+            }
+            EE_UNITS_UB_CLEAR_BLOCKING => {
+                ee_units_cu_body(crate::units::cu_world::EE_UNITS_CU_DO_SET_BLOCKING_UNIT, p(a), 0, 0, 0);
+                0
+            }
+            EE_UNITS_UB_DROP_PATH => {
+                crate::units::waypoints::ee_units_waypoints_drop(a);
+                0
+            }
+            EE_UNITS_UB_IGNORE_TARGET => {
+                ee_units_cu_small(EE_UNITS_CU_S_DO_IGNORE_TARGET, p(a), p(b), 0);
+                0
+            }
+            EE_UNITS_UB_OUTERMOST_CARRIER => {
+                crate::units::cu_inline::ee_units_cu_outermost_carrier(ptr_mut(a)) as usize as i64
+            }
+            EE_UNITS_UB_SEARCH_ALONG_LIST => {
+                ee_units_sr_search_along_list(a, c as i32 as i32, d as i32 as i32, f32::from_bits(e as u32)) as i64
+            }
+            EE_UNITS_UB_DROP_TILES => {
+                crate::units::uu_ffi::drop_tiles_handle(c as i32, a);
+                0
+            }
+            EE_UNITS_UB_NUM_POWERS => crate::tech::civ::ee_tech_civ_power_count() as i64,
+            _ => return None,
+        })
     }
 
     /// `ee_units_uu_host_world`'s.

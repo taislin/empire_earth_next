@@ -4,15 +4,16 @@
 //! `screens::custom_campaign`.
 
 use ee_iced::{Element, FlatButton, PanelSkin, ProbeWrap, SkinnedPanel, UiRenderer};
-use iced_core::{alignment, Border, Color, Length, Size};
-use iced_widget::{button, column, container, scrollable, text, Stack};
+use iced_core::{Border, Color, Length, Size};
+use iced_widget::{button, column, container, scrollable, Space, Stack};
 
 use super::theme::{self, DESIGN};
+use super::toolkit_text::{self, Align, ControlFont, Face, FontCache, FontScale, TextLayout};
 use crate::screens::custom_campaign::{
     CustomCampaignHost, EE_SCREENS_CC_CANCEL, EE_SCREENS_CC_OK, EE_SCREENS_CC_SELECT, EE_SCREENS_OP_FORM_LIST_COUNT,
     EE_SCREENS_OP_FORM_LIST_SELECTION, EE_SCREENS_TEXT_FORM_LIST_DATA,
 };
-use crate::screens::menus::EE_SCREENS_TEXT_CAMPAIGN_DESCRIPTION;
+use crate::screens::menus::{EE_SCREENS_TEXT_CAMPAIGN_DESCRIPTION, EE_SCREENS_TEXT_CAMPAIGN_LOADED};
 
 /// Form ID (`dbuiforms.csv`, `choose_custom_campaign_form`).
 pub const FORM_CUSTOM_CAMPAIGN: u32 = 34;
@@ -96,27 +97,45 @@ impl Snapshot {
             let sel = host.call(EE_SCREENS_OP_FORM_LIST_SELECTION, FORM_CUSTOM_CAMPAIGN, CTL_CAMPAIGN_LIST, 0) as usize;
             Some(sel.min(campaigns.len().saturating_sub(1)))
         };
-        let description = String::from_utf8_lossy(&host.text(EE_SCREENS_TEXT_CAMPAIGN_DESCRIPTION, 0)).into_owned();
+        let loaded = String::from_utf8_lossy(&host.text(EE_SCREENS_TEXT_CAMPAIGN_LOADED, 0)).into_owned();
+        let description = if loaded.is_empty() {
+            String::from_utf8_lossy(&host.text(EE_SCREENS_TEXT_CAMPAIGN_DESCRIPTION, 0)).into_owned()
+        } else {
+            loaded
+        };
 
         Snapshot { title, list_label, description_label, ok_label, cancel_label, campaigns, selected, description }
     }
 }
 
-/// Graphics assets for the Custom Campaign Picker (`EEGenericBack.png`).
+/// Graphics assets for the Custom Campaign Picker (`camped` 4 x 3 tiles and `EEGenericBack.png`).
 #[derive(Clone)]
 pub struct Assets {
+    background: iced_core::image::Handle,
     panel: PanelSkin,
 }
 
 impl Assets {
     #[cfg(test)]
     pub(crate) fn synthetic() -> Assets {
-        Assets { panel: theme::synthetic_panel_skin() }
+        Assets { background: theme::synthetic_background(190), panel: theme::synthetic_panel_skin() }
     }
 
     pub fn load() -> Result<Assets, String> {
+        // `dbuiback.csv` row 153: `camped.sst` is 4x3 tiles of 256x256 with active artwork in `0..800 x 0..600`.
+        let mut tiles = Vec::with_capacity(12);
+        for row in 1..=3 {
+            for col in 1..=4 {
+                tiles.push(theme::texture(&format!("camped_{row}_{col}"))?);
+            }
+        }
+        let tile_scale = (tiles[0].width / 256).max(1);
+        let stitched = ee_iced::Rgba::tiles(&tiles, 4);
+        let cw = (800 * tile_scale).min(stitched.width);
+        let ch = (600 * tile_scale).min(stitched.height);
+        let background = stitched.cut(0..cw, 0..ch).handle();
         let panel = theme::load_panel_skin()?;
-        Ok(Assets { panel })
+        Ok(Assets { background, panel })
     }
 }
 
@@ -124,6 +143,25 @@ impl Assets {
 pub struct CustomCampaignDialog {
     assets: Assets,
     snapshot: Snapshot,
+    /// The toolkit's fonts for the labels (`toolkit_text`).
+    fonts: FontCache,
+}
+
+/// The dialog's fonts (`dbuicontrols.csv` form 34): the title `tahoma_30`, the headings `tahoma_14` and the buttons
+/// `tahoma_12_bold` scaled to the control; the list and the description `tahoma_12` at the table's size, each with a
+/// 1 px border.
+const TITLE_FONT: ControlFont = ControlFont::tahoma(30, false, FontScale::Control);
+const HEADING_FONT: ControlFont = ControlFont::tahoma(14, false, FontScale::Control);
+const BUTTON_FONT: ControlFont = ControlFont::tahoma(12, true, FontScale::Control);
+const BOX_PX: u32 = 12;
+const BOX_BORDER: f32 = 1.0;
+
+/// A placed text as an element (nothing when there is no text).
+fn placed<'a, R: UiRenderer + 'static>(text: Option<ee_iced::PlacedText>) -> Element<'a, Message, R> {
+    match text {
+        Some(t) => t.into(),
+        None => Space::new().into(),
+    }
 }
 
 #[cfg(test)]
@@ -143,7 +181,7 @@ pub(crate) fn list_box_rect(size: Size) -> iced_core::Rectangle {
 
 impl CustomCampaignDialog {
     pub fn new(assets: Assets, snapshot: Snapshot) -> Self {
-        CustomCampaignDialog { assets, snapshot }
+        CustomCampaignDialog { assets, snapshot, fonts: FontCache::default() }
     }
 
     /// Replaces the snapshot when form 34 (re)opens or refreshes on selection change.
@@ -174,71 +212,81 @@ impl CustomCampaignDialog {
     /// Lays out form 34 at `size` (`R`: `iced_wgpu` in game or `iced_tiny_skia` in unit tests).
     /// Probed widgets are emitted in toolkit control order: list (2), cancel (3), ok (4).
     pub fn view<R: UiRenderer + 'static>(&self, size: Size) -> Element<'_, Message, R> {
-        let (sx, sy) = (size.width / DESIGN.width, size.height / DESIGN.height);
+        let sy = size.height / DESIGN.height;
+        // Form 34 is designed at 800x600 (`dbuiforms.csv`); `EEUIBGenericBackground` scales edges to 800x600.
+        let (psx, psy) = (size.width / 800.0, size.height / 600.0);
         let mut layers: Vec<Element<'_, Message, R>> = Vec::new();
 
-        // Ornate silver panel (`choose_custom_campaign_border_bg`, opacity 0.75)
+        // Tiled parchment background (`dbuiback.csv` row 153: `camped.sst`, 4 x 3) + ornate silver frame (row 154, op 0.15)
         let pr = theme::scale_frac_rect(RECT_PANEL, size);
-        let panel = SkinnedPanel::new(self.assets.panel.clone(), 0.75, true, sx, sy);
+        let bg = iced_widget::image(self.assets.background.clone())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .content_fit(iced_core::ContentFit::Fill);
+        layers.push(theme::place(bg, pr.x, pr.y, Length::Fixed(pr.width), Length::Fixed(pr.height)));
+        let panel = SkinnedPanel::new(self.assets.panel.clone(), 0.15, true, psx, psy);
         layers.push(theme::place(panel, pr.x, pr.y, Length::Fixed(pr.width), Length::Fixed(pr.height)));
 
-        // Title (`choose_custom_camp_label`, control 0)
+        // Title (`choose_custom_camp_label`, control 0: `tahoma_30`, black)
         let tr = theme::scale_frac_rect(RECT_TITLE, size);
-        let title = container(
-            text(self.snapshot.title.clone())
-                .size(22.0 * sy)
-                .font(theme::sans(iced_core::font::Weight::Bold))
-                .color(Color::WHITE),
-        )
-        .center_x(Length::Fill)
-        .center_y(Length::Fill);
+        let tk = TextLayout { fonts: &self.fonts, window_height: size.height, designed_height: 600.0 };
+        let title = placed(tk.label(&self.snapshot.title, tr, TITLE_FONT, 0.0, Align::Center, false, Color::BLACK));
         layers.push(theme::place(title, tr.x, tr.y, Length::Fixed(tr.width), Length::Fixed(tr.height)));
 
-        // Column headers (controls 5 & 6)
+        // Column headers (controls 5 & 6: `tahoma_14`, black)
         let llr = theme::scale_frac_rect(RECT_LIST_LABEL, size);
-        let list_hdr = container(
-            text(self.snapshot.list_label.clone())
-                .size(14.0 * sy)
-                .font(theme::sans(iced_core::font::Weight::Bold))
-                .color(Color::WHITE),
-        )
-        .center_x(Length::Fill)
-        .center_y(Length::Fill);
+        let list_hdr =
+            placed(tk.label(&self.snapshot.list_label, llr, HEADING_FONT, 0.0, Align::Center, false, Color::BLACK));
         layers.push(theme::place(list_hdr, llr.x, llr.y, Length::Fixed(llr.width), Length::Fixed(llr.height)));
 
         let dlr = theme::scale_frac_rect(RECT_DESC_LABEL, size);
-        let desc_hdr = container(
-            text(self.snapshot.description_label.clone())
-                .size(14.0 * sy)
-                .font(theme::sans(iced_core::font::Weight::Bold))
-                .color(Color::WHITE),
-        )
-        .center_x(Length::Fill)
-        .center_y(Length::Fill);
+        let desc_hdr = placed(tk.label(
+            &self.snapshot.description_label,
+            dlr,
+            HEADING_FONT,
+            0.0,
+            Align::Center,
+            false,
+            Color::BLACK,
+        ));
         layers.push(theme::place(desc_hdr, dlr.x, dlr.y, Length::Fixed(dlr.width), Length::Fixed(dlr.height)));
 
-        // Description box (`choose_custom_camp_descrip_text_box`, control 1)
+        // Description box (`choose_custom_camp_descrip_text_box`, control 1: `bgOp=0.4`)
         let dr = theme::scale_frac_rect(RECT_DESC_BOX, size);
-        let desc_scroll = scrollable(
-            container(
-                text(self.snapshot.description.clone())
-                    .size(13.0 * sy)
-                    .font(theme::sans(iced_core::font::Weight::Normal))
-                    .color(Color::WHITE),
-            )
-            .padding([6.0 * sy, 8.0 * sx])
-            .width(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill);
-        let desc_box = container(desc_scroll).width(Length::Fill).height(Length::Fill).style(|_| container::Style {
-            background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.4).into()),
-            border: Border { color: theme::CONTROL_BORDER_COLOR, width: 1.0, radius: 0.0.into() },
-            ..Default::default()
+        let box_font = self.fonts.get(Face::Sans, BOX_PX, false);
+        // the text inside the 1 px bevel: the label's text rectangle is a pixel further in
+        let inner =
+            iced_core::Rectangle { width: dr.width - 2.0 * BOX_BORDER, height: dr.height - 2.0 * BOX_BORDER, ..dr };
+        let desc_text: Element<'_, Message, R> = match &box_font {
+            Some(font) => {
+                let (glyphs, height) =
+                    toolkit_text::multi_line_label(font, &self.snapshot.description, inner, 0.0, false);
+                font.text(glyphs, Color::WHITE).width(Length::Fill).height(Length::Fixed(height)).into()
+            }
+            None => Space::new().into(),
+        };
+        let desc_scroll = scrollable(desc_text).width(Length::Fill).height(Length::Fill).style(|theme, status| {
+            let mut st = scrollable::default(theme, status);
+            st.vertical_rail.background = None;
+            st.vertical_rail.border = Border::default();
+            st
         });
+        let desc_box = theme::bevel_frame(
+            container(desc_scroll)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.4).into()),
+                    border: Border::default(),
+                    ..Default::default()
+                })
+                .into(),
+            BOX_BORDER,
+            true,
+        );
         layers.push(theme::place(desc_box, dr.x, dr.y, Length::Fixed(dr.width), Length::Fixed(dr.height)));
 
-        // Campaign list box (`choose_custom_camp_camp_list_box`, control 2)
+        // Campaign list box (`choose_custom_camp_camp_list_box`, control 2: `bgOp=0.4`)
         let lr = theme::scale_frac_rect(RECT_LIST_BOX, size);
         let rows: Vec<Element<'_, Message, R>> = self
             .snapshot
@@ -247,14 +295,19 @@ impl CustomCampaignDialog {
             .enumerate()
             .map(|(i, name)| {
                 let selected = self.snapshot.selected == Some(i);
-                let row_text = text(name.clone())
-                    .size(13.0 * sy)
-                    .font(theme::sans(iced_core::font::Weight::Normal))
-                    .color(Color::WHITE)
-                    .align_x(alignment::Horizontal::Left);
+                // the row's line at the text rectangle's left, a line height tall (`UILBString`)
+                let (row_text, row_h): (Element<'_, Message, R>, f32) = match &box_font {
+                    Some(font) => {
+                        let mut glyphs = Vec::new();
+                        font.place(name, 0.0, font.ascent() as f32, &mut glyphs);
+                        (font.text(glyphs, Color::WHITE).into(), font.line_height() as f32)
+                    }
+                    None => (Space::new().into(), 0.0),
+                };
                 button(row_text)
                     .width(Length::Fill)
-                    .padding([3.0 * sy, 6.0 * sx])
+                    .height(Length::Fixed(row_h))
+                    .padding(0)
                     .style(move |_theme, status| {
                         let bg = if selected {
                             Some(LIST_SELECTED_BG.into())
@@ -269,14 +322,28 @@ impl CustomCampaignDialog {
                     .into()
             })
             .collect();
-        let list_box = container(scrollable(column(rows).spacing(1.0)).width(Length::Fill).height(Length::Fill))
+        let list_box = theme::bevel_frame(
+            container(
+                scrollable(column(rows).spacing(0.0).padding(1.0)).width(Length::Fill).height(Length::Fill).style(
+                    |theme, status| {
+                        let mut st = scrollable::default(theme, status);
+                        st.vertical_rail.background = None;
+                        st.vertical_rail.border = Border::default();
+                        st
+                    },
+                ),
+            )
             .width(Length::Fill)
             .height(Length::Fill)
             .style(|_| container::Style {
                 background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.4).into()),
-                border: Border { color: theme::CONTROL_BORDER_COLOR, width: 1.0, radius: 0.0.into() },
+                border: Border::default(),
                 ..Default::default()
-            });
+            })
+            .into(),
+            BOX_BORDER,
+            true,
+        );
         let list_probed = ProbeWrap::new("campaign_list", "", list_box);
         layers.push(theme::place(list_probed, lr.x, lr.y, Length::Fixed(lr.width), Length::Fixed(lr.height)));
 
@@ -284,13 +351,16 @@ impl CustomCampaignDialog {
         let mut btn_skin = theme::flat_button_skin(0.5, 13.0 * sy);
         btn_skin.font = theme::sans(iced_core::font::Weight::Bold);
         let cr = theme::scale_frac_rect(RECT_BTN_CANCEL, size);
-        let cancel_btn =
-            FlatButton::new(btn_skin.clone(), "cancel", self.snapshot.cancel_label.clone()).on_press(Message::Cancel);
+        let cancel_btn = FlatButton::new(btn_skin.clone(), "cancel", self.snapshot.cancel_label.clone())
+            .placed_label(tk.button(&self.snapshot.cancel_label, cr, BUTTON_FONT, 2.0, Color::WHITE))
+            .on_press(Message::Cancel);
         layers.push(theme::place(cancel_btn, cr.x, cr.y, Length::Fixed(cr.width), Length::Fixed(cr.height)));
 
         // OK button (`choose_custom_camp_ok_button`, control 4)
         let or = theme::scale_frac_rect(RECT_BTN_OK, size);
-        let ok_btn = FlatButton::new(btn_skin, "ok", self.snapshot.ok_label.clone()).on_press(Message::Ok);
+        let ok_btn = FlatButton::new(btn_skin, "ok", self.snapshot.ok_label.clone())
+            .placed_label(tk.button(&self.snapshot.ok_label, or, BUTTON_FONT, 2.0, Color::WHITE))
+            .on_press(Message::Ok);
         layers.push(theme::place(ok_btn, or.x, or.y, Length::Fixed(or.width), Length::Fixed(or.height)));
 
         Stack::with_children(layers).width(Length::Fill).height(Length::Fill).into()

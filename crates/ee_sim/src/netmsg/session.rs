@@ -1644,13 +1644,7 @@ pub fn run<H: SessHost + ?Sized>(h: &mut H, server: bool, what: u32, a: i64, b: 
         EE_NETMSG_SESS_DO_CAST_VOTE => cast_vote(&mut s, a, b != 0, c),
         EE_NETMSG_SESS_DO_RECONNECT_TIMED_OUT => reconnect_wait_timed_out(&mut s),
         EE_NETMSG_SESS_DO_LAGGERS => {
-            let slots: &[u8] = if b == 0 {
-                &[]
-            } else {
-                // SAFETY: the forwarder's vector, alive for the call
-                unsafe { std::slice::from_raw_parts(std::ptr::with_exposed_provenance::<u8>(a as usize), b as usize) }
-            };
-            let slots = slots.to_vec();
+            let slots = crate::world::unit_arrays::slice_at::<u8>(a as usize, b as usize).to_vec();
             report_laggers(&mut s, &slots, c != 0)
         }
         EE_NETMSG_SESS_DO_SLOT_INFO => send_slot_info(&mut s),

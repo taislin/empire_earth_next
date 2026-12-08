@@ -417,11 +417,7 @@ pub(crate) mod game {
             if !crate::app::capture_record::active() {
                 return;
             }
-            // SAFETY: a repr(C) record of 4-byte fields (no padding) read as its bytes, as the C++ wrote it
-            let bytes = unsafe {
-                std::slice::from_raw_parts(core::ptr::from_ref(i).cast::<u8>(), std::mem::size_of::<EeCombatStepIn>())
-            };
-            crate::app::capture_record::commit(TAG_CBGS, bytes);
+            crate::app::capture_record::commit(TAG_CBGS, crate::combat::captured::bytes_of(i));
         }
     }
 

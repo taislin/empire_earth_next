@@ -314,8 +314,8 @@ fn f6(v: f32) -> Option<String> {
 /// As the host's: `unit` a live `EEUnit` (or the unit being made: none of these runs on one), `a` the statement's
 /// object.
 pub(crate) fn eu_fwd(op: i32, unit: u64, a: u64, b: i64, c: i64) -> Option<i64> {
-    // SAFETY: the host's contract: each statement calls the member's Rust body on live objects, as its C++ did
-    unsafe {
+    {
+        use crate::world::unit_arrays::{mut_at, ref_at};
         Some(match op {
             // units round 20 (fork C): the owner's members (player_kind.rs) and records
             EE_UNITS_EU_UNIT_TAKEN => {
@@ -331,27 +331,50 @@ pub(crate) fn eu_fwd(op: i32, unit: u64, a: u64, b: i64, c: i64) -> Option<i64> 
                     units.get_by_handle(unit).map_or(0, |u| units.handle_of_opt(u.unit.mComplexUnit))
                 });
                 i64::from(crate::units::group_host::ee_units_group_contains(
-                    (*objects(owner(unit))).mSelectedGroup.cast(),
+                    ref_at::<crate::units::player_objects::EeUnitsPlayerObjects>(objects(owner(unit)) as usize)
+                        .mSelectedGroup
+                        .cast(),
                     p(complex),
                 ))
             }
             EE_UNITS_EU_REMOVE_OFF_MAP => {
-                (*(*objects(owner(unit))).mLists.as_ptr())
+                let lists = ref_at::<crate::units::player_objects::EeUnitsPlayerObjects>(objects(owner(unit)) as usize)
+                    .mLists
+                    .as_ptr();
+                mut_at::<crate::units::player_lists::EeUnitsPlayerLists>(lists as usize)
                     .off_map(crate::units::player_lists::OffMapOp::Remove { unit });
                 0
             }
             EE_UNITS_EUM_CLEARING => world_clearing(),
             // the effects on the unit (world effects.rs; the class's from its links record)
             EE_UNITS_EU_SPARKS => {
-                unit_effect(unit, (*links(unit)).mImpactSparksEffect.raw() as u64, false);
+                unit_effect(
+                    unit,
+                    ref_at::<crate::world::unit_class_fields::EeUnitsUnitClassLinks>(links(unit) as usize)
+                        .mImpactSparksEffect
+                        .raw() as u64,
+                    false,
+                );
                 0
             }
             EE_UNITS_EU_BLOOD => {
-                unit_effect(unit, (*links(unit)).mImpactBloodEffect.raw() as u64, false);
+                unit_effect(
+                    unit,
+                    ref_at::<crate::world::unit_class_fields::EeUnitsUnitClassLinks>(links(unit) as usize)
+                        .mImpactBloodEffect
+                        .raw() as u64,
+                    false,
+                );
                 0
             }
             EE_UNITS_EU_DEATH_EFFECT => {
-                unit_effect(unit, (*links(unit)).mDeathEffect.raw() as u64, false);
+                unit_effect(
+                    unit,
+                    ref_at::<crate::world::unit_class_fields::EeUnitsUnitClassLinks>(links(unit) as usize)
+                        .mDeathEffect
+                        .raw() as u64,
+                    false,
+                );
                 0
             }
             EE_UNITS_EU_EFFECT_ON_SELF => {
@@ -401,41 +424,29 @@ pub(crate) fn eu_fwd(op: i32, unit: u64, a: u64, b: i64, c: i64) -> Option<i64> 
                 }
                 0
             }
-            EE_UNITS_EU_REMOVE_FROM_REGION => crate::units::uck_dispatch::game::ee_units_uck_dispatch(
+            EE_UNITS_EU_REMOVE_FROM_REGION => crate::units::uck_dispatch::game::run_dispatch(
                 EE_UNITS_BODY_REMOVE_FROM_REGION,
-                p(class(unit)),
-                null_mut(),
-                unit,
-                0,
-                0,
-                null_mut(),
+                (class(unit), 0),
+                (unit, 0, 0),
+                None,
             ),
-            EE_UNITS_EU_REMOVE_FROM_TILE => crate::units::uck_dispatch::game::ee_units_uck_dispatch(
+            EE_UNITS_EU_REMOVE_FROM_TILE => crate::units::uck_dispatch::game::run_dispatch(
                 EE_UNITS_BODY_REMOVE_FROM_TILE,
-                p(class(unit)),
-                null_mut(),
-                unit,
-                0,
-                0,
-                null_mut(),
+                (class(unit), 0),
+                (unit, 0, 0),
+                None,
             ),
-            EE_UNITS_EU_ADD_TO_TILE => crate::units::uck_dispatch::game::ee_units_uck_dispatch(
+            EE_UNITS_EU_ADD_TO_TILE => crate::units::uck_dispatch::game::run_dispatch(
                 EE_UNITS_BODY_ADD_TO_TILE,
-                p(class(unit)),
-                null_mut(),
-                unit,
-                0,
-                0,
-                null_mut(),
+                (class(unit), 0),
+                (unit, 0, 0),
+                None,
             ),
-            EE_UNITS_EU_ADD_TO_REGION => crate::units::uck_dispatch::game::ee_units_uck_dispatch(
+            EE_UNITS_EU_ADD_TO_REGION => crate::units::uck_dispatch::game::run_dispatch(
                 EE_UNITS_BODY_ADD_TO_REGION,
-                p(class(unit)),
-                null_mut(),
-                unit,
-                0,
-                0,
-                null_mut(),
+                (class(unit), 0),
+                (unit, 0, 0),
+                None,
             ),
             EE_UNITS_EU_UPDATE_HIDDEN => {
                 crate::units::hidden::ee_units_update_hidden(unit);
@@ -474,7 +485,8 @@ pub(crate) fn eu_fwd(op: i32, unit: u64, a: u64, b: i64, c: i64) -> Option<i64> 
                 0
             }
             EE_UNITS_EUM_CARBON_ROCK => {
-                let t = (*class_fields(unit)).mUnitType as u64;
+                let t = ref_at::<crate::world::unit_class_fields::EeUnitsUnitClassFields>(class_fields(unit) as usize)
+                    .mUnitType as u64;
                 i64::from(matches!(t, 0x2fb | 0x306 | 0x307 | 0x340..=0x345 | 0x348 | 0x24b | 0x24c))
             }
             EE_UNITS_EUM_CX_RESET_COMPLEX => {
@@ -487,7 +499,7 @@ pub(crate) fn eu_fwd(op: i32, unit: u64, a: u64, b: i64, c: i64) -> Option<i64> 
             }
             // units round 20: the statements that called a former virtual or a one-call member
             EE_UNITS_EU_PART_TAKE_HIT => {
-                let args = &*(b as usize as *const [i64; 4]);
+                let args = ref_at::<[i64; 4]>(b as usize);
                 crate::units::eu_hit::game::ee_units_eu_take_hit(
                     p(a),
                     p(args[0] as u64),
@@ -520,18 +532,17 @@ pub(crate) fn eu_fwd(op: i32, unit: u64, a: u64, b: i64, c: i64) -> Option<i64> 
             // `ee_units_uck_sound(mUnitClass, this, mStats->mDeathSound, the three floors at a)`
             EE_UNITS_EU_DEATH_SOUND_PARAMETERS => {
                 let stats_ptr = with_unit(unit, |u| crate::ids::StatsHandle::opt_u64(u.unit.mStats)).unwrap_or(0);
-                let links = at::<crate::world::stats_fields::EeUnitsUnitClassUpgradeLinks>(
-                    stats_ptr,
-                    std::mem::offset_of!(crate::world::UnitClassUpgrade, links),
+                let links = ref_at::<crate::world::stats_fields::EeUnitsUnitClassUpgradeLinks>(
+                    stats_ptr as usize + std::mem::offset_of!(crate::world::UnitClassUpgrade, links),
                 );
-                let f = a as usize as *mut f32;
+                let [f0, f1, f2] = mut_at::<[f32; 3]>(a as usize);
                 crate::units::uck_dispatch::game::ee_units_uck_sound(
                     p(class(unit)),
                     p(unit),
-                    (*links).mDeathSound.as_ptr().cast(),
-                    &mut *f,
-                    &mut *f.add(1),
-                    &mut *f.add(2),
+                    links.mDeathSound.as_ptr().cast(),
+                    f0,
+                    f1,
+                    f2,
                 );
                 0
             }
@@ -554,11 +565,11 @@ pub(crate) fn eu_fwd(op: i32, unit: u64, a: u64, b: i64, c: i64) -> Option<i64> 
 /// # Safety
 /// As the host's: `unit` a live `EEComplexUnit`, `a` the statement's object (another unit, a file), `f` its floats.
 pub(crate) fn cu_fwd(op: i32, unit: u64, a: u64, b: i64, c: i64, fl: &mut [f32; 4]) -> Option<i64> {
-    // SAFETY: the host's contract: each statement calls the member's Rust body on live objects, as its C++ did
-    unsafe {
+    {
         use crate::units::player::{EE_UNITS_PLAYER_CAN_AFFORD, EE_UNITS_PLAYER_HERO_COUNT};
         use crate::units::player_econ::EE_UNITS_ECON_REFUND_TECHNOLOGY;
         use crate::units::player_kind as pk;
+        use crate::world::unit_arrays::{cstr_bytes_at, mut_at, ref_at};
         // the host's `theClass`: the class `a`, else the unit's
         let the_class = || if a != 0 { a } else { class(unit) };
         Some(match op {
@@ -654,19 +665,33 @@ pub(crate) fn cu_fwd(op: i32, unit: u64, a: u64, b: i64, c: i64, fl: &mut [f32; 
             EE_UNITS_CU_EE_PLAYER => owner(a) as i64,
             // the player's objects record
             EE_UNITS_CU_OFF_MAP_INFO => {
-                crate::units::player_lists::ee_units_off_map_info(&mut *(*objects(owner(a))).mLists.as_ptr(), a)
-                    as usize as i64
+                let lists = ref_at::<crate::units::player_objects::EeUnitsPlayerObjects>(objects(owner(a)) as usize)
+                    .mLists
+                    .as_ptr();
+                crate::units::player_lists::ee_units_off_map_info(mut_at(lists as usize), a) as usize as i64
             }
             EE_UNITS_CU_SET_OFF_MAP_REASON => {
-                (*(a as usize as *mut crate::units::player_lists::EeUnitsOffMapInfo)).mReason = b as i32;
+                mut_at::<crate::units::player_lists::EeUnitsOffMapInfo>(a as usize).mReason = b as i32;
                 0
             }
             EE_UNITS_CU_ACTIVE_GROUP_HAS => i64::from(crate::units::group_host::ee_units_group_contains(
-                (*objects(owner(unit))).mActiveGroup.cast(),
+                ref_at::<crate::units::player_objects::EeUnitsPlayerObjects>(objects(owner(unit)) as usize)
+                    .mActiveGroup
+                    .cast(),
                 p(a),
             )),
-            EE_UNITS_CU_PLAYER_VIEWS => i64::from((*objects(b as u64)).mViewedUnit.raw() as u64 == a),
-            EE_UNITS_CU_PLAYER_SELECTED_VIEWS => i64::from((*objects(b as u64)).mSelectedViewedUnit.raw() as u64 == a),
+            EE_UNITS_CU_PLAYER_VIEWS => i64::from(
+                ref_at::<crate::units::player_objects::EeUnitsPlayerObjects>(objects(b as u64) as usize)
+                    .mViewedUnit
+                    .raw() as u64
+                    == a,
+            ),
+            EE_UNITS_CU_PLAYER_SELECTED_VIEWS => i64::from(
+                ref_at::<crate::units::player_objects::EeUnitsPlayerObjects>(objects(b as u64) as usize)
+                    .mSelectedViewedUnit
+                    .raw() as u64
+                    == a,
+            ),
             EE_UNITS_CU_DESELECT => {
                 crate::units::group_host::selection_call(owner(unit), 7, (a, 0), &[], (false, false));
                 0
@@ -686,15 +711,25 @@ pub(crate) fn cu_fwd(op: i32, unit: u64, a: u64, b: i64, c: i64, fl: &mut [f32; 
                 );
                 0
             }
-            EE_UNITS_CU_NUM_TOWNS => crate::units::player_lists::ee_units_lists_len(
-                &*(*objects(owner(unit))).mLists.as_ptr(),
-                crate::units::player_lists::EE_UNITS_LISTS_TOWNS,
-            ) as u32 as i64,
-            EE_UNITS_CU_TOWN_AT => crate::units::player_lists::ee_units_lists_at(
-                &*(*objects(owner(unit))).mLists.as_ptr(),
-                crate::units::player_lists::EE_UNITS_LISTS_TOWNS,
-                b as u32 as usize,
-            ) as i64,
+            EE_UNITS_CU_NUM_TOWNS => {
+                let lists = ref_at::<crate::units::player_objects::EeUnitsPlayerObjects>(objects(owner(unit)) as usize)
+                    .mLists
+                    .as_ptr();
+                crate::units::player_lists::ee_units_lists_len(
+                    ref_at(lists as usize),
+                    crate::units::player_lists::EE_UNITS_LISTS_TOWNS,
+                ) as u32 as i64
+            }
+            EE_UNITS_CU_TOWN_AT => {
+                let lists = ref_at::<crate::units::player_objects::EeUnitsPlayerObjects>(objects(owner(unit)) as usize)
+                    .mLists
+                    .as_ptr();
+                crate::units::player_lists::ee_units_lists_at(
+                    ref_at(lists as usize),
+                    crate::units::player_lists::EE_UNITS_LISTS_TOWNS,
+                    b as u32 as usize,
+                ) as i64
+            }
             // the class's members (uck_dispatch.rs)
             EE_UNITS_CU_IS_LAND_BUILDING => class_test(EE_UNITS_BODY_IS_LAND_BUILDING, class(unit)),
             EE_UNITS_CU_PART_IS_LAND_BUILDING => class_test(EE_UNITS_BODY_IS_LAND_BUILDING, class(a)),
@@ -713,15 +748,15 @@ pub(crate) fn cu_fwd(op: i32, unit: u64, a: u64, b: i64, c: i64, fl: &mut [f32; 
             // the unit sets (app unit_sets.rs)
             EE_UNITS_CU_UNIT_SET => crate::app::unit_sets::ee_unit_sets_get(b as u32 as usize) as usize as i64,
             EE_UNITS_CU_SET_HAS_TYPE => i64::from(crate::app::unit_sets::ee_unit_set_contains(
-                &*(a as usize as *const crate::app::unit_sets::EeUnitSet),
+                ref_at::<crate::app::unit_sets::EeUnitSet>(a as usize),
                 unit_type(unit) as u32,
             )),
             EE_UNITS_CU_SET99_HAS_TYPE => {
                 let set = crate::app::unit_sets::ee_unit_sets_get(99);
-                i64::from(crate::app::unit_sets::ee_unit_set_contains(&*set, unit_type(unit) as u32))
+                i64::from(crate::app::unit_sets::ee_unit_set_contains(ref_at(set as usize), unit_type(unit) as u32))
             }
             EE_UNITS_CU_SET_CONTAINS_UNIT => i64::from(crate::app::unit_sets::ee_unit_set_contains(
-                &*(a as usize as *const crate::app::unit_sets::EeUnitSet),
+                ref_at::<crate::app::unit_sets::EeUnitSet>(a as usize),
                 unit_type(b as u64) as u32,
             )),
             EE_UNITS_CU_INSURANCE_COVERS => {
@@ -730,8 +765,14 @@ pub(crate) fn cu_fwd(op: i32, unit: u64, a: u64, b: i64, c: i64, fl: &mut [f32; 
             }
             // the unit's transport class (`EEUnitClassOfKind<EE_CLASS_KIND_TRANSPORT>`)
             EE_UNITS_CU_TRANSPORT_CLASS => transport_class(unit) as i64,
-            EE_UNITS_CU_TRANSPORT_DOMAINS => i64::from((*class_fields(unit)).mDomains),
-            EE_UNITS_CU_TRANSPORT_UNLOAD_RANGE => i64::from((*class_fields(unit)).mUnloadRange.to_bits()),
+            EE_UNITS_CU_TRANSPORT_DOMAINS => i64::from(
+                ref_at::<crate::world::unit_class_fields::EeUnitsUnitClassFields>(class_fields(unit) as usize).mDomains,
+            ),
+            EE_UNITS_CU_TRANSPORT_UNLOAD_RANGE => i64::from(
+                ref_at::<crate::world::unit_class_fields::EeUnitsUnitClassFields>(class_fields(unit) as usize)
+                    .mUnloadRange
+                    .to_bits(),
+            ),
             EE_UNITS_CU_TRANSPORT_HAS_ROOM => {
                 let complex_a = crate::units::rec::with_units(|units| {
                     units.get_by_handle(a).map_or(0, |u| units.handle_of_opt(u.unit.mComplexUnit))
@@ -897,7 +938,7 @@ pub(crate) fn cu_fwd(op: i32, unit: u64, a: u64, b: i64, c: i64, fl: &mut [f32; 
             }
             EE_UNITS_CU_UNIT_SET_TRANSFORMATION => {
                 // SetTransformation(t, true): the transformation's x and y (its last column)
-                let t = &*(b as usize as *const [[f32; 4]; 4]);
+                let t = ref_at::<[[f32; 4]; 4]>(b as usize);
                 crate::units::u12a_small::game::ee_units_cu_tiny(
                     EE_UNITS_CU_T_DO_SET_TRANSFORMATION,
                     p(a),
@@ -1032,10 +1073,10 @@ pub(crate) fn cu_fwd(op: i32, unit: u64, a: u64, b: i64, c: i64, fl: &mut [f32; 
             EE_UNITS_CU_DUMP_ACTION => {
                 let t = crate::world::WorldRead::begin();
                 let kind = crate::units::rec::unit_view(&t, unit).map_or(0, |u| u.command_type());
-                let name = std::ffi::CStr::from_ptr(crate::units::script::ee_units_script_action_name(kind));
+                let name_bytes = cstr_bytes_at(crate::units::script::ee_units_script_action_name(kind) as usize);
                 let line = format!(
                     "OUT OF SYNCH DUMP:  Action:             {}({})\n",
-                    name.to_string_lossy(),
+                    String::from_utf8_lossy(&name_bytes),
                     kind as u32 as i32
                 );
                 put(a, &line)

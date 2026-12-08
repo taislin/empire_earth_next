@@ -1,0 +1,131 @@
+//! The LAN lobby screen's live host: the lobby's LAN state through `ee_won_lobby::lanview`, its texts through
+//! `ee_won_lobby::lobbystrings`, and its actions run on the lobby (UI thread).
+
+use ee_won_lobby::lanview::{self, GameOption, SlotOption};
+use ee_won_lobby::lobbystrings;
+
+use super::super::lan_lobby;
+
+struct LiveLanLobbyHost;
+
+impl lan_lobby::LanLobbyHost for LiveLanLobbyHost {
+    fn texts(&mut self) -> lan_lobby::Texts {
+        lan_lobby::Texts::read(|r, n| lobbystrings::strings().get(r, n).map(str::to_owned))
+    }
+
+    fn player_name(&mut self) -> String {
+        lanview::player_name()
+    }
+
+    fn games(&mut self) -> Vec<lan_lobby::LanGameRow> {
+        lanview::games()
+            .into_iter()
+            .map(|g| lan_lobby::LanGameRow {
+                key: g.key,
+                name: g.name,
+                players: g.players,
+                max_players: g.max_players,
+                has_password: g.has_password,
+                in_progress: g.in_progress,
+                joinable: g.joinable,
+            })
+            .collect()
+    }
+
+    fn in_staging(&mut self) -> bool {
+        lanview::in_game()
+    }
+
+    fn is_host(&mut self) -> bool {
+        lanview::is_captain()
+    }
+
+    fn is_ready(&mut self) -> bool {
+        lanview::is_ready()
+    }
+
+    fn staging_players(&mut self) -> Vec<lan_lobby::StagingPlayer> {
+        staging_players()
+    }
+
+    fn chat_log(&mut self) -> Vec<lan_lobby::ChatEntry> {
+        lanview::chat()
+            .into_iter()
+            .map(|l| lan_lobby::ChatEntry { sender: l.sender, text: l.text, team: l.team, whisper: l.whisper })
+            .collect()
+    }
+
+    fn game_settings(&mut self) -> lan_lobby::GameSettingsSummary {
+        lan_lobby::GameSettingsSummary { game_name: lanview::game_name(), lines: option_lines() }
+    }
+}
+
+/// The current game's players: its clients with their slots (slot order; clients without a slot last).
+pub(super) fn staging_players() -> Vec<lan_lobby::StagingPlayer> {
+    let slots = lanview::slots();
+    let mut players: Vec<lan_lobby::StagingPlayer> = lanview::clients()
+        .into_iter()
+        .map(|c| {
+            let slot = slots.iter().find(|s| s.client == Some(c.id));
+            let color = slot.map_or(0, |s| s.color);
+            lan_lobby::StagingPlayer {
+                id: c.id,
+                slot: slot.map(|s| s.index),
+                name: c.name,
+                team: slot.map_or(0, |s| s.team),
+                color,
+                color_rgb: lanview::player_color(color),
+                ready: c.ready,
+                is_host: c.captain,
+                is_local: c.is_me,
+            }
+        })
+        .collect();
+    players.sort_by_key(|p| p.slot.unwrap_or(u8::MAX));
+    players
+}
+
+/// The game's options in the lobby's words (`GameOptionsCtrl`'s labels and values).
+fn option_lines() -> Vec<(String, String)> {
+    let Some(o) = lanview::options() else { return Vec::new() };
+    let t = |name: &str| lobbystrings::text("GameOptionsCtrl", name);
+    let indexed = |prefix: &str, v: u32| lobbystrings::text("GameOptionsCtrl", &format!("{prefix}{}", v + 1));
+    let mut lines = vec![
+        (t("MapSize"), indexed("MapSize", o.get(GameOption::MapSize))),
+        (t("StartingEpoch"), indexed("Epoch", o.get(GameOption::StartEpoch))),
+        (t("EndingEpoch"), indexed("Epoch", o.get(GameOption::EndEpoch))),
+        (t("GameUnitLimit"), o.get(GameOption::UnitLimit).to_string()),
+    ];
+    if let Some(file) = lanview::transfer() {
+        lines.push((t("GameType"), file.file_name));
+    }
+    lines
+}
+
+pub(in super::super) fn read_lan_lobby_snapshot() -> lan_lobby::Snapshot {
+    let mut snap = lan_lobby::Snapshot::read(&mut LiveLanLobbyHost);
+    // Match `ee_won_gui`'s `ServerListCtrl` (`sel: -1`): no game row is highlighted until the user clicks one.
+    snap.selected_game = None;
+    snap
+}
+
+pub(in super::super) fn dispatch_lan_lobby_action(action: lan_lobby::Action) {
+    use lan_lobby::Action as A;
+    match action {
+        A::SetPlayerName(name) => lanview::set_player_name(&name),
+        A::RefreshGames => lanview::refresh(),
+        A::JoinGame { key, password } => {
+            lanview::join(key, &password);
+        }
+        A::HostGame { name, password } => lanview::host(&name, &password),
+        A::SendChat { text, team } => {
+            lanview::send_chat(&text, team);
+        }
+        A::ToggleReady | A::LaunchGame => lanview::toggle_ready_or_start(),
+        A::LeaveGame => lanview::leave(),
+        A::KickPlayer(id) => lanview::kick(id, false),
+        A::SetSlotTeam { slot, team } => lanview::set_slot_option(slot, SlotOption::Team, team),
+        A::SetSlotColor { slot, color } => lanview::set_slot_option(slot, SlotOption::Color, color),
+        A::ExitLobby => lanview::exit_lobby(),
+    }
+}

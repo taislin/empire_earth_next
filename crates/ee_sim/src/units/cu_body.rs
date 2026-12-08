@@ -1078,8 +1078,9 @@ pub mod game {
                 // the fanaticism effect's period and colour parameters 1..6 (was EECuFanaticismParam)
                 EE_UNITS_CU_FANATICISM_PERIOD | EE_UNITS_CU_FANATICISM_PARAM => {
                     let fields = host(EE_UNITS_CU_FANATICISM_FIELDS, 0) as usize;
-                    // SAFETY: the host returns a live `EeDataGraphicEffectFields` record
-                    let e = unsafe { &*(fields as *const ee_data::tables::EeDataGraphicEffectFields) };
+                    let e =
+                        *crate::world::view::Record::<ee_data::tables::EeDataGraphicEffectFields>::at_offset(fields, 0)
+                            .get();
                     if op == EE_UNITS_CU_FANATICISM_PERIOD {
                         return e.mIntParam1 as i64;
                     }

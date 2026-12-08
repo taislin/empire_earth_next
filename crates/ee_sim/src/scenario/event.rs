@@ -251,10 +251,12 @@ impl<'a, H: EvHost + ?Sized> Ev<'a, H> {
         self.x(EE_SCENARIO_EV_LOADING, 0) != 0
     }
     fn effect(&mut self, k: u64) -> EeScenarioEvEffect {
-        let data =
-            core::ptr::with_exposed_provenance::<EeScenarioEvEffect>(self.x(EE_SCENARIO_EV_EFFECTS_DATA, 0) as usize);
-        // SAFETY: k is a known effect (the callers test it against the table's size); the table is live
-        unsafe { *data.add(k as usize) }
+        let base = self.x(EE_SCENARIO_EV_EFFECTS_DATA, 0) as usize;
+        *crate::world::view::Record::<EeScenarioEvEffect>::at_offset(
+            base,
+            k * std::mem::size_of::<EeScenarioEvEffect>() as u64,
+        )
+        .get()
     }
     fn player_or(&mut self, player: i64, index: i32) -> i64 {
         if player == 0 {
@@ -267,9 +269,7 @@ impl<'a, H: EvHost + ?Sized> Ev<'a, H> {
         self.x(EE_SCENARIO_EV_PLAYER_ID, player) as u32
     }
     fn with_rec<T, R>(&mut self, entry: u32, h: i64, f: impl FnOnce(&mut T) -> R) -> R {
-        let p = core::ptr::with_exposed_provenance_mut::<T>(self.x(entry, h) as usize);
-        // SAFETY: live record of type `T`, borrowed only for `f` (no host calls inside `f`)
-        f(unsafe { &mut *p })
+        f(crate::scenario::elements::of_handle::<T>(self.x(entry, h) as usize))
     }
     fn class(&mut self, index: i64) -> i64 {
         self.x(EE_SCENARIO_EV_CLASS, index)
@@ -327,13 +327,15 @@ impl<'a, H: EvHost + ?Sized> Ev<'a, H> {
         if event >= 0 && (event as u32 as u64) < self.x(EE_SCENARIO_EV_EVENT_COUNT, 0) as u64 {
             let e = self.x(EE_SCENARIO_EV_EVENT_AT, event as i64);
             if e != 0 {
-                let effects =
-                    core::ptr::with_exposed_provenance::<i32>(self.x(EE_SCENARIO_EV_EVENT_EFFECTS, e) as usize);
-                if !effects.is_null() {
+                let effects = self.x(EE_SCENARIO_EV_EVENT_EFFECTS, e) as usize;
+                if effects != 0 {
                     let n = self.x(EE_SCENARIO_EV_EVENT_NUM, e) as u32;
                     for i in 0..n {
-                        // SAFETY: the event's live index list of mNumEffects entries
-                        let k = unsafe { *effects.add(i as usize) };
+                        let k = *crate::world::view::Record::<i32>::at_offset(
+                            effects,
+                            (i as usize * std::mem::size_of::<i32>()) as u64,
+                        )
+                        .get();
                         result = self.run_effect(k as u32, player_index, id, player, unit);
                     }
                 }
@@ -790,8 +792,7 @@ impl<'a, H: EvHost + ?Sized> Ev<'a, H> {
         result: i32,
     ) -> i32 {
         let with_u = |f: &mut dyn FnMut(&mut EeUnitsUnitClassUpgradeFields)| {
-            // SAFETY: the live upgrade's record; the borrow ends before any host call
-            f(unsafe { &mut *uf });
+            f(crate::scenario::elements::of_handle::<EeUnitsUnitClassUpgradeFields>(uf as usize));
         };
         match op {
             EeTechAttributeOp::Attack => with_u(&mut |u| {
@@ -921,8 +922,8 @@ impl<'a, H: EvHost + ?Sized> Ev<'a, H> {
     ) -> i32 {
         let p = self.player_or(player, index);
         if class != 0 {
-            // SAFETY: the live upgrade's record
-            unsafe { (*uf).mAreaEffectTemplates[0] = e.mAreaEffect as i32 };
+            crate::scenario::elements::of_handle::<EeUnitsUnitClassUpgradeFields>(uf as usize).mAreaEffectTemplates
+                [0] = e.mAreaEffect as i32;
             if !self.loading() {
                 let class_type = self.class_fields(class).mUnitType;
                 for u in self.units(p) {
@@ -1100,7 +1101,6 @@ impl EvTable {
     /// The table's statements (`EE_SCENARIO_EV_*` on the effects and events; None for another operation). `read`
     /// reads the C++ file `a0`'s unsigned long into the place (`FSFile::Read(unsigned long&)`).
     pub fn op(&mut self, op: u32, a: &[i64; 4], read: &mut dyn FnMut(i64, &mut u32) -> i64) -> Option<i64> {
-        let ev = |e: i64| core::ptr::with_exposed_provenance_mut::<EeScenarioEvent>(e as usize);
         Some(match op {
             EE_SCENARIO_EV_EFFECTS_DATA => self.effects.as_mut_ptr() as usize as i64,
             EE_SCENARIO_EV_EFFECTS_COUNT => self.effects.len() as i64,
@@ -1123,31 +1123,31 @@ impl EvTable {
                 self.events.push(e);
                 at
             }
-            // SAFETY (the event's members): `a[0]` (`a[1]` for the reads) is an event of the table
             EE_SCENARIO_EV_EVENT_EFFECTS
             | EE_SCENARIO_EV_EVENT_NUM
             | EE_SCENARIO_EV_READ_ID
             | EE_SCENARIO_EV_READ_COUNT
             | EE_SCENARIO_EV_EVENT_ALLOC
-            | EE_SCENARIO_EV_EVENT_NO_EFFECTS => unsafe {
+            | EE_SCENARIO_EV_EVENT_NO_EFFECTS => {
+                let ev_ref = |h: i64| crate::scenario::elements::of_handle::<EeScenarioEvent>(h as usize);
                 match op {
-                    EE_SCENARIO_EV_EVENT_EFFECTS => (*ev(a[0])).mEffects as usize as i64,
-                    EE_SCENARIO_EV_EVENT_NUM => (*ev(a[0])).mNumEffects as i64,
-                    EE_SCENARIO_EV_READ_ID => read(a[0], &mut (*ev(a[1])).mID),
-                    EE_SCENARIO_EV_READ_COUNT => read(a[0], &mut (*ev(a[1])).mNumEffects),
+                    EE_SCENARIO_EV_EVENT_EFFECTS => ev_ref(a[0]).mEffects as usize as i64,
+                    EE_SCENARIO_EV_EVENT_NUM => ev_ref(a[0]).mNumEffects as i64,
+                    EE_SCENARIO_EV_READ_ID => read(a[0], &mut ev_ref(a[1]).mID),
+                    EE_SCENARIO_EV_READ_COUNT => read(a[0], &mut ev_ref(a[1]).mNumEffects),
                     EE_SCENARIO_EV_EVENT_ALLOC => {
                         let mut list = vec![0i32; a[1] as usize];
                         let at = list.as_mut_ptr();
                         self.lists.push(list);
-                        (*ev(a[0])).mEffects = at;
+                        ev_ref(a[0]).mEffects = at;
                         at as usize as i64
                     }
                     _ => {
-                        (*ev(a[0])).mEffects = std::ptr::null_mut();
+                        ev_ref(a[0]).mEffects = std::ptr::null_mut();
                         0
                     }
                 }
-            },
+            }
             _ => return None,
         })
     }
@@ -1228,13 +1228,16 @@ impl EvHost for EeScenarioEvGame {
             // SAFETY: the C++ host's contract (EEEvent.cpp): the arguments its op names
             // (the tech tree's statements are Rust's: tech_native.rs; the world's reads answered by the views:
             // world_views.rs event)
-            ev_compose(op, a, &mut |op, a| unsafe {
+            ev_compose(op, a, &mut |op, a| {
                 if let Some(v) = crate::scenario::tech_native::event(op, &a) {
                     return v;
                 }
                 let mut read = |file: i64, value: &mut u32| {
-                    ee_base::fs::cppfile::ee_fs_read_ulong(core::ptr::with_exposed_provenance_mut(file as usize), value)
-                        as i64
+                    let mut v = 0i32;
+                    let mut f = ee_base::fs::CppFile(core::ptr::with_exposed_provenance_mut(file as usize));
+                    let r = f.read_i32(&mut v);
+                    *value = v as u32;
+                    i64::from(r)
                 };
                 if let Some(v) = with_table(|t| t.op(op, &a, &mut read)) {
                     return v;

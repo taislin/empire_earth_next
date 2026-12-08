@@ -205,6 +205,8 @@ pub enum EeGeTexVal {
     PackMipLevels,
     /// `mManager`.
     Manager,
+    /// whether its surface has no alpha (a 32-bit surface loaded without it: its file's alpha ignored; get only)
+    NoAlpha,
 }
 
 /// A stage field (`ee_ge_tex_set_stage`): each `SetStage...` setter.
@@ -1091,6 +1093,11 @@ pub unsafe fn ee_ge_tex_get(p: *mut EeGeTexture, field: EeGeTexVal) -> isize {
         EeGeTexVal::FrameSurface => return (*EeGeTexture::obj(p, (*p).frame_texture)).surface as isize,
         EeGeTexVal::FrameIsCompressed => return (*EeGeTexture::obj(p, (*p).frame_texture)).is_compressed as isize,
         EeGeTexVal::FrameIsPromoted => return (*EeGeTexture::obj(p, (*p).frame_texture)).is_promoted as isize,
+        EeGeTexVal::NoAlpha => {
+            let mut desc = EeGeSurfaceDescription::default();
+            EeGeTexture::surface_description(p, &mut desc);
+            return desc.no_alpha as isize;
+        }
         _ => {}
     }
     let t = &*p;
@@ -1098,7 +1105,8 @@ pub unsafe fn ee_ge_tex_get(p: *mut EeGeTexture, field: EeGeTexVal) -> isize {
         EeGeTexVal::FrameData
         | EeGeTexVal::FrameSurface
         | EeGeTexVal::FrameIsCompressed
-        | EeGeTexVal::FrameIsPromoted => 0,
+        | EeGeTexVal::FrameIsPromoted
+        | EeGeTexVal::NoAlpha => 0,
         EeGeTexVal::CreateMipMaps => t.create_mipmaps as isize,
         EeGeTexVal::HasChanged => t.has_changed as isize,
         EeGeTexVal::Frame => t.frame as isize,

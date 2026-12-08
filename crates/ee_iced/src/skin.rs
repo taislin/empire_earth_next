@@ -112,6 +112,22 @@ impl Rgba {
         Rgba { width: self.height, height: self.width, pixels }
     }
 
+    /// Rotates the picture 90 degrees counter-clockwise.
+    pub fn rotate_ccw(&self) -> Rgba {
+        let (w, h) = (self.width as usize, self.height as usize);
+        let mut pixels = vec![0u8; self.pixels.len()];
+        for y in 0..h {
+            for x in 0..w {
+                let src = (y * w + x) * 4;
+                let nx = y;
+                let ny = w - 1 - x;
+                let dst = (ny * h + nx) * 4;
+                pixels[dst..dst + 4].copy_from_slice(&self.pixels[src..src + 4]);
+            }
+        }
+        Rgba { width: self.height, height: self.width, pixels }
+    }
+
     /// Halves both dimensions with a 2x2 box filter (used when `texture_resolution == 2` drops one MIP level
     /// from a `Data/Textures-4x` texture). Pictures smaller than 2x2 are returned unchanged.
     pub fn downsample_2x(&self) -> Rgba {
@@ -180,10 +196,12 @@ impl Slices {
         let end = (bounds.x + bounds.width).round();
         let middle_start = (start + (self.left_width * scale).round()).min(start + ((end - start) / 2.0).floor());
         let middle_end = (end - (self.right_width * scale).round()).max(middle_start);
+        let y0 = bounds.y.round();
+        let y1 = (bounds.y + bounds.height).round();
         let mut part = |handle: &image::Handle, x0: f32, x1: f32| {
-            if x1 > x0 {
-                let rect = Rectangle { x: x0, y: bounds.y, width: x1 - x0, height: bounds.height };
-                let picture = image::Image::new(handle.clone()).filter_method(image::FilterMethod::Linear).snap(true);
+            if x1 > x0 && y1 > y0 {
+                let rect = Rectangle { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+                let picture = image::Image::new(handle.clone()).filter_method(image::FilterMethod::Linear).snap(false);
                 renderer.draw_image(picture, rect, clip);
             }
         };
@@ -464,6 +482,9 @@ mod tests {
         assert_eq!(&r.pixels[0..4], &p.pixels[16..20]);
         // 4 rotations return to original
         assert_eq!(r.rotate_cw().rotate_cw().rotate_cw(), p);
+        // CCW is the inverse of CW
+        assert_eq!(r.rotate_ccw(), p);
+        assert_eq!(p.rotate_ccw().rotate_cw(), p);
     }
 
     #[test]

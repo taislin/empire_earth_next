@@ -8,13 +8,12 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-#[cfg(not(test))]
-use std::sync::Mutex;
 use std::sync::OnceLock;
 
 use ee_iced::{ButtonSkin, ComboSkin, Element, FlatButtonSkin, PanelSkin, Rgba, SliderSkin, ToggleSkin, UiRenderer};
 use iced_core::{Color, Font, Length, Rectangle, Size};
 use iced_widget::{column, container, row, text, Space};
+use serde::Deserialize;
 
 /// The design resolution of the full-screen menus (`dbuiforms.csv`: 1024 x 768).
 pub const DESIGN: Size = Size::new(1024.0, 768.0);
@@ -99,127 +98,111 @@ impl Default for ThemeConfig {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RgbaInput {
+    Rgb([u8; 3]),
+    Rgba([u8; 4]),
+}
+
+impl RgbaInput {
+    fn into_rgba(self) -> [u8; 4] {
+        match self {
+            Self::Rgb([r, g, b]) => [r, g, b, 255],
+            Self::Rgba(c) => c,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThemeConfigOverride {
+    design_width: Option<f32>,
+    design_height: Option<f32>,
+    gold_button_texture: Option<String>,
+    generic_back_texture: Option<String>,
+    generic_back_gold_texture: Option<String>,
+    ui_controls_texture: Option<String>,
+    gold_button_middle: Option<[u32; 2]>,
+    gold_button_normal_rows: Option<[u32; 2]>,
+    gold_button_pressed_rows: Option<[u32; 2]>,
+    button_down_sound: Option<String>,
+    button_text_color: Option<RgbaInput>,
+    button_focus_color: Option<RgbaInput>,
+    help_bg_color: Option<RgbaInput>,
+    help_text_color: Option<RgbaInput>,
+    control_border_color: Option<RgbaInput>,
+    primary_font: Option<String>,
+    cjk_fallback_fonts: Option<Vec<String>>,
+}
+
 impl ThemeConfig {
     /// Parses a JSON object overriding any subset of [`ThemeConfig::default()`].
     pub fn from_json(json: &str) -> Result<Self, String> {
-        let val: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("invalid theme json: {e}"))?;
-        let obj = val.as_object().ok_or_else(|| "theme json must be an object".to_owned())?;
+        let ov: ThemeConfigOverride = serde_json::from_str(json).map_err(|e| format!("invalid theme json: {e}"))?;
         let mut cfg = ThemeConfig::default();
-
-        let read_str = |key: &str| -> Result<Option<String>, String> {
-            match obj.get(key) {
-                None => Ok(None),
-                Some(v) => v.as_str().map(|s| Some(s.to_owned())).ok_or_else(|| format!("{key}: expected string")),
-            }
-        };
-        let read_f32 = |key: &str| -> Result<Option<f32>, String> {
-            match obj.get(key) {
-                None => Ok(None),
-                Some(v) => v.as_f64().map(|n| Some(n as f32)).ok_or_else(|| format!("{key}: expected number")),
-            }
-        };
-        let read_range = |key: &str| -> Result<Option<Range<u32>>, String> {
-            match obj.get(key) {
-                None => Ok(None),
-                Some(v) => {
-                    let arr = v.as_array().ok_or_else(|| format!("{key}: expected [start, end]"))?;
-                    if arr.len() != 2 {
-                        return Err(format!("{key}: expected 2 elements"));
-                    }
-                    let start = arr[0].as_u64().ok_or_else(|| format!("{key}[0]: expected u32"))? as u32;
-                    let end = arr[1].as_u64().ok_or_else(|| format!("{key}[1]: expected u32"))? as u32;
-                    Ok(Some(start..end))
-                }
-            }
-        };
-        let read_rgba = |key: &str| -> Result<Option<[u8; 4]>, String> {
-            match obj.get(key) {
-                None => Ok(None),
-                Some(v) => {
-                    let arr = v.as_array().ok_or_else(|| format!("{key}: expected [r, g, b] or [r, g, b, a]"))?;
-                    if arr.len() != 3 && arr.len() != 4 {
-                        return Err(format!("{key}: expected 3 or 4 channel values"));
-                    }
-                    let mut out = [0u8, 0, 0, 255];
-                    for (i, item) in arr.iter().enumerate() {
-                        let n = item.as_u64().ok_or_else(|| format!("{key}[{i}]: expected 0..=255"))?;
-                        out[i] = u8::try_from(n).map_err(|_| format!("{key}[{i}]: out of u8 range"))?;
-                    }
-                    Ok(Some(out))
-                }
-            }
-        };
-
-        if let Some(w) = read_f32("design_width")? {
+        if let Some(w) = ov.design_width {
             cfg.design_width = w;
         }
-        if let Some(h) = read_f32("design_height")? {
+        if let Some(h) = ov.design_height {
             cfg.design_height = h;
         }
-        if let Some(s) = read_str("gold_button_texture")? {
+        if let Some(s) = ov.gold_button_texture {
             cfg.gold_button_texture = s;
         }
-        if let Some(s) = read_str("generic_back_texture")? {
+        if let Some(s) = ov.generic_back_texture {
             cfg.generic_back_texture = s;
         }
-        if let Some(s) = read_str("generic_back_gold_texture")? {
+        if let Some(s) = ov.generic_back_gold_texture {
             cfg.generic_back_gold_texture = s;
         }
-        if let Some(s) = read_str("ui_controls_texture")? {
+        if let Some(s) = ov.ui_controls_texture {
             cfg.ui_controls_texture = s;
         }
-        if let Some(r) = read_range("gold_button_middle")? {
-            cfg.gold_button_middle = r;
+        if let Some([start, end]) = ov.gold_button_middle {
+            cfg.gold_button_middle = start..end;
         }
-        if let Some(r) = read_range("gold_button_normal_rows")? {
-            cfg.gold_button_normal_rows = r;
+        if let Some([start, end]) = ov.gold_button_normal_rows {
+            cfg.gold_button_normal_rows = start..end;
         }
-        if let Some(r) = read_range("gold_button_pressed_rows")? {
-            cfg.gold_button_pressed_rows = r;
+        if let Some([start, end]) = ov.gold_button_pressed_rows {
+            cfg.gold_button_pressed_rows = start..end;
         }
-        if let Some(s) = read_str("button_down_sound")? {
+        if let Some(s) = ov.button_down_sound {
             cfg.button_down_sound = s;
         }
-        if let Some(c) = read_rgba("button_text_color")? {
-            cfg.button_text_color = c;
+        if let Some(c) = ov.button_text_color {
+            cfg.button_text_color = c.into_rgba();
         }
-        if let Some(c) = read_rgba("button_focus_color")? {
-            cfg.button_focus_color = c;
+        if let Some(c) = ov.button_focus_color {
+            cfg.button_focus_color = c.into_rgba();
         }
-        if let Some(c) = read_rgba("help_bg_color")? {
-            cfg.help_bg_color = c;
+        if let Some(c) = ov.help_bg_color {
+            cfg.help_bg_color = c.into_rgba();
         }
-        if let Some(c) = read_rgba("help_text_color")? {
-            cfg.help_text_color = c;
+        if let Some(c) = ov.help_text_color {
+            cfg.help_text_color = c.into_rgba();
         }
-        if let Some(c) = read_rgba("control_border_color")? {
-            cfg.control_border_color = c;
+        if let Some(c) = ov.control_border_color {
+            cfg.control_border_color = c.into_rgba();
         }
-        if let Some(s) = read_str("primary_font")? {
+        if let Some(s) = ov.primary_font {
             cfg.primary_font = s;
         }
-        if let Some(v) = obj.get("cjk_fallback_fonts") {
-            let arr = v.as_array().ok_or_else(|| "cjk_fallback_fonts: expected array of strings".to_owned())?;
-            let mut list = Vec::with_capacity(arr.len());
-            for (i, item) in arr.iter().enumerate() {
-                let s = item.as_str().ok_or_else(|| format!("cjk_fallback_fonts[{i}]: expected string"))?;
-                list.push(s.to_owned());
-            }
+        if let Some(list) = ov.cjk_fallback_fonts {
             cfg.cjk_fallback_fonts = list;
         }
-
         Ok(cfg)
     }
 
-    /// Reads and parses a theme JSON file from `path`.
-    pub fn try_load_from_path(path: &Path) -> Result<Self, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        Self::from_json(&text)
-    }
-
-    /// Loads a theme JSON file if present and valid, else returns [`ThemeConfig::default()`].
-    pub fn load_from_path(path: &Path) -> Self {
-        Self::try_load_from_path(path).unwrap_or_default()
+    /// Loads an optional theme JSON override file from `path`: returns `Ok(ThemeConfig::default())`
+    /// only when `path` does not exist; fails loudly (`Err`) if the file exists but cannot be read or parsed.
+    pub fn load_from_path(path: &Path) -> Result<Self, String> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => Self::from_json(&text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
     }
 
     pub fn color(rgba: [u8; 4]) -> Color {
@@ -247,79 +230,88 @@ impl ThemeConfig {
     }
 }
 
-/// Returns the active process-wide [`ThemeConfig`] (loaded once from [`THEME_CONFIG_PATH`] if present).
+/// Returns the active process-wide [`ThemeConfig`] (loaded once from [`THEME_CONFIG_PATH`] if present;
+/// fails loudly if an existing theme override file is corrupt).
 pub fn active_theme() -> &'static ThemeConfig {
     static THEME: OnceLock<ThemeConfig> = OnceLock::new();
-    THEME.get_or_init(|| ThemeConfig::load_from_path(Path::new(THEME_CONFIG_PATH)))
+    THEME.get_or_init(|| {
+        ThemeConfig::load_from_path(Path::new(THEME_CONFIG_PATH))
+            .unwrap_or_else(|e| panic!("failed to load {THEME_CONFIG_PATH}: {e}"))
+    })
 }
 
 // =====================================================================================================================
 // UI Click Sound Playback (mButtonDownSound, sounds\button3.wav)
 // =====================================================================================================================
 
-/// Caches loaded UI sound sample IDs per `(sound_manager_handle, sound_path)` so button clicks
-/// only load `sounds\button3.wav` once and play without blocking the graphics thread.
+/// Caches loaded UI sound sample IDs by relative sound path (owned by the iced runtime, invalidated cleanly
+/// on sound-manager lifecycle rather than keyed by raw pointer addresses).
 #[derive(Default)]
 pub struct SoundCache {
-    samples: HashMap<(usize, String), u32>,
+    samples: HashMap<String, u32>,
 }
 
 impl SoundCache {
     const NONE: u32 = u32::MAX;
 
-    /// Plays `sound_path` on `manager` using `load_fn` (on cache miss) and `play_fn`.
-    /// Returns `true` if a valid sample was dispatched to `play_fn`.
+    /// Clears all cached sample IDs (call on sound-manager teardown / session reset).
+    pub fn clear(&mut self) {
+        self.samples.clear();
+    }
+
+    /// Plays `sound_path` using `load_fn` (on cache miss) and `play_fn`.
+    /// When `manager_ready` is `false`, clears any stale cached sample IDs and returns `false`.
     pub fn play_with(
         &mut self,
-        manager: usize,
+        manager_ready: bool,
         sound_path: &str,
-        mut load_fn: impl FnMut(usize, &[u8]) -> u32,
-        mut play_fn: impl FnMut(usize, u32) -> u32,
+        mut load_fn: impl FnMut(&[u8]) -> u32,
+        mut play_fn: impl FnMut(u32) -> u32,
     ) -> bool {
-        if manager == 0 || sound_path.is_empty() {
+        if !manager_ready {
+            self.samples.clear();
             return false;
         }
-        let key = (manager, sound_path.to_owned());
-        let sample_id = if let Some(&cached) = self.samples.get(&key) {
+        if sound_path.is_empty() {
+            return false;
+        }
+        let sample_id = if let Some(&cached) = self.samples.get(sound_path) {
             cached
         } else {
-            let loaded = load_fn(manager, sound_path.as_bytes());
+            let loaded = load_fn(sound_path.as_bytes());
             if loaded == Self::NONE {
                 return false;
             }
-            self.samples.insert(key, loaded);
+            self.samples.insert(sound_path.to_owned(), loaded);
             loaded
         };
-        play_fn(manager, sample_id) != Self::NONE
+        play_fn(sample_id) != Self::NONE
     }
-}
 
-/// Plays a UI sound effect by relative path (e.g. `sounds\button3.wav`) on the UI thread via `ee_audio`.
-/// Safe no-op if `gSoundManager` is not initialized or under unit tests.
-pub fn play_ui_sound(sound_path: &str) -> bool {
-    #[cfg(test)]
-    {
-        let _ = sound_path;
-        false
+    /// Plays a UI sound effect by relative path (e.g. `sounds\button3.wav`) on the UI thread via `ee_audio`.
+    /// Safe no-op if `gSoundManager` is not initialized or under unit tests.
+    pub fn play_ui_sound(&mut self, sound_path: &str) -> bool {
+        #[cfg(test)]
+        {
+            let _ = sound_path;
+            false
+        }
+        #[cfg(not(test))]
+        {
+            let manager = crate::gamecpp::globals::get!(gSoundManager) as usize;
+            self.play_with(
+                manager != 0,
+                sound_path,
+                |name| ee_audio::sound::managerobj::ee_sound_manager_load(manager, name, 0, 1),
+                |id| ee_audio::sound::managerobj::ee_sound_manager_play(manager, id, 1.0, 0.0, 1.0, false),
+            )
+        }
     }
-    #[cfg(not(test))]
-    {
-        static CACHE: OnceLock<Mutex<SoundCache>> = OnceLock::new();
-        let manager = crate::gamecpp::globals::get!(gSoundManager) as usize;
-        let cache = CACHE.get_or_init(|| Mutex::new(SoundCache::default()));
-        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-        guard.play_with(
-            manager,
-            sound_path,
-            |m, name| ee_audio::sound::managerobj::ee_sound_manager_load(m, name, 0, 1),
-            |m, id| ee_audio::sound::managerobj::ee_sound_manager_play(m, id, 1.0, 0.0, 1.0, false),
-        )
-    }
-}
 
-/// Plays the configured button click sound (`mButtonDownSound`, defaulting to `sounds\button3.wav`).
-pub fn play_button_click_sound() -> bool {
-    play_ui_sound(&active_theme().button_down_sound)
+    /// Plays the configured button click sound (`mButtonDownSound`, defaulting to `sounds\button3.wav`).
+    pub fn play_button_click_sound(&mut self) -> bool {
+        self.play_ui_sound(&active_theme().button_down_sound)
+    }
 }
 
 // =====================================================================================================================
@@ -458,22 +450,14 @@ pub fn load_cjk_fallback_fonts(
     loaded
 }
 
-/// Loads the game's built-in Liberation Sans faces, Liberation Serif faces (if present in `fonts/`),
-/// and any discovered CJK fallback fonts into iced.
+/// The game's built-in faces (Liberation Sans and Serif, regular and bold: built into the binary, no file).
+fn builtin_faces() -> impl Iterator<Item = &'static [u8]> {
+    ee_base::plat_ui::font::builtin_sans().into_iter().chain(ee_base::plat_ui::font::builtin_serif())
+}
+
+/// Loads the game's built-in Liberation Sans and Serif faces and any discovered CJK fallback fonts into iced.
 pub fn load_runtime_fonts() {
-    for face in ee_base::plat_ui::font::builtin_sans() {
-        ee_iced::load_font(face);
-    }
-    for rel in [
-        "fonts/LiberationSerif-Regular.ttf",
-        "fonts/LiberationSerif-Bold.ttf",
-        "Data/Fonts/LiberationSerif-Regular.ttf",
-        "Data/Fonts/LiberationSerif-Bold.ttf",
-    ] {
-        if let Ok(bytes) = std::fs::read(rel) {
-            let _ = ee_iced::load_font_owned(bytes);
-        }
-    }
+    builtin_faces().for_each(ee_iced::load_font);
     let locale = {
         let strings = ee_base::util::strings::ee_util_resource_strings_language() as u32;
         let os = ee_base::util::system::ee_util_os_language() as u32;
@@ -620,7 +604,7 @@ pub fn control_skins(sheet: &Rgba) -> ControlSkins {
             text_size: 14.0,
             text_color: Color::WHITE,
             focus_color: BUTTON_FOCUS_COLOR,
-            icon_size: 18.0,
+            icon_size: 19.0,
             gap: 4.0,
         },
         radio: ToggleSkin {
@@ -632,7 +616,7 @@ pub fn control_skins(sheet: &Rgba) -> ControlSkins {
             text_size: 14.0,
             text_color: Color::WHITE,
             focus_color: BUTTON_FOCUS_COLOR,
-            icon_size: 18.0,
+            icon_size: 19.0,
             gap: 4.0,
         },
         slider: SliderSkin {
@@ -641,8 +625,8 @@ pub fn control_skins(sheet: &Rgba) -> ControlSkins {
             border_color: CONTROL_BORDER_COLOR,
         },
         combo: ComboSkin {
-            arrow: cell(80, 100, 20, 40),
-            arrow_pressed: cell(100, 120, 20, 40),
+            arrow: cell(100, 120, 20, 40),
+            arrow_pressed: cell(80, 100, 20, 40),
             background: Color::from_rgba(0.0, 0.0, 0.0, 0.5),
             menu_background: Color::from_rgba(0.05, 0.05, 0.05, 0.94),
             hover_background: Color::from_rgba(0.22, 0.28, 0.34, 0.92),
@@ -681,15 +665,55 @@ pub fn scale_rect(rect: [f32; 4], size: Size) -> Rectangle {
     Rectangle { x: x0 * sx, y: y0 * sy, width: (x1 - x0) * sx, height: (y1 - y0) * sy }
 }
 
-/// Scales a fractional `[left, top, right, bottom]` rectangle (0.0..=1.0 of form size) to `size`.
+/// Scales a fractional `[left, top, right, bottom]` rectangle (0.0..=1.0 of form size) to `size`,
+/// matching `ee_ui::layout::Layout::calculate` (inclusive `0..=W-1` / `0..=H-1` rounded to whole pixels).
 pub fn scale_frac_rect(rect: [f32; 4], size: Size) -> Rectangle {
     let [x0, y0, x1, y1] = rect;
-    Rectangle {
-        x: x0 * size.width,
-        y: y0 * size.height,
-        width: (x1 - x0) * size.width,
-        height: (y1 - y0) * size.height,
-    }
+    let max_x = (size.width - 1.0).max(0.0);
+    let max_y = (size.height - 1.0).max(0.0);
+    let l = (x0 * max_x).round();
+    let t = (y0 * max_y).round();
+    let r = (x1 * max_x).round();
+    let b = (y1 * max_y).round();
+    Rectangle { x: l, y: t, width: (r - l + 1.0).max(0.0), height: (b - t + 1.0).max(0.0) }
+}
+
+/// A form's dynamic map backdrop (`EEUIBMapBackground`, id -2): the picture its `LoadBackground` decoded and the
+/// picture's size in pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapBackdrop {
+    pub handle: iced_core::image::Handle,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The size [`map_backdrop`] draws a `width` x `height` picture at over a `size` window: `UIBFull::DrawBackground`
+/// maps the texture rectangle `0..=w-1` (its width `w - 1`) onto the whole form (`0..=W-1`, its width plus one: `W`),
+/// so each picture pixel spans `W / (w - 1)` and the picture overhangs the window's right and bottom edges by one
+/// pixel's span.
+pub fn map_backdrop_size(width: u32, height: u32, size: Size) -> Size {
+    let span = |n: u32, total: f32| if n > 1 { total * n as f32 / (n - 1) as f32 } else { total };
+    Size::new(span(width, size.width), span(height, size.height))
+}
+
+/// The full-window layer of a [`MapBackdrop`], drawn the toolkit's way ([`map_backdrop_size`]) and clipped to the
+/// window.
+pub fn map_backdrop<'a, M: 'a, R: UiRenderer + 'a>(backdrop: &MapBackdrop, size: Size) -> Element<'a, M, R> {
+    let drawn = map_backdrop_size(backdrop.width, backdrop.height, size);
+    let picture = iced_widget::image(backdrop.handle.clone())
+        .width(Length::Fixed(drawn.width))
+        .height(Length::Fixed(drawn.height))
+        .content_fit(iced_core::ContentFit::Fill);
+    container(picture).width(Length::Fixed(size.width)).height(Length::Fixed(size.height)).clip(true).into()
+}
+
+/// The pixels a toolkit bitmap control's picture covers for its fractional rectangle: the control's inclusive
+/// rectangle (`scale_frac_rect`) and one pixel more right and down (the toolkit's 2D bitmap spans
+/// `left..=right + 1`, measured on the scenario intro's icons at 1024 x 768: a 128 x 128 cut in a 107 x 108
+/// control covers 108 x 109).
+pub fn bitmap_frac_rect(rect: [f32; 4], size: Size) -> Rectangle {
+    let r = scale_frac_rect(rect, size);
+    Rectangle { width: r.width + 1.0, height: r.height + 1.0, ..r }
 }
 
 /// Places `content` at `(x, y)` sized `width` x `height` in a full-size layer.
@@ -711,14 +735,48 @@ pub fn help_banner<'a, M: 'a, R: UiRenderer + 'a>(help: &str, sx: f32, sy: f32) 
         .into()
 }
 
-/// Loads the game's built-in fonts into iced's text system once (for headless unit tests).
+/// Toolkit 3D bevel highlight (`EEUIControl` raised top/left, sunken bottom/right).
+pub const BEVEL_LIGHT: Color = Color::from_rgb8(176, 194, 193);
+/// Toolkit 3D bevel shadow (`EEUIControl` sunken top/left, raised bottom/right).
+pub const BEVEL_DARK: Color = Color::from_rgb8(89, 101, 100);
+
+/// Wraps `content` in a crisp `thickness`-pixel 3D bevel (sunken when `sunken == true`, raised otherwise).
+pub fn bevel_frame<'a, M: 'a, R: UiRenderer + 'a>(
+    content: Element<'a, M, R>,
+    thickness: f32,
+    sunken: bool,
+) -> Element<'a, M, R> {
+    let (tl, br) = if sunken { (BEVEL_DARK, BEVEL_LIGHT) } else { (BEVEL_LIGHT, BEVEL_DARK) };
+    let t = thickness.max(1.0);
+    let h_bar = |c: Color| {
+        container(Space::new().width(Length::Fill).height(Length::Fixed(t)))
+            .width(Length::Fill)
+            .height(Length::Fixed(t))
+            .style(move |_| container::Style { background: Some(c.into()), ..Default::default() })
+    };
+    let v_bar = |c: Color| {
+        container(Space::new().width(Length::Fixed(t)).height(Length::Fill))
+            .width(Length::Fixed(t))
+            .height(Length::Fill)
+            .style(move |_| container::Style { background: Some(c.into()), ..Default::default() })
+    };
+    let inner = row![v_bar(tl), container(content).width(Length::Fill).height(Length::Fill), v_bar(br)]
+        .width(Length::Fill)
+        .height(Length::Fill);
+    column![h_bar(tl), inner, h_bar(br)].width(Length::Fill).height(Length::Fill).into()
+}
+
+/// Loads the game's built-in fonts into iced's text system once, and only them (for headless unit tests: a face
+/// the tests name and did not load must not come from the machine's fonts, or the goldens would differ between
+/// machines).
 #[cfg(test)]
 pub(crate) fn load_test_fonts() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        for face in ee_base::plat_ui::font::builtin_sans() {
-            ee_iced::load_font(face);
-        }
+        builtin_faces().for_each(ee_iced::load_font);
+        ee_iced::forget_system_fonts();
+        // the toolkit's faces, for the screens' text laid out the toolkit's way (toolkit_text.rs)
+        ee_base::plat_ui::font::PlatFontRegisterBuiltIn();
     });
 }
 
@@ -879,52 +937,53 @@ mod tests {
     }
 
     #[test]
-    fn sound_cache_loads_once_per_manager_and_handles_missing_manager() {
+    fn sound_cache_loads_once_and_clears_on_lifecycle() {
         let mut cache = SoundCache::default();
         let mut loads = 0usize;
         let mut plays = Vec::new();
 
-        // Null manager (0) or empty path is a safe no-op
-        assert!(!cache.play_with(0, BUTTON_DOWN_SOUND, |_, _| 42, |_, _| 1));
-        assert!(!cache.play_with(0x1000, "", |_, _| 42, |_, _| 1));
+        // Unavailable manager or empty path is a safe no-op
+        assert!(!cache.play_with(false, BUTTON_DOWN_SOUND, |_| 42, |_| 1));
+        assert!(!cache.play_with(true, "", |_| 42, |_| 1));
 
         // First call loads and plays; second call hits cache
         for _ in 0..2 {
             assert!(cache.play_with(
-                0x1000,
+                true,
                 BUTTON_DOWN_SOUND,
-                |_, name| {
+                |name| {
                     loads += 1;
                     assert_eq!(name, BUTTON_DOWN_SOUND.as_bytes());
                     7
                 },
-                |mgr, id| {
-                    plays.push((mgr, id));
+                |id| {
+                    plays.push(id);
                     99
                 },
             ));
         }
         assert_eq!(loads, 1);
-        assert_eq!(plays, vec![(0x1000, 7), (0x1000, 7)]);
+        assert_eq!(plays, vec![7, 7]);
 
         // A failed load (u32::MAX) does not cache or play
-        assert!(!cache.play_with(0x1000, r"sounds\missing.wav", |_, _| u32::MAX, |_, _| 1));
+        assert!(!cache.play_with(true, r"sounds\missing.wav", |_| u32::MAX, |_| 1));
 
-        // Different manager handle reloads cleanly
+        // Manager teardown (manager_ready == false) clears cached sample IDs; next session reloads cleanly
+        assert!(!cache.play_with(false, BUTTON_DOWN_SOUND, |_| 42, |_| 1));
         assert!(cache.play_with(
-            0x2000,
+            true,
             BUTTON_DOWN_SOUND,
-            |_, _| {
+            |_| {
                 loads += 1;
                 8
             },
-            |mgr, id| {
-                plays.push((mgr, id));
+            |id| {
+                plays.push(id);
                 100
             },
         ));
         assert_eq!(loads, 2);
-        assert_eq!(plays.last(), Some(&(0x2000, 8)));
+        assert_eq!(plays.last(), Some(&8));
     }
 
     #[test]
@@ -999,14 +1058,37 @@ mod tests {
         assert_eq!(custom.generic_back_texture, GENERIC_BACK_TEXTURE);
         assert_eq!(custom.primary_font, "Liberation Sans");
 
-        // Invalid JSON and invalid field types return Err
+        // Invalid JSON, invalid field types, and unknown fields return Err
         assert!(ThemeConfig::from_json("not json").is_err());
         assert!(ThemeConfig::from_json(r#"{"gold_button_middle": [1]}"#).is_err());
         assert!(ThemeConfig::from_json(r#"{"button_focus_color": [999, 0, 0]}"#).is_err());
+        assert!(
+            ThemeConfig::from_json(r#"{"unknown_theme_field": 123}"#).is_err(),
+            "unknown JSON fields must be rejected by deny_unknown_fields"
+        );
+        assert!(
+            ThemeConfig::from_json(r#"{"gold_button_tex": "typo"}"#).is_err(),
+            "typos in override field names must return Err"
+        );
 
-        // Missing file falls back cleanly to defaults
-        let missing = ThemeConfig::load_from_path(Path::new("/nonexistent/ee_ui_theme.json"));
+        // Missing file returns default cleanly; valid file overrides; corrupt or unknown-field file fails loudly
+        let missing = ThemeConfig::load_from_path(Path::new("/nonexistent/ee_ui_theme.json")).expect("missing ok");
         assert_eq!(missing, def);
+
+        let root = temp_dir("theme_files");
+        let valid_path = root.join("valid_theme.json");
+        std::fs::write(&valid_path, br#"{"primary_font": "Custom Font"}"#).unwrap();
+        let loaded = ThemeConfig::load_from_path(&valid_path).expect("valid override file");
+        assert_eq!(loaded.primary_font, "Custom Font");
+
+        let unknown_path = root.join("unknown_field_theme.json");
+        std::fs::write(&unknown_path, br#"{"not_a_real_field": true}"#).unwrap();
+        assert!(ThemeConfig::load_from_path(&unknown_path).is_err());
+
+        let bad = root.join("ui_theme.json");
+        std::fs::write(&bad, b"{not valid json").unwrap();
+        assert!(ThemeConfig::load_from_path(&bad).is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

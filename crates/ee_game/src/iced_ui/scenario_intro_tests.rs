@@ -68,6 +68,7 @@ fn sample_snapshot(in_game: bool) -> Snapshot {
         has_map: true,
         has_sound: true,
         in_game,
+        backdrop: None,
     }
 }
 
@@ -100,13 +101,25 @@ fn snapshot_read_reads_texts_flags_and_strings() {
 
 #[test]
 fn button_events_match_toolkit_scenario_intro_events() {
-    assert_eq!(BUTTONS[0].event, scenario_intro_event_for(98)); // Map
-    assert_eq!(BUTTONS[1].event, scenario_intro_event_for(95)); // Briefing
-    assert_eq!(BUTTONS[2].event, scenario_intro_event_for(97)); // History
-    assert_eq!(BUTTONS[3].event, scenario_intro_event_for(96)); // Hints
-    assert_eq!(BUTTONS[4].event, scenario_intro_event_for(99)); // Movie/Audio
-    assert_eq!(BUTTONS[5].event, scenario_intro_event_for(100)); // Start
-    assert_eq!(BUTTONS[6].event, scenario_intro_event_for(94)); // Back
+    use crate::screens::factories::control_event_for;
+    use crate::screens::scenario_screens::is_scenario_event;
+    let mut dlg = ScenarioIntroDialog::new(Assets::synthetic(), sample_snapshot(false));
+    let expected = [
+        (0, 98),  // Map
+        (1, 95),  // Briefing
+        (2, 97),  // History
+        (3, 96),  // Hints
+        (4, 99),  // Movie/Audio
+        (5, 100), // Start
+        (6, 94),  // Back
+    ];
+    for (idx, control_id) in expected {
+        let ev = dlg.update(Message::Press(idx)).expect("visible button emits event");
+        assert_eq!(ev, BUTTONS[idx].event);
+        assert_eq!(ev, scenario_intro_event_for(control_id));
+        assert_eq!(ev, control_event_for(control_id, false, false));
+        assert!(is_scenario_event(ev));
+    }
 }
 
 #[test]
@@ -139,7 +152,9 @@ fn buttons_click_and_probe_respects_visibility() {
     let dlg = ScenarioIntroDialog::new(Assets::synthetic(), sample_snapshot(false));
     let mut ui = simulator(&dlg);
     ui.find("Primary Objective: Conquer the fortress before dusk.").expect("briefing text");
-    ui.click("Hints").expect("Hints button");
+    let p = button_rect(3, SIZE).center();
+    ui.point_at(p);
+    ui.simulate(ee_iced::events::click_at(p));
     let msgs: Vec<Message> = ui.into_messages().collect();
     assert!(msgs.contains(&Message::Press(3)));
 
@@ -161,13 +176,7 @@ fn buttons_click_and_probe_respects_visibility() {
 // ---- Level 3: Pixels
 
 fn check(ui: &mut Simulator<'_, Message, Theme, Cpu>, name: &str) -> String {
-    let path = format!("{}/snapshots/{name}", env!("CARGO_MANIFEST_DIR"));
-    let snapshot = ui.snapshot(&Theme::Dark).expect("a snapshot");
-    assert!(
-        snapshot.matches_hash(&path).expect("the golden"),
-        "{name}: the pixels changed (snapshots/{name}-tiny-skia.sha256)"
-    );
-    std::fs::read_to_string(format!("{path}-tiny-skia.sha256")).expect("the golden")
+    crate::iced_ui::golden::check(ui, name)
 }
 
 #[test]
@@ -185,4 +194,33 @@ fn pixels_briefing_and_hints_pages() {
         check(&mut ui, "scenario_intro_hints")
     };
     assert_ne!(briefing, hints);
+}
+
+#[test]
+fn dynamic_backdrop_is_preloaded_and_overrides_default_background() {
+    theme::load_test_fonts();
+    let mut snap = sample_snapshot(false);
+    let custom = theme::synthetic_background(210);
+    snap.backdrop = Some(theme::MapBackdrop { handle: custom.clone(), width: 64, height: 48 });
+    let dlg = ScenarioIntroDialog::new(Assets::synthetic(), snap);
+    let preloaded = dlg.preload_images();
+    assert_eq!(preloaded.len(), 2);
+    assert!(preloaded.contains(&custom));
+    assert!(decode_backdrop_bytes(b"not-an-image").is_none());
+}
+
+#[test]
+fn layout_fits_viewport_at_800x600_and_1920x1080() {
+    let dlg = ScenarioIntroDialog::new(Assets::synthetic(), sample_snapshot(false));
+    crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080("scenario_intro", |size| dlg.view::<Cpu>(size));
+}
+
+#[test]
+fn map_backdrop_spans_the_window_as_ubfull_draws_it() {
+    // UIBFull maps the texture rectangle 0..=w-1 onto the whole form: each picture pixel spans W / (w - 1)
+    let s = theme::map_backdrop_size(800, 600, Size::new(1024.0, 768.0));
+    assert!((s.width - 1024.0 * 800.0 / 799.0).abs() < 1e-3);
+    assert!((s.height - 768.0 * 600.0 / 599.0).abs() < 1e-3);
+    // a picture of one pixel (or none) covers the window exactly
+    assert_eq!(theme::map_backdrop_size(1, 0, Size::new(1024.0, 768.0)), Size::new(1024.0, 768.0));
 }

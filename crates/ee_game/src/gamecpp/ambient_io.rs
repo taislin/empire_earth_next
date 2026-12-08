@@ -53,7 +53,7 @@ impl Drop for SoundM {
 
 fn head<'a>(m: P) -> &'a mut AmbientHead {
     // SAFETY: live `EEAmbientSoundManager`
-    unsafe { &mut *(m as *mut AmbientHead) }
+    super::records::at_head_mut(m, 0)
 }
 
 /// The manager's `mSounds` (was a `std::vector<EEAmbientSound>`): a Rust vector's parts (its pointer, length and
@@ -88,7 +88,7 @@ fn sound_at(m: P, i: u32) -> P {
 
 fn snd<'a>(s: P) -> &'a mut SoundM {
     // SAFETY: a live sound of the manager, used before the next call that could move the vector
-    unsafe { &mut *(s as *mut SoundM) }
+    super::records::at_head_mut(s, 0)
 }
 
 fn sound_manager() -> usize {
@@ -99,17 +99,6 @@ fn sound_manager() -> usize {
 fn sample_id(object: P) -> u32 {
     // SAFETY: a live sound object's member
     crate::preload_media::sound_sample_id(object)
-}
-
-/// The world's terrain mesh's value `what`.
-fn mesh_get(what: ee_render::ge::tmobj::EeGeTmVal) -> u32 {
-    // SAFETY: the world's live mesh
-    unsafe { ee_render::ge::tmobj::ee_ge_tm_get(super::rast::world_mesh(), what) }
-}
-
-fn mesh_get_f(what: ee_render::ge::tmobj::EeGeTmVal) -> f32 {
-    // SAFETY: as mesh_get
-    unsafe { ee_render::ge::tmobj::ee_ge_tm_get_f(super::rast::world_mesh(), what) }
 }
 
 // ee/EEUnitClassIDs.h, ee/EEUnitGoal.h, ee/EETechTreeTechID.h, ee/EEResourceType.h
@@ -162,7 +151,7 @@ impl AmbientHost for AmbientIoHost {
     }
     fn random(&mut self) -> f32 {
         // SAFETY: the manager's generator
-        unsafe { ee_base::random::ee_urandom_generate(random(self.0)) }
+        super::urandom_generate(super::records::ref_mut(random(self.0)))
     }
     fn play(&mut self, slot: usize, volume: f32, pan: f32, pitch: f32) {
         let s = sound_at(self.0, slot as u32);
@@ -217,13 +206,13 @@ impl AmbientHost for AmbientIoHost {
         ee_base::time::ee_time_get()
     }
     fn visible_tiles(&mut self) -> u32 {
-        mesh_get(ee_render::ge::tmobj::EeGeTmVal::NumVisibleTiles) as u32
+        super::rast::world_terrain().num_visible_tiles()
     }
     fn visible_water(&mut self) -> f32 {
-        mesh_get_f(ee_render::ge::tmobj::EeGeTmVal::VisibleWaterPercentage)
+        super::rast::world_terrain().visible_water_percentage()
     }
     fn visible_space(&mut self) -> f32 {
-        mesh_get_f(ee_render::ge::tmobj::EeGeTmVal::VisibleSpacePercentage)
+        super::rast::world_terrain().visible_space_percentage()
     }
 }
 
@@ -323,7 +312,7 @@ fn count_unit(c: &mut EeAppAmbientCounts, u: P) {
         let area = (town) as *const ee_sim::astar::area::EeAStarAreaRecord;
         let point = ee_sim::astar::hull::EeHullPoint::new(r.mTileX as _, r.mTileY as _);
         // SAFETY: a live town of the player
-        if ee_sim::astar::area_ops::ee_astar_area_hull_contains(unsafe { &*area }, point) {
+        if ee_sim::astar::area_ops::ee_astar_area_hull_contains(super::records::at_head_mut(area as usize, 0), point) {
             c.mNumAirRaiders += 1;
             break;
         }
@@ -408,7 +397,7 @@ pub fn game_set_enabled(enabled: bool) {
 /// `gAmbientSoundManager.SetEnabled(gAmbientSoundEnabled)` (the preferences' check box).
 pub fn game_set_enabled_by_preference() {
     // SAFETY: the preference's place in gGamePreferences (a bool)
-    game_set_enabled(unsafe { *(super::global_objects::gAmbientSoundEnabled.0 as *const bool) });
+    game_set_enabled(*super::records::at_head_mut::<bool>(super::global_objects::gAmbientSoundEnabled.0 as usize, 0));
 }
 
 /// `gAmbientSoundManager.StopSounds()`.

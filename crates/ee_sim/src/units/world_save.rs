@@ -1037,8 +1037,7 @@ pub unsafe fn ee_units_world_restore(pending: *mut c_void, ctx: *mut c_void, f: 
     if pending.is_null() {
         return;
     }
-    // SAFETY: the box after_load made
-    let pending = unsafe { Box::from_raw(pending as *mut Pending) };
+    let pending = Box::from_raw(pending as *mut Pending);
     restore(&mut FfiHost { ctx, f }, &pending);
 }
 

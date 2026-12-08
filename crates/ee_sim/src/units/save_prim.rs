@@ -128,9 +128,8 @@ pub mod game {
             self.file().read_u16(v)
         }
         fn read_bytes(&mut self, data: *mut u8, len: u32, read: &mut u32) -> i32 {
-            // (the `char*` overload, as the C++ called); SAFETY: the caller's buffer of `len` bytes
-            let out =
-                if len == 0 { &mut [][..] } else { unsafe { std::slice::from_raw_parts_mut(data, len as usize) } };
+            // (the `char*` overload, as the C++ called)
+            let out = crate::world::unit_arrays::slice_at_mut::<u8>(data as usize, len as usize);
             let (r, n) = self.file().read_text(out);
             *read = n;
             r
@@ -151,8 +150,7 @@ pub mod game {
             self.file().write_u16(v)
         }
         fn write_bytes(&mut self, data: *const u8, len: u32, written: &mut u32) -> i32 {
-            // SAFETY: the caller's buffer of `len` bytes
-            let bytes = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, len as usize) } };
+            let bytes = crate::world::unit_arrays::slice_at::<u8>(data as usize, len as usize);
             let (r, n) = self.file().write_text(bytes);
             *written = n;
             r

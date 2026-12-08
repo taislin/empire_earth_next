@@ -68,21 +68,24 @@ pub fn get_text(m: P, wide: bool) -> Vec<u8> {
     }
 }
 
-/// A string member set to a text (no NUL inside: the text ends at the first; a `UString` through a `UWideString`
-/// of the text, the same bytes).
-pub fn set_text(m: P, wide: bool, text: &[u8]) {
+fn ensure_string(m: P, wide: bool) {
     use ee_base::ustring::{EeUStringObj, EeUWideStringObj};
     if wide {
         if wstr::state(m).is_null() {
-            // SAFETY: the member's record slot, written by its owner
-            unsafe { *(m as *mut EeUWideStringObj) = EeUWideStringObj::new() };
+            *super::records::at_head_mut::<EeUWideStringObj>(m, 0) = EeUWideStringObj::new();
         }
+    } else if narrow::state(m).is_null() {
+        *super::records::at_head_mut::<EeUStringObj>(m, 0) = EeUStringObj::new();
+    }
+}
+
+/// A string member set to a text (no NUL inside: the text ends at the first; a `UString` through a `UWideString`
+/// of the text, the same bytes).
+pub fn set_text(m: P, wide: bool, text: &[u8]) {
+    ensure_string(m, wide);
+    if wide {
         wstr::assign(m, text)
     } else {
-        if narrow::state(m).is_null() {
-            // SAFETY: the member's record slot, written by its owner
-            unsafe { *(m as *mut EeUStringObj) = EeUStringObj::new() };
-        }
         narrow::assign(m, text)
     }
 }
@@ -90,25 +93,17 @@ pub fn set_text(m: P, wide: bool, text: &[u8]) {
 /// A string member copied from another of the same kind (a member the fixed globals left unconstructed gets its
 /// record first: the simplified `EEGameSettings` has no string members for C++ to construct).
 fn copy(m: P, wide: bool, from: P) {
-    use ee_base::ustring::{EeUStringObj, EeUWideStringObj};
+    ensure_string(m, wide);
     if wide {
-        if wstr::state(m).is_null() {
-            // SAFETY: the member's record slot, written by its owner
-            unsafe { *(m as *mut EeUWideStringObj) = EeUWideStringObj::new() };
-        }
         wstr::assign_from(m, from)
     } else {
-        if narrow::state(m).is_null() {
-            // SAFETY: the member's record slot, written by its owner
-            unsafe { *(m as *mut EeUStringObj) = EeUStringObj::new() };
-        }
         narrow::assign_from(m, from)
     }
 }
 
 fn fields<'a>(s: P) -> &'a mut EeAppSettingsFields {
     // SAFETY: the settings' plain members (the base), used before the next C++ call that writes them
-    unsafe { &mut *(s as *mut EeAppSettingsFields) }
+    super::records::at_head_mut::<EeAppSettingsFields>(s, 0)
 }
 
 fn records(s: P) -> Records {
@@ -242,8 +237,7 @@ pub fn texture_pack(resolution: i32) -> (Option<&'static CStr>, i32, i32) {
 pub fn ee_gamecpp_prefs_texture_resolution(resolution: i32) {
     let (directory, shift, drop) = texture_pack(resolution);
     let directory = directory.map_or(std::ptr::null(), |d| d.as_ptr());
-    // SAFETY: NULL or a NUL-ended name
-    unsafe { ee_render::ge::manager_ffi::ee_ge_texpack_set(directory, shift, drop) };
+    super::texpack_set(directory, shift, drop);
 }
 
 /// `EEApplyPortSettings`: the port's settings to the camera, the renderer and the mixer.
@@ -270,14 +264,7 @@ pub fn ee_gamecpp_prefs_load(prefs: *mut c_void) -> i32 {
     let d = *fields(defaults);
     if settings::after_load(fields(s), &d, korean) {
         let resolution = fields(s).mTextureResolution;
-        // SAFETY: NUL-ended strings
-        unsafe {
-            ee_base::plat_core::config::PlatConfigSetInt(
-                c"graphics".as_ptr(),
-                c"texture_resolution".as_ptr(),
-                resolution as i32,
-            )
-        };
+        super::plat_config_set_int(c"graphics".as_ptr(), c"texture_resolution".as_ptr(), resolution as i32);
     }
     let kept = [
         (gobj::SET_RASTERIZER_NAME, false),
@@ -344,7 +331,7 @@ pub fn ee_gamecpp_prefs_save_options(prefs: *mut c_void) -> i32 {
 /// `SetLastGameOptions`: a new random-map game's options (load type 0) kept as the last ones, then the save.
 pub fn ee_gamecpp_prefs_set_last_options(prefs: *mut c_void, options: *const c_void) {
     // SAFETY: the options' plain members (the base)
-    let load_type = unsafe { (*(options as P as *const EeAppOptionsFields)).mLoadType };
+    let load_type = super::records::at_head_mut::<EeAppOptionsFields>(options as P, 0).mLoadType;
     if load_type == 0 {
         let last = prefs as P + gobj::PREFS_SETTINGS + gobj::SET_OPTIONS;
         super::options::ee_gamecpp_options_assign(last as *mut c_void, options);
@@ -400,7 +387,7 @@ mod sys {
             ""
         } else {
             // SAFETY: the settings' NUL-ended device name
-            unsafe { std::ffi::CStr::from_ptr(name) }.to_str().unwrap_or("")
+            std::str::from_utf8(crate::gamecpp::cstr_bytes(name)).unwrap_or("")
         };
         ee_audio::mixer::ffi::SPIMSetOutputDevice(s)
     }

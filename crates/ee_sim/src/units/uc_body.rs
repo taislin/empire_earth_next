@@ -399,26 +399,7 @@ pub(crate) mod game {
         }
     }
 
-    /// The class host's statement `op` (uc_class.rs's and the kinds' too): the statements whose callee is Rust
-    /// answered here (uc_host_fwd.rs), the others by the C++ host (EEUnitClass.cpp).
-    ///
-    /// # Safety
-    /// As the C++ host's: live objects, `f` four writable floats.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) unsafe fn ee_units_uc_host(
-        op: i32,
-        class: *mut c_void,
-        unit: *mut c_void,
-        a: u64,
-        b: i64,
-        c: i64,
-        f: *mut [f32; 4],
-    ) -> i64 {
-        // SAFETY: the caller's contract
-        uc_host(op, [class as usize as u64, unit as usize as u64, a], [b, c], unsafe { &mut *f })
-    }
-
-    /// The game's host (`ee_units_uc_host`).
+    /// The game's host (`uc_host`).
     pub(crate) struct Game;
 
     impl UcHost for Game {

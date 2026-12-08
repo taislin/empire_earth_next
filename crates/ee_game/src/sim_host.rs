@@ -183,12 +183,6 @@ pub(crate) static GAME_HOST: GameHost = GameHost {
     ee_rts_player_remove_killed_units: crate::rts::units::ffi::ee_rts_player_remove_killed_units,
     ee_rts_world_add_unit_entry: world_add_unit_entry,
     ee_units_uh_host: crate::gamecpp::unit_ai_host::uh_host,
-    ee_ge_t_save: ee_render::geval::values::ee_ge_t_save,
-    ee_ge_t_load: ee_render::geval::values::ee_ge_t_load,
-    ee_ge_3d_point_save: ee_render::geval::values::ee_ge_3d_point_save,
-    ee_ge_3d_point_load: ee_render::geval::values::ee_ge_3d_point_load,
-    ee_ge_orientation_save: ee_render::geval::values::ee_ge_orientation_save,
-    ee_ge_orientation_load: ee_render::geval::values::ee_ge_orientation_load,
     ee_units_upgrade_host: crate::gamecpp::unit_ai_host::upgrade_host,
     ee_screens_aem_template_media: crate::screens::area_effect_ffi::ee_screens_aem_template_media,
     ee_units_uu_host_tiles_new: crate::gamecpp::app_direct_ops::ee_units_uu_host_tiles_new,
@@ -199,7 +193,6 @@ pub(crate) static GAME_HOST: GameHost = GameHost {
     ee_units_uu_host_units_get: crate::gamecpp::unit_ai_host::uu_host_units_get,
     ee_units_uu_host_units_set: crate::gamecpp::app_direct_ops::ee_units_uu_host_units_set,
     ee_units_uu_host_world: crate::gamecpp::unit_ai_host::uu_host_world,
-    ee_units_cgq_intersects: crate::gamecpp::app_direct_ops::ee_units_cgq_intersects,
     ee_units_cu_host: crate::gamecpp::unit_complex_host::cu_host,
     ee_gamecpp_calamity_class_can_cast: crate::gamecpp::calamity_objects::ee_gamecpp_calamity_class_can_cast,
     ee_gamecpp_calamity_class_random_location:
@@ -211,8 +204,6 @@ pub(crate) static GAME_HOST: GameHost = GameHost {
     ee_units_gemod_box_transform_top_z: crate::gamecpp::unit_gfx::ee_units_gemod_box_transform_top_z,
     ee_units_gemod_internal_transform: crate::gamecpp::unit_gfx::ee_units_gemod_internal_transform,
     ee_units_gemod_tag_point: crate::gamecpp::unit_gfx::ee_units_gemod_tag_point,
-    ee_ge_color_load: ee_render::geval::values::ee_ge_color_load,
-    ee_ge_color_save: ee_render::geval::values::ee_ge_color_save,
     ee_units_uc_host: crate::gamecpp::unit_class_host::uc_host,
     ee_units_ub_host: crate::gamecpp::unit_ai_host::ub_host,
     ee_units_uu_host_tiles_set: crate::gamecpp::app_direct_ops::ee_units_uu_host_tiles_set,
@@ -258,7 +249,10 @@ fn ui_post_icon_bar_once() {
 fn minimap_ping(point: &[f32; 2]) {
     let map = crate::gamecpp::globals::get!(gMiniMap);
     // SAFETY: global `gMiniMap`
-    unsafe { crate::rts::minimap::ffi::ee_rts_minimap_ping(map.cast(), point.as_ptr().cast()) }
+    crate::rts::minimap::ping(
+        crate::gamecpp::records::at_head_mut(map as usize, 0),
+        ee_base::math::types::Ge2DPoint { x: point[0], y: point[1] },
+    )
 }
 
 fn world_flush_queued_placements() {

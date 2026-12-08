@@ -595,9 +595,9 @@ fn kinds_call(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<
     let (player, found) = ((c >> 1) as i32 as i64, c & 1);
     let m = with_exposed_provenance::<[[f32; 4]; 4]>(b as usize);
     let flag = |v: i64| i64::from(v != 0);
-    // SAFETY: the Rust entry points the C++ members called, with the live class, unit and objects the body handed
+    // the Rust entry points the C++ members called, with the live class, unit and objects the body handed
     // over, as the members passed them on
-    unsafe {
+    {
         match op {
             EE_UNITS_UCK_BOMB_UPDATE => {
                 ee_units_ucs_call(EE_UNITS_UCS_DO_BOMB_UPDATE, (k as usize as u64, u as usize as u64), 0, None);
@@ -693,7 +693,7 @@ fn kinds_call(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<
                 population(x, op == EE_UNITS_UCK_D_POPULATION_ADD)?
             }
             EE_UNITS_UCK_BOARDING_LOCATION => {
-                let at = *with_exposed_provenance::<[f32; 3]>(b as usize);
+                let at = *crate::world::unit_arrays::ref_at::<[f32; 3]>(b as usize);
                 return Some(i64::from(crate::units::ucx_transports::game::ee_units_ucx_boarding(
                     [class, unit, a],
                     at,
@@ -764,7 +764,7 @@ fn kinds_call(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<
             }
             // b the transformation
             EE_UNITS_UCK_D_MINING_CREATE_UNIT_AT => {
-                let mat = (!m.is_null()).then(|| *m);
+                let mat = (!m.is_null()).then(|| *crate::world::unit_arrays::ref_at::<[[f32; 4]; 4]>(m as usize));
                 return Some(ee_units_ucb_call(
                     EE_UNITS_UCB_DO_MINING_CREATE_UNIT_AT,
                     [class, 0, a],
@@ -774,10 +774,11 @@ fn kinds_call(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<
             }
             EE_UNITS_UCK_D_NAVAL_PRIEST_CREATE_UNIT_AT => {
                 let w = EE_UNITS_UCG_DO_NAVAL_PRIEST_CREATE_UNIT_AT;
-                return Some(sea_call(w, [class, 0, a], [player * 2 + found, 0], SeaArg::Matrix(&*m)));
+                let mat = crate::world::unit_arrays::ref_at::<[[f32; 4]; 4]>(m as usize);
+                return Some(sea_call(w, [class, 0, a], [player * 2 + found, 0], SeaArg::Matrix(mat)));
             }
             EE_UNITS_UCK_D_SPACE_BUILDING_CREATE_UNIT_AT => {
-                let mat = (!m.is_null()).then(|| *m);
+                let mat = (!m.is_null()).then(|| *crate::world::unit_arrays::ref_at::<[[f32; 4]; 4]>(m as usize));
                 return Some(ee_units_ucb_call(
                     EE_UNITS_UCB_DO_SPACE_CREATE_UNIT_AT,
                     [class, 0, a],
@@ -786,15 +787,16 @@ fn kinds_call(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<
                 ));
             }
             EE_UNITS_UCK_D_BUILDING_CREATE_UNIT_AT => {
-                let mat = (!m.is_null()).then(|| *m);
+                let mat = (!m.is_null()).then(|| *crate::world::unit_arrays::ref_at::<[[f32; 4]; 4]>(m as usize));
                 return Some(ee_units_ucb_call(EE_UNITS_UCB_DO_CREATE_UNIT_AT, [class, 0, a], [player, found], mat));
             }
             EE_UNITS_UCK_D_SUBMERGED_CREATE_UNIT_AT => {
                 let w = EE_UNITS_UCG_DO_SUBMERGED_CREATE_UNIT_AT;
-                return Some(sea_call(w, [class, 0, a], [player * 2 + found, 0], SeaArg::Matrix(&*m)));
+                let mat = crate::world::unit_arrays::ref_at::<[[f32; 4]; 4]>(m as usize);
+                return Some(sea_call(w, [class, 0, a], [player * 2 + found, 0], SeaArg::Matrix(mat)));
             }
             EE_UNITS_UCK_D_BASE_CREATE_UNIT_AT => {
-                let mat = (!m.is_null()).then(|| *m);
+                let mat = (!m.is_null()).then(|| *crate::world::unit_arrays::ref_at::<[[f32; 4]; 4]>(m as usize));
                 return Some(uc_call(EE_UNITS_UC_DO_BASE_CREATE_UNIT_AT, [class, 0, a], [player, found], None, mat));
             }
             EE_UNITS_UCK_D_GATE_GATE_REPLACED => {
@@ -832,7 +834,7 @@ fn kinds_call(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<
                     EE_UNITS_UCS_DO_PROJECTILE_LAUNCH,
                     (k as usize as u64, u as usize as u64),
                     0,
-                    at.as_ref(),
+                    (!at.is_null()).then(|| crate::world::unit_arrays::ref_at(at as usize)),
                 )));
             }
             // a the location, b and c the tile's x and y outputs
@@ -846,9 +848,9 @@ fn kinds_call(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<
                     EE_UNITS_UCK_D_AMBIENT_TO_TILE => EE_UNITS_UCG_DO_AMBIENT_LOCATION_TO_TILE,
                     _ => EE_UNITS_UCG_DO_SUBMERGED_LOCATION_TO_TILE,
                 };
-                let point = *with_exposed_provenance::<[f32; 3]>(a as usize);
-                let tx = &mut *with_exposed_provenance_mut::<i32>(b as usize);
-                let ty = &mut *with_exposed_provenance_mut::<i32>(c as usize);
+                let point = *crate::world::unit_arrays::ref_at::<[f32; 3]>(a as usize);
+                let tx = crate::world::unit_arrays::mut_at::<i32>(b as usize);
+                let ty = crate::world::unit_arrays::mut_at::<i32>(c as usize);
                 sea_call(w, [class, 0, 0], [0, 0], SeaArg::ToTile { point, x: tx, y: ty });
             }
             EE_UNITS_UCK_D_BASE_REMOVE_FROM_REGION => {

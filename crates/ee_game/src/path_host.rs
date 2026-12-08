@@ -8,7 +8,7 @@ use ee_sim::astar::pm::{EePathIo, EE_PATH_UNIT_STRANDED, EE_PATH_WORLD_UNIT};
 use ee_sim::astar::pm_apply::EE_PATH_CLOSEST_TILE;
 use ee_sim::world::UnitView;
 
-use crate::gamecpp::{ptr, P};
+use crate::gamecpp::P;
 
 /// `dynamic_cast<EEComplexUnit*>(gWorld.GetUnit(id))` (0 for none: the complex unit's address is its `RTSUnit`'s).
 fn world_complex_unit(id: u32) -> u64 {
@@ -39,13 +39,11 @@ pub fn ee_game_path_host(op: i32, io: &mut EePathIo) -> i64 {
         EE_PATH_WORLD_UNIT => world_complex_unit(io.i[0] as u32) as i64,
         EE_PATH_CLOSEST_TILE => {
             // ClampTile's (pm_apply.rs): map h1's tile closest to the GE3DPoint at i2, as longs at the start of i0, i1
-            let (point, x, y) = (io.i[2..].as_ptr() as i64, ptr(&mut io.i[0]), ptr(&mut io.i[1]));
-            // SAFETY: the caller's point and coordinates (each long's first four bytes written, as the C++'s)
-            unsafe {
-                let (tx, ty) = crate::gamecpp::rast::terrain_of(io.h[1] as P)
-                    .closest_tile_to_point(*(point as *const ee_base::math::types::Ge3DPoint));
-                (*(x as *mut i32), *(y as *mut i32)) = (tx, ty);
-            };
+            let point: ee_base::math::types::Ge3DPoint =
+                *crate::gamecpp::records::at_head_mut(io.i[2..].as_ptr() as usize, 0);
+            let (tx, ty) = crate::gamecpp::rast::terrain_of(io.h[1] as P).closest_tile_to_point(point);
+            *crate::gamecpp::records::at_head_mut::<i32>(core::ptr::from_mut(&mut io.i[0]) as usize, 0) = tx;
+            *crate::gamecpp::records::at_head_mut::<i32>(core::ptr::from_mut(&mut io.i[1]) as usize, 0) = ty;
             0
         }
         EE_PATH_UNIT_STRANDED => {

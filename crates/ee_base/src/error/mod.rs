@@ -205,14 +205,11 @@ pub fn verify(file: &str, line: u32, expression: &str) {
 
 /// The original's `__debugbreak` (`int3`): a debugger stops here; without one the process ends.
 fn breakpoint() {
-    #[cfg(target_arch = "x86_64")]
     // SAFETY: a breakpoint trap; no memory or register is touched.
     unsafe {
+        #[cfg(target_arch = "x86_64")]
         std::arch::asm!("int3");
-    }
-    #[cfg(target_arch = "aarch64")]
-    // SAFETY: as above.
-    unsafe {
+        #[cfg(target_arch = "aarch64")]
         std::arch::asm!("brk #0xf000");
     }
 }

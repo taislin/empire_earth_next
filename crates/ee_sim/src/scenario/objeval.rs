@@ -244,12 +244,10 @@ impl Host for ObjectTable {
 
 impl ObjectHost for ObjectTable {
     fn fields(&mut self) -> EeScenarioObjectFields {
-        // SAFETY: the table's contract: `fields` is the live object's, read between callbacks
-        unsafe { *self.fields }
+        *crate::scenario::elements::of_handle::<EeScenarioObjectFields>(self.fields as usize)
     }
     fn set_select_on_map(&mut self) {
-        // SAFETY: as `fields`
-        unsafe { (*self.fields).mIsSelectOnMap = true };
+        crate::scenario::elements::of_handle::<EeScenarioObjectFields>(self.fields as usize).mIsSelectOnMap = true;
     }
 }
 

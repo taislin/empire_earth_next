@@ -607,75 +607,83 @@ pub mod game {
                 EE_UNITS_DM_DG_COORDINATE => return COORDINATE.get() as i64,
                 _ => {}
             }
-            // SAFETY: live doppelganger / unit handles passed by the host
-            unsafe {
-                match op {
-                    // units round 19: the doppelganger's kind tag (was the virtual IsComplex) and the calls by kind
-                    // (dop_calls.rs; were the hosts' virtual calls)
-                    EE_UNITS_DM_IS_COMPLEX => return i64::from(crate::units::dop_calls::is_complex(a)),
-                    EE_UNITS_DM_COMPLEX_OF => {
-                        return if crate::units::dop_calls::is_complex(a) { a as i64 } else { 0 };
-                    }
-                    EE_UNITS_DM_CLEAR | EE_UNITS_DM_COMPLEX_CLEAR => {
-                        let d = a as usize as *mut c_void;
-                        crate::units::dop_calls::ee_units_dop_call(
-                            crate::units::dop_calls::EE_UNITS_DC_CLEAR,
-                            d,
-                            std::ptr::null_mut(),
-                            0,
-                            0,
-                        );
-                        return 0;
-                    }
-                    EE_UNITS_DM_INITIALIZE => {
-                        // Initialize(unit b, player c, b's tile)
-                        let tile = crate::units::rec::unit_tile_handle(b as u64) as i64;
-                        let d = a as usize as *mut c_void;
-                        crate::units::dop_calls::ee_units_dop_call(
-                            crate::units::dop_calls::EE_UNITS_DC_INITIALIZE,
-                            d,
-                            b as usize as *mut c_void,
-                            c,
-                            tile,
-                        );
-                        return 0;
-                    }
-                    EE_UNITS_DM_LOAD => {
-                        // the doppelganger's Load by its kind (dop_calls.rs)
-                        crate::units::dop_calls::ee_units_dop_call(
-                            crate::units::dop_calls::EE_UNITS_DC_LOAD,
-                            a as usize as *mut c_void,
-                            file.0,
-                            b,
-                            c,
-                        );
-                        return 0;
-                    }
-                    EE_UNITS_DM_IS_FOUNDATION => {
-                        let complex = crate::units::rec::with_units(|units| {
-                            units.get_by_handle(a).map_or(0, |u| units.handle_of_opt(u.unit.mComplexUnit))
-                        });
-                        return crate::units::cu_fwd_view::is_foundation(complex);
-                    }
-                    EE_UNITS_DM_DG_REFERENCE => {
-                        crate::units::cu_fwd_view::add_unit_ref(a);
-                        return 0;
-                    }
-                    EE_UNITS_DM_DG_DEREFERENCE => {
-                        crate::units::cu_fwd_view::release_unit_ref(a);
-                        return 0;
-                    }
-                    EE_UNITS_DM_DG_SAVED_PLAYER => {
-                        return i64::from(
-                            (*crate::units::obj_fields::EeUnitsDopFields::of(a)).mPlayer as usize as u32 as i32,
-                        );
-                    }
-                    EE_UNITS_DM_DG_SAVED_UNIT => {
-                        let id = (*crate::units::obj_fields::EeUnitsDopFields::of(a)).mUnit as usize as u32;
-                        return crate::world::game_hooks::world_unit(id) as i64;
-                    }
-                    _ => {}
+            match op {
+                // units round 19: the doppelganger's kind tag (was the virtual IsComplex) and the calls by kind
+                // (dop_calls.rs; were the hosts' virtual calls)
+                EE_UNITS_DM_IS_COMPLEX => return i64::from(crate::units::dop_calls::is_complex(a)),
+                EE_UNITS_DM_COMPLEX_OF => {
+                    return if crate::units::dop_calls::is_complex(a) { a as i64 } else { 0 };
                 }
+                EE_UNITS_DM_CLEAR | EE_UNITS_DM_COMPLEX_CLEAR => {
+                    let d = a as usize as *mut c_void;
+                    crate::units::dop_calls::ee_units_dop_call(
+                        crate::units::dop_calls::EE_UNITS_DC_CLEAR,
+                        d,
+                        std::ptr::null_mut(),
+                        0,
+                        0,
+                    );
+                    return 0;
+                }
+                EE_UNITS_DM_INITIALIZE => {
+                    // Initialize(unit b, player c, b's tile)
+                    let tile = crate::units::rec::unit_tile_handle(b as u64) as i64;
+                    let d = a as usize as *mut c_void;
+                    crate::units::dop_calls::ee_units_dop_call(
+                        crate::units::dop_calls::EE_UNITS_DC_INITIALIZE,
+                        d,
+                        b as usize as *mut c_void,
+                        c,
+                        tile,
+                    );
+                    return 0;
+                }
+                EE_UNITS_DM_LOAD => {
+                    // the doppelganger's Load by its kind (dop_calls.rs)
+                    crate::units::dop_calls::ee_units_dop_call(
+                        crate::units::dop_calls::EE_UNITS_DC_LOAD,
+                        a as usize as *mut c_void,
+                        file.0,
+                        b,
+                        c,
+                    );
+                    return 0;
+                }
+                EE_UNITS_DM_IS_FOUNDATION => {
+                    let complex = crate::units::rec::with_units(|units| {
+                        units.get_by_handle(a).map_or(0, |u| units.handle_of_opt(u.unit.mComplexUnit))
+                    });
+                    return crate::units::cu_fwd_view::is_foundation(complex);
+                }
+                EE_UNITS_DM_DG_REFERENCE => {
+                    crate::units::cu_fwd_view::add_unit_ref(a);
+                    return 0;
+                }
+                EE_UNITS_DM_DG_DEREFERENCE => {
+                    crate::units::cu_fwd_view::release_unit_ref(a);
+                    return 0;
+                }
+                EE_UNITS_DM_DG_SAVED_PLAYER => {
+                    let ptr = crate::units::obj_fields::EeUnitsDopFields::of(a);
+                    let p = crate::world::view::Record::<crate::units::obj_fields::EeUnitsDopFields>::at_offset(
+                        ptr as usize,
+                        0,
+                    )
+                    .get()
+                    .mPlayer;
+                    return i64::from(p as usize as u32 as i32);
+                }
+                EE_UNITS_DM_DG_SAVED_UNIT => {
+                    let ptr = crate::units::obj_fields::EeUnitsDopFields::of(a);
+                    let id = crate::world::view::Record::<crate::units::obj_fields::EeUnitsDopFields>::at_offset(
+                        ptr as usize,
+                        0,
+                    )
+                    .get()
+                    .mUnit as usize as u32;
+                    return crate::world::game_hooks::world_unit(id) as i64;
+                }
+                _ => {}
             }
             // SAFETY: the manager's objects, live for the body (the C++ member's caller holds them)
             {

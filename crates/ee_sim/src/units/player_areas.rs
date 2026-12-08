@@ -303,8 +303,7 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
 /// As player.rs's `with`.
 pub unsafe fn ee_units_player_areas(refs: *const EeUnitsPlayerRefs, what: u32, unit: *mut c_void) -> bool {
     let x = unit as i64;
-    // SAFETY: the caller's contract
-    let r = unsafe { *refs };
+    let r = *refs;
     with_ref(&r, |p| match what {
         0 => p.add_unit_to_town(x),
         1 => p.add_unit_to_herd(x),

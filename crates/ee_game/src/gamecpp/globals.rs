@@ -285,20 +285,12 @@ ee_globals! {
 
 /// `gGraphics->PostResume()` (rts graphics.rs; its FFI is absent from a test binary).
 pub(crate) fn graphics_post_resume() {
-    // SAFETY: the game's graphics thread object
-    #[cfg(not(test))]
-    unsafe {
-        crate::rts::graphics::ee_rts_graphics_post_resume(get!(gGraphics))
-    };
+    super::gfx_resume_pause(true);
 }
 
 /// `gGraphics->PostPause()`.
 pub(crate) fn graphics_post_pause() {
-    // SAFETY: the game's graphics thread object
-    #[cfg(not(test))]
-    unsafe {
-        crate::rts::graphics::ee_rts_graphics_post_pause(get!(gGraphics))
-    };
+    super::gfx_resume_pause(false);
 }
 
 /// A global's value, read atomically.

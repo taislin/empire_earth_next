@@ -390,10 +390,10 @@ fn snapshot_reads_strings_options_and_slots_from_lobby_host() {
 #[test]
 fn layout_rects_scale_with_viewport() {
     let r = theme::scale_rect(START_GAME_RECT, SIZE);
-    assert!((r.x - 545.5).abs() < 1e-3 && (r.width - (744.7 - 545.5)).abs() < 1e-3);
+    assert_eq!(r, Rectangle { x: 545.0, y: 710.0, width: 200.0, height: 40.0 });
     let wide = theme::scale_rect(START_GAME_RECT, Size::new(1366.0, 768.0));
-    assert!((wide.x - 545.5 * 1366.0 / 1024.0).abs() < 1e-2);
-    assert!((wide.y - 710.9).abs() < 1e-3);
+    assert!((wide.x - 545.0 * 1366.0 / 1024.0).abs() < 1e-2);
+    assert_eq!(wide.y, 710.0);
     let slot0 = player_type_rect(0, SIZE);
     let slot1 = player_type_rect(1, SIZE);
     assert!(slot1.y > slot0.y + slot0.height);
@@ -507,13 +507,7 @@ fn fixture_probe_lists_controls_in_toolkit_order() {
 // ---- Level 3: pixels
 
 fn check_snapshot(ui: &mut Simulator<'_, Message, Theme, Cpu>, name: &str) -> String {
-    let path = format!("{}/snapshots/{name}", env!("CARGO_MANIFEST_DIR"));
-    let snapshot = ui.snapshot(&Theme::Dark).expect("a snapshot");
-    assert!(
-        snapshot.matches_hash(&path).expect("the golden"),
-        "{name}: the pixels changed (snapshots/{name}-tiny-skia.sha256)"
-    );
-    std::fs::read_to_string(format!("{path}-tiny-skia.sha256")).expect("the golden")
+    crate::iced_ui::golden::check(ui, name)
 }
 
 #[test]
@@ -529,4 +523,24 @@ fn pixels_plain_and_combo_open() {
         check_snapshot(&mut ui, "random_map_combo_open")
     };
     assert_ne!(plain, combo_open);
+}
+
+#[test]
+fn emitted_events_are_valid_toolkit_lobby_events() {
+    use crate::screens::lobby_form::is_lobby_event;
+    let mut s = screen();
+    for msg in [Message::StartGame, Message::Cancel, Message::ToggleCheck(0), Message::ToggleCheck(1)] {
+        let action = s.update(msg).expect("lobby action");
+        match action {
+            Action::LobbyEvent { event, .. }
+            | Action::LobbyCombo { event, .. }
+            | Action::LobbyCheckbox { event, .. } => assert!(is_lobby_event(event), "invalid lobby event {event:#x}"),
+        }
+    }
+}
+
+#[test]
+fn layout_fits_viewport_at_800x600_and_1920x1080() {
+    let s = screen();
+    crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080("random_map", |size| s.view::<Cpu>(size));
 }

@@ -157,8 +157,7 @@ struct Received(*const u8);
 
 impl Source for Received {
     fn bytes(&self, offset: usize, len: usize, _member: &'static str) -> Result<&[u8], Error> {
-        // Safety: the caller of ee_netmsg_import vouches for the message's bytes (the network layer received them)
-        Ok(unsafe { std::slice::from_raw_parts(self.0.add(offset), len) })
+        Ok(crate::world::unit_arrays::slice_at(self.0.wrapping_add(offset) as usize, len))
     }
 }
 

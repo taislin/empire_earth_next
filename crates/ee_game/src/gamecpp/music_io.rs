@@ -47,7 +47,7 @@ fn members(m: *mut c_void) -> *mut EeGamecppMusicMembers {
 
 fn members_mut<'a>(m: *mut c_void) -> &'a mut EeGamecppMusicMembers {
     // SAFETY: the live music manager's members
-    unsafe { &mut *members(m) }
+    super::records::at_head_mut(members(m) as usize, 0)
 }
 
 fn conductor(manager: *mut c_void) -> usize {
@@ -56,7 +56,7 @@ fn conductor(manager: *mut c_void) -> usize {
 
 fn song_obj<'a>(s: Song) -> &'a crate::preload_media::EeGameMusicObject {
     // SAFETY: a live music object from `preload_media`
-    unsafe { &*(s.0 as *const crate::preload_media::EeGameMusicObject) }
+    super::records::at_head_mut::<crate::preload_media::EeGameMusicObject>(s.0, 0)
 }
 
 fn verify(ok: bool, line: u32, expression: &'static [u8]) {
@@ -82,6 +82,17 @@ struct MusicHost {
 }
 
 impl MusicHost {
+    fn volatile_time(p: *mut u32, set: Option<u32>) -> u32 {
+        // SAFETY: live volatile field on music manager
+        unsafe {
+            if let Some(v) = set {
+                write_volatile(p, v);
+                v
+            } else {
+                read_volatile(p)
+            }
+        }
+    }
     fn m(&self) -> &EeGamecppMusicMembers {
         members_mut(self.manager)
     }
@@ -126,12 +137,10 @@ impl Host for MusicHost {
         self.m_mut().mIntensity = i;
     }
     fn time_to_next_song(&self) -> u32 {
-        // SAFETY: volatile read of live field
-        unsafe { read_volatile(addr_of!(self.m().mTimeToNextSong)) }
+        Self::volatile_time(addr_of!(self.m().mTimeToNextSong) as *mut u32, None)
     }
     fn set_time_to_next_song(&mut self, t: u32) {
-        // SAFETY: volatile write of live field
-        unsafe { write_volatile(addr_of_mut!(self.m_mut().mTimeToNextSong), t) };
+        Self::volatile_time(addr_of_mut!(self.m_mut().mTimeToNextSong), Some(t));
     }
     fn requested_intensity(&self) -> u32 {
         self.m().mRequestedIntensity
@@ -141,11 +150,10 @@ impl Host for MusicHost {
     }
     fn random(&mut self) -> f32 {
         // SAFETY: live random generator
-        unsafe { ee_base::random::ee_urandom_generate(&mut self.m_mut().mRandom) }
+        super::urandom_generate(&mut self.m_mut().mRandom)
     }
     fn request_stop(&mut self) {
-        // SAFETY: live manager
-        unsafe { ee_musiccpp_request_stop(self.manager) };
+        request_stop(self.manager);
     }
     fn last_error(&mut self) {
         let _ = ee_base::plat_sys::thread::last_error();
@@ -306,12 +314,20 @@ pub unsafe fn ee_gamecpp_music_main(manager: *mut c_void) -> u32 {
 #[cfg(not(test))]
 pub(crate) fn request_start(manager: *mut c_void) {
     // SAFETY: the live manager's events
-    unsafe { ts::ee_ts_event_set((*members(manager)).mEvents[STOP - 1]) };
+    super::ts_event(
+        super::records::at_head_mut::<EeGamecppMusicMembers>(members(manager) as usize, 0).mEvents[STOP - 1] as usize,
+    )
+    .set(&ee_base::ts::PlatHost);
+}
+
+/// `Stop()`: `mStop->Set()`.
+pub(crate) fn request_stop(manager: *mut c_void) {
+    super::ts_event(members_mut(manager).mEvents[STOP] as usize).set(&ee_base::ts::PlatHost);
 }
 
 /// `Stop()`: `mStop->Set()`.
 pub unsafe fn ee_musiccpp_request_stop(manager: *mut c_void) {
-    ts::ee_ts_event_set((*members(manager)).mEvents[STOP]);
+    request_stop(manager);
 }
 
 #[cfg(test)]

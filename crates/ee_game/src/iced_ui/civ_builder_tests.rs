@@ -363,10 +363,12 @@ fn layout_scales_proportionally_with_viewport() {
     let base = control_rect(RECT_AVAILABLE_LIST, Size::new(1024.0, 768.0));
     let small = control_rect(RECT_AVAILABLE_LIST, Size::new(800.0, 600.0));
     let large = control_rect(RECT_AVAILABLE_LIST, Size::new(1600.0, 1200.0));
-    assert!((small.x / base.x - 800.0 / 1024.0).abs() < 0.001);
-    assert!((small.y / base.y - 600.0 / 768.0).abs() < 0.001);
-    assert!((large.width / small.width - 2.0).abs() < 0.001);
-    assert!((large.height / small.height - 2.0).abs() < 0.001);
+    // whole inclusive pixels, as the toolkit lays controls out: within a pixel of the proportional place
+    assert!((small.x - base.x * 800.0 / 1024.0).abs() <= 1.0);
+    assert!((small.y - base.y * 600.0 / 768.0).abs() <= 1.0);
+    assert!((large.width - small.width * 2.0).abs() <= 2.0);
+    assert!((large.height - small.height * 2.0).abs() <= 2.0);
+    assert!([base, small, large].iter().all(|r| r.x.fract() == 0.0 && r.width.fract() == 0.0));
 }
 
 // ---- Level 2: headless simulator interaction & probe ordering
@@ -513,9 +515,7 @@ fn probe_lists_controls_in_toolkit_order() {
 // ---- Level 3: CPU renderer pixel snapshots
 
 fn check_snapshot(ui: &mut Simulator<'_, Message, Theme, Cpu>, name: &str) {
-    let path = format!("{}/snapshots/{name}", env!("CARGO_MANIFEST_DIR"));
-    let snap = ui.snapshot(&Theme::Dark).expect("cpu snapshot");
-    assert!(snap.matches_hash(&path).expect("hash"), "{name} snapshot changed");
+    crate::iced_ui::golden::check(ui, name);
 }
 
 #[test]
@@ -561,4 +561,68 @@ fn snapshot_load_dialog() {
     });
     let mut sim = simulator(&s);
     check_snapshot(&mut sim, "civ_builder_load");
+}
+
+#[test]
+fn layout_fits_viewport_at_800x600_and_1920x1080() {
+    let s = screen_with(DialogSnapshot::None);
+    crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080("civ_builder", |size| s.view::<Cpu>(size));
+}
+
+#[test]
+fn scrollbar_appears_only_when_upgrade_or_file_list_overflows() {
+    assert!(!list_needs_scrollbar(0, 415.0, 17.0));
+    assert!(!list_needs_scrollbar(24, 415.0, 17.0));
+    assert!(list_needs_scrollbar(25, 415.0, 17.0));
+    assert!(!list_needs_scrollbar(5, 0.0, 17.0));
+
+    // Short lists in sample_main() have no scrollbars.
+    let short_keys: Vec<_> = probed_keys(&screen_with(DialogSnapshot::None)).into_iter().map(|(k, _)| k).collect();
+    assert!(!short_keys.contains(&"available_scrollbar"));
+    assert!(!short_keys.contains(&"purchased_scrollbar"));
+
+    // Overflowing Available Bonuses (and Purchased Bonuses) place a 20px scrollbar at the right edge.
+    let mut snap = sample_snapshot(DialogSnapshot::None);
+    snap.main.available = (0..40)
+        .map(|i| UpgradeRow::Upgrade {
+            line: i,
+            upgrade_id: i,
+            label: format!("Bonus {i}"),
+            points: "15".into(),
+            selected: false,
+        })
+        .collect();
+    snap.main.purchased = snap.main.available.clone();
+    theme::load_test_fonts();
+    let s = CivBuilderScreen::new(Assets::synthetic(), snap);
+    let probes = probed_keys(&s);
+    for (list_key, bar_key) in [("available_list", "available_scrollbar"), ("purchased_list", "purchased_scrollbar")] {
+        let list_b = probes.iter().find(|(k, _)| *k == list_key).expect("list probe").1;
+        let bar_b = probes.iter().find(|(k, _)| *k == bar_key).expect("scrollbar probe").1;
+        assert!((bar_b.width - SCROLL_BAR_WIDTH).abs() < 0.5, "{bar_key} width={}", bar_b.width);
+        assert!(
+            ((bar_b.x + bar_b.width) - (list_b.x + list_b.width)).abs() < 1.0,
+            "{bar_key} right edge should align with {list_key}"
+        );
+        assert!((bar_b.y - list_b.y).abs() < 1.0);
+        assert!((bar_b.height - list_b.height).abs() < 1.0);
+    }
+
+    // Overflowing Save As file list renders its scrollbar on the right edge inside the list.
+    let many_files: Vec<String> = (0..30).map(|i| format!("civ_{i:02}")).collect();
+    let save_s = screen_with(DialogSnapshot::Save {
+        title: "Save As".into(),
+        name_label: "Civilization Name".into(),
+        name: "roman".into(),
+        files: many_files,
+        selected: Some(0),
+        delete_label: "Delete".into(),
+        save_label: "Save".into(),
+        cancel_label: "Cancel".into(),
+    });
+    let save_probes = probed_keys(&save_s);
+    let list_b = save_probes.iter().find(|(k, _)| *k == "save_file_list").expect("save_file_list").1;
+    let bar_b = save_probes.iter().find(|(k, _)| *k == "save_file_scrollbar").expect("save_file_scrollbar").1;
+    assert!((bar_b.width - SCROLL_BAR_WIDTH).abs() < 0.5);
+    assert!(((bar_b.x + bar_b.width) - (list_b.x + list_b.width)).abs() <= 2.0);
 }

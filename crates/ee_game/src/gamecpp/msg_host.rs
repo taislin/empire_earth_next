@@ -9,7 +9,7 @@ use ee_sim::netmsg::bodies::*;
 use ee_sim::netmsg::decisions::ee_netmsg_capture_decision;
 
 use super::message::*;
-use super::{h, pobj, O, P};
+use super::{pobj, P};
 use crate::app::game_options::EeAppOptionsFields;
 use ee_sim::world::unit_class_fields::EeUnitsUnitClassLinks;
 use ee_sim::world::view::{UnitView, WorldView};
@@ -32,14 +32,6 @@ fn unit_call_fact(which: i64, u: P, set: i64) -> Option<i64> {
 fn player_call_fact(which: i64, pl: P, i: &[i64]) -> Option<i64> {
     Some(match which {
         EE_NETMSG_PLAYER_TRADE_PRICE => super::msg_direct::trade_price(pl, i[1] as i32, i[2] as u8),
-        _ => return None,
-    })
-}
-
-/// The world's fact (`EE_NETMSG_WORLD_*`).
-fn world_fact(which: i64) -> Option<O> {
-    Some(match which {
-        EE_NETMSG_WORLD_COLLISION_SPHERE_MODE => O::RoCollisionSphereMode,
         _ => return None,
     })
 }
@@ -167,11 +159,6 @@ fn world_record_fact(which: i64, message: P) -> Option<i64> {
     })
 }
 
-/// A fact's answer, 0 for an unknown fact.
-fn fact(op: Option<O>, call: P) -> i64 {
-    op.map_or(0, |op| h(op, call, &[]))
-}
-
 /// Option `which` of the lobby's game options set from the message's value (`EE_NETMSG_OP_OPTION`; 2 the map type,
 /// the message's string).
 fn option(o: &mut EeAppOptionsFields, which: i64, v: i64) -> bool {
@@ -202,8 +189,7 @@ fn option(o: &mut EeAppOptionsFields, which: i64, v: i64) -> bool {
 ///
 /// # Safety
 /// `c`'s object pointers are the world's live objects.
-pub unsafe fn netmsg_host(op: u32, c: &mut EeNetMsgCall) -> i64 {
-    let call = core::ptr::from_mut(c) as P;
+pub fn netmsg_host(op: u32, c: &mut EeNetMsgCall) -> i64 {
     let (m, a, b) = (c.message as *mut c_void, c.a as *mut c_void, c.b as *mut c_void);
     let i = c.i;
     match op {
@@ -245,7 +231,11 @@ pub unsafe fn netmsg_host(op: u32, c: &mut EeNetMsgCall) -> i64 {
             player_record_fact(i[0], a as P, i[1]).or_else(|| player_call_fact(i[0], a as P, &i)).unwrap_or(0)
         }
         EE_NETMSG_OP_WORLD_FACT => {
-            world_record_fact(i[0], m as P).or_else(|| net_fact(i[0])).unwrap_or_else(|| fact(world_fact(i[0]), call))
+            if i[0] == EE_NETMSG_WORLD_COLLISION_SPHERE_MODE {
+                super::globals::get!(gCollisionSphereMode) as i64
+            } else {
+                world_record_fact(i[0], m as P).or_else(|| net_fact(i[0])).unwrap_or(0)
+            }
         }
         EE_NETMSG_OP_DECISION => {
             let count = (i[1] as usize).min(c.i.len().saturating_sub(2));
@@ -265,7 +255,7 @@ pub unsafe fn netmsg_host(op: u32, c: &mut EeNetMsgCall) -> i64 {
             0
         }
         EE_NETMSG_OP_SELECT_LIST => {
-            let ids = if i[1] <= 0 { &[] } else { core::slice::from_raw_parts(b as *const i32, i[1] as usize) };
+            let ids = super::slice_from_raw(b as *const i32, i[1].max(0) as usize);
             msg_select_list(a as P, i[0], ids);
             0
         }
@@ -316,14 +306,6 @@ pub unsafe fn netmsg_host(op: u32, c: &mut EeNetMsgCall) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_facts_map_to_their_ops() {
-        assert_eq!(world_fact(EE_NETMSG_WORLD_COLLISION_SPHERE_MODE), Some(O::RoCollisionSphereMode));
-        assert_eq!(world_fact(EE_NETMSG_WORLD_HUMANS), None);
-        assert_eq!(world_fact(EE_NETMSG_WORLD_OPTIONS_LOCK), None);
-        assert_eq!(fact(None, 0), 0);
-    }
 
     #[test]
     fn the_options_are_set_as_the_cpp_set_them() {

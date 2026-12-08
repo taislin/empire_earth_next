@@ -179,16 +179,14 @@ impl Cp {
     fn me_ptr(&self) -> *mut c_void {
         ptr_mut(self.ctx.player)
     }
-    fn player(&self) -> &crate::world::player::Player {
-        self.player_mut()
+    fn with_player<R>(&self, f: impl FnOnce(&crate::world::player::Player) -> R) -> R {
+        crate::units::player::with_player(self.ctx.player, f).expect("ee_sim::cp: null player handle")
     }
-    #[allow(clippy::mut_from_ref)]
-    fn player_mut(&self) -> &mut crate::world::player::Player {
-        // SAFETY: `self.ctx.player` is a live `Player`; short-lived borrow not held across host calls
-        unsafe { &mut *ptr_mut::<crate::world::player::Player>(self.ctx.player) }
+    fn with_player_mut<R>(&self, f: impl FnOnce(&mut crate::world::player::Player) -> R) -> R {
+        crate::units::player::with_player_mut(self.ctx.player, f).expect("ee_sim::cp: null player handle")
     }
-    fn cp_objects(&self) -> &super::objects::EeCpObjects {
-        &self.player().computer().expect("ee_sim::cp: a computer player").objects
+    fn cp_objects(&self) -> super::objects::EeCpObjects {
+        self.with_player(|p| p.computer().expect("ee_sim::cp: a computer player").objects)
     }
     // the record is the C++ object's, not this context's: a short-lived `&mut` per access
     #[allow(clippy::mut_from_ref)]
@@ -196,7 +194,7 @@ impl Cp {
         self.ctx.record()
     }
     fn observer(&self) -> bool {
-        self.player().rts.mObserverMode
+        self.with_player(|p| p.rts.mObserverMode)
     }
     fn with_view<R>(&self, f: impl FnOnce(PlayerView<'_>) -> R) -> Option<R> {
         with_player_view(self.me(), f)
@@ -211,7 +209,7 @@ impl Cp {
         self.with_view(|p| p.units().map(|u| u.handle()).collect()).unwrap_or_default()
     }
     fn has_tree(&self) -> bool {
-        !self.player().objects.mTechnologies.is_null()
+        self.with_player(|p| !p.objects.mTechnologies.is_null())
     }
     fn current_epoch(&self) -> Option<i64> {
         self.with_view(|p| p.tech_tree().map(|tree| tree.current_epoch())).flatten()
@@ -274,25 +272,23 @@ impl Cp {
 
 /// The context `EECPPlaceContext` builds, from the player's layout.
 pub fn ctx_of(player: u64) -> EeCpPlaceCtx {
-    // SAFETY: `player` is a live computer `Player` on the simulation thread; `mPlacement` is `EeCpPlacementObj`.
-    unsafe {
-        let p = &mut *ptr_mut::<crate::world::player::Player>(player);
-        let player_id = p.raw_id();
-        let cp_state = p.computer_mut().expect("ee_sim::cp: player is not a computer player");
-        let placement = cp_state.objects.mPlacement.cast::<super::placement::EeCpPlacementObj>();
-        let (town, rust) = if placement.is_null() {
-            (std::ptr::null_mut(), std::ptr::null_mut())
-        } else {
-            (std::ptr::addr_of_mut!((*placement).town).cast::<i32>(), std::ptr::from_mut(&mut *(*placement).rust))
-        };
-        EeCpPlaceCtx {
-            player,
-            player_id,
-            fields: std::ptr::from_mut(&mut cp_state.fields),
-            town,
-            placement: rust,
-            capture: u8::from(capture_record::active()),
-        }
+    let p = crate::world::unit_arrays::mut_at::<crate::world::player::Player>(player as usize);
+    let player_id = p.raw_id();
+    let cp_state = p.computer_mut().expect("ee_sim::cp: player is not a computer player");
+    let placement = cp_state.objects.mPlacement.cast::<super::placement::EeCpPlacementObj>();
+    let (town, rust) = if placement.is_null() {
+        (std::ptr::null_mut(), std::ptr::null_mut())
+    } else {
+        let obj = crate::world::unit_arrays::mut_at::<super::placement::EeCpPlacementObj>(placement as usize);
+        (obj.town.as_mut_ptr(), std::ptr::from_mut(&mut *obj.rust))
+    };
+    EeCpPlaceCtx {
+        player,
+        player_id,
+        fields: std::ptr::from_mut(&mut cp_state.fields),
+        town,
+        placement: rust,
+        capture: u8::from(capture_record::active()),
     }
 }
 
@@ -415,8 +411,9 @@ pub fn ee_cp_pl_init(player: u64) {
     cp.fields().mLists = Some(Box::default());
     placement_new(player);
     // `mComputerPlayer = this` (the `EEPlayer` base is at offset 0: EEWorldLayout.cpp checks it)
-    cp.player_mut().objects.mComputerPlayer =
-        crate::units::player_objects::ComputerPlayerHandle::from_ptr(ptr_mut(player));
+    cp.with_player_mut(|p| {
+        p.objects.mComputerPlayer = crate::units::player_objects::ComputerPlayerHandle::from_ptr(ptr_mut(player));
+    });
 }
 
 /// The destructor: the units to kill dereferenced, the centres deleted, the lists dropped; the placement and the
@@ -458,10 +455,10 @@ pub fn ee_cp_pl_fields(player: u64) -> *mut EeCpFields {
 // The small members
 
 fn set_combat_state(cp: &Cp, state: u32) {
-    if state != cp.player().saved.mCombatState {
+    if state != cp.with_player(|p| p.saved.mCombatState) {
         cp.fields().mNextEnableTime = 0;
     }
-    cp.player_mut().saved.mCombatState = state;
+    cp.with_player_mut(|p| p.saved.mCombatState = state);
 }
 
 /// `SetCitizenPercentage`.
@@ -926,7 +923,7 @@ pub fn ee_cp_pl_pay(player: u64, tech: u64, unit_type: i32, fraction: f32) {
         return;
     }
     let caps = || {
-        let c = cp.player().saved.mResourceCaps;
+        let c = cp.with_player(|p| p.saved.mResourceCaps);
         [c[2], c[3], c[4], c[5], c[6]]
     };
     let before = caps();
@@ -1172,7 +1169,7 @@ pub fn ee_cp_pl_epoch_media(player: u64, epoch: i32, loaded: bool) {
 }
 
 fn civ_name(cp: &Cp) -> Vec<u8> {
-    cp.player().names.mCivilizationFile.as_obj().bytes().to_vec()
+    cp.with_player(|p| p.names.mCivilizationFile.as_obj().bytes().to_vec())
 }
 
 fn choose_civilization(cp: &Cp) {
@@ -1239,7 +1236,7 @@ fn next_update(cp: &Cp, time: u32) {
         update_groups(cp);
         cp.fields().mRegroupPending = false;
     }
-    let (combat, attacks) = (cp.player().saved.mCombatState, cp.player().fields.mNumAttacks);
+    let (combat, attacks) = cp.with_player(|p| (p.saved.mCombatState, p.fields.mNumAttacks));
     if combat == 2 && attacks == 0 && time.wrapping_sub(cp.fields().mLastDamagedTime as u32) > 60000 {
         set_combat_state(cp, 1);
         cp.fields().mBuildingDamaged = false;
@@ -1277,9 +1274,11 @@ pub fn ee_cp_pl_update(player: u64, time: u32) {
             choose_civilization(&cp);
         }
         let bonus = if cp.cheat_on(ops::CHEAT_EXTRA) { cp.fields().mExtraResources as i32 } else { 0 };
-        let caps = &mut cp.player_mut().saved.mResourceCaps;
-        caps[ops::RESOURCE_GOLD] = caps[ops::RESOURCE_GOLD].wrapping_add(bonus);
-        caps[ops::RESOURCE_IRON] = caps[ops::RESOURCE_IRON].wrapping_add(bonus);
+        cp.with_player_mut(|p| {
+            let caps = &mut p.saved.mResourceCaps;
+            caps[ops::RESOURCE_GOLD] = caps[ops::RESOURCE_GOLD].wrapping_add(bonus);
+            caps[ops::RESOURCE_IRON] = caps[ops::RESOURCE_IRON].wrapping_add(bonus);
+        });
         cp.fields().mIsStarted = true;
     }
     if !cp.observer() && cp.first_unit() != 0 {
@@ -1417,12 +1416,10 @@ fn placement_new(player: u64) {
     // (`EECPPlacement` is a view of `EeCpPlacementObj`: EEWorldLayout.cpp checks it)
     // the `EEComputerPlayer*` of the `EEPlayer*` (its first base)
     let object = Box::new(super::placement::EeCpPlacementObj { town: [-10000, -10000], player, rust: Box::default() });
-    Cp::of(player)
-        .player_mut()
-        .computer_mut()
-        .expect("ee_sim::cp: player is not a computer player")
-        .objects
-        .mPlacement = crate::cp::objects::CpPlacementHandle::from_ptr(Box::into_raw(object).cast());
+    Cp::of(player).with_player_mut(|p| {
+        p.computer_mut().expect("ee_sim::cp: player is not a computer player").objects.mPlacement =
+            crate::cp::objects::CpPlacementHandle::from_ptr(Box::into_raw(object).cast());
+    });
 }
 
 /// `EECPPlacement::Load` and `Save`: the town centre tile (U2DPoint's own: x, then y while the result is 0; 4 when

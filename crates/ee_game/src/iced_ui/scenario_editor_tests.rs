@@ -1,8 +1,9 @@
 //! Unit tests (Levels 1–3) for the iced Scenario Editor main shell (`scenario_editor.rs`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
+use crate::screens::scenario_editor::EE_SCREENS_SE_NEW_ENTRY;
 use ee_iced::{Rgba, TreeNode};
 use iced_core::{Font, Pixels, Point, Settings, Theme};
 use iced_test::simulator::Simulator;
@@ -16,6 +17,10 @@ struct FakeEditorHost {
     strings: BTreeMap<u32, String>,
     labels: BTreeMap<u32, String>,
     lists: BTreeMap<u32, Vec<String>>,
+    selections: BTreeMap<u32, usize>,
+    checked: BTreeSet<u32>,
+    terrain_entries: Vec<(String, String)>,
+    terrain_color_ramps: Vec<Vec<[f32; 3]>>,
     active_tab: usize,
     ui_hidden: bool,
 }
@@ -27,10 +32,22 @@ impl FakeEditorHost {
         h.labels.insert(CTL_HELP_LABEL, "Paint terrain on the 3D map".into());
         h.strings.insert(EDITOR_TABS[0].help, "Map Settings".into());
         h.strings.insert(EDITOR_TABS[2].help, "Terrain Brush".into());
-        h.lists.insert(
-            CTL_TERRAIN_TYPE_LIST,
-            vec!["Grassland".into(), "Deep Ocean".into(), "Oak Forest".into(), "Granite Cliff".into()],
-        );
+        h.lists.insert(CTL_PLAYER_COMBO, vec!["Player 1".into(), "Player 2".into()]);
+        h.lists.insert(CTL_MAP_WIDTH, vec!["15".into(), "25".into()]);
+        h.lists.insert(CTL_MAP_HEIGHT, vec!["15".into(), "25".into()]);
+        h.lists.insert(CTL_MAP_DEFAULT_TERRAIN, vec!["Grass".into()]);
+        h.lists.insert(CTL_MAP_ELEVATION_FILE, vec!["<NONE>".into()]);
+        h.terrain_entries = vec![
+            ("Grassland".into(), "Grass".into()),
+            ("Deep Ocean".into(), "Water".into()),
+            ("Oak Forest".into(), "Forest".into()),
+            ("Granite Cliff".into(), "Rock".into()),
+        ];
+        h.terrain_color_ramps =
+            vec![vec![[0.6, 0.57, 0.53], [0.54, 0.51, 0.40]], vec![[0.56, 0.55, 0.44], [0.52, 0.49, 0.25]]];
+        h.selections.insert(CTL_TERRAIN_COLOR_LIST, 0);
+        h.lists.insert(CTL_UNIT_LIST, vec!["Citizen".into(), "Clubman".into()]);
+        h.lists.insert(CTL_TRIGGER_ENTRY_LIST, vec!["Victory Condition".into(), "Reinforcements".into()]);
         h
     }
 }
@@ -48,6 +65,14 @@ impl ScenarioEditorHost for FakeEditorHost {
         self.lists.get(&control).cloned().unwrap_or_default()
     }
 
+    fn list_selection(&mut self, control: u32) -> Option<usize> {
+        self.selections.get(&control).copied()
+    }
+
+    fn is_checked(&mut self, control: u32) -> bool {
+        self.checked.contains(&control)
+    }
+
     fn active_tab_index(&mut self) -> usize {
         self.active_tab
     }
@@ -55,35 +80,25 @@ impl ScenarioEditorHost for FakeEditorHost {
     fn ui_hidden(&mut self) -> bool {
         self.ui_hidden
     }
+
+    fn terrain_entries(&mut self) -> Vec<(String, String)> {
+        self.terrain_entries.clone()
+    }
+
+    fn terrain_color_ramps(&mut self) -> Vec<Vec<[f32; 3]>> {
+        self.terrain_color_ramps.clone()
+    }
 }
 
 fn synthetic_assets() -> Assets {
-    let mut pixels = Vec::with_capacity(64 * 64 * 4);
-    for y in 0..64u32 {
-        for x in 0..64u32 {
-            let color = if x >= 57 {
-                [160, 185, 195, 255]
-            } else if (49..56).contains(&x) && y < 7 {
-                [210, 225, 230, 255]
-            } else if x < 28 && y < 38 {
-                [190, 190, 175, 255]
-            } else {
-                [0, 0, 0, 0]
-            };
-            pixels.extend_from_slice(&color);
-        }
-    }
-    Assets { panel: PanelSkin::cut(&Rgba { width: 64, height: 64, pixels }) }
+    let panel_rgba = Rgba { width: 16, height: 16, pixels: [225, 210, 175, 255].repeat(16 * 16) };
+    let buttons_rgba = Rgba { width: 256, height: 256, pixels: [120, 105, 80, 255].repeat(256 * 256) };
+    let controls_sheet = Rgba { width: 128, height: 128, pixels: [180, 185, 190, 255].repeat(128 * 128) };
+    Assets { chrome: EditorChromeAssets::from_textures(&panel_rgba, &buttons_rgba, &controls_sheet) }
 }
 
 fn check_snapshot(ui: &mut Simulator<'_, Message, Theme, Cpu>, name: &str) -> String {
-    let path = format!("{}/snapshots/{name}", env!("CARGO_MANIFEST_DIR"));
-    let snapshot = ui.snapshot(&Theme::Dark).expect("a snapshot");
-    assert!(
-        snapshot.matches_hash(&path).expect("the golden"),
-        "{name}: the pixels changed (snapshots/{name}-tiny-skia.sha256)"
-    );
-    std::fs::read_to_string(format!("{path}-tiny-skia.sha256")).expect("the golden")
+    crate::iced_ui::golden::check(ui, name)
 }
 
 // =====================================================================================================================
@@ -91,30 +106,50 @@ fn check_snapshot(ui: &mut Simulator<'_, Message, Theme, Cpu>, name: &str) -> St
 // =====================================================================================================================
 
 #[test]
-fn snapshot_reads_host_and_categorizes_terrains() {
+fn snapshot_reads_host_and_data_driven_terrains() {
     let mut host = FakeEditorHost::sample();
+    host.strings.insert(20500, "Pinselgroesse".into());
+    host.strings.insert(20511, "Gelaendetyp".into());
     let snap = Snapshot::read(&mut host);
     assert_eq!(snap.active_tab, EditorTab::Terrain);
     assert_eq!(snap.status_text, "Scenario: Troy.scn");
     assert_eq!(snap.help_text, "Paint terrain on the 3D map");
+    assert_eq!(snap.brush_size_header, "Pinselgroesse");
+    assert_eq!(snap.terrain_type_header, "Gelaendetyp");
     assert_eq!(snap.terrain_palette.len(), 4);
-    assert_eq!(snap.terrain_palette[0].category, "Ground");
+    assert_eq!(snap.terrain_palette[0].category, "Grass");
     assert_eq!(snap.terrain_palette[1].category, "Water");
     assert_eq!(snap.terrain_palette[2].category, "Forest");
     assert_eq!(snap.terrain_palette[3].category, "Rock");
+    assert_eq!(snap.terrain_color_ramps.len(), 2);
+    assert_eq!(snap.selected_terrain_color, Some(0));
 
-    // Empty host falls back to built-in default terrain palette
+    // Empty host stays empty (no demo/placeholder data)
     let mut empty = FakeEditorHost::default();
     let snap_empty = Snapshot::read(&mut empty);
     assert_eq!(snap_empty.active_tab, EditorTab::Map);
-    assert!(!snap_empty.terrain_palette.is_empty());
-    assert_eq!(snap_empty.status_text, "Ready");
+    assert!(snap_empty.terrain_palette.is_empty());
+    assert_eq!(snap_empty.selected_terrain, None);
+    assert!(snap_empty.terrain_color_ramps.is_empty());
+    assert_eq!(snap_empty.selected_terrain_color, None);
+    assert!(snap_empty.players.is_empty());
+    assert!(snap_empty.unit_palette.is_empty());
+    assert_eq!(snap_empty.selected_unit, None);
+    assert!(snap_empty.trigger_tree.is_empty());
+    assert_eq!(snap_empty.selected_tree_node, None);
+    assert!(snap_empty.status_text.is_empty());
 }
 
 #[test]
 fn update_dispatches_tab_toolbar_brush_and_property_actions() {
     let mut host = FakeEditorHost::sample();
-    let mut screen = ScenarioEditorScreen::new(synthetic_assets(), Snapshot::read(&mut host));
+    let mut snap = Snapshot::read(&mut host);
+    snap.trigger_tree = vec![TreeNode::branch(1, "Triggers", true, vec![TreeNode::leaf(10, "Victory")])];
+    snap.trigger_props = vec![
+        PropertyRow { id: 1, label: "Name".into(), value: PropertyValue::Text("Victory".into()) },
+        PropertyRow { id: 2, label: "Active".into(), value: PropertyValue::Toggle(true) },
+    ];
+    let mut screen = ScenarioEditorScreen::new(synthetic_assets(), snap);
 
     // Tab switches
     assert_eq!(screen.update(Message::SelectTab(EditorTab::Elevation)), vec![Action::TriggerControl(CTL_TAB_BASE + 1)]);
@@ -207,23 +242,28 @@ fn update_dispatches_tab_toolbar_brush_and_property_actions() {
 #[test]
 fn center_3d_viewport_is_transparent_in_hit_rects() {
     let mut host = FakeEditorHost::sample();
-    let mut screen = ScenarioEditorScreen::new(synthetic_assets(), Snapshot::read(&mut host));
+    let mut snap = Snapshot::read(&mut host);
+    snap.trigger_tree = vec![TreeNode::branch(1, "Triggers", true, vec![TreeNode::leaf(10, "Victory")])];
+    snap.trigger_props = vec![
+        PropertyRow { id: 1, label: "Name".into(), value: PropertyValue::Text("Victory".into()) },
+        PropertyRow { id: 2, label: "Active".into(), value: PropertyValue::Toggle(true) },
+    ];
+    let mut screen = ScenarioEditorScreen::new(synthetic_assets(), snap);
 
     for size in [SIZE, Size::new(1920.0, 1080.0)] {
         let rects = screen.hit_rects(size);
-        assert_eq!(rects.len(), 4);
+        assert_eq!(rects.len(), 2);
 
-        // Chrome areas are hit
-        assert!(is_point_over_editor_ui(Point::new(size.width * 0.5, size.height * 0.02), &rects)); // top bar
-        assert!(is_point_over_editor_ui(Point::new(size.width * 0.10, size.height * 0.50), &rects)); // sidebar
-        assert!(is_point_over_editor_ui(Point::new(size.width * 0.50, size.height * 0.98), &rects)); // bottom bar
-        assert!(is_point_over_editor_ui(Point::new(size.width * 0.92, size.height * 0.86), &rects)); // minimap
+        // Bottom parchment panel and minimap are hit
+        assert!(is_point_over_editor_ui(Point::new(size.width * 0.50, size.height * 0.90), &rects));
+        assert!(is_point_over_editor_ui(Point::new(size.width * 0.92, size.height * 0.86), &rects));
 
-        // Center 3D terrain canvas is completely open for painting & placement
+        // Entire upper 3D terrain canvas (y < 606/768) is completely open for painting & placement
+        assert!(!is_point_over_editor_ui(Point::new(size.width * 0.50, size.height * 0.02), &rects));
+        assert!(!is_point_over_editor_ui(Point::new(size.width * 0.10, size.height * 0.50), &rects));
         assert!(!is_point_over_editor_ui(Point::new(size.width * 0.50, size.height * 0.50), &rects));
         assert!(!is_point_over_editor_ui(Point::new(size.width * 0.70, size.height * 0.35), &rects));
         assert!(!is_point_over_editor_ui(Point::new(size.width * 0.90, size.height * 0.25), &rects));
-        assert!(!is_point_over_editor_ui(Point::new(size.width * 0.40, size.height * 0.85), &rects));
     }
 
     // When UI is hidden, only the top-right Show UI button captures input
@@ -256,9 +296,7 @@ fn simulator_clicks_tabs_toolbar_brushes_and_probes_widgets() {
         "se_tab_players",
         "se_tab_units",
         "se_tab_triggers",
-        "se_tab_areas",
         "se_tab_instructions",
-        "se_tab_groups",
         "se_tab_tech",
         "se_btn_save",
         "se_btn_test",
@@ -270,14 +308,24 @@ fn simulator_clicks_tabs_toolbar_brushes_and_probes_widgets() {
         assert!(keys.contains(&expected), "missing probed key {expected} in {keys:?}");
     }
 
-    // Simulator clicks on Terrain tab: click "Large" brush, "Deep Ocean" terrain, "Save" toolbar, "Tech" tab
+    // Simulator clicks on Terrain tab: click "Large" brush, "Deep Ocean" terrain, "Save" toolbar, and "Tech" tab
+    let save_center =
+        probed.iter().find(|p| p.key == "se_btn_save").map(|p| p.bounds.center()).expect("se_btn_save bounds probed");
+    let tech_center =
+        probed.iter().find(|p| p.key == "se_tab_tech").map(|p| p.bounds.center()).expect("se_tab_tech bounds probed");
     let mut ui: Simulator<'_, Message, Theme, Cpu> =
         Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
     ui.click("Large").expect("brush size button found");
     ui.click("Deep Ocean").expect("terrain palette item found");
-    ui.click("Save").expect("save toolbar button found");
-    ui.click("Tech").expect("tech tab button found");
-    let msgs: Vec<Message> = ui.into_messages().collect();
+    let mut msgs: Vec<Message> = ui.into_messages().collect();
+
+    let mut ui2: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    ui2.point_at(save_center);
+    ui2.simulate(ee_iced::events::click_at(save_center));
+    ui2.point_at(tech_center);
+    ui2.simulate(ee_iced::events::click_at(tech_center));
+    msgs.extend(ui2.into_messages());
     assert!(msgs.contains(&Message::SelectBrushSize(3)), "expected brush size 3: {msgs:?}");
     assert!(msgs.contains(&Message::SelectTerrain(1)), "expected terrain 1: {msgs:?}");
     assert!(msgs.contains(&Message::Toolbar(ToolbarAction::Save)), "expected Save: {msgs:?}");
@@ -285,10 +333,45 @@ fn simulator_clicks_tabs_toolbar_brushes_and_probes_widgets() {
 }
 
 #[test]
+fn minimap_snapshot_and_gpu_override_roundtrip() {
+    let mut host = FakeEditorHost::sample();
+    let mut snap = Snapshot::read(&mut host);
+    snap.trigger_tree = vec![TreeNode::branch(1, "Triggers", true, vec![TreeNode::leaf(10, "Victory")])];
+    snap.trigger_props = vec![
+        PropertyRow { id: 1, label: "Name".into(), value: PropertyValue::Text("Victory".into()) },
+        PropertyRow { id: 2, label: "Active".into(), value: PropertyValue::Toggle(true) },
+    ];
+    let mut screen = ScenarioEditorScreen::new(synthetic_assets(), snap);
+    assert_eq!(screen.gpu_minimap_revision(), 0);
+    assert!(!screen.active_minimap().show_camera_lines);
+
+    let cpu_mm = MinimapSnapshot::from_gpu_readback(
+        16,
+        16,
+        [99, 136, 74, 255].repeat(16 * 16),
+        [[0.4, 0.4, 0.6, 0.4], [0.6, 0.4, 0.65, 0.6], [0.65, 0.6, 0.35, 0.6], [0.35, 0.6, 0.4, 0.4]],
+        false,
+    );
+    screen.set_gpu_minimap(42, cpu_mm.clone());
+    assert_eq!(screen.gpu_minimap_revision(), 42);
+    assert_eq!(screen.active_minimap(), &cpu_mm);
+    assert!(screen.active_minimap().show_camera_lines);
+
+    screen.clear_gpu_minimap();
+    assert_eq!(screen.gpu_minimap_revision(), 0);
+}
+
+#[test]
 fn golden_snapshots_for_editor_tabs_and_hidden_ui() {
     theme::load_test_fonts();
     let mut host = FakeEditorHost::sample();
-    let mut screen = ScenarioEditorScreen::new(synthetic_assets(), Snapshot::read(&mut host));
+    let mut snap = Snapshot::read(&mut host);
+    snap.trigger_tree = vec![TreeNode::branch(1, "Triggers", true, vec![TreeNode::leaf(10, "Victory")])];
+    snap.trigger_props = vec![
+        PropertyRow { id: 1, label: "Name".into(), value: PropertyValue::Text("Victory".into()) },
+        PropertyRow { id: 2, label: "Active".into(), value: PropertyValue::Toggle(true) },
+    ];
+    let mut screen = ScenarioEditorScreen::new(synthetic_assets(), snap);
 
     // 1. Terrain tab
     let h_terrain = {
@@ -337,4 +420,27 @@ fn golden_snapshots_for_editor_tabs_and_hidden_ui() {
         }
     }
     let _ = TreeNode::leaf(0, "");
+}
+
+#[test]
+fn toolbar_and_tab_actions_emit_valid_scenario_editor_events() {
+    let mut host = FakeEditorHost::sample();
+    let mut snap = Snapshot::read(&mut host);
+    snap.trigger_tree = vec![TreeNode::branch(1, "Triggers", true, vec![TreeNode::leaf(10, "Victory")])];
+    snap.trigger_props = vec![
+        PropertyRow { id: 1, label: "Name".into(), value: PropertyValue::Text("Victory".into()) },
+        PropertyRow { id: 2, label: "Active".into(), value: PropertyValue::Toggle(true) },
+    ];
+    let mut screen = ScenarioEditorScreen::new(synthetic_assets(), snap);
+    let actions = screen.update(Message::Toolbar(ToolbarAction::MenuExit));
+    assert!(actions.iter().any(|a| matches!(a, Action::ScenarioEvent(ev) if *ev == crate::screens::scenario_editor::EE_SCREENS_SE_EXIT_SCENARIO)));
+    let actions = screen.update(Message::Toolbar(ToolbarAction::Save));
+    assert!(actions.iter().any(|a| matches!(a, Action::ScenarioEvent(ev) if *ev == crate::screens::scenario_editor::EE_SCREENS_SE_SAVE_SCENARIO)));
+}
+
+#[test]
+fn layout_fits_viewport_at_800x600_and_1920x1080() {
+    let mut host = FakeEditorHost::sample();
+    let screen = ScenarioEditorScreen::new(synthetic_assets(), Snapshot::read(&mut host));
+    crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080("scenario_editor", |size| screen.view::<Cpu>(size));
 }

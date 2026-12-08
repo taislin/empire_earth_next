@@ -5,7 +5,7 @@
 // c_long/c_ulong are 32 bits on Windows
 #![allow(clippy::unnecessary_cast)]
 
-use crate::world::view::{ClassView, MapView, PlayerView, TileView, UnitView, WorldRead};
+use crate::world::view::{ClassView, MapView, TileView, UnitView, WorldRead};
 
 /// `f` over a read token.
 fn read<R>(f: impl FnOnce(&WorldRead) -> R) -> R {
@@ -106,25 +106,6 @@ pub fn unit(unit: usize) -> RmapUnitReads {
     })
 }
 
-/// `f` on the player `player` (default when `player` is 0).
-fn with_player<R: Default>(player: usize, f: impl FnOnce(PlayerView<'_>) -> R) -> R {
-    read(|t| PlayerView::of(t, player as u64).map_or_else(R::default, f))
-}
-
-/// The player `player`'s `mPlayerID` and `mEnemies[id]`.
-pub fn player_id(player: usize) -> i64 {
-    with_player(player, |p| p.id() as i64)
-}
-
-pub fn player_enemy(player: usize, id: i64) -> i64 {
-    with_player(player, |p| p.enemy(id as usize) as i64)
-}
-
-/// The player `player`'s `mMaxStartingCitizens`.
-pub fn player_max_starting_citizens(player: usize) -> i32 {
-    with_player(player, |p| p.player().fields.mMaxStartingCitizens)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,8 +131,6 @@ mod tests {
         assert_eq!((soldier.complex, soldier.class, soldier.player), (f.soldier_addr, k, f.player_addr));
         let tree = unit(f.tree_addr);
         assert_eq!((tree.complex, tree.resource_type, tree.resource_amount, tree.paid_for), (0, 2, 300, false));
-        let p = f.player_addr;
-        assert_eq!((player_id(p), player_enemy(p, 2), player_enemy(p, 3)), (1, 1, 0));
         assert_eq!((class_count(), class(0)), (1, k));
     }
 }

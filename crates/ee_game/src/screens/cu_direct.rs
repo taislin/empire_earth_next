@@ -64,8 +64,7 @@ fn on(screen: u32) -> Rast {
 
 /// The frame's viewport (`gU4E8F08`).
 fn view<'a>() -> &'a mut GeViewport {
-    // SAFETY: the game's frame viewport, live for the process
-    unsafe { &mut *rast::frame_viewport() }
+    rast::frame_viewport_mut()
 }
 
 /// The control's arrow model's Rust object (`static_cast<GEModel*>(CU(ctl)->mModel)->mRust`).
@@ -170,8 +169,9 @@ pub(crate) fn cu_model_prepare(ctl: usize) {
     unsafe { ee_ge_mod_prepare_transforms(model(ctl)) }
 }
 pub(crate) fn cu_model_draw(ctl: usize, screen: u32) {
-    let m = with_rec!(ctl, CommandUnits, CuO, |r| r.mModel as usize);
-    on(screen).draw_model(m, 1.0, cu_ortho());
+    let m = with_rec!(ctl, CommandUnits, CuO, |r| r.mModel);
+    let ortho = cu_ortho();
+    crate::gamecpp::ro_models::draw_model(m, 1.0, screen, ortho);
 }
 
 // ---- the ground point under the mouse

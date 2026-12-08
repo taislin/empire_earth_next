@@ -114,8 +114,7 @@ pub fn ee_scenario_lists_new() -> *mut EeScenarioLists {
 /// `lists` is NULL or from [`ee_scenario_lists_new`], not used again.
 pub unsafe fn ee_scenario_lists_free(lists: *mut EeScenarioLists) {
     if !lists.is_null() {
-        // SAFETY: the caller's contract
-        drop(unsafe { Box::from_raw(lists) });
+        drop(Box::from_raw(lists));
     }
 }
 

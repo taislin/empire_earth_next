@@ -40,12 +40,31 @@ const SPARE_GRAPH_MACHINES: usize = 0x19;
 const STEP_LIMIT: i64 = 0xf;
 const STEP_BUDGET: i64 = 0x20;
 
+/// Typed side-channel data for internal `astar` host operations.
+#[derive(Default)]
+pub(crate) enum PathPayload {
+    #[default]
+    None,
+    ViewCallbacks(Option<Box<crate::astar::ffi::EeAStarViewCallbacks>>),
+    Points(Vec<crate::astar::path_splice::EePathPoint>),
+    Tiles(Vec<crate::astar::continent_grid::EePoint>),
+    TilePair(Vec<crate::astar::continent_grid::EePoint>, Vec<crate::astar::continent_grid::EePoint>),
+    Bytes(Vec<u8>),
+    #[cfg_attr(test, allow(dead_code))]
+    Ids(Vec<i32>),
+    TerrainFlags([bool; 17]),
+    SavedMachine(Box<(EePathSavedMachine, EePathSavedLists)>),
+    SavedGraph(Box<(EePathSavedGraph, Vec<u8>)>),
+    RequestFlags(crate::astar::request::EePathAsgFlags),
+    RequestRecord(Box<RequestRecord>),
+}
+
 /// One host call's values: handles in `h`, the arguments and answers in `i`.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Default)]
 pub struct EePathIo {
     pub h: [u64; 4],
     pub i: [i64; 12],
+    pub(crate) payload: PathPayload,
 }
 
 // ---- the host's operations (h0 the object, `i` the values)
@@ -652,19 +671,17 @@ impl PathManager {
         player: i64,
         from: (i32, i32),
         to: (i32, i32),
-        flags: u64,
+        flags: crate::astar::request::EePathAsgFlags,
         kind: i64,
         revs: i64,
         modifier: u64,
         unlimited: bool,
     ) -> u64 {
         let id = self.next_request_id;
-        let request = op(
-            host,
-            EE_PATH_REQUEST_NEW,
-            &[0, flags],
-            &[id as i64, player, from.0 as i64, from.1 as i64, to.0 as i64, to.1 as i64],
-        ) as u64;
+        let mut io = EePathIo::default();
+        io.i[..6].copy_from_slice(&[id as i64, player, from.0 as i64, from.1 as i64, to.0 as i64, to.1 as i64]);
+        io.payload = PathPayload::RequestFlags(flags);
+        let request = host.call(EE_PATH_REQUEST_NEW, &mut io) as u64;
         self.next_request_id = self.next_request_id.wrapping_add(1);
         self.start_graph_path(host, 0, from, to, player, request, kind, revs, modifier, unlimited);
         request
@@ -1577,17 +1594,12 @@ impl PathManager {
             }
             let mut s = SavedSearch { unit: node.unit, tile: [node.tile.0, node.tile.1], ..SavedSearch::default() };
             s.node = [node.passes, node.l04, node.l20, node.l24, node.l28, node.l2c];
-            let saved = op(
-                host,
-                EE_PATH_PM_SAVE,
-                &[
-                    node.path_machine,
-                    core::ptr::from_mut(&mut s.m) as usize as u64,
-                    core::ptr::from_mut(&mut s.lists) as usize as u64,
-                ],
-                &[],
-            );
+            let (saved, io) = ask(host, EE_PATH_PM_SAVE, &[node.path_machine], &[]);
             if saved != 0 {
+                if let PathPayload::SavedMachine(b) = io.payload {
+                    s.m = b.0;
+                    s.lists = b.1;
+                }
                 out.push(s);
             }
         }
@@ -1637,17 +1649,11 @@ impl PathManager {
             }
             let map = op(host, EE_PATH_MAP, &[], &[]) as u64;
             let machine = self.new_path_machine(host, s.m.fields[0] as i64, map);
-            let ok = op(
-                host,
-                EE_PATH_PM_LOAD,
-                &[
-                    machine,
-                    core::ptr::from_ref(&s.m) as usize as u64,
-                    core::ptr::from_ref(&s.lists) as usize as u64,
-                    unit,
-                ],
-                &[],
-            );
+            let mut io = EePathIo::default();
+            io.h[0] = machine;
+            io.h[3] = unit;
+            io.payload = PathPayload::SavedMachine(Box::new((s.m, s.lists.clone())));
+            let ok = host.call(EE_PATH_PM_LOAD, &mut io);
             if ok == 0 {
                 self.release_path_machine(host, machine);
                 continue;
@@ -1674,24 +1680,22 @@ impl PathManager {
                 continue;
             }
             let mut s = SavedGraph::default();
-            let saved = op(
-                host,
-                EE_PATH_GM_SAVE,
-                &[
-                    node.graph_machine,
-                    core::ptr::from_mut(&mut s.g) as usize as u64,
-                    core::ptr::from_mut(&mut s.storage) as usize as u64,
-                ],
-                &[],
-            );
+            let (saved, io) = ask(host, EE_PATH_GM_SAVE, &[node.graph_machine], &[]);
             if saved == 0 {
                 continue;
+            }
+            if let PathPayload::SavedGraph(b) = io.payload {
+                s.g = b.0;
+                s.storage = b.1;
             }
             let unit = self.unit_of(host, n);
             s.unit = if unit != 0 { node.unit as i32 } else { -1 };
             if node.request != 0 {
-                let mut r = RequestRecord::default();
-                op(host, EE_PATH_REQUEST_SAVE, &[node.request, core::ptr::from_mut(&mut r) as usize as u64], &[]);
+                let (_, rio) = ask(host, EE_PATH_REQUEST_SAVE, &[node.request], &[]);
+                let r = match rio.payload {
+                    PathPayload::RequestRecord(rec) => *rec,
+                    _ => RequestRecord::default(),
+                };
                 s.request = Some(r);
             }
             s.node =
@@ -1785,17 +1789,12 @@ impl PathManager {
             let mut machine = 0;
             if ok {
                 machine = self.new_graph_machine(host, s.g.machine[2] as i64);
-                ok = op(
-                    host,
-                    EE_PATH_GM_LOAD,
-                    &[
-                        machine,
-                        core::ptr::from_ref(&s.g) as usize as u64,
-                        crate::astar::modifier_obj::handle_of(modifier.as_ref()),
-                        goal_unit,
-                    ],
-                    &[s.storage.as_ptr() as i64, s.storage.len() as i64],
-                ) != 0;
+                let mut io = EePathIo::default();
+                io.h[0] = machine;
+                io.h[2] = crate::astar::modifier_obj::handle_of(modifier.as_ref());
+                io.h[3] = goal_unit;
+                io.payload = PathPayload::SavedGraph(Box::new((s.g, s.storage.clone())));
+                ok = host.call(EE_PATH_GM_LOAD, &mut io) != 0;
             }
             if ok {
                 let n = self.new_node(host);
@@ -1840,7 +1839,8 @@ impl PathManager {
 
 /// A loaded request (`EELoadAutoPathRequest`'s object).
 fn new_request(host: &mut dyn PathHost, r: &RequestRecord) -> u64 {
-    op(host, EE_PATH_REQUEST_LOAD, &[core::ptr::from_ref(r) as usize as u64], &[]) as u64
+    let mut io = EePathIo { payload: PathPayload::RequestRecord(Box::new(r.clone())), ..Default::default() };
+    host.call(EE_PATH_REQUEST_LOAD, &mut io) as u64
 }
 
 // ---- the game's manager
@@ -1906,8 +1906,8 @@ pub(crate) fn with_manager<R>(body: impl FnOnce(&mut PathManager, &mut dyn PathH
     if p.is_null() {
         return None;
     }
-    // SAFETY: the leaked box `install` made, never freed; the calls nest on the simulation thread
-    let (m, f, bounded) = unsafe { (&mut (*p).m, (*p).f, &(*p).bounded) };
+    let installed = crate::world::unit_arrays::mut_at::<EePathManager>(p as usize);
+    let (m, f, bounded) = (&mut installed.m, installed.f, &installed.bounded);
     let mut host = FnHost { f, bounded };
     Some(body(m, &mut host))
 }
@@ -1919,8 +1919,7 @@ fn bounded() -> u64 {
     if p.is_null() {
         return 0;
     }
-    // SAFETY: as `with_manager`
-    unsafe { (*p).bounded.load(Ordering::Relaxed) }
+    crate::world::view::Record::<EePathManager>::at_offset(p as usize, 0).get().bounded.load(Ordering::Relaxed)
 }
 
 /// One of the manager's calls with its inputs (the C++ `EEPathManager` entry points): tiles as `(x, y)`, units,
@@ -2039,9 +2038,17 @@ impl PathManager {
             C::IsPathDone { unit } => return PathReply::Flag(self.is_path_done(host, unit)),
             C::PathGoal { unit } => return PathReply::Goal(self.path_goal(host, unit)),
             C::RequestPath { player, from, to, flags, kind, revs, modifier, unlimited } => {
-                return PathReply::Request(
-                    self.request_path(host, player, from, to, flags, kind, revs, modifier, unlimited),
-                )
+                return PathReply::Request(self.request_path(
+                    host,
+                    player,
+                    from,
+                    to,
+                    crate::astar::request::read_asg_flags(flags),
+                    kind,
+                    revs,
+                    modifier,
+                    unlimited,
+                ))
             }
             C::RequestUnitPath { unit, from, to, unlimited, revs, graph, modifier, arg8 } => {
                 self.request_unit_path(host, unit, from, to, unlimited, revs, graph, modifier, arg8)

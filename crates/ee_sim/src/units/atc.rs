@@ -204,9 +204,8 @@ pub trait AtcHost {
 pub struct AtcRef(pub *mut EeUnitsAtc);
 
 impl AtcRef {
-    fn with<R>(self, f: impl FnOnce(&mut EeUnitsAtc) -> R) -> R {
-        // SAFETY: the C++ object's state, alive for the call; the borrow ends inside `f`, before any host call
-        f(unsafe { &mut *self.0 })
+    pub(crate) fn with<R>(self, f: impl FnOnce(&mut EeUnitsAtc) -> R) -> R {
+        f(crate::world::unit_arrays::mut_at(self.0 as usize))
     }
     fn slot_count(self) -> usize {
         self.with(|a| a.slots.len())
@@ -959,8 +958,7 @@ pub unsafe fn delete(p: *mut EeUnitsAtc) {
         return;
     }
     destroy(AtcRef(p), &mut host());
-    // SAFETY: the box made by ee_units_atc_new
-    drop(unsafe { Box::from_raw(p) });
+    drop(Box::from_raw(p));
 }
 
 // ---- internal methods over the registered host

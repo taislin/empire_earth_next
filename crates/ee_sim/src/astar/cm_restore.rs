@@ -54,8 +54,7 @@ fn id_of(k: usize, h: u64) -> i32 {
     if k == 0 {
         crate::astar::objects::with_town_fields(h, |f| f.mTownID).unwrap_or(-1)
     } else {
-        // SAFETY: a listed live herd
-        unsafe { crate::world::view::herd_id(h) as i32 }
+        crate::world::view::herd_id(h) as i32
     }
 }
 

@@ -245,12 +245,10 @@ impl Rec {
         Rec(p)
     }
     fn get(self) -> EeUnitsPlayerSaved {
-        // SAFETY: Rec::new's contract; no reference to the record outlives this copy
-        unsafe { *self.0 }
+        *crate::world::view::Record::<EeUnitsPlayerSaved>::at_offset(self.0 as usize, 0).get()
     }
     fn put(self, v: &EeUnitsPlayerSaved) {
-        // SAFETY: as get
-        unsafe { *self.0 = *v }
+        *crate::world::unit_arrays::mut_at::<EeUnitsPlayerSaved>(self.0 as usize) = *v;
     }
     /// One primitive read into a field of the record (the host call reads the file only).
     fn read<H: PlayerSaveHost + ?Sized>(
@@ -989,9 +987,9 @@ fn lists_answer(
                 EE_UNITS_PLAYER_SAVE_OFFMAP_RESIZE => OffMapFile::Resize,
                 _ => OffMapFile::Load(index),
             };
-            let lists = crate::units::player_lists::player_lists(p);
-            // SAFETY: the live player's lists; the save's primitives with their context
-            return Some(unsafe { (*lists).off_map_file(what, file.0, file.1, &mut *io) });
+            return Some(crate::units::player_lists::with_lists_mut(p, |lists| {
+                lists.off_map_file(what, file.0, file.1, io)
+            }));
         }
         // the member objects' loads and saves (player_save_members.rs)
         _ => return crate::units::player_save_members::answer(op, p, index, io, SaveCtx::from_ptr(file.0), tree_file),

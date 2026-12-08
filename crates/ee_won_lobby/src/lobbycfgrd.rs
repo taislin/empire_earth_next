@@ -729,9 +729,8 @@ fn game_more(config: *mut c_void, op: Op, a: isize, b: isize, c: isize, key: isi
         },
         Op::BrowserPathIsFile => {
             let p = cfg_path().clone();
-            // SAFETY: the path's bytes
-            let k = unsafe { ee_won_net::http::ee_won_url_kind(p.as_ptr(), p.len()) };
-            isize::from(k == ee_won_net::http::EE_WON_URL_FILE)
+            let k = ee_won_net::httpget::url_kind(&p);
+            isize::from(k == ee_won_net::httpget::EE_WON_URL_FILE)
         }
         Op::BrowserPathResolve => {
             let p = cfg_path().clone();

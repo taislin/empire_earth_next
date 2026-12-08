@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::adminop::Member;
 use crate::dir::Entity;
-use crate::http::c_str;
+use crate::ftp::c_str;
 use crate::miscops::{self, Patch};
 use crate::patch;
 use crate::reqdir::{EE_WON_REQOPS_DIR_GET, EE_WON_REQOP_DIR_LIST};

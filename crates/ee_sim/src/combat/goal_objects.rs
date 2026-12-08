@@ -8,8 +8,6 @@
 //! Determinism: the records are read and written by key only (a `BTreeMap`, never iterated in the game); the floats
 //! are kept as their bits and copied, never computed, except `GetDestination`'s floors (`UMFloor`, ee_ge's).
 
-use std::ffi::c_void;
-
 use crate::combat::world_views::{read_world, write_world};
 use crate::world::goal::GoalKind;
 
@@ -47,35 +45,9 @@ pub trait GoalHost {
     }
 }
 
-/// ee_units' `EeUnitsGoalIo` (rust_goal.rs), the argument block of the goals' host: the same layout.
-#[repr(C)]
-pub struct EeCombatGoalIo {
-    pub i: [i64; 8],
-    pub f: [f32; 8],
-    pub text: *const u8,
-    pub len: usize,
-    pub sink: *mut c_void,
-    /// ee_units' handle list (the load goals'; unused here)
-    pub list: *const u64,
-    pub list_len: usize,
-}
+/// The common goal I/O block (`EeUnitsGoalIo`: same type, no mirror mismatch).
+pub type EeCombatGoalIo = crate::units::rust_goal::EeUnitsGoalIo;
 
-impl Default for EeCombatGoalIo {
-    fn default() -> Self {
-        EeCombatGoalIo {
-            i: [0; 8],
-            f: [0.0; 8],
-            text: std::ptr::null(),
-            len: 0,
-            sink: std::ptr::null_mut(),
-            list: std::ptr::null(),
-            list_len: 0,
-        }
-    }
-}
-
-/// ee_units' `EeUnitsGoalHost`: the C++ host of every Rust goal (EEUGRust.cpp's `GoalOp`; the combat goals'
-/// operations are its default case, EEUGRust.cpp's `GoalOp`).
 /// The common goal host (`EeUnitsGoalHost`: same type, no mirror mismatch).
 pub type EeCombatGoalTable = crate::units::rust_goal::EeUnitsGoalHost;
 
@@ -85,13 +57,11 @@ pub struct TableHost<'a>(pub &'a EeCombatGoalTable);
 impl TableHost<'_> {
     /// An operation of ee_units' common host with its whole block (`a`, `b` the handles).
     pub fn call(&mut self, code: i32, a: u64, b: u64, io: &mut EeCombatGoalIo) -> i64 {
-        // SAFETY: `io` has the same C layout as `EeUnitsGoalIo`.
-        let block = unsafe { &mut *core::ptr::from_mut(io).cast::<crate::units::rust_goal::EeUnitsGoalIo>() };
         #[cfg(not(test))]
-        if let Some(v) = crate::units::goal_view::goal_view(code, a, b, block) {
+        if let Some(v) = crate::units::goal_view::goal_view(code, a, b, io) {
             return v;
         }
-        (self.0.op)(crate::units::rust_goal::GoalHostCtx::from_ptr(self.0.context), code, [a, b], block)
+        (self.0.op)(crate::units::rust_goal::GoalHostCtx::from_ptr(self.0.context), code, [a, b], io)
     }
 }
 

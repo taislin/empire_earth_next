@@ -15,7 +15,7 @@ use ee_sim::app::capture_record::{self, Record};
 
 use crate::app::camera::{self, EeAppCameraFields, EE_APP_CAMERA_UPDATE_DONE, EE_APP_CAMERA_UPDATE_ORTHO};
 
-use super::{h, hd, ptr, O, P};
+use super::{ptr, P};
 
 /// The camera's field of view, 30 degrees in radians (was EECameraControl.cpp's `sCameraFieldOfView`, computed in
 /// float as the C++ did).
@@ -30,27 +30,34 @@ fn fields(_: P) -> *mut EeAppCameraFields {
 pub fn ee_gamecpp_camera_unit_point(unit: *mut c_void, out: *mut c_void) {
     let u = unit as P;
     let cx = crate::gamecpp::records::complex_of(u);
-    if cx != 0 {
-        let scale = hd(O::RrPhysicalScale, cx, &[], &[]);
-        let mut offset = Ge3DPoint::default();
-        h(O::DkModelCenter, cx, &[ptr(&mut offset)]);
+    let point = if cx != 0 {
+        let scale = super::physical_scale(cx);
+        let model = super::records::with_unit(cx, |u| u.physical_model.model as usize);
+        let mut offset = *super::records::at_head_mut::<Ge3DPoint>(
+            super::mod_ptr(model, ee_render::ge::modobj::EeGeModPtr::Center) as P,
+            0,
+        );
         offset.x = offset.x * scale;
         offset.y = offset.y * scale;
-        offset.z = hd(O::DkModelHeight, cx, &[], &[])
+        offset.z = super::records::at_head_mut::<ee_base::math::types::GeBoundingBox>(
+            super::mod_ptr(model, ee_render::ge::modobj::EeGeModPtr::BoundingBoxes) as P,
+            0,
+        )
+        .height
             * crate::gamecpp::records::stats(ee_sim::ids::StatsHandle::opt_raw(crate::gamecpp::records::un(u).mStats))
                 .mCameraFocus
             * scale;
         let mut t = ee_base::math::types::GeTransformation::IDENTITY;
         crate::gamecpp::gameops_direct::cx_location(cx, &[ptr(&mut t)], &[]);
-        // SAFETY: the caller's GE3DPoint
-        unsafe { *(out as *mut Ge3DPoint) = t.apply_point(offset) };
+        t.apply_point(offset)
     } else {
         let x = (crate::gamecpp::records::rts(u).mTileX as i64) as i32 as f32 + 0.5;
         let y = 0.5 + (crate::gamecpp::records::rts(u).mTileY as i64) as i32 as f32;
         let z = crate::gamecpp::gameops_direct::mesh_z_f(0, &[], &[x, y]) as f32 + 0.3;
-        // SAFETY: the caller's GE3DPoint
-        unsafe { *(out as *mut Ge3DPoint) = Ge3DPoint::new(x, y, z) };
-    }
+        Ge3DPoint::new(x, y, z)
+    };
+    // SAFETY: the caller's GE3DPoint
+    *super::records::at_head_mut(out as usize, 0) = point;
 }
 
 /// `EEWorld::SetCameraTransformation`: the world's and the viewport's camera, unless a scenario camera move is
@@ -61,12 +68,12 @@ fn set_world_camera(view: &ee_base::math::types::GeTransformation) {
     if manager != 0 {
         use ee_sim::scenario::entry::{element_record, EE_SCENARIO_EN_MANAGER_FIELDS};
         use ee_sim::scenario::manager::EeScenarioManagerFields;
-        // SAFETY: the world's live scenario manager's record
-        let moving = unsafe {
-            (*(element_record(EE_SCENARIO_EN_MANAGER_FIELDS, manager as _) as usize as *const EeScenarioManagerFields))
-                .mIsMovingCamera
-        };
-        if moving {
+        if super::records::at_head_mut::<EeScenarioManagerFields>(
+            element_record(EE_SCENARIO_EN_MANAGER_FIELDS, manager as _) as usize,
+            0,
+        )
+        .mIsMovingCamera
+        {
             return;
         }
     }
@@ -76,8 +83,10 @@ fn set_world_camera(view: &ee_base::math::types::GeTransformation) {
     w.mLine.direction = direction;
     w.mCameraYaw = ee_base::math::um::um_arctan2(-direction.x, direction.y);
     w.mCameraPitch = ee_base::math::um::um_arccos(-direction.z) - 1.570_796_4_f32;
-    // SAFETY: the game's viewport (Rust's storage, for the program's life)
-    ee_render::geval::viewport_ffi::ee_ge_viewport_set_camera(unsafe { &mut *super::rast::game_viewport() }, view);
+    ee_render::geval::viewport_ffi::ee_ge_viewport_set_camera(
+        super::records::ref_mut(super::rast::game_viewport()),
+        view,
+    );
 }
 
 /// `Update`: the camera's frame (ee_game app camera.rs over the host, camera_io.rs); when it moved, the view to the
@@ -86,25 +95,20 @@ fn set_world_camera(view: &ee_base::math::types::GeTransformation) {
 ///
 /// # Safety
 /// `camera` is a live EECameraControl.
-pub unsafe fn ee_gamecpp_camera_update(camera: *mut c_void, elapsed: f32) {
+pub fn ee_gamecpp_camera_update(camera: *mut c_void, elapsed: f32) {
     let c = camera as P;
     ee_gamecpp_capture_camera(camera, 0, elapsed);
     let mut size = 0.0f32;
     let action = super::camera_io::with_camera(|f, h| camera::update(f, h, elapsed, &mut size));
     if action != EE_APP_CAMERA_UPDATE_DONE {
+        let vp = super::records::ref_mut(super::rast::game_viewport());
         if action == EE_APP_CAMERA_UPDATE_ORTHO {
             // GERectangle(-size, -size, size, size): left, top, right, bottom
             let r = ee_base::math::types::GeRectangle { bottom: size, left: -size, right: size, top: -size };
-            ee_render::geval::viewport_ffi::ee_ge_viewport_set_orthographic_rectangle(
-                &mut *super::rast::game_viewport(),
-                &r,
-            );
+            ee_render::geval::viewport_ffi::ee_ge_viewport_set_orthographic_rectangle(vp, &r);
         }
-        set_world_camera(&(*fields(c)).mView);
-        ee_render::geval::viewport_ffi::ee_ge_viewport_set_field_of_view(
-            &mut *super::rast::game_viewport(),
-            CAMERA_FIELD_OF_VIEW,
-        );
+        set_world_camera(&super::records::ref_of(fields(c)).mView);
+        ee_render::geval::viewport_ffi::ee_ge_viewport_set_field_of_view(vp, CAMERA_FIELD_OF_VIEW);
         super::camera_io::with_camera(|f, h| camera::set_clipping_distances(f, h));
         if crate::gamecpp::globals::have!(gMiniMap) {
             super::minimap::refresh_view(crate::gamecpp::globals::get!(gMiniMap) as *mut c_void);
@@ -119,7 +123,7 @@ pub unsafe fn ee_gamecpp_camera_update(camera: *mut c_void, elapsed: f32) {
 /// A plain value's floats, in order.
 fn floats<T>(r: &mut Record, v: &T) {
     // SAFETY: T is a repr(C) value of f32s only
-    let all = unsafe { std::slice::from_raw_parts(v as *const T as *const f32, std::mem::size_of::<T>() / 4) };
+    let all = super::slice_from_raw(v as *const T as *const f32, std::mem::size_of::<T>() / 4);
     for &f in all {
         r.f32(f);
     }
@@ -139,7 +143,7 @@ pub fn ee_gamecpp_capture_camera(camera: *mut c_void, phase: u32, elapsed: f32) 
     }
     let cam = camera as P;
     // SAFETY: the camera's record, copied
-    let c = unsafe { *fields(cam) };
+    let c = *super::records::at_head_mut::<EeAppCameraFields>(fields(cam) as usize, 0);
     let mut r = Record::new(u32::from_le_bytes(*b"CAMU"));
     r.u32(phase);
     r.f32(elapsed);
@@ -172,8 +176,9 @@ pub fn ee_gamecpp_capture_camera(camera: *mut c_void, phase: u32, elapsed: f32) 
         r.f32(k.mRate);
         r.u32(k.mChanged as u32);
     }
-    r.f32(hd(O::MpViewFrontClip, 0, &[], &[]));
-    r.f32(hd(O::MpViewRearClip, 0, &[], &[]));
+    let vp = super::rast::game_viewport_ref();
+    r.f32(vp.front_clipping_distance);
+    r.f32(vp.rear_clipping_distance);
     r.commit();
 }
 

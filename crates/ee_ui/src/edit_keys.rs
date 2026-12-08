@@ -88,7 +88,7 @@ pub trait EditKeysHost {
     fn poll(&mut self, p: EditPoll, op: PollOp) -> u32;
     /// The virtual `ProcessEnterKey` (may come back into the box).
     fn process_enter_key(&mut self);
-    /// `PlatClipboardSetText`.
+    /// Sets the platform clipboard (`plat_sdl::exports::set_clipboard_text`).
     fn clipboard_set(&mut self, text: &[u8]);
     /// `PlatClipboardGetText` (`None`: nothing to paste).
     fn clipboard_get(&mut self) -> Option<Vec<u8>>;

@@ -52,7 +52,7 @@ fn units_in<H: GoalSplitHost + ?Sized>(h: &mut H, io: &EeUnitsGoalIo, clear: i32
         Vec::new()
     } else {
         // SAFETY: the operation's caller hands `list_len` handles at `list`
-        unsafe { std::slice::from_raw_parts(io.list, io.list_len) }.to_vec()
+        crate::world::unit_arrays::slice_at(io.list as usize, io.list_len).to_vec()
     };
     for unit in list {
         op0(h, push, 0, unit);
@@ -127,8 +127,7 @@ fn push_tiles(sink: *mut c_void, tiles: &[(i32, i32)]) {
     if sink.is_null() {
         return;
     }
-    // SAFETY: the sink is the `Vec<(i32, i32)>` the operation's caller made (rust_goal.rs `surrounding_tiles`)
-    let v = unsafe { &mut *sink.cast::<Vec<(i32, i32)>>() };
+    let v = crate::world::unit_arrays::mut_at::<Vec<(i32, i32)>>(sink as usize);
     v.extend_from_slice(tiles);
 }
 

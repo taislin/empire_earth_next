@@ -210,7 +210,7 @@ pub mod statusobj;
 pub mod tableobj;
 pub mod text;
 pub(crate) mod variantobj;
-pub(crate) mod wrap;
+pub mod wrap;
 
 // the hot keys' name and order (UIHotKey.cpp, UIForm.cpp)
 pub mod hotkey_ffi;

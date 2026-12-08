@@ -13,6 +13,7 @@ use iced_core::{alignment, Border, Color, ContentFit, Length, Rectangle, Size};
 use iced_widget::{button, column, container, image, row, scrollable, text, text_input, Space, Stack};
 
 use super::theme::{self, DESIGN};
+use super::toolkit_text::{Align, ControlFont, FontCache, FontScale, TextLayout};
 use crate::screens::civ_builder::{
     EE_SCREENS_CB_ACCEPT_CHANGES, EE_SCREENS_CB_ACCEPT_CHANGE_NAME, EE_SCREENS_CB_ACCEPT_LOAD,
     EE_SCREENS_CB_ACCEPT_SAVE, EE_SCREENS_CB_CANCEL_CHANGES, EE_SCREENS_CB_CANCEL_LOAD, EE_SCREENS_CB_CANCEL_NAME,
@@ -108,8 +109,8 @@ const RECT_NAME_EDIT: [f32; 4] = frac_rect(0.350_438_06, 0.459_098_5, 0.649_561_
 const RECT_NAME_OK: [f32; 4] = frac_rect(0.350_438_06, 0.565_943_24, 0.493_116_4, 0.599_332_2);
 const RECT_NAME_CANCEL: [f32; 4] = frac_rect(0.506_883_6, 0.565_943_24, 0.649_561_94, 0.599_332_2);
 
-// Form 16 rectangles (`civbuilder_save_civilization_form`)
-const RECT_DIALOG_BG: [f32; 4] = frac_rect(0.250_312_9, 0.250_417_35, 0.750_938_65, 0.751_252_1);
+// Form 16 rectangles (`civbuilder_save_civilization_form`; background clipped to form rect `dbuiforms.csv`)
+const RECT_DIALOG_BG: [f32; 4] = frac_rect(0.250_312_9, 0.250_417_35, 0.749_687_14, 0.749_582_65);
 const RECT_SAVE_TITLE: [f32; 4] = frac_rect(0.275_344_2, 0.267_111_87, 0.724_655_8, 0.310_517_52);
 const RECT_SAVE_NAME_LABEL: [f32; 4] = frac_rect(0.275_344_2, 0.317_195_33, 0.460_575_73, 0.348_914_86);
 const RECT_SAVE_NAME_EDIT: [f32; 4] = frac_rect(0.463_078_86, 0.317_195_33, 0.724_655_8, 0.348_914_86);
@@ -130,10 +131,25 @@ const DARK_BLUE_TEXT: Color = Color::from_rgb8(0, 0, 100);
 const HEADER_COLOR: Color = Color::from_rgb8(110, 20, 0);
 const UPGRADE_SELECTED_BG: Color = Color::from_rgba8(240, 245, 67, 0.72);
 const UPGRADE_HOVER_BG: Color = Color::from_rgba8(240, 245, 67, 0.35);
-const FILE_LIST_BG: Color = Color::from_rgba8(0, 0, 0, 0.55);
+const FILE_LIST_BG: Color = Color::from_rgba8(0, 0, 0, 0.5);
 const FILE_SELECTED_BG: Color = Color::from_rgba8(50, 90, 150, 0.85);
 const FILE_HOVER_BG: Color = Color::from_rgba8(40, 60, 95, 0.65);
-const MODAL_DIM: Color = Color::from_rgba8(0, 0, 0, 0.45);
+
+/// Toolkit `UIScrollBar` metrics (`ee_ui::list::SCROLL_BAR_WIDTH`, `ee_ui::scrollbar::BUTTON`, `hud_bodies.rs`).
+pub(crate) const SCROLL_BAR_WIDTH: f32 = 20.0;
+const SCROLL_BUTTON_SIZE: f32 = 20.0;
+const UPGRADE_SCROLL_BG: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.2);
+const UPGRADE_ROW_HEIGHT: f32 = 17.0;
+const FILE_ROW_HEIGHT: f32 = 17.0;
+
+/// Returns whether a list of `item_count` rows overflows `list_height` and requires a toolkit scrollbar.
+pub(crate) fn list_needs_scrollbar(item_count: usize, list_height: f32, row_height: f32) -> bool {
+    if row_height <= 0.0 || list_height <= 0.0 {
+        return false;
+    }
+    let visible = (list_height / row_height).floor().max(1.0) as usize;
+    item_count > visible
+}
 
 /// Read-only host interface for snapshotting the Civilization Builder forms (7, 15, 16, 17).
 pub trait CivUiHost {
@@ -409,9 +425,18 @@ pub struct Assets {
     accept_skin: ButtonSkin,
     exit_skin: ButtonSkin,
     panel: PanelSkin,
+    scroll_up: iced_core::image::Handle,
+    scroll_down: iced_core::image::Handle,
+    scroll_thumb: iced_core::image::Handle,
 }
 
 impl Assets {
+    /// The pictures the overlay uploads before the screen's first frame (the full-screen background: iced_wgpu
+    /// would upload it on a worker and draw nothing in its place for a few frames).
+    pub fn preload_images(&self) -> Vec<iced_core::image::Handle> {
+        vec![self.background.clone()]
+    }
+
     #[cfg(test)]
     pub(crate) fn synthetic() -> Assets {
         let make_sheet = |top_rgb: [u8; 3], bot_rgb: [u8; 3]| -> Rgba {
@@ -430,6 +455,13 @@ impl Assets {
             }
             Rgba { width: 256, height: 256, pixels }
         };
+        let make_icon = |rgb: [u8; 3]| -> iced_core::image::Handle {
+            let mut pixels = Vec::with_capacity(20 * 20 * 4);
+            for _ in 0..400 {
+                pixels.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+            }
+            Rgba { width: 20, height: 20, pixels }.handle()
+        };
         let sheet1 = make_sheet([160, 130, 70], [70, 140, 170]);
         let sheet2 = make_sheet([70, 170, 90], [170, 70, 70]);
         Assets {
@@ -439,6 +471,9 @@ impl Assets {
             accept_skin: icon_button_skin(&sheet2, 0),
             exit_skin: icon_button_skin(&sheet2, 128),
             panel: theme::synthetic_panel_skin(),
+            scroll_up: make_icon([150, 160, 170]),
+            scroll_down: make_icon([140, 150, 160]),
+            scroll_thumb: make_icon([180, 190, 200]),
         }
     }
 
@@ -447,6 +482,9 @@ impl Assets {
         let buttons_01 = theme::texture("civ buttons_01")?;
         let buttons_02 = theme::texture("civ buttons_02")?;
         let panel = theme::load_panel_skin()?;
+        let controls = theme::texture(&theme::active_theme().ui_controls_texture)?;
+        let s = if controls.width >= 128 && controls.width.is_multiple_of(128) { controls.width / 128 } else { 1 };
+        let cell = |x0: u32, x1: u32, y0: u32, y1: u32| controls.cut(x0 * s..x1 * s, y0 * s..y1 * s).handle();
         Ok(Assets {
             background,
             load_skin: icon_button_skin(&buttons_01, 0),
@@ -454,6 +492,10 @@ impl Assets {
             accept_skin: icon_button_skin(&buttons_02, 0),
             exit_skin: icon_button_skin(&buttons_02, 128),
             panel,
+            // `ee_ui::managerobj::CUTS`: SbUpNormal, SbDownNormal, DragBar
+            scroll_up: cell(40, 60, 20, 40),
+            scroll_down: cell(100, 120, 20, 40),
+            scroll_thumb: cell(80, 100, 40, 60),
         })
     }
 }
@@ -463,16 +505,39 @@ pub struct CivBuilderScreen {
     assets: Assets,
     snap: Snapshot,
     help: Option<HelpTarget>,
+    /// The toolkit's fonts for the labels (`toolkit_text`; every civ builder text control scales to its rectangle).
+    fonts: FontCache,
 }
 
-/// Helper for unit tests and layout scaling.
+/// A control's rectangle (`rect`: its `dbuicontrols.csv` fractions in 1024 x 768 design pixels) laid out as the
+/// toolkit lays it out (`theme::scale_frac_rect`: whole inclusive pixels).
 pub fn control_rect(rect: [f32; 4], size: Size) -> Rectangle {
-    theme::scale_rect(rect, size)
+    let [l, t, r, b] = rect;
+    theme::scale_frac_rect([l / DESIGN.width, t / DESIGN.height, r / DESIGN.width, b / DESIGN.height], size)
+}
+
+/// The pixels a bitmap button's picture covers (`theme::bitmap_frac_rect`: a pixel more right and down).
+fn bitmap_rect(rect: [f32; 4], size: Size) -> Rectangle {
+    let r = control_rect(rect, size);
+    Rectangle { width: r.width + 1.0, height: r.height + 1.0, ..r }
+}
+
+/// A placed text as an element (nothing when there is no text).
+fn placed<'a, R: UiRenderer + 'static>(text: Option<ee_iced::PlacedText>) -> Element<'a, Message, R> {
+    match text {
+        Some(t) => t.into(),
+        None => Space::new().into(),
+    }
 }
 
 impl CivBuilderScreen {
+    /// The screen's pictures to upload before its first frame ([`Assets::preload_images`]).
+    pub fn preload_images(&self) -> Vec<iced_core::image::Handle> {
+        self.assets.preload_images()
+    }
+
     pub fn new(assets: Assets, snap: Snapshot) -> Self {
-        CivBuilderScreen { assets, snap, help: None }
+        CivBuilderScreen { assets, snap, help: None, fonts: FontCache::default() }
     }
 
     /// The currently active form ID (7, 15, 16, or 17).
@@ -574,13 +639,59 @@ impl CivBuilderScreen {
         (!s.is_empty()).then_some(s.as_str())
     }
 
+    /// Renders a toolkit-matched vertical `UIScrollBar` (20px wide, up/down arrows, thumb, translucent track).
+    fn view_scrollbar<'a, R: UiRenderer + 'static>(
+        &'a self,
+        probe_key: &'static str,
+        track_bg: Color,
+        track_border: Option<Color>,
+        interactive: bool,
+        sx: f32,
+        sy: f32,
+    ) -> Element<'a, Message, R> {
+        let bar_w = SCROLL_BAR_WIDTH * sx;
+        let btn_h = SCROLL_BUTTON_SIZE * sy;
+        let up_btn = image(self.assets.scroll_up.clone())
+            .width(Length::Fixed(bar_w))
+            .height(Length::Fixed(btn_h))
+            .content_fit(ContentFit::Fill);
+        let thumb = image(self.assets.scroll_thumb.clone())
+            .width(Length::Fixed(bar_w))
+            .height(Length::Fixed(btn_h))
+            .content_fit(ContentFit::Fill);
+        let down_btn = image(self.assets.scroll_down.clone())
+            .width(Length::Fixed(bar_w))
+            .height(Length::Fixed(btn_h))
+            .content_fit(ContentFit::Fill);
+        let track =
+            container(column![thumb, Space::new().height(Length::Fill)].width(Length::Fill).height(Length::Fill))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(track_bg.into()),
+                    border: track_border
+                        .map(|color| Border { color, width: 1.0, radius: 0.0.into() })
+                        .unwrap_or_default(),
+                    ..Default::default()
+                });
+        let bar: Element<'_, Message, R> =
+            column![up_btn, track, down_btn].width(Length::Fixed(bar_w)).height(Length::Fill).into();
+        if interactive {
+            ProbeWrap::new(probe_key, "", bar).into()
+        } else {
+            bar
+        }
+    }
+
     /// Renders an `EECBUIListBox` (Available or Purchased upgrades).
+    #[allow(clippy::too_many_arguments)]
     fn view_upgrade_list<'a, R: UiRenderer + 'static>(
         &'a self,
         rows: &'a [UpgradeRow],
         show_points: bool,
         available: bool,
         interactive: bool,
+        list_height: f32,
         sx: f32,
         sy: f32,
     ) -> Element<'a, Message, R> {
@@ -640,7 +751,24 @@ impl CivBuilderScreen {
                 }
             }
         }
-        scrollable(col).width(Length::Fill).height(Length::Fill).into()
+        let scroll: Element<'_, Message, R> = scrollable(col)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(|theme, status| {
+                let mut st = scrollable::default(theme, status);
+                st.vertical_rail.background = None;
+                st.vertical_rail.border = Border::default();
+                st.vertical_rail.scroller.background = Color::TRANSPARENT.into();
+                st
+            })
+            .into();
+        if list_needs_scrollbar(rows.len(), list_height, UPGRADE_ROW_HEIGHT * sy) {
+            let probe_key = if available { "available_scrollbar" } else { "purchased_scrollbar" };
+            let bar = self.view_scrollbar::<R>(probe_key, UPGRADE_SCROLL_BG, None, interactive, sx, sy);
+            row![scroll, bar].width(Length::Fill).height(Length::Fill).into()
+        } else {
+            scroll
+        }
     }
 
     /// Renders the main Civilization Builder form (form 7).
@@ -651,6 +779,7 @@ impl CivBuilderScreen {
         interactive: bool,
     ) {
         let (sx, sy) = (size.width / DESIGN.width, size.height / DESIGN.height);
+        let tk = TextLayout { fonts: &self.fonts, window_height: size.height, designed_height: 600.0 };
         let main = &self.snap.main;
 
         // Background (`civbuilder_back`, 4 x 3 tiles)
@@ -664,14 +793,15 @@ impl CivBuilderScreen {
 
         // Control 0 (196): Civ Name Title
         let r = control_rect(RECT_TITLE, size);
-        let title = container(
-            text(main.civ_name.clone())
-                .size(24.0 * sy)
-                .font(theme::sans(iced_core::font::Weight::Bold))
-                .color(DARK_BLUE_TEXT),
-        )
-        .center_x(Length::Fill)
-        .center_y(Length::Fill);
+        let title = placed(tk.label(
+            &main.civ_name,
+            r,
+            ControlFont::times(14, true, FontScale::Control),
+            0.0,
+            Align::Center,
+            false,
+            DARK_BLUE_TEXT,
+        ));
         layers.push(theme::place(title, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height)));
 
         // Control 1 (197): New Civ / Rename Button (when visible)
@@ -683,12 +813,15 @@ impl CivBuilderScreen {
                     .on_press(Message::Press(EE_SCREENS_CB_SHOW_CHANGE_NAME))
                     .into()
             } else {
-                container(
-                    text(main.new_civ_label.clone())
-                        .size(13.0 * sy)
-                        .font(theme::sans(iced_core::font::Weight::Normal))
-                        .color(Color::WHITE),
-                )
+                container(placed(tk.label(
+                    &main.new_civ_label,
+                    r,
+                    ControlFont::tahoma(14, false, FontScale::Control),
+                    0.0,
+                    Align::Center,
+                    false,
+                    Color::WHITE,
+                )))
                 .center_x(Length::Fill)
                 .center_y(Length::Fill)
                 .style(|_| container::Style {
@@ -703,7 +836,7 @@ impl CivBuilderScreen {
 
         // Control 2 (198): Load Civ Button
         if main.show_load {
-            let r = control_rect(RECT_LOAD_BTN, size);
+            let r = bitmap_rect(RECT_LOAD_BTN, size);
             let elem: Element<'_, Message, R> = if interactive {
                 SkinnedButton::new(self.assets.load_skin.clone(), "load_civ", "")
                     .on_press(Message::Press(EE_SCREENS_CB_SHOW_LOAD))
@@ -722,13 +855,15 @@ impl CivBuilderScreen {
         // Controls 3..6 (199..202): Column headers
         let r = control_rect(RECT_PURCHASED_LABEL, size);
         layers.push(theme::place(
-            container(
-                text(main.purchased_label.clone())
-                    .size(17.0 * sy)
-                    .font(theme::sans(iced_core::font::Weight::Bold))
-                    .color(DARK_BLUE_TEXT),
-            )
-            .align_y(alignment::Vertical::Center),
+            placed(tk.label(
+                &main.purchased_label,
+                r,
+                ControlFont::tahoma(14, false, FontScale::Control),
+                0.0,
+                Align::Left,
+                false,
+                DARK_BLUE_TEXT,
+            )),
             r.x,
             r.y,
             Length::Fixed(r.width),
@@ -737,14 +872,15 @@ impl CivBuilderScreen {
 
         let r = control_rect(RECT_PURCHASED_COST, size);
         layers.push(theme::place(
-            container(
-                text(main.cost_label.clone())
-                    .size(17.0 * sy)
-                    .font(theme::sans(iced_core::font::Weight::Bold))
-                    .color(Color::WHITE),
-            )
-            .align_x(alignment::Horizontal::Right)
-            .align_y(alignment::Vertical::Center),
+            placed(tk.label(
+                &main.cost_label,
+                r,
+                ControlFont::tahoma(14, false, FontScale::Control),
+                0.0,
+                Align::Right,
+                false,
+                Color::WHITE,
+            )),
             r.x,
             r.y,
             Length::Fixed(r.width),
@@ -753,13 +889,15 @@ impl CivBuilderScreen {
 
         let r = control_rect(RECT_AVAILABLE_LABEL, size);
         layers.push(theme::place(
-            container(
-                text(main.available_label.clone())
-                    .size(17.0 * sy)
-                    .font(theme::sans(iced_core::font::Weight::Bold))
-                    .color(DARK_BLUE_TEXT),
-            )
-            .align_y(alignment::Vertical::Center),
+            placed(tk.label(
+                &main.available_label,
+                r,
+                ControlFont::tahoma(14, false, FontScale::Control),
+                0.0,
+                Align::Left,
+                false,
+                DARK_BLUE_TEXT,
+            )),
             r.x,
             r.y,
             Length::Fixed(r.width),
@@ -768,14 +906,15 @@ impl CivBuilderScreen {
 
         let r = control_rect(RECT_AVAILABLE_COST, size);
         layers.push(theme::place(
-            container(
-                text(main.cost_label.clone())
-                    .size(17.0 * sy)
-                    .font(theme::sans(iced_core::font::Weight::Bold))
-                    .color(Color::WHITE),
-            )
-            .align_x(alignment::Horizontal::Right)
-            .align_y(alignment::Vertical::Center),
+            placed(tk.label(
+                &main.cost_label,
+                r,
+                ControlFont::tahoma(14, false, FontScale::Control),
+                0.0,
+                Align::Right,
+                false,
+                Color::WHITE,
+            )),
             r.x,
             r.y,
             Length::Fixed(r.width),
@@ -784,16 +923,30 @@ impl CivBuilderScreen {
 
         // Control 7 (203): Available Bonuses List Box (right column)
         let r = control_rect(RECT_AVAILABLE_LIST, size);
-        let avail_list =
-            self.view_upgrade_list::<R>(&main.available, main.available_show_points, true, interactive, sx, sy);
+        let avail_list = self.view_upgrade_list::<R>(
+            &main.available,
+            main.available_show_points,
+            true,
+            interactive,
+            r.height,
+            sx,
+            sy,
+        );
         let avail_elem: Element<'_, Message, R> =
             if interactive { ProbeWrap::new("available_list", "", avail_list).into() } else { avail_list };
         layers.push(theme::place(avail_elem, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height)));
 
         // Control 8 (204): Purchased Bonuses List Box (left column)
         let r = control_rect(RECT_PURCHASED_LIST, size);
-        let bought_list =
-            self.view_upgrade_list::<R>(&main.purchased, main.purchased_show_points, false, interactive, sx, sy);
+        let bought_list = self.view_upgrade_list::<R>(
+            &main.purchased,
+            main.purchased_show_points,
+            false,
+            interactive,
+            r.height,
+            sx,
+            sy,
+        );
         let bought_elem: Element<'_, Message, R> =
             if interactive { ProbeWrap::new("purchased_list", "", bought_list).into() } else { bought_list };
         layers.push(theme::place(bought_elem, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height)));
@@ -801,14 +954,15 @@ impl CivBuilderScreen {
         // Controls 9..10 (205..206): Total Points Spent
         let r = control_rect(RECT_SPENT_LABEL, size);
         layers.push(theme::place(
-            container(
-                text(main.points_spent_label.clone())
-                    .size(16.0 * sy)
-                    .font(theme::sans(iced_core::font::Weight::Bold))
-                    .color(DARK_BLUE_TEXT),
-            )
-            .align_x(alignment::Horizontal::Right)
-            .align_y(alignment::Vertical::Center),
+            placed(tk.label(
+                &main.points_spent_label,
+                r,
+                ControlFont::tahoma(14, false, FontScale::Control),
+                0.0,
+                Align::Right,
+                false,
+                DARK_BLUE_TEXT,
+            )),
             r.x,
             r.y,
             Length::Fixed(r.width),
@@ -816,14 +970,15 @@ impl CivBuilderScreen {
         ));
         let r = control_rect(RECT_SPENT_VALUE, size);
         layers.push(theme::place(
-            container(
-                text(main.points_spent.clone())
-                    .size(16.0 * sy)
-                    .font(theme::sans(iced_core::font::Weight::Bold))
-                    .color(DARK_BLUE_TEXT),
-            )
-            .center_x(Length::Fill)
-            .center_y(Length::Fill),
+            placed(tk.label(
+                &main.points_spent,
+                r,
+                ControlFont::tahoma(14, false, FontScale::Control),
+                0.0,
+                Align::Center,
+                false,
+                DARK_BLUE_TEXT,
+            )),
             r.x,
             r.y,
             Length::Fixed(r.width),
@@ -834,14 +989,15 @@ impl CivBuilderScreen {
         if main.show_points_left {
             let r = control_rect(RECT_LEFT_LABEL, size);
             layers.push(theme::place(
-                container(
-                    text(main.points_left_label.clone())
-                        .size(16.0 * sy)
-                        .font(theme::sans(iced_core::font::Weight::Bold))
-                        .color(DARK_BLUE_TEXT),
-                )
-                .align_x(alignment::Horizontal::Right)
-                .align_y(alignment::Vertical::Center),
+                placed(tk.label(
+                    &main.points_left_label,
+                    r,
+                    ControlFont::tahoma(14, false, FontScale::Control),
+                    0.0,
+                    Align::Right,
+                    false,
+                    DARK_BLUE_TEXT,
+                )),
                 r.x,
                 r.y,
                 Length::Fixed(r.width),
@@ -849,14 +1005,15 @@ impl CivBuilderScreen {
             ));
             let r = control_rect(RECT_LEFT_VALUE, size);
             layers.push(theme::place(
-                container(
-                    text(main.points_left.clone())
-                        .size(16.0 * sy)
-                        .font(theme::sans(iced_core::font::Weight::Bold))
-                        .color(DARK_BLUE_TEXT),
-                )
-                .center_x(Length::Fill)
-                .center_y(Length::Fill),
+                placed(tk.label(
+                    &main.points_left,
+                    r,
+                    ControlFont::tahoma(14, false, FontScale::Control),
+                    0.0,
+                    Align::Center,
+                    false,
+                    DARK_BLUE_TEXT,
+                )),
                 r.x,
                 r.y,
                 Length::Fixed(r.width),
@@ -866,7 +1023,7 @@ impl CivBuilderScreen {
 
         // Control 15 (211): Save Civ Button
         if main.show_save {
-            let r = control_rect(RECT_SAVE_BTN, size);
+            let r = bitmap_rect(RECT_SAVE_BTN, size);
             let elem: Element<'_, Message, R> = if interactive {
                 SkinnedButton::new(self.assets.save_skin.clone(), "save_civ", "")
                     .on_press(Message::Press(EE_SCREENS_CB_SHOW_SAVE))
@@ -884,7 +1041,7 @@ impl CivBuilderScreen {
 
         // Control 16 (212): Exit / Cancel Button
         if main.show_exit {
-            let r = control_rect(RECT_EXIT_BTN, size);
+            let r = bitmap_rect(RECT_EXIT_BTN, size);
             let elem: Element<'_, Message, R> = if interactive {
                 SkinnedButton::new(self.assets.exit_skin.clone(), "exit_civ", "")
                     .on_press(Message::Press(EE_SCREENS_CB_CANCEL_CHANGES))
@@ -902,7 +1059,7 @@ impl CivBuilderScreen {
 
         // Control 17 (448): Accept Changes Button
         if main.show_accept {
-            let r = control_rect(RECT_ACCEPT_BTN, size);
+            let r = bitmap_rect(RECT_ACCEPT_BTN, size);
             let elem: Element<'_, Message, R> = if interactive {
                 SkinnedButton::new(self.assets.accept_skin.clone(), "accept_civ", "")
                     .on_press(Message::Press(EE_SCREENS_CB_ACCEPT_CHANGES))
@@ -933,25 +1090,35 @@ impl CivBuilderScreen {
     }
 
     /// Renders a file list box for Form 16 (Save) or Form 17 (Load).
+    #[allow(clippy::too_many_arguments)]
     fn view_file_list<'a, R: UiRenderer + 'static>(
+        &'a self,
         files: &'a [String],
         selected: Option<usize>,
         on_select: impl Fn(usize) -> Message + 'a,
+        scrollbar_key: &'static str,
+        list_height: f32,
         sx: f32,
         sy: f32,
     ) -> Element<'a, Message, R> {
-        let mut col = column![].spacing(1.0 * sy).width(Length::Fill);
+        let mut col = column![].spacing(0.0).width(Length::Fill);
         for (idx, file) in files.iter().enumerate() {
             let is_sel = selected == Some(idx);
             let item = button(
-                text(file.clone())
-                    .size(13.0 * sy)
-                    .font(theme::sans(iced_core::font::Weight::Normal))
-                    .color(if is_sel { theme::BUTTON_FOCUS_COLOR } else { Color::WHITE }),
+                container(
+                    text(file.clone())
+                        .size(12.5 * sy)
+                        .font(theme::sans(iced_core::font::Weight::Normal))
+                        .color(if is_sel { theme::BUTTON_FOCUS_COLOR } else { Color::WHITE }),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_y(alignment::Vertical::Center),
             )
             .on_press(on_select(idx))
-            .padding([3.0 * sy, 6.0 * sx])
+            .padding([0.0, 4.0 * sx])
             .width(Length::Fill)
+            .height(Length::Fixed(FILE_ROW_HEIGHT * sy))
             .style(move |_theme, status| {
                 let bg = if is_sel {
                     Some(FILE_SELECTED_BG.into())
@@ -964,7 +1131,31 @@ impl CivBuilderScreen {
             });
             col = col.push(item);
         }
-        container(scrollable(col).width(Length::Fill).height(Length::Fill))
+        let scroll: Element<'_, Message, R> = scrollable(col)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(|theme, status| {
+                let mut st = scrollable::default(theme, status);
+                st.vertical_rail.background = None;
+                st.vertical_rail.border = Border::default();
+                st.vertical_rail.scroller.background = Color::TRANSPARENT.into();
+                st
+            })
+            .into();
+        let body: Element<'_, Message, R> = if list_needs_scrollbar(files.len(), list_height, FILE_ROW_HEIGHT * sy) {
+            let bar = self.view_scrollbar::<R>(
+                scrollbar_key,
+                Color::TRANSPARENT,
+                Some(theme::CONTROL_BORDER_COLOR),
+                true,
+                sx,
+                sy,
+            );
+            row![scroll, bar].width(Length::Fill).height(Length::Fill).into()
+        } else {
+            scroll
+        };
+        container(body)
             .width(Length::Fill)
             .height(Length::Fill)
             .style(|_| container::Style {
@@ -983,26 +1174,29 @@ impl CivBuilderScreen {
         sx: f32,
         sy: f32,
     ) -> Element<'a, Message, R> {
-        text_input("", value)
+        let input = text_input("", value)
             .on_input(on_input)
             .on_submit(on_submit)
             .font(theme::sans(iced_core::font::Weight::Normal))
             .size(13.0 * sy)
-            .padding([3.0 * sy, 5.0 * sx])
+            .padding([2.0 * sy, 5.0 * sx])
             .width(Length::Fill)
-            .style(|_theme, status| {
-                let border_color = match status {
-                    text_input::Status::Focused { .. } => theme::BUTTON_FOCUS_COLOR,
-                    _ => theme::CONTROL_BORDER_COLOR,
-                };
-                text_input::Style {
-                    background: Color::from_rgba(0.0, 0.0, 0.0, 0.7).into(),
-                    border: Border { color: border_color, width: 1.0, radius: 0.0.into() },
-                    icon: Color::WHITE,
-                    placeholder: Color::from_rgb8(160, 160, 160),
-                    value: Color::WHITE,
-                    selection: Color::from_rgb8(50, 100, 200),
-                }
+            .style(|_theme, _status| text_input::Style {
+                background: Color::TRANSPARENT.into(),
+                border: Border::default(),
+                icon: Color::WHITE,
+                placeholder: Color::from_rgb8(160, 160, 160),
+                value: Color::WHITE,
+                selection: Color::from_rgb8(50, 100, 200),
+            });
+        container(input)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_y(Length::Fill)
+            .style(|_| container::Style {
+                background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.5).into()),
+                border: Border { color: theme::CONTROL_BORDER_COLOR, width: 1.0, radius: 0.0.into() },
+                ..Default::default()
             })
             .into()
     }
@@ -1014,23 +1208,18 @@ impl CivBuilderScreen {
         size: Size,
     ) {
         let (sx, sy) = (size.width / DESIGN.width, size.height / DESIGN.height);
+        let tk = TextLayout { fonts: &self.fonts, window_height: size.height, designed_height: 600.0 };
+        // Forms 15/16/17 are designed at 800x600 (`dbuiforms.csv`); `EEUIBGenericBackground` scales edges to 800x600.
+        let (psx, psy) = (size.width / 800.0, size.height / 600.0);
         let flat = theme::flat_button_skin(0.5, 13.5 * sy);
 
         match &self.snap.dialog {
             DialogSnapshot::None => {}
             DialogSnapshot::Name { title, name, ok_label, cancel_label } => {
-                // Dim backdrop
-                layers.push(
-                    container(Space::new().width(Length::Fill).height(Length::Fill))
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .style(|_| container::Style { background: Some(MODAL_DIM.into()), ..Default::default() })
-                        .into(),
-                );
-                // SkinnedPanel background
+                // SkinnedPanel background (`attr=(1,0,0)` -> small corners, opacity 0.7)
                 let bg = control_rect(RECT_NAME_BG, size);
                 layers.push(theme::place(
-                    SkinnedPanel::new(self.assets.panel.clone(), 0.7, true, sx, sy),
+                    SkinnedPanel::new(self.assets.panel.clone(), 0.7, false, psx, psy),
                     bg.x,
                     bg.y,
                     Length::Fixed(bg.width),
@@ -1039,14 +1228,15 @@ impl CivBuilderScreen {
                 // Title
                 let r = control_rect(RECT_NAME_LABEL, size);
                 layers.push(theme::place(
-                    container(
-                        text(title.clone())
-                            .size(20.0 * sy)
-                            .font(theme::sans(iced_core::font::Weight::Bold))
-                            .color(Color::WHITE),
-                    )
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill),
+                    placed(tk.label(
+                        title,
+                        r,
+                        ControlFont::tahoma(14, false, FontScale::Control),
+                        0.0,
+                        Align::Center,
+                        false,
+                        Color::WHITE,
+                    )),
                     r.x,
                     r.y,
                     Length::Fixed(r.width),
@@ -1093,48 +1283,44 @@ impl CivBuilderScreen {
                 save_label,
                 cancel_label,
             } => {
-                layers.push(
-                    container(Space::new().width(Length::Fill).height(Length::Fill))
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .style(|_| container::Style { background: Some(MODAL_DIM.into()), ..Default::default() })
-                        .into(),
-                );
+                // `dbuiback.csv` row 42: `EEGenericBack.sst`, `attr=(1,0,0)` (small corners), opacity 0.7
                 let bg = control_rect(RECT_DIALOG_BG, size);
                 layers.push(theme::place(
-                    SkinnedPanel::new(self.assets.panel.clone(), 0.7, true, sx, sy),
+                    SkinnedPanel::new(self.assets.panel.clone(), 0.7, false, psx, psy),
                     bg.x,
                     bg.y,
                     Length::Fixed(bg.width),
                     Length::Fixed(bg.height),
                 ));
-                // Control 0 (419): Title
+                // Control 0 (419): Title (`tahoma_24`, centered)
                 let r = control_rect(RECT_SAVE_TITLE, size);
                 layers.push(theme::place(
-                    container(
-                        text(title.clone())
-                            .size(20.0 * sy)
-                            .font(theme::sans(iced_core::font::Weight::Bold))
-                            .color(Color::WHITE),
-                    )
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill),
+                    placed(tk.label(
+                        title,
+                        r,
+                        ControlFont::tahoma(14, false, FontScale::Control),
+                        0.0,
+                        Align::Center,
+                        false,
+                        Color::WHITE,
+                    )),
                     r.x,
                     r.y,
                     Length::Fixed(r.width),
                     Length::Fixed(r.height),
                 ));
-                // Control 6 (3353): Name label
+                // Control 6 (3353): Name label (`tahoma_16`, right-aligned)
                 let r = control_rect(RECT_SAVE_NAME_LABEL, size);
                 layers.push(theme::place(
-                    container(
-                        text(name_label.clone())
-                            .size(14.0 * sy)
-                            .font(theme::sans(iced_core::font::Weight::Normal))
-                            .color(Color::WHITE),
-                    )
-                    .align_x(alignment::Horizontal::Right)
-                    .align_y(alignment::Vertical::Center),
+                    placed(tk.label(
+                        name_label,
+                        r,
+                        ControlFont::tahoma(14, false, FontScale::Control),
+                        0.0,
+                        Align::Right,
+                        false,
+                        Color::WHITE,
+                    )),
                     r.x,
                     r.y,
                     Length::Fixed(r.width),
@@ -1142,7 +1328,15 @@ impl CivBuilderScreen {
                 ));
                 // Control 1 (420): File list
                 let r = control_rect(RECT_SAVE_LIST, size);
-                let list = Self::view_file_list::<R>(files, *selected, Message::SelectSaveFile, sx, sy);
+                let list = self.view_file_list::<R>(
+                    files,
+                    *selected,
+                    Message::SelectSaveFile,
+                    "save_file_scrollbar",
+                    r.height,
+                    sx,
+                    sy,
+                );
                 layers.push(theme::place(
                     ProbeWrap::new("save_file_list", "", list),
                     r.x,
@@ -1192,16 +1386,9 @@ impl CivBuilderScreen {
                 ));
             }
             DialogSnapshot::Load { title, files, selected, delete_label, load_label, cancel_label } => {
-                layers.push(
-                    container(Space::new().width(Length::Fill).height(Length::Fill))
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .style(|_| container::Style { background: Some(MODAL_DIM.into()), ..Default::default() })
-                        .into(),
-                );
                 let bg = control_rect(RECT_DIALOG_BG, size);
                 layers.push(theme::place(
-                    SkinnedPanel::new(self.assets.panel.clone(), 0.7, true, sx, sy),
+                    SkinnedPanel::new(self.assets.panel.clone(), 0.7, false, psx, psy),
                     bg.x,
                     bg.y,
                     Length::Fixed(bg.width),
@@ -1210,14 +1397,15 @@ impl CivBuilderScreen {
                 // Control 0 (424): Title
                 let r = control_rect(RECT_LOAD_TITLE, size);
                 layers.push(theme::place(
-                    container(
-                        text(title.clone())
-                            .size(20.0 * sy)
-                            .font(theme::sans(iced_core::font::Weight::Bold))
-                            .color(Color::WHITE),
-                    )
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill),
+                    placed(tk.label(
+                        title,
+                        r,
+                        ControlFont::tahoma(14, false, FontScale::Control),
+                        0.0,
+                        Align::Center,
+                        false,
+                        Color::WHITE,
+                    )),
                     r.x,
                     r.y,
                     Length::Fixed(r.width),
@@ -1225,7 +1413,15 @@ impl CivBuilderScreen {
                 ));
                 // Control 1 (425): File list
                 let r = control_rect(RECT_LOAD_LIST, size);
-                let list = Self::view_file_list::<R>(files, *selected, Message::SelectLoadFile, sx, sy);
+                let list = self.view_file_list::<R>(
+                    files,
+                    *selected,
+                    Message::SelectLoadFile,
+                    "load_file_scrollbar",
+                    r.height,
+                    sx,
+                    sy,
+                );
                 layers.push(theme::place(
                     ProbeWrap::new("load_file_list", "", list),
                     r.x,

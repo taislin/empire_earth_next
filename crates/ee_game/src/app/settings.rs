@@ -161,8 +161,8 @@ pub struct EeAppSettingsFields {
     pub mIcedChatInput: bool,
     /// port: the splash / loading screen drawn by iced (config.yaml `ui_iced: splash`)
     pub mIcedSplash: bool,
-    /// port: the renderer, `ee_render::renderer::Engine`'s index (config.yaml `render.engine: classic | wgpu`;
-    /// docs/progress/renderer-simplification-plan.md)
+    /// port: legacy `config.yaml` `render.engine: classic | wgpu` field, accepted and ignored for backward config
+    /// compatibility (rendering always uses `wgpu`; docs/progress/renderer-simplification-plan.md)
     pub mRenderEngine: i32,
     /// port: the scenario editor sub-dialogs (Map/Players/Areas/Instructions/Groups/Tech) drawn by iced
     /// (config.yaml `ui_iced: editor_subscreens`)
@@ -180,6 +180,10 @@ pub struct EeAppSettingsFields {
     pub mIcedWonDialogs: bool,
     /// port: the multiplayer game staging room drawn by iced (config.yaml `ui_iced: won_staging`)
     pub mIcedWonStaging: bool,
+    /// port: explicit windowed client width in pixels (config.yaml `display: window_width`; 0 = auto 80% of display)
+    pub mWindowWidth: i32,
+    /// port: explicit windowed client height in pixels (config.yaml `display: window_height`; 0 = auto 80% of display)
+    pub mWindowHeight: i32,
 }
 
 impl Default for EeAppSettingsFields {
@@ -295,7 +299,7 @@ impl Default for EeAppSettingsFields {
             mIcedCivChoice: false,
             mIcedChatInput: false,
             mIcedSplash: false,
-            mRenderEngine: 0,
+            mRenderEngine: 1,
             mIcedEditorSubscreens: false,
             mIcedCampaignEditor: false,
             mIcedEditorTriggers: false,
@@ -303,6 +307,8 @@ impl Default for EeAppSettingsFields {
             mIcedWonInternet: false,
             mIcedWonDialogs: false,
             mIcedWonStaging: false,
+            mWindowWidth: 0,
+            mWindowHeight: 0,
         }
     }
 }
@@ -357,18 +363,28 @@ enum Kind {
     Choice(&'static [&'static str]),
 }
 
-/// `render.engine`'s words, in `ee_render::renderer::Engine::ALL`'s order.
+/// Legacy `render.engine` words accepted and ignored for backward config compatibility (always uses `wgpu`).
 pub(crate) const RENDER_ENGINES: [&str; 2] = ["classic", "wgpu"];
 
-/// Where a row's member lives: the settings' record, the options' record (by byte offset) or C++ (a string).
-#[derive(Clone, Copy, Debug)]
+/// Where a row's member lives: typed accessors on the settings/options records, or C++ (a string).
+#[derive(Clone, Copy)]
 enum Field {
-    Settings(usize),
-    Options(usize),
+    Long(
+        fn(&EeAppSettingsFields, &EeAppOptionsFields) -> i32,
+        fn(&mut EeAppSettingsFields, &mut EeAppOptionsFields, i32),
+    ),
+    Float(
+        fn(&EeAppSettingsFields, &EeAppOptionsFields) -> f32,
+        fn(&mut EeAppSettingsFields, &mut EeAppOptionsFields, f32),
+    ),
+    Bool(
+        fn(&EeAppSettingsFields, &EeAppOptionsFields) -> bool,
+        fn(&mut EeAppSettingsFields, &mut EeAppOptionsFields, bool),
+    ),
     None,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 struct Row {
     block: &'static str,
     key: &'static str,
@@ -382,14 +398,29 @@ struct Row {
 const ANY_MINIMUM: i32 = i32::MIN;
 const ANY_MAXIMUM: i32 = i32::MAX;
 
-macro_rules! s {
+macro_rules! s_long {
     ($f:ident) => {
-        Field::Settings(std::mem::offset_of!(EeAppSettingsFields, $f))
+        Field::Long(|s, _| s.$f as i32, |s, _, v| s.$f = v as _)
     };
 }
-macro_rules! o {
+macro_rules! s_float {
     ($f:ident) => {
-        Field::Options(std::mem::offset_of!(EeAppOptionsFields, $f))
+        Field::Float(|s, _| s.$f, |s, _, v| s.$f = v)
+    };
+}
+macro_rules! s_bool {
+    ($f:ident) => {
+        Field::Bool(|s, _| s.$f, |s, _, v| s.$f = v)
+    };
+}
+macro_rules! o_long {
+    ($f:ident) => {
+        Field::Long(|_, o| o.$f as i32, |_, o, v| o.$f = v as _)
+    };
+}
+macro_rules! o_bool {
+    ($f:ident) => {
+        Field::Bool(|_, o| o.$f, |_, o, v| o.$f = v)
     };
 }
 
@@ -417,23 +448,23 @@ const fn text(block: &'static str, key: &'static str, id: u32) -> Row {
 /// The last game options' rows (config.yaml's game_options block).
 fn option_rows() -> Vec<Row> {
     vec![
-        int("game_options.map", "size", o!(mMapSize)),
+        int("game_options.map", "size", o_long!(mMapSize)),
         text("game_options.map", "type", EE_APP_SETTINGS_MAP_TYPE),
-        int("game_options", "starting_resources", o!(mResources)),
-        int("game_options.epochs", "start", o!(mEpochStart)),
-        int("game_options.epochs", "end", o!(mEpochEnd)),
-        int("game_options", "unit_limit", o!(mUnitLimit)),
-        int("game_options", "wonders_for_victory", o!(mWondersForVictory)),
-        int("game_options", "variant", o!(mVariant)),
-        int("game_options", "difficulty", o!(mDifficulty)),
-        int("game_options", "speed", o!(mGameSpeed)),
-        flag("game_options", "record_game", o!(mRecordGames)),
-        flag("game_options", "reveal_map", o!(mRevealMap)),
-        flag("game_options", "allow_custom_civs", o!(mAllowCustomCivs)),
-        flag("game_options", "lock_teams", o!(mLockTeams)),
-        flag("game_options", "lock_speed", o!(mLockSpeed)),
-        flag("game_options", "cheat_codes", o!(mCheatCodes)),
-        flag("game_options", "victory_allowed", o!(mVictory)),
+        int("game_options", "starting_resources", o_long!(mResources)),
+        int("game_options.epochs", "start", o_long!(mEpochStart)),
+        int("game_options.epochs", "end", o_long!(mEpochEnd)),
+        int("game_options", "unit_limit", o_long!(mUnitLimit)),
+        int("game_options", "wonders_for_victory", o_long!(mWondersForVictory)),
+        int("game_options", "variant", o_long!(mVariant)),
+        int("game_options", "difficulty", o_long!(mDifficulty)),
+        int("game_options", "speed", o_long!(mGameSpeed)),
+        flag("game_options", "record_game", o_bool!(mRecordGames)),
+        flag("game_options", "reveal_map", o_bool!(mRevealMap)),
+        flag("game_options", "allow_custom_civs", o_bool!(mAllowCustomCivs)),
+        flag("game_options", "lock_teams", o_bool!(mLockTeams)),
+        flag("game_options", "lock_speed", o_bool!(mLockSpeed)),
+        flag("game_options", "cheat_codes", o_bool!(mCheatCodes)),
+        flag("game_options", "victory_allowed", o_bool!(mVictory)),
     ]
 }
 
@@ -445,94 +476,96 @@ fn setting_rows() -> Vec<Row> {
     use Kind::*;
     vec![
         text("player", "name", EE_APP_SETTINGS_PLAYER_NAME),
-        int("player", "computer_difficulty", s!(mComputerPlayerDifficultyLevel)),
-        row("display", "screen", Long, s!(mScreenID), 0, ANY_MAXIMUM, false),
-        row("display", "window_mode", Long, s!(mWindowMode), 0, 1, false), // 0 full screen, 1 windowed
-        row("display.resolution", "width", Long, s!(mGameWindowWidth), 1, ANY_MAXIMUM, false),
-        row("display.resolution", "height", Long, s!(mGameWindowHeight), 1, ANY_MAXIMUM, false),
-        row("display", "ui_scale", Long, s!(mUIScale), 0, 300, false), // percent; 0 Auto
-        row("display", "render_resolution", Long, s!(mRenderResolution), 50, 100, false),
-        row("display", "frame_rate_limit", Long, s!(mFrameRateLimit), -1, 1000, false), // 0 v-sync, -1 none
-        row("display", "brightness", Long, s!(mBrightness), 50, 200, false),
-        row("graphics", "texture_resolution", Long, s!(mTextureResolution), 0, 4, false), // 0, 2 or 4
-        row("graphics", "texture_filtering", Long, s!(mTextureFiltering), 0, 2, false),
-        flag("graphics", "trilinear_filter", s!(mTrilinearFilter)),
-        row("graphics.mip_levels_to_drop", "textures", Long, s!(mMIPLevelsToDrop), 0, 8, true),
-        row("graphics.mip_levels_to_drop", "terrain", Long, s!(mTerrainMIPLevelsToDrop), 0, 8, true),
-        row("graphics", "model_detail", Long, s!(mModelDetail), ANY_MINIMUM, 2, true),
-        row("graphics", "effect_detail", Long, s!(mEffectDetail), ANY_MINIMUM, 2, true),
-        flag("graphics", "unit_lighting", s!(mUnitLighting)),
-        flag("graphics", "animation_smoothing", s!(mAnimationSmoothing)),
-        flag("graphics", "shadows", s!(mDisplayShadows)),
-        flag("graphics", "clouds", s!(mDisplayClouds)),
-        flag("graphics", "battlefield_ambients", s!(mDisplayBattlefieldAmbients)),
-        flag("graphics", "show_blood", s!(mShowBlood)),
-        row("render", "engine", Choice(&RENDER_ENGINES), s!(mRenderEngine), 0, 1, false),
+        int("player", "computer_difficulty", s_long!(mComputerPlayerDifficultyLevel)),
+        row("display", "screen", Long, s_long!(mScreenID), 0, ANY_MAXIMUM, false),
+        row("display", "window_mode", Long, s_long!(mWindowMode), 0, 1, false), // 0 full screen, 1 windowed
+        row("display.resolution", "width", Long, s_long!(mGameWindowWidth), 1, ANY_MAXIMUM, false),
+        row("display.resolution", "height", Long, s_long!(mGameWindowHeight), 1, ANY_MAXIMUM, false),
+        row("display", "window_width", Long, s_long!(mWindowWidth), 0, ANY_MAXIMUM, false), // 0 auto (80% of display)
+        row("display", "window_height", Long, s_long!(mWindowHeight), 0, ANY_MAXIMUM, false), // 0 auto (80% of display)
+        row("display", "ui_scale", Long, s_long!(mUIScale), 0, 300, false),                 // percent; 0 Auto
+        row("display", "render_resolution", Long, s_long!(mRenderResolution), 50, 100, false),
+        row("display", "frame_rate_limit", Long, s_long!(mFrameRateLimit), -1, 1000, false), // 0 v-sync, -1 none
+        row("display", "brightness", Long, s_long!(mBrightness), 50, 200, false),
+        row("graphics", "texture_resolution", Long, s_long!(mTextureResolution), 0, 4, false), // 0, 2 or 4
+        row("graphics", "texture_filtering", Long, s_long!(mTextureFiltering), 0, 2, false),
+        flag("graphics", "trilinear_filter", s_bool!(mTrilinearFilter)),
+        row("graphics.mip_levels_to_drop", "textures", Long, s_long!(mMIPLevelsToDrop), 0, 8, true),
+        row("graphics.mip_levels_to_drop", "terrain", Long, s_long!(mTerrainMIPLevelsToDrop), 0, 8, true),
+        row("graphics", "model_detail", Long, s_long!(mModelDetail), ANY_MINIMUM, 2, true),
+        row("graphics", "effect_detail", Long, s_long!(mEffectDetail), ANY_MINIMUM, 2, true),
+        flag("graphics", "unit_lighting", s_bool!(mUnitLighting)),
+        flag("graphics", "animation_smoothing", s_bool!(mAnimationSmoothing)),
+        flag("graphics", "shadows", s_bool!(mDisplayShadows)),
+        flag("graphics", "clouds", s_bool!(mDisplayClouds)),
+        flag("graphics", "battlefield_ambients", s_bool!(mDisplayBattlefieldAmbients)),
+        flag("graphics", "show_blood", s_bool!(mShowBlood)),
+        row("render", "engine", Choice(&RENDER_ENGINES), s_long!(mRenderEngine), 0, 1, false),
         row("audio", "device", Chars, Field::None, 0, 0, false), // empty: the system's default
-        row("audio", "master_volume", Long, s!(mMasterVolume), 0, 100, false),
-        row("audio", "sound_volume", Percent, s!(mSoundVolume), 0, 100, true),
-        flag("audio.music", "enabled", s!(mMusicEnabled)),
-        row("audio.music", "volume", Percent, s!(mMusicVolume), 0, 100, true),
-        flag("audio", "reverb", s!(mReverbEnabled)),
-        flag("audio", "ambient_sounds", s!(mAmbientSounds)),
-        row("audio", "max_sounds", Percent, s!(mMaxNumberOfSounds), 0, ANY_MAXIMUM, true),
-        flag("audio", "mute_in_background", s!(mMuteInBackground)),
-        flag("ui_iced", "main_menu", s!(mIcedMainMenu)),
-        flag("ui_iced", "single_player", s!(mIcedSinglePlayer)),
-        flag("ui_iced", "settings", s!(mIcedSettings)),
-        flag("ui_iced", "random_map", s!(mIcedRandomMap)),
-        flag("ui_iced", "campaign", s!(mIcedCampaign)),
-        flag("ui_iced", "load_save", s!(mIcedLoadSave)),
-        flag("ui_iced", "scenario_picker", s!(mIcedScenarioPicker)),
-        flag("ui_iced", "pause_menu", s!(mIcedPauseMenu)),
-        flag("ui_iced", "chat_log", s!(mIcedChatLog)),
-        flag("ui_iced", "post_game", s!(mIcedPostGame)),
-        flag("ui_iced", "civ_builder", s!(mIcedCivBuilder)),
-        flag("ui_iced", "hud", s!(mIcedHud)),
-        flag("ui_iced", "save_game", s!(mIcedSaveGame)),
-        flag("ui_iced", "game_tools", s!(mIcedGameTools)),
-        flag("ui_iced", "scenario_intro", s!(mIcedScenarioIntro)),
-        flag("ui_iced", "diplomacy", s!(mIcedDiplomacy)),
-        flag("ui_iced", "scenario_editor", s!(mIcedScenarioEditor)),
-        flag("ui_iced", "custom_campaign", s!(mIcedCustomCampaign)),
-        flag("ui_iced", "campaign_scenario", s!(mIcedCampaignScenario)),
-        flag("ui_iced", "civ_choice", s!(mIcedCivChoice)),
-        flag("ui_iced", "chat_input", s!(mIcedChatInput)),
-        flag("ui_iced", "splash", s!(mIcedSplash)),
-        flag("ui_iced", "editor_subscreens", s!(mIcedEditorSubscreens)),
-        flag("ui_iced", "campaign_editor", s!(mIcedCampaignEditor)),
-        flag("ui_iced", "editor_triggers", s!(mIcedEditorTriggers)),
-        flag("ui_iced", "lan_lobby", s!(mIcedLanLobby)),
-        flag("ui_iced", "won_internet", s!(mIcedWonInternet)),
-        flag("ui_iced", "won_dialogs", s!(mIcedWonDialogs)),
-        flag("ui_iced", "won_staging", s!(mIcedWonStaging)),
-        row("input", "mouse_sensitivity", Percent, s!(mMouseSensitivity), 1, ANY_MAXIMUM, true),
-        flag("input", "right_hand_mouse", s!(mRightHandMouseOrientation)),
-        row("input.scroll", "side_speed", Percent, s!(mSideScrollSpeed), 1, ANY_MAXIMUM, true),
-        row("input.scroll", "grab_speed", Percent, s!(mGrabScrollSpeed), 1, ANY_MAXIMUM, true),
-        row("camera", "maximum_zoom_out", Long, s!(mMaximumZoomOut), 100, 300, false),
-        int("camera", "zoom_style", s!(mZoomStyle)),
-        row("camera", "zoom_lock", Percent, s!(mZoomLock), ANY_MINIMUM, ANY_MAXIMUM, false),
-        row("autosave", "interval_ms", Long, s!(mAutoSaveInMilliseconds), 0, ANY_MAXIMUM, false),
-        row("autosave", "count", Long, s!(mNumberOfAutoSaves), 0, ANY_MAXIMUM, false),
+        row("audio", "master_volume", Long, s_long!(mMasterVolume), 0, 100, false),
+        row("audio", "sound_volume", Percent, s_float!(mSoundVolume), 0, 100, true),
+        flag("audio.music", "enabled", s_bool!(mMusicEnabled)),
+        row("audio.music", "volume", Percent, s_float!(mMusicVolume), 0, 100, true),
+        flag("audio", "reverb", s_bool!(mReverbEnabled)),
+        flag("audio", "ambient_sounds", s_bool!(mAmbientSounds)),
+        row("audio", "max_sounds", Percent, s_float!(mMaxNumberOfSounds), 0, ANY_MAXIMUM, true),
+        flag("audio", "mute_in_background", s_bool!(mMuteInBackground)),
+        flag("ui_iced", "main_menu", s_bool!(mIcedMainMenu)),
+        flag("ui_iced", "single_player", s_bool!(mIcedSinglePlayer)),
+        flag("ui_iced", "settings", s_bool!(mIcedSettings)),
+        flag("ui_iced", "random_map", s_bool!(mIcedRandomMap)),
+        flag("ui_iced", "campaign", s_bool!(mIcedCampaign)),
+        flag("ui_iced", "load_save", s_bool!(mIcedLoadSave)),
+        flag("ui_iced", "scenario_picker", s_bool!(mIcedScenarioPicker)),
+        flag("ui_iced", "pause_menu", s_bool!(mIcedPauseMenu)),
+        flag("ui_iced", "chat_log", s_bool!(mIcedChatLog)),
+        flag("ui_iced", "post_game", s_bool!(mIcedPostGame)),
+        flag("ui_iced", "civ_builder", s_bool!(mIcedCivBuilder)),
+        flag("ui_iced", "hud", s_bool!(mIcedHud)),
+        flag("ui_iced", "save_game", s_bool!(mIcedSaveGame)),
+        flag("ui_iced", "game_tools", s_bool!(mIcedGameTools)),
+        flag("ui_iced", "scenario_intro", s_bool!(mIcedScenarioIntro)),
+        flag("ui_iced", "diplomacy", s_bool!(mIcedDiplomacy)),
+        flag("ui_iced", "scenario_editor", s_bool!(mIcedScenarioEditor)),
+        flag("ui_iced", "custom_campaign", s_bool!(mIcedCustomCampaign)),
+        flag("ui_iced", "campaign_scenario", s_bool!(mIcedCampaignScenario)),
+        flag("ui_iced", "civ_choice", s_bool!(mIcedCivChoice)),
+        flag("ui_iced", "chat_input", s_bool!(mIcedChatInput)),
+        flag("ui_iced", "splash", s_bool!(mIcedSplash)),
+        flag("ui_iced", "editor_subscreens", s_bool!(mIcedEditorSubscreens)),
+        flag("ui_iced", "campaign_editor", s_bool!(mIcedCampaignEditor)),
+        flag("ui_iced", "editor_triggers", s_bool!(mIcedEditorTriggers)),
+        flag("ui_iced", "lan_lobby", s_bool!(mIcedLanLobby)),
+        flag("ui_iced", "won_internet", s_bool!(mIcedWonInternet)),
+        flag("ui_iced", "won_dialogs", s_bool!(mIcedWonDialogs)),
+        flag("ui_iced", "won_staging", s_bool!(mIcedWonStaging)),
+        row("input", "mouse_sensitivity", Percent, s_float!(mMouseSensitivity), 1, ANY_MAXIMUM, true),
+        flag("input", "right_hand_mouse", s_bool!(mRightHandMouseOrientation)),
+        row("input.scroll", "side_speed", Percent, s_float!(mSideScrollSpeed), 1, ANY_MAXIMUM, true),
+        row("input.scroll", "grab_speed", Percent, s_float!(mGrabScrollSpeed), 1, ANY_MAXIMUM, true),
+        row("camera", "maximum_zoom_out", Long, s_long!(mMaximumZoomOut), 100, 300, false),
+        int("camera", "zoom_style", s_long!(mZoomStyle)),
+        row("camera", "zoom_lock", Percent, s_float!(mZoomLock), ANY_MINIMUM, ANY_MAXIMUM, false),
+        row("autosave", "interval_ms", Long, s_long!(mAutoSaveInMilliseconds), 0, ANY_MAXIMUM, false),
+        row("autosave", "count", Long, s_long!(mNumberOfAutoSaves), 0, ANY_MAXIMUM, false),
         text("network", "host_game_name", EE_APP_SETTINGS_HOST_GAME_NAME),
-        row("network", "adapter", Long, s!(mNetworkAdapter), 0, ANY_MAXIMUM, false),
-        int("network.pt_rate", "min", s!(mMinPTsPerSecond)),
-        int("network.pt_rate", "max", s!(mMaxPTsPerSecond)),
-        int("network.pt_rate", "tuning_threshold", s!(mPTRateTuningThreshold)), // percent
-        int("network.ct_send_interval", "max", s!(mMaxCTSendInterval)),
-        int("network.ct_send_interval", "step_down", s!(mCTSendIntervalStepDown)),
-        int("network.ct_send_interval", "step_up", s!(mCTSendIntervalStepUp)),
-        flag("screenshots", "jpg", s!(mTakeJPGScreenshots)),
-        flag("screenshots", "end_game", s!(mTakeEndGameScreenshots)),
-        row("debug", "game_log", LongFlag, s!(mGameLog), 0, 0, false), // Logs/game-*.log (ee/EEGameLog.h)
-        flag("debug", "oos_handling", s!(mDebugOOSHandling)),
+        row("network", "adapter", Long, s_long!(mNetworkAdapter), 0, ANY_MAXIMUM, false),
+        int("network.pt_rate", "min", s_long!(mMinPTsPerSecond)),
+        int("network.pt_rate", "max", s_long!(mMaxPTsPerSecond)),
+        int("network.pt_rate", "tuning_threshold", s_long!(mPTRateTuningThreshold)), // percent
+        int("network.ct_send_interval", "max", s_long!(mMaxCTSendInterval)),
+        int("network.ct_send_interval", "step_down", s_long!(mCTSendIntervalStepDown)),
+        int("network.ct_send_interval", "step_up", s_long!(mCTSendIntervalStepUp)),
+        flag("screenshots", "jpg", s_bool!(mTakeJPGScreenshots)),
+        flag("screenshots", "end_game", s_bool!(mTakeEndGameScreenshots)),
+        row("debug", "game_log", LongFlag, s_long!(mGameLog), 0, 0, false), // Logs/game-*.log (ee/EEGameLog.h)
+        flag("debug", "oos_handling", s_bool!(mDebugOOSHandling)),
         text("ai", "scenario_engine", EE_APP_SETTINGS_SCENARIO_AI), // a scenario's AI id (ee/EECPEngine.h)
         text("recent", "game_file", EE_APP_SETTINGS_LAST_GAME_FILE),
         text("recent", "scenario_file", EE_APP_SETTINGS_LAST_SCENARIO_FILE),
         text("recent", "quick_save", EE_APP_SETTINGS_LAST_QUICK_SAVE),
         text("recent", "auto_save", EE_APP_SETTINGS_LAST_AUTO_SAVE),
-        int("recent", "post_game_stats_page", s!(mLastOpenPostGameStatsPage)),
+        int("recent", "post_game_stats_page", s_long!(mLastOpenPostGameStatsPage)),
     ]
 }
 
@@ -544,35 +577,58 @@ pub struct Records {
 }
 
 impl Records {
-    fn at(self, field: Field) -> *mut u8 {
-        match field {
-            Field::Settings(o) => unsafe { (self.settings as *mut u8).add(o) },
-            Field::Options(o) => unsafe { (self.options as *mut u8).add(o) },
-            Field::None => std::ptr::null_mut(),
+    fn as_ref<'a>(self) -> (&'a EeAppSettingsFields, &'a EeAppOptionsFields) {
+        // SAFETY: the records are live for the call (the callers' contract)
+        unsafe { (&*self.settings, &*self.options) }
+    }
+    fn as_mut<'a>(self) -> (&'a mut EeAppSettingsFields, &'a mut EeAppOptionsFields) {
+        // SAFETY: the records are live and uniquely writable for the call (the callers' contract)
+        unsafe { (&mut *self.settings, &mut *self.options) }
+    }
+    fn long(self, f: Field) -> i32 {
+        let (s, o) = self.as_ref();
+        match f {
+            Field::Long(get, _) => get(s, o),
+            _ => unreachable!("long field expected"),
         }
     }
-    // SAFETY (the accessors): the records are live for the call (the callers' contract) and the offset is a member of
-    // the row's type: c_long / c_ulong (the same size), f32, bool
-    fn long(self, f: Field) -> i32 {
-        unsafe { (self.at(f) as *const i32).read_unaligned() }
-    }
     fn set_long(self, f: Field, v: i32) {
-        unsafe { (self.at(f) as *mut i32).write_unaligned(v) }
+        let (s, o) = self.as_mut();
+        match f {
+            Field::Long(_, set) => set(s, o, v),
+            _ => unreachable!("long field expected"),
+        }
     }
     fn float(self, f: Field) -> f32 {
-        unsafe { (self.at(f) as *const f32).read_unaligned() }
+        let (s, o) = self.as_ref();
+        match f {
+            Field::Float(get, _) => get(s, o),
+            _ => unreachable!("float field expected"),
+        }
     }
     fn set_float(self, f: Field, v: f32) {
-        unsafe { (self.at(f) as *mut f32).write_unaligned(v) }
+        let (s, o) = self.as_mut();
+        match f {
+            Field::Float(_, set) => set(s, o, v),
+            _ => unreachable!("float field expected"),
+        }
     }
     fn flag(self, f: Field) -> bool {
-        unsafe { *self.at(f) != 0 }
+        let (s, o) = self.as_ref();
+        match f {
+            Field::Bool(get, _) => get(s, o),
+            _ => unreachable!("bool field expected"),
+        }
     }
     fn set_flag(self, f: Field, v: bool) {
-        unsafe { *self.at(f) = u8::from(v) }
+        let (s, o) = self.as_mut();
+        match f {
+            Field::Bool(_, set) => set(s, o, v),
+            _ => unreachable!("bool field expected"),
+        }
     }
     fn with_chars<R>(self, f: impl FnOnce(&mut [c_char; 128]) -> R) -> R {
-        f(unsafe { &mut (*self.settings).mAudioDevice })
+        f(&mut self.as_mut().0.mAudioDevice)
     }
 }
 
@@ -817,4 +873,14 @@ pub fn after_load(s: &mut EeAppSettingsFields, d: &EeAppSettingsFields, korean: 
     s.mFullScreen = !cfg!(feature = "test_profile") && s.mWindowMode == 0;
     s.mWaitForVSync = s.mFrameRateLimit == 0;
     rewrite
+}
+
+/// Explicit windowed client size (`display.window_width` / `display.window_height` > 0 when not full screen).
+/// Returns `None` in full screen or when either dimension is 0 (auto: 80% of the display).
+pub fn pinned_window_size(s: &EeAppSettingsFields) -> Option<(u32, u32)> {
+    if !s.mFullScreen && s.mWindowWidth > 0 && s.mWindowHeight > 0 {
+        Some((s.mWindowWidth as u32, s.mWindowHeight as u32))
+    } else {
+        None
+    }
 }

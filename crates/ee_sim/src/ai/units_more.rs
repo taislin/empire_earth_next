@@ -2121,13 +2121,7 @@ fn route_state(s: &UnitsState, handle: i64) -> i64 {
     match s.routes.get(&handle) {
         None => -2,
         Some(&r) => {
-            // SAFETY: the state's live request
-            let q = unsafe { crate::astar::request::get(r) };
-            if q.r.done {
-                q.path.len() as i64
-            } else {
-                -1
-            }
+            crate::astar::request::with_request(r, |q| if q.r.done { q.path.len() as i64 } else { -1 }).unwrap_or(-1)
         }
     }
 }
@@ -2136,12 +2130,10 @@ fn route_state(s: &UnitsState, handle: i64) -> i64 {
 fn route_take(s: &mut UnitsState, handle: i64) {
     s.tiles.clear();
     if let Some(r) = s.routes.remove(&handle) {
-        // SAFETY: the state's live request, then its reference
-        let tiles: Vec<(i32, i32)> = unsafe {
-            let tiles = crate::astar::request::get(r).path.iter().map(|t| (t[0] as i32, t[1] as i32)).collect();
-            crate::astar::request::dereference(r);
-            tiles
-        };
+        let tiles: Vec<(i32, i32)> =
+            crate::astar::request::with_request(r, |q| q.path.iter().map(|t| (t[0] as i32, t[1] as i32)).collect())
+                .unwrap_or_default();
+        crate::astar::request::dereference(r);
         s.tiles.extend(tiles);
     }
 }

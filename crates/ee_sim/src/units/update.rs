@@ -17,8 +17,6 @@
 //! order; the integers as the Windows build's 32-bit `long`s (wrapping), the floats as the original's `f32`
 //! operations in order, `UMFloatToLong` as `lrintf`.
 
-use std::ffi::c_void;
-
 use crate::units::physics::lrintf;
 use crate::units::store::{with_store, EeUnitRecord};
 
@@ -204,10 +202,10 @@ const GATE_STEP: f32 = 0.2;
 const OFF_MAP: i64 = -10000;
 
 /// The C++ side of a unit's `Update` (`ctx`: the host's: the class and the unit).
-pub struct EeUnitsUpdateHost {
-    pub ctx: *mut c_void,
-    pub read: fn(ctx: *mut c_void, code: i32) -> i64,
-    pub act: fn(ctx: *mut c_void, code: i32, a: i64, b: i64) -> i64,
+pub struct EeUnitsUpdateHost<'a> {
+    pub ctx: &'a std::cell::Cell<crate::units::upd_entry::EeUnitsUpdateContext>,
+    pub read: fn(&crate::units::upd_entry::EeUnitsUpdateContext, i32) -> i64,
+    pub act: fn(&mut crate::units::upd_entry::EeUnitsUpdateContext, i32, i64, i64) -> i64,
     /// the class whose sequence runs (an `EEUnitClass*`: the host's `theClass`, for update_views.rs's reads)
     pub class: u64,
 }
@@ -218,12 +216,16 @@ pub trait UpdateHost {
     fn act(&mut self, code: i32, a: i64, b: i64) -> i64;
 }
 
-impl UpdateHost for &EeUnitsUpdateHost {
+impl UpdateHost for &EeUnitsUpdateHost<'_> {
     fn read(&mut self, code: i32) -> i64 {
-        (self.read)(self.ctx, code)
+        let c = self.ctx.get();
+        (self.read)(&c, code)
     }
     fn act(&mut self, code: i32, a: i64, b: i64) -> i64 {
-        (self.act)(self.ctx, code, a, b)
+        let mut c = self.ctx.get();
+        let r = (self.act)(&mut c, code, a, b);
+        self.ctx.set(c);
+        r
     }
 }
 
@@ -775,7 +777,7 @@ pub fn update(kind: i32, host: &mut impl UpdateHost, record: &mut dyn FnMut() ->
 }
 
 /// A class's `Update` of the unit `id` (`object`: its address, the record's check) over the store and `host`.
-pub fn ee_units_update(kind: i32, id: u32, object: u64, host: &EeUnitsUpdateHost) -> bool {
+pub fn ee_units_update(kind: i32, id: u32, object: u64, host: &EeUnitsUpdateHost<'_>) -> bool {
     let mut h = crate::units::update_views::ViewUpdateHost { host, unit: object };
     let mut record = || with_store(|s| crate::units::step::record_of(s, id, object).copied());
     update(kind, &mut h, &mut record)

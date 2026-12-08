@@ -1464,6 +1464,24 @@ pub(crate) fn server_address(shell: isize) -> EeWonIpAddr {
     must(shell).server().address.borrow().clone()
 }
 
+/// A game list's games in its order, its cursor untouched (the old GUI's sync walks it with the cursor); empty when
+/// `list` is not a game list.
+pub(crate) fn game_list_games(list: isize) -> Vec<isize> {
+    let Some(m) = of(list) else { return Vec::new() };
+    let Body::GameList(l) = &m.body else { return Vec::new() };
+    let mut games = l.id_games.objs();
+    games.extend(l.addr_games.0.borrow().iter().map(|e| e.1));
+    games
+}
+
+/// A game's address (a copy; None when `game` is not a game).
+pub(crate) fn game_address(game: isize) -> Option<EeWonIpAddr> {
+    let m = of(game)?;
+    let Body::Game(g) = &m.body else { return None };
+    let address = g.address.borrow().clone();
+    Some(address)
+}
+
 /// The model object of a shell the original dereferenced (a NULL there was a crash).
 fn must(shell: isize) -> ModelRef {
     of(shell).expect("lobby model: a NULL object")

@@ -41,14 +41,12 @@ pub(crate) fn world_units_head(w: P) -> P {
 
 /// `w->mUnits.mFirst`.
 pub(crate) fn world_first_unit(w: P) -> P {
-    // SAFETY: a live world's chain head
-    unsafe { *(world_units_head(w) as *const P) }
+    *rec::at_head_mut::<P>(world_units_head(w), 0)
 }
 
 /// `w->mUnits.mFirst = unit`.
 pub(crate) fn world_set_first_unit(w: P, unit: P) {
-    // SAFETY: a live world's chain head
-    unsafe { *(world_units_head(w) as *mut P) = unit };
+    *rec::at_head_mut::<P>(world_units_head(w), 0) = unit;
 }
 
 /// `RTSDummyHead(link)`: the link when it is the world's chain head (`&gWorld.mUnits`), else 0.
@@ -70,37 +68,61 @@ pub(crate) fn num_pending(player: P) -> i64 {
     player_op(player as u64, EE_UNITS_LISTS_PENDING, ListOp::Len) as u32 as i64
 }
 
+enum AdCmd<'a> {
+    Diplomacy(&'a ee_sim::units::player::EeUnitsPlayerRefs, P, u32, bool),
+    ManagersDump(P),
+    ManagersSetPath,
+}
+
+fn exec_ad(cmd: AdCmd<'_>) {
+    // SAFETY: live player, texture manager, model manager, and data path handles
+    unsafe {
+        match cmd {
+            AdCmd::Diplomacy(refs, other, stance, flag) => {
+                ee_sim::units::player_diplomacy::ee_units_player_diplomacy(refs, 0, other as *mut c_void, stance, flag);
+            }
+            AdCmd::ManagersDump(file) => {
+                let textures = super::globals::get!(gTextureManager) as *const *mut _;
+                let models = super::globals::get!(gModelManager) as *const *mut _;
+                ee_render::ge::texobj::ee_ge_texman_dump(*textures, file as *mut c_void);
+                ee_render::ge::manobj::ee_ge_modman_dump(*models, file as *mut c_void);
+            }
+            AdCmd::ManagersSetPath => {
+                let textures = super::globals::get!(gTextureManager) as *const *mut _;
+                let models = super::globals::get!(gModelManager) as *const *mut _;
+                let path = super::globals::get!(gDataPath) as *mut c_void;
+                ee_render::ge::texobj::ee_ge_texman_set_path(*textures, path);
+                ee_render::ge::manobj::ee_ge_modman_set_path(*models, path);
+            }
+        }
+    }
+}
+
 /// `ee_units_player_diplomacy(EEPlayerRefs(player), 0, other, stance, flag)`.
 pub(crate) fn set_stance(player: P, other: P, stance: u32, flag: bool) {
     let refs = ee_sim::units::player::refs_of(player as u64).expect("a player host");
-    // SAFETY: live players
-    unsafe { ee_sim::units::player_diplomacy::ee_units_player_diplomacy(&refs, 0, other as *mut c_void, stance, flag) };
+    exec_ad(AdCmd::Diplomacy(&refs, other, stance, flag));
 }
 
 /// `ee_cp_influence_unit(table->mTable, true, unit, x, y)` (`mTable` is EEInfluenceTable's first member).
 pub(crate) fn influence_add_unit(table: P, unit: P, x: i32, y: i32) {
-    // SAFETY: the world's live influence table and a live unit
-    unsafe {
-        let t = *(table as *const *mut ee_sim::cp::influence::EeCpInfluence);
-        ee_sim::cp::ffi::ee_cp_influence_unit(&mut *t, true, unit as u64, x as i32, y as i32);
-    }
+    let t = *rec::at_head_mut::<P>(table, 0);
+    ee_sim::cp::ffi::ee_cp_influence_unit(rec::at_head_mut(t, 0), true, unit as u64, x as i32, y as i32);
 }
 
 /// `ee_gfx_manager_clear(manager->mRust)` (`mRust` is EEEffectManager's only member).
 pub(crate) fn clear_effects(manager: P) {
-    // SAFETY: a live effect manager
-    ee_render::gfx::ffi_manager::ee_gfx_manager_clear(unsafe { *(manager as *const *mut _) });
+    ee_render::gfx::ffi_manager::ee_gfx_manager_clear(*rec::at_head_mut(manager, 0));
 }
 
 /// `&gContinentManager.mRecord` (its only member).
-fn continents() -> *mut ee_sim::astar::cm::EeAStarCmRecord {
-    super::global_objects::gContinentManager.as_mut_ptr().cast()
+fn continents<'a>() -> &'a mut ee_sim::astar::cm::EeAStarCmRecord {
+    rec::at_head_mut(super::global_objects::gContinentManager.as_mut_ptr() as P, 0)
 }
 
 /// `gContinentManager.mRecord.restore_loaded()`.
 pub(crate) fn continents_restore() {
-    // SAFETY: the game's continent manager (Rust's storage)
-    unsafe { (*continents()).restore_loaded() };
+    continents().restore_loaded();
 }
 
 /// `gContinentManager.Clear(map)`.
@@ -122,13 +144,7 @@ pub(crate) fn mesh_reference_tile(x: i32, y: i32, dereference: bool) {
 /// `ee_ge_texman_dump(gTextureManager->mRust, file)` and `ee_ge_modman_dump(gModelManager->mRust, file)` (each
 /// manager's first member is its Rust object).
 pub(crate) fn dump_textures_and_models(file: P) {
-    let textures = super::globals::get!(gTextureManager) as *const *mut _;
-    let models = super::globals::get!(gModelManager) as *const *mut _;
-    // SAFETY: the live managers (made at start-up); the dump's open file spec
-    unsafe {
-        ee_render::ge::texobj::ee_ge_texman_dump(*textures, file as *mut c_void);
-        ee_render::ge::manobj::ee_ge_modman_dump(*models, file as *mut c_void);
-    }
+    exec_ad(AdCmd::ManagersDump(file));
 }
 
 /// `upgrade->GetUnitClass()->mUnitType`.
@@ -151,10 +167,8 @@ pub(crate) fn upgrade_hit_points(upgrade: P, unit_type: i64, factor: f32, player
 
 /// `EEStartingResources::sTable[level]->mAmounts[index]`.
 pub(crate) fn resource_level_amount(level: usize, index: usize) -> i64 {
-    let r = ee_data::tables::ee_data_list_get(ee_data::tables::EeDataList::StartingResources, level)
-        as *const ee_data::tables::EeDataStartingResourcesFields;
-    // SAFETY: the level's live record (the C++ dereferenced the same entry)
-    unsafe { (*r).mAmounts[index] as i64 }
+    let r = ee_data::tables::ee_data_list_get(ee_data::tables::EeDataList::StartingResources, level) as P;
+    rec::at_head_mut::<ee_data::tables::EeDataStartingResourcesFields>(r, 0).mAmounts[index] as i64
 }
 
 /// `gPhysics->GetRandom(min, max)`: an integer in [min, max] from one draw.
@@ -210,8 +224,7 @@ pub(crate) fn continents_build_regions(map: P) {
 
 /// `EEAIContinentManager::Shutdown()`.
 pub(crate) fn continents_shutdown() {
-    // SAFETY: the game's continent manager
-    unsafe { (*continents()).shutdown() };
+    continents().shutdown();
 }
 
 /// `gDoppelgangerManager.Release()`: each pool's statistics, then its release.
@@ -234,14 +247,7 @@ pub(crate) fn set_game_speed(w: P, speed: f32) {
 
 /// `ee_ge_texman_set_path(gTextureManager->mRust, gDataPath)` and the model manager's.
 pub(crate) fn managers_set_path() {
-    let textures = super::globals::get!(gTextureManager) as *const *mut _;
-    let models = super::globals::get!(gModelManager) as *const *mut _;
-    let path = super::globals::get!(gDataPath) as *mut c_void;
-    // SAFETY: the live managers and data path
-    unsafe {
-        ee_render::ge::texobj::ee_ge_texman_set_path(*textures, path);
-        ee_render::ge::manobj::ee_ge_modman_set_path(*models, path);
-    }
+    exec_ad(AdCmd::ManagersSetPath);
 }
 
 /// An `EESoundObject`'s `GetSampleID()`.
@@ -259,8 +265,7 @@ fn action_new(kind: u32, set: impl FnOnce(&mut crate::screens::game_actions::EeS
     }
     // SAFETY: a new action
     let action = crate::gamecpp::game_actions_cpp_host::ga_new(kind) as P;
-    // SAFETY: the new action's record
-    set(unsafe { &mut *crate::screens::actions::ga_fields(action) });
+    set(rec::at_head_mut(crate::screens::actions::ga_fields(action) as P, 0));
     action
 }
 
@@ -287,27 +292,21 @@ pub(crate) fn server_migration_action() -> P {
 
 /// `world->mLock->WriteLock()` (`lock`) or `WriteUnlock()`.
 pub(crate) fn world_write_lock(w: P, lock: bool) {
-    let l = rec::world_rts(w).mLock as *const ee_base::ts::EeTsLock;
-    // SAFETY: the world's live lock
-    unsafe {
-        if lock {
-            ee_base::ts::ee_ts_lock_write(l);
-        } else {
-            ee_base::ts::ee_ts_lock_write_unlock(l);
-        }
+    let l = super::ts_lock(rec::world_rts(w).mLock as P);
+    if lock {
+        l.write_lock(&ee_base::ts::PlatHost);
+    } else {
+        l.write_unlock(&ee_base::ts::PlatHost);
     }
 }
 
 /// `world->mGhostUnitsLock->Enter()` (`enter`) or `Leave()`.
 pub(crate) fn ghost_lock(w: P, enter: bool) {
-    let section = rec::world(w).mGhostUnitsLock as *const ee_base::ts::EeTsSection;
-    // SAFETY: the world's live section
-    unsafe {
-        if enter {
-            ee_base::ts::ee_ts_section_enter(section);
-        } else {
-            ee_base::ts::ee_ts_section_leave(section);
-        }
+    let section = rec::at_head_mut::<ee_base::ts::EeTsSection>(rec::world(w).mGhostUnitsLock as P, 0);
+    if enter {
+        section.enter(&ee_base::ts::PlatHost);
+    } else {
+        section.leave(&ee_base::ts::PlatHost);
     }
 }
 

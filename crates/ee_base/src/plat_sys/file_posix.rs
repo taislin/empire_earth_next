@@ -6,23 +6,38 @@
 #![allow(clippy::unnecessary_cast)]
 
 use crate::plat_sys::constants::*;
-use crate::plat_sys::cstr::try_box;
 use crate::plat_sys::last_error::{self, fail, fail_errno, set as set_last_error, *};
-use crate::plat_sys::native_path::{to_game_form, to_native, to_native_bytes};
+use crate::plat_sys::native_path::{to_game_form, to_native_bytes};
 use crate::plat_sys::text_mode::{translate_mode, CrLfFilter};
 use crate::plat_sys::wildcard::{compare_no_case, wildcard_match};
-use std::ffi::{c_char, c_int, c_void, CStr, CString, OsStr};
+use std::collections::BTreeMap;
+use std::ffi::{c_int, c_void, CStr, CString, OsStr};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut, without_provenance_mut};
+use std::sync::Mutex;
 
 pub struct PlatFile {
-    descriptor: c_int,
+    file: std::fs::File,
 }
 
 pub struct PlatFileMapping {
-    address: *mut c_void,
+    address: usize,
     length: usize,
+}
+
+impl Drop for PlatFileMapping {
+    fn drop(&mut self) {
+        if self.address != 0 {
+            // SAFETY: `address` and `length` came from a successful `libc::mmap`.
+            unsafe {
+                libc::munmap(std::ptr::with_exposed_provenance_mut(self.address), self.length);
+            }
+        }
+    }
 }
 
 pub struct PlatFind {
@@ -30,13 +45,30 @@ pub struct PlatFind {
     next: usize,
 }
 
-fn is_directory(stat: &libc::stat) -> bool {
-    stat.st_mode & libc::S_IFMT == libc::S_IFDIR
+struct HandleTable<T> {
+    next_id: usize,
+    slots: BTreeMap<usize, T>,
 }
 
-fn attributes_of(stat: &libc::stat, name: &[u8]) -> u32 {
-    let mut attributes = if is_directory(stat) { PLAT_ATTR_DIRECTORY } else { PLAT_ATTR_ARCHIVE };
-    if stat.st_mode & libc::S_IWUSR == 0 {
+impl<T> HandleTable<T> {
+    const fn new() -> Self {
+        Self { next_id: 1, slots: BTreeMap::new() }
+    }
+    fn insert(&mut self, value: T) -> usize {
+        let id = self.next_id;
+        self.next_id = id.wrapping_add(1).max(1);
+        self.slots.insert(id, value);
+        id
+    }
+}
+
+static FILES: Mutex<HandleTable<PlatFile>> = Mutex::new(HandleTable::new());
+static MAPPINGS: Mutex<HandleTable<PlatFileMapping>> = Mutex::new(HandleTable::new());
+static FINDS: Mutex<HandleTable<PlatFind>> = Mutex::new(HandleTable::new());
+
+fn attributes_of(meta: &std::fs::Metadata, name: &[u8]) -> u32 {
+    let mut attributes = if meta.is_dir() { PLAT_ATTR_DIRECTORY } else { PLAT_ATTR_ARCHIVE };
+    if meta.mode() & 0o200 == 0 {
         attributes |= PLAT_ATTR_READONLY;
     }
     if name.first() == Some(&b'.') && name != b"." && name != b".." {
@@ -78,55 +110,64 @@ pub fn file_time(seconds: i64, nanoseconds: i64) -> u64 {
     ((seconds + 11_644_473_600) as u64) * 10_000_000 + (nanoseconds / 100) as u64
 }
 
-fn write_time_of(stat: &libc::stat) -> u64 {
-    file_time(stat.st_mtime as i64, stat.st_mtime_nsec as i64)
+pub fn path_get_attributes(path: &CStr) -> u32 {
+    let Some(native) = to_native_bytes(path.to_bytes()) else { return PLAT_ATTR_INVALID };
+    match std::fs::metadata(Path::new(OsStr::from_bytes(native.as_bytes()))) {
+        Ok(meta) => attributes_of(&meta, base_name(native.as_bytes())),
+        Err(e) => {
+            fail_path(native.as_bytes(), e.raw_os_error().unwrap_or(libc::ENOENT));
+            PLAT_ATTR_INVALID
+        }
+    }
 }
 
-pub unsafe fn PlatPathGetAttributes(path: *const c_char) -> u32 {
-    let Some(native) = to_native(path) else { return PLAT_ATTR_INVALID };
-    let mut stat: libc::stat = std::mem::zeroed();
-    if libc::stat(native.as_ptr(), &mut stat) != 0 {
-        fail_path(native.as_bytes(), last_error::errno());
-        return PLAT_ATTR_INVALID;
-    }
-    attributes_of(&stat, base_name(native.as_bytes()))
-}
-
-pub unsafe fn PlatPathSetAttributes(path: *const c_char, attributes: u32) -> i32 {
-    let Some(native) = to_native(path) else { return 0 };
-    let mut stat: libc::stat = std::mem::zeroed();
-    if libc::stat(native.as_ptr(), &mut stat) != 0 {
-        return fail_path(native.as_bytes(), last_error::errno());
-    }
+pub fn path_set_attributes(path: &CStr, attributes: u32) -> bool {
+    let Some(native) = to_native_bytes(path.to_bytes()) else { return false };
+    let p = Path::new(OsStr::from_bytes(native.as_bytes()));
+    let meta = match std::fs::metadata(p) {
+        Ok(m) => m,
+        Err(e) => {
+            fail_path(native.as_bytes(), e.raw_os_error().unwrap_or(libc::ENOENT));
+            return false;
+        }
+    };
     // only the read-only bit has a native meaning: it is the owner's write permission
-    let mut mode = stat.st_mode & 0o7777;
+    let mut mode = meta.mode() & 0o7777;
     if attributes & PLAT_ATTR_READONLY != 0 {
-        mode &= !(libc::S_IWUSR | libc::S_IWGRP | libc::S_IWOTH);
+        mode &= !0o222;
     } else {
-        mode |= libc::S_IWUSR;
+        mode |= 0o200;
     }
-    if libc::chmod(native.as_ptr(), mode) != 0 {
-        return fail_errno();
+    if let Err(e) = std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)) {
+        fail(last_error::from_errno(e.raw_os_error().unwrap_or(libc::EIO)));
+        return false;
     }
-    1
+    true
 }
 
-pub unsafe fn PlatDeleteFile(path: *const c_char) -> i32 {
-    let Some(native) = to_native(path) else { return 0 };
-    let mut stat: libc::stat = std::mem::zeroed();
-    if libc::lstat(native.as_ptr(), &mut stat) != 0 {
-        return fail_path(native.as_bytes(), last_error::errno());
+pub fn delete_file(path: &CStr) -> bool {
+    let Some(native) = to_native_bytes(path.to_bytes()) else { return false };
+    let p = Path::new(OsStr::from_bytes(native.as_bytes()));
+    let meta = match std::fs::symlink_metadata(p) {
+        Ok(m) => m,
+        Err(e) => {
+            fail_path(native.as_bytes(), e.raw_os_error().unwrap_or(libc::ENOENT));
+            return false;
+        }
+    };
+    if meta.is_dir() {
+        fail(ERROR_ACCESS_DENIED); // DeleteFile on a directory
+        return false;
     }
-    if is_directory(&stat) {
-        return fail(ERROR_ACCESS_DENIED); // DeleteFile on a directory
+    if meta.mode() & 0o200 == 0 {
+        fail(ERROR_ACCESS_DENIED); // Win32 refuses to delete a read-only file
+        return false;
     }
-    if stat.st_mode & libc::S_IWUSR == 0 {
-        return fail(ERROR_ACCESS_DENIED); // Win32 refuses to delete a read-only file
+    if let Err(e) = std::fs::remove_file(p) {
+        fail(last_error::from_errno(e.raw_os_error().unwrap_or(libc::EIO)));
+        return false;
     }
-    if libc::unlink(native.as_ptr()) != 0 {
-        return fail_errno();
-    }
-    1
+    true
 }
 
 pub fn copy_file(source: &CStr, destination: &CStr, fail_if_exists: bool) -> bool {
@@ -183,18 +224,20 @@ pub fn copy_file(source: &CStr, destination: &CStr, fail_if_exists: bool) -> boo
     true
 }
 
-pub unsafe fn PlatCreateDirectory(path: *const c_char) -> PlatFileResult {
-    let Some(native) = to_native(path) else { return PlatFileResult::NativeError };
-    if libc::mkdir(native.as_ptr(), 0o777) == 0 {
-        return PlatFileResult::Ok;
+pub fn create_directory(path: &CStr) -> PlatFileResult {
+    let Some(native) = to_native_bytes(path.to_bytes()) else { return PlatFileResult::NativeError };
+    match std::fs::create_dir(Path::new(OsStr::from_bytes(native.as_bytes()))) {
+        Ok(()) => PlatFileResult::Ok,
+        Err(e) => {
+            let error = e.raw_os_error().unwrap_or(libc::EIO);
+            if error == libc::EEXIST {
+                set_last_error(ERROR_ALREADY_EXISTS);
+                return PlatFileResult::Exists;
+            }
+            fail_path(native.as_bytes(), error);
+            PlatFileResult::NativeError
+        }
     }
-    let error = last_error::errno();
-    if error == libc::EEXIST {
-        set_last_error(ERROR_ALREADY_EXISTS);
-        return PlatFileResult::Exists;
-    }
-    fail_path(native.as_bytes(), error);
-    PlatFileResult::NativeError
 }
 
 pub fn remove_directory(path: &CStr) -> bool {
@@ -222,18 +265,13 @@ fn copy_or_needed(text: &[u8], out: &mut [u8]) -> u32 {
     text.len() as u32
 }
 
-pub unsafe fn PlatGetCurrentDirectory(path: *mut c_char, size: u32) -> u32 {
+pub fn get_current_directory(out: &mut [u8]) -> u32 {
     let Ok(dir) = std::env::current_dir() else {
         fail_errno();
         return 0;
     };
     let Ok(native) = CString::new(dir.as_os_str().as_bytes()) else { return 0 };
     let Some(game) = to_game_form(&native) else { return 0 };
-    let out = if size == 0 || path.is_null() {
-        &mut []
-    } else {
-        std::slice::from_raw_parts_mut(path.cast::<u8>(), size as usize)
-    };
     copy_or_needed(&game, out)
 }
 
@@ -306,30 +344,35 @@ pub fn create_temp_file(directory: &CStr, prefix: &CStr, out: &mut [u8]) -> bool
 
 // ---- files
 
-pub unsafe fn PlatFileOpen(path: *const c_char, access: u32) -> *mut PlatFile {
-    let Some(native) = to_native(path) else { return null_mut() };
-    let flags = match (access & PLAT_FILE_WRITE != 0, access & PLAT_FILE_READ != 0) {
-        (true, true) => libc::O_RDWR,
-        (true, false) => libc::O_WRONLY,
-        _ => libc::O_RDONLY,
+pub fn file_open(path: &CStr, access: u32) -> *mut PlatFile {
+    let Some(native) = to_native_bytes(path.to_bytes()) else { return null_mut() };
+    let mut opts = std::fs::OpenOptions::new();
+    match (access & PLAT_FILE_WRITE != 0, access & PLAT_FILE_READ != 0) {
+        (true, true) => {
+            opts.read(true).write(true);
+        }
+        (true, false) => {
+            opts.write(true);
+        }
+        _ => {
+            opts.read(true);
+        }
+    }
+    let file = match opts.open(Path::new(OsStr::from_bytes(native.as_bytes()))) {
+        Ok(f) => f,
+        Err(e) => {
+            fail_path(native.as_bytes(), e.raw_os_error().unwrap_or(libc::ENOENT));
+            return null_mut();
+        }
     };
-    let file = libc::open(native.as_ptr(), flags | libc::O_CLOEXEC);
-    if file < 0 {
-        fail_path(native.as_bytes(), last_error::errno());
-        return null_mut();
+    if let Ok(meta) = file.metadata() {
+        if meta.is_dir() {
+            set_last_error(ERROR_ACCESS_DENIED); // CreateFile without FILE_FLAG_BACKUP_SEMANTICS does not open a directory
+            return null_mut();
+        }
     }
-    let mut stat: libc::stat = std::mem::zeroed();
-    if libc::fstat(file, &mut stat) == 0 && is_directory(&stat) {
-        libc::close(file); // CreateFile without FILE_FLAG_BACKUP_SEMANTICS does not open a directory
-        set_last_error(ERROR_ACCESS_DENIED);
-        return null_mut();
-    }
-    let handle = try_box(PlatFile { descriptor: file });
-    if handle.is_null() {
-        libc::close(file);
-        set_last_error(ERROR_NOT_ENOUGH_MEMORY);
-    }
-    handle
+    let id = FILES.lock().unwrap_or_else(|e| e.into_inner()).insert(PlatFile { file });
+    without_provenance_mut(id)
 }
 
 // ---- PlatFOpen's text mode: CR LF -> LF through an anonymous tmpfile FILE* (see text_mode.rs). Writing is unchanged
@@ -353,15 +396,13 @@ fn filter_crlf(raw: &[u8]) -> Vec<u8> {
     data
 }
 
-pub unsafe fn PlatFOpen(path: *const c_char, mode: *const c_char) -> *mut libc::c_void {
-    if mode.is_null() {
-        return null_mut();
-    }
-    let Some(native) = to_native(path) else { return null_mut() };
-    let (translated, text_read) = translate_mode(CStr::from_ptr(mode).to_bytes());
+pub fn fopen(path: &CStr, mode: &CStr) -> *mut c_void {
+    let Some(native) = to_native_bytes(path.to_bytes()) else { return null_mut() };
+    let (translated, text_read) = translate_mode(mode.to_bytes());
     if !text_read {
         let Ok(translated) = CString::new(translated) else { return null_mut() };
-        let stream = libc::fopen(native.as_ptr(), translated.as_ptr());
+        // SAFETY: `native` and `translated` are NUL-terminated C strings.
+        let stream = unsafe { libc::fopen(native.as_ptr(), translated.as_ptr()) };
         if stream.is_null() {
             fail_errno();
             return null_mut();
@@ -380,18 +421,21 @@ pub unsafe fn PlatFOpen(path: *const c_char, mode: *const c_char) -> *mut libc::
         }
     };
     let data = filter_crlf(&raw);
-    let tmp = libc::tmpfile();
-    if tmp.is_null() {
-        fail_errno();
-        return null_mut();
+    // SAFETY: `tmpfile`, `fwrite`, `fclose`, `rewind` on the freshly created temporary stdio stream.
+    unsafe {
+        let tmp = libc::tmpfile();
+        if tmp.is_null() {
+            fail_errno();
+            return null_mut();
+        }
+        if !data.is_empty() && libc::fwrite(data.as_ptr().cast(), 1, data.len(), tmp) != data.len() {
+            fail_errno();
+            libc::fclose(tmp);
+            return null_mut();
+        }
+        libc::rewind(tmp);
+        tmp.cast()
     }
-    if !data.is_empty() && libc::fwrite(data.as_ptr().cast(), 1, data.len(), tmp) != data.len() {
-        fail_errno();
-        libc::fclose(tmp);
-        return null_mut();
-    }
-    libc::rewind(tmp);
-    tmp.cast()
 }
 
 pub fn file_create_new(path: &CStr) -> PlatFileResult {
@@ -415,148 +459,208 @@ pub fn file_create_new(path: &CStr) -> PlatFileResult {
     }
 }
 
-pub unsafe fn PlatFileClose(file: *mut PlatFile) -> i32 {
-    if file.is_null() {
-        return fail(ERROR_INVALID_HANDLE);
+pub fn file_close(file: *mut PlatFile) -> bool {
+    let id = file as usize;
+    if id == 0 {
+        fail(ERROR_INVALID_HANDLE);
+        return false;
     }
-    let result = libc::close((*file).descriptor);
-    drop(Box::from_raw(file));
-    if result == 0 {
-        1
-    } else {
-        fail_errno()
+    let removed = FILES.lock().unwrap_or_else(|e| e.into_inner()).slots.remove(&id);
+    if removed.is_none() {
+        fail(ERROR_INVALID_HANDLE);
+        return false;
     }
+    true
 }
 
-pub unsafe fn PlatFileRead(file: *mut PlatFile, data: *mut c_void, length: u32, read: *mut u32) -> i32 {
-    *read = 0;
-    let mut done = 0u32;
-    while done < length {
-        let n = libc::read((*file).descriptor, data.cast::<u8>().add(done as usize).cast(), (length - done) as usize);
-        if n == 0 {
-            break;
-        }
-        if n < 0 {
-            let error = last_error::errno();
-            if error == libc::EINTR {
-                continue;
-            }
-            *read = done;
-            return fail(last_error::from_errno(error));
-        }
-        done += n as u32;
-    }
-    *read = done;
-    1
-}
-
-pub unsafe fn PlatFileWrite(file: *mut PlatFile, data: *const c_void, length: u32, written: *mut u32) -> i32 {
-    *written = 0;
-    let mut done = 0u32;
-    while done < length {
-        let n = libc::write((*file).descriptor, data.cast::<u8>().add(done as usize).cast(), (length - done) as usize);
-        if n < 0 {
-            let error = last_error::errno();
-            if error == libc::EINTR {
-                continue;
-            }
-            *written = done;
-            return fail(last_error::from_errno(error));
-        }
-        done += n as u32;
-    }
-    *written = done;
-    1
-}
-
-pub unsafe fn PlatFileGetSize(file: *mut PlatFile) -> u32 {
-    let mut stat: libc::stat = std::mem::zeroed();
-    if libc::fstat((*file).descriptor, &mut stat) != 0 {
-        fail_errno();
-        return 0xFFFF_FFFF;
-    }
-    stat.st_size as u32
-}
-
-pub unsafe fn PlatFileSeek(file: *mut PlatFile, offset: i32, origin: i32) -> u32 {
-    let whence = match origin {
-        PLAT_SEEK_BEGIN => libc::SEEK_SET,
-        PLAT_SEEK_CURRENT => libc::SEEK_CUR,
-        _ => libc::SEEK_END,
+pub fn file_read(file: *mut PlatFile, out: &mut [u8]) -> (bool, u32) {
+    let mut table = FILES.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(f) = table.slots.get_mut(&(file as usize)) else {
+        drop(table);
+        fail(ERROR_INVALID_HANDLE);
+        return (false, 0);
     };
-    let position = libc::lseek((*file).descriptor, offset as libc::off_t, whence);
-    if position < 0 {
-        let error = last_error::errno();
-        if error == libc::EINVAL {
-            set_last_error(ERROR_NEGATIVE_SEEK);
-        } else {
-            set_last_error(last_error::from_errno(error));
+    let mut done = 0usize;
+    while done < out.len() {
+        match f.file.read(&mut out[done..]) {
+            Ok(0) => break,
+            Ok(n) => done += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                let code = e.raw_os_error().unwrap_or(libc::EIO);
+                drop(table);
+                fail(last_error::from_errno(code));
+                return (false, done as u32);
+            }
         }
+    }
+    (true, done as u32)
+}
+
+pub fn file_write(file: *mut PlatFile, data: &[u8]) -> (bool, u32) {
+    let mut table = FILES.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(f) = table.slots.get_mut(&(file as usize)) else {
+        drop(table);
+        fail(ERROR_INVALID_HANDLE);
+        return (false, 0);
+    };
+    let mut done = 0usize;
+    while done < data.len() {
+        match f.file.write(&data[done..]) {
+            Ok(n) => done += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                let code = e.raw_os_error().unwrap_or(libc::EIO);
+                drop(table);
+                fail(last_error::from_errno(code));
+                return (false, done as u32);
+            }
+        }
+    }
+    (true, done as u32)
+}
+
+pub fn file_get_size(file: *mut PlatFile) -> u32 {
+    let table = FILES.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(f) = table.slots.get(&(file as usize)) else {
+        drop(table);
+        fail(ERROR_INVALID_HANDLE);
         return 0xFFFF_FFFF;
+    };
+    match f.file.metadata() {
+        Ok(meta) => meta.len() as u32,
+        Err(e) => {
+            let code = e.raw_os_error().unwrap_or(libc::EIO);
+            drop(table);
+            fail(last_error::from_errno(code));
+            0xFFFF_FFFF
+        }
     }
-    position as u32
 }
 
-pub unsafe fn PlatFileTruncate(file: *mut PlatFile) -> i32 {
-    let position = libc::lseek((*file).descriptor, 0, libc::SEEK_CUR);
-    if position < 0 || libc::ftruncate((*file).descriptor, position) != 0 {
-        return fail_errno();
+pub fn file_seek(file: *mut PlatFile, offset: i32, origin: i32) -> u32 {
+    let mut table = FILES.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(f) = table.slots.get_mut(&(file as usize)) else {
+        drop(table);
+        fail(ERROR_INVALID_HANDLE);
+        return 0xFFFF_FFFF;
+    };
+    let pos = match origin {
+        PLAT_SEEK_BEGIN => {
+            if offset < 0 {
+                drop(table);
+                set_last_error(ERROR_NEGATIVE_SEEK);
+                return 0xFFFF_FFFF;
+            }
+            SeekFrom::Start(offset as u64)
+        }
+        PLAT_SEEK_CURRENT => SeekFrom::Current(i64::from(offset)),
+        _ => SeekFrom::End(i64::from(offset)),
+    };
+    match f.file.seek(pos) {
+        Ok(position) => position as u32,
+        Err(e) => {
+            let code = e.raw_os_error().unwrap_or(libc::EINVAL);
+            drop(table);
+            if code == libc::EINVAL {
+                set_last_error(ERROR_NEGATIVE_SEEK);
+            } else {
+                set_last_error(last_error::from_errno(code));
+            }
+            0xFFFF_FFFF
+        }
     }
-    1
 }
 
-pub unsafe fn PlatFileGetWriteTime(file: *mut PlatFile, time: *mut u64) -> i32 {
-    let mut stat: libc::stat = std::mem::zeroed();
-    if libc::fstat((*file).descriptor, &mut stat) != 0 {
-        return fail_errno();
+pub fn file_truncate(file: *mut PlatFile) -> bool {
+    let mut table = FILES.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(f) = table.slots.get_mut(&(file as usize)) else {
+        drop(table);
+        fail(ERROR_INVALID_HANDLE);
+        return false;
+    };
+    let res = f.file.stream_position().and_then(|pos| f.file.set_len(pos));
+    match res {
+        Ok(()) => true,
+        Err(e) => {
+            let code = e.raw_os_error().unwrap_or(libc::EIO);
+            drop(table);
+            fail(last_error::from_errno(code));
+            false
+        }
     }
-    *time = write_time_of(&stat);
-    1
 }
 
-pub unsafe fn PlatFileMap(file: *mut PlatFile, view: *mut *const c_void) -> *mut PlatFileMapping {
-    let mut stat: libc::stat = std::mem::zeroed();
-    if libc::fstat((*file).descriptor, &mut stat) != 0 {
-        fail_errno();
-        return null_mut();
+pub fn file_get_write_time(file: *mut PlatFile) -> Option<u64> {
+    let table = FILES.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(f) = table.slots.get(&(file as usize)) else {
+        drop(table);
+        fail(ERROR_INVALID_HANDLE);
+        return None;
+    };
+    match f.file.metadata() {
+        Ok(meta) => Some(file_time(meta.mtime(), meta.mtime_nsec())),
+        Err(e) => {
+            let code = e.raw_os_error().unwrap_or(libc::EIO);
+            drop(table);
+            fail(last_error::from_errno(code));
+            None
+        }
     }
-    if stat.st_size == 0 {
+}
+
+pub fn file_map(file: *mut PlatFile) -> (*mut PlatFileMapping, *const c_void) {
+    let table = FILES.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(f) = table.slots.get(&(file as usize)) else {
+        drop(table);
+        fail(ERROR_INVALID_HANDLE);
+        return (null_mut(), null());
+    };
+    let len = match f.file.metadata() {
+        Ok(meta) => meta.len() as usize,
+        Err(e) => {
+            let code = e.raw_os_error().unwrap_or(libc::EIO);
+            drop(table);
+            fail(last_error::from_errno(code));
+            return (null_mut(), null());
+        }
+    };
+    if len == 0 {
+        drop(table);
         set_last_error(ERROR_FILE_INVALID); // CreateFileMapping of an empty file: ERROR_FILE_INVALID
-        return null_mut();
+        return (null_mut(), null());
     }
-    let length = stat.st_size as usize;
-    let address = libc::mmap(null_mut(), length, libc::PROT_READ, libc::MAP_PRIVATE, (*file).descriptor, 0);
+    let fd = f.file.as_raw_fd();
+    // SAFETY: `fd` is a valid open file descriptor and `len > 0`.
+    let address = unsafe { libc::mmap(null_mut(), len, libc::PROT_READ, libc::MAP_PRIVATE, fd, 0) };
+    drop(table);
     if address == libc::MAP_FAILED {
         fail_errno();
-        return null_mut();
+        return (null_mut(), null());
     }
-    let mapping = try_box(PlatFileMapping { address, length });
-    if mapping.is_null() {
-        libc::munmap(address, length);
-        set_last_error(ERROR_NOT_ENOUGH_MEMORY);
-        return null_mut();
-    }
-    *view = address;
-    mapping
+    let id = MAPPINGS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(PlatFileMapping { address: address.expose_provenance(), length: len });
+    (without_provenance_mut(id), address)
 }
 
-pub unsafe fn PlatFileUnmap(mapping: *mut PlatFileMapping, _view: *const c_void) {
-    if mapping.is_null() {
-        return;
+pub fn file_unmap(mapping: *mut PlatFileMapping, _view: *const c_void) {
+    let id = mapping as usize;
+    if id != 0 {
+        MAPPINGS.lock().unwrap_or_else(|e| e.into_inner()).slots.remove(&id);
     }
-    libc::munmap((*mapping).address, (*mapping).length);
-    drop(Box::from_raw(mapping));
 }
 
 // ---- directory search
 
-pub unsafe fn PlatFindFirst(pattern: *const c_char, out: *mut PlatFindData) -> *mut PlatFind {
-    if pattern.is_null() || *pattern == 0 {
+pub fn find_first(pattern: &CStr, out: &mut PlatFindData) -> *mut PlatFind {
+    let text = pattern.to_bytes();
+    if text.is_empty() {
         set_last_error(ERROR_FILE_NOT_FOUND);
         return null_mut();
     }
     // split the pattern into its directory and its name pattern (the last component)
-    let text = CStr::from_ptr(pattern).to_bytes();
     let separator = text.iter().rposition(|&c| c == b'\\' || c == b'/');
     let (directory, name): (Vec<u8>, &[u8]) = match separator {
         Some(at) => (text[..=at].to_vec(), &text[at + 1..]),
@@ -571,43 +675,40 @@ pub unsafe fn PlatFindFirst(pattern: *const c_char, out: *mut PlatFindData) -> *
         set_last_error(ERROR_FILE_NOT_FOUND); // FindFirstFile("dir\") fails
         return null_mut();
     }
-    let Ok(directory_c) = CString::new(directory) else { return null_mut() };
-    let Some(native) = to_native(directory_c.as_ptr()) else { return null_mut() };
-    let dir = libc::opendir(native.as_ptr());
-    if dir.is_null() {
-        let error = last_error::errno();
-        if error == libc::ENOENT || error == libc::ENOTDIR {
-            set_last_error(ERROR_PATH_NOT_FOUND);
-        } else {
-            set_last_error(last_error::from_errno(error));
+    let Some(native) = to_native_bytes(&directory) else { return null_mut() };
+    let dir_path = Path::new(OsStr::from_bytes(native.as_bytes()));
+    let read_dir = match std::fs::read_dir(dir_path) {
+        Ok(rd) => rd,
+        Err(e) => {
+            let error = e.raw_os_error().unwrap_or(libc::ENOENT);
+            if error == libc::ENOENT || error == libc::ENOTDIR {
+                set_last_error(ERROR_PATH_NOT_FOUND);
+            } else {
+                set_last_error(last_error::from_errno(error));
+            }
+            return null_mut();
         }
-        return null_mut();
-    }
+    };
     let wild = name.iter().any(|&c| c == b'*' || c == b'?');
     let mut entries: Vec<PlatFindData> = Vec::new();
-    loop {
-        let entry = libc::readdir(dir);
-        if entry.is_null() {
-            break;
-        }
-        let entry_name = CStr::from_ptr((*entry).d_name.as_ptr()).to_bytes();
+    let mut push_entry = |entry_name: &[u8], full_path: &Path| {
         let matched = if wild { wildcard_match(name, entry_name) } else { compare_no_case(name, entry_name) == 0 };
         if !matched || entry_name.len() >= PLAT_MAX_PATH {
-            continue;
+            return;
         }
-        let mut entry_path = native.as_bytes().to_vec();
-        entry_path.push(b'/');
-        entry_path.extend_from_slice(entry_name);
-        let Ok(entry_path) = CString::new(entry_path) else { continue };
-        let mut stat: libc::stat = std::mem::zeroed();
-        if libc::stat(entry_path.as_ptr(), &mut stat) != 0 {
-            continue; // a dangling link
-        }
-        let mut data = PlatFindData { mName: [0; PLAT_MAX_PATH], mAttributes: attributes_of(&stat, entry_name) };
+        let Ok(meta) = std::fs::metadata(full_path) else {
+            return; // a dangling link
+        };
+        let mut data = PlatFindData { mName: [0; PLAT_MAX_PATH], mAttributes: attributes_of(&meta, entry_name) };
         data.mName[..entry_name.len()].copy_from_slice(entry_name);
         entries.push(data);
+    };
+    push_entry(b".", dir_path);
+    push_entry(b"..", &dir_path.join(".."));
+    for item in read_dir.flatten() {
+        let fname = item.file_name();
+        push_entry(fname.as_bytes(), &item.path());
     }
-    libc::closedir(dir);
     entries.sort_by(|a, b| {
         let (left, right) = (name_of(a), name_of(b));
         let c = compare_no_case(left, right);
@@ -621,13 +722,9 @@ pub unsafe fn PlatFindFirst(pattern: *const c_char, out: *mut PlatFindData) -> *
         set_last_error(ERROR_FILE_NOT_FOUND);
         return null_mut();
     }
-    let find = try_box(PlatFind { entries, next: 1 });
-    if find.is_null() {
-        set_last_error(ERROR_NOT_ENOUGH_MEMORY);
-        return null_mut();
-    }
-    *out = (&(*find).entries)[0];
-    find
+    *out = entries[0];
+    let id = FINDS.lock().unwrap_or_else(|e| e.into_inner()).insert(PlatFind { entries, next: 1 });
+    without_provenance_mut(id)
 }
 
 fn name_of(entry: &PlatFindData) -> &[u8] {
@@ -635,24 +732,28 @@ fn name_of(entry: &PlatFindData) -> &[u8] {
     &entry.mName[..end]
 }
 
-pub unsafe fn PlatFindNext(find: *mut PlatFind, out: *mut PlatFindData) -> PlatFileResult {
-    if find.is_null() {
+pub fn find_next(find: *mut PlatFind, out: &mut PlatFindData) -> PlatFileResult {
+    let mut table = FINDS.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(f) = table.slots.get_mut(&(find as usize)) else {
+        drop(table);
         set_last_error(ERROR_INVALID_HANDLE);
         return PlatFileResult::NativeError;
-    }
-    if (*find).next >= (*find).entries.len() {
+    };
+    if f.next >= f.entries.len() {
+        drop(table);
         set_last_error(ERROR_NO_MORE_FILES);
         return PlatFileResult::NoMore;
     }
-    let next = (*find).next;
-    *out = (&(*find).entries)[next];
-    (*find).next += 1;
+    let next = f.next;
+    *out = f.entries[next];
+    f.next += 1;
     PlatFileResult::Ok
 }
 
-pub unsafe fn PlatFindClose(find: *mut PlatFind) {
-    // touches no error state: a failed PlatFindNext's error survives
-    if !find.is_null() {
-        drop(Box::from_raw(find));
+pub fn find_close(find: *mut PlatFind) {
+    // touches no error state: a failed find_next's error survives
+    let id = find as usize;
+    if id != 0 {
+        FINDS.lock().unwrap_or_else(|e| e.into_inner()).slots.remove(&id);
     }
 }

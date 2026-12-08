@@ -43,10 +43,6 @@ mod golden_font;
 #[cfg(test)]
 mod golden_model_geom;
 #[cfg(test)]
-mod golden_physical;
-#[cfg(test)]
-mod golden_physical_walk;
-#[cfg(test)]
 mod golden_visible;
 pub mod light;
 pub mod list2d;
@@ -60,7 +56,6 @@ pub mod model_store;
 pub mod modobj;
 /// cbindgen:ignore
 pub mod physical;
-pub mod physical_walk;
 /// cbindgen:ignore
 pub mod pixel;
 pub mod prim;

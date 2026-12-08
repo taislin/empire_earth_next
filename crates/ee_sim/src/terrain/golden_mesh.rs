@@ -108,8 +108,8 @@ struct Mesh {
 
 /// `CreateFlatMesh`'s row spans: the start falls to 0 (held `hold` rows) then rises, the end rises to the last row
 /// (held as long) then falls.
-fn spans(count: u32, start: u32, end: u32, hold: u32) -> Vec<(u32, u32)> {
-    let (mut start, mut end, mut falling, mut rising, mut bottom, mut top) = (start, end, true, true, 0, 0);
+fn spans(count: u32, first: (u32, u32), hold: u8) -> Vec<(u32, u32)> {
+    let ((mut start, mut end), mut falling, mut rising, mut bottom, mut top) = (first, true, true, 0, 0);
     let mut out = Vec::new();
     for _ in 0..count {
         out.push((start, end - start + 1));
@@ -118,7 +118,7 @@ fn spans(count: u32, start: u32, end: u32, hold: u32) -> Vec<(u32, u32)> {
                 start -= 1;
             } else {
                 bottom += 1;
-                falling = bottom != hold;
+                falling = bottom != u32::from(hold);
             }
         } else {
             start += 1;
@@ -128,7 +128,7 @@ fn spans(count: u32, start: u32, end: u32, hold: u32) -> Vec<(u32, u32)> {
                 end += 1;
             } else {
                 top += 1;
-                rising = top != hold;
+                rising = top != u32::from(hold);
             }
         } else {
             end -= 1;
@@ -140,8 +140,8 @@ fn spans(count: u32, start: u32, end: u32, hold: u32) -> Vec<(u32, u32)> {
 impl Mesh {
     fn flat(width: i32, height: i32) -> Mesh {
         let (w, h) = (width as u32, height as u32);
-        let tile_spans = spans(w + h, h - 1, h, 1);
-        let point_spans = spans(w + h + 1, h - 1, h + 1, 2);
+        let tile_spans = spans(w + h, (h - 1, h), 1);
+        let point_spans = spans(w + h + 1, (h - 1, h + 1), 2);
         let tile_rows: Vec<GeTmRow<GeTmTile>> =
             tile_spans.iter().map(|&(start, n)| GeTmRow::new(start, vec![GeTmTile::default(); n as usize])).collect();
         let point_rows: Vec<GeTmRow<GeTmPoint>> = point_spans
@@ -360,7 +360,7 @@ fn run_all() -> Vec<Section> {
         m.fractal_seed = r.next() as u32;
         let mut whole = BufferIo::writer();
         saves.iu(0xffff_ffff);
-        let result = save(&mut whole, &m.view(), w, h, m.fractal_seed);
+        let result = save(&mut whole, &m.view(), (w, h), m.fractal_seed);
         saves.ou(result as u32);
         saves.ou(whole.bytes.len() as u32);
         for &b in &whole.bytes {
@@ -371,7 +371,7 @@ fn run_all() -> Vec<Section> {
         for limit in [0, 3, 7, 9, length / 2, length - 5, length - 1] {
             let mut f = BufferIo { write_limit: limit, ..BufferIo::writer() };
             saves.iu(limit as u32);
-            let result = save(&mut f, &m.view(), w, h, m.fractal_seed);
+            let result = save(&mut f, &m.view(), (w, h), m.fractal_seed);
             saves.ou(result as u32);
             saves.ou(f.bytes.len() as u32);
             saves.end();

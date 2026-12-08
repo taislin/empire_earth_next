@@ -44,8 +44,9 @@ pub fn freeze(ms: Option<u32>) {
 
 /// At the start of each frame on the graphics thread: its clock pinned or let run, as `freeze` asked; at the first
 /// frozen frame the frame clocks restart (the clouds', the water's and the grid's phases: they accumulate the
-/// frames' times since the game began). The water's animation frame needs no restart: it steps by whole periods
-/// from time 0, so at a frozen time later than the clock's it is the frozen time's own.
+/// frames' times since the game began), and the water's animation runs again from time 0 and frame 0 (its last
+/// step time is shared by every mesh the process made: the menu's, an earlier game's), so its frame is the frozen
+/// time's own.
 pub fn pin_render_clock() {
     let ms = FROZEN_MS.load(Ordering::SeqCst);
     ee_base::time::ee_time_pin(ms);

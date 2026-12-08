@@ -191,8 +191,7 @@ fn current() -> *mut Pointer {
 
 /// The live pointer reference (callers require `exists()`).
 fn current_ref() -> &'static Pointer {
-    // SAFETY: `gMousePointer` is live while the pointer thread exists
-    unsafe { &*current() }
+    crate::gamecpp::records::at_head_mut(current() as usize, 0)
 }
 
 /// `gMousePointer != NULL`.
@@ -201,8 +200,7 @@ pub fn exists() -> bool {
 }
 
 fn thread_ref(thread: *mut c_void) -> &'static ee_base::ts::EeTsThread {
-    // SAFETY: live thread created by `thread_new`
-    unsafe { &*(thread as *const ee_base::ts::EeTsThread) }
+    crate::gamecpp::records::at_head_mut(thread as usize, 0)
 }
 
 /// `gMousePointer->mThread->Post(message, first, NULL, true)`.
@@ -235,8 +233,7 @@ pub fn shutdown() {
 pub fn create() {
     use crate::gamecpp::globals::{get, set};
     let pointer = Box::into_raw(Box::new(Pointer::new(get!(gMouse) as usize, get!(gGameWindow) as usize)));
-    // SAFETY: the new object at its final address
-    construct(unsafe { &mut *pointer }, 0);
+    construct(crate::gamecpp::records::at_head_mut(pointer as usize, 0), 0);
     set!(gMousePointer, pointer.cast());
 }
 
@@ -246,7 +243,7 @@ pub fn delete() {
     let pointer = current();
     crate::gamecpp::globals::set!(gMousePointer, core::ptr::null_mut());
     // SAFETY: the object create made, its thread ended
-    let mut boxed = unsafe { Box::from_raw(pointer) };
+    let mut boxed = crate::gamecpp::take_boxed::<Pointer>(pointer as usize);
     destruct(&mut boxed);
 }
 
@@ -272,12 +269,8 @@ mod ffi {
     use super::*;
 
     /// `RTSMousePointer::Main` (the thread's function).
-    ///
-    /// # Safety
-    /// `pointer` is the live object.
-    pub unsafe fn ee_rts_mouse_pointer_main(pointer: *mut c_void) -> u32 {
-        // SAFETY: `pointer` is the live `Pointer` passed by `construct`
-        main_loop(unsafe { &*(pointer as *const Pointer) })
+    pub fn ee_rts_mouse_pointer_main(pointer: *mut c_void) -> u32 {
+        main_loop(crate::gamecpp::records::at_head_mut(pointer as usize, 0))
     }
 }
 

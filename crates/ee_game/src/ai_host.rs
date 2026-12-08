@@ -56,8 +56,8 @@ pub fn ee_cp_engine_fills_garrison(cp: *mut c_void) -> bool {
 /// `EECPEngineSet`: a computer player's AI from a resolved lobby choice (classic or 2 + k; none: the seat stands
 /// idle, ee_ai_next_prepare logs it).
 pub fn engine_set(cp: *mut c_void, choice: u64) {
-    // SAFETY: the live computer player's record
-    unsafe { (*cp_objects(cp)).mEngine = ENGINE_NEXT };
+    crate::gamecpp::records::at_head_mut::<ee_sim::cp::objects::EeCpObjects>(cp_objects(cp) as usize, 0).mEngine =
+        ENGINE_NEXT;
     let ai = entry_by_choice(choice).map_or(b"none".as_slice(), |e| e.id.as_slice());
     set_ai(cp, ai);
 }

@@ -114,9 +114,6 @@ impl Device {
             viewport: &self.viewport,
             render_state: &self.render_state,
             stage_state: &self.stage_state[0],
-            material: &self.material,
-            lights: &self.lights,
-            light_on: &self.light_on,
             texture_has_key: has_key,
         }
     }

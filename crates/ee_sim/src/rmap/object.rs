@@ -468,13 +468,12 @@ impl GameHost for PassHost<'_> {
         let table = h(O::Terrain, 0, &[texture as i64]) as usize;
         (table != 0).then(|| EeRmapGameTerrainInfo {
             unit_count: h(O::TerrainUnitCount, table, &[]) as u32,
-            // SAFETY: a live terrain table's record (`EETerrainTable`'s first base)
-            ambient_chance: unsafe {
-                (*std::ptr::with_exposed_provenance::<EeDataTerrainFields>(
-                    table + offset_of!(TerrainTableHead, fields),
-                ))
-                .mAmbientUnitChance
-            } as i32,
+            ambient_chance: crate::world::view::Record::<EeDataTerrainFields>::at_offset(
+                table + offset_of!(TerrainTableHead, fields),
+                0,
+            )
+            .get()
+            .mAmbientUnitChance as i32,
         })
     }
     fn terrain_unit_class(&mut self, texture: i32, index: u32) -> i32 {
@@ -721,13 +720,12 @@ impl RandomMap {
         self.sc.tile_count = h(O::MapTileCount, c, &[]) as u32;
         self.clump_circles.clear();
         self.sc.player_count = (h(O::PlayerCount, c, &[]) as i32).wrapping_sub(1);
-        // SAFETY: the game's live options (`EEGameOptions`' first base)
-        self.sc.start_epoch = unsafe {
-            (*std::ptr::with_exposed_provenance::<EeAppOptionsFields>(
-                world.options + offset_of!(GameOptionsHead, fields),
-            ))
-            .mEpochStart
-        };
+        self.sc.start_epoch = crate::world::view::Record::<EeAppOptionsFields>::at_offset(
+            world.options + offset_of!(GameOptionsHead, fields),
+            0,
+        )
+        .get()
+        .mEpochStart;
         // the scripts' size class: that of the smallest map size (gameoptions.yaml) at least this high
         let height = height as u32 as u32;
         let mut best: Option<(i64, i64)> = None;
@@ -1089,11 +1087,8 @@ impl RandomMap {
             self.sc.terrain_band_offset =
                 self.random_integers.generate_int(0, self.sc.num_terrain_bands as u32 as i32) as u32 as u32;
         }
-        let wf = crate::world::game_hooks::world_fields(crate::world::game_hooks::world_address());
-        if !wf.is_null() {
-            // SAFETY: gWorld's record (`mUsingCarbon = a[0] != 0`)
-            unsafe { (*wf).mUsingCarbon = self.sc.map_characteristics as u32 & MAP_MARS == MAP_MARS };
-        }
+        let using_carbon = self.sc.map_characteristics as u32 & MAP_MARS == MAP_MARS;
+        crate::units::rec::with_world_fields_mut(|wf| wf.mUsingCarbon = using_carbon);
         let progress = |value: f32| {
             if let Some(f) = LOAD_PROGRESS.get() {
                 f(value);

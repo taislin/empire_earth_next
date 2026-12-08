@@ -866,7 +866,7 @@ fn the_player_group_lists_keep_the_vectors_order() {
         assert_eq!(crate::units::group_obj::ee_units_player_groups_len(&*p, 0), 1);
         crate::units::group_obj::ee_units_player_groups_do(&mut *p, 1);
         assert_eq!(crate::units::group_obj::ee_units_player_groups_len(&*p, 1), 0);
-        crate::units::group_obj::ee_units_player_groups_free(p);
+        drop(Box::from_raw(p));
     }
 }
 

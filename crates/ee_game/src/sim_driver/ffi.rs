@@ -66,10 +66,7 @@ pub fn sim_driver_main(args: &[String]) -> i32 {
     // the game's debug strings to the driver; on Windows the fault report (POSIX: EESim.cpp's signal handler)
     ee_base::plat_core::sim::PlatDebugSetHandler(Some(ee_sim_driver_debug));
     #[cfg(windows)]
-    // SAFETY: a NUL-ended text
-    unsafe {
-        super::fault::ee_sim_driver_fault_install(c"EE-SIM".as_ptr())
-    };
+    super::fault::install("EE-SIM");
     // Linux, where a bench machine has no display: SDL's dummy video driver (the hidden window needs none, and
     // nothing is presented; macOS keeps Cocoa: its windows are Metal windows, which the dummy driver refuses). The
     // GPU device the renderer still creates is any Vulkan adapter, on a machine without a GPU Mesa's lavapipe, kept

@@ -149,20 +149,23 @@ struct File {
 }
 
 impl File {
-    fn io(&mut self, op: u32, slot: u32, index: u32, value: *mut c_void) -> i32 {
+    fn io(&mut self, op: u32, slot: u32, index: u32, value: crate::scenario::stream::StreamArg<'_>) -> i32 {
+        use crate::scenario::stream::StreamArg;
         self.ops.push((op, slot, index));
         match op {
             EE_SCENARIO_IO_ELEMENT_NEW => {
-                // SAFETY: the op's contract: value points to a void*
-                unsafe { *(value as *mut *mut c_void) = 1000 as *mut c_void };
+                if let StreamArg::PtrRef(p) = value {
+                    *p = 1000 as *mut c_void;
+                }
                 0
             }
             EE_SCENARIO_IO_ELEMENT_READ => self.fail_at.map_or(0, |_| 9),
             EE_SCENARIO_IO_CONDITION_OBJECT_ZERO => self.object_zero as i32,
             EE_SCENARIO_IO_LOADING_SCENARIO => self.loading_scenario as i32,
             EE_SCENARIO_IO_READ_ULONG | EE_SCENARIO_IO_MESSAGES_COUNT => {
-                // SAFETY: an unsigned long
-                unsafe { *(value as *mut u32) = self.count };
+                if let StreamArg::U32Ref(v) = value {
+                    *v = self.count;
+                }
                 0
             }
             EE_SCENARIO_IO_MESSAGE_LOAD | EE_SCENARIO_IO_MESSAGE_SAVE if self.fail_at == Some(index) => 9,

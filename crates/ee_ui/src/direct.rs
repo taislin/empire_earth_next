@@ -266,6 +266,11 @@ pub fn form(form: Cpp) -> Option<FormRef> {
     get_ref(Kind::Form, form)
 }
 
+/// The form's current screen rectangle, if registered.
+pub fn form_rect(form: Cpp) -> Option<crate::rect::UiRect> {
+    self::form(form).map(|o| o.rectangle())
+}
+
 /// One of `UIForm`'s methods on `form`, with the float buffer `f`.
 pub fn form_call_f(form: Cpp, call: EeUiFormCall, a: isize, b: isize, f: &mut [f32; 4]) -> isize {
     let Some(o) = self::form(form) else {
@@ -460,12 +465,17 @@ pub(crate) fn background_fields(background: Cpp) -> *mut EeUiBackgroundFields {
 
 /// Reads fields of the background `background`'s record, or `None` if unregistered.
 pub fn with_background<R>(background: Cpp, read: impl FnOnce(&EeUiBackgroundFields) -> R) -> Option<R> {
+    with_background_mut(background, |r| read(r))
+}
+
+/// Changes fields of the background `background`'s record, or `None` if unregistered.
+pub fn with_background_mut<R>(background: Cpp, change: impl FnOnce(&mut EeUiBackgroundFields) -> R) -> Option<R> {
     let r = background_fields(background);
     if r.is_null() {
         return None;
     }
-    // SAFETY: a live background record; no call out while the reference lives
-    Some(read(unsafe { &*r }))
+    // SAFETY: a live background record (the UI thread's); no call out while the reference lives
+    Some(change(unsafe { &mut *r }))
 }
 
 /// One of `UIBackground`'s methods on `background` with the float buffer `f`.

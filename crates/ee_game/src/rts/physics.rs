@@ -135,7 +135,7 @@ pub(crate) mod rust {
     /// `ESDebugOut("%s", text)` (cut at 1023 bytes, as ESDebugOut did)
     pub fn debug_out(text: *const c_char) {
         // SAFETY: the caller's NUL-terminated text
-        let bytes = unsafe { core::ffi::CStr::from_ptr(text) }.to_bytes();
+        let bytes = crate::gamecpp::cstr_bytes(text);
         ee_base::error::debug_out(bytes);
     }
     pub fn messages_size(physics: usize) -> usize {
@@ -171,8 +171,9 @@ pub(crate) mod rust {
     pub fn render_now(physics: usize) -> *mut c_void {
         let graphics = p(physics).mGraphics as usize;
         let g = crate::rts::graphics::GraphicsCpp::fields(&mut ee_base::shim::ShimFfi, graphics);
-        // SAFETY: the live object's graphics record.
-        unsafe { (*g).mRenderNow.cast() }
+        crate::gamecpp::records::at_head_mut::<crate::rts::graphics::EeRtsGraphicsFields>(g as usize, 0)
+            .mRenderNow
+            .cast()
     }
     pub fn set_timer(physics: usize, timer: usize) {
         p(physics).mTimer = core::ptr::with_exposed_provenance_mut(timer);
@@ -193,10 +194,10 @@ pub(crate) mod rust {
     }
     /// `EEPhysics::Lock`, `Unlock`: the world's write lock
     pub fn lock(_physics: usize) {
-        crate::gamecpp::h(crate::gamecpp::O::WorldWriteLock, 0, &[]);
+        crate::gamecpp::world_write_lock(true);
     }
     pub fn unlock(_physics: usize) {
-        crate::gamecpp::h(crate::gamecpp::O::WorldWriteUnlock, 0, &[]);
+        crate::gamecpp::world_write_lock(false);
     }
     pub fn idle(physics: usize) {
         crate::physics::ee_physics_idle(physics as *mut c_void)
@@ -240,16 +241,13 @@ pub(crate) mod rust {
         CppFile(file as *mut c_void)
     }
     pub fn read_ulong(f: usize, out: ShimOut<u32>) -> i32 {
-        // SAFETY: the body's out value
-        file(f).read_u32(unsafe { &mut *out.0 })
+        file(f).read_u32(crate::gamecpp::records::at_head_mut(out.0 as usize, 0))
     }
     pub fn read_bool(f: usize, out: ShimOut<bool>) -> i32 {
-        // SAFETY: the body's out value
-        file(f).read_bool(unsafe { &mut *out.0 }) as i32
+        file(f).read_bool(crate::gamecpp::records::at_head_mut(out.0 as usize, 0)) as i32
     }
     pub fn read_float(f: usize, out: ShimOut<f32>) -> i32 {
-        // SAFETY: the body's out value
-        file(f).read_f32(unsafe { &mut *out.0 }) as i32
+        file(f).read_f32(crate::gamecpp::records::at_head_mut(out.0 as usize, 0)) as i32
     }
     pub fn write_ulong(f: usize, value: u32) -> i32 {
         // `Write(const unsigned long&)` is `Write(uint32_t)`
@@ -326,8 +324,7 @@ pub fn random_of(physics: usize) -> *mut ee_base::random::EeURandom {
 }
 
 fn random_ref<'a>(physics: usize) -> &'a mut ee_base::random::EeURandom {
-    // SAFETY: the live physics' generator
-    unsafe { &mut *random_of(physics) }
+    crate::gamecpp::records::at_head_mut(random_of(physics) as usize, 0)
 }
 
 /// `mRandom.Generate()` (was EEPhysics.cpp's `ee_rtsphyscpp_random`).
@@ -357,13 +354,11 @@ pub fn server_queue_pop_front(physics: usize) {
 }
 
 fn pf<'a, C: PhysicsCpp>(c: &mut C, physics: usize) -> &'a mut EeRtsPhysicsFields {
-    // SAFETY: the live physics object's record
-    unsafe { &mut *c.fields(physics) }
+    crate::gamecpp::records::at_head_mut(c.fields(physics) as usize, 0)
 }
 
 fn slot_ref<'a>(slot: *mut *mut c_void) -> &'a mut *mut c_void {
-    // SAFETY: a live physics object's pointer slot
-    unsafe { &mut *slot }
+    crate::gamecpp::records::at_head_mut(slot as usize, 0)
 }
 
 fn read_vol<T: Copy>(r: &T) -> T {
@@ -735,16 +730,13 @@ pub struct Plat;
 #[cfg(not(test))]
 impl Plat {
     fn event(event: *mut c_void) -> &'static ee_base::ts::EeTsEvent {
-        // SAFETY: live event created by `event_new`
-        unsafe { &*(event as *const ee_base::ts::EeTsEvent) }
+        crate::gamecpp::records::at_head_mut(event as usize, 0)
     }
     fn section(section: *mut c_void) -> &'static ee_base::ts::EeTsSection {
-        // SAFETY: live section created by `section_new`
-        unsafe { &*(section as *const ee_base::ts::EeTsSection) }
+        crate::gamecpp::records::at_head_mut(section as usize, 0)
     }
     fn thread(thread: *mut c_void) -> &'static ee_base::ts::EeTsThread {
-        // SAFETY: live thread created by `thread_new`
-        unsafe { &*(thread as *const ee_base::ts::EeTsThread) }
+        crate::gamecpp::records::at_head_mut(thread as usize, 0)
     }
 }
 
@@ -761,7 +753,7 @@ impl PhysicsPlat for Plat {
     }
     fn event_free(&mut self, event: *mut c_void) {
         // SAFETY: an event the constructor made
-        unsafe { ee_base::ts::ee_ts_event_free(event.cast()) }
+        crate::gamecpp::ts_event_free(event as usize)
     }
     fn event_set(&mut self, event: *mut c_void) {
         Self::event(event).set(&ee_base::ts::PlatHost);
@@ -783,11 +775,10 @@ impl PhysicsPlat for Plat {
     }
     fn section_free(&mut self, section: *mut c_void) {
         // SAFETY: the constructor's section
-        unsafe { ee_base::ts::ee_ts_section_free(section.cast()) }
+        crate::gamecpp::ts_section_free(section as usize)
     }
     fn thread_new(&mut self, slot: &mut *mut c_void, parameter: usize) -> i32 {
-        // SAFETY: `slot` is the physics object's `mThread`, written before the OS thread starts
-        let out = unsafe { &mut *(core::ptr::from_mut(slot) as *mut *mut ee_base::ts::EeTsThread) };
+        let out = crate::gamecpp::records::at_head_mut(core::ptr::from_mut(slot) as usize, 0);
         ee_base::ts::SCHEDULER.create_rust_thread_into(
             &ee_base::ts::PlatHost,
             out,
@@ -891,11 +882,8 @@ pub fn physics_destruct(physics: usize) {
 }
 
 /// `RTSPhysics::Main` (the thread's function).
-///
-/// # Safety
-/// `physics` is the live `RTSPhysics*`.
 #[cfg(not(test))]
-pub unsafe fn ee_rts_physics_main(physics: *mut c_void) -> u32 {
+pub fn ee_rts_physics_main(physics: *mut c_void) -> u32 {
     main_loop(&mut Ffi, &mut Plat, physics as usize)
 }
 

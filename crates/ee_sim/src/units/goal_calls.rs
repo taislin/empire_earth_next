@@ -11,20 +11,6 @@ use crate::units::location::EeUnitsLocationGoal;
 use crate::units::rust_goal::{EeUnitsGoalIo, EE_UNITS_GOAL_NEW_LOCATION};
 use ee_base::math::types::Ge3DPoint;
 
-/// The pointers of a `std::vector<T*>` (its first two words are its begin and end: the world layout's check).
-///
-/// # Safety
-/// `vector` points to a live `std::vector` of pointers.
-pub unsafe fn vector_pointers(vector: *const core::ffi::c_void) -> Vec<u64> {
-    let w = vector as *const usize;
-    // SAFETY: the caller's contract
-    unsafe {
-        let (begin, end) = (*w, *w.add(1));
-        let n = (end - begin) / std::mem::size_of::<usize>();
-        (0..n).map(|i| *(begin as *const usize).add(i) as u64).collect()
-    }
-}
-
 /// An answer block with `i[0..3]` set.
 fn io3(i0: i64, i1: i64, i2: i64) -> EeUnitsGoalIo {
     let mut io = EeUnitsGoalIo::default();
@@ -93,13 +79,13 @@ pub unsafe fn ee_units_goal_new_load(
     container: u64,
     units: *mut core::ffi::c_void,
 ) -> *mut EeUnitsGoalBase {
-    // SAFETY: the caller's contract: `units` is a live `std::vector<EEComplexUnit*>` of live handles
-    unsafe {
-        let mut handles = vector_pointers(units);
-        sort_load_units(&mut handles);
-        crate::units::uu_host::set_units_handle(units as usize as u64, &handles);
-        new_load(kind, arg, container, &handles)
-    }
+    let w = units as *const usize;
+    let (begin, end) = (*w, *w.add(1));
+    let n = (end - begin) / std::mem::size_of::<usize>();
+    let mut handles: Vec<u64> = (0..n).map(|i| *(begin as *const usize).add(i) as u64).collect();
+    sort_load_units(&mut handles);
+    crate::units::uu_host::set_units_handle(units as usize as u64, &handles);
+    new_load(kind, arg, container, &handles)
 }
 
 /// `NewLoad`'s order of the units: `std::sort` by `mUnitID`, then `std::unique`.

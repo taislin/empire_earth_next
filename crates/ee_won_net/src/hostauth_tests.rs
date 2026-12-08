@@ -32,7 +32,7 @@ fn handles_are_tagged_and_counted() {
     let core = |_: Obj| None;
     assert!(answer(EE_WON_HOST_RELEASE, [Obj(0x1000), N, N], [0, 0], &[], [0; 6], &core).is_none());
     assert!(answer(EE_WON_HOST_ADD_REF, [Obj(0x1000), N, N], [0, 0], &[], [0; 6], &core).is_none());
-    assert!(answer(EE_WON_HOST_SOCKET_KILL, [N, N, N], [0, 0], &[], [0; 6], &core).is_none());
+    assert!(answer(EE_WON_HOST_CLOSE, [N, N, N], [0, 0], &[], [0; 6], &core).is_none());
     release(h);
 }
 

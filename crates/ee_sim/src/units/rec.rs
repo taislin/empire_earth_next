@@ -271,6 +271,15 @@ pub(crate) fn tile_view<'t>(t: &'t WorldRead, tile: u64) -> Option<crate::world:
     }
 }
 
+/// Reads `(mNext, mPrev)` from a live `RTSUnitLink` tile node handle (`0` returns `(0, 0)`).
+pub(crate) fn tile_node_links(node: u64) -> (u64, u64) {
+    if node == 0 {
+        return (0, 0);
+    }
+    let pair = *crate::world::view::Record::<[usize; 2]>::at_offset(node as usize, 0).get();
+    (pair[0] as u64, pair[1] as u64)
+}
+
 /// Safe view of a live player handle (returns `None` when `player == 0`).
 pub(crate) fn player_view<'t>(t: &'t WorldRead, player: u64) -> Option<crate::world::PlayerView<'t>> {
     // SAFETY: simulation thread holds the world; handle is 0 or a live player
@@ -390,6 +399,13 @@ pub(crate) fn loading_saved_game() -> bool {
     WorldView::global(&t).is_some_and(|w| w.loading_saved_game())
 }
 
+/// Runs `f` mutably on `gWorld`'s `EeWorldFields` record on the simulation thread.
+pub(crate) fn with_world_fields_mut<R>(f: impl FnOnce(&mut crate::records::EeWorldFields) -> R) -> Option<R> {
+    let t = read_token();
+    let ptr = WorldView::global(&t)?.fields().ptr().cast_mut();
+    Some(f(crate::world::unit_arrays::mut_at(ptr as usize)))
+}
+
 /// Reads `gPhysics`'s saved block (`EeUnitsPhysicsSaved`), if `gPhysics` is live.
 pub(crate) fn physics_saved(w: &WorldView<'_>) -> Option<crate::units::physics_save::EeUnitsPhysicsSaved> {
     Some(*w.physics()?.get())
@@ -401,21 +417,60 @@ pub(crate) fn tick_random() -> i64 {
     WorldView::global(&t).and_then(|w| physics_saved(&w)).map_or(0, |p| i64::from(p.mTickRandom))
 }
 
+/// Runs `f` on `handle`'s `mStats` (`EeUnitsUnitClassUpgradeFields`), returning `None` if absent.
+#[inline]
+pub(crate) fn with_unit_stats<R>(handle: u64, f: impl FnOnce(&EeUnitsUnitClassUpgradeFields) -> R) -> Option<R> {
+    let st = with_unit(handle, |u| crate::ids::StatsHandle::opt_u64(u.unit.mStats)).unwrap_or(0);
+    with_stats(st, |sv| f(sv.fields().get()))
+}
+
+/// Runs `f` on the [`UnitClass`](crate::world::UnitClass) for `class_handle`, returning `None` if absent.
+#[inline]
+pub(crate) fn with_class_ref<R>(class_handle: u64, f: impl FnOnce(&crate::world::UnitClass) -> R) -> Option<R> {
+    let id = crate::world::unit_class::class_id_of_handle(class_handle)?;
+    crate::world::game_hooks::with_world(|w| w.class(id).map(f))
+}
+
 /// An `EETechTreeNode`'s record (units round 16).
 pub(crate) fn node(node: u64) -> *mut EeTechNodeFields {
     crate::tech::tree_objects::node(node as usize)
 }
 
-/// An `EETechTreeNode`'s `mData` (the node data record itself).
-///
-/// # Safety
-/// A live node.
-pub(crate) unsafe fn node_data(n: u64) -> *mut EeTechNodeDataFields {
-    // SAFETY: the caller's contract
-    unsafe { (*node(n)).mData }
+/// Runs `f` on an `EETechTreeNode`'s `mData` record, returning `None` if null.
+#[inline]
+pub(crate) fn with_node_data<R>(n: u64, f: impl FnOnce(&EeTechNodeDataFields) -> R) -> Option<R> {
+    crate::tech::tree_objects::with_node_data(n as usize, f)
 }
 
 /// An `EEGraphicObject`'s (an `EEModel`'s) record (units round 16).
 pub(crate) fn graphic(object: u64) -> *mut EeDataGraphicObjectFields {
     crate::world::game_hooks::graphic_object_fields(object)
+}
+
+/// Runs `f` on an `EEGraphicObject`'s fields record, returning `None` if null.
+#[inline]
+pub(crate) fn with_graphic<R>(object: u64, f: impl FnOnce(&EeDataGraphicObjectFields) -> R) -> Option<R> {
+    let ptr = graphic(object);
+    if ptr.is_null() {
+        return None;
+    }
+    with_read(|_| Some(f(crate::world::view::Record::<EeDataGraphicObjectFields>::at_offset(ptr as usize, 0).get())))
+}
+
+/// Runs `f` on an `EECalamityClass`'s fields record, returning `None` if `calamity == 0`.
+#[inline]
+pub(crate) fn with_calamity_class<R>(
+    calamity: u64,
+    f: impl FnOnce(&crate::tech::calamity_class::EeCalamityClassFields) -> R,
+) -> Option<R> {
+    if calamity == 0 {
+        return None;
+    }
+    with_read(|_| {
+        Some(f(crate::world::view::Record::<crate::tech::calamity_class::EeCalamityClassFields>::at_offset(
+            calamity as usize,
+            0,
+        )
+        .get()))
+    })
 }

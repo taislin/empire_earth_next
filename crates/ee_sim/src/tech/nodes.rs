@@ -81,17 +81,15 @@ pub struct EeTechClassTable {
 impl EeTechNodeDataFields {
     /// The class table (none before the load).
     pub fn class_table(&self) -> Option<&EeTechClassTable> {
-        // SAFETY: mClassTable is 0 or the table class_table_mut made
         (self.mClassTable != 0)
-            .then(|| unsafe { &*core::ptr::with_exposed_provenance::<EeTechClassTable>(self.mClassTable) })
+            .then(|| crate::world::view::Record::<EeTechClassTable>::at_offset(self.mClassTable, 0).get())
     }
     /// The class table, made when there is none.
     pub fn class_table_mut(&mut self) -> &mut EeTechClassTable {
         if self.mClassTable == 0 {
             self.mClassTable = Box::into_raw(Box::<EeTechClassTable>::default()) as usize;
         }
-        // SAFETY: the table this record owns
-        unsafe { &mut *core::ptr::with_exposed_provenance_mut::<EeTechClassTable>(self.mClassTable) }
+        crate::world::unit_arrays::mut_at::<EeTechClassTable>(self.mClassTable)
     }
     /// The unit classes (`mUnitClasses`).
     pub fn unit_classes(&self) -> &[u32] {
@@ -474,13 +472,11 @@ pub(crate) fn rd(n: EeTechNodeRef) -> EeTechNodeFields {
 }
 
 fn wr<R>(n: EeTechNodeRef, f: impl FnOnce(&mut EeTechNodeFields) -> R) -> R {
-    // SAFETY: as rd; the reference ends with the closure, before any host call
-    unsafe { f(&mut *n.node) }
+    crate::tech::tree_objects::with_node_mut(n.node as usize, f)
 }
 
 pub(crate) fn data(n: EeTechNodeRef) -> EeTechNodeDataFields {
-    // SAFETY: as rd (a node of a loaded tree has its data)
-    unsafe { *n.data }
+    *crate::scenario::elements::of_handle::<EeTechNodeDataFields>(n.data as usize)
 }
 
 fn id_of(n: EeTechNodeRef) -> i32 {
@@ -506,8 +502,7 @@ impl Tree {
         })
     }
     fn set(self, f: impl FnOnce(&mut EeTechTreeFields)) {
-        // SAFETY: as get; the reference ends with the closure
-        unsafe { f(&mut *self.0) }
+        crate::tech::tree_objects::with_tree_mut(self.0 as usize, f)
     }
     /// The saved lists, made on first use.
     fn saved(self, f: impl FnOnce(&mut EeTechTreeSaved)) {

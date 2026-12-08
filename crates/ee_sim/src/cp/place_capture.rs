@@ -84,16 +84,14 @@ fn record(scope: &EeCpPlaceScope) -> capture_record::Record {
 /// whatever the allocation left).
 fn fields_hash(fields: &EeCpFields) -> u64 {
     let len = offset_of!(EeCpFields, mAttackStarted) + std::mem::size_of::<bool>();
-    // SAFETY: the record's own bytes, up to and including its last member
-    let bytes = unsafe { std::slice::from_raw_parts(std::ptr::from_ref(fields).cast::<u8>(), len) };
+    let bytes = &crate::combat::captured::bytes_of(fields)[..len];
     capture_record::fnv(FNV_BASIS, bytes)
 }
 
 /// Runs `f` with the placement's town centre tile and Rust data (`EECPPlacement` is `EeCpPlacementObj`).
 fn with_placement_parts<R>(placement: u64, f: impl FnOnce([i32; 2], &EeCpPlacement) -> R) -> R {
-    let o = std::ptr::with_exposed_provenance::<super::placement::EeCpPlacementObj>(placement as usize);
-    // SAFETY: `placement` is a live `EECPPlacement` whose `rust` is initialized by its constructor.
-    unsafe { f([(*o).town[0] as i32, (*o).town[1] as i32], &(*o).rust) }
+    let o = crate::world::view::Record::<super::placement::EeCpPlacementObj>::at_offset(placement as usize, 0).get();
+    f([o.town[0] as i32, o.town[1] as i32], &o.rust)
 }
 
 /// Reads a live player by stable address through the `cp` world boundary.

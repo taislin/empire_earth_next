@@ -35,8 +35,7 @@ impl EeCpPlaceCtx {
     /// The player's record (the game object's, not this context's: a short-lived `&mut` per access).
     #[allow(clippy::mut_from_ref)]
     pub fn record(&self) -> &mut EeCpFields {
-        // SAFETY: `fields` is the live player's record (`ctx_of`); never held across a call that could reach it again
-        unsafe { &mut *self.fields }
+        crate::world::unit_arrays::mut_at(self.fields as usize)
     }
     /// The record's centres' handles, in order (taken before the forwarders run).
     pub fn center_handles(&self) -> Vec<u64> {
@@ -51,13 +50,11 @@ impl EeCpPlaceCtx {
         if p.is_null() {
             return None;
         }
-        // SAFETY: the placement's `[i32; 2]` town centre tile (live while the placement lives)
-        unsafe {
-            if let Some((k, v)) = set {
-                *p.add(k) = v;
-            }
-            Some([*p, *p.add(1)])
+        let tile = crate::world::unit_arrays::slice_at_mut::<i32>(p as usize, 2);
+        if let Some((k, v)) = set {
+            tile[k] = v;
         }
+        Some([tile[0], tile[1]])
     }
     pub(crate) fn set_town_tile(&self, t: Tile) {
         self.town_access(Some((0, t[0])));
@@ -776,8 +773,8 @@ fn game(ctx: &EeCpPlaceCtx) -> Game<'_> {
 /// Runs `f` with the host over `ctx` and its placement state (None when null).
 fn with_state<R>(ctx: &EeCpPlaceCtx, f: impl FnOnce(&mut Game<'_>, Option<&mut EeCpPlacement>) -> R) -> R {
     let mut h = game(ctx);
-    // SAFETY: ctx's placement is live (or null) and not otherwise borrowed during the call.
-    let s = unsafe { ctx.placement.as_mut() };
+    let s =
+        (!ctx.placement.is_null()).then(|| crate::world::unit_arrays::mut_at::<EeCpPlacement>(ctx.placement as usize));
     f(&mut h, s)
 }
 

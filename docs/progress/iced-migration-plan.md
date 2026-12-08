@@ -175,20 +175,31 @@ Unit tests (the section above) are part of step 3, not a later step.
 7. **Flip and delete** (a later merge, when the screen is at parity): default the flag on, delete what only drew
    the toolkit form, and say which goldens moved.
 
-## Hand-off: the next steps (phase 2 starts here)
+## Status (2026-12-08, Phase 2 Review complete)
 
-Each screen follows the playbook above. The second screen also makes the screen generic: `iced_ui/mod.rs` has one
-`ACTIVE` form and one `Screen` (the main menu's); make them an enum of screens (each with its form id, `Texts`,
-`Assets`, view and messages) so the mailbox and the frame serve whichever is on top. Order: phase 2's list
-(shells first: the single player screen, then the settings tabs).
-
-Still open in the scaffolding (do these before or with the second screen):
-- Keys and text input (`ee_iced::events` converts only the mouse): Enter/Escape/Tab, text for edit boxes, IME.
-  The main menu passes keys to the toolkit's (undrawn) form, so its keyboard focus and hot keys still work but
-  are not shown.
-- The button click sound (`dbuicontrols` `mButtonDownSound`, `sounds\button3.wav`) and the toolkit's keyboard
-  focus line (`mFocusedLine*`).
-- A theme record from data (now the main menu's textures, margins and colours are constants in
-  `main_menu.rs`); a CJK fallback font for ko, zh-CN, zh-TW.
-- `Data/Textures` only: the 4x textures setting is not honoured yet.
-- macOS/Linux: not run yet (`posix_game.py --exercise menu` with `--config`-equivalent `EE_CONFIG`).
+- **All 29 screens** are implemented in `crates/ee_game/src/iced_ui/` behind per-screen `ui_iced.*` switches in
+  `config.yaml` (all off by default until promoted in Phase 3).
+- **Scaffolding complete:** keyboard, text input, IME composition, clipboard, button click sound, focus rings,
+  4x textures (`downsample_2x` for MIP drops), serif + CJK fallback fonts, multi-layer screen stack (HUD under
+  dialogs, pass-through world clicks on HUD/editor), and `SkinnedPanel` exact unrounded edge/corner scaling.
+- **Module structure:** `crates/ee_game/src/iced_ui/mod.rs` restructured from 4,346 lines to ~820 lines by
+  splitting the runtime (`runtime.rs`), thread mailbox (`mailbox.rs`), unit tests (`mod_tests.rs`), and per-domain
+  live toolkit adapters (`bridge/{mod,menus,hud,editor,setup,dialogs}.rs`).
+- **Unit-test matrix (28/28 screen test modules):** every screen module has Level 1–3 tests including toolkit
+  event-factory / dispatch checks (`event_for_control` / `control_event_for` / `is_*_event` / action dispatch),
+  headless `iced_test::Simulator` interaction, `800×600` AND `1920×1080` layout bounds tests, and `iced_tiny_skia`
+  pixel goldens.
+- **Owner decisions recorded:**
+  - WON/LAN lobby layouts live in pure Rust (`iced_ui/won/layout.rs`) rather than parsing legacy `.cfg` files at
+    runtime.
+  - The wide-window scenario editor keeps its right-anchored minimap; parity gating runs deterministically at
+    `1024×768` (4:3).
+- **Auditable parity gate reports** (`tools/iced_compare.py --all-switches --tolerance 8 --max-diff 2.0` at
+  `1024×768`, 0 state mismatches across all gameplay milestones):
+  - [`docs/progress/iced-reports/tour/report.md`](iced-reports/tour/report.md) — **1/8 PASS** (`gameplay` 0.64%).
+  - [`docs/progress/iced-reports/iced/report.md`](iced-reports/iced/report.md) — **11/31 PASS** (`hud` 0.64%,
+    `save-game` 0.96%, `scenario-picker` 1.17%, `load-game` 1.18%, `game-tools` 1.59%, `civ-choice` 1.60%,
+    `editor-triggers-tab` 1.67%, `splash` 1.71%, `editor` 1.75%, `editor-map-tab` 1.75%, `hud-selected` 1.81%).
+  - [`docs/progress/iced-reports/won/report.md`](iced-reports/won/report.md) — **4/9 PASS** (`host-lan-screen`
+    1.12%, `joiner-lan-screen` 1.15%, `joiner-lan-list` 1.29%, `host-create-dialog` 1.85%).
+- See [iced-followup.md](iced-followup.md) for the full Phase 2 Review breakdown and Phase 3 hand-off.

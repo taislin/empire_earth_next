@@ -46,7 +46,7 @@ fn post(act: Act) {
     if done {
         gc::msg_direct::ui_post_event(item);
     } else {
-        gc::h(gc::O::EntryPostAction, item, &[]);
+        gc::post_action(item);
     }
     crate::screens::obj_direct::ref_release(item);
 }
@@ -91,7 +91,7 @@ pub unsafe fn ee_sim_driver_sed_action(action: *mut c_void, state: *mut c_void) 
         }
         Act::Marker { left, rounds } => {
             if marker_step(left) {
-                gc::h(gc::O::EntryPostAction, action as usize, &[]);
+                gc::post_action(action as usize);
                 return;
             }
             let rounds = *rounds;

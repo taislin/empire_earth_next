@@ -2054,17 +2054,6 @@ pub fn ee_units_player_groups_new() -> *mut EeUnitsPlayerGroups {
     Box::into_raw(Box::default())
 }
 
-/// Frees a player's lists (its destructor; the groups were released before).
-///
-/// # Safety
-/// `p` came from [`ee_units_player_groups_new`] (or is null) and is not used afterwards.
-pub unsafe fn ee_units_player_groups_free(p: *mut EeUnitsPlayerGroups) {
-    if !p.is_null() {
-        // SAFETY: the caller's contract
-        drop(unsafe { Box::from_raw(p) });
-    }
-}
-
 /// List `list`'s length.
 pub fn ee_units_player_groups_len(p: &EeUnitsPlayerGroups, list: u32) -> u32 {
     p.get(list).len() as u32

@@ -102,14 +102,11 @@ pub fn ends_in_extension(file: &EeUString, extension: &EeUString) -> bool {
 ///
 /// # Safety
 /// `file` is a C string.
-pub unsafe fn ee_gamecpp_is_scenario_file(file: *const c_char) -> bool {
-    let file_bytes = if file.is_null() { &[][..] } else { CStr::from_ptr(file).to_bytes() };
+pub fn ee_gamecpp_is_scenario_file(file: *const c_char) -> bool {
+    let file_bytes = super::cstr_bytes(file);
     let mut f = EeUString::from_bytes(file_bytes);
-    // SAFETY: gScenarioExtension, a live UString (its record's pointer)
-    let ext_bytes = unsafe {
-        (*(std::ptr::addr_of!(super::global_objects::gScenarioExtension) as *const ee_base::ustring::EeUStringObj))
-            .bytes()
-    };
+    let ext_bytes =
+        super::wstr::narrow::obj(std::ptr::addr_of!(super::global_objects::gScenarioExtension) as usize).bytes();
     let mut e = EeUString::from_bytes(ext_bytes);
     let same = ends_in_extension(&f, &e);
     f.free_buffer();

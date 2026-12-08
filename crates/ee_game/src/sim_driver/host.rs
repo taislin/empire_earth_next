@@ -4,7 +4,6 @@
 
 #[cfg(not(test))]
 use std::ffi::c_void;
-use std::ffi::CString;
 
 /// The physics' clock and state (`gPhysics`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -111,10 +110,6 @@ pub trait Game: Send + Sync {
     fn quit(&self, code: i32) -> !;
     fn wonders(&self, player: u64) -> i32;
     fn unit_value(&self, player: u64, technology: i32, unit_type: u32) -> i32;
-}
-
-fn c(text: &str) -> CString {
-    CString::new(text.replace('\0', "")).expect("no NUL")
 }
 
 /// The game as a [`Game`] (each call takes the locks it needs).
@@ -226,7 +221,7 @@ impl Game for CppGame {
         super::sim_host::rules_problems()
     }
     fn engine_choice(&self, name: &str) -> i32 {
-        unsafe { crate::cp_engine::ee_cp_engine_choice_by_name(c(name).as_ptr()) as i32 }
+        crate::cp_engine::choice_by_name(name.as_bytes()) as i32
     }
     fn engine_ids(&self) -> Vec<String> {
         super::sim_host::engine_ids()

@@ -266,8 +266,7 @@ fn world_read<R>(f: impl FnOnce(&WorldRead) -> R) -> R {
 }
 
 fn with_next_mut<R>(me: CpHandle, f: impl FnOnce(&mut NextState) -> R) -> R {
-    // SAFETY: live computer player state on simulation thread; short borrow not held across Lua calls
-    f(unsafe { &mut *state_of(me) })
+    f(crate::world::unit_arrays::mut_at(state_of(me) as usize))
 }
 
 fn with_g<R>(me: CpHandle, f: impl FnOnce(&G<'_>) -> R) -> Option<R> {

@@ -40,7 +40,7 @@ fn tag(name: &[u8; 4]) -> u32 {
     u32::from_le_bytes(*name)
 }
 
-fn bytes<T>(value: &T) -> &[u8] {
+pub(super) fn bytes<T>(value: &T) -> &[u8] {
     // SAFETY: a plain record of 4-byte fields (no padding): its bytes
     unsafe { std::slice::from_raw_parts((value as *const T).cast::<u8>(), std::mem::size_of::<T>()) }
 }

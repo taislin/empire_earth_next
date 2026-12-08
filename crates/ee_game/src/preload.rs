@@ -10,9 +10,7 @@ use std::ptr::null_mut;
 use std::sync::Mutex;
 
 use ee_base::ts::{
-    ee_ts_event_clear, ee_ts_event_free, ee_ts_event_new, ee_ts_event_set, ee_ts_event_wait, ee_ts_thread_free,
-    ee_ts_thread_post, ee_ts_thread_receive, ee_ts_thread_set_name, ee_ts_thread_set_priority, EeTsThread, PlatHost,
-    SCHEDULER,
+    ee_ts_event_free, ee_ts_thread_free, ee_ts_thread_set_priority, EeTsEvent, EeTsThread, PlatHost, SCHEDULER,
 };
 use ee_base::util::fp;
 
@@ -31,13 +29,16 @@ pub struct EePreloadFields {
 
 /// The pre-loader's members.
 fn fields<'a>(p: P) -> &'a mut EePreloadFields {
-    // SAFETY: `p` is the live `EEDataPreLoading` (its record at its address)
-    unsafe { &mut *(p as *mut EePreloadFields) }
+    crate::gamecpp::records::at_head_mut(p, 0)
 }
 
 /// The pre-loader's thread.
 fn thread(p: P) -> *const EeTsThread {
     fields(p).mThread.cast()
+}
+
+fn thread_ref<'a>(p: P) -> &'a EeTsThread {
+    crate::gamecpp::records::at_head_mut(fields(p).mThread as usize, 0)
 }
 
 /// The event `which`: 0 `mThreadCreated`, 1 `mThreadDone`, 2 `mMessageQueueDone`.
@@ -50,10 +51,13 @@ fn event<'a>(p: P, which: i64) -> &'a mut *mut EeCxxTsEvent {
     }
 }
 
+fn event_ref<'a>(p: P, which: i64) -> &'a EeTsEvent {
+    crate::gamecpp::records::at_head_mut(*event(p, which) as usize, 0)
+}
+
 /// `TSEvent::Set` of the event `which`.
 fn event_set(p: P, which: i64) {
-    // SAFETY: the pre-loader's live event (made by its constructor)
-    unsafe { ee_ts_event_set((*event(p, which)).cast()) };
+    event_ref(p, which).set(&PlatHost);
 }
 
 /// `kTSWaitInfinite` (`PLAT_WAIT_INFINITE`)
@@ -212,10 +216,7 @@ fn load_game(p: P, skip_game_media: bool, clear_world: bool) {
         if clear_world {
             // `gGraphics->PostReleaseScene()`
             #[cfg(not(test))]
-            // SAFETY: gGraphics, set for the game's whole run
-            unsafe {
-                crate::rts::graphics::post(globals::get!(gGraphics), 0x504, 0, 0);
-            }
+            crate::gamecpp::scenario_host::graphics_post(0x504, 0);
             crate::gamecpp::render_to::ee_gamecpp_gfx_post_50a_and_wait(globals::get!(gGraphics));
             crate::sim_driver::sim_host::world_lock(crate::sim_driver::host::EE_SIM_DRIVER_WRITE_LOCK);
             crate::gamecpp::world::clear_g_world();
@@ -250,7 +251,7 @@ fn load_game(p: P, skip_game_media: bool, clear_world: bool) {
             0xfe
         };
         let player = crate::gamecpp::gameops_direct::world_current_player(0, &[], &[]) as usize;
-        let id = crate::gamecpp::h(crate::gamecpp::O::RoPlayerId, player, &[]);
+        let id = crate::gamecpp::player_id(player);
         let values = [slot, id, 0].map(crate::gamecpp::mrecord::EeGamecppMrValue::integer);
         let response = crate::gamecpp::mrecord::new_record(
             ee_sim::message_ids::EEMessageID::kMessageStartLoadingResponse as u8,
@@ -306,12 +307,11 @@ fn queue_message(p: P, message: u32, parameter1: usize, parameter2: usize) {
 
 /// One `Receive` of the thread: its result, the message and the two parameters.
 fn receive(p: P) -> (i64, u32, usize, usize) {
-    let mut message: u32 = 0;
-    let mut parameter1: *mut c_void = null_mut();
-    let mut parameter2: *mut c_void = null_mut();
-    // SAFETY: the pre-loader's live thread; the three outs are locals
-    let result = unsafe { ee_ts_thread_receive(thread(p), &mut message, &mut parameter1, &mut parameter2) } as i64;
-    (result, message, parameter1 as usize, parameter2 as usize)
+    let (result, taken) = thread_ref(p).receive(&PlatHost, &SCHEDULER);
+    match taken {
+        Some(m) => (result as i64, m.message, m.parameter1 as usize, m.parameter2 as usize),
+        None => (result as i64, 0, 0, 0),
+    }
 }
 
 /// `Main`: the thread drains its messages (queueing or handling each, 1 ms apart) until told to quit.
@@ -356,33 +356,32 @@ pub fn ee_preload_start_queueing() {
 pub fn ee_preload_construct(p: *mut c_void, priority: i32) {
     let p = p as P;
     let verify = |ok: bool, line: i64| crate::gamecpp::gameops_direct::verify(0, &[i64::from(ok), line], &[]);
-    // SAFETY: the event and thread slots in the live pre-loader; the thread runs `ee_preload_main` over it,
-    // and `gDataPreLoadingThreadName` holds the constructed UString's handle
-    unsafe {
-        for (which, line) in [(0, 55), (1, 56), (2, 57)] {
-            // `TSScheduler::CreateEvent(event) == keseOK`
-            let made = ee_ts_event_new(core::ptr::from_mut(event(p, which)).cast(), true);
-            verify(made == 0, line);
-        }
-        ee_preload_reset();
-        // `TSScheduler::CreateThread(mThread, EEDataPreLoading::Main, this) == keseOK`
-        let made = SCHEDULER.create_rust_thread_into(
-            &PlatHost,
-            &mut *core::ptr::from_mut(&mut fields(p).mThread).cast(),
-            ee_preload_main,
-            p as *mut c_void,
-            0,
-            false,
-        );
-        let prio_ok = ee_ts_thread_set_priority(thread(p), priority) == 0;
-        verify(made == 0, 65);
-        verify(prio_ok, 66);
-        ee_ts_event_wait((*event(p, 0)).cast(), WAIT_INFINITE);
-        // `mThread->SetName(gDataPreLoadingThreadName)` (a UString global: its handle)
-        let name = &*(core::ptr::addr_of!(crate::gamecpp::global_objects::gDataPreLoadingThreadName)
-            as *const ee_base::ustring::EeUStringObj);
-        ee_ts_thread_set_name(thread(p), name.string());
+    for (which, line) in [(0, 55), (1, 56), (2, 57)] {
+        // `TSScheduler::CreateEvent(event) == keseOK`
+        let made = match EeTsEvent::create(&PlatHost, true) {
+            Ok(ev) => {
+                *event(p, which) = Box::into_raw(ev).cast();
+                0
+            }
+            Err(code) => code,
+        };
+        verify(made == 0, line);
     }
+    ee_preload_reset();
+    // `TSScheduler::CreateThread(mThread, EEDataPreLoading::Main, this) == keseOK`
+    let thread_slot: &mut *mut EeTsThread =
+        crate::gamecpp::records::at_head_mut(core::ptr::from_mut(&mut fields(p).mThread) as usize, 0);
+    let made = SCHEDULER.create_rust_thread_into(&PlatHost, thread_slot, ee_preload_main, p as *mut c_void, 0, false);
+    let prio_ok = thread_ref(p).set_priority(&PlatHost, priority) == 0;
+    verify(made == 0, 65);
+    verify(prio_ok, 66);
+    event_ref(p, 0).wait(&PlatHost, WAIT_INFINITE);
+    // `mThread->SetName(gDataPreLoadingThreadName)` (a UString global: its handle)
+    let name: &ee_base::ustring::EeUStringObj = crate::gamecpp::records::at_head_mut(
+        core::ptr::addr_of!(crate::gamecpp::global_objects::gDataPreLoadingThreadName) as usize,
+        0,
+    );
+    thread_ref(p).set_name(name.bytes());
 }
 
 /// The destructor's body: the events destroyed, the queue reset, the thread destroyed.
@@ -408,15 +407,13 @@ pub fn ee_preload_reset() {
 /// `WaitForMessageQueue`: waits until the thread has handled every message posted so far -> the post's result.
 pub fn ee_preload_wait_for_queue(p: *mut c_void) -> i64 {
     let p = p as P;
-    // SAFETY: the pre-loader's live thread and event
-    unsafe {
-        let result = ee_ts_thread_post(thread(p), MESSAGE_QUEUE_DONE, null_mut(), null_mut(), true) as i64;
-        if result == 0 {
-            ee_ts_event_wait((*event(p, 2)).cast(), WAIT_INFINITE);
-            ee_ts_event_clear((*event(p, 2)).cast());
-        }
-        result
+    let result = thread_ref(p).post(&PlatHost, MESSAGE_QUEUE_DONE, null_mut(), null_mut(), true) as i64;
+    if result == 0 {
+        let ev = event_ref(p, 2);
+        ev.wait(&PlatHost, WAIT_INFINITE);
+        ev.clear(&PlatHost);
     }
+    result
 }
 
 #[cfg(test)]

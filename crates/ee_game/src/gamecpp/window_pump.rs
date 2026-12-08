@@ -16,9 +16,6 @@ use std::sync::OnceLock;
 use ee_base::plat_ui::event::PLAT_EVENT_WAKE;
 use ee_base::plat_ui::event::{PlatInputEvent, PLAT_EVENT_TEXT};
 
-#[cfg(not(test))]
-use super::{h, pa, O, P};
-
 /// cbindgen:ignore
 #[cfg(not(test))]
 mod sys {
@@ -28,27 +25,26 @@ mod sys {
     pub(crate) use ee_base::plat_sdl::exports::PlatWindowSetNativeMessageHook;
 }
 
-/// The text of a text event (its NUL-ended bytes), empty for the others: what the log line shows.
-fn event_text(event: &PlatInputEvent) -> String {
-    if event.event_type != PLAT_EVENT_TEXT {
-        return String::new();
-    }
-    // SAFETY: a text event's data is the text
-    let bytes = unsafe { &event.data.text.text };
-    let n = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
-    String::from_utf8_lossy(&bytes[..n]).into_owned()
-}
-
 /// The log line of an event (the C++'s `"EE-WINDOW-EVENT %u (key %u/%u, text '%s') ui %d window %lux%lu\n"`).
 pub fn log_line(event: &PlatInputEvent, ui: bool, width: u64, height: u64) -> String {
-    // SAFETY: the key fields are read whatever the event (as the C++ read the union)
-    let key = unsafe { event.data.key };
+    // SAFETY: reading union fields of `PlatInputEvent` (as the C++ did)
+    let (key, text) = unsafe {
+        let key = event.data.key;
+        let text = if event.event_type == PLAT_EVENT_TEXT {
+            let bytes = &event.data.text.text;
+            let n = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
+            String::from_utf8_lossy(&bytes[..n]).into_owned()
+        } else {
+            String::new()
+        };
+        (key, text)
+    };
     format!(
         "EE-WINDOW-EVENT {} (key {}/{}, text '{}') ui {} window {}x{}\n",
         event.event_type,
         key.scan_code,
         key.virtual_key,
-        event_text(event),
+        text,
         i32::from(ui),
         width,
         height
@@ -60,35 +56,44 @@ pub fn log_line(event: &PlatInputEvent, ui: bool, width: u64, height: u64) -> St
 pub fn pump() -> bool {
     crate::iced_ui::pump_begin();
     let mut event = PlatInputEvent::zeroed();
-    // SAFETY: a zeroed event to fill
-    if unsafe { sys::PlatWindowPollEvent(&mut event) } == 0 {
-        return false;
-    }
-    if event.event_type == PLAT_EVENT_WAKE {
-        return true;
-    }
-    static LOG: OnceLock<bool> = OnceLock::new();
-    if *LOG.get_or_init(|| std::env::var_os("EE_WINDOW_EVENT_LOG").is_some()) {
-        let ui = super::globals::have!(gUserInterface);
-        let width = h(O::C12GameWindowSize, 0, &[0]) as u64;
-        let height = h(O::C12GameWindowSize, 0, &[1]) as u64;
-        let line = std::ffi::CString::new(log_line(&event, ui, width, height).replace('\0', "")).unwrap_or_default();
-        h(O::DuDebugOut, 0, &[pa(line.as_ptr() as P)]);
-    }
-    // SAFETY: the event's fields as ISHandleEvent and EEUserInterface::HandleEvent read them
-    let (key, mouse, text) = unsafe { (event.data.key, event.data.mouse, event.data.text) };
-    if crate::iced_ui::offer(event.event_type, mouse.button, mouse.wheel) {
-        return true; // an iced screen's (its buttons and wheel; the pointer's moves stay the game's)
-    }
-    ee_base::input::ffi::ee_input_handle_event(
-        event.event_type,
-        key.scan_code,
-        mouse.delta_x,
-        mouse.delta_y,
-        mouse.button,
-        mouse.wheel,
-    );
+    // SAFETY: `event` is initialized by `PlatWindowPollEvent`; `gGameWindow` and UI event handling are live
     unsafe {
+        if sys::PlatWindowPollEvent(&mut event) == 0 {
+            return false;
+        }
+        if event.event_type == PLAT_EVENT_WAKE {
+            return true;
+        }
+        static LOG: OnceLock<bool> = OnceLock::new();
+        if *LOG.get_or_init(|| std::env::var_os("EE_WINDOW_EVENT_LOG").is_some()) {
+            let ui = super::globals::have!(gUserInterface);
+            let w = super::globals::get!(gGameWindow);
+            let (width, height) = if w.is_null() {
+                (0u64, 0u64)
+            } else {
+                let gw = ee_render::ge::cppobj::plain::<ee_render::ge::smallobj::EeGeWin>(w as usize);
+                (
+                    ee_render::ge::smallobj::ee_ge_win_size(gw, false) as u64,
+                    ee_render::ge::smallobj::ee_ge_win_size(gw, true) as u64,
+                )
+            };
+            let line = log_line(&event, ui, width, height).replace('\0', "");
+            ee_base::error::debug_out(line.as_bytes());
+        }
+        let (key, mouse, text) = (event.data.key, event.data.mouse, event.data.text);
+        if crate::iced_ui::offer(event.event_type, &key, &mouse, &text) {
+            // an iced screen's (its buttons and wheel, and keys while one of its text inputs has the focus; the
+            // pointer's moves stay the game's)
+            return true;
+        }
+        ee_base::input::ffi::ee_input_handle_event(
+            event.event_type,
+            key.scan_code,
+            mouse.delta_x,
+            mouse.delta_y,
+            mouse.button,
+            mouse.wheel,
+        );
         crate::screens::ui_thread_ffi::ee_screens_ui_event(
             event.event_type,
             key.virtual_key,
@@ -105,7 +110,7 @@ pub fn pump() -> bool {
 #[cfg(all(windows, not(test)))]
 unsafe fn native_hook(window: *mut c_void, message: u32, _: u64, _: i64) -> c_int {
     // the WON front end's pointer (gamecpp globals.rs)
-    let won = super::globals::get!(gWonNet) as P;
+    let won = super::globals::get!(gWonNet) as super::P;
     match message {
         0x433 => {
             windows_sys::Win32::UI::WindowsAndMessaging::PostMessageA(window, 0x434, 0, 0);
@@ -139,8 +144,7 @@ unsafe fn native_hook(window: *mut c_void, message: u32, _: u64, _: i64) -> c_in
 /// EERun's set-up: the pump on this (the window's) thread, and on Windows the native message hook.
 #[cfg(not(test))]
 pub fn install() {
-    // SAFETY: the platform's id of this thread
-    ee_base::ts::ee_ts_set_event_pump(Some(pump), unsafe { ee_base::plat_sys::thread::imp::PlatCurrentThreadId() });
+    ee_base::ts::ee_ts_set_event_pump(Some(pump), super::current_thread_id());
     #[cfg(windows)]
     sys::PlatWindowSetNativeMessageHook(Some(native_hook));
 }

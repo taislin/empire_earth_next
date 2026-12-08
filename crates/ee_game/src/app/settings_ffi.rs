@@ -53,5 +53,5 @@ impl Config for PlatConfig {
 /// # Safety
 /// `out` is a live record.
 pub unsafe fn ee_app_settings_default(out: *mut EeAppSettingsFields) {
-    unsafe { *out = EeAppSettingsFields::default() };
+    *out = EeAppSettingsFields::default();
 }

@@ -169,13 +169,7 @@ fn buttons_and_list_rows_click_and_probe_matches() {
 // ---- Level 3: Pixels
 
 fn check(ui: &mut Simulator<'_, Message, Theme, Cpu>, name: &str) -> String {
-    let path = format!("{}/snapshots/{name}", env!("CARGO_MANIFEST_DIR"));
-    let snapshot = ui.snapshot(&Theme::Dark).expect("a snapshot");
-    assert!(
-        snapshot.matches_hash(&path).expect("the golden"),
-        "{name}: the pixels changed (snapshots/{name}-tiny-skia.sha256)"
-    );
-    std::fs::read_to_string(format!("{path}-tiny-skia.sha256")).expect("the golden")
+    crate::iced_ui::golden::check(ui, name)
 }
 
 #[test]
@@ -196,4 +190,10 @@ fn pixels_populated_and_empty() {
         check(&mut ui, "save_game_empty")
     };
     assert_ne!(populated, empty);
+}
+
+#[test]
+fn layout_fits_viewport_at_800x600_and_1920x1080() {
+    let dlg = SaveGameDialog::new(Assets::synthetic(), sample_snapshot(false));
+    crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080("save_game", |size| dlg.view::<Cpu>(size));
 }

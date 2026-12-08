@@ -8,15 +8,17 @@ use std::ffi::{CStr, CString};
 /// The data root's text (`PlatPathGetDataRoot`) and whether it holds the game's data (a `Data\Db` folder).
 fn data_present() -> (bool, String) {
     let mut root = [0u8; 260];
-    // SAFETY: a PLAT_MAX_PATH buffer
-    if unsafe { sys::PlatPathGetDataRoot(root.as_mut_ptr().cast(), root.len() as u32) } == 0 {
-        return (false, String::new());
+    // SAFETY: a PLAT_MAX_PATH buffer and NUL-ended path
+    #[allow(unused_unsafe)]
+    unsafe {
+        if sys::PlatPathGetDataRoot(root.as_mut_ptr().cast(), root.len() as u32) == 0 {
+            return (false, String::new());
+        }
+        let root = CStr::from_bytes_until_nul(&root).map(|c| c.to_string_lossy().into_owned()).unwrap_or_default();
+        let db = CString::new(format!("{root}Data\\Db")).unwrap_or_default();
+        let attributes = sys::PlatPathGetAttributes(db.as_ptr());
+        (attributes != 0xFFFF_FFFF && attributes & 0x10 != 0, root)
     }
-    let root = CStr::from_bytes_until_nul(&root).map(|c| c.to_string_lossy().into_owned()).unwrap_or_default();
-    let db = CString::new(format!("{root}Data\\Db")).unwrap_or_default();
-    // SAFETY: a NUL-ended path
-    let attributes = unsafe { sys::PlatPathGetAttributes(db.as_ptr()) };
-    (attributes != 0xFFFF_FFFF && attributes & 0x10 != 0, root)
 }
 
 /// cbindgen:ignore
@@ -24,7 +26,6 @@ fn data_present() -> (bool, String) {
 mod sys {
 
     // the platform's (ee_base) and the renderer's (ee_render gx ffi.rs) C entry points
-    pub(crate) use ee_base::plat_core::message::PlatMessageShow;
     pub(crate) use ee_base::plat_core::path::PlatPathEnterDataRoot;
     pub(crate) use ee_base::plat_core::path::PlatPathGetDataRoot;
     pub(crate) use ee_base::plat_core::time::PlatSleep;
@@ -52,16 +53,15 @@ mod sys {
 mod sys {
     use std::ffi::{c_char, c_int};
 
-    pub unsafe fn PlatPathGetAttributes(_: *const c_char) -> u32 {
+    pub fn PlatPathGetAttributes(_: *const c_char) -> u32 {
         0xFFFF_FFFF
     }
-    pub unsafe fn PlatPathGetDataRoot(_: *mut c_char, _: u32) -> u32 {
+    pub fn PlatPathGetDataRoot(_: *mut c_char, _: u32) -> u32 {
         0
     }
     pub fn PlatPathEnterDataRoot() -> c_int {
         0
     }
-    pub unsafe fn PlatMessageShow(_: *const c_char, _: *const c_char, _: u32) {}
 }
 
 /// The message box's error text when the data root has no game data.
@@ -77,8 +77,7 @@ pub fn missing_data_text(root: &str) -> String {
 fn message(text: &str) {
     let title = c"Empire Earth";
     let text = CString::new(text.replace('\0', "")).unwrap_or_default();
-    // SAFETY: two NUL-ended texts; PLAT_MESSAGE_ERROR
-    unsafe { sys::PlatMessageShow(title.as_ptr(), text.as_ptr(), 0x10) };
+    super::plat_message_show(title.as_ptr(), text.as_ptr(), 0x10);
 }
 
 /// EE-SIM's arguments: the count to skip before EESimMain's (1 for `--sim`, 0 for an executable named `ee-sim*`),
@@ -173,12 +172,9 @@ fn smoke_test() -> i32 {
 
     const GXSCAPS_OFFSCREENPLAIN: u32 = 0x40;
     const GXSCL_NORMAL: u32 = 0x08;
-    let last_error = || {
-        // SAFETY: the window system's last error text
-        unsafe { CStr::from_ptr(plat::PlatWindowLastError()) }.to_string_lossy().into_owned()
-    };
     // SAFETY: the platform's window and renderer C entry points, in the order the C++ called them
     unsafe {
+        let last_error = || CStr::from_ptr(plat::PlatWindowLastError()).to_string_lossy().into_owned();
         let (present, root) = data_present();
         plat::PlatWindowSetAppName(c"Empire Earth Expansion".as_ptr(), 0);
         if plat::PlatWindowSystemStart() == 0 {

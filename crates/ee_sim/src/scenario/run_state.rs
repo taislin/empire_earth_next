@@ -146,8 +146,7 @@ impl EeScenarioRun {
 
 impl Drop for EeScenarioRun {
     fn drop(&mut self) {
-        // SAFETY: `self.text` is owned by `self` and dropped once.
-        unsafe { self.text.free() };
+        crate::scenario::elements::free_wide(&mut self.text);
     }
 }
 

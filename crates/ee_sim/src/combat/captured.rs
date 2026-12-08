@@ -9,15 +9,10 @@ use crate::combat::*;
 /// The raw bytes of a plain-data slice (all 4-byte fields, no padding).
 fn slice_bytes<T>(values: &[T]) -> &[u8] {
     let len = std::mem::size_of_val(values);
-    if len == 0 {
-        &[]
-    } else {
-        // SAFETY: `values` is a valid slice of plain 4-byte-field records
-        unsafe { std::slice::from_raw_parts(values.as_ptr().cast(), len) }
-    }
+    crate::world::unit_arrays::slice_at(values.as_ptr() as usize, len)
 }
 
-fn bytes_of<T>(value: &T) -> &[u8] {
+pub(crate) fn bytes_of<T>(value: &T) -> &[u8] {
     slice_bytes(std::slice::from_ref(value))
 }
 

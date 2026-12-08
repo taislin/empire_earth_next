@@ -127,74 +127,69 @@ pub fn resource_weight(x: i32, y: i32) -> i64 {
 /// A host question Rust answers (None: the C++'s).
 pub(crate) fn answer(op: i32, io: &mut EeAStarCmIo) -> Option<i64> {
     let (x, y) = (io.i[0] as i32, io.i[1] as i32);
-    // SAFETY: the ops' handles are live areas of the manager or the players
-    unsafe {
-        Some(match op {
-            cm_io::EE_ASTAR_CM_CONTAINS => contains(io.h[0], x, y) as i64,
-            // a town's or herd's owner (cm_restore.rs; the game only: it reads the players)
-            #[cfg(not(test))]
-            cm_io::EE_ASTAR_CM_OWNER => {
-                crate::astar::cm_restore::owner(io.h[0], io);
-                0
-            }
-            cm_io::EE_ASTAR_CM_MAP_SIZE => {
-                let t = token();
-                map(&t).map_or(-1, |m| m.size())
-            }
-            cm_io::EE_ASTAR_CM_SET_AI_VALUE => {
-                // `Tile::ai_value` of the map's tile (none off the map or without a map)
-                crate::world::game_hooks::with_world_mut(|w| {
-                    if let Some(tile) = w.map_mut().and_then(|m| m.tile_mut(x as i64, y as i64)) {
-                        tile.set_ai_value(io.i[2] as i8);
-                    }
-                });
-                0
-            }
-            cm_io::EE_ASTAR_CM_AI_VALUE => {
-                let t = token();
-                tile(&t, x as i64, y as i64).map_or(0, |tl| tl.ai_value() as i64)
-            }
-            crate::astar::cm_query::EE_ASTAR_CM_HAS_TILE => {
-                let t = token();
-                tile(&t, x as i64, y as i64).is_some() as i64
-            }
-            crate::astar::cm_query::EE_ASTAR_CM_FOREST_REMOVE_TILE
-            | crate::astar::cm_repair::EE_ASTAR_CM_AREA_REMOVE_TILE => remove_tile(io.h[0], x, y) as i64,
-            crate::astar::cm_repair::EE_ASTAR_CM_TILE_KIND => tile_kind(x, y) as i64,
-            crate::astar::cm_repair::EE_ASTAR_CM_WALL_ID => wall_id(x, y) as i64,
-            crate::astar::cm_repair::EE_ASTAR_CM_TERRAIN => {
-                let t = token();
-                tile(&t, x as i64, y as i64).map_or(-1, |tl| tl.terrain_type())
-            }
-            crate::astar::cm_repair::EE_ASTAR_CM_AREA_CREATE => {
-                if crate::astar::objects::with_area(io.h[0], |ar, _| ar.area_type) == Some(AREA_HERD) {
-                    // the herd's own (ee_sim::cp town_game.rs; was EEAIContinentSave.cpp's case)
-                    #[cfg(not(test))]
-                    {
-                        let (area, tiles) = (
-                            core::ptr::with_exposed_provenance_mut::<std::ffi::c_void>(io.h[0] as usize),
-                            core::ptr::with_exposed_provenance(io.h[1] as usize),
-                        );
-                        crate::cp::town_game::area_create(area, tiles, io.i[0] as usize);
-                        return Some(0);
-                    }
-                    #[cfg(test)]
-                    return None;
+    Some(match op {
+        cm_io::EE_ASTAR_CM_CONTAINS => contains(io.h[0], x, y) as i64,
+        // a town's or herd's owner (cm_restore.rs; the game only: it reads the players)
+        #[cfg(not(test))]
+        cm_io::EE_ASTAR_CM_OWNER => {
+            crate::astar::cm_restore::owner(io.h[0], io);
+            0
+        }
+        cm_io::EE_ASTAR_CM_MAP_SIZE => {
+            let t = token();
+            map(&t).map_or(-1, |m| m.size())
+        }
+        cm_io::EE_ASTAR_CM_SET_AI_VALUE => {
+            // `Tile::ai_value` of the map's tile (none off the map or without a map)
+            crate::world::game_hooks::with_world_mut(|w| {
+                if let Some(tile) = w.map_mut().and_then(|m| m.tile_mut(x as i64, y as i64)) {
+                    tile.set_ai_value(io.i[2] as i8);
                 }
-                let p = core::ptr::with_exposed_provenance::<EeHullPoint>(io.h[1] as usize);
-                let n = io.i[0] as usize;
-                let points: Vec<EePoint> = if n == 0 || p.is_null() {
-                    Vec::new()
-                } else {
-                    std::slice::from_raw_parts(p, n).iter().map(|q| EePoint { x: q.x as i32, y: q.y as i32 }).collect()
-                };
-                area_create(io.h[0], &points);
-                0
+            });
+            0
+        }
+        cm_io::EE_ASTAR_CM_AI_VALUE => {
+            let t = token();
+            tile(&t, x as i64, y as i64).map_or(0, |tl| tl.ai_value() as i64)
+        }
+        crate::astar::cm_query::EE_ASTAR_CM_HAS_TILE => {
+            let t = token();
+            tile(&t, x as i64, y as i64).is_some() as i64
+        }
+        crate::astar::cm_query::EE_ASTAR_CM_FOREST_REMOVE_TILE
+        | crate::astar::cm_repair::EE_ASTAR_CM_AREA_REMOVE_TILE => remove_tile(io.h[0], x, y) as i64,
+        crate::astar::cm_repair::EE_ASTAR_CM_TILE_KIND => tile_kind(x, y) as i64,
+        crate::astar::cm_repair::EE_ASTAR_CM_WALL_ID => wall_id(x, y) as i64,
+        crate::astar::cm_repair::EE_ASTAR_CM_TERRAIN => {
+            let t = token();
+            tile(&t, x as i64, y as i64).map_or(-1, |tl| tl.terrain_type())
+        }
+        crate::astar::cm_repair::EE_ASTAR_CM_AREA_CREATE => {
+            if crate::astar::objects::with_area(io.h[0], |ar, _| ar.area_type) == Some(AREA_HERD) {
+                // the herd's own (ee_sim::cp town_game.rs; was EEAIContinentSave.cpp's case)
+                #[cfg(not(test))]
+                {
+                    let (area, tiles) = (
+                        core::ptr::with_exposed_provenance_mut::<std::ffi::c_void>(io.h[0] as usize),
+                        core::ptr::with_exposed_provenance(io.h[1] as usize),
+                    );
+                    crate::cp::town_game::area_create(area, tiles, io.i[0] as usize);
+                    return Some(0);
+                }
+                #[cfg(test)]
+                return None;
             }
-            crate::astar::cm_build::EE_ASTAR_CM_RESOURCE_WEIGHT => resource_weight(x, y),
-            _ => return None,
-        })
-    }
+            let points: Vec<EePoint> =
+                crate::world::unit_arrays::slice_at::<EeHullPoint>(io.h[1] as usize, io.i[0] as usize)
+                    .iter()
+                    .map(|q| EePoint { x: q.x as i32, y: q.y as i32 })
+                    .collect();
+            area_create(io.h[0], &points);
+            0
+        }
+        crate::astar::cm_build::EE_ASTAR_CM_RESOURCE_WEIGHT => resource_weight(x, y),
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

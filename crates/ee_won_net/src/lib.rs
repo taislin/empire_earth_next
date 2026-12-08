@@ -23,7 +23,6 @@ pub mod authobj;
 pub mod bigint;
 pub mod blowfish;
 pub mod buffer;
-pub mod cachemap;
 pub mod cdkey;
 pub mod cdkeystore;
 pub mod cert;
@@ -66,11 +65,11 @@ pub mod hostcore;
 pub mod hostnative;
 pub mod hostop;
 pub mod hostsock;
-pub mod http;
-pub mod httpcache;
-pub mod httpcpp;
+/// Thin URL re-export for `ee_won_gui::browserobj` (`http.rs` was deleted in C2.5).
+pub mod http {
+    pub use crate::httpget::{Url, EE_WON_URL_FILE, EE_WON_URL_FTP, EE_WON_URL_HTTP, EE_WON_URL_NONE};
+}
 pub mod httpdoc;
-pub mod httpengine;
 pub mod httpget;
 /// cbindgen:ignore
 pub mod ipaddr;

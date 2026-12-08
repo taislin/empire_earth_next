@@ -145,14 +145,11 @@ impl Cm {
     }
 
     fn rec(&self) -> &EeAStarCmRecord {
-        // SAFETY: the registered record lives for the program; the simulation thread runs the passes and holds no
-        // other reference to it across these brief borrows
-        unsafe { self.0.as_ref() }
+        crate::world::view::Record::<EeAStarCmRecord>::at_offset(self.0.as_ptr() as usize, 0).get()
     }
 
     fn rec_mut(&mut self) -> &mut EeAStarCmRecord {
-        // SAFETY: as `rec`
-        unsafe { self.0.as_mut() }
+        crate::world::unit_arrays::mut_at(self.0.as_ptr() as usize)
     }
 
     fn resize(&mut self, t: EeAStarCmTable, n: usize) {

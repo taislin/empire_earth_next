@@ -102,13 +102,7 @@ fn moved(position: Point) -> Event {
 }
 
 fn check(ui: &mut Simulator<'_, Msg, Theme, Cpu>, name: &str) -> String {
-    let path = format!("{}/snapshots/{name}", env!("CARGO_MANIFEST_DIR"));
-    let snapshot = ui.snapshot(&Theme::Dark).expect("a snapshot");
-    assert!(
-        snapshot.matches_hash(&path).expect("the golden"),
-        "{name}: the pixels changed (snapshots/{name}-tiny-skia.sha256)"
-    );
-    std::fs::read_to_string(format!("{path}-tiny-skia.sha256")).expect("the golden")
+    crate::golden::check(ui, name)
 }
 
 #[test]
@@ -250,4 +244,60 @@ fn combo_opens_selects_probes_and_renders() {
     ui.simulate([moved(item1), press(), release()]);
     let msgs: Vec<Msg> = ui.into_messages().collect();
     assert!(msgs.contains(&Msg::Select(1)), "expected Select(1): {msgs:?}");
+}
+
+#[test]
+fn panel_clip_to_matches_toolkit_edge_cropping() {
+    // Build a 64x64 texture where each edge column x=57..64 has a distinct R value (30..=210 step 30).
+    let mut pixels = Vec::with_capacity(64 * 64 * 4);
+    for _y in 0..64u32 {
+        for x in 0..64u32 {
+            let color = if x >= 57 { [((x - 56) * 30) as u8, 128, 64, 255] } else { [0, 0, 0, 0] };
+            pixels.extend_from_slice(&color);
+        }
+    }
+    let skin = PanelSkin::cut(&Rgba { width: 64, height: 64, pixels });
+    let (w, h) = (100u32, 80u32);
+    let size = Size::new(w as f32, h as f32);
+    // Clip 2px off left, top, and right (matching diplomacy's 2px form-clip overhang), 0px off bottom.
+    let clip = Rectangle { x: 2.0, y: 2.0, width: 96.0, height: 78.0 };
+    let mut renderer = Cpu::new(Font::DEFAULT, Pixels(16.0));
+    let element: Element<'_, Msg, Theme, Cpu> = SkinnedPanel::new(skin, 0.0, false, 1.0, 1.0).clip_to(clip).into();
+    let cache = iced_runtime::user_interface::Cache::default();
+    let mut ui = iced_runtime::UserInterface::build(element, size, cache, &mut renderer);
+    let style = renderer::Style { text_color: Color::WHITE };
+    ui.draw(&mut renderer, &Theme::Dark, &style, mouse::Cursor::Unavailable);
+    let mut pixmap = tiny_skia::Pixmap::new(w, h).expect("pixmap");
+    let mut mask = tiny_skia::Mask::new(w, h).expect("mask");
+    let viewport = iced_graphics::Viewport::with_physical_size(Size::new(w, h), 1.0);
+    renderer.draw(&mut pixmap.as_mut(), &mut mask, &viewport, &[Rectangle::with_size(size)], Color::TRANSPARENT);
+    let px = |x: u32, y: u32| -> [u8; 4] {
+        // `iced_tiny_skia` writes BGRA into `tiny_skia::Pixmap`.
+        let p = pixmap.pixel(x, y).expect("in pixmap");
+        [p.blue(), p.green(), p.red(), p.alpha()]
+    };
+
+    // Cropped outer pixels on left (x=0,1), top (y=0,1), right (x=98,99) must remain background (alpha=0 or dark).
+    for x in [0u32, 1, 98, 99] {
+        assert_ne!(px(x, 40)[1], 128, "cropped column x={x} should not draw edge");
+    }
+    for y in [0u32, 1] {
+        assert_ne!(px(50, y)[1], 128, "cropped row y={y} should not draw edge");
+    }
+
+    // Left edge (x=2..7): drops outer texels 57,58 -> shows 59..=63 (R = 90, 120, 150, 180, 210).
+    let left_r: Vec<u8> = (2..7).map(|x| px(x, 40)[0]).collect();
+    assert_eq!(left_r, vec![90, 120, 150, 180, 210], "left edge cropped texels");
+
+    // Top edge (y=2..7): drops outer texels 63,62 -> shows 61..=57 (R = 150, 120, 90, 60, 30).
+    let top_r: Vec<u8> = (2..7).map(|y| px(50, y)[0]).collect();
+    assert_eq!(top_r, vec![150, 120, 90, 60, 30], "top edge cropped texels");
+
+    // Right edge (x=93..98): FRAME_FLIP_H shifts inward by 2px -> shows 61..=57 (R = 150, 120, 90, 60, 30).
+    let right_r: Vec<u8> = (93..98).map(|x| px(x, 40)[0]).collect();
+    assert_eq!(right_r, vec![150, 120, 90, 60, 30], "right edge flipped+cropped texels");
+
+    // Bottom edge (y=73..80): uncropped -> shows all 7 texels 57..=63 (R = 30..=210).
+    let bottom_r: Vec<u8> = (73..80).map(|y| px(50, y)[0]).collect();
+    assert_eq!(bottom_r, vec![30, 60, 90, 120, 150, 180, 210], "bottom edge uncropped texels");
 }

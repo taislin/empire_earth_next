@@ -161,6 +161,12 @@ pub struct Assets {
 }
 
 impl Assets {
+    /// The pictures the overlay uploads before the screen's first frame (the full-screen background: iced_wgpu
+    /// would upload it on a worker and draw nothing in its place for a few frames).
+    pub fn preload_images(&self) -> Vec<iced_core::image::Handle> {
+        vec![self.background.clone()]
+    }
+
     #[cfg(test)]
     pub(crate) fn synthetic() -> Assets {
         Assets { background: theme::synthetic_background(90), panel: theme::synthetic_panel_skin() }
@@ -181,6 +187,11 @@ pub struct FilePicker {
 }
 
 impl FilePicker {
+    /// The screen's pictures to upload before its first frame ([`Assets::preload_images`]).
+    pub fn preload_images(&self) -> Vec<iced_core::image::Handle> {
+        self.assets.preload_images()
+    }
+
     pub fn new(kind: FilePickerKind, assets: Assets, snapshot: Snapshot) -> Self {
         FilePicker { kind, assets, snapshot }
     }
@@ -249,7 +260,7 @@ impl FilePicker {
         let title_rect = theme::scale_frac_rect(RECT_TITLE, size);
         let title = container(
             text(self.snapshot.title.clone())
-                .size(36.0 * sy800)
+                .size(41.2 * sy)
                 .font(theme::serif(iced_core::font::Weight::Bold))
                 .color(TITLE_COLOR),
         )
@@ -258,12 +269,12 @@ impl FilePicker {
         layers.push(theme::place(
             title,
             title_rect.x,
-            title_rect.y,
+            title_rect.y + 2.0 * sy,
             Length::Fixed(title_rect.width),
             Length::Fixed(title_rect.height),
         ));
 
-        // List label (`sp_load_file_list_label` / `sl_load_file_label`)
+        // List label (`sp_load_file_list_label` / `sl_load_file_label`, `tahoma_16_bold` scaled from 800 x 600)
         let label_rect = theme::scale_frac_rect(RECT_LIST_LABEL, size);
         let list_label = text(self.snapshot.list_label.clone())
             .size(16.0 * sy800)
@@ -277,25 +288,29 @@ impl FilePicker {
             Length::Fixed(label_rect.height),
         ));
 
-        // Three bottom FlatButtons in exact toolkit control order: Load, Cancel, Delete
+        // Three bottom FlatButtons in exact toolkit control order: Load, Cancel, Delete (`tahoma_14` scaled from 800 x 600)
         let mut btn_skin = theme::flat_button_skin(0.75, 14.0 * sy800);
         btn_skin.focus_color = BUTTON_FOCUS_YELLOW;
 
-        let buttons: [(&'static str, &str, Message, [f32; 4]); 3] = [
-            ("load", &self.snapshot.load_label, Message::Load, RECT_BTN_LOAD),
-            ("cancel", &self.snapshot.cancel_label, Message::Cancel, RECT_BTN_CANCEL),
-            ("delete", &self.snapshot.delete_label, Message::Delete, RECT_BTN_DELETE),
+        let buttons: [(&'static str, &str, Message, [f32; 4], bool); 3] = [
+            ("load", &self.snapshot.load_label, Message::Load, RECT_BTN_LOAD, true),
+            ("cancel", &self.snapshot.cancel_label, Message::Cancel, RECT_BTN_CANCEL, false),
+            ("delete", &self.snapshot.delete_label, Message::Delete, RECT_BTN_DELETE, false),
         ];
-        for (key, label, msg, rect) in buttons {
+        for (key, label, msg, rect, focused) in buttons {
             let r = theme::scale_frac_rect(rect, size);
-            let btn = FlatButton::new(btn_skin.clone(), key, label).on_press(msg);
+            let mut skin = btn_skin.clone();
+            if focused {
+                skin.text_color = BUTTON_FOCUS_YELLOW;
+            }
+            let btn = FlatButton::new(skin, key, label).on_press(msg);
             layers.push(theme::place(btn, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height)));
         }
 
         // Scrollable file list box (`sp_load_file_list_box` / `sl_load_file_list`), probed in control order after buttons
         let list_rect = theme::scale_frac_rect(RECT_LIST_BOX, size);
         let font = theme::sans(iced_core::font::Weight::Normal);
-        let row_size = 14.0 * sy;
+        let row_size = 14.0 * sy800;
         let rows: Vec<Element<'_, Message, R>> = self
             .snapshot
             .files

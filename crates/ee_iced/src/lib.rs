@@ -15,21 +15,30 @@
 pub mod controls;
 pub mod editor;
 pub mod events;
+pub mod golden;
+pub mod hud_widgets;
 pub mod overlay;
+pub mod placed_text;
 pub mod probe;
 pub mod skin;
 
 pub use controls::{
-    ComboSkin, FlatButton, FlatButtonSkin, PanelSkin, SkinnedCombo, SkinnedPanel, SkinnedSlider, SkinnedToggle,
-    SliderSkin, ToggleSkin,
+    BevelRect, ComboSkin, FlatButton, FlatButtonSkin, PanelSkin, SkinnedCombo, SkinnedPanel, SkinnedSlider,
+    SkinnedToggle, SliderSkin, ToggleSkin,
 };
 pub use editor::{
     filter_palette_items, flatten_visible_nodes, palette_categories, toggle_tree_node, EditorWidgetSkin, FlatTreeNode,
     PaletteItem, PaletteList, PropertyChange, PropertyGrid, PropertyRow, PropertyValue, TreeNode, TreeView,
 };
-pub use overlay::{Overlay, Target};
+pub use hud_widgets::{
+    subtract_rects, ButtonClick, ClippedLabel, FixedCanvas, HudMinimap, HudStatusBar, HudUnitIconBar, LayeredQuad,
+    MinimapButton, MinimapEvent, SpriteButton, TiledSprite, UnitIconClick, UnitIconSlot,
+};
+pub use overlay::{Backdrop, Layer, Overlay, Target};
+pub use placed_text::{LineMetrics, PlacedGlyph, PlacedText};
 pub use probe::{ProbeWrap, Probed};
 pub use skin::{ButtonSkin, Rgba, SkinnedButton};
+pub use wgpu;
 
 /// The renderer the game draws with (the tests draw the same widgets with `iced_tiny_skia`'s).
 pub type Renderer = iced_wgpu::Renderer;
@@ -70,4 +79,35 @@ pub fn load_font_owned(bytes: Vec<u8>) -> bool {
     let mut fonts = iced_graphics::text::font_system().write().unwrap_or_else(|e| e.into_inner());
     fonts.load_font(std::borrow::Cow::Owned(bytes));
     true
+}
+
+/// Removes every face iced's text system took from the machine (it loads the system's fonts when it starts), keeping
+/// the faces loaded from bytes ([`load_font`], [`load_font_owned`] and iced's own), and names the built-in Liberation
+/// faces as the generic families. Text then shapes the same on every machine: the tests' goldens call it first.
+pub fn forget_system_fonts() {
+    use iced_graphics::text::cosmic_text::fontdb::Source;
+    let mut fonts = iced_graphics::text::font_system().write().unwrap_or_else(|e| e.into_inner());
+    let db = fonts.raw().db_mut();
+    let system: Vec<_> = db.faces().filter(|f| !matches!(f.source, Source::Binary(_))).map(|f| f.id).collect();
+    for id in system {
+        db.remove_face(id);
+    }
+    db.set_sans_serif_family("Liberation Sans");
+    db.set_serif_family("Liberation Serif");
+}
+
+/// The faces in iced's text system: each one's first family name, and whether it was loaded from bytes (not taken
+/// from the machine).
+pub fn font_faces() -> Vec<(String, bool)> {
+    use iced_graphics::text::cosmic_text::fontdb::Source;
+    let mut fonts = iced_graphics::text::font_system().write().unwrap_or_else(|e| e.into_inner());
+    fonts
+        .raw()
+        .db()
+        .faces()
+        .map(|f| {
+            let family = f.families.first().map(|(name, _)| name.clone()).unwrap_or_default();
+            (family, matches!(f.source, Source::Binary(_)))
+        })
+        .collect()
 }

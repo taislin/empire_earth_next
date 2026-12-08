@@ -226,7 +226,8 @@ pub fn fog_of_war(
 
 /// `Save`: the map size, each tile's texture set and water info, each point's height and colour, the fractal seed;
 /// returns the first write error and writes nothing after it.
-pub fn save(io: &mut impl FieldIo, view: &GeTerrainView<'_>, width: i32, height: i32, fractal_seed: u32) -> i32 {
+pub fn save(io: &mut impl FieldIo, view: &GeTerrainView<'_>, size: (i32, i32), fractal_seed: u32) -> i32 {
+    let (width, height) = size;
     let mut result = io.write_i32(width as i32);
     if result != OK {
         return result;
@@ -369,12 +370,11 @@ pub struct FlatMesh {
     pub bottom_edge: i32,
 }
 
-/// The rows of a diamond: `count` rows from (`height - 1`, `first_end`); the start falls to 0 and holds there `hold`
-/// times before it rises, the end rises to `count - 1` and holds there `hold` times before it falls.
-fn diamond_rows(height: i32, count: u32, first_end: u32, hold: u32) -> Vec<(u32, u32)> {
+/// The rows of a diamond: `count` rows from `first` (its first and last column); the start falls to 0 and holds
+/// there `hold` times before it rises, the end rises to `count - 1` and holds there `hold` times before it falls.
+fn diamond_rows(count: u32, first: (u32, u32), hold: u8) -> Vec<(u32, u32)> {
     let mut out = Vec::with_capacity(count as usize);
-    let mut start = (height as u32).wrapping_sub(1);
-    let mut end = first_end;
+    let (mut start, mut end) = first;
     let (mut falling, mut rising) = (true, true);
     let (mut bottom, mut top) = (0u32, 0u32);
     for _ in 0..count {
@@ -384,7 +384,7 @@ fn diamond_rows(height: i32, count: u32, first_end: u32, hold: u32) -> Vec<(u32,
                 start = start.wrapping_sub(1);
             } else {
                 bottom += 1;
-                if bottom == hold {
+                if bottom == u32::from(hold) {
                     falling = false;
                 }
             }
@@ -396,7 +396,7 @@ fn diamond_rows(height: i32, count: u32, first_end: u32, hold: u32) -> Vec<(u32,
                 end = end.wrapping_add(1);
             } else {
                 top += 1;
-                if top == hold {
+                if top == u32::from(hold) {
                     rising = false;
                 }
             }
@@ -412,8 +412,8 @@ pub fn flat_mesh(width: i32, height: i32) -> FlatMesh {
     let tile_count = width.wrapping_add(height) as u32;
     let point_count = tile_count.wrapping_add(1);
     FlatMesh {
-        tile_rows: diamond_rows(height, tile_count, height as u32, 1),
-        point_rows: diamond_rows(height, point_count, (height as u32).wrapping_add(1), 2),
+        tile_rows: diamond_rows(tile_count, ((height as u32).wrapping_sub(1), height as u32), 1),
+        point_rows: diamond_rows(point_count, ((height as u32).wrapping_sub(1), (height as u32).wrapping_add(1)), 2),
         left_edge: height.wrapping_sub(1),
         top_edge: height,
         right_edge: width.wrapping_add(height).wrapping_sub(1).wrapping_add(width),
@@ -451,7 +451,7 @@ mod tests {
         assert_eq!(m.tile_rows, vec![(0, 1), (0, 1)]);
         assert_eq!(m.point_rows, vec![(0, 2), (0, 2), (0, 2)]);
         // the rows agree with the test corpus's diamonds (which the goldens built the way CreateFlatMesh does)
-        let d = diamond(5, 3, 1);
+        let d = diamond((5, 3), 1);
         let m = flat_mesh(5, 3);
         for (row, &(start, end)) in d.tile_rows.iter().zip(&m.tile_rows) {
             assert_eq!((row.start, row.count), (start, end - start + 1));
@@ -477,7 +477,8 @@ mod tests {
         pub planes: [Ge3DPlane; 4],
     }
 
-    pub(crate) fn diamond(width: u32, height: u32, seed: u32) -> Diamond {
+    pub(crate) fn diamond(size: (u32, u32), seed: u32) -> Diamond {
+        let (width, height) = size;
         let mut state = seed;
         let mut next = || {
             state = state.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -560,7 +561,7 @@ mod tests {
 
     #[test]
     fn a_flat_point_points_straight_up() {
-        let mut d = diamond(3, 2, 1);
+        let mut d = diamond((3, 2), 1);
         for r in &mut d.point_rows {
             for p in &mut r.items {
                 p.z = 2.0;
@@ -576,7 +577,7 @@ mod tests {
 
     #[test]
     fn a_slope_tilts_the_normal_against_it() {
-        let mut d = diamond(4, 4, 1);
+        let mut d = diamond((4, 4), 1);
         for r in &mut d.point_rows {
             for (i, p) in r.items.iter_mut().enumerate() {
                 p.z = (r.start + i as u32) as f32; // rises with x
@@ -591,7 +592,7 @@ mod tests {
 
     #[test]
     fn shorelines_on_water_and_space_maps() {
-        let mut d = diamond(3, 3, 5);
+        let mut d = diamond((3, 3), 5);
         for r in &mut d.tile_rows {
             for t in &mut r.items {
                 t.water_info = 0;
@@ -618,16 +619,16 @@ mod tests {
 
     #[test]
     fn save_then_load_restores_every_field() {
-        let d = diamond(5, 4, 9);
+        let d = diamond((5, 4), 9);
         let v = d.view();
         let mut out = BufferIo::writer();
-        assert_eq!(save(&mut out, &v, 5, 4, 0xdead_beef), OK);
+        assert_eq!(save(&mut out, &v, (5, 4), 0xdead_beef), OK);
         let tiles: usize = d.tile_rows.iter().map(|r| r.items.len()).sum();
         let points: usize = d.point_rows.iter().map(|r| r.items.len()).sum();
         assert_eq!(out.bytes.len(), 8 + tiles * 2 + points * 5 + 4);
         assert_eq!(&out.bytes[..8], &[5, 0, 0, 0, 4, 0, 0, 0]);
 
-        let mut back = diamond(5, 4, 1234);
+        let mut back = diamond((5, 4), 1234);
         let mut io = BufferIo::reader(out.bytes.clone());
         let (mut w, mut h) = (0, 0);
         assert_eq!(load_size(&mut io, &mut w, &mut h), OK);
@@ -653,15 +654,15 @@ mod tests {
 
     #[test]
     fn a_short_file_stops_at_the_failed_read() {
-        let d = diamond(3, 3, 2);
+        let d = diamond((3, 3), 2);
         let v = d.view();
         let mut out = BufferIo::writer();
-        assert_eq!(save(&mut out, &v, 3, 3, 7), OK);
+        assert_eq!(save(&mut out, &v, (3, 3), 7), OK);
         // cut inside the first point's height
         let tiles: usize = d.tile_rows.iter().map(|r| r.items.len()).sum();
         let mut bytes = out.bytes[8..].to_vec();
         bytes.truncate(tiles * 2 + 2);
-        let mut back = diamond(3, 3, 99);
+        let mut back = diamond((3, 3), 99);
         let before = back.point_rows[0].items[0];
         let mut io = BufferIo::reader(bytes);
         let mut state = GeTerrainLoad { fractal_seed: 5, ..Default::default() };
@@ -679,12 +680,12 @@ mod tests {
 
     #[test]
     fn a_failed_write_ends_the_save() {
-        let d = diamond(3, 3, 2);
+        let d = diamond((3, 3), 2);
         let mut out = BufferIo { write_limit: 9, ..BufferIo::writer() };
-        assert_eq!(save(&mut out, &d.view(), 3, 3, 7), FAILED);
+        assert_eq!(save(&mut out, &d.view(), (3, 3), 7), FAILED);
         assert_eq!(out.bytes.len(), 9);
         let mut out = BufferIo { write_limit: 3, ..BufferIo::writer() };
-        assert_eq!(save(&mut out, &d.view(), 3, 3, 7), FAILED);
+        assert_eq!(save(&mut out, &d.view(), (3, 3), 7), FAILED);
         assert!(out.bytes.is_empty());
     }
 
@@ -698,7 +699,7 @@ mod tests {
 
     #[test]
     fn fog_counts_the_viewers_of_the_four_tiles() {
-        let mut d = diamond(4, 4, 3);
+        let mut d = diamond((4, 4), 3);
         for t in d.tile_rows.iter_mut().flat_map(|r| &mut r.items) {
             t.reference_count = 1;
             t.water_info = 0;

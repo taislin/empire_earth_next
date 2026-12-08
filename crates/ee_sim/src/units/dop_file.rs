@@ -398,33 +398,31 @@ pub(crate) mod game {
 
     impl DopHost for Game {
         fn dop(&mut self, op: i32, dop: u64, a: u64, b: i64, c: i64) -> i64 {
-            let record = || EeUnitsComplexDopFields::of(dop);
+            let record = || {
+                crate::world::unit_arrays::mut_at::<EeUnitsComplexDopFields>(EeUnitsComplexDopFields::of(dop) as usize)
+            };
             let file = || CppFile(a as usize as *mut c_void);
-            // SAFETY: the body runs inside the live doppelganger's member; `a` is its open file or
-            // the other live complex doppelganger, as the C++ members were handed them
-            unsafe {
-                match op {
-                    EE_UNITS_DOP_READ_FIELD => i64::from(read_field(&mut file(), &mut *record(), b)),
-                    EE_UNITS_DOP_WRITE_FIELD => i64::from(write_field(&mut file(), &*record(), b)),
-                    EE_UNITS_DOP_COPY_FIELD if b == EE_UNITS_DOP_FIELD_TRANSFORMATION => {
-                        World.dop(EE_UNITS_DOP_COPY_TRANSFORMATION, dop, a, 0, 0)
-                    }
-                    EE_UNITS_DOP_COPY_FIELD => {
-                        // the other complex doppelganger's record (`dynamic_cast<EEComplexDoppelganger*>(a)`)
-                        let other = EeUnitsComplexDopFields::of(a) as *const EeUnitsComplexDopFields;
-                        copy_field(&mut *record(), &*other, b);
-                        0
-                    }
-                    // the loaded model id (a cell: was the C++ `sDopModelID`; units round 15)
-                    EE_UNITS_DOP_READ_MODEL_ID => {
-                        World.dop(op, dop, a, MODEL_ID.with(|m| m.as_ptr() as usize as i64), c)
-                    }
-                    EE_UNITS_DOP_SET_MODEL_FROM_ID => {
-                        (*record()).mModel = MODEL_ID.get() as usize as *mut _;
-                        0
-                    }
-                    _ => World.dop(op, dop, a, b, c),
+            match op {
+                EE_UNITS_DOP_READ_FIELD => i64::from(read_field(&mut file(), record(), b)),
+                EE_UNITS_DOP_WRITE_FIELD => i64::from(write_field(&mut file(), record(), b)),
+                EE_UNITS_DOP_COPY_FIELD if b == EE_UNITS_DOP_FIELD_TRANSFORMATION => {
+                    World.dop(EE_UNITS_DOP_COPY_TRANSFORMATION, dop, a, 0, 0)
                 }
+                EE_UNITS_DOP_COPY_FIELD => {
+                    // the other complex doppelganger's record (`dynamic_cast<EEComplexDoppelganger*>(a)`)
+                    let other = crate::world::unit_arrays::ref_at::<EeUnitsComplexDopFields>(
+                        EeUnitsComplexDopFields::of(a) as usize,
+                    );
+                    copy_field(record(), other, b);
+                    0
+                }
+                // the loaded model id (a cell: was the C++ `sDopModelID`; units round 15)
+                EE_UNITS_DOP_READ_MODEL_ID => World.dop(op, dop, a, MODEL_ID.with(|m| m.as_ptr() as usize as i64), c),
+                EE_UNITS_DOP_SET_MODEL_FROM_ID => {
+                    record().mModel = MODEL_ID.get() as usize as *mut _;
+                    0
+                }
+                _ => World.dop(op, dop, a, b, c),
             }
         }
     }

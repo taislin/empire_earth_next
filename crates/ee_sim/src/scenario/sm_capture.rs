@@ -13,7 +13,7 @@
 #![allow(non_snake_case, clippy::unnecessary_cast)]
 
 use std::cell::Cell;
-use std::ffi::{c_char, CStr};
+use std::ffi::c_char;
 
 use crate::app::capture_record::{fnv, Record, FNV_BASIS};
 use crate::scenario::fields::{
@@ -220,8 +220,7 @@ const fn tag(name: &[u8; 4]) -> u32 {
 }
 
 fn read_copy<T: Copy>(addr: u64) -> T {
-    // SAFETY: the capture world answered the address of a live record of type `T`.
-    unsafe { std::ptr::read(core::ptr::with_exposed_provenance::<T>(addr as usize)) }
+    *crate::world::view::Record::<T>::at_offset(addr as usize, 0).get()
 }
 
 fn b(v: bool) -> u32 {
@@ -249,8 +248,7 @@ impl<'w, W: CaptureWorld> R<'w, W> {
         if t.is_null() {
             return fnv(FNV_BASIS, &[]);
         }
-        // SAFETY: a text read answers a C string's address (or null)
-        fnv(FNV_BASIS, unsafe { CStr::from_ptr(t) }.to_bytes())
+        fnv(FNV_BASIS, &crate::world::unit_arrays::cstr_bytes_at(t as usize))
     }
     fn seed(&mut self) -> u32 {
         self.rd(EE_SCENARIO_CAP_SEED, 0, 0) as u32
@@ -281,10 +279,8 @@ impl<'w, W: CaptureWorld> R<'w, W> {
     }
     /// `TimedEffects`: the count, then each entry's index, time and flags.
     fn timed(&mut self, m: u64) {
-        let q =
-            core::ptr::with_exposed_provenance::<EeScenarioTimedQueue>(self.ptr(EE_SCENARIO_CAP_TIMED, m, 0) as usize);
-        // SAFETY: the manager's live queue
-        let entries = unsafe { (*q).entries.clone() };
+        let q = self.ptr(EE_SCENARIO_CAP_TIMED, m, 0) as usize;
+        let entries = crate::world::view::Record::<EeScenarioTimedQueue>::at_offset(q, 0).get().entries.clone();
         self.u32(entries.len() as u32);
         for e in entries {
             self.u32(e.mEffectIndex as u32);
@@ -652,10 +648,8 @@ fn effect_unit<W: CaptureWorld>(r: &mut R<'_, W>, id: u32) {
     }
     let cargo = r.rd(EE_SCENARIO_CAP_CARGO, c, 0);
     r.u32(cargo as u32);
-    let m = core::ptr::with_exposed_provenance::<[f32; 16]>(r.ptr(EE_SCENARIO_CAP_LOCATION, c, 0) as usize);
-    // SAFETY: the live unit's location matrix (16 floats)
-    let matrix = unsafe { std::ptr::read_unaligned(m) };
-    for v in matrix {
+    let m = r.ptr(EE_SCENARIO_CAP_LOCATION, c, 0) as usize;
+    for &v in crate::world::unit_arrays::slice_at::<f32>(m, 16) {
         r.f32(v);
     }
 }

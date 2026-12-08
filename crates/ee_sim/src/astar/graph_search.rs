@@ -420,8 +420,10 @@ impl GraphSearch {
             let unit = self.goal.unit;
             let to = self.goal.to;
             if !unit.is_null() {
-                let goal_ptr = ptr::from_mut(&mut self.goal) as usize as u64;
-                call(raw, EE_PATH_GRAPH_TERRAIN_FLAGS, &[unit as u64, goal_ptr], &[]);
+                let (_, io) = ask(raw, EE_PATH_GRAPH_TERRAIN_FLAGS, &[unit as u64], &[]);
+                if let crate::astar::pm::PathPayload::TerrainFlags(flags) = io.payload {
+                    self.goal.path_flags = flags;
+                }
             }
             let center = sub_sector(raw, to as Obj).center;
             self.goal.point40 = EePoint { x: center.0, y: center.1 };
@@ -703,40 +705,29 @@ pub fn intercept(op: i32, io: &mut EePathIo, raw: &mut Raw) -> Option<i64> {
             with_search(h[0], |s| {
                 let path = s.path();
                 let g = s.goal();
-                call(
-                    raw,
-                    EE_PATH_APPLY_GRAPH_PATH,
-                    &[path.as_ptr() as u64, h[1], h[2], g.from as u64],
-                    &[path.len() as i64],
-                );
+                let mut apply_io = EePathIo::default();
+                apply_io.h[1] = h[1];
+                apply_io.h[2] = h[2];
+                apply_io.h[3] = g.from as u64;
+                apply_io.i[0] = path.len() as i64;
+                apply_io.payload = crate::astar::pm::PathPayload::Ids(path);
+                raw(EE_PATH_APPLY_GRAPH_PATH, &mut apply_io);
                 let to = i64::from(sub_sector(raw, g.to as Obj).id as u16);
                 i64::from(to == i64::from(s.m.sector))
             })
             .unwrap_or(0)
         }
         EE_PATH_GM_SAVE => with_search(h[0], |s| {
-            // SAFETY: `h[1]` and `h[2]` are the caller's live `EePathSavedGraph` and `Vec<u8>`
-            let (out, bytes) = unsafe {
-                (
-                    &mut *ptr::with_exposed_provenance_mut::<EePathSavedGraph>(h[1] as usize),
-                    &mut *ptr::with_exposed_provenance_mut::<Vec<u8>>(h[2] as usize),
-                )
-            };
-            i64::from(s.save(raw, out, bytes))
+            let mut out = EePathSavedGraph::default();
+            let mut bytes = Vec::new();
+            let ok = s.save(raw, &mut out, &mut bytes);
+            io.payload = crate::astar::pm::PathPayload::SavedGraph(Box::new((out, bytes)));
+            i64::from(ok)
         })
         .unwrap_or(0),
-        EE_PATH_GM_LOAD => with_search(h[0], |s| {
-            // SAFETY: `h[1]` is a live `EePathSavedGraph`; `i[0]` holds `i[1]` bytes when non-zero
-            let (rec, bytes) = unsafe {
-                let rec = &*ptr::with_exposed_provenance::<EePathSavedGraph>(h[1] as usize);
-                let bytes: &[u8] = if i[1] == 0 || i[0] == 0 {
-                    &[]
-                } else {
-                    std::slice::from_raw_parts(ptr::with_exposed_provenance::<u8>(i[0] as usize), i[1] as usize)
-                };
-                (rec, bytes)
-            };
-            i64::from(s.load(raw, rec, h[2], h[3], bytes))
+        EE_PATH_GM_LOAD => with_search(h[0], |s| match &io.payload {
+            crate::astar::pm::PathPayload::SavedGraph(b) => i64::from(s.load(raw, &b.0, h[2], h[3], &b.1)),
+            _ => 0,
         })
         .unwrap_or(0),
         _ => return None,
@@ -783,10 +774,9 @@ mod tests {
                 0
             }
             EE_PATH_GRAPH_TERRAIN_FLAGS => {
-                unsafe {
-                    (*core::ptr::with_exposed_provenance_mut::<EeAStarGraphGoalRec>(io.h[1] as usize)).path_flags[1] =
-                        true
-                };
+                let mut flags = [false; 17];
+                flags[1] = true;
+                io.payload = crate::astar::pm::PathPayload::TerrainFlags(flags);
                 0
             }
             _ => panic!("unexpected op {op}"),

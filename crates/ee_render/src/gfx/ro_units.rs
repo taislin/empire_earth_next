@@ -197,6 +197,9 @@ pub struct EeGfxUnitsScene<'a> {
     pub debug_text: &'a [u8],
     /// the effects of render queue 3, batched per texture (`DrawPass5`)
     pub draw_effects: fn(context: *mut c_void),
+    /// the models' block begins (true) or ends (false): the new renderer records the models drawn in between and draws
+    /// them at its end (render.engine wgpu; a no-op under the classic engine)
+    pub models: fn(on: bool),
 }
 
 /// The media (0x5294e0..0x529504).
@@ -787,10 +790,12 @@ pub fn render_scene<R: Raster>(x: &mut R, s: &EeGfxUnitsScene<'_>) {
     }
     x.set_shading_source(0);
     x.lighting(EeGfxLighting::SceneFog);
+    (s.models)(true);
     draw_object_models(x, &l, l.objects0, s.camera_yaw);
     draw_unit_models(x, s, &l, l.units0);
     draw_unit_models(x, s, &l, l.units1);
     draw_object_models(x, &l, l.objects1, s.camera_yaw);
+    (s.models)(false);
     x.set_blending(BLEND_SRC_ALPHA, BLEND_INV_SRC_ALPHA);
     for g in l.ghosts {
         draw_placement(x, s, g);

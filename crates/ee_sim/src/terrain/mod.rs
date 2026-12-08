@@ -26,6 +26,6 @@ pub mod mesh;
 pub mod raise;
 pub mod view;
 
-pub use field::{ColourFractal, MapEdge, TerrainField};
+pub use field::{ColorSetId, ColourFractal, MapEdge, TerrainField};
 pub use mesh::GeTmTile;
 pub use view::{GeTerrainView, GeTmPoint, GeTmRow};

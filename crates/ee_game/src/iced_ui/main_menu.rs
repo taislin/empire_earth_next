@@ -28,30 +28,30 @@ const BUTTONS: [Button; 5] = [
         label: 30200,
         help: 8550,
         event: EE_SCREENS_MAIN_SINGLE_PLAYER,
-        rect: [312.3, 225.3, 711.7, 308.4],
+        rect: [312.0, 225.0, 712.0, 309.0],
     },
     Button {
         key: "multiplayer",
         label: 30201,
         help: 8551,
         event: EE_SCREENS_MAIN_MULTI_PLAYER,
-        rect: [312.3, 328.4, 711.7, 411.5],
+        rect: [312.0, 328.0, 712.0, 412.0],
     },
     Button {
         key: "game_tools",
         label: 7108,
         help: 8553,
         event: EE_SCREENS_EDITORS_OPEN,
-        rect: [312.3, 431.6, 711.7, 514.7],
+        rect: [312.0, 431.0, 712.0, 515.0],
     },
     Button {
         key: "game_settings",
         label: 7060,
         help: 8552,
         event: EE_SCREENS_MAIN_GAME_SETTINGS,
-        rect: [312.3, 534.7, 711.7, 617.8],
+        rect: [312.0, 534.0, 712.0, 618.0],
     },
-    Button { key: "exit", label: 30203, help: 8599, event: EE_SCREENS_MAIN_EXIT, rect: [312.3, 637.8, 711.7, 720.9] },
+    Button { key: "exit", label: 30203, help: 8599, event: EE_SCREENS_MAIN_EXIT, rect: [312.0, 637.0, 712.0, 721.0] },
 ];
 /// The copyright notice's string (`main_menu_copyright_notice_label`).
 const COPYRIGHT: u32 = 7209;
@@ -94,6 +94,12 @@ pub struct Assets {
 }
 
 impl Assets {
+    /// The pictures the overlay uploads before the screen's first frame (the full-screen background: iced_wgpu
+    /// would upload it on a worker and draw nothing in its place for a few frames).
+    pub fn preload_images(&self) -> Vec<iced_core::image::Handle> {
+        vec![self.background.clone()]
+    }
+
     /// Pictures for the tests (the retail textures are not in git).
     #[cfg(test)]
     pub(crate) fn synthetic() -> Assets {
@@ -120,6 +126,11 @@ fn button_rect(b: &Button, size: Size) -> Rectangle {
 }
 
 impl MainMenu {
+    /// The screen's pictures to upload before its first frame ([`Assets::preload_images`]).
+    pub fn preload_images(&self) -> Vec<iced_core::image::Handle> {
+        self.assets.preload_images()
+    }
+
     pub fn new(assets: Assets, texts: Texts) -> MainMenu {
         MainMenu { assets, texts, help: None }
     }
@@ -156,11 +167,15 @@ impl MainMenu {
             .content_fit(iced_core::ContentFit::Fill)
             .into()];
         let mut skin = self.assets.skin.clone();
-        skin.text_size = 20.0 * sy;
+        skin.text_size = 22.0 * sy;
         for (n, b) in BUTTONS.iter().enumerate() {
             let label = self.texts.labels.get(n).cloned().unwrap_or_default();
             let r = button_rect(b, size);
-            let button = SkinnedButton::new(skin.clone(), b.key, label)
+            let mut btn_skin = skin.clone();
+            if n == 0 && self.help.is_none() {
+                btn_skin.text_color = btn_skin.focus_color;
+            }
+            let button = SkinnedButton::new(btn_skin, b.key, label)
                 .on_press(Message::Press(b.event))
                 .on_hover(move |over| Message::Hover(n, over));
             layers.push(theme::place(button, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height)));
@@ -169,15 +184,15 @@ impl MainMenu {
             text(s.to_owned()).size(size * sy).font(theme::sans(weight)).color(Color::WHITE)
         };
         layers.push(theme::place(
-            small(&self.texts.version, 11.0, iced_core::font::Weight::Bold),
-            5.0 * sx,
-            3.0 * sy,
+            small(&self.texts.version, 11.5, iced_core::font::Weight::Bold),
+            7.0 * sx,
+            1.0 * sy,
             Length::Fixed(349.0 * sx),
             Length::Shrink,
         ));
         layers.push(theme::place(
             container(small(&self.texts.copyright, 9.0, iced_core::font::Weight::Normal)).center_x(Length::Fill),
-            0.0,
+            1.0 * sx,
             755.0 * sy,
             Length::Fill,
             Length::Shrink,

@@ -522,6 +522,46 @@ pub trait UbHost {
     /// one statement (`EE_UNITS_UB_*`)
     #[allow(clippy::too_many_arguments)]
     fn ub(&mut self, op: i32, a: u64, b: u64, c: i64, d: i64, e: i64, f: &mut [f32; 4]) -> i64;
+    /// `EEUUApproachAttachPoint(unit, out)`
+    fn approach_attach_point(&mut self, unit: u64, out: &mut [f32; 3]) -> bool {
+        yes(sab(self, EE_UNITS_UB_APPROACH_ATTACH_POINT, unit, out as *mut [f32; 3] as usize as u64))
+    }
+    /// `EEUUBallisticPitch(unit, from, to, angle)`
+    fn ballistic_pitch(&mut self, unit: u64, from: &[f32; 3], to: &[f32; 3], angle: &mut f32) -> bool {
+        yes(self.ub(
+            EE_UNITS_UB_BALLISTIC_PITCH,
+            unit,
+            from as *const [f32; 3] as usize as u64,
+            to as *const [f32; 3] as usize as i64,
+            angle as *mut f32 as usize as i64,
+            0,
+            &mut [0.0; 4],
+        ))
+    }
+    /// `EEIsLineToUnitBlocked(unit, target, &mut blocker, &mut x, &mut y)`
+    fn line_to_unit_blocked(&mut self, unit: u64, target: u64, blocker: &mut u64, x: &mut i32, y: &mut i32) -> bool {
+        let mut bx = i64::from(*x);
+        let mut by = i64::from(*y);
+        let r = yes(self.ub(
+            EE_UNITS_UB_LINE_TO_UNIT_BLOCKED,
+            unit,
+            target,
+            blocker as *mut u64 as usize as i64,
+            &mut bx as *mut i64 as usize as i64,
+            &mut by as *mut i64 as usize as i64,
+            &mut [0.0; 4],
+        ));
+        *x = bx as i32;
+        *y = by as i32;
+        r
+    }
+    /// `EEUCPCanConvert(unit, target, &mut flag)`
+    fn can_convert(&mut self, unit: u64, target: u64, flag: &mut bool) -> bool {
+        let mut raw = u8::from(*flag);
+        let r = yes(sabc(self, EE_UNITS_UB_CAN_CONVERT, unit, target, &mut raw as *mut u8 as usize as i64));
+        *flag = raw != 0;
+        r
+    }
 }
 
 fn s<H: UbHost + ?Sized>(h: &mut H, op: i32) -> i64 {
@@ -1321,34 +1361,18 @@ pub fn can_ballistic_hit<H: UbHost + ?Sized>(h: &mut H, unit: u64, target: u64) 
     let mut drop = [0.0f32; 3];
     let mut tag = [0.0f32; 3];
     let mut blocker = 0u64;
-    let mut b = 0i64;
-    let mut c = 0i64;
+    let mut b = 0i32;
+    let mut c = 0i32;
     let mut angle = 0.0f32;
     let at = |p: &mut [f32; 3]| p as *mut _ as usize as u64;
-    sab(h, EE_UNITS_UB_APPROACH_ATTACH_POINT, unit, at(&mut tag));
+    h.approach_attach_point(unit, &mut tag);
     let mut result = !yes(sab(h, EE_UNITS_UB_OTHER_CONTINENT, unit, target));
     if result {
         sabc(h, EE_UNITS_UB_FIND_DROP_LOCATION, unit, target, at(&mut drop) as i64);
-        result = yes(h.ub(
-            EE_UNITS_UB_BALLISTIC_PITCH,
-            unit,
-            at(&mut tag),
-            at(&mut drop) as i64,
-            &mut angle as *mut f32 as usize as i64,
-            0,
-            &mut [0.0; 4],
-        ));
+        result = h.ballistic_pitch(unit, &tag, &drop, &mut angle);
         let class = obj(h, EE_UNITS_UB_UNIT_CLASS, unit);
         if result && !yes(sa(h, EE_UNITS_UB_SHOOTS_HIGH, class)) && !yes(sa(h, EE_UNITS_UB_FIRES_OVER_WALLS, unit)) {
-            result = !yes(h.ub(
-                EE_UNITS_UB_LINE_TO_UNIT_BLOCKED,
-                unit,
-                target,
-                &mut blocker as *mut u64 as usize as i64,
-                &mut b as *mut i64 as usize as i64,
-                &mut c as *mut i64 as usize as i64,
-                &mut [0.0; 4],
-            ));
+            result = !h.line_to_unit_blocked(unit, target, &mut blocker, &mut b, &mut c);
         }
     }
     result
@@ -1357,10 +1381,8 @@ pub fn can_ballistic_hit<H: UbHost + ?Sized>(h: &mut H, unit: u64, target: u64) 
 /// `EECanPriestConvert(unit, target)`: a priest that can convert the target.
 pub fn can_priest_convert<H: UbHost + ?Sized>(h: &mut H, unit: u64, target: u64) -> bool {
     let class = obj(h, EE_UNITS_UB_UNIT_CLASS, unit);
-    let mut flag = 0u8;
-    target != 0
-        && yes(sa(h, EE_UNITS_UB_IS_PRIEST, class))
-        && yes(sabc(h, EE_UNITS_UB_CAN_CONVERT, unit, target, &mut flag as *mut u8 as usize as i64))
+    let mut flag = false;
+    target != 0 && yes(sa(h, EE_UNITS_UB_IS_PRIEST, class)) && h.can_convert(unit, target, &mut flag)
 }
 
 /// `EEPreviewWall(tiles, technology, player)`: the wall ghosts of a wall line.
@@ -1462,68 +1484,77 @@ pub mod game {
                 return v;
             }
             use crate::units::rec;
-            // SAFETY: the body runs inside the C++ function that handed over its live objects (the record members
-            // first: units round 15)
-            unsafe {
-                match op {
-                    EE_UNITS_UB_MAX_HIT_POINTS => (*rec::stats(a)).mMaxHitPoints as i64,
-                    EE_UNITS_UB_HIT_POINTS => (*rec::unit(a)).mHitPoints as i64,
-                    EE_UNITS_UB_LOADING_SAVED_GAME => i64::from(rec::loading_saved_game()),
-                    // units round 19 (was the C++ case over EEFOFindNewTargetNearOldTarget)
-                    EE_UNITS_UB_FIND_NEW_TARGET => i64::from(
-                        crate::units::uu_search::game::find_new_target_screened(
-                            &crate::units::uu_search::TargetScreen::NearOld { target: a, range: 25.0 },
-                            (*rec::complex(b)).mActiveGoal.map_or(0, crate::ids::GoalId::to_raw),
-                            b,
-                            c as i32,
-                            d as i32,
-                            e as i32,
-                            1,
-                            0,
-                        ) != 0,
-                    ),
-                    // units round 16 (fork B): `EEIsLineToUnitBlocked(a, b, c, d, e)`
-                    EE_UNITS_UB_LINE_TO_UNIT_BLOCKED => {
-                        let out = |v: i64| v as usize as *mut i32;
-                        let blocked = crate::units::uu_line::game::ee_units_lf_line_blocked(
-                            a,
-                            b,
-                            &mut *(c as usize as *mut u64),
-                            &mut *out(d),
-                            &mut *out(e),
-                        );
-                        i64::from(blocked != 0)
+            match op {
+                EE_UNITS_UB_MAX_HIT_POINTS => rec::with_unit_stats(a, |s| s.mMaxHitPoints as i64).unwrap_or(0),
+                EE_UNITS_UB_HIT_POINTS => rec::with_unit(a, |u| u.unit.mHitPoints as i64).unwrap_or(0),
+                EE_UNITS_UB_LOADING_SAVED_GAME => i64::from(rec::loading_saved_game()),
+                // units round 19 (was the C++ case over EEFOFindNewTargetNearOldTarget)
+                EE_UNITS_UB_FIND_NEW_TARGET => i64::from(
+                    crate::units::uu_search::game::find_new_target_screened(
+                        &crate::units::uu_search::TargetScreen::NearOld { target: a, range: 25.0 },
+                        rec::with_unit(b, |u| u.complex.mActiveGoal.map_or(0, crate::ids::GoalId::to_raw)).unwrap_or(0),
+                        b,
+                        c as i32,
+                        d as i32,
+                        e as i32,
+                        1,
+                        0,
+                    ) != 0,
+                ),
+                // units round 16 (fork C): `EEGetDropTiles` into the tile vector `a`
+                EE_UNITS_UB_DROP_TILES => {
+                    crate::units::uu_ffi::drop_tiles_handle(c as i32, a);
+                    0
+                }
+                _ => {
+                    if let Some(v) = crate::units::uu_cases::ub(op, a, c, f) {
+                        return v;
                     }
-                    // units round 16 (fork C): `EEGetDropTiles` into the tile vector `a`
-                    EE_UNITS_UB_DROP_TILES => {
-                        crate::units::uu_ffi::drop_tiles_handle(c as i32, a);
-                        0
+                    if let Some(v) = crate::units::uu_cases::calls::ub(op, a, b, c, d, e) {
+                        return v;
                     }
-                    _ => {
-                        if let Some(v) = crate::units::uu_cases::ub(op, a, c, f) {
-                            return v;
-                        }
-                        if let Some(v) = crate::units::uu_cases::calls::ub(op, a, b, c, d, e) {
-                            return v;
-                        }
-                        if let Some(v) = crate::units::uu_cases::views::ub(op, a, c) {
-                            return v;
-                        }
-                        if let Some(v) = crate::units::host_fwd::ub(op, a, b, c, d, e, f) {
-                            return v;
-                        }
-                        // the world map's closest tile to the point f, into the longs at c and d
-                        if op == EE_UNITS_UB_CLOSEST_TILE {
-                            let (_, x, y) = (crate::host::game().ee_units_map_closest_tile)(0, [f[0], f[1], f[2]]);
-                            *(c as usize as *mut i32) = x;
-                            *(d as usize as *mut i32) = y;
-                            return 0;
-                        }
-                        crate::units::fo_fwd_view::ub_fwd(op, a, b, c, d, e)
-                            .unwrap_or_else(|| (crate::host::game().ee_units_ub_host)(op, a, b, c, d, e, Some(f)))
+                    if let Some(v) = crate::units::uu_cases::views::ub(op, a, c) {
+                        return v;
                     }
+                    if let Some(v) = crate::units::host_fwd::ub(op, a, b, c, d, e, f) {
+                        return v;
+                    }
+                    // the world map's closest tile to the point f, into the longs at c and d
+                    if op == EE_UNITS_UB_CLOSEST_TILE {
+                        let (_, x, y) = (crate::host::game().ee_units_map_closest_tile)(0, [f[0], f[1], f[2]]);
+                        self.ub(EE_UNITS_UB_SET_LONG, c as u64, 0, i64::from(x), 0, 0, &mut [0.0; 4]);
+                        self.ub(EE_UNITS_UB_SET_LONG, d as u64, 0, i64::from(y), 0, 0, &mut [0.0; 4]);
+                        return 0;
+                    }
+                    crate::units::fo_fwd_view::ub_fwd(op, a, b, c, d, e)
+                        .unwrap_or_else(|| (crate::host::game().ee_units_ub_host)(op, a, b, c, d, e, Some(f)))
                 }
             }
+        }
+        fn approach_attach_point(&mut self, unit: u64, out: &mut [f32; 3]) -> bool {
+            crate::units::uu_fill::game::ee_units_lf_attach_point(unit, out) != 0
+        }
+        fn ballistic_pitch(&mut self, unit: u64, from: &[f32; 3], to: &[f32; 3], angle: &mut f32) -> bool {
+            let st =
+                crate::units::rec::with_unit(unit, |u| crate::ids::StatsHandle::opt_u64(u.unit.mStats)).unwrap_or(0);
+            crate::units::uu_fill::game::ee_units_lf_ballistic_pitch(unit, st, *from, *to, angle) != 0
+        }
+        fn line_to_unit_blocked(
+            &mut self,
+            unit: u64,
+            target: u64,
+            blocker: &mut u64,
+            x: &mut i32,
+            y: &mut i32,
+        ) -> bool {
+            crate::units::uu_line::game::ee_units_lf_line_blocked(unit, target, blocker, x, y) != 0
+        }
+        fn can_convert(&mut self, unit: u64, target: u64, flag: &mut bool) -> bool {
+            crate::units::ucp_people::game::ee_units_ucp_can_convert(
+                unit as usize as *mut std::ffi::c_void,
+                target as usize as *mut std::ffi::c_void,
+                flag,
+            )
         }
     }
 

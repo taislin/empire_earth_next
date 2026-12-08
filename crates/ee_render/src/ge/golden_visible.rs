@@ -17,7 +17,7 @@
 use crate::ge::bitmap::{bitmap_corners, rhombus_corners, stretched_coords};
 use crate::ge::physical::model_visible;
 use crate::ge::terrain_visible::{
-    update_visible_terrain, GeTextureSetView, GeVisibleInput, VisiblePlan, TERRAIN_POLYGON_CAPACITY,
+    update_visible_terrain, GeTextureSetView, GeVisibleInput, TextureOrder, VisiblePlan, TERRAIN_POLYGON_CAPACITY,
     WATER_POLYGON_CAPACITY,
 };
 use crate::ge::terrain_water::water_texture_indices;
@@ -667,6 +667,7 @@ fn the_visible_terrain_the_viewport_and_the_model_test_match_the_cpp() {
                     space_cliff_textures: &mesh.cliffs,
                     water_texture_indices: &mesh.water_grid,
                     side: SIDE as u32,
+                    order: TextureOrder::Address,
                 };
                 let plan = update_visible_terrain(&input, &viewport, ortho);
                 seen_cliffs += plan.cliff_points.len();

@@ -35,22 +35,22 @@ fn world() -> EeAppTeamsWorld {
 }
 
 /// EEWorld::AddAlliance: two players on one team, merging in every team allied both ways with both.
-pub unsafe fn ee_gamecpp_world_teams_ally(_w: *mut c_void, a: u32, b: u32) {
+pub fn ee_gamecpp_world_teams_ally(_w: *mut c_void, a: u32, b: u32) {
     teams::ee_app_teams_ally(a, b, &world());
 }
 
 /// EEWorld::BreakAlliance.
-pub unsafe fn ee_gamecpp_world_teams_break(_w: *mut c_void, a: u32, b: u32) {
+pub fn ee_gamecpp_world_teams_break(_w: *mut c_void, a: u32, b: u32) {
     teams::ee_app_teams_break(a, b, &world());
 }
 
 /// EEWorld::RemovePlayerFromTeams.
-pub unsafe fn ee_gamecpp_world_teams_remove(_w: *mut c_void, player: u32) {
+pub fn ee_gamecpp_world_teams_remove(_w: *mut c_void, player: u32) {
     teams::ee_app_teams_remove(player, &world());
 }
 
 /// EEWorld::RebuildTeams: the teams from the players' mutual alliances, then Gaia at war with every player.
-pub unsafe fn ee_gamecpp_world_teams_rebuild(w: *mut c_void, players: u32) {
+pub fn ee_gamecpp_world_teams_rebuild(w: *mut c_void, players: u32) {
     teams::ee_app_teams_rebuild(players, &world());
     super::world::ee_gamecpp_world_gaia_stances(w);
 }

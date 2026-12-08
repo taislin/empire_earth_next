@@ -94,7 +94,7 @@ fn a_raise_makes_a_plateau_with_slopes_and_reports_the_changed_rectangle() {
 #[test]
 fn a_lowered_vertex_below_the_sea_marks_its_tiles_as_water_and_updates_the_water() {
     let mut g = Grid::new(6);
-    assert_eq!(smooth_vertex(&mut g, 3, 3, 3, 4, 0.0), 1);
+    assert_eq!(smooth_vertex(&mut g, (3, 3), (3, 4), 0.0), 1);
     let mut f = fields();
     let mut bounds = [2, 2, 2, 2];
     raise(&mut g, &mut f, &mut bounds, -1.0, 0.0, 1.0, 1.0, true);
@@ -109,24 +109,24 @@ fn a_smoothed_height_near_zero_is_zero() {
     let i = g.p(1, 1);
     g.z[i] = 1.0;
     // below the neighbour by more than the slope: raised to 1 - 0.995 = 0.005, within the epsilon of 0: 0
-    assert_eq!(smooth_vertex(&mut g, 0, 1, 1, 1, 0.995), -1);
+    assert_eq!(smooth_vertex(&mut g, (0, 1), (1, 1), 0.995), -1);
     assert_eq!(g.z(0, 1), 0.0);
     let i = g.p(2, 1);
     g.z[i] = 3.0;
-    assert_eq!(smooth_vertex(&mut g, 2, 1, 1, 1, 1.995), 1);
+    assert_eq!(smooth_vertex(&mut g, (2, 1), (1, 1), 1.995), 1);
     assert_eq!(g.z(2, 1), 2.995);
     let i = g.p(3, 1);
     g.z[i] = 1.0;
     let j = g.p(3, 2);
     g.z[j] = 0.005;
-    assert_eq!(smooth_vertex(&mut g, 3, 1, 3, 2, 1.0), 0, "within the slope");
-    assert_eq!(smooth_vertex(&mut g, 3, 1, 3, 2, 0.99), 1);
+    assert_eq!(smooth_vertex(&mut g, (3, 1), (3, 2), 1.0), 0, "within the slope");
+    assert_eq!(smooth_vertex(&mut g, (3, 1), (3, 2), 0.99), 1);
     // a raise from -2 to 0.5 - 0.495 is near zero: 0, and the vertex left the sea
     let k = g.p(0, 3);
     g.z[k] = -2.0;
     let m = g.p(1, 3);
     g.z[m] = 0.5;
-    assert_eq!(smooth_vertex(&mut g, 0, 3, 1, 3, 0.495), -1);
+    assert_eq!(smooth_vertex(&mut g, (0, 3), (1, 3), 0.495), -1);
     assert_eq!(g.z(0, 3), 0.0);
     assert!(g.log.iter().any(|l| l == "w 0 3"));
 }
@@ -134,8 +134,8 @@ fn a_smoothed_height_near_zero_is_zero() {
 #[test]
 fn off_the_map_nothing_changes() {
     let mut g = Grid::new(4);
-    assert_eq!(smooth_vertex(&mut g, 9, 9, 1, 1, 0.0), 0);
-    assert_eq!(smooth_vertex(&mut g, 1, 1, (-1i64) as u32, 1, 0.0), 0);
+    assert_eq!(smooth_vertex(&mut g, (9, 9), (1, 1), 0.0), 0);
+    assert_eq!(smooth_vertex(&mut g, (1, 1), ((-1i64) as u32, 1), 0.0), 0);
     assert_eq!(raised_corners(&g, 9, 0), 0);
     assert!(!tile_flat(&g, 1.0, 0, 9));
 }
@@ -163,10 +163,10 @@ fn the_spreads_keep_the_corner_rings() {
         }
     }
     let mut f = fields();
-    let bottom = spread_down(&mut g, &mut f, 10, 15, 10, 3.0, 0.5);
+    let bottom = spread_down(&mut g, &mut f, (10, 15), 10, 3.0, 0.5);
     assert!(bottom < 10);
     assert!(f.mL195600 > 0 && f.mL195604 > 0, "the corners moved");
-    let left = spread_left(&mut g, &f, 10, 15, 10, 3.0, 0.5);
+    let left = spread_left(&mut g, &f, (10, 15), 10, 3.0, 0.5);
     assert!(left <= 10 - f.mL195600);
 }
 
@@ -266,11 +266,11 @@ fn a_pick_off_the_map_writes_the_terrain_hit_but_finds_no_tile() {
 fn an_area_is_on_the_map_when_its_diagonal_reaches_a_tile_on_every_side() {
     let g = Grid::new(10);
     // radius 2: the diagonal sqrt(8) = 2.83 + 0.5 floors to 3
-    assert!(area_on_map(&g, 3, 3, 2));
-    assert!(!area_on_map(&g, 2, 5, 2));
-    assert!(!area_on_map(&g, 5, 7, 2));
-    assert!(area_on_map(&g, 6, 6, 2));
+    assert!(area_on_map(&g, (3, 3), 2));
+    assert!(!area_on_map(&g, (2, 5), 2));
+    assert!(!area_on_map(&g, (5, 7), 2));
+    assert!(area_on_map(&g, (6, 6), 2));
     // radius 0: the tile itself
-    assert!(area_on_map(&g, 0, 0, 0));
-    assert!(!area_on_map(&g, 10, 0, 0));
+    assert!(area_on_map(&g, (0, 0), 0));
+    assert!(!area_on_map(&g, (10, 0), 0));
 }

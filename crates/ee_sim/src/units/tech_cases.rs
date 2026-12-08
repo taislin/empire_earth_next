@@ -25,8 +25,7 @@ fn build_time(n: usize) -> i64 {
 
 /// A node's record.
 fn node<'a>(n: usize) -> &'a mut crate::tech::nodes::EeTechNodeFields {
-    // SAFETY: a live node (the C++ statement dereferenced it)
-    unsafe { &mut *to::node(n) }
+    crate::scenario::elements::of_handle::<crate::tech::nodes::EeTechNodeFields>(n)
 }
 
 /// `node->Contains(unit_type)`.

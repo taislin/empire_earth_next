@@ -34,65 +34,94 @@ mod runtime {
     use ee_sim::units::unit_calls::EE_UNITS_VC_FREE_NODE;
 
     /// In-place `EEUnit::EEUnit` on a freshly allocated arena [`Unit`].
-    unsafe fn init_unit(u: *mut Unit) {
-        ee_rts_unit_construct(u.cast());
-        ee_units_eu_more(EE_UNITS_EUM_DO_CONSTRUCT, u.cast(), null_mut(), 0, 0);
+    fn init_unit(u: &mut Unit) {
+        let p = (u as *mut Unit).cast();
+        ee_rts_unit_construct(p);
+        ee_units_eu_more(EE_UNITS_EUM_DO_CONSTRUCT, p, null_mut(), 0, 0);
     }
 
     /// In-place `EEUnit::~EEUnit`.
-    unsafe fn drop_unit(u: *mut Unit) {
-        ee_units_eu_more(EE_UNITS_EUM_DO_DESTROY, u.cast(), null_mut(), 0, 0);
-        (*u).rts.mObjectKind.mValue = 0;
-        if (*u).rts.mIsValid {
+    fn drop_unit(u: &mut Unit) {
+        let p = (u as *mut Unit).cast();
+        ee_units_eu_more(EE_UNITS_EUM_DO_DESTROY, p, null_mut(), 0, 0);
+        u.rts.mObjectKind.mValue = 0;
+        if u.rts.mIsValid {
             ee_base::error::verify("Empire Earth.cpp", 62, "this->mIsValid == false");
         }
-        ee_units_store_remove_object(u as usize as u64);
-        if let Some(node) = (*u).rts.mTileNode.take() {
+        ee_units_store_remove_object(p as usize as u64);
+        if let Some(node) = u.rts.mTileNode.take() {
             ee_rtsucpp_link_delete(node.raw());
         }
     }
 
     /// In-place `EEComplexUnit::EEComplexUnit` on a freshly allocated arena [`Unit`].
-    unsafe fn init_complex(u: *mut Unit) {
+    fn init_complex(u: &mut Unit) {
         init_unit(u);
-        (*u).waypoints = Some(Box::default());
-        ee_units_eu_more(EE_UNITS_EUM_DO_CONSTRUCT_COMPLEX, u.cast(), null_mut(), 0, 0);
+        u.waypoints = Some(Box::default());
+        ee_units_eu_more(EE_UNITS_EUM_DO_CONSTRUCT_COMPLEX, (u as *mut Unit).cast(), null_mut(), 0, 0);
+    }
+
+    enum UoCmd<'a> {
+        DropComplex(&'a mut Unit),
+        GqFree(*mut ee_sim::units::goals::EeUnitsGoalQueue),
+        GqCopy(*mut ee_sim::units::goals::EeUnitsGoalQueue),
+    }
+
+    fn exec_uo(cmd: UoCmd<'_>) -> usize {
+        // SAFETY: live complex unit or goal queue owned by unit arena
+        unsafe {
+            match cmd {
+                UoCmd::DropComplex(u) => {
+                    ee_screens_ael_clear(addr_of_mut!(u.complex.mAffectingAreaEffects).cast());
+                    ee_screens_ael_clear(addr_of_mut!(u.complex.mAreaEffects).cast());
+                    ee_units_cu_arrays_free(&mut u.complex);
+                    u.waypoints = None;
+                    ee_ge_pm_set_model(addr_of_mut!(u.physical_model.model).cast(), null_mut());
+                    0
+                }
+                UoCmd::GqFree(q) => {
+                    ee_units_gq_free(q);
+                    0
+                }
+                UoCmd::GqCopy(proto) => ee_units_gq_copy(proto) as usize,
+            }
+        }
     }
 
     /// In-place `EEComplexUnit::~EEComplexUnit`.
-    unsafe fn drop_complex(u: *mut Unit) {
-        ee_units_unit_call(EE_UNITS_VC_FREE_NODE, u.cast(), 0, 0, 0, 0);
-        ee_screens_ael_clear(addr_of_mut!((*u).complex.mAffectingAreaEffects).cast());
-        ee_screens_ael_clear(addr_of_mut!((*u).complex.mAreaEffects).cast());
-        ee_units_cu_arrays_free(&mut (*u).complex);
-        (*u).waypoints = None;
-        // Reverse member destruction order: mPhysicalModel, mContacts, mGoalQueues, EEUnit.
-        ee_ge_pm_set_model(addr_of_mut!((*u).physical_model.model).cast(), null_mut());
-        (*u).clear_contacts();
+    fn drop_complex(u: &mut Unit) {
+        let p = (u as *mut Unit).cast();
+        ee_units_unit_call(EE_UNITS_VC_FREE_NODE, p, 0, 0, 0, 0);
+        exec_uo(UoCmd::DropComplex(u));
+        u.clear_contacts();
         clear_goal_queues(u);
         drop_unit(u);
     }
 
-    unsafe fn clear_goal_queues(u: *mut Unit) {
-        for q in (*u).drain_goal_queues() {
-            ee_units_gq_free(q as *mut ee_sim::units::goals::EeUnitsGoalQueue);
+    fn gq_free(q: *mut ee_sim::units::goals::EeUnitsGoalQueue) {
+        exec_uo(UoCmd::GqFree(q));
+    }
+
+    fn clear_goal_queues(u: &mut Unit) {
+        for q in u.drain_goal_queues() {
+            gq_free(q as *mut ee_sim::units::goals::EeUnitsGoalQueue);
         }
     }
 
-    unsafe fn resize_goal_queues(u: *mut Unit, new_len: usize) {
-        let cur = (*u).goal_queues().len();
+    fn resize_goal_queues(u: &mut Unit, new_len: usize) {
+        let cur = u.goal_queues().len();
         if new_len < cur {
             for _ in new_len..cur {
-                if let Some(q) = (*u).pop_goal_queue() {
-                    ee_units_gq_free(q as *mut ee_sim::units::goals::EeUnitsGoalQueue);
+                if let Some(q) = u.pop_goal_queue() {
+                    gq_free(q as *mut ee_sim::units::goals::EeUnitsGoalQueue);
                 }
             }
         } else if new_len > cur {
-            let proto = ee_units_gq_new(u as usize as u64);
+            let proto = ee_units_gq_new(u as *mut Unit as usize as u64);
             for _ in cur..new_len {
-                (*u).push_goal_queue(ee_units_gq_copy(proto) as usize);
+                u.push_goal_queue(exec_uo(UoCmd::GqCopy(proto)));
             }
-            ee_units_gq_free(proto);
+            gq_free(proto);
         }
     }
 
@@ -109,28 +138,28 @@ mod runtime {
 
     // ---- Public Rust entry points replacing Empire Earth.cpp & EEWorldLayout.cpp
 
-    pub(crate) unsafe fn unit_new() -> u64 {
+    pub(crate) fn unit_new() -> u64 {
         let handle = alloc_unit(false, false);
-        init_unit(core::ptr::with_exposed_provenance_mut::<Unit>(handle as usize));
+        init_unit(crate::gamecpp::records::at_head_mut::<Unit>(handle as usize, 0));
         handle
     }
 
-    pub(crate) unsafe fn unit_create(cls: *mut c_void, x: i32, y: i32, player: *mut c_void) -> u64 {
+    pub(crate) fn unit_create(cls: *mut c_void, x: i32, y: i32, player: *mut c_void) -> u64 {
         let u = unit_new() as usize as *mut c_void;
         let xy = ((x as u32) as i64) | (((y as u32) as u64) << 32) as i64;
         ee_units_eu_more(EE_UNITS_EUM_DO_INIT_AT, u, cls, xy, player as usize as i64);
         u as usize as u64
     }
 
-    pub(crate) unsafe fn unit_delete(unit: *mut c_void) {
+    pub(crate) fn unit_delete(unit: *mut c_void) {
         if !unit.is_null() {
             let handle = unit as usize as u64;
-            drop_unit(unit as *mut Unit);
+            drop_unit(crate::gamecpp::records::at_head_mut::<Unit>(unit as usize, 0));
             remove_unit_handle(handle);
         }
     }
 
-    pub(crate) unsafe fn complex_pool_op(op: i32, unit: *mut c_void, a: u64, b: i64, c: i64) -> i64 {
+    pub(crate) fn complex_pool_op(op: i32, unit: *mut c_void, a: u64, b: i64, c: i64) -> i64 {
         use ee_sim::units::cu_cargo::EE_UNITS_CU_CONTACT_ADD_HEAD;
         use ee_sim::units::cu_life::*;
         use ee_sim::units::cu_small::*;
@@ -140,7 +169,7 @@ mod runtime {
         match op {
             EE_UNITS_CU_T_POOL_NEW => {
                 let new_handle = alloc_unit(true, b == 0);
-                init_complex(core::ptr::with_exposed_provenance_mut::<Unit>(new_handle as usize));
+                init_complex(crate::gamecpp::records::at_head_mut::<Unit>(new_handle as usize, 0));
                 new_handle as i64
             }
             EE_UNITS_CU_T_NODE_POOL_SET_SIZE | EE_UNITS_CU_T_NODE_POOL_DUMP_STATS | EE_UNITS_CU_T_POOL_DUMP_STATS => 0,
@@ -166,11 +195,10 @@ mod runtime {
             EE_UNITS_CU_T_POOL_RELEASE => {
                 let mut entries = crate::gamecpp::records::with_units_mut(|u| u.drain_all());
                 for entry in entries.iter_mut().rev() {
-                    let ptr: *mut Unit = &mut *entry.unit;
                     if entry.unit.is_complex_alloc() {
-                        drop_complex(ptr);
+                        drop_complex(&mut entry.unit);
                     } else {
-                        drop_unit(ptr);
+                        drop_unit(&mut entry.unit);
                     }
                 }
                 drop(entries);
@@ -185,17 +213,17 @@ mod runtime {
             }
             EE_UNITS_CU_S_POOL_DELETE => {
                 if !unit.is_null() {
-                    drop_complex(unit as *mut Unit);
+                    drop_complex(crate::gamecpp::records::at_head_mut::<Unit>(unit as usize, 0));
                     remove_unit_handle(handle);
                 }
                 0
             }
             EE_UNITS_CU_RESET_GOAL_QUEUES => {
-                clear_goal_queues(unit as *mut Unit);
+                clear_goal_queues(crate::gamecpp::records::at_head_mut::<Unit>(unit as usize, 0));
                 0
             }
             EE_UNITS_CU_RESIZE_GOAL_QUEUES => {
-                resize_goal_queues(unit as *mut Unit, b as usize);
+                resize_goal_queues(crate::gamecpp::records::at_head_mut::<Unit>(unit as usize, 0), b as usize);
                 0
             }
             _ => 0,

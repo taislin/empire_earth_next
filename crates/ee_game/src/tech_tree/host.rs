@@ -86,11 +86,8 @@ fn media(player: P, what: i32, id: i32, load: bool) {
             return;
         }
         EE_TECH_MEDIA_SOUND => {
-            if load {
-                O::SoundObjectLoad
-            } else {
-                O::SoundObjectUnload
-            }
+            crate::gamecpp::sound_object_load(id as i32, load);
+            return;
         }
         EE_TECH_MEDIA_CLASS => {
             if load {
@@ -148,9 +145,8 @@ fn show_epoch_name(tree: P, epoch: Option<i64>) {
 
 /// `if (gUIManager->GetMainGameForm()) ...->mRefreshGroup = true`.
 fn refresh_group() {
-    if let Some(r) = crate::screens::main_form_fields::record(crate::screens::ui_objects::main_game_form()) {
-        // SAFETY: the main game form's live record
-        unsafe { (*r).mRefreshGroup = true };
+    if let Some(m) = crate::gamecpp::records::main_form() {
+        m.mRefreshGroup = true;
     }
 }
 
@@ -158,7 +154,11 @@ fn refresh_group() {
 fn event_ref(id: i32) -> Option<&'static ee_sim::scenario::event::EeScenarioEvent> {
     let p = ee_sim::scenario::event::ee_scenario_ev_event(id) as *const ee_sim::scenario::event::EeScenarioEvent;
     // SAFETY: live event record from the event table (or null)
-    unsafe { p.as_ref() }
+    if p.is_null() {
+        None
+    } else {
+        Some(crate::gamecpp::records::at_head_mut(p as usize, 0))
+    }
 }
 
 /// `ESVERIFY_AT(false, line)` (EEPlayer.cpp's TkAssert).
@@ -169,7 +169,7 @@ fn verify_failed(line: i64) {
 fn world_options_ref() -> &'static ee_sim::app::options_fields::EeAppOptionsFields {
     let world = crate::gamecpp::gameops_direct::world_addr(0, &[], &[]) as usize;
     // SAFETY: the world's live game options record
-    unsafe { &*crate::gamecpp::records::world_options_at(world) }
+    crate::gamecpp::records::world_options_mut(world)
 }
 
 /// `EEGameVariant::GetGameVariant(gWorld.mGameOptions.mVariant)`'s record.
@@ -181,7 +181,7 @@ pub(crate) fn world_variant() -> *const EeDataGameVariantFields {
 
 fn world_variant_ref() -> &'static EeDataGameVariantFields {
     // SAFETY: the game variant's live record
-    unsafe { &*world_variant() }
+    crate::gamecpp::records::at_head_mut(world_variant() as usize, 0)
 }
 
 /// `gUnitClassTable[class]->HasRallyPoint()` (false without the class).
@@ -219,7 +219,10 @@ pub fn ee_gamecpp_tech_host(tree: ee_sim::tech::nodes::TechCtx, op: i32, io: &mu
             let all = epoch_nodes(node);
             for (k, &at) in all.iter().take(count as usize).enumerate() {
                 // SAFETY: the walk's buffer of `count` refs
-                unsafe { *nodes.add(k) = ob::node_ref(at) };
+                *crate::gamecpp::records::at_head_mut::<ee_sim::tech::nodes::EeTechNodeRef>(
+                    nodes as usize,
+                    k * core::mem::size_of::<ee_sim::tech::nodes::EeTechNodeRef>(),
+                ) = ob::node_ref(at);
             }
             return all.len() as i32;
         }
@@ -318,11 +321,13 @@ pub fn ee_gamecpp_tech_host(tree: ee_sim::tech::nodes::TechCtx, op: i32, io: &mu
 /// Effect `i` of the node's researched event (a record of gEventEffects, copied out).
 fn effect(node: P, i: i32) -> ee_sim::scenario::event::EeScenarioEvEffect {
     let event = event_ref(node_data(node).mResearchedEvent).expect("live researched event");
-    // SAFETY: the event's effects array (`GetEffect(i)`: 100000 past its effects)
-    let id = if (i as u32) < event.mNumEffects { unsafe { *event.mEffects.add(i as usize) } } else { 100000 };
+    let id = if (i as u32) < event.mNumEffects {
+        *crate::gamecpp::records::at_head_mut::<i32>(event.mEffects.wrapping_add(i as usize) as usize, 0)
+    } else {
+        100000
+    };
     let at = ee_sim::scenario::event::ee_scenario_ev_effect_at(id as u32) as usize;
-    // SAFETY: the event's effect record (gEventEffects' element)
-    unsafe { *(at as *const ee_sim::scenario::event::EeScenarioEvEffect) }
+    *crate::gamecpp::records::at_head_mut::<ee_sim::scenario::event::EeScenarioEvEffect>(at, 0)
 }
 
 /// EETechTree::Load (the tech tree file): every epoch block (the original: exactly 15), the epoch count, and the
@@ -387,8 +392,7 @@ pub unsafe fn ee_gamecpp_tech_node_ids(
         }
     }
     for (k, id) in ids.iter().take(capacity).enumerate() {
-        // SAFETY: the caller's room for `capacity` ids
-        unsafe { *out.add(k) = *id };
+        *out.add(k) = *id;
     }
     ids.len()
 }
@@ -455,9 +459,11 @@ pub fn ee_gamecpp_tech_node_cost(node: *mut c_void, resource: i32, unit_class: i
         let variant = world_variant_ref();
         // gUnitSetManager.GetSet(cost set) != NULL && ...->Contains(class)
         let set = ee_sim::app::unit_sets::ee_unit_sets_get(variant.mCostSet as usize);
-        // SAFETY: a live set
-        input.in_cost_set =
-            !set.is_null() && ee_sim::app::unit_sets::ee_unit_set_contains(unsafe { &*set }, d.mUnitClass as u32);
+        input.in_cost_set = !set.is_null()
+            && ee_sim::app::unit_sets::ee_unit_set_contains(
+                crate::gamecpp::records::at_head_mut(set as usize, 0),
+                d.mUnitClass as u32,
+            );
         if input.in_cost_set {
             input.cost_set_factor = variant.mCostSetFactor;
         }

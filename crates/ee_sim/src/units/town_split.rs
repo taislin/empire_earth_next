@@ -213,13 +213,7 @@ impl<H: TownSplitHost> TownHost for TownSplit<H> {
             EE_UNITS_TOWN_REINDEX => 0,
             EE_UNITS_TOWN_REORDER => {
                 let p = self.player(player);
-                let slots: Vec<i32> = if io.len == 0 || io.bytes.is_null() {
-                    Vec::new()
-                } else {
-                    // SAFETY: the walk's `len` slots at `bytes`
-                    unsafe { std::slice::from_raw_parts(io.bytes as *const i32, io.len) }.to_vec()
-                };
-                let order: Vec<u64> = slots.iter().map(|&s| self.h.towns(p, ListOp::At(s as usize))).collect();
+                let order: Vec<u64> = io.slots.iter().map(|&s| self.h.towns(p, ListOp::At(s as usize))).collect();
                 self.h.towns(p, ListOp::Clear(false));
                 for town in order {
                     self.h.towns(p, ListOp::Add(town));
@@ -269,9 +263,8 @@ pub mod game {
                     io.prim.i = world_view(|w| w.fields().get().mTownIDCounter) as i64;
                 }
                 EE_UNITS_TOWN_SET_COUNTER => {
-                    world_view(|w| {
-                        // SAFETY: gWorld's record, the towns' load on the game's thread
-                        unsafe { (*w.fields().ptr().cast_mut()).mTownIDCounter = io.prim.i as i32 };
+                    crate::units::rec::with_world_fields_mut(|wf| {
+                        wf.mTownIDCounter = io.prim.i as i32;
                     });
                 }
                 EE_UNITS_TOWN_X_CONTEXT_PLAYER => io.prim.i = self.player as i64,
@@ -285,9 +278,7 @@ pub mod game {
                 EE_UNITS_TOWN_X_FILE => io.prim.i = self.file as i64,
                 EE_UNITS_TOWN_DEBUG => {
                     // `ESDebugOut("%.*s", len, bytes)` (its 1023-byte cut)
-                    // SAFETY: the walk's `len` bytes at `bytes`
-                    let text = unsafe { std::slice::from_raw_parts(io.bytes, io.len) };
-                    ee_base::error::debug_out(text);
+                    ee_base::error::debug_out(&io.text);
                 }
                 _ => {}
             }

@@ -374,34 +374,34 @@ pub mod game {
             let unit = self.0 as usize as u64;
             // SAFETY: the unit stepped, live for the step (its C++ AIStep's; the plain record reads and stores
             // first: cu_view.rs; the calls are the trigger host's, EEUnitAI.cpp)
-            unsafe {
-                match op {
-                    EE_UNITS_AI_H_GOAL_ACTION_RESET => {
-                        self.1 = 0;
-                        return 0;
-                    }
-                    EE_UNITS_AI_H_GOAL_ACTION => return self.1 as i64,
-                    // `theUnit->mGoalState->IsActive(&action)` (goal_calls.rs)
-                    EE_UNITS_AI_H_GOAL_ACTIVE => {
-                        let goal = (*crate::units::rec::complex(unit)).mGoalState.map_or(0, crate::ids::GoalId::to_raw)
-                            as usize as *const _;
-                        return i64::from(crate::units::goal_calls::ee_units_goal_is_active(goal, &mut self.1));
-                    }
-                    // `(long)theUnit->mUnitClass->EvaluateCondition(theUnit, (unsigned long)trigger)`
-                    EE_UNITS_AI_H_CONDITION => {
-                        let class = crate::units::uai_fwd_view::class_of(unit) as usize as *mut c_void;
-                        let w = crate::units::uck_kinds::EE_UNITS_UCK_DO_EVALUATE_CONDITION;
-                        let e = b as i32 as u32 as i64;
-                        let r = crate::units::uck_kinds::game::ee_units_uck_call(w, class, self.0, 0, e, 0, 0.0);
-                        return r as i32 as i64;
-                    }
-                    _ => {}
+            match op {
+                EE_UNITS_AI_H_GOAL_ACTION_RESET => {
+                    self.1 = 0;
+                    return 0;
                 }
-                if let Some(v) = crate::units::cu_view::ai_view(op, unit, a, b) {
-                    return v;
+                EE_UNITS_AI_H_GOAL_ACTION => return self.1 as i64,
+                // `theUnit->mGoalState->IsActive(&action)` (goal_calls.rs)
+                EE_UNITS_AI_H_GOAL_ACTIVE => {
+                    let goal = crate::units::rec::with_unit(unit, |u| {
+                        u.complex.mGoalState.map_or(0, crate::ids::GoalId::to_raw)
+                    })
+                    .unwrap_or(0) as usize as *const _;
+                    return i64::from(crate::units::goal_calls::ee_units_goal_is_active(goal, &mut self.1));
                 }
-                ee_units_cls_cond_host(op, unit, a, b, 0, None)
+                // `(long)theUnit->mUnitClass->EvaluateCondition(theUnit, (unsigned long)trigger)`
+                EE_UNITS_AI_H_CONDITION => {
+                    let class = crate::units::uai_fwd_view::class_of(unit) as usize as *mut c_void;
+                    let w = crate::units::uck_kinds::EE_UNITS_UCK_DO_EVALUATE_CONDITION;
+                    let e = b as i32 as u32 as i64;
+                    let r = crate::units::uck_kinds::game::ee_units_uck_call(w, class, self.0, 0, e, 0, 0.0);
+                    return r as i32 as i64;
+                }
+                _ => {}
             }
+            if let Some(v) = crate::units::cu_view::ai_view(op, unit, a, b) {
+                return v;
+            }
+            ee_units_cls_cond_host(op, unit, a, b, 0, None)
         }
     }
 

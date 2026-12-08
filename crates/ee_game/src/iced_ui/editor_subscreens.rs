@@ -17,15 +17,20 @@
 //! dispatching strictly through `screens::scenario_editor_ffi` and safe toolkit control triggers (never `with_world_mut`).
 
 use ee_iced::{
-    toggle_tree_node, EditorWidgetSkin, Element, FlatButton, FlatButtonSkin, PaletteItem, PaletteList, PanelSkin,
-    PropertyChange, PropertyGrid, PropertyRow, PropertyValue, SkinnedPanel, TreeNode, TreeView, UiRenderer,
+    toggle_tree_node, EditorWidgetSkin, Element, FlatButton, FlatButtonSkin, PaletteItem, PaletteList, PropertyChange,
+    PropertyGrid, PropertyRow, PropertyValue, TreeNode, TreeView, UiRenderer,
 };
-use iced_core::{alignment, Background, Border, Color, Length, Rectangle, Size};
-use iced_widget::{button, column, container, row, scrollable, text, Space, Stack};
+use iced_core::{alignment, Background, Border, Color, ContentFit, Length, Rectangle, Size};
+use iced_widget::{button, column, container, image, row, scrollable, text, Space, Stack};
 
+use super::scenario_editor::{self, EditorChromeAssets, ToolbarAction};
 use super::theme;
 use crate::screens::editor_groups::{TAB_INSTRUCTIONS, TAB_MAP, TAB_PLAYERS, TAB_TRIGGERS, TAB_UNITS};
-use crate::screens::editor_map::MAP_SIZES;
+use crate::screens::editor_players::{
+    EE_SCREENS_SEPL_IDS_ALL_PLAYERS, EE_SCREENS_SEPL_IDS_END_EPOCH, EE_SCREENS_SEPL_IDS_LOBBY_RESOURCES,
+    EE_SCREENS_SEPL_IDS_MAX_PLAYERS, EE_SCREENS_SEPL_IDS_RESOURCE_NAME_FIRST, EE_SCREENS_SEPL_IDS_SE_HUMAN,
+    EE_SCREENS_SEPL_IDS_SE_PLAYER, EE_SCREENS_SEPL_IDS_START_EPOCH,
+};
 use crate::screens::scenario_editor::{
     EE_SCREENS_SE_ALPHA_SORT, EE_SCREENS_SE_AREA_CHECK, EE_SCREENS_SE_CENTER_CAMERA_ON_AREA,
     EE_SCREENS_SE_DEC_PRIORITY, EE_SCREENS_SE_DELETE_ENTRY, EE_SCREENS_SE_DISPLAY_EPOCH, EE_SCREENS_SE_DUPLICATE_ENTRY,
@@ -33,37 +38,91 @@ use crate::screens::scenario_editor::{
     EE_SCREENS_SE_OPEN_CIV_BUILDER, EE_SCREENS_SE_SHOW_TAB,
 };
 
-/// Logical form id for the iced Scenario Editor Sub-Dialogs overlay (hosted over `EEUIFScenarioEditor`,
-/// `u32::MAX`, when `ui_iced.editor_subscreens` is enabled).
-pub const FORM_EDITOR_SUBSCREENS: u32 = 0xFFFF_FFFE;
-
-// Toolkit control IDs on `EEUIFScenarioEditor` (`editor_map.rs`, `editor_area.rs`, `editor_instructions.rs`,
-// `editor_form.rs`).
+// Toolkit control IDs on `EEUIFScenarioEditor` (`editor_map.rs`, `editor_players.rs`, `editor_area.rs`,
+// `editor_instructions.rs`, `editor_form.rs`).
 pub const CTL_TAB_BASE: u32 = 220;
 pub const CTL_MAP_CREATE: u32 = 0x65;
+pub const CTL_MAP_WIDTH_LABEL: u32 = 0x66;
+pub const CTL_MAP_HEIGHT_LABEL: u32 = 0x67;
+pub const CTL_MAP_STYLE_LABEL: u32 = 0x68;
+pub const CTL_MAP_DEFAULT_TERRAIN: u32 = 0x69;
+pub const CTL_MAP_STYLE: u32 = 0x6a;
+pub const CTL_MAP_WIDTH: u32 = 0x6b;
+pub const CTL_MAP_HEIGHT: u32 = 0x6c;
 pub const CTL_MAP_SEED_RADIO: u32 = 0x6d;
 pub const CTL_MAP_BLANK_RADIO: u32 = 0x6e;
 pub const CTL_MAP_RANDOM_RADIO: u32 = 0x6f;
+pub const CTL_MAP_SEED_EDIT: u32 = 0x70;
+pub const CTL_MAP_SEED_LABEL: u32 = 0x71;
+pub const CTL_MAP_LAND_HEIGHT_LABEL: u32 = 0x77;
+pub const CTL_MAP_LAND_HEIGHT: u32 = 0x79;
+pub const CTL_MAP_WATER_DEPTH_LABEL: u32 = 0x7b;
+pub const CTL_MAP_WATER_DEPTH: u32 = 0x7c;
+pub const CTL_PLAYERS_TABS: [u32; 5] = [0x12c, 0x15d, 0x170, 0x12d, 0x15a];
+pub const CTL_PLAYERS_RES_TITLE: u32 = 0x12e;
+pub const CTL_PLAYERS_RES_COL_BASE: u32 = 0x12f;
+pub const CTL_PLAYERS_START_EPOCH_LABEL: u32 = 0x13b;
+pub const CTL_PLAYERS_ALL_LABEL: u32 = 0x143;
+pub const CTL_PLAYERS_MAX_LABEL: u32 = 0x15b;
+pub const CTL_PLAYERS_MAX_COMBO: u32 = 0x15c;
+pub const CTL_PLAYERS_END_EPOCH_LABEL: u32 = 0x16b;
+pub const CTL_PLAYERS_ALL_RES_BASE: u32 = 400;
+pub const CTL_PLAYERS_ALL_END_EPOCH: u32 = 405;
+pub const CTL_PLAYERS_ALL_START_EPOCH: u32 = 406;
+pub const CTL_PLAYERS_ROW_BASE: u32 = 418;
+pub const CTL_PLAYERS_ROW_STRIDE: u32 = 24;
+pub const CTL_PLAYERS_DIPLOMACY_BASE: u32 = 1245;
+pub const CTL_TECH_ENABLED_LIST: u32 = 0x154;
+pub const CTL_TECH_DISABLED_LIST: u32 = 0x155;
+pub const CTL_AREA_ENTRY_LIST: u32 = 0x7da;
+pub const CTL_AREA_NAME_EDIT: u32 = 0x7db;
+pub const CTL_AREA_NAME_LABEL: u32 = 0x7dc;
 pub const CTL_AREA_MODE_COMBO: u32 = 0x898;
 pub const CTL_AREA_CENTER_BTN: u32 = 0x89a;
+pub const CTL_INSTR_MAP_LABEL: u32 = 0x44c;
 pub const CTL_INSTR_MAP_FILES: u32 = 0x44d;
+pub const CTL_INSTR_MOVIE_LABEL: u32 = 0x44e;
 pub const CTL_INSTR_MOVIE_FILES: u32 = 0x44f;
+pub const CTL_INSTR_SOUND_LABEL: u32 = 0x450;
 pub const CTL_INSTR_SOUND_FILES: u32 = 0x451;
+pub const CTL_INSTR_TEXT_LABEL: u32 = 0x452;
 pub const CTL_INSTR_TEXT: u32 = 0x453;
+pub const CTL_INSTR_AFTERMATH_LABEL: u32 = 0x454;
 pub const CTL_INSTR_AFTERMATH: u32 = 0x455;
+pub const CTL_INSTR_HINTS_LABEL: u32 = 0x456;
 pub const CTL_INSTR_HINTS: u32 = 0x457;
-pub const CTL_INSTR_IMPORT: u32 = 0x459;
-pub const CTL_INSTR_EXPORT: u32 = 0x45a;
+pub const CTL_INSTR_IMPORT: u32 = 0x458;
+pub const CTL_INSTR_EXPORT: u32 = 0x459;
+pub const CTL_INSTR_LOCALIZATION_LABEL: u32 = 0x45a;
+pub const CTL_INSTR_LOCALIZATION: u32 = 0x45b;
 pub const CTL_LOAD_TEXT: u32 = 9;
 pub const CTL_HELP_LABEL: u32 = 0x10;
 pub const CTL_PLAYER_COMBO: u32 = 0x149;
 
+// String table IDs (`editor_map.rs`, `editor_instructions.rs`, `editor_tscreen.rs`).
+const IDS_MAP_HEIGHT: u32 = 20001;
+const IDS_MAP_STYLE: u32 = 20002;
+const IDS_SEED: u32 = 20007;
+const IDS_DEFAULT_TERRAIN: u32 = 20008;
+const IDS_MAP_WIDTH: u32 = 20013;
+const IDS_WATER_DEPTH: u32 = 30484;
+const IDS_LAND_HEIGHT: u32 = 30485;
+const IDS_INSTR_MAP: u32 = 20543;
+const IDS_INSTR_MOVIE: u32 = 20544;
+const IDS_INSTR_SOUND: u32 = 20545;
+const IDS_INSTR_TEXT: u32 = 20549;
+const IDS_INSTR_AFTERMATH: u32 = 20550;
+const IDS_INSTR_HINTS: u32 = 20551;
+const IDS_INSTR_LOCALIZATION: u32 = 30473;
+const IDS_AREA_NAME: u32 = 30307;
+
 /// Layout bounds of the centered sub-dialog frame (fractional 1024 x 768 coordinates).
 pub const RECT_DIALOG: [f32; 4] = [0.04, 0.05, 0.96, 0.95];
 
-/// Returns `true` when `form_tab` (`screens::editor_groups::TAB_*`) is a full-screen sub-dialog tab.
+/// Returns `true` when `form_tab` (`screens::editor_groups::TAB_*`) is a full-view sub-screen tab
+/// (`editor_form.rs`: only `TAB_PLAYERS` and `TAB_INSTRUCTIONS` have `full_view: true`).
 pub const fn is_subscreen_tab(form_tab: usize) -> bool {
-    matches!(form_tab as u32, TAB_MAP | TAB_PLAYERS | TAB_INSTRUCTIONS)
+    matches!(form_tab as u32, TAB_PLAYERS | TAB_INSTRUCTIONS)
 }
 
 /// The six Scenario Editor sub-dialogs handled by [`EditorSubscreensScreen`].
@@ -248,7 +307,35 @@ pub trait EditorSubscreensHost {
     fn string(&mut self, id: u32) -> String;
     fn label_text(&mut self, control: u32) -> String;
     fn list_lines(&mut self, control: u32) -> Vec<String>;
+    fn list_selection(&mut self, _control: u32) -> Option<usize> {
+        None
+    }
+    fn is_checked(&mut self, _control: u32) -> bool {
+        false
+    }
+    fn is_visible(&mut self, _control: u32) -> bool {
+        false
+    }
     fn active_tab_index(&mut self) -> usize;
+    fn diplomacy_stance(&mut self, _a: usize, _b: usize) -> Option<DiplomaticStance> {
+        None
+    }
+    fn player_color_rgb(&mut self, _player_idx: usize) -> [u8; 3] {
+        [0, 0, 0]
+    }
+    fn area_state(&mut self) -> ([f32; 4], [f32; 2], u32) {
+        ([0.0; 4], [0.0; 2], 0)
+    }
+}
+
+/// Live data for one visible player row on Players Page 1 (`editor_players.rs`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlayerRowSnapshot {
+    pub title: String,
+    pub color_rgb: [u8; 3],
+    pub resources: [String; 5],
+    pub start_epoch: String,
+    pub end_epoch: String,
 }
 
 /// Immutable snapshot of Scenario Editor sub-dialog state.
@@ -260,12 +347,24 @@ pub struct Snapshot {
     pub map_props: Vec<PropertyRow>,
     // Players
     pub players_page: PlayersPage,
+    pub players_tab_labels: [String; 5],
+    pub max_players_label: String,
+    pub all_players_label: String,
+    pub resources_label: String,
+    pub resource_col_labels: [String; 5],
+    pub start_epoch_label: String,
+    pub end_epoch_label: String,
+    pub max_players_text: String,
+    pub all_players_resources: [String; 5],
+    pub all_players_start_epoch: String,
+    pub all_players_end_epoch: String,
+    pub player_rows: Vec<PlayerRowSnapshot>,
     pub players: Vec<PaletteItem>,
     pub selected_player: u32,
     pub player_general_props: Vec<PropertyRow>,
     pub player_ai_props: Vec<PropertyRow>,
     pub game_option_props: Vec<PropertyRow>,
-    /// Pairwise diplomacy stances for players `0..4` (compact 4x4 editable preview).
+    /// Pairwise diplomacy stances for players `0..4`.
     pub diplomacy: [[DiplomaticStance; 4]; 4],
     // Areas
     pub area_mode: AreaMode,
@@ -289,391 +388,356 @@ pub struct Snapshot {
     pub help_text: String,
 }
 
+fn selected_list_text(host: &mut impl EditorSubscreensHost, control: u32) -> String {
+    let lines = host.list_lines(control);
+    let sel = host.list_selection(control).unwrap_or(0);
+    lines.get(sel).cloned().unwrap_or_default()
+}
+
+fn tr(host: &mut impl EditorSubscreensHost, id: u32, fallback: &str) -> String {
+    let s = host.string(id);
+    if s.is_empty() {
+        fallback.to_string()
+    } else {
+        s
+    }
+}
+
+fn ctl_or_str(host: &mut impl EditorSubscreensHost, control: u32, id: u32, fallback: &str) -> String {
+    let s = host.label_text(control);
+    if !s.is_empty() {
+        s
+    } else {
+        tr(host, id, fallback)
+    }
+}
+
+fn read_combo_row(host: &mut impl EditorSubscreensHost, ids: (u32, u32, u32, u32), fallback: &str) -> PropertyRow {
+    let (id, label_ctl, label_id, control) = ids;
+    let label =
+        if label_ctl != 0 { ctl_or_str(host, label_ctl, label_id, fallback) } else { tr(host, label_id, fallback) };
+    let options = host.list_lines(control);
+    let selected = host.list_selection(control).filter(|&i| i < options.len()).unwrap_or(0);
+    PropertyRow { id, label, value: PropertyValue::Cycle { options, selected } }
+}
+
+fn read_number_edit(host: &mut impl EditorSubscreensHost, control: u32) -> i32 {
+    host.label_text(control).trim().parse::<i32>().unwrap_or(0)
+}
+
 impl Snapshot {
-    /// Reads the current Scenario Editor sub-dialogs state from `host`, filling rich defaults where live lists are
-    /// not yet populated.
+    /// Reads the live Scenario Editor sub-dialogs state from `host`. Empty live lists stay empty (no demo/placeholder data).
     pub fn read(host: &mut impl EditorSubscreensHost) -> Self {
         let active_subscreen = SubscreenKind::from_form_tab_index(host.active_tab_index());
-        let status_raw = host.label_text(CTL_LOAD_TEXT);
-        let help_raw = host.label_text(CTL_HELP_LABEL);
-        let status_text = if status_raw.is_empty() { "Scenario Editor Sub-Dialogs".into() } else { status_raw };
-        let help_text = if help_raw.is_empty() {
-            "Configure Map, Players, Areas, Instructions, Groups, and Tech.".into()
-        } else {
-            help_raw
-        };
+        let status_text = host.label_text(CTL_LOAD_TEXT);
+        let help_text = host.label_text(CTL_HELP_LABEL);
 
-        let live_players = host.list_lines(CTL_PLAYER_COMBO);
-        let players = if live_players.is_empty() {
-            default_players_palette()
+        let map_mode = if host.is_checked(CTL_MAP_RANDOM_RADIO) {
+            MapMode::Random
+        } else if host.is_checked(CTL_MAP_SEED_RADIO) {
+            MapMode::ElevationFile
         } else {
-            live_players
-                .into_iter()
-                .enumerate()
-                .map(|(i, name)| PaletteItem::new(i as u32, if i == 0 { "Human" } else { "CPU" }, name))
-                .collect()
+            MapMode::Blank
         };
+        let map_props = vec![
+            read_combo_row(host, (1, CTL_MAP_WIDTH_LABEL, IDS_MAP_WIDTH, CTL_MAP_WIDTH), "Width"),
+            read_combo_row(host, (2, CTL_MAP_HEIGHT_LABEL, IDS_MAP_HEIGHT, CTL_MAP_HEIGHT), "Height"),
+            read_combo_row(host, (3, 0, IDS_DEFAULT_TERRAIN, CTL_MAP_DEFAULT_TERRAIN), "Default Terrain"),
+            read_combo_row(host, (4, CTL_MAP_STYLE_LABEL, IDS_MAP_STYLE, CTL_MAP_STYLE), "Map Style"),
+            PropertyRow {
+                id: 5,
+                label: ctl_or_str(host, CTL_MAP_SEED_LABEL, IDS_SEED, "Random Seed"),
+                value: PropertyValue::Number {
+                    value: read_number_edit(host, CTL_MAP_SEED_EDIT),
+                    min: 0,
+                    max: 999_999,
+                    step: 100,
+                },
+            },
+            PropertyRow {
+                id: 6,
+                label: ctl_or_str(host, CTL_MAP_WATER_DEPTH_LABEL, IDS_WATER_DEPTH, "Water Depth"),
+                value: PropertyValue::Number {
+                    value: read_number_edit(host, CTL_MAP_WATER_DEPTH),
+                    min: 0,
+                    max: 64,
+                    step: 1,
+                },
+            },
+            PropertyRow {
+                id: 7,
+                label: ctl_or_str(host, CTL_MAP_LAND_HEIGHT_LABEL, IDS_LAND_HEIGHT, "Land Height"),
+                value: PropertyValue::Number {
+                    value: read_number_edit(host, CTL_MAP_LAND_HEIGHT),
+                    min: 0,
+                    max: 64,
+                    step: 1,
+                },
+            },
+        ];
 
-        let mut diplomacy = [[DiplomaticStance::Enemy; 4]; 4];
-        for (i, row) in diplomacy.iter_mut().enumerate() {
-            row[i] = DiplomaticStance::Ally;
+        const TAB_FALLBACKS: [&str; 5] = ["Player Page 1", "Player Page 2", "AI Settings", "Tech Tree", "Options"];
+        let players_tab_labels = core::array::from_fn(|i| {
+            let s = host.label_text(CTL_PLAYERS_TABS[i]);
+            if s.is_empty() {
+                TAB_FALLBACKS[i].to_string()
+            } else {
+                s
+            }
+        });
+        let max_players_label = ctl_or_str(host, CTL_PLAYERS_MAX_LABEL, EE_SCREENS_SEPL_IDS_MAX_PLAYERS, "Max Players");
+        let all_players_label = ctl_or_str(host, CTL_PLAYERS_ALL_LABEL, EE_SCREENS_SEPL_IDS_ALL_PLAYERS, "All Players");
+        let resources_label = ctl_or_str(host, CTL_PLAYERS_RES_TITLE, EE_SCREENS_SEPL_IDS_LOBBY_RESOURCES, "Resources");
+        const RES_FALLBACKS: [&str; 5] = ["Food", "Wood", "Stone", "Gold", "Iron"];
+        let resource_col_labels = core::array::from_fn(|i| {
+            ctl_or_str(
+                host,
+                CTL_PLAYERS_RES_COL_BASE + i as u32,
+                EE_SCREENS_SEPL_IDS_RESOURCE_NAME_FIRST + i as u32,
+                RES_FALLBACKS[i],
+            )
+        });
+        let start_epoch_label =
+            ctl_or_str(host, CTL_PLAYERS_START_EPOCH_LABEL, EE_SCREENS_SEPL_IDS_START_EPOCH, "Start Epoch");
+        let end_epoch_label = ctl_or_str(host, CTL_PLAYERS_END_EPOCH_LABEL, EE_SCREENS_SEPL_IDS_END_EPOCH, "End Epoch");
+
+        let max_players_text = selected_list_text(host, CTL_PLAYERS_MAX_COMBO);
+        let all_players_resources = core::array::from_fn(|i| host.label_text(CTL_PLAYERS_ALL_RES_BASE + i as u32));
+        let all_players_start_epoch = selected_list_text(host, CTL_PLAYERS_ALL_START_EPOCH);
+        let all_players_end_epoch = selected_list_text(host, CTL_PLAYERS_ALL_END_EPOCH);
+
+        let human_str = tr(host, EE_SCREENS_SEPL_IDS_SE_HUMAN, "Human");
+        let player_str = tr(host, EE_SCREENS_SEPL_IDS_SE_PLAYER, "Player");
+        let mut player_rows = Vec::new();
+        for p in 0..16u32 {
+            let base = CTL_PLAYERS_ROW_BASE + p * CTL_PLAYERS_ROW_STRIDE;
+            if !host.is_visible(base + 1) {
+                continue;
+            }
+            let title = if p == 0 { human_str.clone() } else { format!("{player_str} {}", p + 1) };
+            let resources = core::array::from_fn(|c| host.label_text(base + 1 + c as u32));
+            let end_epoch = selected_list_text(host, base + 6);
+            let start_epoch = selected_list_text(host, base + 7);
+            let color_rgb = host.player_color_rgb(p as usize);
+            player_rows.push(PlayerRowSnapshot { title, color_rgb, resources, start_epoch, end_epoch });
         }
-        diplomacy[0][1] = DiplomaticStance::Neutral;
-        diplomacy[1][0] = DiplomaticStance::Neutral;
+
+        let players: Vec<PaletteItem> = host
+            .list_lines(CTL_PLAYER_COMBO)
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| PaletteItem::new(i as u32, if i == 0 { human_str.clone() } else { "CPU".into() }, name))
+            .collect();
+        let selected_player = host.list_selection(CTL_PLAYER_COMBO).filter(|&i| i < players.len()).unwrap_or(0) as u32;
+
+        let mut diplomacy = [[DiplomaticStance::Neutral; 4]; 4];
+        for (r, row) in diplomacy.iter_mut().enumerate() {
+            for (c, cell) in row.iter_mut().enumerate() {
+                *cell = host.diplomacy_stance(r, c).unwrap_or(if r == c {
+                    DiplomaticStance::Ally
+                } else {
+                    DiplomaticStance::Neutral
+                });
+            }
+        }
+
+        let area_mode =
+            if host.list_selection(CTL_AREA_MODE_COMBO) == Some(1) { AreaMode::TownTile } else { AreaMode::Rectangle };
+        let areas_tree: Vec<TreeNode> = host
+            .list_lines(CTL_AREA_ENTRY_LIST)
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| TreeNode::leaf(i as u32 + 1, name))
+            .collect();
+        let selected_area =
+            host.list_selection(CTL_AREA_ENTRY_LIST).filter(|&i| i < areas_tree.len()).map(|i| i as u32 + 1);
+        let (area_rect, area_point, area_flags) = host.area_state();
+        let mut area_props = vec![PropertyRow {
+            id: 1,
+            label: ctl_or_str(host, CTL_AREA_NAME_LABEL, IDS_AREA_NAME, "Area Name"),
+            value: PropertyValue::Text(host.label_text(CTL_AREA_NAME_EDIT)),
+        }];
+        if (area_flags & 2) != 0 {
+            area_props.extend([
+                PropertyRow {
+                    id: 2,
+                    label: "X1".into(),
+                    value: PropertyValue::Number { value: area_rect[0].round() as i32, min: 0, max: 400, step: 1 },
+                },
+                PropertyRow {
+                    id: 3,
+                    label: "Y1".into(),
+                    value: PropertyValue::Number { value: area_rect[1].round() as i32, min: 0, max: 400, step: 1 },
+                },
+                PropertyRow {
+                    id: 4,
+                    label: "X2".into(),
+                    value: PropertyValue::Number { value: area_rect[2].round() as i32, min: 0, max: 400, step: 1 },
+                },
+                PropertyRow {
+                    id: 5,
+                    label: "Y2".into(),
+                    value: PropertyValue::Number { value: area_rect[3].round() as i32, min: 0, max: 400, step: 1 },
+                },
+            ]);
+        } else if (area_flags & 4) != 0 {
+            area_props.extend([
+                PropertyRow {
+                    id: 2,
+                    label: "X".into(),
+                    value: PropertyValue::Number { value: area_point[0].round() as i32, min: 0, max: 400, step: 1 },
+                },
+                PropertyRow {
+                    id: 3,
+                    label: "Y".into(),
+                    value: PropertyValue::Number { value: area_point[1].round() as i32, min: 0, max: 400, step: 1 },
+                },
+            ]);
+        }
+
+        let instruction_media_props = vec![
+            read_combo_row(host, (1, CTL_INSTR_MAP_LABEL, IDS_INSTR_MAP, CTL_INSTR_MAP_FILES), "Map Image (.jpg)"),
+            read_combo_row(
+                host,
+                (2, CTL_INSTR_MOVIE_LABEL, IDS_INSTR_MOVIE, CTL_INSTR_MOVIE_FILES),
+                "Intro Movie (.mpg)",
+            ),
+            read_combo_row(
+                host,
+                (3, CTL_INSTR_SOUND_LABEL, IDS_INSTR_SOUND, CTL_INSTR_SOUND_FILES),
+                "Voiceover (.mp3)",
+            ),
+            PropertyRow {
+                id: 4,
+                label: ctl_or_str(host, CTL_INSTR_LOCALIZATION_LABEL, IDS_INSTR_LOCALIZATION, "Localization File"),
+                value: PropertyValue::Text(host.label_text(CTL_INSTR_LOCALIZATION)),
+            },
+        ];
+        let instruction_text_props = vec![
+            PropertyRow {
+                id: 1,
+                label: ctl_or_str(host, CTL_INSTR_TEXT_LABEL, IDS_INSTR_TEXT, "Instructions"),
+                value: PropertyValue::Text(host.label_text(CTL_INSTR_TEXT)),
+            },
+            PropertyRow {
+                id: 2,
+                label: ctl_or_str(host, CTL_INSTR_HINTS_LABEL, IDS_INSTR_HINTS, "Hints"),
+                value: PropertyValue::Text(host.label_text(CTL_INSTR_HINTS)),
+            },
+            PropertyRow {
+                id: 3,
+                label: ctl_or_str(host, CTL_INSTR_AFTERMATH_LABEL, IDS_INSTR_AFTERMATH, "Aftermath"),
+                value: PropertyValue::Text(host.label_text(CTL_INSTR_AFTERMATH)),
+            },
+        ];
+
+        let mut tech_palette = Vec::new();
+        let mut disabled_techs = Vec::new();
+        let enabled_lines = host.list_lines(CTL_TECH_ENABLED_LIST);
+        let enabled_count = enabled_lines.len();
+        for name in enabled_lines {
+            let id = tech_palette.len() as u32;
+            tech_palette.push(PaletteItem::new(id, "Enabled", name).with_subtitle("Enabled"));
+        }
+        let disabled_lines = host.list_lines(CTL_TECH_DISABLED_LIST);
+        let disabled_count = disabled_lines.len();
+        for name in disabled_lines {
+            let id = tech_palette.len() as u32;
+            disabled_techs.push(id);
+            tech_palette.push(PaletteItem::new(id, "Disabled", name).with_subtitle("Disabled"));
+        }
+        let selected_tech =
+            host.list_selection(CTL_TECH_ENABLED_LIST).filter(|&i| i < enabled_count).map(|i| i as u32).or_else(|| {
+                host.list_selection(CTL_TECH_DISABLED_LIST)
+                    .filter(|&i| i < disabled_count)
+                    .map(|i| (enabled_count + i) as u32)
+            });
+
+        let row_base = CTL_PLAYERS_ROW_BASE + selected_player * CTL_PLAYERS_ROW_STRIDE;
+        let max_epoch =
+            host.list_lines(row_base + 7).len().max(host.list_lines(CTL_PLAYERS_ALL_START_EPOCH).len()).max(14) as i32;
+        let start_epoch_val = host
+            .list_selection(row_base + 7)
+            .or_else(|| host.list_selection(CTL_PLAYERS_ALL_START_EPOCH))
+            .map(|s| (s as i32 + 1).clamp(1, max_epoch))
+            .unwrap_or(1);
+        let end_epoch_val = host
+            .list_selection(row_base + 6)
+            .or_else(|| host.list_selection(CTL_PLAYERS_ALL_END_EPOCH))
+            .map(|s| (s as i32 + 1).clamp(1, max_epoch))
+            .unwrap_or(max_epoch);
+
+        let tech_epoch_props = vec![
+            PropertyRow {
+                id: 1,
+                label: start_epoch_label.clone(),
+                value: PropertyValue::Number { value: start_epoch_val, min: 1, max: max_epoch, step: 1 },
+            },
+            PropertyRow {
+                id: 2,
+                label: end_epoch_label.clone(),
+                value: PropertyValue::Number { value: end_epoch_val, min: 1, max: max_epoch, step: 1 },
+            },
+            PropertyRow {
+                id: 3,
+                label: start_epoch_label.clone(),
+                value: PropertyValue::Number { value: start_epoch_val, min: 1, max: max_epoch, step: 1 },
+            },
+        ];
 
         Self {
             active_subscreen,
-            map_mode: MapMode::Blank,
-            map_props: default_map_props(),
+            map_mode,
+            map_props,
             players_page: PlayersPage::General,
+            players_tab_labels,
+            max_players_label,
+            all_players_label,
+            resources_label,
+            resource_col_labels,
+            start_epoch_label,
+            end_epoch_label,
+            max_players_text,
+            all_players_resources,
+            all_players_start_epoch,
+            all_players_end_epoch,
+            player_rows,
             players,
-            selected_player: 0,
-            player_general_props: default_player_general_props(),
-            player_ai_props: default_player_ai_props(),
-            game_option_props: default_game_option_props(),
+            selected_player,
+            player_general_props: Vec::new(),
+            player_ai_props: Vec::new(),
+            game_option_props: Vec::new(),
             diplomacy,
-            area_mode: AreaMode::Rectangle,
-            areas_tree: default_areas_tree(),
-            selected_area: Some(101),
-            area_props: default_area_props(),
-            instruction_media_props: default_instruction_media_props(),
-            instruction_text_props: default_instruction_text_props(),
-            groups_tree: default_groups_tree(),
-            selected_group: Some(10),
-            group_props: default_group_props(),
-            tech_epoch_props: default_tech_epoch_props(),
-            tech_palette: default_tech_palette(),
-            selected_tech: Some(0),
-            disabled_techs: vec![4],
+            area_mode,
+            areas_tree,
+            selected_area,
+            area_props,
+            instruction_media_props,
+            instruction_text_props,
+            groups_tree: Vec::new(),
+            selected_group: None,
+            group_props: Vec::new(),
+            tech_epoch_props,
+            tech_palette,
+            selected_tech,
+            disabled_techs,
             status_text,
             help_text,
         }
     }
 }
 
-fn default_map_props() -> Vec<PropertyRow> {
-    let size_options: Vec<String> = MAP_SIZES.iter().map(|s| s.to_string()).collect();
-    vec![
-        PropertyRow {
-            id: 1,
-            label: "Width".into(),
-            value: PropertyValue::Cycle { options: size_options.clone(), selected: 8 },
-        },
-        PropertyRow {
-            id: 2,
-            label: "Height".into(),
-            value: PropertyValue::Cycle { options: size_options, selected: 8 },
-        },
-        PropertyRow {
-            id: 3,
-            label: "Default Terrain".into(),
-            value: PropertyValue::Cycle {
-                options: vec!["Grassland".into(), "Desert".into(), "Arctic".into(), "Deep Water".into()],
-                selected: 0,
-            },
-        },
-        PropertyRow {
-            id: 4,
-            label: "Map Style".into(),
-            value: PropertyValue::Cycle {
-                options: vec!["Continental".into(), "Plains".into(), "Islands".into(), "Mediterranean".into()],
-                selected: 0,
-            },
-        },
-        PropertyRow {
-            id: 5,
-            label: "Random Seed".into(),
-            value: PropertyValue::Number { value: 42195, min: 0, max: 999_999, step: 100 },
-        },
-        PropertyRow {
-            id: 6,
-            label: "Water Depth".into(),
-            value: PropertyValue::Number { value: 12, min: 1, max: 64, step: 1 },
-        },
-        PropertyRow {
-            id: 7,
-            label: "Land Height".into(),
-            value: PropertyValue::Number { value: 32, min: 1, max: 64, step: 1 },
-        },
-    ]
-}
-
-fn default_players_palette() -> Vec<PaletteItem> {
-    vec![
-        PaletteItem::new(0, "Human", "Player 1").with_subtitle("Greece · Blue"),
-        PaletteItem::new(1, "CPU", "Player 2").with_subtitle("Rome · Red"),
-        PaletteItem::new(2, "CPU", "Player 3").with_subtitle("Egypt · Yellow"),
-        PaletteItem::new(3, "CPU", "Player 4").with_subtitle("Babylon · Green"),
-        PaletteItem::new(4, "World", "Gaia / Nature").with_subtitle("Neutral"),
-    ]
-}
-
-fn default_player_general_props() -> Vec<PropertyRow> {
-    vec![
-        PropertyRow { id: 1, label: "Player Name".into(), value: PropertyValue::Text("Player 1".into()) },
-        PropertyRow {
-            id: 2,
-            label: "Civilization".into(),
-            value: PropertyValue::Cycle {
-                options: vec![
-                    "Custom / None".into(),
-                    "Greece".into(),
-                    "Rome".into(),
-                    "England".into(),
-                    "Germany".into(),
-                ],
-                selected: 1,
-            },
-        },
-        PropertyRow {
-            id: 3,
-            label: "Color".into(),
-            value: PropertyValue::Cycle {
-                options: vec![
-                    "Blue".into(),
-                    "Red".into(),
-                    "Yellow".into(),
-                    "Green".into(),
-                    "Orange".into(),
-                    "Purple".into(),
-                ],
-                selected: 0,
-            },
-        },
-        PropertyRow { id: 4, label: "CPU Controlled".into(), value: PropertyValue::Toggle(false) },
-        PropertyRow {
-            id: 5,
-            label: "Food".into(),
-            value: PropertyValue::Number { value: 500, min: 0, max: 50_000, step: 100 },
-        },
-        PropertyRow {
-            id: 6,
-            label: "Wood".into(),
-            value: PropertyValue::Number { value: 500, min: 0, max: 50_000, step: 100 },
-        },
-        PropertyRow {
-            id: 7,
-            label: "Stone".into(),
-            value: PropertyValue::Number { value: 300, min: 0, max: 50_000, step: 100 },
-        },
-        PropertyRow {
-            id: 8,
-            label: "Gold".into(),
-            value: PropertyValue::Number { value: 300, min: 0, max: 50_000, step: 100 },
-        },
-        PropertyRow {
-            id: 9,
-            label: "Iron".into(),
-            value: PropertyValue::Number { value: 200, min: 0, max: 50_000, step: 100 },
-        },
-    ]
-}
-
-fn default_player_ai_props() -> Vec<PropertyRow> {
-    vec![
-        PropertyRow { id: 1, label: "AI Active".into(), value: PropertyValue::Toggle(true) },
-        PropertyRow { id: 2, label: "Cheating".into(), value: PropertyValue::Toggle(false) },
-        PropertyRow { id: 3, label: "Can Attack".into(), value: PropertyValue::Toggle(true) },
-        PropertyRow { id: 4, label: "Can Defend".into(), value: PropertyValue::Toggle(true) },
-        PropertyRow { id: 5, label: "Can Build".into(), value: PropertyValue::Toggle(true) },
-        PropertyRow { id: 6, label: "Can Explore".into(), value: PropertyValue::Toggle(true) },
-        PropertyRow { id: 7, label: "Can Gather".into(), value: PropertyValue::Toggle(true) },
-        PropertyRow {
-            id: 8,
-            label: "Citizen %".into(),
-            value: PropertyValue::Number { value: 40, min: 0, max: 100, step: 5 },
-        },
-    ]
-}
-
-fn default_game_option_props() -> Vec<PropertyRow> {
-    vec![
-        PropertyRow {
-            id: 1,
-            label: "Max Players".into(),
-            value: PropertyValue::Number { value: 4, min: 2, max: 16, step: 1 },
-        },
-        PropertyRow {
-            id: 2,
-            label: "Unit Limit".into(),
-            value: PropertyValue::Number { value: 800, min: 100, max: 2000, step: 50 },
-        },
-        PropertyRow { id: 3, label: "Shared LOS".into(), value: PropertyValue::Toggle(true) },
-        PropertyRow { id: 4, label: "Observer Mode".into(), value: PropertyValue::Toggle(false) },
-        PropertyRow { id: 5, label: "Reveal Map".into(), value: PropertyValue::Toggle(false) },
-    ]
-}
-
-fn default_areas_tree() -> Vec<TreeNode> {
-    vec![TreeNode::branch(
-        1,
-        "Scenario Areas",
-        true,
-        vec![
-            TreeNode::leaf(101, "Start Camp [12, 14 -> 28, 30]"),
-            TreeNode::leaf(102, "River Crossing [45, 40 -> 62, 55]"),
-            TreeNode::leaf(103, "Enemy Citadel [80, 75 -> 96, 92]"),
-        ],
-    )]
-}
-
-fn default_area_props() -> Vec<PropertyRow> {
-    vec![
-        PropertyRow { id: 1, label: "Area Name".into(), value: PropertyValue::Text("Start Camp".into()) },
-        PropertyRow {
-            id: 2,
-            label: "Left X".into(),
-            value: PropertyValue::Number { value: 12, min: 0, max: 400, step: 1 },
-        },
-        PropertyRow {
-            id: 3,
-            label: "Top Y".into(),
-            value: PropertyValue::Number { value: 14, min: 0, max: 400, step: 1 },
-        },
-        PropertyRow {
-            id: 4,
-            label: "Right X".into(),
-            value: PropertyValue::Number { value: 28, min: 0, max: 400, step: 1 },
-        },
-        PropertyRow {
-            id: 5,
-            label: "Bottom Y".into(),
-            value: PropertyValue::Number { value: 30, min: 0, max: 400, step: 1 },
-        },
-    ]
-}
-
-fn default_instruction_media_props() -> Vec<PropertyRow> {
-    vec![
-        PropertyRow {
-            id: 1,
-            label: "Map Image (.jpg)".into(),
-            value: PropertyValue::Cycle {
-                options: vec!["(None)".into(), "greece_map.jpg".into(), "mediterranean.jpg".into()],
-                selected: 0,
-            },
-        },
-        PropertyRow {
-            id: 2,
-            label: "Intro Movie (.mpg)".into(),
-            value: PropertyValue::Cycle { options: vec!["(None)".into(), "intro.mpg".into()], selected: 0 },
-        },
-        PropertyRow {
-            id: 3,
-            label: "Voiceover (.mp3)".into(),
-            value: PropertyValue::Cycle { options: vec!["(None)".into(), "briefing.mp3".into()], selected: 0 },
-        },
-        PropertyRow {
-            id: 4,
-            label: "Localization File".into(),
-            value: PropertyValue::Text("scenario_text.txt".into()),
-        },
-    ]
-}
-
-fn default_instruction_text_props() -> Vec<PropertyRow> {
-    vec![
-        PropertyRow {
-            id: 1,
-            label: "Instructions".into(),
-            value: PropertyValue::Text("Establish a town and defeat the enemy.".into()),
-        },
-        PropertyRow {
-            id: 2,
-            label: "Hints".into(),
-            value: PropertyValue::Text("Scout the river crossing early.".into()),
-        },
-        PropertyRow { id: 3, label: "History".into(), value: PropertyValue::Text("Set in the Bronze Age.".into()) },
-        PropertyRow {
-            id: 4,
-            label: "Aftermath".into(),
-            value: PropertyValue::Text("Victory secured the trade routes.".into()),
-        },
-    ]
-}
-
-fn default_groups_tree() -> Vec<TreeNode> {
-    vec![
-        TreeNode::branch(
-            10,
-            "Vanguard Squad (Player 1)",
-            true,
-            vec![TreeNode::leaf(101, "Swordsman x6"), TreeNode::leaf(102, "Archer x4")],
-        ),
-        TreeNode::branch(
-            20,
-            "Town Garrison (Player 2)",
-            true,
-            vec![TreeNode::leaf(201, "Spearman x5"), TreeNode::leaf(202, "Watch Tower x2")],
-        ),
-        TreeNode::leaf(30, "Patrol Scouts (Player 2)"),
-    ]
-}
-
-fn default_group_props() -> Vec<PropertyRow> {
-    vec![
-        PropertyRow { id: 1, label: "Group Name".into(), value: PropertyValue::Text("Vanguard Squad".into()) },
-        PropertyRow {
-            id: 2,
-            label: "Owner".into(),
-            value: PropertyValue::Cycle {
-                options: vec!["Player 1".into(), "Player 2".into(), "Player 3".into(), "Player 4".into()],
-                selected: 0,
-            },
-        },
-        PropertyRow {
-            id: 3,
-            label: "Stance".into(),
-            value: PropertyValue::Cycle {
-                options: vec!["Aggressive".into(), "Defensive".into(), "Stand Ground".into()],
-                selected: 1,
-            },
-        },
-        PropertyRow { id: 4, label: "Locked".into(), value: PropertyValue::Toggle(false) },
-    ]
-}
-
-fn default_tech_epoch_props() -> Vec<PropertyRow> {
-    vec![
-        PropertyRow {
-            id: 1,
-            label: "Start Epoch".into(),
-            value: PropertyValue::Number { value: 1, min: 1, max: 14, step: 1 },
-        },
-        PropertyRow {
-            id: 2,
-            label: "End Epoch".into(),
-            value: PropertyValue::Number { value: 14, min: 1, max: 14, step: 1 },
-        },
-        PropertyRow {
-            id: 3,
-            label: "Current Epoch".into(),
-            value: PropertyValue::Number { value: 1, min: 1, max: 14, step: 1 },
-        },
-    ]
-}
-
-fn default_tech_palette() -> Vec<PaletteItem> {
-    vec![
-        PaletteItem::new(0, "Epoch 1", "Clubman").with_subtitle("Enabled"),
-        PaletteItem::new(1, "Epoch 1", "Granary").with_subtitle("Enabled"),
-        PaletteItem::new(2, "Epoch 2", "Bronze Working").with_subtitle("Enabled"),
-        PaletteItem::new(3, "Epoch 3", "Phalanx").with_subtitle("Enabled"),
-        PaletteItem::new(4, "Epoch 4", "Catapult").with_subtitle("Disabled"),
-        PaletteItem::new(5, "Epoch 5", "Knight").with_subtitle("Enabled"),
-    ]
-}
-
 /// GPU/CPU visual assets for [`EditorSubscreensScreen`].
 #[derive(Clone, Debug)]
 pub struct Assets {
-    pub panel: PanelSkin,
+    pub full_bg: iced_core::image::Handle,
+    pub chrome: EditorChromeAssets,
 }
 
 impl Assets {
-    /// Loads the shared silver panel skin from `Data/Textures/EEGenericBack.png`.
+    /// Loads the tiled `scenfull` backdrop (`scenfull_1_1..3_4.png`) and shared editor chrome.
     pub fn load() -> Result<Self, String> {
-        Ok(Self { panel: theme::load_panel_skin()? })
+        Ok(Self { full_bg: theme::tiled_background("scenfull", 4, 3)?, chrome: EditorChromeAssets::load()? })
     }
 }
 
@@ -732,6 +796,8 @@ pub enum Message {
     EnableAllTechs,
     DisableAllTechs,
     OpenCivBuilder,
+    // Switch directly to a scenario editor form tab (0..=6)
+    SwitchFormTab(usize),
     // Dialog close
     CloseDialog,
 }
@@ -965,6 +1031,7 @@ impl EditorSubscreensScreen {
                 vec![Action::ScenarioEvent(EE_SCREENS_SE_DISPLAY_EPOCH)]
             }
             Message::OpenCivBuilder => vec![Action::ScenarioEvent(EE_SCREENS_SE_OPEN_CIV_BUILDER)],
+            Message::SwitchFormTab(idx) => vec![Action::TriggerControl(CTL_TAB_BASE + idx as u32)],
             Message::CloseDialog => vec![Action::TriggerControl(CTL_TAB_BASE + 2)], // Return to Terrain view
         }
     }
@@ -995,96 +1062,224 @@ impl EditorSubscreensScreen {
         s
     }
 
-    /// Builds the iced element tree for the active Scenario Editor sub-dialog.
+    /// Full-view editor tabs (`Players`, `Instructions`) cover the entire window.
+    pub fn hit_rects(&self, size: Size) -> Vec<Rectangle> {
+        vec![Rectangle { x: 0.0, y: 0.0, width: size.width, height: size.height }]
+    }
+
+    /// Builds the iced element tree for the active full-view Scenario Editor sub-screen (`scenfull` parchment backdrop).
     pub fn view<R: UiRenderer + 'static>(&self, size: Size) -> Element<'_, Message, R> {
         let sx = size.width / theme::DESIGN.width;
         let sy = size.height / theme::DESIGN.height;
-        let rect = theme::scale_frac_rect(RECT_DIALOG, size);
-        let title_font = theme::sans(iced_core::font::Weight::Bold);
-        let body_font = theme::sans(iced_core::font::Weight::Normal);
+        let mut layers: Vec<Element<'_, Message, R>> = Vec::with_capacity(32);
 
-        // Top sub-dialog tab bar + Close button
-        let mut tab_row = row![].spacing(4.0).align_y(alignment::Vertical::Center);
-        for kind in SubscreenKind::ALL {
-            let active = self.snapshot.active_subscreen == kind;
-            tab_row = tab_row.push(flat_btn::<R>(
-                self.flat_skin(active),
-                kind.probe_key(),
-                kind.label(),
-                Message::SelectSubscreen(kind),
-                Length::Fixed(96.0),
-                Length::Fixed(28.0),
-            ));
-        }
-        tab_row = tab_row.push(Space::new().width(Length::Fill)).push(flat_btn::<R>(
-            self.flat_skin(false),
-            "esub_btn_close",
-            "Return to Map",
-            Message::CloseDialog,
-            Length::Fixed(116.0),
-            Length::Fixed(28.0),
-        ));
-
-        let header = row![
-            text(format!("Scenario Editor — {}", self.snapshot.active_subscreen.label()))
-                .font(title_font)
-                .size(16.0)
-                .color(theme::BUTTON_FOCUS_COLOR),
-            Space::new().width(Length::Fill),
-        ]
-        .align_y(alignment::Vertical::Center);
-
-        let body: Element<'_, Message, R> = match self.snapshot.active_subscreen {
-            SubscreenKind::Map => self.view_map(),
-            SubscreenKind::Players => self.view_players(),
-            SubscreenKind::Areas => self.view_areas(),
-            SubscreenKind::Instructions => self.view_instructions(),
-            SubscreenKind::Groups => self.view_groups(),
-            SubscreenKind::Tech => self.view_tech(),
-        };
-
-        let footer = container(
-            row![
-                text(&self.snapshot.status_text).font(title_font).size(12.0).color(theme::BUTTON_FOCUS_COLOR),
-                Space::new().width(Length::Fixed(16.0)),
-                text(&self.snapshot.help_text).font(body_font).size(12.0).color(Color::from_rgb8(210, 215, 220)),
-            ]
-            .align_y(alignment::Vertical::Center),
-        )
-        .width(Length::Fill)
-        .padding([4.0, 8.0])
-        .style(|_| container::Style {
-            background: Some(Background::Color(Color::from_rgba(0.04, 0.05, 0.07, 0.90))),
-            border: Border { color: theme::CONTROL_BORDER_COLOR, width: 1.0, radius: 0.0.into() },
-            ..container::Style::default()
-        });
-
-        let inner =
-            container(column![header, tab_row, body, footer].spacing(8.0).width(Length::Fill).height(Length::Fill))
+        // 1. Full-screen tiled parchment backdrop (`scenfull_1_1..3_4.png`)
+        layers.push(
+            image::Image::new(self.assets.full_bg.clone())
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .padding(12.0);
+                .content_fit(ContentFit::Fill)
+                .into(),
+        );
 
-        let framed = Stack::new()
-            .push(SkinnedPanel::new(self.assets.panel.clone(), 0.90, false, sx, sy))
-            .push(inner)
-            .width(Length::Fixed(rect.width))
-            .height(Length::Fixed(rect.height));
+        // 2. Active sub-screen body
+        if self.snapshot.active_subscreen == SubscreenKind::Players {
+            self.push_players_full_view::<R>(&mut layers, sx, sy);
+        } else {
+            let body: Element<'_, Message, R> = match self.snapshot.active_subscreen {
+                SubscreenKind::Map => self.view_map(),
+                SubscreenKind::Players => unreachable!(),
+                SubscreenKind::Areas => self.view_areas(),
+                SubscreenKind::Instructions => self.view_instructions(),
+                SubscreenKind::Groups => self.view_groups(),
+                SubscreenKind::Tech => self.view_tech(),
+            };
+            let content_rect = Rectangle { x: 16.0 * sx, y: 16.0 * sy, width: 992.0 * sx, height: 700.0 * sy };
+            layers.push(place_rect(content_rect, container(body).width(Length::Fill).height(Length::Fill)));
+        }
 
-        let backdrop = container(Space::new().width(Length::Fill).height(Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(|_| container::Style {
-                background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.52))),
-                ..container::Style::default()
-            });
+        // 3. Bottom-left 7 tab icons + Civ Builder + bottom-right 6 toolbar icons (`se buttons.png`, no minimap)
+        let active_tab_idx = self.snapshot.active_subscreen.form_tab_index().map(|i| i as usize);
+        layers.extend(scenario_editor::view_editor_icon_strip::<Message, R>(
+            &self.assets.chrome,
+            sx,
+            sy,
+            active_tab_idx,
+            Message::SwitchFormTab,
+            Message::OpenCivBuilder,
+            |act| match act {
+                ToolbarAction::MenuExit => Message::CloseDialog,
+                _ => Message::CloseDialog,
+            },
+        ));
 
-        Stack::new()
-            .push(backdrop)
-            .push(place_rect(rect, framed))
-            .width(Length::Fixed(size.width))
-            .height(Length::Fixed(size.height))
+        Stack::with_children(layers).width(Length::Fixed(size.width)).height(Length::Fixed(size.height)).into()
+    }
+
+    fn push_players_full_view<'a, R: UiRenderer + 'static>(
+        &'a self,
+        layers: &mut Vec<Element<'a, Message, R>>,
+        sx: f32,
+        sy: f32,
+    ) {
+        let place = |x: f32, y: f32, w: f32, h: f32, el: Element<'a, Message, R>| -> Element<'a, Message, R> {
+            place_rect(Rectangle { x: x * sx, y: y * sy, width: w * sx, height: h * sy }, el)
+        };
+        let font = theme::sans(iced_core::font::Weight::Normal);
+        let text_sz = (11.5 * sy).clamp(9.0, 16.0);
+        let arrow = &self.assets.chrome.controls.combo.arrow;
+        let gold = Color::from_rgb8(255, 248, 32);
+
+        let dark_bg = Color::from_rgba(0.0, 0.0, 0.0, 0.40);
+        let dark_hdr = |caption: &'a str| -> Element<'a, Message, R> {
+            container(text(caption).font(font).size(text_sz).color(gold))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(alignment::Horizontal::Center)
+                .align_y(alignment::Vertical::Center)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(dark_bg)),
+                    border: Border::default(),
+                    ..container::Style::default()
+                })
+                .into()
+        };
+
+        let dark_cell = |value: &'a str| -> Element<'a, Message, R> {
+            let inner = container(text(value).font(font).size(text_sz).color(gold))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding([0.0, 2.0 * sx])
+                .align_y(alignment::Vertical::Center)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(dark_bg)),
+                    border: Border::default(),
+                    ..container::Style::default()
+                })
+                .into();
+            theme::bevel_frame(inner, 2.0, true)
+        };
+
+        let dark_combo = |value: &'a str| -> Element<'a, Message, R> {
+            let box_inner = container(text(value).font(font).size(text_sz).color(gold))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_y(alignment::Vertical::Center)
+                .padding([0.0, 2.0 * sx])
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(dark_bg)),
+                    border: Border::default(),
+                    ..container::Style::default()
+                })
+                .into();
+            row![
+                theme::bevel_frame(box_inner, 2.0, true),
+                image::Image::new(arrow.clone())
+                    .width(Length::Fixed(18.0 * sx))
+                    .height(Length::Fixed(19.0 * sy))
+                    .content_fit(ContentFit::Fill),
+            ]
+            .spacing(0.0)
+            .align_y(alignment::Vertical::Center)
             .into()
+        };
+
+        // Top 5 sub-tab buttons (`editor_players.rs:678-688`: x = 0, 150, 300, 450, 600; w = 150, h = 25)
+        let sub_tabs = [
+            (PlayersPage::General, "esub_players_general"),
+            (PlayersPage::Diplomacy, "esub_players_diplomacy"),
+            (PlayersPage::Ai, "esub_players_ai"),
+            (PlayersPage::General, "esub_tab_tech"),
+            (PlayersPage::GameOptions, "esub_players_options"),
+        ];
+        for (i, (page, key)) in sub_tabs.into_iter().enumerate() {
+            let skin = FlatButtonSkin {
+                background: Color::BLACK,
+                pressed_background: Color::from_rgba(0.12, 0.12, 0.12, 0.95),
+                border_color: Color::TRANSPARENT,
+                font,
+                text_size: text_sz,
+                text_color: Color::WHITE,
+                focus_color: theme::BUTTON_FOCUS_COLOR,
+            };
+            let msg =
+                if i == 3 { Message::SelectSubscreen(SubscreenKind::Tech) } else { Message::SelectPlayersPage(page) };
+            let btn = FlatButton::new(skin, key, self.snapshot.players_tab_labels[i].as_str()).on_press(msg).into();
+            layers.push(place(i as f32 * 150.0, 0.0, 150.0, 25.0, theme::bevel_frame(btn, 3.0, i == 0)));
+        }
+
+        // Left column (`editor_players.rs:634, 662-663`: Max Players x=5,y=25,w=125; combo y=47,h=20; All Players y=74)
+        layers.push(place(5.0, 25.0, 125.0, 16.0, dark_hdr(self.snapshot.max_players_label.as_str())));
+        layers.push(place(5.0, 47.0, 125.0, 20.0, dark_combo(self.snapshot.max_players_text.as_str())));
+        layers.push(place(5.0, 74.0, 100.0, 16.0, dark_hdr(self.snapshot.all_players_label.as_str())));
+        let set_all_skin = FlatButtonSkin {
+            background: Color::BLACK,
+            pressed_background: Color::from_rgba(0.15, 0.15, 0.15, 0.95),
+            border_color: Color::TRANSPARENT,
+            font,
+            text_size: text_sz,
+            text_color: Color::WHITE,
+            focus_color: theme::BUTTON_FOCUS_COLOR,
+        };
+        layers.push(place(
+            5.0,
+            94.0,
+            100.0,
+            22.0,
+            theme::bevel_frame(
+                FlatButton::new(set_all_skin, "esub_players_set_all", "Set All Players").into(),
+                2.0,
+                false,
+            ),
+        ));
+
+        // Resources header & 5 columns (`editor_players.rs:633, 637`: x=145, w=290; cols x=145+c*55, w=55, y=50)
+        layers.push(place(145.0, 25.0, 290.0, 16.0, dark_hdr(self.snapshot.resources_label.as_str())));
+        for c in 0..5 {
+            layers.push(place(
+                145.0 + c as f32 * 55.0,
+                50.0,
+                55.0,
+                16.0,
+                dark_hdr(self.snapshot.resource_col_labels[c].as_str()),
+            ));
+            layers.push(place(
+                145.0 + c as f32 * 55.0,
+                74.0,
+                55.0,
+                24.0,
+                dark_cell(self.snapshot.all_players_resources[c].as_str()),
+            ));
+        }
+
+        // Start Epoch / End Epoch headers & All Players combos (`editor_players.rs:640-641, 883-884`: x=440 & 620, w=175)
+        layers.push(place(440.0, 50.0, 175.0, 16.0, dark_hdr(self.snapshot.start_epoch_label.as_str())));
+        layers.push(place(620.0, 50.0, 175.0, 16.0, dark_hdr(self.snapshot.end_epoch_label.as_str())));
+        layers.push(place(440.0, 74.0, 175.0, 20.0, dark_combo(self.snapshot.all_players_start_epoch.as_str())));
+        layers.push(place(620.0, 74.0, 175.0, 20.0, dark_combo(self.snapshot.all_players_end_epoch.as_str())));
+
+        // Live visible player rows (`editor_players.rs:675`: y = 130 + r * 26, h = 24; swatch x = 113, w = 22)
+        for (r, row_data) in self.snapshot.player_rows.iter().enumerate() {
+            let y = 130.0 + r as f32 * 26.0;
+            layers.push(place(5.0, y, 100.0, 24.0, dark_cell(row_data.title.as_str())));
+            let [cr, cg, cb] = row_data.color_rgb;
+            let swatch = Color::from_rgb8(cr, cg, cb);
+            let swatch_inner = container(Space::new().width(Length::Fill).height(Length::Fill))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(swatch)),
+                    border: Border::default(),
+                    ..container::Style::default()
+                })
+                .into();
+            layers.push(place(113.0, y, 22.0, 24.0, theme::bevel_frame(swatch_inner, 2.0, false)));
+            for (c, val) in row_data.resources.iter().enumerate() {
+                layers.push(place(145.0 + c as f32 * 55.0, y, 55.0, 24.0, dark_cell(val.as_str())));
+            }
+            layers.push(place(440.0, y, 175.0, 20.0, dark_combo(row_data.start_epoch.as_str())));
+            layers.push(place(620.0, y, 175.0, 20.0, dark_combo(row_data.end_epoch.as_str())));
+        }
     }
 
     fn view_map<R: UiRenderer + 'static>(&self) -> Element<'_, Message, R> {
@@ -1135,6 +1330,7 @@ impl EditorSubscreensScreen {
         column![mode_row, props, actions].spacing(8.0).width(Length::Fill).height(Length::Fill).into()
     }
 
+    #[allow(dead_code)]
     fn view_players<R: UiRenderer + 'static>(&self) -> Element<'_, Message, R> {
         let left = PaletteList::new(
             self.editor_skin(),
@@ -1194,6 +1390,7 @@ impl EditorSubscreensScreen {
         row![left, right].spacing(10.0).width(Length::Fill).height(Length::Fill).into()
     }
 
+    #[allow(dead_code)]
     fn view_diplomacy_matrix<R: UiRenderer + 'static>(&self) -> Element<'_, Message, R> {
         let font = theme::sans(iced_core::font::Weight::Normal);
         let mut grid = column![].spacing(6.0);

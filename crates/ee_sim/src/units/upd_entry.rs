@@ -35,24 +35,19 @@ impl EeUnitsUpdateContext {
 /// The sequences and the unit's id, as a trait (the game's; the tests' mock).
 pub trait UpdEntry {
     fn unit_id(&mut self, world: &World, unit: u64) -> u32;
-    fn update(&mut self, world: &mut World, kind: i32, id: u32, unit: u64, host: &EeUnitsUpdateHost);
-    fn action_changed(&mut self, world: &mut World, kind: i32, id: u32, unit: u64, host: &EeUnitsUpdateHost);
+    fn update(&mut self, world: &mut World, kind: i32, id: u32, unit: u64, host: &EeUnitsUpdateHost<'_>);
+    fn action_changed(&mut self, world: &mut World, kind: i32, id: u32, unit: u64, host: &EeUnitsUpdateHost<'_>);
     fn note_action_begin(&mut self, id: u32);
     fn note_action_end(&mut self);
 }
 
 /// The host table over `context` (the C++ read and act).
-pub fn host_of(
-    context: &mut EeUnitsUpdateContext,
-    read: fn(*mut core::ffi::c_void, i32) -> i64,
-    act: fn(*mut core::ffi::c_void, i32, i64, i64) -> i64,
-) -> EeUnitsUpdateHost {
-    EeUnitsUpdateHost {
-        ctx: context as *mut EeUnitsUpdateContext as *mut core::ffi::c_void,
-        read,
-        act,
-        class: context.mClass as usize as u64,
-    }
+pub fn host_of<'a>(
+    context: &'a std::cell::Cell<EeUnitsUpdateContext>,
+    read: fn(&EeUnitsUpdateContext, i32) -> i64,
+    act: fn(&mut EeUnitsUpdateContext, i32, i64, i64) -> i64,
+) -> EeUnitsUpdateHost<'a> {
+    EeUnitsUpdateHost { ctx: context, read, act, class: context.get().mClass as usize as u64 }
 }
 
 /// `EEUnitClassUpdate(kind, class, unit)`
@@ -62,10 +57,10 @@ pub fn class_update<E: UpdEntry + ?Sized>(
     kind: i32,
     class: u64,
     unit: u64,
-    host: impl FnOnce(&mut EeUnitsUpdateContext) -> EeUnitsUpdateHost,
+    host: for<'a> fn(&'a std::cell::Cell<EeUnitsUpdateContext>) -> EeUnitsUpdateHost<'a>,
 ) {
-    let mut context = EeUnitsUpdateContext::new(class, unit);
-    let h = host(&mut context);
+    let context = std::cell::Cell::new(EeUnitsUpdateContext::new(class, unit));
+    let h = host(&context);
     let id = e.unit_id(world, unit);
     e.update(world, kind, id, unit, &h);
 }
@@ -77,12 +72,12 @@ pub fn class_action_changed<E: UpdEntry + ?Sized>(
     kind: i32,
     class: u64,
     unit: u64,
-    host: impl FnOnce(&mut EeUnitsUpdateContext) -> EeUnitsUpdateHost,
+    host: for<'a> fn(&'a std::cell::Cell<EeUnitsUpdateContext>) -> EeUnitsUpdateHost<'a>,
 ) {
     let id = e.unit_id(world, unit);
     e.note_action_begin(id);
-    let mut context = EeUnitsUpdateContext::new(class, unit);
-    let h = host(&mut context);
+    let context = std::cell::Cell::new(EeUnitsUpdateContext::new(class, unit));
+    let h = host(&context);
     e.action_changed(world, kind, id, unit, &h);
     e.note_action_end();
 }
@@ -92,20 +87,16 @@ pub fn class_action_changed<E: UpdEntry + ?Sized>(
 mod game {
     use super::*;
 
-    fn read(ctx: *mut core::ffi::c_void, code: i32) -> i64 {
-        // SAFETY: the context of the sequence's call (the one-call reads: uai_fwd_view.rs)
-        let ctx = unsafe { &*ctx.cast::<EeUnitsUpdateContext>() };
+    fn read(ctx: &EeUnitsUpdateContext, code: i32) -> i64 {
         crate::units::uai_fwd_view::upd_read_fwd(ctx, code).unwrap_or(0)
     }
-    fn act(ctx: *mut core::ffi::c_void, code: i32, a: i64, b: i64) -> i64 {
-        // SAFETY: as above (the one-call operations first: upd_calls.rs)
-        let ctx = unsafe { &mut *ctx.cast::<EeUnitsUpdateContext>() };
+    fn act(ctx: &mut EeUnitsUpdateContext, code: i32, a: i64, b: i64) -> i64 {
         crate::units::upd_calls::upd_call(ctx, code, a, b)
             .or_else(|| crate::units::uai_fwd_view::upd_act_fwd(ctx, code, a, b))
             .unwrap_or(0)
     }
 
-    pub fn host(context: &mut EeUnitsUpdateContext) -> EeUnitsUpdateHost {
+    pub fn host<'a>(context: &'a std::cell::Cell<EeUnitsUpdateContext>) -> EeUnitsUpdateHost<'a> {
         host_of(context, read, act)
     }
 
@@ -115,10 +106,10 @@ mod game {
         fn unit_id(&mut self, _world: &World, unit: u64) -> u32 {
             crate::units::unit_geom::with_unit(unit, |u| u.id()).expect("a live unit")
         }
-        fn update(&mut self, _world: &mut World, kind: i32, id: u32, unit: u64, host: &EeUnitsUpdateHost) {
+        fn update(&mut self, _world: &mut World, kind: i32, id: u32, unit: u64, host: &EeUnitsUpdateHost<'_>) {
             crate::units::update::ee_units_update(kind, id, unit, host);
         }
-        fn action_changed(&mut self, _world: &mut World, kind: i32, id: u32, unit: u64, host: &EeUnitsUpdateHost) {
+        fn action_changed(&mut self, _world: &mut World, kind: i32, id: u32, unit: u64, host: &EeUnitsUpdateHost<'_>) {
             crate::units::actions::ee_units_action_changed(kind, id, unit, host);
         }
         fn note_action_begin(&mut self, id: u32) {
@@ -155,12 +146,11 @@ mod tests {
         fn unit_id(&mut self, _world: &World, unit: u64) -> u32 {
             unit as u32 + 1
         }
-        fn update(&mut self, _world: &mut World, kind: i32, id: u32, unit: u64, host: &EeUnitsUpdateHost) {
-            // SAFETY: the context the entry made for this call
-            let c = unsafe { *(host.ctx as *const EeUnitsUpdateContext) };
+        fn update(&mut self, _world: &mut World, kind: i32, id: u32, unit: u64, host: &EeUnitsUpdateHost<'_>) {
+            let c = host.ctx.get();
             self.log.push(format!("update {kind} {id} {unit} {} {:?}", host.class, c));
         }
-        fn action_changed(&mut self, _world: &mut World, kind: i32, id: u32, unit: u64, host: &EeUnitsUpdateHost) {
+        fn action_changed(&mut self, _world: &mut World, kind: i32, id: u32, unit: u64, host: &EeUnitsUpdateHost<'_>) {
             self.log.push(format!("action {kind} {id} {unit} {}", host.class));
         }
         fn note_action_begin(&mut self, id: u32) {
@@ -171,18 +161,21 @@ mod tests {
         }
     }
 
-    fn read(_: *mut core::ffi::c_void, _: i32) -> i64 {
+    fn read(_: &EeUnitsUpdateContext, _: i32) -> i64 {
         0
     }
-    fn act(_: *mut core::ffi::c_void, _: i32, _: i64, _: i64) -> i64 {
+    fn act(_: &mut EeUnitsUpdateContext, _: i32, _: i64, _: i64) -> i64 {
         0
+    }
+    fn test_host<'a>(c: &'a std::cell::Cell<EeUnitsUpdateContext>) -> EeUnitsUpdateHost<'a> {
+        host_of(c, read, act)
     }
 
     #[test]
     fn the_update_runs_over_a_fresh_context_of_the_class_and_unit() {
         let mut w = World::new();
         let mut m = Mock::default();
-        class_update(&mut w, &mut m, 3, 0x10, 0x20, |c| host_of(c, read, act));
+        class_update(&mut w, &mut m, 3, 0x10, 0x20, test_host);
         assert_eq!(m.log, [format!("update 3 33 32 16 {:?}", EeUnitsUpdateContext::new(0x10, 0x20))]);
     }
 
@@ -190,7 +183,7 @@ mod tests {
     fn action_changed_is_bracketed_by_its_notes() {
         let mut w = World::new();
         let mut m = Mock::default();
-        class_action_changed(&mut w, &mut m, 4, 0x10, 0x20, |c| host_of(c, read, act));
+        class_action_changed(&mut w, &mut m, 4, 0x10, 0x20, test_host);
         assert_eq!(m.log, ["begin 33", "action 4 33 32 16", "end"]);
     }
 }

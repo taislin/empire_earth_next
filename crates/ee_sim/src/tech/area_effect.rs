@@ -248,34 +248,25 @@ impl Default for EeAreaEffectTemplateList {
 /// A Rust-owned array of pointers in a record (a `Vec`'s parts).
 macro_rules! pointer_array {
     ($t:ty, $item:ty) => {
+        impl crate::world::unit_arrays::RawArray for $t {
+            type T = *mut $item;
+            fn parts(&mut self) -> (&mut *mut Self::T, &mut usize, &mut usize) {
+                (&mut self.mItems, &mut self.mCount, &mut self.mCapacity)
+            }
+            fn data(&self) -> (*mut Self::T, usize) {
+                (self.mItems, self.mCount)
+            }
+        }
+
         impl $t {
             /// The items (a copy of the pointers).
             pub fn items(&self) -> &[*mut $item] {
-                if self.mItems.is_null() {
-                    &[]
-                } else {
-                    // SAFETY: the record's own Vec parts
-                    unsafe { core::slice::from_raw_parts(self.mItems, self.mCount) }
-                }
+                crate::world::unit_arrays::RawArray::as_slice(self)
             }
 
             /// `f` on the array as a `Vec` (the record reads empty meanwhile), then the parts written back.
             pub fn with_vec<R>(&mut self, f: impl FnOnce(&mut Vec<*mut $item>) -> R) -> R {
-                let mut v = if self.mItems.is_null() {
-                    Vec::new()
-                } else {
-                    // SAFETY: the parts of a Vec this record took over (the last `with_vec`)
-                    unsafe { Vec::from_raw_parts(self.mItems, self.mCount, self.mCapacity) }
-                };
-                *self = Self::default();
-                let r = f(&mut v);
-                if v.capacity() != 0 {
-                    let mut v = core::mem::ManuallyDrop::new(v);
-                    self.mItems = v.as_mut_ptr();
-                    self.mCount = v.len();
-                    self.mCapacity = v.capacity();
-                }
-                r
+                crate::world::unit_arrays::RawArray::with(self, f)
             }
 
             /// The array freed (its items must already be released).
@@ -317,6 +308,21 @@ impl Default for EeAreaEffectTemplateLinks {
 pub struct EeAreaEffectManagerFields {
     pub mTemplates: EeAreaEffectTemplateList,
     pub mEffects: EeAreaEffectList,
+}
+
+/// Runs `f` on a live `EEAreaEffect` handle's fields and its template's `mMaxLevel`.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn with_effect_mut<R>(effect: u64, f: impl FnOnce(&mut EeAreaEffectFields, i32) -> R) -> R {
+    let fields = crate::world::unit_arrays::mut_at::<EeAreaEffectFields>(
+        effect as usize + std::mem::offset_of!(crate::world::heads::AreaEffectHead, fields),
+    );
+    let max_level = if fields.mTemplate.is_null() {
+        0
+    } else {
+        let tf = fields.mTemplate as usize + std::mem::offset_of!(crate::world::heads::AreaEffectTemplateHead, fields);
+        crate::world::unit_arrays::ref_at::<EeAreaEffectTemplateFields>(tf).mMaxLevel
+    };
+    f(fields, max_level)
 }
 
 /// The host calls. "Target" is the unit the slot was given (the covered, ticked, cloaked unit), "owner" the

@@ -5,10 +5,11 @@
 //! `screens::diplomacy`.
 
 use ee_iced::{Element, FlatButton, PanelSkin, SkinnedPanel, SkinnedToggle, ToggleSkin, UiRenderer};
-use iced_core::{alignment, Border, Color, Length, Rectangle, Size};
-use iced_widget::{container, text, Stack};
+use iced_core::{Color, ContentFit, Length, Rectangle, Size};
+use iced_widget::{image, Stack};
 
 use super::theme::{self, DESIGN};
+use super::toolkit_text::{Align, ControlFont, FontCache, FontScale, TextLayout};
 use crate::screens::diplomacy::{
     DiplomacyHost, EE_SCREENS_DS_ALLIED, EE_SCREENS_DS_CANCEL, EE_SCREENS_DS_CLEAR, EE_SCREENS_DS_CUSTOM_CHAT,
     EE_SCREENS_DS_OK, EE_SCREENS_DS_TRIBUTE_LOWER, EE_SCREENS_DS_TRIBUTE_RAISE, EE_SCREENS_GAME_DS_CURRENT,
@@ -65,14 +66,24 @@ const IDS_CANCEL: u32 = 7004;
 const IDS_FRIENDLY: u32 = 29513;
 const IDS_HOSTILE: u32 = 29514;
 
-/// Short resource column headers & colours (Food, Wood, Stone, Gold, Iron).
-const RESOURCE_HEADERS: [&str; 5] = ["Food", "Wood", "Stone", "Gold", "Iron"];
-const RESOURCE_COLORS: [Color; 5] = [
-    Color::from_rgb8(230, 140, 120),
-    Color::from_rgb8(170, 210, 130),
-    Color::from_rgb8(200, 200, 210),
-    Color::from_rgb8(245, 215, 75),
-    Color::from_rgb8(165, 195, 225),
+/// Resource icon header vertical span (`dbuicontrols.csv` controls 6..=10).
+const RES_ICON_Y0: f32 = 0.10430248;
+const RES_ICON_Y1: f32 = 0.14863104;
+/// Resource icon horizontal spans (`dbuicontrols.csv` controls 6..=10: food, wood, stone, gold, iron).
+const RES_ICON_COLS: [[f32; 2]; 5] = [
+    [0.7028348, 0.75268817],
+    [0.75171065, 0.80156404],
+    [0.8005865, 0.8504399],
+    [0.8494624, 0.8993157],
+    [0.8983382, 0.9481916],
+];
+/// Resource icon UV cuts in `ingamebackground_01a.png` (256 x 256): `[left, top, right, bottom]`.
+const RES_ICON_UVS: [[u32; 4]; 5] = [
+    [95, 35, 147, 70],  // food
+    [199, 0, 251, 34],  // wood
+    [95, 0, 147, 34],   // stone
+    [147, 0, 199, 35],  // gold
+    [147, 35, 199, 70], // iron
 ];
 
 /// Fractional rectangles from `dbuiback.csv` and `dbuicontrols.csv` (form 27).
@@ -281,23 +292,52 @@ pub enum Action {
     Event(u32),
 }
 
-/// Graphics assets (`EEGenericBack` panel skin and `uicontrols` checkbox skin).
+/// Graphics assets (`EEGenericBack` panel skin, `uicontrols` checkbox skin, resource icons, and network status icon).
 #[derive(Clone)]
 pub struct Assets {
     panel: PanelSkin,
     checkbox: ToggleSkin,
+    resource_icons: [iced_core::image::Handle; 5],
+    status_icon: iced_core::image::Handle,
 }
 
 impl Assets {
     #[cfg(test)]
     pub(crate) fn synthetic() -> Assets {
-        Assets { panel: theme::synthetic_panel_skin(), checkbox: theme::synthetic_control_skins().checkbox }
+        let swatch = |r: u8, g: u8, b: u8| -> iced_core::image::Handle {
+            let mut pixels = Vec::with_capacity(16 * 16 * 4);
+            for _ in 0..(16 * 16) {
+                pixels.extend_from_slice(&[r, g, b, 255]);
+            }
+            ee_iced::Rgba { width: 16, height: 16, pixels }.handle()
+        };
+        Assets {
+            panel: theme::synthetic_panel_skin(),
+            checkbox: theme::synthetic_control_skins().checkbox,
+            resource_icons: [
+                swatch(200, 60, 40),
+                swatch(140, 95, 50),
+                swatch(150, 150, 160),
+                swatch(220, 185, 45),
+                swatch(120, 135, 155),
+            ],
+            status_icon: swatch(180, 180, 180),
+        }
     }
 
     pub fn load() -> Result<Assets, String> {
         let panel = theme::load_panel_skin()?;
         let checkbox = theme::load_control_skins()?.checkbox;
-        Ok(Assets { panel, checkbox })
+        let hud_sheet = theme::texture("ingamebackground_01a")?;
+        let hs = (hud_sheet.width / 256).max(1);
+        let resource_icons = std::array::from_fn(|k| {
+            let [l, t, r, b] = RES_ICON_UVS[k];
+            hud_sheet.cut(l * hs..r * hs, t * hs..b * hs).handle()
+        });
+        let net_sheet = theme::texture("network")?;
+        let ns = (net_sheet.width / 128).max(1);
+        let status_icon = net_sheet.cut(0..25 * ns, 0..25 * ns).handle();
+        Ok(Assets { panel, checkbox, resource_icons, status_icon })
     }
 }
 
@@ -305,6 +345,24 @@ impl Assets {
 pub struct DiplomacyDialog {
     assets: Assets,
     snapshot: Snapshot,
+    /// The toolkit's fonts for the labels (`toolkit_text`).
+    fonts: FontCache,
+}
+
+/// The dialog's fonts (`dbuicontrols.csv` form 27, every text control scaled to its rectangle): the title
+/// `times_new_roman24_bold`, everything else Tahoma.
+const TITLE_FONT: ControlFont = ControlFont::times(24, true, FontScale::Control);
+const TEXT_FONT: ControlFont = ControlFont::tahoma(14, false, FontScale::Control);
+/// The local player's resource amounts (`d_players_*_label`, number labels): rows 120 to 139, under the icons.
+const LOCAL_RES_Y0: f32 = 0.15645372;
+const LOCAL_RES_Y1: f32 = 0.18122555;
+
+/// A placed text as an element (nothing when there is no text).
+fn placed<'a, R: UiRenderer + 'static>(text: Option<ee_iced::PlacedText>) -> Element<'a, Message, R> {
+    match text {
+        Some(t) => t.into(),
+        None => iced_widget::Space::new().into(),
+    }
 }
 
 pub(crate) fn ok_button_rect(size: Size) -> Rectangle {
@@ -321,7 +379,7 @@ pub(crate) fn cancel_button_rect(size: Size) -> Rectangle {
 
 impl DiplomacyDialog {
     pub fn new(assets: Assets, snapshot: Snapshot) -> Self {
-        DiplomacyDialog { assets, snapshot }
+        DiplomacyDialog { assets, snapshot, fonts: FontCache::default() }
     }
 
     /// Replaces the snapshot when form 27 opens or refreshes after a tribute/clear action.
@@ -385,131 +443,82 @@ impl DiplomacyDialog {
         let (sx, sy) = (size.width / DESIGN.width, size.height / DESIGN.height);
         let mut layers: Vec<Element<'_, Message, R>> = Vec::new();
 
-        // Ornate silver panel (`diplomacy_background`, opacity 0.5)
+        // Silver-framed panel (`diplomacy_background`, row 18: `attr=(1,0,0)` small corners, opacity 0.5)
         let pr = theme::scale_frac_rect(RECT_PANEL, size);
         layers.push(theme::place(
-            SkinnedPanel::new(self.assets.panel.clone(), 0.5, true, sx, sy),
+            SkinnedPanel::new(self.assets.panel.clone(), 0.5, false, sx, sy),
             pr.x,
             pr.y,
             Length::Fixed(pr.width),
             Length::Fixed(pr.height),
         ));
 
-        // Title (`d_diplomacy_title_label`, control 0)
+        // Title (`d_diplomacy_title_label`, control 0: `times_new_roman24_bold`, white)
         let tr = theme::scale_frac_rect(RECT_TITLE, size);
-        let title = container(
-            text(self.snapshot.title.clone())
-                .size(22.0 * sy)
-                .font(theme::sans(iced_core::font::Weight::Bold))
-                .color(theme::BUTTON_FOCUS_COLOR),
-        )
-        .center_x(Length::Fill)
-        .center_y(Length::Fill);
+        let tk = TextLayout { fonts: &self.fonts, window_height: size.height, designed_height: DESIGN.height };
+        let title = placed(tk.label(&self.snapshot.title, tr, TITLE_FONT, 0.0, Align::Center, false, Color::WHITE));
         layers.push(theme::place(title, tr.x, tr.y, Length::Fixed(tr.width), Length::Fixed(tr.height)));
 
         // Column headers (controls 1..=10)
-        let hdr_font = theme::sans(iced_core::font::Weight::Bold);
-        let hdr_size = 13.0 * sy;
-        let place_hdr = |label: String, cols: [f32; 2], color: Color| -> Element<'_, Message, R> {
+        let place_hdr = |label: &str, cols: [f32; 2], align: Align| -> Element<'_, Message, R> {
             let r = theme::scale_frac_rect([cols[0], HDR_Y0, cols[1], HDR_Y1], size);
-            let w = container(text(label).size(hdr_size).font(hdr_font).color(color))
-                .center_x(Length::Fill)
-                .center_y(Length::Fill);
+            let w = placed(tk.label(label, r, TEXT_FONT, 0.0, align, false, Color::WHITE));
             theme::place(w, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height))
         };
-        layers.push(place_hdr(self.snapshot.chat_header.clone(), [0.058651026, 0.10654937], Color::WHITE));
-        layers.push(place_hdr(self.snapshot.player_header.clone(), COL_NAME, Color::WHITE));
-        layers.push(place_hdr(self.snapshot.civ_header.clone(), COL_CIV, Color::WHITE));
-        layers.push(place_hdr(self.snapshot.stance_header.clone(), COL_STANCE, Color::WHITE));
-        layers.push(place_hdr(self.snapshot.ally_header.clone(), [0.62561095, 0.70185727], Color::WHITE));
-        for (k, (name, color)) in RESOURCE_HEADERS.iter().zip(RESOURCE_COLORS).enumerate() {
-            layers.push(place_hdr((*name).to_owned(), COL_RESOURCES[k], color));
+        // the Chat heading is right-aligned (`d_chat_label`), the others centred
+        layers.push(place_hdr(&self.snapshot.chat_header, [0.058651026, 0.10654937], Align::Right));
+        layers.push(place_hdr(&self.snapshot.player_header, COL_NAME, Align::Center));
+        layers.push(place_hdr(&self.snapshot.civ_header, COL_CIV, Align::Center));
+        layers.push(place_hdr(&self.snapshot.stance_header, COL_STANCE, Align::Center));
+        layers.push(place_hdr(&self.snapshot.ally_header, [0.62561095, 0.70185727], Align::Center));
+        for (k, cols) in RES_ICON_COLS.iter().enumerate() {
+            let r = theme::scale_frac_rect([cols[0], RES_ICON_Y0, cols[1], RES_ICON_Y1], size);
+            let icon = image(self.assets.resource_icons[k].clone())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .content_fit(ContentFit::Fill);
+            layers.push(theme::place(icon, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height)));
         }
 
-        // Local player row (controls 11..=18)
+        // Local player row (controls 11..=18: `tahoma_14`, white, centered)
         let row_font = theme::sans(iced_core::font::Weight::Normal);
-        let row_bold = theme::sans(iced_core::font::Weight::Bold);
-        let row_size = 13.0 * sy;
-        let local_color = Color::from_rgb8(245, 225, 110);
-        let place_cell = |label: String,
-                          cols: [f32; 2],
-                          y0: f32,
-                          y1: f32,
-                          color: Color,
-                          font: iced_core::Font,
-                          center: bool|
-         -> Element<'_, Message, R> {
+        let place_cell = |label: String, cols: [f32; 2], y0: f32, y1: f32| -> Element<'_, Message, R> {
             let r = theme::scale_frac_rect([cols[0], y0, cols[1], y1], size);
-            let c = container(text(label).size(row_size).font(font).color(color)).center_y(Length::Fill);
-            let c = if center { c.center_x(Length::Fill) } else { c.align_x(alignment::Horizontal::Left) };
+            let c = placed(tk.label(&label, r, TEXT_FONT, 0.0, Align::Center, false, Color::WHITE));
             theme::place(c, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height))
         };
 
-        // Local status indicator
+        // Local status indicator (`textures\Network.sst`, control 11)
         let lsr = theme::scale_frac_rect([COL_STATUS[0], LOCAL_Y0, COL_STATUS[1], LOCAL_Y1], size);
-        let local_badge = container(text("H").size(11.0 * sy).font(row_bold).color(Color::BLACK))
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .style(|_| container::Style {
-                background: Some(Color::from_rgb8(170, 157, 0).into()),
-                border: Border { color: Color::WHITE, width: 1.0, radius: 0.0.into() },
-                ..Default::default()
-            });
-        layers.push(theme::place(local_badge, lsr.x, lsr.y, Length::Fixed(lsr.width), Length::Fixed(lsr.height)));
+        let local_icon = image(self.assets.status_icon.clone())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .content_fit(ContentFit::Fill);
+        layers.push(theme::place(local_icon, lsr.x, lsr.y, Length::Fixed(lsr.width), Length::Fixed(lsr.height)));
 
-        layers.push(place_cell(
-            self.snapshot.local_name.clone(),
-            COL_NAME,
-            LOCAL_Y0,
-            LOCAL_Y1,
-            local_color,
-            row_bold,
-            false,
-        ));
-        layers.push(place_cell(
-            self.snapshot.local_civ.clone(),
-            COL_CIV,
-            LOCAL_Y0,
-            LOCAL_Y1,
-            local_color,
-            row_font,
-            false,
-        ));
+        layers.push(place_cell(self.snapshot.local_name.clone(), COL_NAME, LOCAL_Y0, LOCAL_Y1));
+        layers.push(place_cell(self.snapshot.local_civ.clone(), COL_CIV, LOCAL_Y0, LOCAL_Y1));
         for (k, amount) in self.snapshot.local_resources.iter().enumerate() {
-            layers.push(place_cell(
-                amount.to_string(),
-                COL_RESOURCES[k],
-                LOCAL_Y0,
-                LOCAL_Y1,
-                RESOURCE_COLORS[k],
-                row_bold,
-                true,
-            ));
+            layers.push(place_cell(amount.to_string(), COL_RESOURCES[k], LOCAL_RES_Y0, LOCAL_RES_Y1));
         }
 
         // Opponent rows (controls 19..=183)
         let mut cb_skin = self.assets.checkbox.clone();
         cb_skin.icon_size = (18.0 * sy).max(12.0);
-        let mut tribute_skin = theme::flat_button_skin(0.6, 12.0 * sy);
-        tribute_skin.font = row_bold;
+        let mut tribute_skin = theme::flat_button_skin(0.0, 15.0 * sy);
+        tribute_skin.font = row_font;
 
         for (idx, row) in self.snapshot.rows.iter().enumerate() {
             let y0 = FIRST_ROW_Y0 + (row.row_index as f32) * ROW_STEP_Y;
             let y1 = y0 + ROW_HEIGHT;
 
-            // Status indicator (Human gold / AI silver)
+            // Status indicator (`textures\Network.sst`)
             let sr = theme::scale_frac_rect([COL_STATUS[0], y0, COL_STATUS[1], y1], size);
-            let badge_bg = if row.human { Color::from_rgb8(170, 157, 0) } else { Color::from_rgb8(195, 195, 195) };
-            let badge =
-                container(text(if row.human { "H" } else { "AI" }).size(10.0 * sy).font(row_bold).color(Color::BLACK))
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill)
-                    .style(move |_| container::Style {
-                        background: Some(badge_bg.into()),
-                        border: Border { color: Color::from_rgb8(90, 90, 90), width: 1.0, radius: 0.0.into() },
-                        ..Default::default()
-                    });
-            layers.push(theme::place(badge, sr.x, sr.y, Length::Fixed(sr.width), Length::Fixed(sr.height)));
+            let status_icon = image(self.assets.status_icon.clone())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .content_fit(ContentFit::Fill);
+            layers.push(theme::place(status_icon, sr.x, sr.y, Length::Fixed(sr.width), Length::Fixed(sr.height)));
 
             // Custom chat checkbox (`row_control + 1`)
             let cr = theme::scale_frac_rect([COL_CHAT[0], y0, COL_CHAT[1], y1], size);
@@ -518,17 +527,15 @@ impl DiplomacyDialog {
                 .on_press(Message::ToggleChat(idx, !row.custom_chat));
             layers.push(theme::place(chat_cb, cr.x, cr.y, Length::Fixed(cr.width), Length::Fixed(cr.height)));
 
-            // Name & Civilization
-            layers.push(place_cell(row.name.clone(), COL_NAME, y0, y1, Color::WHITE, row_font, false));
-            layers.push(place_cell(row.civilization.clone(), COL_CIV, y0, y1, Color::WHITE, row_font, false));
-
-            // Stance toward us
-            let (stance_text, stance_color) = if row.their_stance_friendly {
-                (self.snapshot.friendly_label.clone(), Color::from_rgb8(120, 235, 120))
+            // Name, Civilization, and Stance (`tahoma_14`, white, centered)
+            layers.push(place_cell(row.name.clone(), COL_NAME, y0, y1));
+            layers.push(place_cell(row.civilization.clone(), COL_CIV, y0, y1));
+            let stance_text = if row.their_stance_friendly {
+                self.snapshot.friendly_label.clone()
             } else {
-                (self.snapshot.hostile_label.clone(), Color::from_rgb8(245, 115, 115))
+                self.snapshot.hostile_label.clone()
             };
-            layers.push(place_cell(stance_text, COL_STANCE, y0, y1, stance_color, row_bold, true));
+            layers.push(place_cell(stance_text, COL_STANCE, y0, y1));
 
             // Ally checkbox (`row_control + 5`, disabled when teams are locked)
             let ar = theme::scale_frac_rect([COL_ALLY[0], y0, COL_ALLY[1], y1], size);
@@ -548,19 +555,23 @@ impl DiplomacyDialog {
                     skin.border_color = theme::BUTTON_FOCUS_COLOR;
                 }
                 let tkey = TRIBUTE_KEYS.get(row.row_index).and_then(|r| r.get(res)).copied().unwrap_or("tribute");
+                let placed_amount = tk.button(&amount.to_string(), tr, TEXT_FONT, 2.0, skin.text_color);
                 let btn = FlatButton::new(skin, tkey, amount.to_string())
+                    .placed_label(placed_amount)
                     .on_press(Message::RaiseTribute { row: idx, resource: res });
                 layers.push(theme::place(btn, tr.x, tr.y, Length::Fixed(tr.width), Length::Fixed(tr.height)));
             }
         }
 
-        // Bottom buttons (controls 184, 185, 186): OK, Clear Tributes, Cancel
-        let mut btn_skin = theme::flat_button_skin(0.6, 15.0 * sy);
-        btn_skin.font = row_bold;
+        // Bottom buttons (controls 184, 185, 186: `bgOp=0.5`, `tahoma_14`): OK, Clear Tributes, Cancel
+        let mut btn_skin = theme::flat_button_skin(0.5, 15.0 * sy);
+        btn_skin.font = row_font;
 
         let okr = ok_button_rect(size);
         layers.push(theme::place(
-            FlatButton::new(btn_skin.clone(), "ok", self.snapshot.ok_label.clone()).on_press(Message::Ok),
+            FlatButton::new(btn_skin.clone(), "ok", self.snapshot.ok_label.clone())
+                .placed_label(tk.button(&self.snapshot.ok_label, okr, TEXT_FONT, 2.0, Color::WHITE))
+                .on_press(Message::Ok),
             okr.x,
             okr.y,
             Length::Fixed(okr.width),
@@ -570,6 +581,7 @@ impl DiplomacyDialog {
         let clr = clear_button_rect(size);
         layers.push(theme::place(
             FlatButton::new(btn_skin.clone(), "clear_tributes", self.snapshot.clear_label.clone())
+                .placed_label(tk.button(&self.snapshot.clear_label, clr, TEXT_FONT, 2.0, Color::WHITE))
                 .on_press(Message::ClearTributes),
             clr.x,
             clr.y,
@@ -579,7 +591,9 @@ impl DiplomacyDialog {
 
         let canr = cancel_button_rect(size);
         layers.push(theme::place(
-            FlatButton::new(btn_skin, "cancel", self.snapshot.cancel_label.clone()).on_press(Message::Cancel),
+            FlatButton::new(btn_skin, "cancel", self.snapshot.cancel_label.clone())
+                .placed_label(tk.button(&self.snapshot.cancel_label, canr, TEXT_FONT, 2.0, Color::WHITE))
+                .on_press(Message::Cancel),
             canr.x,
             canr.y,
             Length::Fixed(canr.width),

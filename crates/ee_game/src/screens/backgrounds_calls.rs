@@ -71,8 +71,10 @@ pub(crate) fn open(c: &mut impl Cpp, bg: usize) {
 }
 
 /// `EEUIBMapBackground::LoadBackground`: the campaign map image (from the saved game's resources, else the startup
-/// path; PNG, else JPG) cut into 256 x 256 textures, one per cell; the last step's result.
+/// path; PNG, else JPG) cut into 256 x 256 textures, one per cell, and kept whole for the iced UI; the last step's
+/// result.
 pub(crate) fn load_map(c: &mut impl Cpp, bg: usize) -> i64 {
+    c.mb_forget_picture(bg);
     c.mb_file_clear();
     c.mb_image_clear();
     c.mb_directory_reset();
@@ -105,6 +107,8 @@ pub(crate) fn load_map(c: &mut impl Cpp, bg: usize) -> i64 {
         c.mb_create_image(screen);
         result = if png { c.mb_load_png() } else { c.mb_load_jpg() };
         if result == 0 {
+            // the same picture for the iced UI's backdrop (iced_ui/bridge/menus.rs), decoded once
+            c.mb_keep_picture(bg);
             result = cut_cells(c, bg, screen);
         }
         // the image surface released also when its load failed

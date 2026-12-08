@@ -209,9 +209,7 @@ fn area_capture(t: &WorldRead, object: u64, other: u64, a: &EeCombatWorldArgs) {
     if !crate::app::capture_record::active() {
         return;
     }
-    // SAFETY: the caller's contract
-    let victim_handles =
-        unsafe { std::slice::from_raw_parts(core::ptr::with_exposed_provenance::<u64>(a[0] as usize), a[1] as usize) };
+    let victim_handles = crate::world::unit_arrays::slice_at::<u64>(a[0] as usize, a[1] as usize);
     let (victims, unit, target) = read_world(|w| {
         let victims: Vec<UnitView<'_>> = victim_handles
             .iter()
@@ -258,11 +256,8 @@ fn capture(tag: u32, first: (u64, usize), second: (u64, usize)) {
         return;
     }
     let mut r = crate::app::capture_record::Record::new(tag);
-    // SAFETY: the capture host hands live byte ranges for the record
-    unsafe {
-        r.bytes(std::slice::from_raw_parts(core::ptr::with_exposed_provenance(first.0 as usize), first.1));
-        r.bytes(std::slice::from_raw_parts(core::ptr::with_exposed_provenance(second.0 as usize), second.1));
-    }
+    r.bytes(crate::world::unit_arrays::slice_at::<u8>(first.0 as usize, first.1));
+    r.bytes(crate::world::unit_arrays::slice_at::<u8>(second.0 as usize, second.1));
     r.commit();
 }
 

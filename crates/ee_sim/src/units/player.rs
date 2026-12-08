@@ -218,16 +218,14 @@ pub struct Player<'a, H: PlayerHost + ?Sized> {
 }
 
 impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
-    fn cap(&self, resource: i32) -> i32 {
+    fn cap(&mut self, resource: i32) -> i32 {
         usize::try_from(resource).ok().and_then(|r| self.saved_ref(|s| s.mResourceCaps.get(r).copied())).unwrap_or(0)
     }
-    pub(crate) fn fields_ref<R>(&self, f: impl FnOnce(&EeUnitsPlayerFields) -> R) -> R {
-        // SAFETY: the player's fields record, live while the player is; borrows end before any host call
-        f(unsafe { &*self.fields })
+    pub(crate) fn fields_ref<R>(&mut self, f: impl FnOnce(&EeUnitsPlayerFields) -> R) -> R {
+        self.fields_mut(|fl| f(fl))
     }
     fn queued(&mut self) -> &mut EeUnitsQueued {
-        // SAFETY: as `fields_ref`
-        unsafe { &mut (*self.fields).mQueued }
+        &mut crate::world::unit_arrays::mut_at::<EeUnitsPlayerFields>(self.fields as usize).mQueued
     }
 
     pub(crate) fn node(&mut self, tech: i32) -> i64 {
@@ -361,8 +359,14 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
             }
         }
         if result {
-            // SAFETY: the player's statistics for the call
-            let last = usize::try_from(n.required_statistic).map_or(0, |s| unsafe { (*self.stats).last(s) });
+            let last = usize::try_from(n.required_statistic).map_or(0, |s| {
+                crate::world::view::Record::<crate::units::player_stats::EeUnitsPlayerStats>::at_offset(
+                    self.stats as usize,
+                    0,
+                )
+                .get()
+                .last(s)
+            });
             if last < n.required_value as u32 {
                 result = false;
             }
@@ -826,8 +830,7 @@ pub(crate) fn with_player_mut<R>(player: u64, f: impl FnOnce(&mut crate::world::
     if player == 0 {
         return None;
     }
-    // SAFETY: live `Player` allocation on the simulation thread
-    Some(f(unsafe { &mut *(player as usize as *mut crate::world::player::Player) }))
+    Some(f(crate::world::unit_arrays::mut_at::<crate::world::player::Player>(player as usize)))
 }
 
 /// `EEPlayerRefs(player)`: the player, the registered host, its records and its statistics' series (None before a

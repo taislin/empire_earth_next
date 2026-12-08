@@ -73,7 +73,7 @@ impl Host for SdlHost {
         }
     }
     fn mod_state(&self) -> u16 {
-        unsafe { SDL_GetModState() }
+        SDL_GetModState()
     }
     fn time_ms(&self) -> u32 {
         PlatTimeMilliseconds()
@@ -138,17 +138,22 @@ mod win32 {
         pub fn DefWindowProcA(window: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
     }
 
-    const NEXT_PROC: &CStr = c"ee.platwindow.next";
-    const WINDOW_ID: &CStr = c"ee.platwindow.id";
+    pub(super) const NEXT_PROC: &CStr = c"ee.platwindow.next";
+    pub(super) const WINDOW_ID: &CStr = c"ee.platwindow.id";
     const WM_ACTIVATE: u32 = 0x0006;
     const WM_ACTIVATEAPP: u32 = 0x001C;
     const WA_INACTIVE: u32 = 0;
-    const GWLP_WNDPROC: c_int = -4;
-    const PROP_HWND: &CStr = c"SDL.window.win32.hwnd";
+    pub(super) const GWLP_WNDPROC: c_int = -4;
+    pub(super) const PROP_HWND: &CStr = c"SDL.window.win32.hwnd";
 
     pub static NATIVE_HOOK: Mutex<Option<PlatNativeMessageHook>> = Mutex::new(None);
 
-    unsafe extern "system" fn subclass_proc(window: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize {
+    pub(super) unsafe extern "system" fn subclass_proc(
+        window: *mut c_void,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> isize {
         let next = GetPropA(window, NEXT_PROC.as_ptr());
         let hook = *NATIVE_HOOK.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(h) = hook {
@@ -170,16 +175,6 @@ mod win32 {
         } else {
             CallWindowProcA(next, window, msg, wparam, lparam)
         }
-    }
-
-    pub unsafe fn subclass(window: *mut SdlWindow) {
-        let hwnd = SDL_GetPointerProperty(SDL_GetWindowProperties(window), PROP_HWND.as_ptr(), null_mut());
-        if hwnd.is_null() {
-            return;
-        }
-        SetPropA(hwnd, WINDOW_ID.as_ptr(), SDL_GetWindowID(window) as usize as *mut c_void);
-        SetPropA(hwnd, NEXT_PROC.as_ptr(), GetWindowLongPtrA(hwnd, GWLP_WNDPROC) as *mut c_void);
-        SetWindowLongPtrA(hwnd, GWLP_WNDPROC, subclass_proc as *const () as isize);
     }
 }
 
@@ -236,8 +231,8 @@ pub fn PlatWindowSystemStart() -> c_int {
 
 pub fn PlatWindowSystemStop() {
     PlatMessageSetHandler(None);
-    // SAFETY: SDL3 shutdown on the main UI thread.
-    unsafe { SDL_QuitSubSystem(INIT_VIDEO) };
+    // SDL3 shutdown on the main UI thread
+    SDL_QuitSubSystem(INIT_VIDEO);
 }
 
 pub fn PlatWindowLastError() -> *const c_char {
@@ -319,7 +314,18 @@ pub unsafe fn PlatWindowCreateAt(
         }
     }
     #[cfg(windows)]
-    win32::subclass(window);
+    {
+        let hwnd = SDL_GetPointerProperty(SDL_GetWindowProperties(window), win32::PROP_HWND.as_ptr(), null_mut());
+        if !hwnd.is_null() {
+            win32::SetPropA(hwnd, win32::WINDOW_ID.as_ptr(), SDL_GetWindowID(window) as usize as *mut c_void);
+            win32::SetPropA(
+                hwnd,
+                win32::NEXT_PROC.as_ptr(),
+                win32::GetWindowLongPtrA(hwnd, win32::GWLP_WNDPROC) as *mut c_void,
+            );
+            win32::SetWindowLongPtrA(hwnd, win32::GWLP_WNDPROC, win32::subclass_proc as *const () as isize);
+        }
+    }
     result
 }
 
@@ -488,27 +494,58 @@ pub unsafe fn PlatWindowPollEvent(out: *mut PlatInputEvent) -> c_int {
 }
 
 pub unsafe fn PlatWindowWaitEvent(out: *mut PlatInputEvent, timeout_ms: u32) -> c_int {
+    // the event as its type reads it: the filter's view
+    let taken = |e: &PlatInputEvent| {
+        let t = e.event_type;
+        let view = match t {
+            PLAT_EVENT_MOUSE_MOVE..=PLAT_EVENT_MOUSE_WHEEL => {
+                PlatInput::Mouse { event_type: t, button: e.data.mouse.button, wheel: e.data.mouse.wheel }
+            }
+            PLAT_EVENT_KEY_DOWN | PLAT_EVENT_KEY_UP => PlatInput::Key {
+                event_type: t,
+                virtual_key: e.data.key.virtual_key,
+                modifiers: e.data.key.modifiers,
+                repeat: e.data.key.repeat != 0,
+            },
+            PLAT_EVENT_TEXT | PLAT_EVENT_TEXT_EDITING => PlatInput::Text {
+                event_type: t,
+                text: &e.data.text.text,
+                cursor: e.data.text.cursor,
+                length: e.data.text.length,
+            },
+            _ => PlatInput::Other { event_type: t },
+        };
+        wait_filter(Some(&view))
+    };
+    wait_filter(None);
     let start = PlatTimeMilliseconds();
     loop {
         let mut e = SdlEvent::zeroed();
         let left = match wait_timeout(timeout_ms, start, PlatTimeMilliseconds()) {
-            None => return PlatWindowPollEvent(out),
+            None => {
+                while PlatWindowPollEvent(out) != 0 {
+                    if !taken(&*out) {
+                        return 1;
+                    }
+                }
+                return 0;
+            }
             Some(left) => left,
         };
         if !SDL_WaitEventTimeout(&mut e, left) {
             return 0;
         }
-        if translate(&e, &SdlHost, &mut *out) {
+        if translate(&e, &SdlHost, &mut *out) && !taken(&*out) {
             return 1;
         }
     }
 }
 
-pub unsafe fn PlatKeyIsToggled(virtual_key: u32) -> c_int {
+pub fn PlatKeyIsToggled(virtual_key: u32) -> c_int {
     keys::key_is_toggled(virtual_key, SDL_GetModState())
 }
 
-pub unsafe fn PlatModifiers() -> u32 {
+pub fn PlatModifiers() -> u32 {
     keys::modifiers_of(SDL_GetModState())
 }
 
@@ -550,25 +587,41 @@ pub unsafe extern "C" fn PlatCursorShow(show: c_int) {
 }
 
 pub unsafe extern "C" fn PlatClipboardSetText(text: *const c_char) -> c_int {
-    let t = utf8_terminated(c_text::bytes(text));
-    c_int::from(SDL_SetClipboardText(t.as_ptr().cast()))
+    c_int::from(set_clipboard_text(&String::from_utf8_lossy(c_text::bytes(text))))
+}
+
+/// Puts `text` on the platform's clipboard; false when SDL refused it.
+pub fn set_clipboard_text(text: &str) -> bool {
+    let t = utf8_terminated(text.as_bytes());
+    // SAFETY: a NUL-terminated copy that lives across the call
+    unsafe { SDL_SetClipboardText(t.as_ptr().cast()) }
+}
+
+/// The platform clipboard's text (UTF-8, as the game's: decision D6), if it holds any.
+pub fn clipboard_text() -> Option<String> {
+    if !SDL_HasClipboardText() {
+        return None;
+    }
+    // SAFETY: SDL's own NUL-terminated copy, read then freed here
+    unsafe {
+        let text = SDL_GetClipboardText();
+        if text.is_null() {
+            return None;
+        }
+        let owned = String::from_utf8_lossy(CStr::from_ptr(text).to_bytes()).into_owned();
+        SDL_free(text.cast());
+        Some(owned)
+    }
 }
 
 pub unsafe extern "C" fn PlatClipboardGetText() -> *mut c_char {
-    if !SDL_HasClipboardText() {
-        return null_mut();
-    }
-    let text = SDL_GetClipboardText();
-    if text.is_null() {
-        return null_mut();
-    }
-    // SDL's clipboard text is UTF-8, as the game's (decision D6): a copy the caller frees
-    let bytes = c_terminated(CStr::from_ptr(text).to_bytes());
+    let Some(text) = clipboard_text() else { return null_mut() };
+    // a copy the caller frees
+    let bytes = c_terminated(text.as_bytes());
     let result = malloc(bytes.len()) as *mut u8;
     if !result.is_null() {
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), result, bytes.len());
     }
-    SDL_free(text.cast());
     result.cast()
 }
 

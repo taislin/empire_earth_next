@@ -301,8 +301,7 @@ pub fn split<H: CgWorldHost + ?Sized>(
             blocked
         }
         EE_COMBAT_W_DAMAGE_IN => {
-            // SAFETY: the caller's record (damage.rs `compute_damage`), live across the call
-            let i = unsafe { &mut *core::ptr::with_exposed_provenance_mut::<EeCombatDamageIn>(a[0] as usize) };
+            let i = crate::world::unit_arrays::mut_at::<EeCombatDamageIn>(a[0] as usize);
             if i.form != DAMAGE_DIRECT || i.attack > 0.0 {
                 i.attack_factor = from_bits(op(h, EE_COMBAT_W_DI_ATTACK_FACTOR, object, other, a[1], 0) as i64);
                 i.weapon_factor = from_bits(op(h, EE_COMBAT_W_DI_WEAPON_FACTOR, object, other, a[2], 0) as i64);

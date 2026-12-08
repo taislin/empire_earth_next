@@ -165,17 +165,14 @@ pub trait CivFileHost {
 /// The host's name's characters' first bytes and its upgrades, copied.
 fn state<H: CivFileHost>(h: &mut H) -> (Vec<c_char>, Vec<EeTechCivUpgrade>) {
     let r = h.call(EE_TECH_CIVF_OP_STATE, 0);
-    // SAFETY: the host's name and upgrades, live until its next step
-    unsafe {
-        let name = if r.text.is_null() {
-            Vec::new()
-        } else {
-            civ::character_bytes(std::ffi::CStr::from_ptr(r.text).to_bytes(), r.characters)
-        };
-        let upgrades =
-            if r.upgrades.is_null() { Vec::new() } else { std::slice::from_raw_parts(r.upgrades, r.count).to_vec() };
-        (name, upgrades)
-    }
+    let name = if r.text.is_null() {
+        Vec::new()
+    } else {
+        let bytes = crate::world::unit_arrays::cstr_bytes_at(r.text as usize);
+        civ::character_bytes(&bytes, r.characters)
+    };
+    let upgrades = crate::world::unit_arrays::slice_at::<EeTechCivUpgrade>(r.upgrades as usize, r.count).to_vec();
+    (name, upgrades)
 }
 
 /// `EEApplyCivilizationFile`: the civilization of a file (`file`: its name, as the premade civilizations name their
@@ -216,8 +213,7 @@ pub fn request_upgrades<H: CivFileHost>(h: &mut H) -> bool {
     let valid = if h.call(EE_TECH_CIVF_OP_ANY_CIV, 0).value == 0 {
         let r = h.call(EE_TECH_CIVF_OP_STATE, 0);
         // SAFETY: the host's name, live until its next step
-        let file =
-            if r.text.is_null() { Vec::new() } else { unsafe { std::ffi::CStr::from_ptr(r.text) }.to_bytes().to_vec() };
+        let file = crate::world::unit_arrays::cstr_bytes_at(r.text as usize);
         let (name, upgrades) = state(h);
         let (matches, id) = civ::tables().matches_premade(&file, &name, &upgrades);
         name_id = id;

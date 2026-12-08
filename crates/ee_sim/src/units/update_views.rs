@@ -126,7 +126,7 @@ pub fn view_read(t: &WorldRead, unit: u64, class_handle: u64, code: i32) -> Opti
 /// The C++ update host with its plain reads answered by [`view_read`] (`unit`: the host's unit; the class is the
 /// table's).
 pub struct ViewUpdateHost<'h> {
-    pub host: &'h EeUnitsUpdateHost,
+    pub host: &'h EeUnitsUpdateHost<'h>,
     pub unit: u64,
 }
 
@@ -148,7 +148,8 @@ impl UpdateHost for ViewUpdateHost<'_> {
         if let Some(v) = crate::units::cu_view::upd_read_view((self.unit, self.host.class), code) {
             return v;
         }
-        (self.host.read)(self.host.ctx, code)
+        let c = self.host.ctx.get();
+        (self.host.read)(&c, code)
     }
     fn act(&mut self, code: i32, a: i64, b: i64) -> i64 {
         #[cfg(not(test))]
@@ -190,17 +191,20 @@ impl UpdateHost for ViewUpdateHost<'_> {
 }
 
 /// The C++ update host's operations as they are (upd_split.rs's statements).
-struct RawUpdateHost<'h>(&'h EeUnitsUpdateHost);
+struct RawUpdateHost<'h>(&'h EeUnitsUpdateHost<'h>);
 
 impl crate::units::upd_split::UpdSplitHost for RawUpdateHost<'_> {
     fn act(&mut self, code: i32, a: i64, b: i64) -> i64 {
+        let mut c = self.0.ctx.get();
         // the record reads and stores and the one-call members first (cu_view.rs)
         #[cfg(not(test))]
-        // SAFETY: the host's live context
-        if let Some(v) = unsafe { crate::units::cu_view::upd_act_view(self.0.ctx, code, a, b) } {
+        if let Some(v) = crate::units::cu_view::upd_act_view(&mut c, code, a, b) {
+            self.0.ctx.set(c);
             return v;
         }
-        (self.0.act)(self.0.ctx, code, a, b)
+        let r = (self.0.act)(&mut c, code, a, b);
+        self.0.ctx.set(c);
+        r
     }
 }
 

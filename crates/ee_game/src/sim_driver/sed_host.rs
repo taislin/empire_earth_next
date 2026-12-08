@@ -300,6 +300,7 @@ pub use screens_sys::*;
 /// Direct Rust wrappers into `crate::screens::*` and `crate::rts::world` (replaces the old `extern "C"` block).
 #[allow(clippy::too_many_arguments, clippy::missing_safety_doc)]
 mod screens_sys {
+    #[cfg(not(test))]
     use core::ffi::c_void;
 
     macro_rules! fwd {
@@ -421,8 +422,9 @@ mod screens_sys {
         if action == 0 {
             return None;
         }
-        // SAFETY: live EESEARust action
-        unsafe { (*crate::screens::editor_seax::ga_fields(action)).mAction.clone() }
+        let f: &crate::screens::game_actions::EeScreensGaFields =
+            crate::gamecpp::records::at_head_mut(crate::screens::editor_seax::ga_fields(action) as usize, 0);
+        f.mAction.clone()
     }
     pub fn ee_screens_sew_area_corner(action: usize, x: i32, y: i32) {
         let _ = (action, x, y);
@@ -432,16 +434,14 @@ mod screens_sys {
     }
     pub fn ee_screens_sew_place_push(action: usize, player: i32, unit_type: i32, t: &[[f32; 4]; 4], animation: i32) {
         let _ = (action, player, unit_type, t, animation);
-        fwd!(if let Some(a) = sew_ref(action) {
-            unsafe {
-                crate::screens::editor_whole_ffi::ee_screens_sew_place_push(
-                    &a,
-                    player,
-                    unit_type,
-                    t.as_ptr().cast(),
-                    animation,
-                );
-            }
+        fwd_unsafe!(if let Some(a) = sew_ref(action) {
+            crate::screens::editor_whole_ffi::ee_screens_sew_place_push(
+                &a,
+                player,
+                unit_type,
+                t.as_ptr().cast(),
+                animation,
+            );
         })
     }
     pub fn ee_screens_sew_rotate(action: usize, yaw: f32) {
@@ -506,13 +506,19 @@ mod screens_sys {
         let _ = (form, slot);
         fwd_unsafe!(crate::screens::editor_form_ffi::ee_screens_sefm_get(form as *const _, slot))
     }
-    pub unsafe fn ee_screens_sefm_selected(form: *const c_void, index: isize) -> u32 {
+    pub fn ee_screens_sefm_selected(form: usize, index: isize) -> u32 {
         let _ = (form, index);
-        fwd!(crate::screens::editor_form_ffi::ee_screens_sefm_selected(form.cast(), index))
+        fwd_unsafe!(crate::screens::editor_form_ffi::ee_screens_sefm_selected(form as *const _, index))
     }
-    pub unsafe fn ee_screens_sefm_call(form: *const c_void, what: u32, a: i32, p: *mut c_void, r: *const f32) -> i32 {
-        let _ = (form, what, a, p, r);
-        fwd!(crate::screens::editor_form_ffi::ee_screens_sefm_call(form.cast(), what, a, p, r))
+    pub fn ee_screens_sefm_call(form: usize, args: (u32, i32, usize), r: Option<&[f32; 4]>) -> i32 {
+        let _ = (form, args, r);
+        fwd_unsafe!(crate::screens::editor_form_ffi::ee_screens_sefm_call(
+            form as *const _,
+            args.0,
+            args.1,
+            args.2 as *mut c_void,
+            r.map_or(std::ptr::null(), |r| r.as_ptr()),
+        ))
     }
     pub fn ee_screens_wall_build(wall: usize) {
         let _ = wall;
@@ -605,9 +611,17 @@ fn direct(op: O, p: usize, a: &[i64; 6], f: &[f32; 4], s: Option<&[u8]>) -> Opti
         O::ButtonGeText => button(B::Text, 0),
         // the combo boxes, lists, edit boxes, sliders and labels
         O::ComboList => ui::combo_list(cpp) as i64,
-        O::ComboSelection => {
-            // SAFETY: a live combo box; the caller's out number
-            unsafe { ui::combo_current_selection(cpp, a[0] as *mut u32) as i64 }
+        O::ComboSelection | O::ListSelection => {
+            // SAFETY: live combo/list box and caller's out number
+            unsafe {
+                if op == O::ComboSelection {
+                    ui::combo_current_selection(cpp, a[0] as *mut u32) as i64
+                } else if let Some(l) = ui::list(cpp) {
+                    ee_ui::listobj::ee_ui_list_current_selection(&l, a[0] as *mut u32) as i64
+                } else {
+                    0xd
+                }
+            }
         }
         O::ComboSetSelection => {
             ui::combo_call(cpp, ee_ui::comboobj::EeUiComboCall::SetCurrentSelection, a[0] as u32 as isize, 0);
@@ -617,14 +631,6 @@ fn direct(op: O, p: usize, a: &[i64; 6], f: &[f32; 4], s: Option<&[u8]>) -> Opti
             ui::combo_call(cpp, ee_ui::comboobj::EeUiComboCall::TextBoxType, 0, 0).unwrap_or(0) as u32 as i64
         }
         O::ListLineCount => ui::list_op(cpp, ee_ui::obj::EeUiOp::ListLineCount, 0, 0, 0).map_or(0, |r| r.0) as i64,
-        O::ListSelection => {
-            if let Some(l) = ui::list(cpp) {
-                // SAFETY: a live list box; the caller's out number
-                unsafe { ee_ui::listobj::ee_ui_list_current_selection(&l, a[0] as *mut u32) as i64 }
-            } else {
-                0xd
-            }
-        }
         O::ListChangeSelection => {
             let (i, fire, scroll) = (a[0] as u32 as isize, (a[1] != 0) as isize, (a[2] != 0) as isize);
             ui::list_op(cpp, ee_ui::obj::EeUiOp::ListChangeSelection, i, fire, scroll);
@@ -959,7 +965,7 @@ pub fn sel(op: O, p: usize) -> Option<u32> {
 /// A GERectangle's sides at `addr` (left, top, right, bottom; its layout is bottom, left, right, top).
 pub fn rect(addr: usize) -> [f32; 4] {
     // SAFETY: a live GERectangle (four floats)
-    let r = unsafe { *(addr as *const [f32; 4]) };
+    let r = *gc::records::at_head_mut::<[f32; 4]>(addr, 0);
     [r[1], r[3], r[2], r[0]]
 }
 
@@ -973,14 +979,14 @@ pub fn brush_rect(brush_group: usize) -> [f32; 4] {
 /// A GEColor at `addr` (red, green, blue).
 pub fn color(addr: usize) -> [f32; 3] {
     // SAFETY: a live GEColor (three floats)
-    unsafe { *(addr as *const [f32; 3]) }
+    *gc::records::at_head_mut::<[f32; 3]>(addr, 0)
 }
 
 // ------------------------------------------------------------------------------------------------ the editor
 
 /// The editor form (`gUIManager->GetScenarioEditorForm()`).
 pub fn editor() -> usize {
-    gc::h(gc::O::UiEditorForm, 0, &[]) as usize
+    gc::editor_form()
 }
 
 /// The editor form `e`'s Rust record (`mRust`).
@@ -995,16 +1001,13 @@ pub fn slot(s: u32) -> usize {
 
 /// The form `e`'s selected unit count (`GetSelectedUnitCount`).
 pub fn selected_count(e: usize) -> i64 {
-    // SAFETY: as slot
-    i64::from(unsafe { ee_screens_sefm_selected(form(e), -1) })
+    i64::from(ee_screens_sefm_selected(form(e) as usize, -1))
 }
 
 /// The form `e`'s call `what` (`EEUIFScenarioEditor::Call`: editor_form.rs EE_SCREENS_SEFM_*) with `a`, the object
 /// `p` and the rectangle `r` (left, top, right, bottom).
 pub fn form_call(e: usize, what: u32, a: i32, p: usize, r: Option<&[f32; 4]>) -> i32 {
-    let r = r.map_or(std::ptr::null(), |r| r.as_ptr());
-    // SAFETY: as slot; the rectangle lives through the call
-    unsafe { ee_screens_sefm_call(form(e), what, a, p as *mut c_void, r) }
+    ee_screens_sefm_call(form(e) as usize, (what, a, p), r)
 }
 
 /// A tab group (`GetTabGroup`: kSlotGroup + the group).
@@ -1133,13 +1136,13 @@ pub struct EffControls {
 /// The condition screen's controls.
 pub fn condition_controls() -> &'static CondControls {
     // SAFETY: the screen's shared controls (EESETSConditionControls, pointers only), alive while the editor is
-    unsafe { &*(ee_screens_secd_handle(trigger_sub(1), 0) as *const CondControls) }
+    gc::records::at_head_mut::<CondControls>(ee_screens_secd_handle(trigger_sub(1), 0), 0)
 }
 
 /// The effect screen's controls.
 pub fn effect_controls() -> &'static EffControls {
     // SAFETY: as condition_controls
-    unsafe { &*(ee_screens_sefx_handle(trigger_sub(2), 0) as *const EffControls) }
+    gc::records::at_head_mut::<EffControls>(ee_screens_sefx_handle(trigger_sub(2), 0), 0)
 }
 
 // ------------------------------------------------------------------------------------------------ the actions
@@ -1165,7 +1168,7 @@ pub fn post_action(action: usize) {
 
 /// An action's `Dereference`.
 pub fn deref(action: usize) {
-    gc::h(gc::O::EntryDereferenceAction, action, &[]);
+    gc::release_counted(action);
 }
 
 /// `new EEMRecord(kind, {id})` (or without a value).
@@ -1266,7 +1269,7 @@ struct StepContext<'a, 'b> {
 
 fn run_code(ctx: *mut c_void) {
     // SAFETY: the context run_step passed; the driver waits for the step
-    let c = unsafe { &mut *(ctx as *mut StepContext) };
+    let c = gc::records::at_head_mut::<StepContext>(ctx as usize, 0);
     (c.code)(c.out);
 }
 

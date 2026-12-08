@@ -312,6 +312,14 @@ pub fn behavior_ptr(id: Option<BehaviorId>) -> *const ee_data::tables::EeDataUni
     }
 }
 
+/// Resolves an `Option<BehaviorId>` to a shared reference to its `EeDataUnitBehaviorFields`.
+pub fn behavior_fields(id: Option<BehaviorId>) -> Option<&'static ee_data::tables::EeDataUnitBehaviorFields> {
+    let p = behavior_ptr(id);
+    (!p.is_null()).then(|| {
+        crate::world::view::Record::<ee_data::tables::EeDataUnitBehaviorFields>::at_offset(p as usize, 0).get()
+    })
+}
+
 /// Resolves an `Option<BehaviorId>` to its legacy `u64` pointer handle (0 if `None` or out of range).
 pub fn behavior_handle(id: Option<BehaviorId>) -> u64 {
     behavior_ptr(id) as usize as u64
@@ -378,14 +386,6 @@ pub struct EeUnitsIgnoredTarget {
     pub mUnitID: u32,
     /// the game time the entry runs out (the tick's time plus 30000)
     pub mTime: u32,
-}
-
-/// A `bool` member's byte, read without making a Rust `bool` of it (any non-zero byte is true, as C++ tests it).
-///
-/// # Safety
-/// `field` must point to a readable byte.
-pub(crate) unsafe fn bool_byte(field: *const bool) -> u8 {
-    u8::from(std::ptr::read_volatile(field.cast::<u8>()) != 0)
 }
 
 const _: fn() = || {
@@ -462,15 +462,6 @@ pub struct EeCxxUnitSet {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_bool_member_reads_as_a_byte() {
-        let mut bytes = [0u8, 1, 2, 0xff];
-        let p = bytes.as_mut_ptr().cast::<bool>();
-        // SAFETY: four readable bytes
-        let read: Vec<u8> = (0..4).map(|i| unsafe { bool_byte(p.add(i)) }).collect();
-        assert_eq!(read, [0, 1, 1, 1]);
-    }
 
     #[test]
     fn the_pointer_members_default_to_null() {

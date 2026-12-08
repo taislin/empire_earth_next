@@ -12,6 +12,7 @@
 //! trace in the golden (`golden_ts.txt`, from `tests/thread/ts_golden.cpp`; `golden.rs` replays it).
 
 #[cfg(test)]
+#[path = "golden_tests.rs"]
 mod golden;
 pub mod held;
 
@@ -96,7 +97,7 @@ impl Host for PlatHost {
         crate::error::verify("crates/ee_base/src/ts/mod.rs", line, expression);
     }
     fn mutex_create(&self) -> *mut c_void {
-        unsafe { sys::PlatMutexCreate().cast() }
+        sys::mutex_create().cast()
     }
     fn mutex_destroy(&self, mutex: *mut c_void) {
         unsafe { sys::PlatMutexDestroy(mutex.cast()) }
@@ -107,53 +108,59 @@ impl Host for PlatHost {
     fn mutex_unlock(&self, mutex: *mut c_void) {
         unsafe { sys::PlatMutexUnlock(mutex.cast()) }
     }
+    #[allow(unused_unsafe)]
     fn mutex_try_lock(&self, mutex: *mut c_void) -> bool {
-        unsafe { sys::PlatMutexTryLock(mutex.cast()) != 0 }
+        unsafe { sys::mutex_try_lock(mutex.cast()) }
     }
     fn event_create(&self, manual: bool, set: bool) -> *mut c_void {
         sys::event_create(manual, set).cast()
     }
     fn event_destroy(&self, event: *mut c_void) {
-        unsafe { sys::PlatEventDestroy(event.cast()) }
+        sys::event_destroy(event.cast())
     }
     fn event_set(&self, event: *mut c_void) -> bool {
-        unsafe { sys::PlatEventSet(event.cast()) != 0 }
+        sys::event_set(event.cast())
     }
     fn event_reset(&self, event: *mut c_void) -> bool {
-        unsafe { sys::PlatEventReset(event.cast()) != 0 }
+        sys::event_reset(event.cast())
     }
     fn event_wait(&self, event: *mut c_void, timeout: u32) -> i32 {
-        unsafe { sys::PlatEventWait(event.cast(), timeout) }
+        sys::event_wait(event.cast(), timeout)
     }
     fn event_wait_any(&self, events: &[*mut c_void], timeout: u32) -> i32 {
-        unsafe { sys::PlatEventWaitAny(events.as_ptr().cast(), events.len() as u32, timeout) }
+        let mut typed: [*mut sys::PlatEvent; WAIT_MAX] = [std::ptr::null_mut(); WAIT_MAX];
+        let n = events.len().min(WAIT_MAX);
+        for (dst, &src) in typed[..n].iter_mut().zip(events[..n].iter()) {
+            *dst = src.cast();
+        }
+        sys::event_wait_any(&typed[..n], timeout)
     }
     fn thread_create(&self, thread: *mut c_void, stack: u32, suspended: bool, id: &mut u32) -> *mut c_void {
-        unsafe { sys::PlatThreadCreate(ee_ts_thread_main, thread, stack, i32::from(suspended), id).cast() }
+        sys::thread_create(ee_ts_thread_main, thread, stack, suspended, id).cast()
     }
     fn thread_open_current(&self) -> *mut c_void {
         sys::thread_open_current().cast()
     }
     fn thread_close(&self, thread: *mut c_void) {
-        unsafe { sys::PlatThreadClose(thread.cast()) }
+        sys::thread_close(thread.cast())
     }
     fn thread_exit_code(&self, thread: *mut c_void, code: &mut u32) -> bool {
-        unsafe { sys::PlatThreadGetExitCode(thread.cast(), code) != 0 }
+        sys::thread_exit_code(thread.cast(), code)
     }
     fn thread_priority(&self, thread: *mut c_void) -> i32 {
-        unsafe { sys::PlatThreadGetPriority(thread.cast()) }
+        sys::thread_priority(thread.cast())
     }
     fn thread_set_priority(&self, thread: *mut c_void, priority: i32) -> bool {
-        unsafe { sys::PlatThreadSetPriority(thread.cast(), priority) != 0 }
+        sys::thread_set_priority(thread.cast(), priority)
     }
     fn thread_suspend(&self, thread: *mut c_void) -> u32 {
-        unsafe { sys::PlatThreadSuspend(thread.cast()) }
+        sys::thread_suspend(thread.cast())
     }
     fn thread_resume(&self, thread: *mut c_void) -> u32 {
-        unsafe { sys::PlatThreadResume(thread.cast()) }
+        sys::thread_resume(thread.cast())
     }
     fn thread_terminate(&self, thread: *mut c_void) -> bool {
-        unsafe { sys::PlatThreadTerminate(thread.cast()) != 0 }
+        sys::thread_terminate(thread.cast())
     }
     fn sleep(&self, milliseconds: u32) {
         crate::plat_core::time::PlatSleep(milliseconds)
@@ -709,6 +716,20 @@ impl Scheduler {
         thread.start(host, stack)
     }
 
+    /// Like [`Self::create_thread`], but taking a Rust-ABI thread function.
+    pub fn create_rust_thread(
+        &self,
+        host: &impl Host,
+        function: EeTsRustThreadFn,
+        parameter: *mut c_void,
+        stack: u32,
+        suspended: bool,
+    ) -> (*mut EeTsThread, i32) {
+        let mut thread = std::ptr::null_mut();
+        let result = self.create_rust_thread_into(host, &mut thread, function, parameter, stack, suspended);
+        (thread, result)
+    }
+
     /// Like [`Self::create_thread_into`], but taking a Rust-ABI thread function.
     pub fn create_rust_thread_into(
         &self,
@@ -830,11 +851,11 @@ pub static SCHEDULER: Scheduler = Scheduler::new();
 // ------------------------------------------------------------------------------------------- the C interface
 
 /// The platform thread procedure of every created thread: `thread` is its [`EeTsThread`].
-///
-/// # Safety
-/// `thread` is a live thread object.
-pub unsafe fn ee_ts_thread_main(thread: *mut c_void) -> u32 {
-    (*(thread as *const EeTsThread)).run()
+pub fn ee_ts_thread_main(thread: *mut c_void) -> u32 {
+    match SCHEDULER.lookup(thread as *const EeTsThread) {
+        Some(t) => t.run(),
+        None => 0,
+    }
 }
 
 /// `TSScheduler::CreateCriticalSection` (never fails: a NULL platform mutex fails its verification).
@@ -893,27 +914,6 @@ pub unsafe fn ee_ts_event_clear(event: *const EeTsEvent) -> i32 {
 /// `event` is live.
 pub unsafe fn ee_ts_event_wait(event: *const EeTsEvent, timeout: u32) -> i32 {
     (*event).wait(&PlatHost, timeout)
-}
-/// The event's platform handle (`TSEvent::mHandle`, `operator void*`).
-///
-/// # Safety
-/// `event` is live.
-pub unsafe fn ee_ts_event_handle(event: *const EeTsEvent) -> *mut c_void {
-    (*event).handle()
-}
-
-/// `TSScheduler::CreateReadWriteLock` -> the result; `*out` is set only on success.
-///
-/// # Safety
-/// `out` is writable.
-pub unsafe fn ee_ts_lock_new(out: *mut *mut EeTsLock) -> i32 {
-    match EeTsLock::create(&PlatHost) {
-        Ok(l) => {
-            *out = Box::into_raw(l);
-            EE_TS_OK
-        }
-        Err(r) => r,
-    }
 }
 /// # Safety
 /// `lock` is live.

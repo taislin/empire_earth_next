@@ -147,8 +147,8 @@ pub fn unit_ref(word: &str) -> u32 {
         let u = (gc::map::node_unit(n) as i64) as usize;
         if u != 0 {
             let p = h(O::NodeUnitPlayer, u, &[]) as usize;
-            if p != 0 && gc::h(gc::O::RoPlayerId, p, &[]) != 0 {
-                id = gc::h(gc::O::RoUnitId, u, &[]) as u32;
+            if p != 0 && gc::player_id(p) != 0 {
+                id = gc::unit_id(u) as u32;
             }
         }
         n = (gc::map::node_next(n) as i64) as usize;
@@ -158,15 +158,14 @@ pub fn unit_ref(word: &str) -> u32 {
 
 /// The ghost `g`'s record (under the ghosts' lock).
 fn ghost_at<'a>(g: usize) -> &'a mut ee_sim::units::obj_fields::EeUnitsGhostFields {
-    // SAFETY: a live ghost of the world's list, under its lock (the callers')
-    unsafe { &mut *gc::records::ghost_fields(g) }
+    gc::records::at_head_mut(gc::records::ghost_fields(g) as usize, 0)
 }
 
 /// The ghosts put on the tile (X, Y) as EEPreviewPlacement puts them under the mouse over the map: each on the tile
 /// (a farm ghost on its slot), at the tile's centre (an even size: its corner) at the mesh's height, FillSquare
 /// deciding whether it can be placed, its tile from its class.
 fn put_ghosts(tx: i32, ty: i32) {
-    gc::h(gc::O::RoGhostLock, 0, &[]);
+    gc::ghost_lock(true);
     h(O::GhostsChanged, 0, &[]);
     let n = h(O::GhostCount, 0, &[]) as u32;
     for i in 0..n {
@@ -199,13 +198,13 @@ fn put_ghosts(tx: i32, ty: i32) {
             ghost_at(ghost).mCanPlace = false;
         }
     }
-    gc::h(gc::O::RoGhostUnlock, 0, &[]);
+    gc::ghost_lock(false);
 }
 
 /// The ghosts' tiles and whether each can be placed (the step's output).
 fn ghost_text() -> String {
     let mut s = "  ghosts".to_string();
-    gc::h(gc::O::RoGhostLock, 0, &[]);
+    gc::ghost_lock(true);
     for i in 0..h(O::GhostCount, 0, &[]) {
         let ghost = h(O::GhostAt, 0, &[i]) as usize;
         s += &format!(
@@ -216,16 +215,16 @@ fn ghost_text() -> String {
             if (ghost_at(ghost).mCanPlace as i64) != 0 { "+" } else { "-" }
         );
     }
-    gc::h(gc::O::RoGhostUnlock, 0, &[]);
+    gc::ghost_lock(false);
     s
 }
 
 /// The ghosts cleared (the move's and the placement's end).
 fn clear_ghosts() {
-    gc::h(gc::O::RoGhostLock, 0, &[]);
+    gc::ghost_lock(true);
     #[cfg(not(test))]
     crate::gamecpp::world::ee_gamecpp_world_clear_ghosts(crate::gamecpp::global_objects::gWorld.as_mut_ptr().cast());
-    gc::h(gc::O::RoGhostUnlock, 0, &[]);
+    gc::ghost_lock(false);
 }
 
 /// An elevation file's heights: a ridge of land rising to 300 across the middle, water down to -200 at the two
@@ -244,7 +243,7 @@ pub fn elevation_heights(width: i32, height: i32) -> Vec<i16> {
 fn write_elevation_file(name: &str, width: i32, height: i32) {
     const DIRECTORY: &str = "data\\Scenarios\\Elevation Maps\\";
     let dir = x::spec_in(DIRECTORY);
-    gc::h(gc::O::FileSpecCreateDirectory, dir, &[]);
+    crate::gamecpp::records::at_head_mut::<ee_base::fs::spec::EeFsSpec>(dir, 0).create_directory();
     gc::h(gc::O::FxFileSpecDelete, dir, &[]);
     let data: Vec<u8> = elevation_heights(width, height).iter().flat_map(|v| v.to_le_bytes()).collect();
     let info = format!("{width} {height}\n");
@@ -382,7 +381,7 @@ pub fn step(w: &[String]) -> Step {
                 while u != 0 {
                     out.push(format!(
                         "  unit {} type={} player={i} tile={},{}",
-                        gc::h(gc::O::RoUnitId, u, &[]) as u32,
+                        gc::unit_id(u) as u32,
                         super::dump::unit_type_raw(u) as i32,
                         (crate::gamecpp::records::rts(u).mTileX as i64) as i32,
                         (crate::gamecpp::records::rts(u).mTileY as i64) as i32
@@ -422,7 +421,7 @@ pub fn step(w: &[String]) -> Step {
             if a == 0 {
                 return;
             }
-            gc::h(gc::O::RoGhostLock, 0, &[]);
+            gc::ghost_lock(true);
             for k in 0..h(O::GhostCount, 0, &[]) {
                 let ghost = h(O::GhostAt, 0, &[k]) as usize;
                 let t = placed(f(3), l(1) as f32 + 0.5, l(2) as f32 + 0.5, tile_height(l(1), l(2)));
@@ -431,7 +430,7 @@ pub fn step(w: &[String]) -> Step {
                 ghost_at(ghost).mTileY = l(2) as i32;
                 ghost_at(ghost).mCanPlace = true;
             }
-            gc::h(gc::O::RoGhostUnlock, 0, &[]);
+            gc::ghost_lock(false);
             x::ee_screens_seun_set_under_mouse(x::unit_tab(), -1);
             x::ee_screens_sew_put_down(x::sea_action(a));
         }),
@@ -791,23 +790,17 @@ pub fn step(w: &[String]) -> Step {
             match w1 {
                 "wall" => {
                     let wall = h(O::UnitBuildWall, s, &[]) as usize;
-                    // SAFETY: the EESEUnit's wall placement, live while the tab is
-                    unsafe {
-                        let w = wall as *mut EeScreensBuildWallFields;
-                        (*w).start = EeScreensPoint { x: f(2), y: f(3) };
-                        (*w).end = EeScreensPoint { x: f(4), y: f(5) };
-                    }
+                    let w: &mut EeScreensBuildWallFields = crate::gamecpp::records::at_head_mut(wall, 0);
+                    w.start = EeScreensPoint { x: f(2), y: f(3) };
+                    w.end = EeScreensPoint { x: f(4), y: f(5) };
                     x::ee_screens_wall_build(wall); // PlaceWall
                 }
                 "gate" => {
                     let gate = h(O::UnitBuildGate, s, &[]) as usize;
-                    // SAFETY: the EESEUnit's gate placement, live while the tab is
-                    unsafe {
-                        let g = gate as *mut EeScreensBuildGateFields;
-                        (*g).tile_x = l(2) as i32;
-                        (*g).tile_y = l(3) as i32;
-                        (*g).direction = l(4) as i32;
-                    }
+                    let g: &mut EeScreensBuildGateFields = crate::gamecpp::records::at_head_mut(gate, 0);
+                    g.tile_x = l(2) as i32;
+                    g.tile_y = l(3) as i32;
+                    g.direction = l(4) as i32;
                     x::ee_screens_gate_build(gate, f(2), f(3), l(4) as i32); // PlaceGate
                 }
                 _ => {

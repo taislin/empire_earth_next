@@ -24,7 +24,7 @@ use ee_sim::tech::contagion_functor::EeContagionFunctorFields;
 use ee_sim::tech::contagion_store::{EeContagionHelper, EeContagionManager};
 use ee_sim::tech::contagion_store_ffi::CppWorld;
 
-use super::{h, hp, O, P};
+use super::P;
 
 /// A record (EESimCaptureRecord): the payload's bytes, committed whole.
 #[derive(Default)]
@@ -319,23 +319,22 @@ fn file_bytes(r: &mut Record, file: P) {
     ee_base::fs::CppFile(file as *mut _).position(&mut length);
     r.u32(length as u32);
     if length > 0 {
-        let data = hp(O::FxMemoryData, file, &[]) as *const u8;
-        // SAFETY: the memory file's buffer holds at least its position's bytes
-        r.0.extend_from_slice(unsafe { std::slice::from_raw_parts(data, length as usize) });
+        let data = super::mem_file_data(file);
+        r.0.extend_from_slice(super::slice_from_raw(data, length as usize));
     }
 }
 
 /// A calamity's numeric state as its Load leaves it (no pointers).
 fn loaded_state(r: &mut Record, k: P) {
-    // SAFETY: the calamity's GERectangle and GE3DPoint members, its record
-    let (rect, at, shake, f) = unsafe {
-        (
-            super::records::cal_links(k).mRectangle,
-            super::records::cal_links(k).mTargetLocation,
-            super::records::cal_links(k).mShakeLocation,
-            *crate::gamecpp::records::cal_fields(k),
-        )
-    };
+    let (rect, at, shake, f) = (
+        super::records::cal_links(k).mRectangle,
+        super::records::cal_links(k).mTargetLocation,
+        super::records::cal_links(k).mShakeLocation,
+        *super::records::at_head_mut::<ee_sim::records::EeCalamityFields>(
+            crate::gamecpp::records::cal_fields(k) as P,
+            0,
+        ),
+    );
     for v in [rect.left, rect.top, rect.right, rect.bottom, at.x, at.y, at.z, shake.x, shake.y, shake.z] {
         r.f32(v);
     }
@@ -387,21 +386,21 @@ pub fn ee_gamecpp_capture_calamity_save(k: *mut c_void, index: u32) {
     r.u32(index as u32);
     r.i32(klass(super::records::cal_links(k).mClass as P).mClassEnum as i32);
     r.u32(super::calamity_objects::ee_gamecpp_calamity_checksum(k as *mut c_void) as u32);
-    let file = hp(O::MemFileNew, 0, &[1000, 1, 1]);
+    let file = super::persistent::MemFile::new_with(1000, true, 1).into_raw();
     // SAFETY: the live calamity and memory file
-    r.i32(unsafe { super::calamity_io::ee_gamecpp_calamity_io(k as *mut c_void, file as *mut c_void, false) } as i32);
+    r.i32(super::calamity_io_call(k, file, false));
     file_bytes(&mut r, file);
-    h(O::MemFileRewind, file, &[]);
+    super::mem_file_rewind(file);
     let copy = super::calamity_objects::calamity_new(0, 0, false);
     // SAFETY: as above
-    r.i32(unsafe { super::calamity_io::ee_gamecpp_calamity_io(copy as *mut c_void, file as *mut c_void, true) } as i32);
+    r.i32(super::calamity_io_call(copy, file, true));
     loaded_state(&mut r, copy);
     r.u32(super::calamity_objects::ee_gamecpp_calamity_checksum(copy as *mut c_void) as u32);
     // SAFETY: the copy's record
     crate::gamecpp::records::cal_mut(copy).mOriginatingUnitID = 0; // (no caster unit and an id: the destructor leaves the class's media alone)
     super::calamity_objects::calamity_delete(copy);
     r.commit(b"CALK");
-    h(O::MemFileDelete, file, &[]);
+    super::persistent::MemFile::free_handle(file);
 }
 
 /// CALK kind 1: the contagion manager's checksums, its save and a copy loaded from it (EECalamityCaptureContagionSave).
@@ -418,10 +417,10 @@ pub fn ee_gamecpp_capture_contagion_save() {
     for helper in m.helpers() {
         r.u32(helper.checksum(&mut CppWorld) as u32);
     }
-    let file = hp(O::MemFileNew, 0, &[1000, 1, 1]);
+    let file = super::persistent::MemFile::new_with(1000, true, 1).into_raw();
     r.i32(m.save(&mut CppWorld, file as u64, true) as i32);
     file_bytes(&mut r, file);
-    h(O::MemFileRewind, file, &[]);
+    super::mem_file_rewind(file);
     let mut copy = EeContagionManager::default();
     r.i32(copy.load(&mut CppWorld, file as u64, 0, minor, true) as i32);
     r.i32(copy.next_id as i32);
@@ -440,20 +439,20 @@ pub fn ee_gamecpp_capture_contagion_save() {
     }
     // a helper loaded at the oldest version's layout (no update timer) from the first helper's bytes
     if let Some(first) = m.helpers_mut().next() {
-        let helper_file = hp(O::MemFileNew, 0, &[1000, 1, 1]);
+        let helper_file = super::persistent::MemFile::new_with(1000, true, 1).into_raw();
         r.i32(first.save(&mut CppWorld, helper_file as u64) as i32);
-        h(O::MemFileRewind, helper_file, &[]);
+        super::mem_file_rewind(helper_file);
         let mut old = EeContagionHelper::default();
         r.i32(old.load(&mut CppWorld, helper_file as u64, 0, 0xe6) as i32);
         r.i32(old.fields.mHelperID as i32);
         r.f32(old.fields.mTimeSinceLastSpread);
         r.f32(old.fields.mTimeSinceLastUpdate);
         r.u32(old.unit_ids.len() as u32);
-        h(O::MemFileDelete, helper_file, &[]);
+        super::persistent::MemFile::free_handle(helper_file);
     }
     copy.delete_helpers(&mut CppWorld);
     r.commit(b"CALK");
-    h(O::MemFileDelete, file, &[]);
+    super::persistent::MemFile::free_handle(file);
 }
 
 /// CALK of every active calamity, then the contagion manager's (EECalamityCaptureSaves).
@@ -537,16 +536,16 @@ fn unit_id(u: P) -> u32 {
 
 /// The calamity's numeric state (no pointers: whether the units are set, and their ids).
 fn calamity_state(r: &mut Record, k: P) {
-    // SAFETY: the calamity's members
-    let (f, at, shake, tile, handle) = unsafe {
-        (
-            *crate::gamecpp::records::cal_fields(k),
-            super::records::cal_links(k).mTargetLocation,
-            super::records::cal_links(k).mShakeLocation,
-            super::records::cal_tile(k),
-            super::records::cal_links(k).mEffectHandle.mValue,
-        )
-    };
+    let (f, at, shake, tile, handle) = (
+        *super::records::at_head_mut::<ee_sim::records::EeCalamityFields>(
+            crate::gamecpp::records::cal_fields(k) as P,
+            0,
+        ),
+        super::records::cal_links(k).mTargetLocation,
+        super::records::cal_links(k).mShakeLocation,
+        super::records::cal_tile(k),
+        super::records::cal_links(k).mEffectHandle.mValue,
+    );
     let (target, caster) =
         (super::records::cal_links(k).mTargetUnit as P, (super::records::cal_links(k).mCasterUnit as P));
     r.f32(f.mTimeAlive);
@@ -652,11 +651,11 @@ fn can_cast_record(kind: i32, kl: P, cx: P, at: Ge3DPoint, x: u32, y: u32, check
 /// # Safety
 /// `at` is three floats.
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn ee_gamecpp_capture_can_cast_record(
+pub fn ee_gamecpp_capture_can_cast_record(
     outermost: bool,
     kl: *mut c_void,
     cx: *mut c_void,
-    at: *const [f32; 3],
+    at: &[f32; 3],
     x: u32,
     y: u32,
     check: bool,
@@ -664,8 +663,7 @@ pub unsafe fn ee_gamecpp_capture_can_cast_record(
     result: i32,
 ) -> i32 {
     if outermost && active() {
-        // SAFETY: the caller's contract
-        let p = unsafe { *at };
+        let p = *at;
         can_cast_record(0, kl as P, cx as P, Ge3DPoint::new(p[0], p[1], p[2]), x, y, check, target as P, result);
     }
     result
@@ -803,8 +801,11 @@ fn start_state(r: &mut Record, k: P) {
     let effects = !super::records::g_fields().mEffectManager.is_null();
     // the effect manager's only member, its Rust manager
     // SAFETY: the live effect manager's first word
-    let fx = || unsafe {
-        *(super::records::g_fields().mEffectManager as *const *const ee_render::gfx::ffi_manager::EeGfxEffectManager)
+    let fx = || {
+        *super::records::at_head_mut::<*const ee_render::gfx::ffi_manager::EeGfxEffectManager>(
+            super::records::g_fields().mEffectManager as P,
+            0,
+        )
     };
     r.u32(if effects { ee_render::gfx::ffi_manager::ee_gfx_manager_count(fx(), false) } else { 0 });
     r.u32(if effects { ee_render::gfx::ffi_manager::ee_gfx_manager_count(fx(), true) } else { 0 });
@@ -883,24 +884,25 @@ fn helper_calamity(helper: &EeContagionHelper) -> P {
 }
 
 fn helper_state(r: &mut Record, helper: &EeContagionHelper) {
-    // SAFETY: a live helper's calamity and units
-    unsafe {
-        let f = helper.fields;
-        let k = helper_calamity(helper);
-        r.i32(f.mHelperID as i32);
-        r.f32(f.mTimeSinceLastSpread);
-        r.f32(f.mTimeSinceLastUpdate);
-        let kf = if k != 0 { Some(*crate::gamecpp::records::cal_fields(k)) } else { None };
-        r.f32(kf.map_or(0.0, |f| f.mTimeElapsedSinceLastUpdate));
-        r.f32(kf.map_or(0.0, |f| f.mDiscreteUpdateTime));
-        r.u32(helper.units.len() as u32);
-        for &u in &helper.units {
-            let u = u as P;
-            r.u32(unit_id(u));
-            r.i32((*crate::gamecpp::records::un_fields(u)).mHitPoints as i32);
-            let cx = crate::gamecpp::records::complex_of(u);
-            r.u32(if cx != 0 { (*crate::gamecpp::records::cx_fields(cx)).mCalamityFlags as u32 } else { 0xffff_ffff });
-        }
+    let f = helper.fields;
+    let k = helper_calamity(helper);
+    r.i32(f.mHelperID as i32);
+    r.f32(f.mTimeSinceLastSpread);
+    r.f32(f.mTimeSinceLastUpdate);
+    let kf = if k != 0 {
+        Some(*crate::gamecpp::records::at_head_mut::<ee_sim::tech::calamity_record::EeCalamityFields>(k, 0))
+    } else {
+        None
+    };
+    r.f32(kf.map_or(0.0, |f| f.mTimeElapsedSinceLastUpdate));
+    r.f32(kf.map_or(0.0, |f| f.mDiscreteUpdateTime));
+    r.u32(helper.units.len() as u32);
+    for &u in &helper.units {
+        let u = u as P;
+        r.u32(unit_id(u));
+        r.i32(crate::gamecpp::records::un(u).mHitPoints as i32);
+        let cx = crate::gamecpp::records::complex_of(u);
+        r.u32(if cx != 0 { crate::gamecpp::records::cx(cx).mCalamityFlags as u32 } else { 0xffff_ffff });
     }
 }
 
@@ -917,7 +919,7 @@ pub fn ee_gamecpp_capture_contagion_event(op: i32, a: i32, b: i32, c: f32, d: f3
 /// record.
 pub fn ee_gamecpp_capture_contagion(helper: *mut c_void, elapsed: f32) {
     // SAFETY: the world's manager's live helper, by address (calamity.rs `HelperUpdate`)
-    let hl = unsafe { &mut *(helper as *mut EeContagionHelper) };
+    let hl = super::records::at_head_mut::<EeContagionHelper>(helper as usize, 0);
     if !active() || events(&CONTAGION_EVENTS).collecting != 0 {
         helper_update(hl, elapsed);
         return;

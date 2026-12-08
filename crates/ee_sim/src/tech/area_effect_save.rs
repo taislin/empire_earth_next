@@ -207,32 +207,31 @@ mod tests {
 
     impl CalamityIo for Mem {
         fn io(&mut self, op: u32, value: *mut c_void) -> i32 {
-            // SAFETY: the ops' types as the helpers pass them
-            unsafe {
-                let size = match op {
-                    EE_CALAMITY_IO_READ_BOOL | EE_CALAMITY_IO_WRITE_BOOL => 1,
-                    _ => 4,
-                };
-                match op {
-                    EE_CALAMITY_IO_WRITE_ULONG => self.bytes.extend((*value.cast::<u32>()).to_le_bytes()),
-                    EE_CALAMITY_IO_WRITE_LONG => self.bytes.extend((*value.cast::<i32>()).to_le_bytes()),
-                    EE_CALAMITY_IO_WRITE_FLOAT => self.bytes.extend((*value.cast::<f32>()).to_le_bytes()),
-                    EE_CALAMITY_IO_WRITE_BOOL => self.bytes.push(*value.cast::<bool>() as u8),
-                    _ => {
-                        if self.at + size > self.limit.unwrap_or(self.bytes.len()) {
-                            return 5;
-                        }
-                        let b = &self.bytes[self.at..self.at + size];
-                        let word = if size == 4 { u32::from_le_bytes([b[0], b[1], b[2], b[3]]) } else { b[0] as u32 };
-                        match op {
-                            EE_CALAMITY_IO_READ_ULONG => *value.cast::<u32>() = word,
-                            EE_CALAMITY_IO_READ_LONG => *value.cast::<i32>() = word as i32,
-                            EE_CALAMITY_IO_READ_FLOAT => *value.cast::<f32>() = f32::from_bits(word),
-                            EE_CALAMITY_IO_READ_BOOL => *value.cast::<bool>() = word != 0,
-                            _ => return 9,
-                        }
-                        self.at += size;
+            use crate::world::unit_arrays::{mut_at, ref_at};
+            let v = value as usize;
+            let size = match op {
+                EE_CALAMITY_IO_READ_BOOL | EE_CALAMITY_IO_WRITE_BOOL => 1,
+                _ => 4,
+            };
+            match op {
+                EE_CALAMITY_IO_WRITE_ULONG => self.bytes.extend(ref_at::<u32>(v).to_le_bytes()),
+                EE_CALAMITY_IO_WRITE_LONG => self.bytes.extend(ref_at::<i32>(v).to_le_bytes()),
+                EE_CALAMITY_IO_WRITE_FLOAT => self.bytes.extend(ref_at::<f32>(v).to_le_bytes()),
+                EE_CALAMITY_IO_WRITE_BOOL => self.bytes.push(*ref_at::<bool>(v) as u8),
+                _ => {
+                    if self.at + size > self.limit.unwrap_or(self.bytes.len()) {
+                        return 5;
                     }
+                    let b = &self.bytes[self.at..self.at + size];
+                    let word = if size == 4 { u32::from_le_bytes([b[0], b[1], b[2], b[3]]) } else { b[0] as u32 };
+                    match op {
+                        EE_CALAMITY_IO_READ_ULONG => *mut_at::<u32>(v) = word,
+                        EE_CALAMITY_IO_READ_LONG => *mut_at::<i32>(v) = word as i32,
+                        EE_CALAMITY_IO_READ_FLOAT => *mut_at::<f32>(v) = f32::from_bits(word),
+                        EE_CALAMITY_IO_READ_BOOL => *mut_at::<bool>(v) = word != 0,
+                        _ => return 9,
+                    }
+                    self.at += size;
                 }
             }
             0

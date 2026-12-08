@@ -43,7 +43,11 @@ fn the_map_cut_into_cells() {
     f.answer("mb_height", &[256]).answer("mb_make_texture", &[7, 0]).answer("mb_image", &[1]).answer("mb_file", &[1]);
     assert_eq!(load_map(&mut f, BG), 0);
     let calls = f.calls();
-    assert!(calls.contains("mb_attributes_png()\nmb_create_image(0)\nmb_load_png()\nmb_width()\nmb_height()"));
+    // the old picture dropped first; the loaded one kept for the iced UI before the cells are cut
+    assert!(calls.starts_with("mb_forget_picture(160)\n"));
+    assert!(calls.contains(
+        "mb_attributes_png()\nmb_create_image(0)\nmb_load_png()\nmb_keep_picture(160)\nmb_width()\nmb_height()"
+    ));
     assert!(calls.contains("mb_columns_rows(160, 2, 1)"));
     assert!(calls.contains("mb_texture_rectangle(160, 299.0, 255.0)"));
     assert!(calls.contains(
@@ -58,6 +62,7 @@ mb_copy()"
     f.answer("mb_open_save_game_file", &[3]).answer("mb_path_find", &[4]);
     assert_eq!(load_map(&mut f, BG), 4);
     assert!(f.calls().ends_with("mb_path_find(0, 160)\nmb_path_dereference(0)"));
+    assert!(!f.calls().contains("mb_keep_picture"));
     // the attributes' error skips the image
     let mut f = Fake::default();
     f.answer("mb_attributes_jpg", &[2]).answer("mb_file", &[1]);

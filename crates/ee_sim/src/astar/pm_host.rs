@@ -138,10 +138,8 @@ fn unit_tiles(_unit: u64, _margin: f32) -> Vec<(i64, i64)> {
     Vec::new()
 }
 
-fn push_tiles(list: u64, tiles: &[(i64, i64)]) {
-    // SAFETY: the operation's list is a live `Vec<EePoint>` (ee_astar_tiles_push's)
-    let v = unsafe { &mut *core::ptr::with_exposed_provenance_mut::<Vec<EePoint>>(list as usize) };
-    v.extend(tiles.iter().map(|&(x, y)| EePoint { x: x as i32, y: y as i32 }));
+fn tiles_payload(tiles: &[(i64, i64)]) -> crate::astar::pm::PathPayload {
+    crate::astar::pm::PathPayload::Tiles(tiles.iter().map(|&(x, y)| EePoint { x: x as i32, y: y as i32 }).collect())
 }
 
 /// `CollectBlockedTiles`: the walker's bounded path tiles and, for a sea walker, its stopped contacts' tiles near
@@ -309,11 +307,9 @@ pub fn answer(op: i32, io: &mut EePathIo, raw: &mut dyn FnMut(i32, &mut EePathIo
                 map: core::ptr::with_exposed_provenance_mut(io.h[1] as usize),
                 quiet: false,
             };
-            // SAFETY: `h2` is the search's callbacks slot
-            unsafe {
-                *core::ptr::with_exposed_provenance_mut::<crate::astar::ffi::EeAStarViewCallbacks>(io.h[2] as usize) =
-                    crate::astar::world_view::world_view_callbacks(view);
-            }
+            io.payload = crate::astar::pm::PathPayload::ViewCallbacks(Some(Box::new(
+                crate::astar::world_view::world_view_callbacks(view),
+            )));
             1
         }
         EE_PATH_VIEW_FREE => 0,
@@ -330,14 +326,14 @@ pub fn answer(op: i32, io: &mut EePathIo, raw: &mut dyn FnMut(i32, &mut EePathIo
         EE_PATH_BLOCKED_TILES => {
             let u = unit(&t, h)?;
             let tiles = blocked_tiles(&t, &u, io);
-            push_tiles(io.h[1], &tiles);
+            io.payload = tiles_payload(&tiles);
             0
         }
         EE_PATH_UNIT_TILES => {
             let u = unit(&t, h)?;
             let sea = u.class().is_some_and(|c| c.unit_class().fields.mDomains & MOVEMENT_SEA != 0);
             if sea {
-                push_tiles(io.h[1], &unit_tiles(h, 0.0));
+                io.payload = tiles_payload(&unit_tiles(h, 0.0));
             }
             0
         }
@@ -409,11 +405,9 @@ pub fn answer(op: i32, io: &mut EePathIo, raw: &mut dyn FnMut(i32, &mut EePathIo
         }
         EE_PATH_CAPTURE_ACTIVE => i64::from(crate::app::capture_record::active()),
         EE_PATH_CAPTURE_COMMIT => {
-            // SAFETY: `h1` holds the record's `i1` bytes
-            let bytes = unsafe {
-                std::slice::from_raw_parts(core::ptr::with_exposed_provenance(io.h[1] as usize), io.i[1] as usize)
-            };
-            crate::app::capture_record::commit(io.i[0] as u32, bytes);
+            if let crate::astar::pm::PathPayload::Bytes(bytes) = &io.payload {
+                crate::app::capture_record::commit(io.i[0] as u32, bytes);
+            }
             0
         }
         _ => return unit_path_op(op, io, raw),
@@ -431,101 +425,93 @@ fn unit_path_op(op: i32, io: &mut EePathIo, raw: &mut dyn FnMut(i32, &mut EePath
     };
     use crate::units::waypoints;
     let h = io.h[0];
-    // SAFETY (each arm): the operation's unit is a live complex unit; `h1` the operation's list or points
-    unsafe {
-        match op {
-            EE_PATH_UNIT_WAYPOINTS => Some(waypoints::list(h).len() as i64),
-            EE_PATH_UNIT_WAYPOINT_POINTS => {
-                let out = &mut *core::ptr::with_exposed_provenance_mut::<Vec<EePathPoint>>(io.h[1] as usize);
-                let l = waypoints::list(h);
-                out.extend(l.locations().iter().map(|p| EePathPoint { x: p[0], y: p[1], z: p[2] }));
-                Some(0)
-            }
-            EE_PATH_UNIT_DROP_PATH => {
-                waypoints::drop_path(h);
-                Some(0)
-            }
-            EE_PATH_UNIT_TAKE_PATH => {
-                let n = io.i[0] as usize;
-                let points: &[EePathPoint] = if n == 0 {
-                    &[]
-                } else {
-                    std::slice::from_raw_parts(core::ptr::with_exposed_provenance(io.h[1] as usize), n)
-                };
-                let mut path: Vec<[f32; 3]> = points.iter().map(|p| [p.x, p.y, p.z]).collect();
-                waypoints::take_path(h, &mut path, io.i[1] != 0);
-                Some(0)
-            }
-            EE_PATH_UNIT_SNAP => {
-                waypoints::snap_and_take(h, io.i[0] != 0);
-                Some(0)
-            }
-            EE_PATH_AUTO_WAYPOINT => {
-                let (from, goal, on_tile) = {
-                    let t = token();
-                    let u = unit(&t, h)?;
-                    (u.tile_xy(), auto_waypoint(&u), u.tile().is_some())
-                };
-                let Some(at) = goal.filter(|_| on_tile) else { return Some(0) };
-                io.i[0] = from.0;
-                io.i[1] = from.1;
-                io.i[3] = i64::from(ee_base::math::um::floor(at[1]));
-                io.i[2] = i64::from(ee_base::math::um::floor(at[0]));
-                waypoints::drop_path(h);
-                Some(1)
-            }
-            EE_PATH_UNIT_GOAL_TILE => {
-                let t = token();
-                let Some(at) = auto_waypoint(&unit(&t, h)?) else { return Some(0) };
-                io.i[0] = i64::from(at[0] as i32);
-                io.i[1] = i64::from(at[1] as i32);
-                Some(1)
-            }
-            EE_PATH_PENDING_UNIT => {
-                waypoints::drop_path(h);
+    match op {
+        EE_PATH_UNIT_WAYPOINTS => Some(waypoints::list(h).len() as i64),
+        EE_PATH_UNIT_WAYPOINT_POINTS => {
+            let l = waypoints::list(h);
+            io.payload = crate::astar::pm::PathPayload::Points(
+                l.locations().iter().map(|p| EePathPoint { x: p[0], y: p[1], z: p[2] }).collect(),
+            );
+            Some(0)
+        }
+        EE_PATH_UNIT_DROP_PATH => {
+            waypoints::drop_path(h);
+            Some(0)
+        }
+        EE_PATH_UNIT_TAKE_PATH => {
+            let points = match std::mem::take(&mut io.payload) {
+                crate::astar::pm::PathPayload::Points(pts) => pts,
+                _ => Vec::new(),
+            };
+            let mut path: Vec<[f32; 3]> = points.iter().map(|p| [p.x, p.y, p.z]).collect();
+            waypoints::take_path(h, &mut path, io.i[1] != 0);
+            Some(0)
+        }
+        EE_PATH_UNIT_SNAP => {
+            waypoints::snap_and_take(h, io.i[0] != 0);
+            Some(0)
+        }
+        EE_PATH_AUTO_WAYPOINT => {
+            let (from, goal, on_tile) = {
                 let t = token();
                 let u = unit(&t, h)?;
-                let graph = u.goal_handle() != 0 && auto_waypoint(&u).is_none();
-                let (x, y) = u.tile_xy();
-                io.i[0] = x;
-                io.i[1] = y;
-                Some(i64::from(graph))
-            }
-            crate::astar::graph_search::EE_PATH_APPLY_GRAPH_PATH => {
-                let n = io.i[0] as usize;
-                let ids: &[i32] = if n == 0 {
-                    &[]
-                } else {
-                    std::slice::from_raw_parts(core::ptr::with_exposed_provenance(io.h[0] as usize), n)
-                };
-                crate::astar::pm_apply::request_unit_paths(io.h[1], io.h[2], ids, io.h[3]);
-                Some(0)
-            }
-            EE_PATH_UNIT_COUNT_REQUEST => Some(crate::astar::pm_apply::count_request(h)),
-            crate::astar::pm_bounded::EE_PATH_UNIT_PATH_DONE => {
-                crate::astar::pm_apply::path_done(h);
-                Some(0)
-            }
-            crate::astar::pm_capture::EE_PATH_UNIT_CAPTURE => Some(crate::astar::pm_apply::capture_facts(h, io)),
-            EE_PATH_CLAMP => {
-                let (x, y) = clamp_tile(raw, if io.i[2] != 0 { io.h[1] } else { 0 }, io.i[0], io.i[1]);
-                io.i[0] = x;
-                io.i[1] = y;
-                Some(0)
-            }
-            crate::astar::graph_search::EE_PATH_GRAPH_TERRAIN_FLAGS => {
-                let class = crate::units::rec::unit_class_handle(h);
-                if class == 0 {
-                    return None;
-                }
-                let goal = &mut *core::ptr::with_exposed_provenance_mut::<
-                    crate::astar::graph_search::EeAStarGraphGoalRec,
-                >(io.h[1] as usize);
-                goal.path_flags = crate::units::gather_spot::class_terrain_flags(class, h);
-                Some(0)
-            }
-            _ => None,
+                (u.tile_xy(), auto_waypoint(&u), u.tile().is_some())
+            };
+            let Some(at) = goal.filter(|_| on_tile) else { return Some(0) };
+            io.i[0] = from.0;
+            io.i[1] = from.1;
+            io.i[3] = i64::from(ee_base::math::um::floor(at[1]));
+            io.i[2] = i64::from(ee_base::math::um::floor(at[0]));
+            waypoints::drop_path(h);
+            Some(1)
         }
+        EE_PATH_UNIT_GOAL_TILE => {
+            let t = token();
+            let Some(at) = auto_waypoint(&unit(&t, h)?) else { return Some(0) };
+            io.i[0] = i64::from(at[0] as i32);
+            io.i[1] = i64::from(at[1] as i32);
+            Some(1)
+        }
+        EE_PATH_PENDING_UNIT => {
+            waypoints::drop_path(h);
+            let t = token();
+            let u = unit(&t, h)?;
+            let graph = u.goal_handle() != 0 && auto_waypoint(&u).is_none();
+            let (x, y) = u.tile_xy();
+            io.i[0] = x;
+            io.i[1] = y;
+            Some(i64::from(graph))
+        }
+        crate::astar::graph_search::EE_PATH_APPLY_GRAPH_PATH => {
+            let ids = match std::mem::take(&mut io.payload) {
+                crate::astar::pm::PathPayload::Ids(ids) => ids,
+                _ => Vec::new(),
+            };
+            crate::astar::pm_apply::request_unit_paths(io.h[1], io.h[2], &ids, io.h[3]);
+            Some(0)
+        }
+        EE_PATH_UNIT_COUNT_REQUEST => Some(crate::astar::pm_apply::count_request(h)),
+        crate::astar::pm_bounded::EE_PATH_UNIT_PATH_DONE => {
+            crate::astar::pm_apply::path_done(h);
+            Some(0)
+        }
+        crate::astar::pm_capture::EE_PATH_UNIT_CAPTURE => Some(crate::astar::pm_apply::capture_facts(h, io)),
+        EE_PATH_CLAMP => {
+            let (x, y) = clamp_tile(raw, if io.i[2] != 0 { io.h[1] } else { 0 }, io.i[0], io.i[1]);
+            io.i[0] = x;
+            io.i[1] = y;
+            Some(0)
+        }
+        crate::astar::graph_search::EE_PATH_GRAPH_TERRAIN_FLAGS => {
+            let class = crate::units::rec::unit_class_handle(h);
+            if class == 0 {
+                return None;
+            }
+            io.payload =
+                crate::astar::pm::PathPayload::TerrainFlags(crate::units::gather_spot::class_terrain_flags(class, h));
+            Some(0)
+        }
+        _ => None,
     }
 }
 
@@ -534,24 +520,28 @@ fn request_op(op: i32, io: &mut EePathIo) -> i64 {
     use crate::astar::request;
     let h = io.h[0];
     let tile = |k: usize| [io.i[k] as i32, io.i[k + 1] as i32];
-    // SAFETY (each arm): the operation's request is live; `h1` the operation's flags or record
-    unsafe {
-        match op {
-            EE_PATH_REQUEST_REFERENCE => request::reference(h),
-            EE_PATH_REQUEST_DEREFERENCE => request::dereference(h),
-            EE_PATH_REQUEST_NEW => {
-                let f = &*core::ptr::with_exposed_provenance::<request::EePathAsgFlags>(io.h[1] as usize);
-                return request::new(io.i[0] as i32, io.i[1] as i32, tile(2), tile(4), &f.flags) as i64;
-            }
-            EE_PATH_REQUEST_SAVE => {
-                *core::ptr::with_exposed_provenance_mut::<RequestRecord>(io.h[1] as usize) = request::record(h);
-            }
-            EE_PATH_REQUEST_LOAD => {
-                return request::from_record(&*core::ptr::with_exposed_provenance::<RequestRecord>(h as usize)) as i64;
-            }
-            EE_PATH_AWAIT => return request::await_op(io),
-            _ => request::queue_resolve(),
+    match op {
+        EE_PATH_REQUEST_REFERENCE => request::reference(h),
+        EE_PATH_REQUEST_DEREFERENCE => request::dereference(h),
+        EE_PATH_REQUEST_NEW => {
+            let f = match io.payload {
+                crate::astar::pm::PathPayload::RequestFlags(f) => f,
+                _ => request::EePathAsgFlags::default(),
+            };
+            return request::new(io.i[0] as i32, io.i[1] as i32, tile(2), tile(4), &f.flags) as i64;
         }
+        EE_PATH_REQUEST_SAVE => {
+            io.payload = crate::astar::pm::PathPayload::RequestRecord(Box::new(request::record(h)));
+        }
+        EE_PATH_REQUEST_LOAD => {
+            let r = match &io.payload {
+                crate::astar::pm::PathPayload::RequestRecord(r) => r.as_ref(),
+                _ => return 0,
+            };
+            return request::from_record(r) as i64;
+        }
+        EE_PATH_AWAIT => return request::await_op(io),
+        _ => request::queue_resolve(),
     }
     0
 }

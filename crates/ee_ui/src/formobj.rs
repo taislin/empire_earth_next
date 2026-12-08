@@ -679,6 +679,11 @@ impl EeUiForm {
         self.with(|s| s.mouse_over = 0);
     }
 
+    /// The form's current rectangle in screen pixels.
+    pub fn rectangle(&self) -> UiRect {
+        self.with(|s| s.rect)
+    }
+
     /// `DrawBackground(rect)`: every visible background meeting it redraws it -> the last result.
     pub fn draw_background(&self, r: UiRect) -> isize {
         let mut result = 0;

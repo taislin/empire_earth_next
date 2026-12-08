@@ -71,11 +71,8 @@ pub(crate) fn air_view(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -
             i64::from(home.complex_fields().mFacing)
         }
         EE_UNITS_UCA_TARGETS_ENEMIES => {
-            let behavior = u()?.behavior_handle() as usize as *const ee_data::tables::EeDataUnitBehaviorFields;
-            // SAFETY: the unit's behaviour (an EEUnitBehavior: its record is its only base)
-            i64::from(unsafe {
-                crate::world::unit_fields::bool_byte(std::ptr::addr_of!((*behavior).mCanTargetEnemies))
-            })
+            let b = crate::world::unit_fields::behavior_fields(u()?.behavior_id())?;
+            i64::from(b.mCanTargetEnemies)
         }
         _ => return None,
     })

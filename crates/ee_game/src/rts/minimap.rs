@@ -185,7 +185,7 @@ pub fn destruct<G: MiniMapGe>(g: &mut G, m: &mut EeRtsMiniMapFields) {
     g.surf_dereference(m.mUnitSurface as usize);
     if !m.mBattleFlags.is_null() {
         // SAFETY: the battle-flag grid allocated by `construct`
-        drop(unsafe { Box::from_raw(m.mBattleFlags.cast::<[u8; FLAGS_BYTES]>()) });
+        drop(crate::gamecpp::take_boxed::<[u8; FLAGS_BYTES]>(m.mBattleFlags as usize));
         m.mBattleFlags = core::ptr::null_mut();
     }
 }
@@ -206,21 +206,19 @@ pub fn ping(m: &mut EeRtsMiniMapFields, point: Ge2DPoint) {
     let x = cell.x as i32 as u8;
     let y = cell.y as i32 as u8;
     let at = m.mBattleFlags.wrapping_offset((y as i32 * m.mBattleFlagsWidth + x as i32) as isize);
-    // SAFETY: a cell inside the live battle-flag grid
-    unsafe { *at = 8 };
+    *crate::gamecpp::records::at_head_mut::<u8>(at as usize, 0) = 8;
 }
 
 #[cfg(not(test))]
 pub(crate) mod ffi {
     use super::*;
     use ee_render::ge::cppobj::{self, CppScreen};
-    use ee_render::ge::texobj_tex::{ee_ge_tex_dereference, ee_ge_tex_set_stage, EeGeTexStageField, EeGeTexture};
+    use ee_render::ge::texobj_tex::EeGeTexStageField;
 
     struct Ge;
     impl Ge {
         fn stage(texture: usize, which: EeGeTexStageField, mode: u32) {
-            // SAFETY: a live texture over its Rust texture
-            unsafe { ee_ge_tex_set_stage(cppobj::counted::<EeGeTexture>(texture), which, mode) }
+            crate::gamecpp::rast::tex_stage(texture, which, mode as i64);
         }
     }
     impl MiniMapGe for Ge {
@@ -241,12 +239,10 @@ pub(crate) mod ffi {
             }
         }
         fn texture_reference(&mut self, texture: usize) {
-            // SAFETY: a live texture
-            unsafe { cppobj::reference(texture) }
+            crate::gamecpp::rast::tex_reference(texture);
         }
         fn texture_dereference(&mut self, texture: usize) {
-            // SAFETY: a live texture over its Rust texture
-            unsafe { ee_ge_tex_dereference(cppobj::counted::<EeGeTexture>(texture)) }
+            crate::gamecpp::db_media::tex_dereference(texture);
         }
         fn texture_min_filter(&mut self, texture: usize, mode: u32) {
             Self::stage(texture, EeGeTexStageField::MinFilterMode, mode)
@@ -282,7 +278,7 @@ pub(crate) mod ffi {
         }
         fn section_free(&mut self, section: *mut c_void) {
             // SAFETY: a section the constructor made
-            unsafe { ee_base::ts::ee_ts_section_free(section.cast()) }
+            crate::gamecpp::ts_section_free(section as usize)
         }
     }
 
@@ -300,15 +296,6 @@ pub(crate) mod ffi {
     /// `map` is the C++ object's record being destroyed.
     pub unsafe fn ee_rts_minimap_destruct(map: *mut EeRtsMiniMapFields) {
         destruct(&mut Ge, &mut *map)
-    }
-
-    /// `RTSMiniMap::Ping`.
-    ///
-    /// # Safety
-    /// `map` is the live object's record.
-    pub unsafe fn ee_rts_minimap_ping(map: *mut EeRtsMiniMapFields, point: *const Ge2DPoint) {
-        let (m, pt) = (&mut *map, *point);
-        ping(m, pt)
     }
 }
 
@@ -425,7 +412,8 @@ mod tests {
         assert_eq!((r.mTerrainTexture as usize, r.mWorldTexture as usize), (0x50, 0x51));
         assert_eq!((r.mViewingPlayer as usize, r.mUnitSurface as usize), (2, 0x70));
         // SAFETY: the grid the constructor made
-        assert!(unsafe { core::slice::from_raw_parts(r.mBattleFlags, FLAGS_BYTES) }.iter().all(|&b| b == 0));
+        let flags: &[u8; FLAGS_BYTES] = crate::gamecpp::records::at_head_mut(r.mBattleFlags as usize, 0);
+        assert!(flags.iter().all(|&b| b == 0));
         g.calls.clear();
         destruct(&mut g, &mut r);
         assert_eq!(g.calls, ["free(0x99)", "free(0x99)", "deref(0x50)", "deref(0x51)", "sderef(0x70)"]);

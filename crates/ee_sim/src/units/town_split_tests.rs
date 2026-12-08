@@ -127,8 +127,7 @@ fn made_towns_are_committed_in_order_or_discarded() {
 fn the_order_is_the_slots_and_the_primitives_are_the_file() {
     let mut w = World { context_player: 0x100, towns: vec![0x10, 0x20, 0x30], ..Default::default() };
     let mut s = TownSplit::new(&mut w);
-    let slots = [2i32, 0];
-    let mut io = EeUnitsTownIo { bytes: slots.as_ptr() as *mut u8, len: 2, ..Default::default() };
+    let mut io = EeUnitsTownIo { slots: vec![2, 0], ..Default::default() };
     s.call(EE_UNITS_TOWN_REORDER, 0, 0, &mut io);
     assert_eq!(s.h.towns, vec![0x30, 0x10]);
     let mut io = EeUnitsTownIo::default();

@@ -78,8 +78,7 @@ pub(crate) mod game {
     /// # Safety
     /// `text` is a live `UWideString`.
     pub(crate) fn append(text: u64, s: &str) {
-        // SAFETY: the caller's contract: `text` is a live `EeUWideStringObj`.
-        unsafe { (*(text as usize as *mut ee_base::ustring::EeUWideStringObj)).append_str(s) };
+        crate::world::unit_arrays::mut_at::<ee_base::ustring::EeUWideStringObj>(text as usize).append_str(s);
     }
 
     /// `EEUnit::Describe(text)` (`long` false) or `DescribeLong(text)` on `unit`.
@@ -106,9 +105,7 @@ pub(crate) mod game {
         };
         let has_resource = Game.eum(EE_UNITS_EUM_HAS_RESOURCE, unit, 0, 0, 0) != 0;
         let class_name = if long && !complex {
-            let name = Game.eum(EE_UNITS_EUM_CLASS_NAME, unit, 0, 0, 0) as usize as *const std::ffi::c_char;
-            // SAFETY: `EE_UNITS_EUM_CLASS_NAME` returns a live NUL-terminated class name string.
-            unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy().into_owned()
+            rec::with_unit_class(unit, |_, c| c.name_str().to_owned()).unwrap_or_default()
         } else {
             String::new()
         };

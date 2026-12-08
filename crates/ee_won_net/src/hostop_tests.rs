@@ -548,64 +548,6 @@ unsafe extern "C" fn host_fn(_host: *mut c_void, call: *mut EeWonHostCall) {
                 c.out_num = i64::from(s.pick(4) != 0);
                 s.log(format!("isrecv#{o0}={}", c.out_num));
             }
-            EE_WON_HOST_SOCKET_CONNECTED => {
-                c.out_num = i64::from(s.pick(3) == 0);
-                s.log(format!("conn?#{o0}={}", c.out_num));
-            }
-            EE_WON_HOST_SOCKET_KILL => s.log(format!("skill#{o0}")),
-            EE_WON_HOST_SOCKET_STATUS => {
-                c.out_num = if s.pick(2) != 0 { 100004 } else { 100001 };
-                s.log(format!("sstat#{o0}={}", c.out_num));
-            }
-            EE_WON_HOST_RECV_CR => {
-                let v = s.send_status();
-                let b = s.http_line();
-                c.out_num = i64::from(v);
-                // SAFETY: during the call
-                unsafe { give(c, &b) };
-                s.log(format!("recvcr#{o0} t{}={v} {}", n0 as u32, blog(&b)));
-            }
-            EE_WON_HOST_FILE_STAT => {
-                const K: [i64; 4] = [0, 12, 4096, 784111777];
-                let v = if n0 == 0 { i64::from(s.pick(3) != 0) } else { K[s.pick(4) as usize] };
-                c.out_num = v;
-                s.log(format!("stat {} {}={v}", hex(&data), n0 as i32));
-            }
-            EE_WON_HOST_TIME => {
-                let v = 784111000 + i64::from(s.pick(9000));
-                c.out_num = v;
-                s.log(format!("time={v}"));
-            }
-            EE_WON_HOST_CACHE_ENTRY => {
-                let id = if s.pick(3) == 0 { 0 } else { s.new_obj() };
-                c.out_obj = id as usize as *mut c_void;
-                s.log(format!("entry#{o0} {}={id}", hex(&data)));
-            }
-            EE_WON_HOST_ENTRY_GET => {
-                if n0 == 0 || n0 == 1 {
-                    let v = if n0 == 0 { i64::from(s.pick(2)) } else { 784111000 + i64::from(s.pick(9000)) };
-                    c.out_num = v;
-                    s.log(format!("eget#{o0} {}={v}", n0 as i32));
-                } else {
-                    const K: [&str; 3] = ["", "_cache1.txt", "\"tag\""];
-                    let b = K[s.pick(3) as usize].as_bytes().to_vec();
-                    // SAFETY: during the call
-                    unsafe { give(c, &Some(b.clone())) };
-                    s.log(format!("eget#{o0} {}={}", n0 as i32, hex(&b)));
-                }
-            }
-            EE_WON_HOST_ENTRY_SET => s.log(format!("eset#{o0} {} {n1} {}", n0 as i32, hex(&data))),
-            EE_WON_HOST_CACHE_UPDATE => s.log(format!("update#{o0} {o1}")),
-            EE_WON_HOST_RECV_SKIP => s.log(format!("skip#{o0}")),
-            EE_WON_HOST_RECV_BINARY => s.log(format!("binary#{o0} {}", n0 as i32)),
-            EE_WON_HOST_RECV_MODIFY_TIME => s.log(format!("mtime#{o0} {n0}")),
-            EE_WON_HOST_HTTP_PROXY => {
-                const K: [&str; 3] = ["", "", "proxy:8080"];
-                let b = K[s.pick(3) as usize].as_bytes().to_vec();
-                // SAFETY: during the call
-                unsafe { give(c, &Some(b.clone())) };
-                s.log(format!("proxy={}", hex(&b)));
-            }
             EE_WON_HOST_NEW_HTTP_GET => {
                 let id = s.new_obj();
                 c.out_obj = id as usize as *mut c_void;
@@ -1163,16 +1105,26 @@ fn golden() {
     let mut op: Option<Op> = None;
     let mut timer = 0;
     let (mut seqs, mut steps) = (0, 0);
+    let mut skip = false;
     for (n, line) in text.lines().enumerate() {
         let f: Vec<&str> = line.splitn(7, ' ').collect();
         if f[0] == "S" {
             if let Some(o) = op.take() {
                 free_and_check(o);
             }
+            let which = f[1].chars().next().unwrap();
+            // HttpGet ('H') moved onto reqwest + tokio (C2.5) and is covered by tests/http_reqwest.rs.
+            skip = which == 'H';
+            if skip {
+                continue;
+            }
             reset(f[2].parse().unwrap());
             timer = 0;
-            op = Some(new_op(f[1].chars().next().unwrap(), &unhex(f[4])));
+            op = Some(new_op(which, &unhex(f[4])));
             seqs += 1;
+            continue;
+        }
+        if skip {
             continue;
         }
         // T op kind a b data => expected

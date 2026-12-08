@@ -37,7 +37,7 @@ use ee_sim::tech::contagion_functor::EeContagionFunctorFields;
 use ee_sim::world::unit_class_fields::EeUnitsUnitClassFields;
 use ee_sim::world::unit_fields::{EeUnitsComplexUnitFields, EeUnitsRtsUnitFields, EeUnitsUnitFields};
 
-use super::{cptr, h, hf, pa, ptr, O, P};
+use super::{cptr, pa, ptr, P};
 use crate::gamecpp::calamity_capture as cap;
 
 /// `kCalamityVolcano`, `kCalamitySpecialAttack`; the effect kind `kEffectDamaged`; the action `kActionIdle`.
@@ -91,7 +91,7 @@ pub struct ContagionFunctor {
 
 fn fobj<'a>(fu: P) -> &'a mut ContagionFunctor {
     // SAFETY: a live functor (made by `functor_new`), used before the next C++ call
-    unsafe { &mut *(fu as *mut ContagionFunctor) }
+    super::records::at_head_mut(fu, 0)
 }
 
 pub(crate) fn functor<'a>(fu: P) -> &'a mut EeContagionFunctorFields {
@@ -218,7 +218,7 @@ pub fn calamity_delete(c: P) {
     }
     calamity_destruct(c);
     // SAFETY: made by `calamity_new` (the head is the whole object), deleted once
-    drop(unsafe { Box::from_raw(c as *mut ee_sim::world::heads::CalamityHead) });
+    drop(super::take_boxed::<ee_sim::world::heads::CalamityHead>(c));
 }
 
 /// `EECalamity(class, caster)` (`with_class`) and `EECalamity()`: no units or sounds, Reset; the class, the caster
@@ -431,7 +431,7 @@ pub fn calamity_manager_destroy() {
     let ptr = MANAGER.swap(0, std::sync::atomic::Ordering::Relaxed);
     if ptr != 0 {
         // SAFETY: allocated by `calamity_manager_get_or_init`.
-        unsafe { drop(Box::from_raw(ptr as *mut ee_sim::tech::calamity_record::EeCalamityManagerFields)) };
+        drop(super::take_boxed::<ee_sim::tech::calamity_record::EeCalamityManagerFields>(ptr as usize));
     }
 }
 
@@ -447,7 +447,7 @@ fn keep_manager(m: P) {
 /// The manager's record (`EeCalamityManagerFields`, its first base: the record is at its address).
 pub fn mgr<'a>(m: P) -> &'a mut ee_sim::tech::calamity_record::EeCalamityManagerFields {
     // SAFETY: the live manager, used before the next C++ call
-    unsafe { &mut *(m as *mut ee_sim::tech::calamity_record::EeCalamityManagerFields) }
+    super::records::at_head_mut(m, 0)
 }
 
 fn classes(m: P) -> u32 {
@@ -473,7 +473,7 @@ fn active_push(m: P, c: P) {
 /// `new EECalamityClass`: every number 0, no effect, sound or functor (the class is its record).
 fn class_new() -> P {
     // SAFETY: an all-zero record is the C++ constructor's (`EeCalamityClassFields()`: numbers, bools, NULLs)
-    Box::into_raw(Box::new(unsafe { std::mem::zeroed::<EeCalamityClassFields>() })) as P
+    Box::into_raw(Box::new(super::mem_zeroed::<EeCalamityClassFields>())) as P
 }
 
 /// `delete class` (none when NULL): the class's own releases (its media list's destroy steps), the object freed.
@@ -483,7 +483,7 @@ fn class_delete(kl: P) {
     }
     media_steps(kl, cc::EE_CALAMITY_MEDIA_DESTROY, 0, false);
     // SAFETY: made by `class_new`, deleted once (the manager's list is emptied after)
-    drop(unsafe { Box::from_raw(kl as *mut EeCalamityClassFields) });
+    drop(super::take_boxed::<EeCalamityClassFields>(kl));
 }
 
 /// `GetCalamityClass`: the class of the enum, NULL out of range.
@@ -549,8 +549,7 @@ pub fn calamity_load_classes(m: P, file: P) -> i32 {
         mgr(m).mCalamityClasses.resize(count as usize, std::ptr::null_mut());
         for i in 0..count {
             let mut read: u32 = 0;
-            // SAFETY: an all-zero record is a valid EeCalamityData (numbers and bools)
-            let mut data: EeCalamityData = unsafe { std::mem::zeroed() };
+            let mut data = EeCalamityData::default();
             let size = std::mem::size_of::<EeCalamityData>() as i64;
             result = super::db_text::file_read(file, ptr(&mut data) as usize as *mut u8, size as u32, &mut read) as i32;
             // the class of the record's kind (none for kinds 1, 2, 5, 6, 11, 12, unknown ones or a negative id)
@@ -854,15 +853,7 @@ pub(crate) fn create_unit(c: P, unit_class_index: i32, t: P, player: i32) -> P {
 #[cfg(not(test))]
 fn pick_unit_at_mouse() -> P {
     let position = super::records::g_mouse_rts().mPosition;
-    // SAFETY: the live picker and a readable point (two floats)
-    unsafe {
-        super::picker::ee_gamecpp_picker_pick(
-            super::picker::unit_picker() as *mut c_void,
-            core::ptr::addr_of!(position) as *const f32,
-            0,
-            true,
-        ) as P
-    }
+    super::picker::pick_default_at([position.x, position.y], 0, true)
 }
 
 /// The tests have no C++ objects: a call is a bug of the test.
@@ -903,12 +894,12 @@ fn media_steps(kl: P, list: u32, pl: P, on_demand: bool) {
             let e = fx[(step - cc::EE_CALAMITY_STEP_EFFECT1) as usize];
             if list == cc::EE_CALAMITY_MEDIA_DESTROY {
                 if e != 0 {
-                    h(O::FwGeffDeref, e, &[]);
+                    super::release_counted(e);
                 }
             } else if e != 0 && load {
-                h(O::FwGeffLoad, e, &[on_demand as i64]);
+                crate::preload_media::effect_load(e, on_demand);
             } else if e != 0 {
-                h(O::FwGeffUnload, e, &[]);
+                crate::preload_media::effect_unload(e);
             }
         } else if list == cc::EE_CALAMITY_MEDIA_DESTROY {
             if step == cc::EE_CALAMITY_STEP_FUNCTOR {
@@ -921,9 +912,9 @@ fn media_steps(kl: P, list: u32, pl: P, on_demand: bool) {
             let k = klass(kl);
             let sound = (if step == cc::EE_CALAMITY_STEP_SOUND { k.mSound } else { k.mSecondarySound }) as P;
             if sound != 0 && load {
-                h(O::FxSoundObjectLoad, sound, &[]);
+                super::media_load(sound, true);
             } else if sound != 0 {
-                h(O::FxSoundObjectUnload, sound, &[]);
+                super::media_load(sound, false);
             }
         } else if step == cc::EE_CALAMITY_STEP_UNIT_MEDIA && load {
             if on_demand == true {
@@ -931,11 +922,19 @@ fn media_steps(kl: P, list: u32, pl: P, on_demand: bool) {
             }
             crate::preload::set_unit_class_media(pl, index);
         } else if step == cc::EE_CALAMITY_STEP_UNIT_MEDIA {
-            h(O::PlUnloadClassMedia, pl, &[index]);
+            super::player_class_media(pl, index as i32, ee_sim::units::upgrade_media::EE_UNITS_UPGRADE_MEDIA_UNLOAD);
         } else if step == cc::EE_CALAMITY_STEP_UNIT_BUTTONS && load {
-            h(O::PlLoadButtons, pl, &[index]);
+            super::player_class_media(
+                pl,
+                index as i32,
+                ee_sim::units::upgrade_media::EE_UNITS_UPGRADE_MEDIA_LOAD_BUTTONS,
+            );
         } else if step == cc::EE_CALAMITY_STEP_UNIT_BUTTONS {
-            h(O::PlUnloadClassButtons, pl, &[index]);
+            super::player_class_media(
+                pl,
+                index as i32,
+                ee_sim::units::upgrade_media::EE_UNITS_UPGRADE_MEDIA_UNLOAD_BUTTONS,
+            );
         }
     }
 }
@@ -989,7 +988,7 @@ fn calamity_class_initialize(kl: P, data: &EeCalamityData) {
             *[&mut k.mGraphicEffect1, &mut k.mGraphicEffect2, &mut k.mGraphicEffect3, &mut k.mGraphicEffect4][i] =
                 e as *mut _;
             if e != 0 {
-                h(O::FwGeffRef, e, &[]);
+                super::reference_counted(e);
             }
         } else if i == 4 {
             klass(kl).mSound =
@@ -1079,15 +1078,15 @@ fn wmax(a: f32, b: f32) -> f32 {
 
 /// `UpdateSound`: the calamity's main or secondary sound for its target location with the falloff; a volume other
 /// than -1 replaces the computed one (clamped to 0..1).
-pub fn calamity_class_update_sound(c: P, sound: P, volume: f32, falloff: f32, primary: bool) {
+pub fn calamity_class_update_sound(c: P, sound: P, volume: f32, _falloff: f32, primary: bool) {
     let at = target_location(c);
     let node = *sound_slot(c, !primary) as P;
     if node == 0 {
         return;
     }
-    let (mut vol, mut pan, mut pitch) = (0f32, 0f32, 0f32);
     let base = crate::gamecpp::gameops_direct::so_volume_f(sound, &[], &[]) as f32;
-    hf(O::FxComputeSound, 0, &[cptr(&at), ptr(&mut vol), ptr(&mut pan), ptr(&mut pitch)], &[base, falloff]);
+    let out = super::compute_sound(base, [at.x, at.y, at.z]);
+    let (mut vol, pan, pitch) = (out[0], out[1], out[2]);
     if volume != -1.0 {
         vol = if 1.0 < volume { 1.0 } else { wmax(0.0, volume) };
     }
@@ -1142,20 +1141,17 @@ pub fn ee_gamecpp_calamity_class_can_cast(objs: [u64; 3], at: &[f32; 3], xy: [u3
     // CCAS (TEST ONLY): an outermost call's result recorded (the scope counts the nesting of the overrides' calls)
     let outermost = cap::ee_gamecpp_capture_can_cast_enter();
     let result = can_cast_at(kl, mode, cx as P, x, y, check, target_unit as P);
-    // SAFETY: the caller's location
-    let recorded = unsafe {
-        cap::ee_gamecpp_capture_can_cast_record(
-            outermost,
-            kl as *mut c_void,
-            cx_ptr,
-            at,
-            x,
-            y,
-            check,
-            target_ptr,
-            result,
-        )
-    };
+    let recorded = cap::ee_gamecpp_capture_can_cast_record(
+        outermost,
+        kl as *mut c_void,
+        cx_ptr,
+        super::records::ref_of(at),
+        x,
+        y,
+        check,
+        target_ptr,
+        result,
+    );
     cap::ee_gamecpp_capture_can_cast_leave();
     recorded
 }
@@ -1173,7 +1169,8 @@ pub fn calamity_class_valid_location(kl: P, cx: P, x: u32, y: u32) -> bool {
 pub(crate) fn functor_can_infect(functor: P, unit: P) -> bool {
     use ee_sim::world::view::UnitView;
     // SAFETY: a live functor, whose record is its first base
-    let set = unsafe { (*(functor as *const ee_sim::tech::contagion_functor::EeContagionFunctorFields)).mUnitSet };
+    let set =
+        super::records::at_head_mut::<ee_sim::tech::contagion_functor::EeContagionFunctorFields>(functor, 0).mUnitSet;
     // SAFETY: a live unit, read on the simulation thread
     let t = crate::gamecpp::records::world_read();
     let kind = { UnitView::of(&t, unit as u64) }.and_then(|u| u.class()).map_or(0, |k| k.unit_type() as i32);
@@ -1246,7 +1243,7 @@ fn functor_new(kl: P, kind: u32) -> P {
     let k = klass(kl);
     if kind == cc::EE_CALAMITY_FUNCTOR_FIRE {
         fobj(fu).effects[0] = k.mGraphicEffect2 as P;
-        h(O::FwGeffRef, fobj(fu).effects[0], &[]);
+        super::reference_counted(fobj(fu).effects[0]);
     } else if kind == cc::EE_CALAMITY_FUNCTOR_MIND_CONTROL {
         fobj(fu).effects[0] = k.mGraphicEffect3 as P;
     } else if kind == cc::EE_CALAMITY_FUNCTOR_AREA {
@@ -1262,10 +1259,10 @@ fn functor_delete(fu: P) {
         return;
     }
     if functor(fu).mKind == cc::EE_CALAMITY_FUNCTOR_FIRE {
-        h(O::FwGeffDeref, functor_effect(fu, 0), &[]);
+        super::release_counted(functor_effect(fu, 0));
     }
     // SAFETY: made by `functor_new`, deleted once (the class's media list clears its pointer)
-    drop(unsafe { Box::from_raw(fu as *mut ContagionFunctor) });
+    drop(super::take_boxed::<ContagionFunctor>(fu));
 }
 
 /// `Update`: the whole discrete update periods elapsed on the calamity for this update's damage.
@@ -1337,7 +1334,7 @@ pub fn functor_infect(fu: P, u: P, c: P) {
             let mut at = target_location(c);
             let tile =
                 crate::gamecpp::gameops_direct::map_tile(0, &[floor(at.x) as i64, floor(at.y) as i64], &[]) as usize;
-            let terrain = h(O::FxTileTerrainType, tile, &[]);
+            let terrain = super::map::tile_terrain_type(tile) as i64;
             if terrain != 1 && terrain != 10 {
                 at.z = crate::gamecpp::gameops_direct::mesh_z_f(0, &[], &[at.x, at.y]) as f32;
             } else {
@@ -1520,7 +1517,7 @@ fn target_view(host: &CastHost) -> u32 {
     if crate::gamecpp::gameops_direct::unit_set_contains(0, &[unit_type, klass(host.class).mUnitSet as i64], &[]) != 0 {
         flags |= k::EE_CALAMITY_TARGET_IN_SET;
     }
-    if h(O::UnIsFoundation, t, &[]) != 0 {
+    if super::is_foundation(t) {
         flags |= k::EE_CALAMITY_TARGET_FOUNDATION;
     }
     if cx != 0 && cxf(cx).mIsBuilt {
@@ -1558,11 +1555,10 @@ fn cast_call(host: &mut CastHost, c: &EeCalamityCall) -> EeCalamityReply {
             ) as i32;
         }
         C::TileVisible => {
-            r.ok = h(
-                O::FxTileVisibleTo,
+            r.ok = super::map::tile_visible_to(
                 crate::gamecpp::gameops_direct::map_tile(0, &[x as i64, y as i64], &[]) as usize,
-                &[pa(unit_player(unit))],
-            ) != 0
+                unit_player(unit),
+            )
         }
         C::AreaEffect => {
             r.ok = crate::gamecpp::gameops_direct::ae_has2(0, &[3, x as i64, y as i64, c.value as i64], &[]) != 0

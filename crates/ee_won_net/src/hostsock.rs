@@ -108,8 +108,6 @@ fn blocking(
 pub(crate) fn answer(code: i32, o: [Obj; 3], n: [i64; 2], data: &[u8], addr: [u8; 6], send: SendFn) -> Option<Reply> {
     match code {
         // the sockets
-        EE_WON_HOST_SOCKET_CONNECTED => num(socket(send, o[0]).map_or(0, |s| i64::from(s.is_connected()))),
-        EE_WON_HOST_SOCKET_STATUS => num(socket(send, o[0]).map_or(0, |s| s.status())),
         EE_WON_HOST_SOCKET_LFS => num(socket(send, o[0]).map_or(0, |s| i64::from(s.length_field_size()))),
         EE_WON_HOST_SOCKET_SET_LFS => {
             if let Some(s) = socket(send, o[0]) {
@@ -130,12 +128,6 @@ pub(crate) fn answer(code: i32, o: [Obj; 3], n: [i64; 2], data: &[u8], addr: [u8
             }
             num(0)
         }
-        EE_WON_HOST_SOCKET_KILL => {
-            if let Some(s) = socket(send, o[0]) {
-                s.kill();
-            }
-            num(0)
-        }
         // the blocking calls (`BlockingSocket`'s)
         EE_WON_HOST_CONNECT => blocking(send, EE_WON_HOST_OP_CONNECT, o[0], 0, n[0], &[], addr),
         EE_WON_HOST_SEND_BYTES => blocking(send, EE_WON_HOST_OP_SEND_BYTES, o[0], 0, n[0], data, [0; 6]),
@@ -145,7 +137,6 @@ pub(crate) fn answer(code: i32, o: [Obj; 3], n: [i64; 2], data: &[u8], addr: [u8
             blocking(send, EE_WON_HOST_OP_RECV_BYTES, o[0], n[0] as u32 as i64, n[1], &[], [0; 6])
         }
         EE_WON_HOST_RECV_MSG => blocking(send, EE_WON_HOST_OP_RECV_MSG, o[0], 0, n[0], &[], [0; 6]),
-        EE_WON_HOST_RECV_CR => blocking(send, EE_WON_HOST_OP_RECV_CR_MSG, o[0], 0, n[0], &[], [0; 6]),
         EE_WON_HOST_RECV_BYTES_FROM => {
             blocking(send, EE_WON_HOST_OP_RECV_BYTES_FROM, o[0], n[0] as u16 as i64, n[1], &[], [0; 6])
         }
@@ -175,24 +166,6 @@ pub(crate) fn answer(code: i32, o: [Obj; 3], n: [i64; 2], data: &[u8], addr: [u8
             if let Some(s) = socket_op(send, o[0]) {
                 s.set_path(data);
                 s.set_flag(0, n[0] != 0);
-            }
-            num(0)
-        }
-        EE_WON_HOST_RECV_BINARY => {
-            if let Some(s) = socket_op(send, o[0]) {
-                s.set_flag(1, n[0] != 0);
-            }
-            num(0)
-        }
-        EE_WON_HOST_RECV_SKIP => {
-            if let Some(s) = socket_op(send, o[0]) {
-                s.set_flag(2, true);
-            }
-            num(0)
-        }
-        EE_WON_HOST_RECV_MODIFY_TIME => {
-            if let Some(s) = socket_op(send, o[0]) {
-                s.set_modify_time(n[0]);
             }
             num(0)
         }

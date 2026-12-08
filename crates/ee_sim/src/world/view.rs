@@ -31,7 +31,7 @@ use crate::world::map_fields::{EeUnitsMapFields, EeUnitsRtsMapFields};
 use crate::world::player_fields::{EeUnitsPlayerFields, EeUnitsPlayerSaved, EeUnitsRtsPlayerFields};
 use crate::world::stats_fields::EeUnitsUnitClassUpgradeFields;
 use crate::world::unit_class_fields::EeUnitsUnitClassFields;
-use crate::world::unit_fields::{bool_byte, EeUnitsComplexUnitFields, EeUnitsRtsUnitFields, EeUnitsUnitFields};
+use crate::world::unit_fields::{EeUnitsComplexUnitFields, EeUnitsRtsUnitFields, EeUnitsUnitFields};
 
 // `RTSUnit::mObjectKind`'s values: an `EEUnit`, an `EEComplexUnit` (0: an `RTSUnit`).
 use crate::units::kinds::{EE_OBJECT_COMPLEX_UNIT as OBJECT_COMPLEX_UNIT, EE_OBJECT_UNIT as OBJECT_UNIT};
@@ -120,6 +120,10 @@ impl<'t, T> Record<'t, T> {
     pub(crate) fn at_offset(object: usize, offset: u64) -> Self {
         Self::at(object, offset)
     }
+    /// The record at a live non-null pointer.
+    pub(crate) fn from_ptr(p: *const T) -> Self {
+        Record { p, _t: PhantomData }
+    }
     /// A record directly from a live reference.
     pub(crate) fn from_ref(r: &'t T) -> Self {
         Record { p: r, _t: PhantomData }
@@ -139,7 +143,7 @@ impl<'t, T> Record<'t, T> {
 #[inline]
 fn read_bool_ref(field: &bool) -> bool {
     // SAFETY: reading the single byte of a live `bool` field as `u8`
-    unsafe { bool_byte(std::ptr::from_ref(field)) != 0 }
+    unsafe { std::ptr::read_volatile(std::ptr::from_ref(field).cast::<u8>()) != 0 }
 }
 
 /// Reads `RTSUnit::mObjectKind` from a live unit object at `object`.
@@ -810,14 +814,8 @@ impl<'t> UnitView<'t> {
 }
 
 /// `EEHerd::mID` of a live herd (`UnitView::herd_handle`; its record `EeHerdFields`'s).
-///
-/// # Safety
-/// `herd` is a live `EEHerd*`.
-pub unsafe fn herd_id(herd: u64) -> u16 {
-    let f = std::ptr::with_exposed_provenance::<crate::cp::herd::EeHerdFields>(
-        herd as usize + crate::cp::herd::HERD_FIELDS,
-    );
-    (*f).mID
+pub fn herd_id(herd: u64) -> u16 {
+    crate::astar::objects::with_herd_fields(herd, |f| f.mID).unwrap_or(0)
 }
 
 /// A goal's `mKind` and `mID` (None for 0).
@@ -1244,6 +1242,21 @@ impl<'t> WorldView<'t> {
         }
         Record::at(crate::world::game_hooks::world_fields(self.object as u64) as usize, 0)
     }
+    /// Safe shared reference to `gWorld.mInfluenceTable`'s Rust table and region size (`None` without one).
+    pub fn influence_table(&self) -> Option<(&'t crate::cp::influence::EeCpInfluence, i32)> {
+        #[repr(C)]
+        struct InfluenceTableHead {
+            table: *const crate::cp::influence::EeCpInfluence,
+            region_size: i32,
+        }
+        let raw = self.fields().get().mInfluenceTable as usize;
+        if raw == 0 {
+            return None;
+        }
+        let head = Record::<'t, InfluenceTableHead>::at(raw, 0).get();
+        let table = head.table as usize;
+        (table != 0).then(|| (Record::<'t, crate::cp::influence::EeCpInfluence>::at(table, 0).get(), head.region_size))
+    }
     /// `mNumPlayers`
     pub fn num_players(&self) -> u64 {
         self.rts().get().mNumPlayers as u64
@@ -1480,6 +1493,11 @@ impl<'t> MapView<'t> {
     /// `mUnitRegions` (the map's unit regions; null before the map has them)
     pub fn unit_regions(&self) -> *const crate::combat::regions::EeCombatUnitRegions {
         std::ptr::with_exposed_provenance(self.map.unit_regions_handle() as usize)
+    }
+    /// Safe shared reference to the map's unit regions for `'t` (`None` before the map has them).
+    pub fn unit_regions_ref(&self) -> Option<&'t crate::combat::regions::EeCombatUnitRegions> {
+        let h = self.map.unit_regions_handle();
+        (h != 0).then(|| Record::<'t, crate::combat::regions::EeCombatUnitRegions>::at(h, 0).get())
     }
     /// The visibility words per tile (two players a word)
     pub fn visibility_words(&self) -> usize {

@@ -190,8 +190,7 @@ pub fn has_swim_animation(obj: u64) -> bool {
         return false;
     }
     let model = model_of(obj);
-    // SAFETY: the unit's live model's record
-    unsafe { (*crate::units::rec::graphic(model)).mFrameCounts[2] > 1 }
+    crate::units::rec::with_graphic(model, |g| g.mFrameCounts[2] > 1).unwrap_or(false)
 }
 
 /// `kTerrainDeepWater`
@@ -448,8 +447,7 @@ impl PmHost for Game {
     fn frame_time(&mut self, obj: u64, animation: u32) -> u32 {
         // `GetModel()->mFrameTimes[animation]`
         let model = model_of(obj);
-        // SAFETY: the unit's live model's record; the animation is a state index
-        unsafe { (*crate::units::rec::graphic(model)).mFrameTimes[animation as usize] as u32 }
+        crate::units::rec::with_graphic(model, |g| g.mFrameTimes[animation as usize] as u32).unwrap_or(0)
     }
     fn tile_of(&mut self, obj: u64) -> u64 {
         with_unit(obj, |u| u.tile().map_or(0, |t| t.handle()))
@@ -708,10 +706,10 @@ impl PmHost for Game {
     fn edge_planes(&mut self) -> [Ge3DPlane; 4] {
         // the terrain mesh's left, right, front and back planes (`GE3DPlane`: its point, its normal)
         let plane = |i: i32| {
-            // SAFETY: the mesh's live plane member: six floats
-            let f = unsafe {
-                std::ptr::read_unaligned((crate::host::game().ee_units_pm_host_edge_plane)(i) as *const [f32; 6])
-            };
+            let f = crate::world::unit_arrays::slice_at::<f32>(
+                (crate::host::game().ee_units_pm_host_edge_plane)(i) as usize,
+                6,
+            );
             Ge3DPlane {
                 point: point([f[0], f[1], f[2]]),
                 normal: ee_base::math::types::GeVector { x: f[3], y: f[4], z: f[5] },

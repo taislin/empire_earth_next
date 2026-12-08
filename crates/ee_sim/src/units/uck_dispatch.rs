@@ -447,8 +447,7 @@ pub mod game {
         c: i64,
         f: *mut f32,
     ) -> i64 {
-        // SAFETY: the caller's contract
-        let f = if f.is_null() { None } else { Some(unsafe { &mut *f.cast::<[f32; 3]>() }) };
+        let f = if f.is_null() { None } else { Some(&mut *f.cast::<[f32; 3]>()) };
         dispatch(&mut GameD, row, class as usize as u64, unit as usize as u64, a, b, c, f)
     }
 

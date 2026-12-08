@@ -127,6 +127,12 @@ pub struct Assets {
 }
 
 impl Assets {
+    /// The pictures the overlay uploads before the screen's first frame (the full-screen background: iced_wgpu
+    /// would upload it on a worker and draw nothing in its place for a few frames).
+    pub fn preload_images(&self) -> Vec<iced_core::image::Handle> {
+        vec![self.background.clone()]
+    }
+
     #[cfg(test)]
     pub(crate) fn synthetic() -> Assets {
         Assets { background: theme::synthetic_background(95), panel: theme::synthetic_panel_skin() }
@@ -158,6 +164,11 @@ pub(crate) fn cancel_button_rect(size: Size) -> Rectangle {
 }
 
 impl SaveGameDialog {
+    /// The screen's pictures to upload before its first frame ([`Assets::preload_images`]).
+    pub fn preload_images(&self) -> Vec<iced_core::image::Handle> {
+        self.assets.preload_images()
+    }
+
     pub fn new(assets: Assets, snapshot: Snapshot) -> Self {
         SaveGameDialog { assets, snapshot }
     }
@@ -225,6 +236,8 @@ impl SaveGameDialog {
     /// Lays out form 3 at `size` (`R`: `iced_wgpu` in game or `iced_tiny_skia` in unit tests).
     pub fn view<R: UiRenderer + 'static>(&self, size: Size) -> Element<'_, Message, R> {
         let (sx, sy) = (size.width / DESIGN.width, size.height / DESIGN.height);
+        // Form 3 is designed at 800x600 (`dbuiforms.csv`); `EEUIBGenericBackground` scales edges to 800x600.
+        let (psx, psy) = (size.width / 800.0, size.height / 600.0);
         let mut layers: Vec<Element<'_, Message, R>> = vec![iced_widget::image(self.assets.background.clone())
             .width(Length::Fill)
             .height(Length::Fill)
@@ -234,38 +247,40 @@ impl SaveGameDialog {
         // Ornate silver-framed panel (`file_background_for_save_screen`, opacity 0.7)
         let pr = theme::scale_frac_rect(RECT_PANEL, size);
         layers.push(theme::place(
-            SkinnedPanel::new(self.assets.panel.clone(), 0.7, true, sx, sy),
+            SkinnedPanel::new(self.assets.panel.clone(), 0.7, true, psx, psy),
             pr.x,
             pr.y,
             Length::Fixed(pr.width),
             Length::Fixed(pr.height),
         ));
 
-        // Title (`save_screen_title`, control 2)
+        // Title (`save_screen_title`, control 2: `times_new_roman36_bold`)
         let tr = theme::scale_frac_rect(RECT_TITLE, size);
         let title = container(
             text(self.snapshot.title.clone())
                 .size(34.0 * sy)
-                .font(theme::sans(iced_core::font::Weight::Bold))
+                .font(theme::serif(iced_core::font::Weight::Bold))
                 .color(TITLE_COLOR),
         )
         .center_x(Length::Fill)
         .center_y(Length::Fill);
         layers.push(theme::place(title, tr.x, tr.y, Length::Fixed(tr.width), Length::Fixed(tr.height)));
 
-        // Save As label (`save_as_game_box_label`, control 6)
+        // Save As label (`save_as_game_box_label`, control 6: `tahoma_16_bold`, black, right-aligned)
         let salr = theme::scale_frac_rect(RECT_SAVE_AS_LABEL, size);
         let save_as_label = container(
             text(self.snapshot.save_as_label.clone())
                 .size(16.0 * sy)
                 .font(theme::sans(iced_core::font::Weight::Bold))
-                .color(Color::WHITE),
+                .color(Color::BLACK),
         )
+        .width(Length::Fill)
+        .height(Length::Fill)
         .align_x(alignment::Horizontal::Right)
         .center_y(Length::Fill);
         layers.push(theme::place(save_as_label, salr.x, salr.y, Length::Fixed(salr.width), Length::Fixed(salr.height)));
 
-        // Save As edit box (`save_as_game_edit_box`, control 5)
+        // Save As edit box (`save_as_game_edit_box`, control 5: `bgOp=1.0`, opaque black)
         let er = theme::scale_frac_rect(RECT_SAVE_AS_EDIT, size);
         let edit = text_input("", &self.snapshot.file_name)
             .on_input(Message::NameChanged)
@@ -277,10 +292,10 @@ impl SaveGameDialog {
             .style(|_theme, status| {
                 let border_color = match status {
                     text_input::Status::Focused { .. } => Color::from_rgb8(0, 0, 255),
-                    _ => theme::CONTROL_BORDER_COLOR,
+                    _ => Color::BLACK,
                 };
                 text_input::Style {
-                    background: Color::from_rgba(0.0, 0.0, 0.0, 0.85).into(),
+                    background: Color::BLACK.into(),
                     border: Border { color: border_color, width: 1.0, radius: 0.0.into() },
                     icon: Color::WHITE,
                     placeholder: Color::from_rgb8(160, 160, 160),
@@ -288,22 +303,34 @@ impl SaveGameDialog {
                     selection: Color::from_rgb8(50, 100, 200),
                 }
             });
+        let edit_box = theme::bevel_frame(
+            container(edit)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_y(Length::Fill)
+                .style(|_| container::Style { background: Some(Color::BLACK.into()), ..Default::default() })
+                .into(),
+            2.0,
+            true,
+        );
         layers.push(theme::place(
-            ProbeWrap::new("save_name", self.snapshot.file_name.clone(), edit),
+            ProbeWrap::new("save_name", self.snapshot.file_name.clone(), edit_box),
             er.x,
             er.y,
             Length::Fixed(er.width),
             Length::Fixed(er.height),
         ));
 
-        // File list label (`save_file_list_label`, control 3)
+        // File list label (`save_file_list_label`, control 3: `tahoma_16_bold`, black, left-aligned)
         let llr = theme::scale_frac_rect(RECT_LIST_LABEL, size);
         let list_label = container(
             text(self.snapshot.list_label.clone())
                 .size(16.0 * sy)
                 .font(theme::sans(iced_core::font::Weight::Bold))
-                .color(Color::WHITE),
+                .color(Color::BLACK),
         )
+        .width(Length::Fill)
+        .height(Length::Fill)
         .align_x(alignment::Horizontal::Left)
         .center_y(Length::Fill);
         layers.push(theme::place(list_label, llr.x, llr.y, Length::Fixed(llr.width), Length::Fixed(llr.height)));
@@ -353,9 +380,9 @@ impl SaveGameDialog {
             Length::Fixed(lbr.height),
         ));
 
-        // Bottom framed action buttons (controls 7, 8, 9): Delete, Save, Cancel
-        let mut btn_skin = theme::flat_button_skin(0.5, 16.0 * sy);
-        btn_skin.font = theme::sans(iced_core::font::Weight::Bold);
+        // Bottom framed action buttons (controls 7, 8, 9: `bgOp=1.0`, `tahoma_14`): Delete, Save, Cancel
+        let mut btn_skin = theme::flat_button_skin(1.0, 15.0 * sy);
+        btn_skin.font = theme::sans(iced_core::font::Weight::Normal);
         btn_skin.focus_color = BUTTON_FOCUS_YELLOW;
 
         let dr = delete_button_rect(size);

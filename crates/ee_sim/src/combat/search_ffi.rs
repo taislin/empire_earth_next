@@ -23,8 +23,8 @@ pub trait SearchCallbacks {
 
 /// The searches' world: the map's unit regions (`gWorld.mMap->mUnitRegions`, regions.rs, live for the search) and
 /// the callbacks.
-pub struct SearchWorld<'c, C: SearchCallbacks + ?Sized> {
-    pub unit_regions: *const crate::combat::regions::EeCombatUnitRegions,
+pub struct SearchWorld<'r, 'c, C: SearchCallbacks + ?Sized> {
+    pub unit_regions: Option<&'r crate::combat::regions::EeCombatUnitRegions>,
     pub calls: &'c mut C,
 }
 
@@ -35,14 +35,13 @@ fn with_unit<R>(unit: EeCombatHandle, f: impl FnOnce(crate::world::UnitView<'_>)
     f(crate::combat::world_views::unit_view(&t, unit).expect("a candidate"))
 }
 
-impl<C: SearchCallbacks + ?Sized> SearchWorld<'_, C> {
+impl<C: SearchCallbacks + ?Sized> SearchWorld<'_, '_, C> {
     fn table(&self) -> &crate::combat::regions::EeCombatUnitRegions {
-        // SAFETY: the table's contract: the regions are live for the call that handed them over
-        unsafe { &*self.unit_regions }
+        self.unit_regions.expect("unit_regions required for region search")
     }
 }
 
-impl<C: SearchCallbacks + ?Sized> SearchHost for SearchWorld<'_, C> {
+impl<C: SearchCallbacks + ?Sized> SearchHost for SearchWorld<'_, '_, C> {
     fn regions(&mut self, left: i32, top: i32, right: i32, bottom: i32) -> (i32, i32, i32, i32) {
         self.table().rect(left, top, right, bottom)
     }

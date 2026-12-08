@@ -30,16 +30,7 @@ use std::ffi::c_void;
 use std::ptr;
 use std::rc::Rc;
 
-/// `EEInfluenceTable`'s members (ee/EEInfluenceTable.h: no vtable): the Rust table and the region size.
-#[cfg(not(test))]
-#[repr(C)]
-struct InfluenceTableObject {
-    table: *const c_void,
-    region_size: i32,
-}
-
 fn with_read<R>(f: impl FnOnce(&WorldRead) -> R) -> R {
-    // SAFETY: a search runs on a thread that holds the world
     let t = crate::astar::world_view::token();
     f(&t)
 }
@@ -48,17 +39,9 @@ fn with_read<R>(f: impl FnOnce(&WorldRead) -> R) -> R {
 #[cfg(not(test))]
 pub(crate) fn mod_host_influence() -> (*const c_void, i32) {
     with_read(|t| {
-        // SAFETY: `w.fields()` points to the live `EeWorldFields` block while `t` lives, and the table has
-        // `ee/EEInfluenceTable.h`'s layout
-        unsafe {
-            let object = WorldView::global(t)
-                .map_or(ptr::null(), |w| (*w.fields().ptr()).mInfluenceTable.cast::<InfluenceTableObject>());
-            if object.is_null() {
-                (ptr::null(), 0)
-            } else {
-                ((*object).table, (*object).region_size as i32)
-            }
-        }
+        WorldView::global(t)
+            .and_then(|w| w.influence_table())
+            .map_or((ptr::null(), 0), |(tbl, size)| (std::ptr::from_ref(tbl).cast(), size))
     })
 }
 
@@ -627,21 +610,21 @@ impl EeAStarModifier {
 
 /// The enemy influence of the 3x3 regions around tile (x, y) for `player` (`SumEnemyValue`).
 fn enemy_near(player: u32, x: i32, y: i32) -> i32 {
-    let (t, size) = mod_host_influence();
-    let t = t.cast::<crate::cp::influence::EeCpInfluence>();
-    if t.is_null() || size == 0 {
-        return 0;
-    }
-    let (rx, ry) = ((x / size as i32) as i32, (y / size as i32) as i32);
-    let rect = crate::cp::influence::EeCpRect {
-        left: rx.wrapping_sub(1),
-        top: ry.wrapping_sub(1),
-        right: rx.wrapping_add(1),
-        bottom: ry.wrapping_add(1),
-    };
-    let world = with_read(|tk| WorldView::global(tk).map_or(0, |w| w.handle()));
-    // SAFETY: the live table and world
-    unsafe { crate::cp::ffi::influence_enemies(&*t, world, player, rect, true, true) }
+    with_read(|tk| {
+        let Some(w) = WorldView::global(tk) else { return 0 };
+        let Some((t, size)) = w.influence_table() else { return 0 };
+        if size == 0 {
+            return 0;
+        }
+        let (rx, ry) = (x / size, y / size);
+        let rect = crate::cp::influence::EeCpRect {
+            left: rx.wrapping_sub(1),
+            top: ry.wrapping_sub(1),
+            right: rx.wrapping_add(1),
+            bottom: ry.wrapping_add(1),
+        };
+        crate::cp::ffi::influence_enemies(t, w.handle(), player, rect, true, true)
+    })
 }
 
 /// A saved route planner back, none for a kind that cannot be made.

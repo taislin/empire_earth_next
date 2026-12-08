@@ -60,7 +60,7 @@ impl EeHerdPoint {
 
 /// The herd's lists (Rust's): the units (`mUnits`, unit handles in the original's order), the looks by unit id
 /// (`mMedia`, `EEMedia*`), a loaded game's area tiles (from Load to RepairPointers; the original's side table).
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct EeHerdLists {
     pub units: Vec<u32>,
     media: BTreeMap<u32, u64>,
@@ -113,8 +113,8 @@ pub struct EeHerdFields {
     pub mID: u16,
     pub mBreeds: bool,
     pub mIsActive: bool,
-    /// the lists (owned; herd_game.rs makes them with the herd and drops them with it)
-    pub mLists: *mut EeHerdLists,
+    /// the lists (owned by value)
+    pub mLists: EeHerdLists,
 }
 
 impl Default for EeHerdFields {
@@ -147,7 +147,7 @@ impl Default for EeHerdFields {
             mID: 0,
             mBreeds: false,
             mIsActive: false,
-            mLists: std::ptr::null_mut(),
+            mLists: EeHerdLists::default(),
         }
     }
 }
@@ -391,8 +391,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
         self.f
     }
     fn lists(&mut self) -> &mut EeHerdLists {
-        // SAFETY: the lists live as long as the record
-        unsafe { &mut *self.f.mLists }
+        &mut self.f.mLists
     }
     /// Initializes leader and target handles to `EE_CP_HERD_NONE` on a freshly allocated herd.
     #[cfg_attr(test, allow(dead_code))]
@@ -405,9 +404,8 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
         if herd == self.h.this() {
             return f(self.f);
         }
-        let p = std::ptr::with_exposed_provenance::<EeHerdFields>(self.op0(EE_CP_HERD_FIELDS_OF, herd, 0) as usize);
-        // SAFETY: `herd` is a live distinct herd; its record is borrowed only for `f` and never across a host call.
-        f(unsafe { &*p })
+        let p = self.op0(EE_CP_HERD_FIELDS_OF, herd, 0) as usize;
+        f(crate::world::view::Record::<EeHerdFields>::at_offset(p, 0).get())
     }
 
     fn unit_count(&mut self) -> usize {
@@ -508,8 +506,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
         let p = std::ptr::with_exposed_provenance::<EeDataAnimalFields>(
             self.op0(EE_CP_HERD_ANIMAL_FIELDS, animal, 0) as usize
         );
-        // SAFETY: the host hands a live animal's record (a copy is taken at once)
-        unsafe { *p }
+        *crate::world::view::Record::<EeDataAnimalFields>::at_offset(p as usize, 0).get()
     }
     fn position(&mut self, u: u64) -> Ge3DPoint {
         let mut io = EeHerdIo::default();
@@ -1206,11 +1203,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
             }
         }
         if best_herd != 0 {
-            let p = std::ptr::with_exposed_provenance::<EeHerdFields>(
-                self.op0(EE_CP_HERD_FIELDS_OF, best_herd, 0) as usize
-            );
-            // SAFETY: a live herd's record; its list is copied out before any host call
-            let others: Vec<u32> = unsafe { (*(*p).mLists).units.to_vec() };
+            let others: Vec<u32> = self.with_other_fields(best_herd, |f| f.mLists.units.to_vec());
             let mut target = 0u64;
             let mut nearest = 0.0f32;
             for &handle in others.iter().rev() {
@@ -2062,17 +2055,4 @@ pub fn random_area_point(mut op: impl FnMut(i32, &[i64]) -> (i64, EeHerdIo)) -> 
         result = EeHerdPoint::new(x, y);
     }
     result
-}
-
-/// A new record's lists.
-pub fn new_lists() -> *mut EeHerdLists {
-    Box::into_raw(Box::default())
-}
-
-/// # Safety
-/// `lists` came from [`new_lists`] and is not used again.
-pub unsafe fn free_lists(lists: *mut EeHerdLists) {
-    if !lists.is_null() {
-        drop(Box::from_raw(lists));
-    }
 }

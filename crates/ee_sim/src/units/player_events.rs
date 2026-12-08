@@ -642,6 +642,14 @@ pub const EE_UNITS_EVENTS_TICK: u32 = 4;
 
 /// `AddPlayerEvent` (see [`EeUnitsPlayerEvents::add`]) with the host on `list` and `player`.
 #[allow(clippy::too_many_arguments)]
+fn with_events_ptr<R>(ptr: *mut EeUnitsPlayerEvents, f: impl FnOnce(&mut EeUnitsPlayerEvents) -> R) -> Option<R> {
+    if ptr.is_null() {
+        return None;
+    }
+    Some(f(crate::world::unit_arrays::mut_at(ptr as usize)))
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn ee_units_events_add(
     list: &mut EeUnitsPlayerEventList,
     player: u64,
@@ -654,13 +662,9 @@ pub fn ee_units_events_add(
     text: i32,
     force: bool,
 ) {
-    let events_ptr = list.mList.as_ptr();
-    if events_ptr.is_null() {
-        return;
-    }
-    // SAFETY: `mList` is a separate heap allocation owned by `list` (never aliased by `FnHost`).
-    let events = unsafe { &mut *events_ptr };
-    events.add(&mut FnHost { list, player, f }, (tile_x, tile_y), (from_x, from_y), kind, text, force);
+    with_events_ptr(list.mList.as_ptr(), |events| {
+        events.add(&mut FnHost { list, player, f }, (tile_x, tile_y), (from_x, from_y), kind, text, force);
+    });
 }
 
 /// The lists' host (`EEPPlayerEventList::Host`), kept by [`ee_units_events_init`]: the player's own calls on
@@ -676,20 +680,16 @@ fn events_host() -> Option<EeUnitsEventsFn> {
 pub fn player_call(p: u64, player: u64, what: u32, elapsed: f32) -> Option<()> {
     let f = events_host()?;
     crate::units::player::with_player_mut(p, |pl| {
-        let events_ptr = pl.events.mList.as_ptr();
-        if events_ptr.is_null() {
-            return;
-        }
-        let mut h = FnHost { list: &mut pl.events, player, f };
-        // SAFETY: `mList` is a separate heap allocation owned by `pl.events`.
-        let events = unsafe { &mut *events_ptr };
-        match what {
-            EE_UNITS_EVENTS_CLEAR => events.clear(&mut h),
-            EE_UNITS_EVENTS_SHOW_ALL => events.show(&mut h, true),
-            EE_UNITS_EVENTS_HIDE_ALL => events.show(&mut h, false),
-            EE_UNITS_EVENTS_REPAIR => events.repair(&mut h),
-            _ => events.tick(&mut h, elapsed),
-        }
+        with_events_ptr(pl.events.mList.as_ptr(), |events| {
+            let mut h = FnHost { list: &mut pl.events, player, f };
+            match what {
+                EE_UNITS_EVENTS_CLEAR => events.clear(&mut h),
+                EE_UNITS_EVENTS_SHOW_ALL => events.show(&mut h, true),
+                EE_UNITS_EVENTS_HIDE_ALL => events.show(&mut h, false),
+                EE_UNITS_EVENTS_REPAIR => events.repair(&mut h),
+                _ => events.tick(&mut h, elapsed),
+            }
+        });
     })
 }
 
@@ -727,15 +727,8 @@ pub fn ee_units_events_file(
     save_it: bool,
 ) -> i32 {
     let prim = move |op, io: &mut EeUnitsPlayerSaveIo| f(crate::units::player_save::SaveCtx::from_ptr(ctx), op, 0, io);
-    // SAFETY: `mList` is a live heap allocation owned by `list`.
-    unsafe {
-        let events = list.mList.as_ptr();
-        if save_it {
-            save(&*events, prim)
-        } else {
-            load(&mut *events, prim)
-        }
-    }
+    with_events_ptr(list.mList.as_ptr(), |events| if save_it { save(events, prim) } else { load(events, prim) })
+        .unwrap_or(0)
 }
 
 /// TEST ONLY: the capture's digest of the list ([`EeUnitsPlayerEvents::digest`]).

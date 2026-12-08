@@ -9,10 +9,10 @@ pub enum SdlWindow {}
 pub enum SdlSurface {}
 pub enum SdlCursor {}
 
-extern "C" {
+unsafe extern "C" {
     pub fn SDL_SetHint(name: *const c_char, value: *const c_char) -> bool;
     pub fn SDL_InitSubSystem(flags: u32) -> bool;
-    pub fn SDL_QuitSubSystem(flags: u32);
+    pub safe fn SDL_QuitSubSystem(flags: u32);
     pub fn SDL_GetError() -> *const c_char;
     pub fn SDL_RegisterEvents(count: c_int) -> u32;
     #[cfg(windows)]
@@ -66,14 +66,14 @@ extern "C" {
     pub fn SDL_WaitEventTimeout(event: *mut SdlEvent, timeout_ms: i32) -> bool;
     pub fn SDL_PushEvent(event: *mut SdlEvent) -> bool;
     pub fn SDL_GetGlobalMouseState(x: *mut f32, y: *mut f32) -> u32;
-    pub fn SDL_GetModState() -> u16;
+    pub safe fn SDL_GetModState() -> u16;
     pub fn SDL_SetWindowRelativeMouseMode(window: *mut SdlWindow, enabled: bool) -> bool;
     pub fn SDL_GetWindowPixelDensity(window: *mut SdlWindow) -> f32;
     pub fn SDL_WarpMouseInWindow(window: *mut SdlWindow, x: f32, y: f32);
     pub fn SDL_ShowCursor() -> bool;
     pub fn SDL_HideCursor() -> bool;
     pub fn SDL_SetClipboardText(text: *const c_char) -> bool;
-    pub fn SDL_HasClipboardText() -> bool;
+    pub safe fn SDL_HasClipboardText() -> bool;
     pub fn SDL_GetClipboardText() -> *mut c_char;
     pub fn SDL_free(mem: *mut c_void);
     pub fn SDL_SetTextInputArea(window: *mut SdlWindow, rect: *const SdlRect, cursor: c_int) -> bool;

@@ -1059,8 +1059,7 @@ pub mod game {
             }
             let data =
                 self.uc(EE_UNITS_UC_CHAIN_DATA, class, unit, 0, 0, 0, &mut [0.0; 4]) as usize as *const [f32; 16];
-            // SAFETY: the host's chain holds `count` matrices (EECombatTagPointChain counted them in)
-            unsafe { std::slice::from_raw_parts(data, count as usize) }.to_vec()
+            crate::world::unit_arrays::slice_at(data as usize, count as usize).to_vec()
         }
     }
 

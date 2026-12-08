@@ -276,13 +276,7 @@ fn timeline_tab_next_graph_and_probe_order() {
 // ---- Level 3: Pixels
 
 fn check(ui: &mut Simulator<'_, Message, Theme, Cpu>, name: &str) -> String {
-    let path = format!("{}/snapshots/{name}", env!("CARGO_MANIFEST_DIR"));
-    let snapshot = ui.snapshot(&Theme::Dark).expect("a snapshot");
-    assert!(
-        snapshot.matches_hash(&path).expect("the golden"),
-        "{name}: the pixels changed (snapshots/{name}-tiny-skia.sha256)"
-    );
-    std::fs::read_to_string(format!("{path}-tiny-skia.sha256")).expect("the golden")
+    crate::iced_ui::golden::check(ui, name)
 }
 
 #[test]
@@ -315,4 +309,10 @@ fn pixels_victory_timeline_military_and_defeat() {
         check(&mut ui, "post_game_defeat_economy")
     };
     assert_ne!(summary, defeat_econ);
+}
+
+#[test]
+fn layout_fits_viewport_at_800x600_and_1920x1080() {
+    let s = screen(true);
+    crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080("post_game", |size| s.view::<Cpu>(size));
 }

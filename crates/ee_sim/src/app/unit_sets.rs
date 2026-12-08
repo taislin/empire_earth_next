@@ -245,10 +245,31 @@ pub fn ee_unit_set_contains(set: &EeUnitSet, unit_type: u32) -> bool {
     contains(&t.sets, set.index, unit_type, &family_of)
 }
 
+/// `EEUnitSet::Contains(type)` for a set handle returned by [`ee_unit_sets_get`].
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn contains_handle(handle: u64, unit_type: u32) -> bool {
+    if handle == 0 {
+        return false;
+    }
+    let t = read();
+    let Some(idx) =
+        t.sets.iter().position(|s| s.as_deref().is_some_and(|s| std::ptr::from_ref(s) as usize as u64 == handle))
+    else {
+        return false;
+    };
+    contains(&t.sets, idx, unit_type, &family_of)
+}
+
 /// `EEUnitSetManager::Contains(type, set)`: false for no set at `index`.
 pub fn ee_unit_sets_contains(index: usize, unit_type: u32) -> bool {
     let t = read();
     contains(&t.sets, index, unit_type, &family_of)
+}
+
+/// `EEUnitSetManager::GetSet(index)->IsEmpty()` (true when absent).
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn is_empty(index: usize) -> bool {
+    read().sets.get(index).and_then(|s| s.as_deref()).is_none_or(EeUnitSet::is_empty)
 }
 
 /// `ForEach`'s walk over set `index`: the first unit type above `after` (1 .. `EEUnitClassCount()` - 1) the set
@@ -332,16 +353,12 @@ mod tests {
         ee_unit_sets_link();
         assert_eq!(ee_unit_sets_count(), 3);
         assert!(ee_unit_sets_get(1).is_null() && ee_unit_sets_get(7).is_null());
-        let s = ee_unit_sets_get(0);
-        // SAFETY: a set of the table
-        unsafe {
-            let s = &*s;
-            assert!(ee_unit_set_contains(s, 12) && !ee_unit_set_contains(s, 13));
-            assert_eq!(ee_unit_set_next(s, 0), 12);
-            assert_eq!(ee_unit_set_next(s, 12), 14);
-            assert_eq!(ee_unit_set_next(s, 14), 0);
-            assert_eq!(s.name, b"set\0");
-        }
+        let s = crate::world::view::Record::from_ptr(ee_unit_sets_get(0)).get();
+        assert!(ee_unit_set_contains(s, 12) && !ee_unit_set_contains(s, 13));
+        assert_eq!(ee_unit_set_next(s, 0), 12);
+        assert_eq!(ee_unit_set_next(s, 12), 14);
+        assert_eq!(ee_unit_set_next(s, 14), 0);
+        assert_eq!(s.name, b"set\0");
         // the walks: every type in order; an unused slot or no set has none
         assert_eq!(unit_types(0).collect::<Vec<_>>(), [12, 14]);
         assert_eq!(unit_types(0).take(1).collect::<Vec<_>>(), [12]);

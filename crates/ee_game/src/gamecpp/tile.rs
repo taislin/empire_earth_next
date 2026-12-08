@@ -76,7 +76,7 @@ pub fn tile_load(t: P, major: u32, minor: u32, file: P, players: u32) -> i32 {
             };
             if d != 0 {
                 // SAFETY: live doppelganger and tile
-                unsafe { (*(d as *mut ee_sim::units::obj_fields::EeUnitsDopFields)).mTile = t as *mut _ };
+                super::records::at_head_mut::<ee_sim::units::obj_fields::EeUnitsDopFields>(d, 0).mTile = t as *mut _;
             }
         }
     }
@@ -97,7 +97,7 @@ pub fn ee_gamecpp_tile_remove_image(tile: *mut c_void, image: *mut c_void) {
     let t = tile as P;
     if let Some(i) = images(t).iter().position(|&d| d == image as P) {
         // SAFETY: live tile
-        unsafe { (*(t as *mut ee_sim::world::Tile)).remove_doppelganger_at(i) };
+        super::records::at_head_mut::<ee_sim::world::Tile>(t, 0).remove_doppelganger_at(i);
     }
 }
 

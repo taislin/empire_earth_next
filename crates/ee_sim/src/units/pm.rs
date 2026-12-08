@@ -326,8 +326,7 @@ pub trait PmHost {
 // ---- the records, read and written in place
 
 pub(crate) fn cx_mut<'a>(u: EeUnitsPmUnit) -> &'a mut crate::world::unit_fields::EeUnitsComplexUnitFields {
-    // SAFETY: the unit's records are valid for the call (the C++ object lives across it)
-    unsafe { &mut *u.cx }
+    crate::world::unit_arrays::mut_at(u.cx as usize)
 }
 
 macro_rules! rd {
@@ -344,20 +343,19 @@ macro_rules! wr {
 /// a `bool` member read as its byte (a byte other than 0 or 1 is a C++ `true`)
 macro_rules! rb {
     ($u:expr, $f:ident) => {
-        // SAFETY: as rd!; the byte read is valid for any value
-        unsafe { *(std::ptr::addr_of!((*$u.cx).$f) as *const u8) != 0 }
+        crate::units::pm::cx_mut($u).$f
     };
 }
 pub(crate) use {rb, rd, wr};
 
 fn rts(u: EeUnitsPmUnit) -> &'static crate::world::unit_fields::EeUnitsRtsUnitFields {
-    // SAFETY: as rd!
-    unsafe { &*u.rts }
+    crate::world::view::Record::<crate::world::unit_fields::EeUnitsRtsUnitFields>::at_offset(u.rts as usize, 0).get()
 }
 
 pub(crate) fn hit_points(u: EeUnitsPmUnit) -> i64 {
-    // SAFETY: as rd!
-    unsafe { (*u.unit).mHitPoints as i64 }
+    crate::world::view::Record::<crate::world::unit_fields::EeUnitsUnitFields>::at_offset(u.unit as usize, 0)
+        .get()
+        .mHitPoints as i64
 }
 
 pub(crate) fn tile_x(u: EeUnitsPmUnit) -> i32 {
@@ -1629,10 +1627,7 @@ pub fn ee_units_pm_model(kind: i32) -> *mut std::ffi::c_void {
 /// `class` is a live unit class with a model, `unit` a live complex unit; as [`ee_units_pm_step`].
 #[cfg(not(test))]
 pub fn step_of_class(class: u64, unit: u64) {
-    // SAFETY: the caller's contract: the class's record and its model's kind
-    unsafe {
-        let kind =
-            *((*((class as usize) as *const crate::world::UnitClass)).links.mPhysicsModel.as_ptr().cast::<i32>());
-        ee_units_pm_step(kind as i32, unit as usize as *mut std::ffi::c_void)
-    }
+    let model = crate::units::rec::with_class_ref(class, |c| c.links.mPhysicsModel.raw()).unwrap_or(0);
+    let kind = *crate::world::view::Record::<i32>::at_offset(model, 0).get();
+    ee_units_pm_step(kind, unit as usize as *mut std::ffi::c_void)
 }

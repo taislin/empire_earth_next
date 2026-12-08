@@ -16,10 +16,6 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use ee_base::plat_sys::constants::{
-    PLAT_SOCKET_WAIT_READ, PLAT_SOCKET_WAIT_WRITE, PLAT_SOCK_EINPROGRESS, PLAT_SOCK_EWOULDBLOCK,
-};
-use ee_base::plat_sys::socket::imp::winsock_of;
 use socket2::{Domain, Protocol, SockAddr, SockRef, Socket as RawSocket, Type};
 use tokio::io::Interest;
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
@@ -29,6 +25,7 @@ use crate::ipaddr::Addr;
 use crate::netstats;
 use crate::runtime;
 use crate::status::*;
+use crate::status_codes::{of_io_error, WS_WSAEINPROGRESS, WS_WSAEWOULDBLOCK};
 
 /// `AsyncSocket::TCP`.
 /// cbindgen:ignore
@@ -39,10 +36,10 @@ pub const KIND_DATAGRAM: i32 = 1;
 
 /// The read mask for [`wait`].
 /// cbindgen:ignore
-pub const WAIT_READ: u32 = PLAT_SOCKET_WAIT_READ;
+pub const WAIT_READ: u32 = 0x1;
 /// The write mask for [`wait`].
 /// cbindgen:ignore
-pub const WAIT_WRITE: u32 = PLAT_SOCKET_WAIT_WRITE;
+pub const WAIT_WRITE: u32 = 0x2;
 
 fn now_seconds() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
@@ -60,24 +57,24 @@ fn is_in_progress(err: &io::Error) -> bool {
     if err.kind() == io::ErrorKind::WouldBlock {
         return true;
     }
-    let code = winsock_of(err);
-    code == PLAT_SOCK_EWOULDBLOCK || code == PLAT_SOCK_EINPROGRESS
+    let code = of_io_error(err);
+    code == WS_WSAEWOULDBLOCK || code == WS_WSAEINPROGRESS
 }
 
 fn io_error_status(err: &io::Error) -> Status {
-    let code = winsock_of(err);
-    if code == PLAT_SOCK_EWOULDBLOCK || code == PLAT_SOCK_EINPROGRESS {
+    let code = of_io_error(err);
+    if code == WS_WSAEWOULDBLOCK || code == WS_WSAEINPROGRESS {
         return WS_TIMED_OUT;
     }
     code as Status
 }
 
 fn record_status(status: &mut i32, err: &io::Error) -> Status {
-    let code = winsock_of(err);
-    if code == PLAT_SOCK_EWOULDBLOCK || code == PLAT_SOCK_EINPROGRESS {
+    let code = of_io_error(err);
+    if code == WS_WSAEWOULDBLOCK || code == WS_WSAEINPROGRESS {
         return WS_TIMED_OUT;
     }
-    *status = code as i32;
+    *status = code;
     code as Status
 }
 
@@ -412,6 +409,9 @@ impl Socket {
                     Ok(s) => s,
                     Err(e) => return self.record_error(&e),
                 };
+                if let Err(e) = ee_base::plat_sys::udp::ignore_port_unreachable(&raw) {
+                    return self.record_error(&e);
+                }
                 if let Err(e) = raw.set_broadcast(true) {
                     return self.record_error(&e);
                 }

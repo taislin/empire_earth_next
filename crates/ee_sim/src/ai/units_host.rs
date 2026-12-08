@@ -64,28 +64,27 @@ fn table(r: &EeAStarCmRecord, t: EeAStarCmTable) -> &[u64] {
 }
 
 /// The operations whose bodies are Rust (None: the C++ host's).
-///
-/// # Safety
-/// As `ee_ai_units_host`.
-pub(super) unsafe fn op(op: i32, me: *mut c_void, a: i64, b: i64, c: i64, out: *mut c_void) -> Option<i64> {
-    let _ = c;
+pub(super) fn op(op: i32, player: crate::ai::CpHandle, args: [i64; 3], out: usize) -> Option<i64> {
+    use crate::world::unit_arrays::{mut_at, ref_at};
+    let me = player.as_ptr();
+    let [a, b, _] = args;
     Some(match op {
         EE_AI_UNITS_HOST_FACTS => {
-            facts(me, a as u64, &mut *out.cast::<EeAiUnitsFacts>());
+            facts(me, a as u64, mut_at::<EeAiUnitsFacts>(out));
             0
         }
         more::EE_AI_UNITS_HOST_TUNING => {
-            tuning(me, &mut *out.cast::<EeAiUnitsTuning>());
+            tuning(me, mut_at::<EeAiUnitsTuning>(out));
             0
         }
-        more::EE_AI_UNITS_HOST_AREA_POINT => area_point(a as u64, b, &mut *out.cast::<EeAiUnitsArea>()),
+        more::EE_AI_UNITS_HOST_AREA_POINT => area_point(a as u64, b, mut_at::<EeAiUnitsArea>(out)),
         more::EE_AI_UNITS_HOST_AREA_PICK => {
-            area_pick(&mut *out.cast::<EeAiUnitsAreaPick>());
+            area_pick(mut_at::<EeAiUnitsAreaPick>(out));
             0
         }
-        more::EE_AI_UNITS_HOST_WATER_SHORE => water_shore(&mut *out.cast::<EeAiUnitsTiles>()),
+        more::EE_AI_UNITS_HOST_WATER_SHORE => water_shore(mut_at::<EeAiUnitsTiles>(out)),
         more::EE_AI_UNITS_HOST_WALL_LINE => {
-            let t = &mut *out.cast::<EeAiUnitsTiles>();
+            let t = mut_at::<EeAiUnitsTiles>(out);
             let (from, to) = ([t.from[0] as i32, t.from[1] as i32], [t.to[0] as i32, t.to[1] as i32]);
             let n = crate::units::uu_note::Note::begin(37);
             n.i(from[0].into()).i(from[1].into()).i(to[0].into()).i(to[1].into());
@@ -94,7 +93,7 @@ pub(super) unsafe fn op(op: i32, me: *mut c_void, a: i64, b: i64, c: i64, out: *
             drop(n);
             tiles_out(t, tiles.iter().map(|p| (p[0] as i32, p[1] as i32)).collect())
         }
-        more::EE_AI_UNITS_HOST_WALL_BLOCKED => i64::from(wall_blocked(me, &*out.cast::<EeAiUnitsTiles>())),
+        more::EE_AI_UNITS_HOST_WALL_BLOCKED => i64::from(wall_blocked(me, ref_at::<EeAiUnitsTiles>(out))),
         more::EE_AI_UNITS_HOST_GATE_SIDE => gate_side(me, a as i32, b as i32),
         _ => return None,
     })

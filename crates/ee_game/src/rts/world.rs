@@ -47,7 +47,7 @@ mod rust {
     /// `delete (EEMap*)map`
     pub fn map_delete(map: usize) {
         if map != 0 {
-            crate::gamecpp::h(crate::gamecpp::EeGameCpp::StDeleteMap, map, &[]);
+            crate::gamecpp::app_direct_ops::st_delete_map(map);
         }
     }
     /// `ioChecksum->AddChecksum("RTSWorld", inPlayers)`
@@ -99,8 +99,7 @@ const PLAYERS: usize = 17;
 
 /// The world's record (`RTSWorld`'s first base).
 fn f<'a, C: WorldCpp>(c: &mut C, world: usize) -> &'a mut EeRtsWorldFields {
-    // SAFETY: the C++ object's record, used before the next C++ call
-    unsafe { &mut *c.fields(world) }
+    crate::gamecpp::records::at_head_mut(c.fields(world) as usize, 0)
 }
 fn player<C: WorldCpp>(c: &mut C, world: usize, i: usize) -> usize {
     f(c, world).mPlayers[i] as usize
@@ -112,7 +111,7 @@ fn set_player_slot<C: WorldCpp>(c: &mut C, world: usize, i: usize, p: usize) {
         let _old = crate::sim_world::with_world_mut(|w| {
             if p != 0 {
                 // SAFETY: `p` was allocated as `Box<Player>` by `player_alloc::new` and ownership transfers to `World`
-                let boxed = unsafe { Box::from_raw(p as *mut ee_sim::world::player::Player) };
+                let boxed = crate::gamecpp::take_boxed::<ee_sim::world::player::Player>(p);
                 w.set_player(id, boxed)
             } else {
                 w.take_player(id)
@@ -317,10 +316,7 @@ pub(crate) mod ffi {
     use ee_base::shim::ShimFfi as Ffi;
 
     /// `RTSWorld::RTSWorld`.
-    ///
-    /// # Safety
-    /// `world` is the C++ object under construction.
-    pub unsafe fn ee_rts_world_construct(world: *mut c_void) {
+    pub fn construct_direct(world: usize) {
         let mut lock = || ee_base::ts::EeTsLock::create(&ee_base::ts::PlatHost).map(|l| Box::into_raw(l).cast());
         let mut verify = |ok: bool| {
             if !ok {
@@ -331,31 +327,22 @@ pub(crate) mod ffi {
                 );
             }
         };
-        construct(&mut Ffi, world as usize, &mut lock, &mut verify)
+        construct(&mut Ffi, world, &mut lock, &mut verify)
     }
 
     /// `RTSWorld::Clear`.
-    ///
-    /// # Safety
-    /// `world` is the live object.
-    pub unsafe fn ee_rts_world_clear(world: *mut c_void) {
-        clear(&mut Ffi, world as usize)
+    pub fn clear_direct(world: usize) {
+        clear(&mut Ffi, world)
     }
 
     /// `RTSWorld::Reset`.
-    ///
-    /// # Safety
-    /// `world` is the live object.
-    pub unsafe fn ee_rts_world_reset(world: *mut c_void) {
-        reset(&mut Ffi, world as usize)
+    pub fn reset_direct(world: usize) {
+        reset(&mut Ffi, world)
     }
 
     /// `RTSWorld::GetChecksum`.
-    ///
-    /// # Safety
-    /// `world` is the live object, `checksum` an `ESChecksum*`.
-    pub unsafe fn ee_rts_world_checksum(world: *mut c_void, checksum: *mut c_void) {
-        super::checksum(&mut Ffi, world as usize, checksum as usize)
+    pub fn checksum_direct(world: usize, checksum: usize) {
+        super::checksum(&mut Ffi, world, checksum)
     }
 
     /// `RTSWorld::FlushQueuedPlacements`.
@@ -369,19 +356,13 @@ pub(crate) mod ffi {
     }
 
     /// `RTSWorld::SetPlayer`.
-    ///
-    /// # Safety
-    /// `world` is the live object; `index` < 17.
-    pub unsafe fn ee_rts_world_set_player(world: *mut c_void, index: i32, player: *mut c_void) {
-        set_player(&mut Ffi, world as usize, index as usize, player as usize)
+    pub fn set_player_direct(world: usize, index: usize, player: usize) {
+        set_player(&mut Ffi, world, index, player)
     }
 
     /// `RTSWorld::SetNumPlayers`.
-    ///
-    /// # Safety
-    /// `world` is the live object.
-    pub unsafe fn ee_rts_world_set_num_players(world: *mut c_void, n: u32) {
-        set_num_players(&mut Ffi, world as usize, n)
+    pub fn set_num_players_direct(world: usize, n: u32) {
+        set_num_players(&mut Ffi, world, n)
     }
 }
 

@@ -76,7 +76,22 @@ pub struct EeWonLan {
     last_broadcast_time: SyncCell<i64>,
     /// the members the C++ shell held (the game's object: `LanRef::new_model`; the golden's host answers them)
     owned: Option<LanOwned>,
+    /// the chat lines shown since the last game was entered (the old GUI keeps them in its chat control only; an
+    /// outside UI reads them here: `lanview.rs`)
+    chat: std::sync::Mutex<Vec<LanChatLine>>,
 }
+
+/// One chat line the LAN game delivered: the sender's name, the text, and whether it was a whisper or a team line.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LanChatLine {
+    pub sender: String,
+    pub text: String,
+    pub whisper: bool,
+    pub team: bool,
+}
+
+/// The chat lines kept (the oldest go first).
+const CHAT_KEPT: usize = 200;
 
 /// Typed shared reference to a `LanLogic` object.
 #[derive(Clone)]
@@ -140,6 +155,7 @@ impl EeWonLan {
             last_server_ping: SyncCell::new(0),
             last_broadcast_time: SyncCell::new(0),
             owned: None,
+            chat: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -224,6 +240,7 @@ impl EeWonLan {
 
     /// Leaves the LAN game: stops certificate refresh, closes the listen, host and player sockets, clears the players.
     fn close_connections(&self) {
+        self.chat.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.get(Op::LanAuthAutoRefreshOff);
         self.next_client_id.set(0);
         self.is_captain.set(false);
@@ -516,6 +533,7 @@ impl EeWonLan {
                 self.on(Op::LanWhisperReceived, sender);
             }
         }
+        self.record_chat(sender as isize, text, flags);
         let d = ((line_flags as isize) << 32) | text.len() as isize;
         self.op(Op::LanRecvChat, sender, target, text.as_ptr() as isize, d);
     }
@@ -635,6 +653,45 @@ impl EeWonLan {
             }
             _ => {}
         }
+    }
+
+    /// Keeps a delivered line for an outside UI (`chat_lines`): the sender's name from its client.
+    fn record_chat(&self, sender: isize, text: &[u16], flags: u16) {
+        // the game's object only (a scripted host's clients are not the model's)
+        if self.owned.is_none() || crate::modelobj::of(sender).is_none() {
+            return;
+        }
+        let name = crate::lobbytext::units(crate::modelobj::get(sender, crate::modelobj::EeWonModelField::ClientName));
+        let line = LanChatLine {
+            sender: name.into_iter().filter_map(char::from_u32).collect(),
+            text: String::from_utf16_lossy(text),
+            whisper: lan::chat_route(flags) == lan::ChatRoute::Whisper,
+            team: flags & lan::CHAT_TEAM != 0,
+        };
+        let mut chat = self.chat.lock().unwrap_or_else(|e| e.into_inner());
+        if chat.len() >= CHAT_KEPT {
+            chat.remove(0);
+        }
+        chat.push(line);
+    }
+
+    /// The chat lines delivered since the last game was entered, oldest first.
+    pub(crate) fn chat_lines(&self) -> Vec<LanChatLine> {
+        self.chat.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The held members (None: a test's object, whose host answers them).
+    pub(crate) fn owned(&self) -> Option<&LanOwned> {
+        self.owned.as_ref()
+    }
+
+    /// Sends a typed line (`team`: to the sender's team) as the chat control's Enter did; false when not in a game.
+    pub(crate) fn send_chat_line(&self, text: &[u16], team: bool) -> bool {
+        if !self.is_connected() || text.is_empty() {
+            return false;
+        }
+        self.send_chat(text, if team { lan::CHAT_TEAM } else { 0 }, 0);
+        true
     }
 
     /// Sends a chat request (text, flags, whisper target) to the host.

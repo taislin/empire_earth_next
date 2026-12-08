@@ -53,11 +53,8 @@ struct SeaxScratch {
     rect: GeRectangle,
 }
 
-unsafe fn parse_c_atoi(ptr: *const core::ffi::c_char) -> i32 {
-    if ptr.is_null() {
-        return 0;
-    }
-    let bytes = core::ffi::CStr::from_ptr(ptr).to_bytes();
+fn parse_c_atoi(ptr: *const core::ffi::c_char) -> i32 {
+    let bytes = crate::gamecpp::cstr_bytes(ptr);
     let mut idx = 0;
     while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
         idx += 1;
@@ -87,7 +84,7 @@ thread_local! {
     static SEAX: RefCell<SeaxScratch> = RefCell::new(SeaxScratch::default());
 }
 
-unsafe fn sep_unit(id: i32) -> usize {
+fn sep_unit(id: i32) -> usize {
     crate::rts::units::ee_rts_unit_resolve(id as u32) as usize
 }
 
@@ -145,11 +142,7 @@ pub unsafe fn seax(op: u32, p: *mut c_void, q: *mut c_void, t: *mut f32, i: *mut
             0
         }
         x if x == EE_SCREENS_SEAX_SEW + EE_SCREENS_SEW_OP_INFLUENCE => {
-            crate::gamecpp::h(
-                crate::gamecpp::O::WCreateInfluenceTable,
-                rec::g_world(),
-                &[rec::g_rts().mMap as usize as i64],
-            );
+            crate::gamecpp::app_direct_ops::w_create_influence_table(rec::g_world(), rec::g_rts().mMap as usize);
             0
         }
         x if x == EE_SCREENS_SEAX_SEW + EE_SCREENS_SEW_OP_LOAD_MEDIA => {
@@ -256,10 +249,9 @@ pub unsafe fn seax(op: u32, p: *mut c_void, q: *mut c_void, t: *mut f32, i: *mut
         EE_SCREENS_SEAX_NEW_SCENARIO_MANAGER => {
             let wf = rec::g_fields();
             let old = wf.mScenarioManager as P;
-            wf.mScenarioManager =
-                (crate::gamecpp::h(crate::gamecpp::O::StNewScenarioManager, 0, &[]) as usize as *mut c_void).cast();
+            wf.mScenarioManager = (crate::gamecpp::new_scenario_manager() as *mut c_void).cast();
             if old != 0 {
-                crate::gamecpp::h(crate::gamecpp::O::StDeleteScenario, old, &[]);
+                crate::gamecpp::app_direct_ops::st_delete_scenario(old);
             }
             0
         }
@@ -267,14 +259,14 @@ pub unsafe fn seax(op: u32, p: *mut c_void, q: *mut c_void, t: *mut f32, i: *mut
             let wf = rec::g_fields();
             let old = wf.mEnvironmentManager as P;
             wf.mEnvironmentManager =
-                (crate::gamecpp::h(crate::gamecpp::O::StNewEnvironmentManager, 0, &[]) as usize as *mut c_void).cast();
+                (crate::gamecpp::app_direct_ops::st_new_environment_manager() as *mut c_void).cast();
             if old != 0 {
-                crate::gamecpp::h(crate::gamecpp::O::StDeleteEnvironment, old, &[]);
+                crate::gamecpp::delete_environment(old);
             }
             0
         }
         EE_SCREENS_SEAX_MAP_SET => {
-            crate::gamecpp::h(crate::gamecpp::O::WSetMap, rec::g_world(), &[p as usize as i64]);
+            crate::gamecpp::world_set_map(rec::g_world(), p as usize);
             0
         }
         x if x == EE_SCREENS_SEAX_SEU + EE_SCREENS_SEU_MESSAGE_TYPE => crate::lle::nemsg::message_type(p as P) as isize,
@@ -369,8 +361,7 @@ pub unsafe fn seax(op: u32, p: *mut c_void, q: *mut c_void, t: *mut f32, i: *mut
             0
         }
         EE_SCREENS_SEAX_OPTIONS_DIMENSIONS => {
-            let (mut w, mut h) = (0 as i32, 0 as i32);
-            crate::gamecpp::options::ee_gamecpp_options_map_dimensions(p, &mut w, &mut h);
+            let (w, h) = crate::gamecpp::options::ee_gamecpp_options_map_dimensions(p);
             SEAX.with(|s| {
                 let mut b = s.borrow_mut();
                 b.longs[0] = w;
@@ -468,7 +459,7 @@ pub unsafe fn seax(op: u32, p: *mut c_void, q: *mut c_void, t: *mut f32, i: *mut
             0
         }
         EE_SCREENS_SEAX_PLAYER_ADD_PENDING => {
-            crate::gamecpp::h(crate::gamecpp::O::PlAddPendingUnits, p as usize, &[0, 1]);
+            crate::gamecpp::app_direct_ops::pl_add_pending_units(p as usize, false, true);
             0
         }
         EE_SCREENS_SEAX_COMPLEX_LOCATION => {

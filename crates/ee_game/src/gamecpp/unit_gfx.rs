@@ -6,10 +6,8 @@
 use std::ffi::c_void;
 
 use ee_base::math::types::{Ge3DPoint, GeBoundingBox, GeTransformation};
-use ee_render::ge::cppobj;
-use ee_render::ge::modobj::{ee_ge_mod_get, ee_ge_mod_ptr, EeGeModPtr, EeGeModVal, EeGeModel};
+use ee_render::ge::modobj::{EeGeModPtr, EeGeModVal};
 use ee_render::gfx::effect_reads::layout as gfx;
-use ee_render::gfx::tags::ee_gfx_tags_find;
 
 use super::records::at_head_mut;
 use super::P;
@@ -57,7 +55,7 @@ pub fn ee_units_gobj_find_tags(gobj: u64, part: u8, tag_type: i32) -> u64 {
     let tags = *at_head_mut::<*const ee_render::gfx::tags::EeGfxGraphicTags>(gobj as P, gfx().gobj_tags as usize);
     let model = core::ptr::with_exposed_provenance_mut(ee_units_gobj_model(gobj, part as usize) as usize);
     // SAFETY: live `EeGfxGraphicTags` and `GEModel`
-    unsafe { ee_gfx_tags_find(tags, model, tag_type) as usize as u64 }
+    super::tags_find(tags, model, tag_type)
 }
 
 /// Reads an opaque `EeGfxTagList*` (op 0: len, op 1: point ptr at `index`) or `EeGfxTagPoint*` (op 2: `(mModel, mIndex)`).
@@ -95,81 +93,59 @@ pub fn ee_units_gobj_vec_len(gobj: u64, which: i32) -> usize {
     if v.first.is_null() {
         0
     } else {
-        // SAFETY: MSVC std::vector<T*> layout {first, last, end}
-        unsafe { v.last.offset_from(v.first) as usize }
+        (v.last as usize - v.first as usize) / core::mem::size_of::<*mut c_void>()
     }
 }
 
 /// `EEGraphicObject::mTurretParts[idx]` position and/or transformation.
 pub fn ee_units_gobj_turret_part(gobj: u64, idx: usize, pos: Option<&mut [f32; 3]>, xform: Option<&mut [[f32; 4]; 4]>) {
-    // SAFETY: live turret part vector and element
-    unsafe {
-        let v = &*((gobj as usize + gfx().gobj_turret_parts as usize) as *const StdVec<*mut EeTurretPart>);
-        let part = &**v.first.add(idx);
-        if let Some(pos) = pos {
-            *pos = part.position;
-        }
-        if let Some(xform) = xform {
-            *xform = part.transformation;
-        }
+    let v = at_head_mut::<StdVec<*mut EeTurretPart>>(gobj as P, gfx().gobj_turret_parts as usize);
+    let elem = *at_head_mut::<P>(v.first as P, idx * core::mem::size_of::<*mut EeTurretPart>());
+    let part = at_head_mut::<EeTurretPart>(elem, 0);
+    if let Some(pos) = pos {
+        *pos = part.position;
+    }
+    if let Some(xform) = xform {
+        *xform = part.transformation;
     }
 }
 
 /// `GEModel::GetBoundingBox(frame).GetTopRightBack()`.
 pub fn ee_units_gemod_box_top(model: u64, frame: u32) -> [f32; 3] {
-    // SAFETY: live GEModel and its bounding boxes
-    unsafe {
-        let r = cppobj::counted::<EeGeModel>(model as usize);
-        let boxes = ee_ge_mod_ptr(r, EeGeModPtr::BoundingBoxes) as *const GeBoundingBox;
-        let top = (*boxes.add(frame as usize)).top_right_back;
-        [top.x, top.y, top.z]
-    }
+    let boxes = super::mod_ptr(model as usize, EeGeModPtr::BoundingBoxes) as P;
+    let top =
+        at_head_mut::<GeBoundingBox>(boxes, frame as usize * core::mem::size_of::<GeBoundingBox>()).top_right_back;
+    [top.x, top.y, top.z]
 }
 
 /// `GEModel::GetBoundingBox(frame).Transform(t).GetTopRightBack().GetZ()`.
 pub fn ee_units_gemod_box_transform_top_z(model: u64, frame: u32, t: &[[f32; 4]; 4]) -> f32 {
-    // SAFETY: live GEModel and its bounding boxes
-    unsafe {
-        let r = cppobj::counted::<EeGeModel>(model as usize);
-        let boxes = ee_ge_mod_ptr(r, EeGeModPtr::BoundingBoxes) as *const GeBoundingBox;
-        let b = &*boxes.add(frame as usize);
-        b.transform(&GeTransformation { m: *t }).top_right_back.z
-    }
+    let boxes = super::mod_ptr(model as usize, EeGeModPtr::BoundingBoxes) as P;
+    let b = at_head_mut::<GeBoundingBox>(boxes, frame as usize * core::mem::size_of::<GeBoundingBox>());
+    b.transform(&GeTransformation { m: *t }).top_right_back.z
 }
 
 /// `GEModel::GetInternalTransform(frame)`.
 pub fn ee_units_gemod_internal_transform(model: u64, frame: u32) -> [[f32; 4]; 4] {
-    // SAFETY: live GEModel and its internal transforms
-    unsafe {
-        let r = cppobj::counted::<EeGeModel>(model as usize);
-        let xs = ee_ge_mod_ptr(r, EeGeModPtr::InternalTransforms) as *const [[f32; 4]; 4];
-        *xs.add(frame as usize)
-    }
-}
-
-fn mod_get(model: u64, val: EeGeModVal) -> isize {
-    // SAFETY: live GEModel
-    unsafe { ee_ge_mod_get(cppobj::counted::<EeGeModel>(model as usize), val) }
+    let xs = super::mod_ptr(model as usize, EeGeModPtr::InternalTransforms) as P;
+    *at_head_mut::<[[f32; 4]; 4]>(xs, frame as usize * core::mem::size_of::<[[f32; 4]; 4]>())
 }
 
 /// `GEModel::GetParentModel()`.
 pub fn ee_units_gemod_parent(model: u64) -> u64 {
-    mod_get(model, EeGeModVal::Parent) as u64
+    super::mod_get(model as usize, EeGeModVal::Parent) as u64
 }
 
 /// `GEModel::GetFrameCount()`.
 pub fn ee_units_gemod_frame_count(model: u64) -> u32 {
-    mod_get(model, EeGeModVal::FrameCount) as u32
+    super::mod_get(model as usize, EeGeModVal::FrameCount) as u32
 }
 
 /// `GEModel::GetTagPoint(idx, frame)`.
 pub fn ee_units_gemod_tag_point(model: u64, idx_frame: [u32; 2]) -> [f32; 3] {
     let [idx, frame] = idx_frame;
-    // SAFETY: live GEModel and its frame tag points
-    unsafe {
-        let r = cppobj::counted::<EeGeModel>(model as usize);
-        let frames = ee_ge_mod_ptr(r, EeGeModPtr::FrameTagPoints) as *const *const Ge3DPoint;
-        let pt = *(*frames.add(frame as usize)).add(idx as usize);
-        [pt.x, pt.y, pt.z]
-    }
+    let frames = super::mod_ptr(model as usize, EeGeModPtr::FrameTagPoints) as P;
+    let frame_pts = *at_head_mut::<P>(frames, frame as usize * core::mem::size_of::<P>());
+    let pt = *at_head_mut::<Ge3DPoint>(frame_pts, idx as usize * core::mem::size_of::<Ge3DPoint>());
+    [pt.x, pt.y, pt.z]
 }

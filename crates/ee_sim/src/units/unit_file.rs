@@ -20,7 +20,7 @@ struct Context {
     file: *mut c_void,
     major: u32,
     minor: u32,
-    spare: *mut crate::units::goals::EeUnitsGoalQueue,
+    spare: Option<crate::units::goals::EeUnitsGoalQueue>,
 }
 
 thread_local! {
@@ -48,8 +48,8 @@ pub unsafe fn ee_units_unit_file(
 ) -> i32 {
     let u = unit as usize as u64;
     let is_complex = depth >= 2;
-    let spare = if load && is_complex { crate::units::goals::ee_units_gq_new(u) } else { std::ptr::null_mut() };
-    let ctx = Context { unit: u, file, major, minor, spare };
+    let spare = (load && is_complex).then(|| crate::units::goals::EeUnitsGoalQueue { unit: u, ..Default::default() });
+    let mut ctx = Context { unit: u, file, major, minor, spare };
     let input = EeUnitsUnitSaveIn {
         major: major as u32,
         minor: minor as u32,
@@ -64,23 +64,22 @@ pub unsafe fn ee_units_unit_file(
                 io,
             );
         }
-        statement(&ctx, op, index, io)
+        statement(&mut ctx, op, index, io)
     };
     let r = if load {
         ee_units_unit_load(&mut op_fn, u, depth, &input)
     } else {
         ee_units_unit_save(&mut op_fn, u, depth, &input)
     };
-    if !spare.is_null() {
-        // SAFETY: the queue made above
-        unsafe { crate::units::goals::ee_units_gq_free(spare) };
+    if let Some(mut spare) = ctx.spare {
+        spare.clear_owned(&mut crate::units::goals::Goals);
     }
     r as i32
 }
 
 /// One statement of [`operation`] (its switch).
 #[allow(clippy::unnecessary_cast)] // c_long/c_ulong are 32-bit on Windows, 64-bit on LP64
-fn statement(ctx: &Context, op: i32, index: u32, io: &mut EeUnitsUnitSaveIo) -> i32 {
+fn statement(ctx: &mut Context, op: i32, index: u32, io: &mut EeUnitsUnitSaveIo) -> i32 {
     let file = ctx.file;
     let mut f = CppFile(file);
     let unit = ctx.unit;
@@ -94,27 +93,27 @@ fn statement(ctx: &Context, op: i32, index: u32, io: &mut EeUnitsUnitSaveIo) -> 
         let r: i32 = match op {
             EE_UNITS_UNIT_SAVE_PART => match index {
                 EE_UNITS_UNIT_SAVE_PART_PROJECTILE_START => {
-                    (crate::host::game().ee_ge_3d_point_save)(&(*cx).mProjectileStart, file)
+                    ee_data::value_codecs::point_3d_save(&(*cx).mProjectileStart, CppFile(file))
                 }
                 EE_UNITS_UNIT_SAVE_PART_LOCATION => {
-                    (crate::host::game().ee_ge_t_save)(&*location.cast::<GeTransformation>(), file)
+                    ee_data::value_codecs::transform_save(&*location.cast::<GeTransformation>(), CppFile(file))
                 }
                 EE_UNITS_UNIT_SAVE_PART_ANGULAR_VELOCITY => {
-                    (crate::host::game().ee_ge_orientation_save)(&(*cx).mAngularVelocity, file)
+                    ee_data::value_codecs::orientation_save(&(*cx).mAngularVelocity, CppFile(file))
                 }
                 EE_UNITS_UNIT_SAVE_PART_ORIENTATION => {
-                    (crate::host::game().ee_ge_orientation_save)(&(*cx).mOrientation, file)
+                    ee_data::value_codecs::orientation_save(&(*cx).mOrientation, CppFile(file))
                 }
                 EE_UNITS_UNIT_SAVE_PART_U0DC => {
                     ee_base::math::u2d::ee_u2d_point_io(file, (&raw mut (*cx).mU0DC).cast(), true, true)
                 }
                 EE_UNITS_UNIT_SAVE_PART_COLOR => {
                     let c = (*cx).mColor;
-                    (crate::host::game().ee_ge_color_save)(&[c.red, c.green, c.blue], file)
+                    ee_data::value_codecs::color_save(&[c.red, c.green, c.blue], CppFile(file))
                 }
                 EE_UNITS_UNIT_SAVE_PART_FIRE_EFFECT => f.write_u32((*cx).mFireEffect.mValue) as i32,
                 EE_UNITS_UNIT_SAVE_PART_LAST_MAP_POSITION => {
-                    (crate::host::game().ee_ge_3d_point_save)(&(*cx).mLastMapPosition, file)
+                    ee_data::value_codecs::point_3d_save(&(*cx).mLastMapPosition, CppFile(file))
                 }
                 _ => 0,
             },
@@ -126,7 +125,7 @@ fn statement(ctx: &Context, op: i32, index: u32, io: &mut EeUnitsUnitSaveIo) -> 
             EE_UNITS_DOPS_WAYPOINT_SAVE_LOCATION => {
                 let w = &(&*waypoints)[index as usize];
                 let pt = ee_base::math::types::Ge3DPoint { x: w.location[0], y: w.location[1], z: w.location[2] };
-                (crate::host::game().ee_ge_3d_point_save)(&pt, file)
+                ee_data::value_codecs::point_3d_save(&pt, CppFile(file))
             }
             EE_UNITS_DOPS_WAYPOINT_DISTANCE => {
                 io.f = (&*waypoints)[index as usize].distance;
@@ -167,7 +166,7 @@ fn statement(ctx: &Context, op: i32, index: u32, io: &mut EeUnitsUnitSaveIo) -> 
             EE_UNITS_DOPS_HERD_HAS_UNIT => 0,
             EE_UNITS_DOPS_LOCATION_LOAD => {
                 let mut t = LOCATION.get();
-                let r = (crate::host::game().ee_ge_t_load)(&mut t, file);
+                let r = ee_data::value_codecs::transform_load(&mut t, CppFile(file));
                 LOCATION.set(t);
                 r
             }
@@ -212,7 +211,7 @@ fn statement(ctx: &Context, op: i32, index: u32, io: &mut EeUnitsUnitSaveIo) -> 
             EE_UNITS_DOPS_WAYPOINT_LOAD_LOCATION => {
                 let mut w = WAYPOINT.get();
                 let mut pt = ee_base::math::types::Ge3DPoint { x: w.location[0], y: w.location[1], z: w.location[2] };
-                let r = (crate::host::game().ee_ge_3d_point_load)(&mut pt, file);
+                let r = ee_data::value_codecs::point_3d_load(&mut pt, CppFile(file));
                 w.location = [pt.x, pt.y, pt.z];
                 WAYPOINT.set(w);
                 r
@@ -231,11 +230,12 @@ fn statement(ctx: &Context, op: i32, index: u32, io: &mut EeUnitsUnitSaveIo) -> 
                 0
             }
             EE_UNITS_DOPS_GOAL_QUEUE_LOAD => {
-                let q = crate::units::goals::unit_queues(unit)[index as usize];
+                let q = &mut *crate::units::goals::unit_queues(unit)[index as usize];
                 crate::units::goals::ee_units_gq_load_file(q, file, ctx.major, ctx.minor)
             }
             EE_UNITS_DOPS_SPARE_QUEUE_LOAD => {
-                crate::units::goals::ee_units_gq_load_file(ctx.spare, file, ctx.major, ctx.minor)
+                let q = ctx.spare.as_mut().expect("spare goal queue for complex load");
+                crate::units::goals::ee_units_gq_load_file(q, file, ctx.major, ctx.minor)
             }
             EE_UNITS_DOPS_READ_CONVERSION_EFFECT => f.read_u32(&mut (*cx).mConversionEffect.mValue) as i32,
             EE_UNITS_DOPS_READ_HEAL_EFFECT => f.read_u32(&mut (*cx).mHealEffect.mValue) as i32,
@@ -243,20 +243,20 @@ fn statement(ctx: &Context, op: i32, index: u32, io: &mut EeUnitsUnitSaveIo) -> 
             EE_UNITS_UNIT_LOAD_TURRET_ANGLE => f.read_f32(&mut (&mut (*cx).mTurretAngles)[index as usize]) as i32,
             EE_UNITS_UNIT_LOAD_PART => match index {
                 EE_UNITS_UNIT_LOAD_PART_PROJECTILE_START => {
-                    (crate::host::game().ee_ge_3d_point_load)(&mut (*cx).mProjectileStart, file)
+                    ee_data::value_codecs::point_3d_load(&mut (*cx).mProjectileStart, CppFile(file))
                 }
                 EE_UNITS_UNIT_LOAD_PART_ANGULAR_VELOCITY => {
-                    (crate::host::game().ee_ge_orientation_load)(&mut (*cx).mAngularVelocity, file)
+                    ee_data::value_codecs::orientation_load(&mut (*cx).mAngularVelocity, CppFile(file))
                 }
                 EE_UNITS_UNIT_LOAD_PART_ORIENTATION => {
-                    (crate::host::game().ee_ge_orientation_load)(&mut (*cx).mOrientation, file)
+                    ee_data::value_codecs::orientation_load(&mut (*cx).mOrientation, CppFile(file))
                 }
                 EE_UNITS_UNIT_LOAD_PART_U0DC => {
                     ee_base::math::u2d::ee_u2d_point_io(file, (&raw mut (*cx).mU0DC).cast(), true, false)
                 }
                 EE_UNITS_UNIT_LOAD_PART_COLOR => {
                     let mut rgb = [(*cx).mColor.red, (*cx).mColor.green, (*cx).mColor.blue];
-                    let r = (crate::host::game().ee_ge_color_load)(&mut rgb, file);
+                    let r = ee_data::value_codecs::color_load(&mut rgb, CppFile(file));
                     (*cx).mColor.red = rgb[0];
                     (*cx).mColor.green = rgb[1];
                     (*cx).mColor.blue = rgb[2];
@@ -264,7 +264,7 @@ fn statement(ctx: &Context, op: i32, index: u32, io: &mut EeUnitsUnitSaveIo) -> 
                 }
                 EE_UNITS_UNIT_LOAD_PART_FIRE_EFFECT => f.read_u32(&mut (*cx).mFireEffect.mValue) as i32,
                 EE_UNITS_UNIT_LOAD_PART_LAST_MAP_POSITION => {
-                    (crate::host::game().ee_ge_3d_point_load)(&mut (*cx).mLastMapPosition, file)
+                    ee_data::value_codecs::point_3d_load(&mut (*cx).mLastMapPosition, CppFile(file))
                 }
                 EE_UNITS_UNIT_LOAD_PART_CONTACT_X => f.read_f32(&mut (*cx).mInitialContactLocation.x) as i32,
                 EE_UNITS_UNIT_LOAD_PART_CONTACT_Y => f.read_f32(&mut (*cx).mInitialContactLocation.y) as i32,

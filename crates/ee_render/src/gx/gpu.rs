@@ -1272,48 +1272,6 @@ mod tests {
         device::destroy_device(&mut gx, &mut dev);
     }
 
-    /// Directional light from the camera on a material-lit quad (ported from `tools/gx_test`).
-    #[test]
-    fn device_directional_lit_quad_uses_material_diffuse() {
-        let _device = device_lock();
-        let Some(mut gx) = try_start() else { return };
-        let dd = DirectDraw::new(&DisplayInfo::default());
-        let id = target(&mut gx, &dd, 64, 64);
-
-        let mut dev = directdraw::create_device(&mut gx, id);
-        dev.set_transform(GXTS_WORLD, &GxMatrix::identity());
-        dev.set_transform(GXTS_VIEW, &GxMatrix::identity());
-        dev.set_transform(GXTS_PROJECTION, &pixel_projection(64.0, 64.0));
-        dev.set_render_state(GXRS_LIGHTING as u32, 1);
-        dev.set_render_state(GXRS_COLORVERTEX as u32, 0);
-        dev.set_render_state(GXRS_DIFFUSEMATERIALSOURCE as u32, u64::from(GXMCS_MATERIAL));
-        dev.set_render_state(GXRS_ZENABLE as u32, 0);
-        dev.set_render_state(GXRS_CULLMODE as u32, 1); // GXCULL_NONE
-        dev.set_stage_state(0, GXTSS_COLOROP as u32, u64::from(GXTOP_DISABLE));
-        dev.material.diffuse = GxColorValue { r: 1.0, g: 0.5, b: 0.0, a: 1.0 };
-        dev.lights[0] = GxLight {
-            dltType: 3, // GXLIGHT_DIRECTIONAL
-            dcvDiffuse: GxColorValue { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
-            dvDirection: GxVector { x: 0.0, y: 0.0, z: 1.0 },
-            ..Default::default()
-        };
-        dev.light_on[0] = true;
-
-        let mut vb = device::VertexBuffer::new(GXFVF_XYZ | GXFVF_NORMAL | GXFVF_DIFFUSE | GXFVF_TEX1, 4);
-        let q = [[10.0f32, 10.0], [30.0, 10.0], [10.0, 30.0], [30.0, 30.0]];
-        for (i, xy) in q.iter().enumerate() {
-            write_std_vertex(&mut vb, i as u8, [xy[0], xy[1], 0.5], [0.0, 0.0, -1.0], 0xffff_ffff, [0.0, 0.0]);
-        }
-        let indices = [0u16, 1, 2, 2, 1, 3];
-        assert_eq!(device::draw(&mut gx, &mut dev, GXPT_TRIANGLELIST, Some(&vb), 0, 4, Some(&indices)), GX_OK);
-        gx.submit();
-
-        let pixels = lock_read(&mut gx, id);
-        let lit = pixels[20 * 64 + 20] & 0x00ff_ffff;
-        assert!(near_rgb(lit, 0xff8000, 2), "lit quad got {:06x}", lit);
-        device::destroy_device(&mut gx, &mut dev);
-    }
-
     /// Depth buffer keeps the near quad when a far quad is drawn after it (ported from `tools/gx_test`).
     #[test]
     fn device_depth_test_keeps_near_quad() {

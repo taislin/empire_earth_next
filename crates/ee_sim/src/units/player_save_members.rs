@@ -21,7 +21,6 @@ use crate::units::rts_player_save::{
     EE_UNITS_RTS_PLAYER_SAVE_NAME_LOAD, EE_UNITS_RTS_PLAYER_SAVE_NAME_SAVE, EE_UNITS_RTS_PLAYER_SAVE_SAVE_UNITS,
     EE_UNITS_RTS_PLAYER_SAVE_SHADE,
 };
-use crate::world::player::Player;
 
 /// cbindgen:ignore
 mod game_calls {
@@ -47,23 +46,26 @@ pub fn ee_units_statistics_file(
     save: bool,
 ) -> i32 {
     let f = file.as_ptr();
-    // SAFETY: `s.mStats` is owned by `s`; `file` is an open `FSFile`.
-    unsafe {
-        let mut cpp_file = ee_base::fs::CppFile(f);
-        let r = if save {
-            s.mName.with_record(|rec| ee_base::ustring::uwstring_save(rec, &mut cpp_file)).unwrap_or(0)
-        } else {
-            s.mName.with_record_mut(|rec| ee_base::ustring::uwstring_load(rec, &mut cpp_file)).unwrap_or(0)
-        };
-        if r != 0 {
-            r
-        } else if save {
-            crate::units::player_stats::save(&*s.mStats.as_ptr(), s.mEndTime, |op, io| file_primitive(file, op, 0, io))
-        } else {
-            crate::units::player_stats::load(&mut *s.mStats.as_ptr(), &mut s.mEndTime, |op, io| {
-                file_primitive(file, op, 0, io)
-            })
-        }
+    let mut cpp_file = ee_base::fs::CppFile(f);
+    let r = if save {
+        s.mName.with_record(|rec| ee_base::ustring::uwstring_save(rec, &mut cpp_file)).unwrap_or(0)
+    } else {
+        s.mName.with_record_mut(|rec| ee_base::ustring::uwstring_load(rec, &mut cpp_file)).unwrap_or(0)
+    };
+    if r != 0 {
+        r
+    } else if save {
+        crate::units::player_stats::save(
+            crate::world::unit_arrays::ref_at(s.mStats.as_ptr() as usize),
+            s.mEndTime,
+            |op, io| file_primitive(file, op, 0, io),
+        )
+    } else {
+        crate::units::player_stats::load(
+            crate::world::unit_arrays::mut_at(s.mStats.as_ptr() as usize),
+            &mut s.mEndTime,
+            |op, io| file_primitive(file, op, 0, io),
+        )
     }
 }
 
@@ -90,26 +92,17 @@ pub fn answer(
             | EE_UNITS_PLAYER_SAVE_CIVFILE_SAVE
             | EE_UNITS_PLAYER_SAVE_EVENTS_SAVE
     );
-    // SAFETY (every arm): `p` is the live player being loaded or saved; the members are the live player's
-    unsafe {
-        let pl = &mut *(p as usize as *mut Player);
+    crate::units::player::with_player_mut(p, |pl| {
         Some(match op {
             // the statistics' result is not checked (the original's `mSavedGroups.Load(...)` statement)
             EE_UNITS_PLAYER_SAVE_SAVED_GROUPS_LOAD | EE_UNITS_PLAYER_SAVE_SAVED_GROUPS_SAVE => {
                 ee_units_statistics_file(&mut pl.statistics, crate::units::player_save::SaveCtx::from_ptr(f), save);
                 0
             }
-            EE_UNITS_PLAYER_SAVE_AIR_LOAD => crate::units::atc_save::ee_units_atc_load(
-                &mut *pl.objects.mAirTraffic[index as usize].as_ptr(),
-                f,
-                file_primitive,
-            ),
-            EE_UNITS_PLAYER_SAVE_AIR_SAVE => crate::units::atc_save::ee_units_atc_save(
-                &*pl.objects.mAirTraffic[index as usize].as_ptr(),
-                f,
-                file_primitive,
-                unit_id,
-            ),
+            EE_UNITS_PLAYER_SAVE_AIR_LOAD => crate::units::atc::AtcRef(pl.objects.mAirTraffic[index as usize].as_ptr())
+                .with(|atc| crate::units::atc_save::ee_units_atc_load(atc, f, file_primitive)),
+            EE_UNITS_PLAYER_SAVE_AIR_SAVE => crate::units::atc::AtcRef(pl.objects.mAirTraffic[index as usize].as_ptr())
+                .with(|atc| crate::units::atc_save::ee_units_atc_save(atc, f, file_primitive, unit_id)),
             EE_UNITS_PLAYER_SAVE_ACTIVE_LOAD | EE_UNITS_PLAYER_SAVE_ACTIVE_SAVE => {
                 crate::units::group_host::ee_units_group_file(pl.objects.mActiveGroup.cast(), save, f, file_primitive)
             }
@@ -172,7 +165,8 @@ pub fn answer(
             }
             _ => return None,
         })
-    }
+    })
+    .flatten()
 }
 
 /// The answer of `RTSPlayer::Load`'s or `Save`'s part `op` (rts_player_save.rs) of player `p` over `file` (None: a
@@ -182,13 +176,17 @@ pub fn answer(
 /// `p` is the live player being loaded or saved; `file` its saved game's open file.
 pub fn rts_answer(op: i32, p: u64, io: &mut EeUnitsPlayerSaveIo, file: SaveFile) -> Option<i32> {
     let (f, pv) = (file.file as *mut c_void, p as usize as *mut c_void);
-    // SAFETY (every arm): the caller's contract; the members are the live player's
-    unsafe {
-        let pl = &mut *(p as usize as *mut Player);
+    if op == EE_UNITS_RTS_PLAYER_SAVE_ADD_PENDING {
+        crate::units::group_host::with_lists(p, |lists| {
+            (crate::host::game().ee_rts_eeplayer_add_pending_units)(pv, lists, true, false);
+        });
+        return Some(0);
+    }
+    crate::units::player::with_player_mut(p, |pl| {
         Some(match op {
             EE_UNITS_RTS_PLAYER_SAVE_COLOR_LOAD => {
                 let mut rgb = [pl.objects.mColor.red, pl.objects.mColor.green, pl.objects.mColor.blue];
-                let r = (crate::host::game().ee_ge_color_load)(&mut rgb, f);
+                let r = ee_data::value_codecs::color_load(&mut rgb, ee_base::fs::CppFile(f));
                 pl.objects.mColor.red = rgb[0];
                 pl.objects.mColor.green = rgb[1];
                 pl.objects.mColor.blue = rgb[2];
@@ -196,7 +194,7 @@ pub fn rts_answer(op: i32, p: u64, io: &mut EeUnitsPlayerSaveIo, file: SaveFile)
             }
             EE_UNITS_RTS_PLAYER_SAVE_COLOR_SAVE => {
                 let rgb = [pl.objects.mColor.red, pl.objects.mColor.green, pl.objects.mColor.blue];
-                (crate::host::game().ee_ge_color_save)(&rgb, f)
+                ee_data::value_codecs::color_save(&rgb, ee_base::fs::CppFile(f))
             }
             EE_UNITS_RTS_PLAYER_SAVE_SHADE => {
                 let c = pl.objects.mColor;
@@ -215,15 +213,6 @@ pub fn rts_answer(op: i32, p: u64, io: &mut EeUnitsPlayerSaveIo, file: SaveFile)
                 .mName
                 .with_record(|rec| ee_base::ustring::uwstring_save(rec, &mut ee_base::fs::CppFile(f)))
                 .unwrap_or(0),
-            EE_UNITS_RTS_PLAYER_SAVE_ADD_PENDING => {
-                (crate::host::game().ee_rts_eeplayer_add_pending_units)(
-                    pv,
-                    &mut *pl.objects.mGroupLists.as_ptr(),
-                    true,
-                    false,
-                );
-                0
-            }
             #[allow(clippy::unnecessary_cast)]
             EE_UNITS_RTS_PLAYER_SAVE_SAVE_UNITS => {
                 (crate::host::game().ee_rts_player_save_units)(pv, file.major as u32, file.minor as u32, f) as i32
@@ -235,5 +224,6 @@ pub fn rts_answer(op: i32, p: u64, io: &mut EeUnitsPlayerSaveIo, file: SaveFile)
                 io,
             ),
         })
-    }
+    })
+    .flatten()
 }

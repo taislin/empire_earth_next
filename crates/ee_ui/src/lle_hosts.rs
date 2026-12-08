@@ -1109,10 +1109,10 @@ mod own {
         /// The wheel's scroll step: -1 rolled forward, 1 back, 0 still.
         wheel_amount => |a, b, f| crate::managerobj::ee_ui_manager_wheel_scroll_amount(
             input::ee_input_entity_normalized_value(key(EeUiKey::MouseWheel) as *const _)) as isize;
-        /// `PlatClipboardSetText(a)` (the edit box's copy and cut).
+        /// The platform's clipboard set to the text `a` (the edit box's copy and cut).
         clipboard_set => |a, b, f| {
-            use ee_base::plat_sdl::exports::PlatClipboardSetText;
-            PlatClipboardSetText(a as *const core::ffi::c_char);
+            let text = core::ffi::CStr::from_ptr(a as *const core::ffi::c_char).to_bytes();
+            ee_base::plat_sdl::exports::set_clipboard_text(&String::from_utf8_lossy(text));
             0
         };
         /// `a->SetFont(b)`.

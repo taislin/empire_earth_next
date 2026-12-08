@@ -138,13 +138,7 @@ fn empty_log_displays_empty_message() {
 // ---- Level 3: Pixels
 
 fn check(ui: &mut Simulator<'_, Message, Theme, Cpu>, name: &str) -> String {
-    let path = format!("{}/snapshots/{name}", env!("CARGO_MANIFEST_DIR"));
-    let snapshot = ui.snapshot(&Theme::Dark).expect("a snapshot");
-    assert!(
-        snapshot.matches_hash(&path).expect("the golden"),
-        "{name}: the pixels changed (snapshots/{name}-tiny-skia.sha256)"
-    );
-    std::fs::read_to_string(format!("{path}-tiny-skia.sha256")).expect("the golden")
+    crate::iced_ui::golden::check(ui, name)
 }
 
 #[test]
@@ -161,4 +155,20 @@ fn pixels_populated_and_empty() {
         check(&mut ui, "chat_log_empty")
     };
     assert_ne!(populated, empty);
+}
+
+#[test]
+fn close_event_matches_toolkit_event_for_control() {
+    use crate::screens::chat::is_chat_event;
+    use crate::screens::factories::control_event_for;
+    let mut s = ChatLogDialog::new(Assets::synthetic(), texts_with_messages());
+    let ev = s.update(Message::Close).expect("close event");
+    assert_eq!(ev, control_event_for(213, true, false));
+    assert!(is_chat_event(ev));
+}
+
+#[test]
+fn layout_fits_viewport_at_800x600_and_1920x1080() {
+    let s = ChatLogDialog::new(Assets::synthetic(), texts_with_messages());
+    crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080("chat_log", |size| s.view::<Cpu>(size));
 }

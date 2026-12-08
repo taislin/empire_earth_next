@@ -274,7 +274,6 @@ const UNIT_TYPE_X04_ROMAN_LEGIONNAIRE: u64 = 0x2dc;
 
 /// A `bool` member's value.
 fn flag(b: &bool) -> bool {
-    let _ = crate::units::unit_fields::bool_byte;
     *b
 }
 

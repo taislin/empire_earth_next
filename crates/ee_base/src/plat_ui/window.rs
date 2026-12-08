@@ -11,6 +11,23 @@ pub struct PlatNativeWindow {
     pub window: *mut std::ffi::c_void,
 }
 
+/// A filter over the events `PlatWindowWaitEvent` hands out (the WON lobby's message loops are its only callers):
+/// called with `None` as each wait begins, then with each event; `true` takes the event (the wait goes on for the
+/// next). The game sets it once, so an iced screen can stand in for the lobby's windows.
+pub type WaitFilter = fn(Option<&crate::plat_ui::event::PlatInput<'_>>) -> bool;
+
+static WAIT_FILTER: std::sync::OnceLock<WaitFilter> = std::sync::OnceLock::new();
+
+/// Sets the wait filter; false when one was set already (it stays).
+pub fn set_wait_filter(filter: WaitFilter) -> bool {
+    WAIT_FILTER.set(filter).is_ok()
+}
+
+/// The wait filter's answer: `true` when it took `event` (always `false` without a filter).
+pub fn wait_filter(event: Option<&crate::plat_ui::event::PlatInput<'_>>) -> bool {
+    WAIT_FILTER.get().is_some_and(|f| f(event))
+}
+
 /// `PLAT_WAIT_INFINITE`
 pub const PLAT_WAIT_INFINITE: u32 = 0xFFFF_FFFF;
 

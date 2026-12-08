@@ -115,6 +115,10 @@ pub struct EeAppMiniMap {
     /// the world map's two side lengths (`mL195614`, `mL195610`) at the last redraw's walk
     pub width: i32,
     pub height: i32,
+    /// CPU shadow of the 128 x 128 R5G6B5 terrain texture (behind a lock because `redraw_pixels` takes `&self`).
+    pub terrain_shadow: std::sync::Mutex<Vec<u16>>,
+    /// CPU shadow of the 64 x 64 A4R4G4B4 unit/fog cell layer (`0xf000` = opaque black unexplored).
+    pub cell_shadow: Vec<u16>,
 }
 
 impl Default for EeAppMiniMap {
@@ -132,6 +136,8 @@ impl Default for EeAppMiniMap {
             pixel_height: 0,
             width: 0,
             height: 0,
+            terrain_shadow: std::sync::Mutex::new(vec![0u16; 128 * 128]),
+            cell_shadow: vec![0xf000; CELLS],
         }
     }
 }
@@ -202,8 +208,11 @@ impl EeAppMiniMap {
                 _ => 0x777,
             },
         });
-        // SAFETY: the C++ hands the locked unit layer (64 x 64 pixels at least) before any redraw
-        unsafe { *self.pixels.offset((self.pitch * y + x) as isize) = pixel };
+        if i < self.cell_shadow.len() {
+            self.cell_shadow[i] = pixel;
+        }
+        let dst = self.pixels.wrapping_offset((self.pitch * y + x) as isize);
+        *crate::gamecpp::records::at_head_mut(dst as usize, 0) = pixel;
     }
 
     /// `CountCellOn` (`on`) / `CountCellOff`: one sight source more or less in the cell of a tile (an unexplored
@@ -446,13 +455,55 @@ impl EeAppMiniMap {
         bottom: i32,
         top: i32,
     ) {
+        let mut shadow = self.terrain_shadow.lock().unwrap_or_else(|e| e.into_inner());
         for y in bottom..top {
             for x in left..right {
                 let c = self.pixel_color(h, light, x, y);
-                let packed = ee_render::ge::pixel::pack_float(R5G6B5, c[0], c[1], c[2], 1.0);
-                bits[pitch * y as usize + x as usize] = packed as u16;
+                let packed = ee_data::pixel::pack_float(R5G6B5, c[0], c[1], c[2], 1.0) as u16;
+                bits[pitch * y as usize + x as usize] = packed;
+                if (0..128).contains(&x) && (0..128).contains(&y) {
+                    shadow[128 * y as usize + x as usize] = packed;
+                }
             }
         }
+    }
+
+    /// Composites the 128 x 128 R5G6B5 terrain shadow and 64 x 64 A4R4G4B4 unit/fog cell shadow into a
+    /// top-down 128 x 128 RGBA8 image for the iced HUD minimap seam (until Renderer R3.8 provides a GPU texture).
+    pub fn composite_rgba(&self) -> Vec<u8> {
+        let terrain = self.terrain_shadow.lock().unwrap_or_else(|e| e.into_inner());
+        let min_side = self.width.min(self.height);
+        let cell_extent = if min_side > 0 && min_side < SIDE { min_side as f32 } else { SIDE as f32 };
+        let mut out = vec![0u8; 128 * 128 * 4];
+        for y in 0..128usize {
+            let cy = (((y as f32 + 0.5) * (1.0 / 128.0)) * cell_extent).floor().clamp(0.0, (SIDE - 1) as f32) as usize;
+            for x in 0..128usize {
+                let cx =
+                    (((x as f32 + 0.5) * (1.0 / 128.0)) * cell_extent).floor().clamp(0.0, (SIDE - 1) as f32) as usize;
+                let t565 = terrain.get(y * 128 + x).copied().unwrap_or(0);
+                let tr = (((t565 >> 11) & 0x1f) as u32 * 255 / 31) as u32;
+                let tg = (((t565 >> 5) & 0x3f) as u32 * 255 / 63) as u32;
+                let tb = ((t565 & 0x1f) as u32 * 255 / 31) as u32;
+
+                let cell = self.cell_shadow.get(cx * SIDE as usize + cy).copied().unwrap_or(0xf000);
+                let ca = ((cell >> 12) & 0xf) as u32 * 17;
+                let cr = ((cell >> 8) & 0xf) as u32 * 17;
+                let cg = ((cell >> 4) & 0xf) as u32 * 17;
+                let cb = (cell & 0xf) as u32 * 17;
+
+                let inv = 255 - ca;
+                let r = ((cr * ca + tr * inv + 127) / 255) as u8;
+                let g = ((cg * ca + tg * inv + 127) / 255) as u8;
+                let b = ((cb * ca + tb * inv + 127) / 255) as u8;
+
+                let dst = (y * 128 + x) * 4;
+                out[dst] = r;
+                out[dst + 1] = g;
+                out[dst + 2] = b;
+                out[dst + 3] = 255;
+            }
+        }
+        out
     }
 
     /// `RedrawRect`'s pixel rectangle of a map rectangle: (left, right, bottom, top) clamped to the texture.

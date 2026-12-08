@@ -8,93 +8,14 @@
 
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong differ per target
 
-use ee_base::math::um::lrintf;
-
-/// One format: the right shift (from 8 bits) and the position of each channel (red, green, blue, alpha).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PixelFormat {
-    pub red_shift: u32,
-    pub red_position: u32,
-    pub green_shift: u32,
-    pub green_position: u32,
-    pub blue_shift: u32,
-    pub blue_position: u32,
-    pub alpha_shift: u32,
-    pub alpha_position: u32,
-}
-
-const fn pf(v: [u32; 8]) -> PixelFormat {
-    PixelFormat {
-        red_shift: v[0],
-        red_position: v[1],
-        green_shift: v[2],
-        green_position: v[3],
-        blue_shift: v[4],
-        blue_position: v[5],
-        alpha_shift: v[6],
-        alpha_position: v[7],
-    }
-}
-
-/// `sPixelFormats` (0x100d9eb8): A8R8G8B8, X8R8G8B8, A4R4G4B4, A1R5G5B5, R5G6B5 and the three 16-bit forms without
-/// alpha, by `GESurface`'s format numbers.
-pub const PIXEL_FORMATS: [PixelFormat; 8] = [
-    pf([0, 16, 0, 8, 0, 0, 0, 24]),
-    pf([0, 16, 0, 8, 0, 0, 8, 0]),
-    pf([4, 8, 4, 4, 4, 0, 4, 12]),
-    pf([3, 10, 3, 5, 3, 0, 7, 15]),
-    pf([3, 11, 3, 6, 3, 1, 7, 0]),
-    pf([3, 10, 3, 5, 3, 0, 8, 0]),
-    pf([3, 11, 3, 6, 3, 1, 8, 0]),
-    pf([3, 11, 2, 5, 3, 0, 8, 0]),
-];
+pub use ee_data::pixel::{
+    pack_channels, pack_float, unpack_alpha, unpack_blue, unpack_green, unpack_red, PixelFormat, PIXEL_FORMATS,
+};
 
 /// `GEPackColor(format, red, green, blue, alpha)`: 8-bit channels into a pixel of the format (the C++ ors alpha, blue,
 /// green, red in that order; the or is commutative).
 pub fn pack(format: u32, red: u32, green: u32, blue: u32, alpha: u32) -> u32 {
-    let f = &PIXEL_FORMATS[format as usize];
-    (alpha >> f.alpha_shift) << f.alpha_position
-        | (blue >> f.blue_shift) << f.blue_position
-        | (green >> f.green_shift) << f.green_position
-        | (red >> f.red_shift) << f.red_position
-}
-
-/// `GEPackColor(format, color, alpha)`: float channels scaled by 255 and rounded (`UMFloatToLong`) into a pixel.
-pub fn pack_float(format: u32, red: f32, green: f32, blue: f32, alpha: f32) -> u32 {
-    let f = &PIXEL_FORMATS[format as usize];
-    let r = lrintf(red * 255.0) as i32 as u32;
-    let g = lrintf(green * 255.0) as i32 as u32;
-    let b = lrintf(blue * 255.0) as i32 as u32;
-    let a = lrintf(alpha * 255.0) as i32 as u32;
-    (r >> f.red_shift) << f.red_position
-        | (g >> f.green_shift) << f.green_position
-        | (b >> f.blue_shift) << f.blue_position
-        | (a >> f.alpha_shift) << f.alpha_position
-}
-
-/// `GEUnpackRed`: a pixel's red channel scaled to 8 bits (the low byte of the shifted value, as the C++'s `unsigned
-/// char` return).
-pub fn unpack_red(format: u32, color: u32) -> u8 {
-    let f = &PIXEL_FORMATS[format as usize];
-    ((color >> f.red_position) << f.red_shift) as u8
-}
-
-/// `GEUnpackGreen`.
-pub fn unpack_green(format: u32, color: u32) -> u8 {
-    let f = &PIXEL_FORMATS[format as usize];
-    ((color >> f.green_position) << f.green_shift) as u8
-}
-
-/// `GEUnpackBlue`.
-pub fn unpack_blue(format: u32, color: u32) -> u8 {
-    let f = &PIXEL_FORMATS[format as usize];
-    ((color >> f.blue_position) << f.blue_shift) as u8
-}
-
-/// `GEUnpackAlpha`.
-pub fn unpack_alpha(format: u32, color: u32) -> u8 {
-    let f = &PIXEL_FORMATS[format as usize];
-    ((color >> f.alpha_position) << f.alpha_shift) as u8
+    pack_channels(format, [red, green, blue, alpha])
 }
 
 /// A locked surface a frame is stored into: its depth (16 or 32), format, whether its description refuses alpha, its
@@ -215,6 +136,7 @@ mod tests {
 
     #[test]
     fn the_float_form_rounds_half_to_even() {
+        use ee_base::math::um::lrintf;
         assert_eq!(pack_float(0, 1.0, 0.5, 0.0, 1.0), 0xff00_0000 | (255 << 16) | (128 << 8));
         // 0.1 * 255 = 25.5 (as f32 slightly below): lrintf gives 25 or 26 as the C++ does: both agree with lrintf
         assert_eq!(pack_float(0, 0.1, 0.0, 0.0, 0.0), ((lrintf(0.1f32 * 255.0) as u32) << 16));

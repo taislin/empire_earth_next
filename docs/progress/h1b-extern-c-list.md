@@ -3,10 +3,10 @@
 Verified by `python3 -I tools/port/extern_c_classify.py --check` (uses the same non-test file filter and
 regex as `tools/port/unsafe_census.py`, so totals match `extern_c_fn` 1-to-1).
 
-- **Total `extern "C" fn` definitions:** 175
+- **Total `extern "C" fn` definitions:** 172
 - **(a) Foreign callbacks (keep):** 13
-- **(b) Rust-only seams (burn down):** 162
-  - Active core crates (`ee_game` non-screens, `ee_base`, `ee_data`, `ee_sim`, `ee_net`): 32
+- **(b) Rust-only seams (burn down):** 159
+  - Active core crates (`ee_game` non-screens, `ee_base`, `ee_data`, `ee_sim`, `ee_net`): 29
   - Legacy UI / WON / render (`ee_game/src/screens/`, `ee_ui`, `ee_won_gui`, `ee_won_lobby`, `ee_won_net`, `ee_render`): 130
 
 > Note: Win32 `extern "system" fn` callbacks (e.g. `WndProc`, VEH, `timeSetEvent`, `CreateThread` thunk) and
@@ -28,7 +28,6 @@ regex as `tools/port/unsafe_census.py`, so totals match `extern_c_fn` 1-to-1).
 | `ee_ui/src/direct.rs` | `EETestUIFormControlCount` | TestPresentation.dll presentation bridge (until bridge / iced Phase 3 retires it) |
 | `ee_ui/src/direct.rs` | `EETestUIFormControl` | TestPresentation.dll presentation bridge (until bridge / iced Phase 3 retires it) |
 | `ee_ui/src/direct.rs` | `EETestUIControlIs` | TestPresentation.dll presentation bridge (until bridge / iced Phase 3 retires it) |
-| `ee_won_net/src/httpcache.rs` | `release_global_at_exit` | CRT `atexit` callback |
 
 ## (b) Rust-only seams (burn down)
 
@@ -59,7 +58,7 @@ regex as `tools/port/unsafe_census.py`, so totals match `extern_c_fn` 1-to-1).
 | `ee_game/src/won_glue.rs` | `sink` | former C++ callback / host seam (only called by Rust) |
 | `ee_game/src/won_glue.rs` | `sound_host` | former C++ callback / host seam (only called by Rust) |
 
-#### `ee_base` (10)
+#### `ee_base` (9)
 
 | File | Function | Note |
 | --- | --- | --- |
@@ -72,19 +71,6 @@ regex as `tools/port/unsafe_census.py`, so totals match `extern_c_fn` 1-to-1).
 | `ee_base/src/plat_sdl/exports.rs` | `PlatCursorShow` | former C++ `Plat*` seam (only called by Rust) |
 | `ee_base/src/plat_sdl/exports.rs` | `PlatClipboardSetText` | former C++ `Plat*` seam (only called by Rust) |
 | `ee_base/src/plat_sdl/exports.rs` | `PlatClipboardGetText` | former C++ `Plat*` seam (only called by Rust) |
-| `ee_base/src/ts/golden.rs` | `thread_function` | `PlatThreadMain` callback (wrapped by Rust `PlatThreadCreate`) |
-
-#### `ee_sim` (1)
-
-| File | Function | Note |
-| --- | --- | --- |
-| `ee_sim/src/units/player_rest.rs` | `ee_player_set_game_result` | former C++ callback / host seam (only called by Rust) |
-
-#### `ee_net` (1)
-
-| File | Function | Note |
-| --- | --- | --- |
-| `ee_net/src/net/ffi_protocol.rs` | `protocol_shutdown_hook` | former C++ callback / host seam (only called by Rust) |
 
 ### Legacy UI / WON / render crates
 
@@ -192,7 +178,6 @@ regex as `tools/port/unsafe_census.py`, so totals match `extern_c_fn` 1-to-1).
 | `ee_won_lobby/src/modelobj.rs` | `lan_client_add_ref` | former C++ WON lobby callback / host seam |
 | `ee_won_lobby/src/modelobj.rs` | `lan_client_release` | former C++ WON lobby callback / host seam |
 | `ee_won_lobby/src/modelobj.rs` | `lan_client_set_socket` | former C++ WON lobby callback / host seam |
-| `ee_won_lobby/src/netlogicops.rs` | `sink` | former C++ WON lobby callback / host seam |
 | `ee_won_lobby/src/netlogicops.rs` | `sink` | former C++ WON lobby callback / host seam |
 | `ee_won_lobby/src/netlogicops.rs` | `take` | former C++ WON lobby callback / host seam |
 | `ee_won_lobby/src/wonnet.rs` | `ee_won_wonnet_call` | former C++ WON lobby callback / host seam |

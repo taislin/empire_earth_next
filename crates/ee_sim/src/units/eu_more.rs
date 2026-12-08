@@ -54,7 +54,7 @@ pub const EE_UNITS_EUM_REFERENCE_ONE: i32 = 220;
 pub const EE_UNITS_EUM_SET_PLAYER: i32 = 221;
 /// `mUnitClass = ` class `a`
 pub const EE_UNITS_EUM_SET_CLASS: i32 = 222;
-/// `mStats = mPlayer->mUnitClassUpgrades[mUnitClass->mUnitType]`
+/// `mStats = mPlayer->mUnitClassUpgrades[mUnitClass->mUnitType]` (`a`: the player just set, `mPlayer`)
 pub const EE_UNITS_EUM_SET_STATS: i32 = 223;
 /// `MoveTo(b, c, 0)`
 pub const EE_UNITS_EUM_MOVE_TO_TILE: i32 = 224;
@@ -276,7 +276,7 @@ fn init_start<H: EumHost + ?Sized>(h: &mut H, unit: u64, linked: i64, class: u64
         s.q(EE_UNITS_EUM_SET_COMPLEX_SELF);
     }
     if class != 0 {
-        s.q(EE_UNITS_EUM_SET_STATS);
+        s.qa(EE_UNITS_EUM_SET_STATS, player);
     }
 }
 
