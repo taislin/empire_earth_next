@@ -13,10 +13,7 @@ use std::sync::Mutex;
 
 use ee_base::math::types::{Ge2DPoint, Ge3DLine, Ge3DPoint, GeRectangle, GeTransformation, GeVector};
 use ee_render::ge::cppobj;
-use ee_render::ge::modobj::{
-    ee_ge_mod_compute_bounding_volumes, ee_ge_mod_prepare_transforms, ee_ge_mod_set_current_frame,
-    ee_ge_mod_set_graphics_scale, ee_ge_mod_set_transform, EeGeModXf, EeGeModel,
-};
+use ee_render::ge::modobj::{ee_ge_mod_compute_bounding_volumes, EeGeModel};
 use ee_render::geval::viewport::GeViewport;
 
 use crate::gamecpp::rast::{self, Rast, COMPARE_LESS, Z_BUFFER_TEST_ONLY};
@@ -28,6 +25,7 @@ struct State {
     ambient: [f32; 3],
     viewport: Option<GeViewport>,
     transform: GeTransformation,
+    model_scale: f32,
     near: Ge3DPoint,
     far: Ge3DPoint,
     near_world: Ge3DPoint,
@@ -44,6 +42,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     ambient: [0.0; 3],
     viewport: None,
     transform: GeTransformation::IDENTITY,
+    model_scale: 1.0,
     near: ZERO,
     far: ZERO,
     near_world: ZERO,
@@ -151,27 +150,19 @@ pub(crate) fn cu_transform_position(x: f32, y: f32, z: f32) {
         s.transform.m[2][3] = z;
     })
 }
-pub(crate) fn cu_model_frame(ctl: usize) {
-    // SAFETY: the control's live model
-    unsafe { ee_ge_mod_set_current_frame(model(ctl), 0) }
+pub(crate) fn cu_model_frame(_ctl: usize) {}
+pub(crate) fn cu_model_scale(_ctl: usize, v: f32) {
+    state(|s| s.model_scale = v)
 }
-pub(crate) fn cu_model_scale(ctl: usize, v: f32) {
-    // SAFETY: as cu_model_frame
-    unsafe { ee_ge_mod_set_graphics_scale(model(ctl), v) }
-}
-pub(crate) fn cu_model_transform(ctl: usize) {
-    let t = state(|s| s.transform);
-    // SAFETY: as cu_model_frame
-    unsafe { ee_ge_mod_set_transform(model(ctl), EeGeModXf::Post, 0, &t) }
-}
-pub(crate) fn cu_model_prepare(ctl: usize) {
-    // SAFETY: as cu_model_frame
-    unsafe { ee_ge_mod_prepare_transforms(model(ctl)) }
-}
+pub(crate) fn cu_model_transform(_ctl: usize) {}
+pub(crate) fn cu_model_prepare(_ctl: usize) {}
 pub(crate) fn cu_model_draw(ctl: usize, screen: u32) {
-    let m = with_rec!(ctl, CommandUnits, CuO, |r| r.mModel);
+    let (m, tex) = with_rec!(ctl, CommandUnits, CuO, |r| (r.mModel, r.mTexture));
+    let (t, scale) = state(|s| (s.transform, s.model_scale));
     let ortho = cu_ortho();
-    crate::gamecpp::ro_models::draw_model(m, 1.0, screen, ortho);
+    let draw =
+        ee_render::renderer::model_store::ModelDrawState { world_transform: Some(t.m), scale, ..Default::default() };
+    crate::gamecpp::ro_models::draw_model_with_state(m, draw, tex as usize, 1.0, screen, ortho);
 }
 
 // ---- the ground point under the mouse

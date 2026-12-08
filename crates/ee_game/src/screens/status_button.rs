@@ -6,8 +6,6 @@
 //! op ([`ButtonHost`], `EE_SCREENS_SB_OP_*`) on the button, asked where and as often as the original asked it. The
 //! messages the presses send are one op with their kind (`EE_SCREENS_SB_SEND_*`) and arguments.
 
-use std::cell::Cell;
-
 use crate::screens::command_panel::{
     self, command_mode, EeScreensButtonFacts, EeScreensButtonUnit, EE_SCREENS_BUTTON_FANATIC, EE_SCREENS_BUTTON_JIT,
     EE_SCREENS_BUTTON_POWER, EE_SCREENS_BUTTON_PRODUCE, EE_SCREENS_BUTTON_TRADE, EE_SCREENS_BUTTON_UNLOAD,
@@ -241,8 +239,20 @@ impl<H: ButtonHost> Ops<'_, H> {
     }
 }
 
+/// Explicit click modifier overrides passed by callers that captured modifier state at click time
+/// (for example the iced HUD), falling back to polling `EE_SCREENS_SB_OP_SHIFT` when `None`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClickModifiers {
+    pub shift: Option<bool>,
+}
+
 /// `EEUIFMGStatusButton::Command`: a command button pressed.
 pub fn command(host: &mut impl ButtonHost) {
+    command_with_modifiers(host, ClickModifiers::default());
+}
+
+/// `EEUIFMGStatusButton::Command` with explicit [`ClickModifiers`].
+pub fn command_with_modifiers(host: &mut impl ButtonHost, modifiers: ClickModifiers) {
     let mut h = Ops(host);
     let button = h.o(EE_SCREENS_SB_OP_BUTTON) as u32;
     match button {
@@ -330,7 +340,7 @@ pub fn command(host: &mut impl ButtonHost) {
             if h.a(EE_SCREENS_SB_OP_CAN_AFFORD_TRADE, button as i64) != 0 {
                 let decoded = h.a(EE_SCREENS_SB_OP_DECODE_TRADE, button as i64);
                 if decoded >= 0 {
-                    let shift = h.o(EE_SCREENS_SB_OP_SHIFT);
+                    let shift = shift_pressed(&mut h, modifiers) as i64;
                     h.send(EE_SCREENS_SB_SEND_EXCHANGE, decoded, shift);
                 }
             }
@@ -419,43 +429,27 @@ pub fn copy_data(host: &mut impl ButtonHost) -> i64 {
 /// `EEUIFMGStatusButton::ButtonUp`: a command, or a tech node (build, wall, gate, research with Shift's five,
 /// research, or a calamity a selected unit can pay).
 pub fn button_up(host: &mut impl ButtonHost) {
+    button_up_with_modifiers(host, ClickModifiers::default());
+}
+
+/// `EEUIFMGStatusButton::ButtonUp` with explicit [`ClickModifiers`].
+pub fn button_up_with_modifiers(host: &mut impl ButtonHost, modifiers: ClickModifiers) {
     let mut h = Ops(host);
     h.0.op(EE_SCREENS_SB_OP_PANEL, 9, 0x97, 0);
     h.0.op(EE_SCREENS_SB_OP_PANEL, 8, 0x98, 0);
     if h.o(EE_SCREENS_SB_OP_IS_COMMAND) != 0 {
-        command(h.0);
+        command_with_modifiers(h.0, modifiers);
     } else {
-        tech_up(&mut h);
+        tech_up(&mut h, modifiers);
     }
     h.o(EE_SCREENS_SB_OP_BASE_BUTTON_UP);
 }
 
-thread_local! {
-    /// Explicit Shift modifier override set by iced HUD click dispatch for the duration of a
-    /// synthesized `ButtonUp` / `MouseRButtonUp` slot call, so `tech_up` and `right_button_up`
-    /// honor the modifier captured at click time rather than polling live key state.
-    static SHIFT_OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
+fn shift_pressed<H: ButtonHost>(h: &mut Ops<H>, modifiers: ClickModifiers) -> bool {
+    modifiers.shift.unwrap_or_else(|| h.o(EE_SCREENS_SB_OP_SHIFT) != 0)
 }
 
-/// Runs `f` with an explicit Shift modifier state for [`button_up`] and [`right_button_up`],
-/// restoring any previous override on exit (including unwind).
-pub(crate) fn with_shift_override<R>(shift: bool, f: impl FnOnce() -> R) -> R {
-    struct Guard(Option<bool>);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            SHIFT_OVERRIDE.with(|c| c.set(self.0));
-        }
-    }
-    let prev = SHIFT_OVERRIDE.with(|c| c.replace(Some(shift)));
-    let _guard = Guard(prev);
-    f()
-}
-
-fn shift_pressed<H: ButtonHost>(h: &mut Ops<H>) -> bool {
-    SHIFT_OVERRIDE.with(|c| c.get()).unwrap_or_else(|| h.o(EE_SCREENS_SB_OP_SHIFT) != 0)
-}
-
-fn tech_up<H: ButtonHost>(h: &mut Ops<H>) {
+fn tech_up<H: ButtonHost>(h: &mut Ops<H>, modifiers: ClickModifiers) {
     let kind = h.o(EE_SCREENS_SB_OP_NODE_KIND);
     if kind == 5 {
         let cost = h.o(EE_SCREENS_SB_OP_CALAMITY_COST);
@@ -498,7 +492,7 @@ fn tech_up<H: ButtonHost>(h: &mut Ops<H>) {
             }
             return;
         }
-        if shift_pressed(h) {
+        if shift_pressed(h, modifiers) {
             if h.a(EE_SCREENS_SB_OP_CAN_PRODUCE, 5) != 0 {
                 h.send(EE_SCREENS_SB_SEND_RESEARCH, 1, 0);
                 h.sound(EE_SCREENS_SB_SOUND_BUTTON1);
@@ -517,6 +511,11 @@ fn tech_up<H: ButtonHost>(h: &mut Ops<H>) {
 /// `EEUIFMGStatusButton::MouseRButtonUp`: a command runs; a tech node in the button cancels one queued item
 /// (Shift: five, for units only).
 pub fn right_button_up(host: &mut impl ButtonHost) {
+    right_button_up_with_modifiers(host, ClickModifiers::default());
+}
+
+/// `EEUIFMGStatusButton::MouseRButtonUp` with explicit [`ClickModifiers`].
+pub fn right_button_up_with_modifiers(host: &mut impl ButtonHost, modifiers: ClickModifiers) {
     let mut h = Ops(host);
     h.o(EE_SCREENS_SB_OP_RELEASE_MOUSE);
     if h.o(EE_SCREENS_SB_OP_IS_COMMAND) != 0 {
@@ -536,10 +535,78 @@ pub fn right_button_up(host: &mut impl ButtonHost) {
                 && h.a(EE_SCREENS_SB_OP_CLASS_GATE, class) == 0
                 && kind != 10;
         }
-        let shift = shift && shift_pressed(&mut h);
+        let shift = shift && shift_pressed(&mut h, modifiers);
         h.send(EE_SCREENS_SB_SEND_REMOVE, shift as i64, 0);
     }
     h.o(EE_SCREENS_SB_OP_BASE_BUTTON_UP);
+}
+
+/// Dispatches a live `EEUIFMGStatusButton` click (`ButtonUp` or `MouseRButtonUp`) with explicit
+/// [`ClickModifiers`], returning `true` if `button` is a status button and was handled.
+#[cfg(not(test))]
+pub(crate) fn dispatch_live_click(
+    form: ee_ui::direct::Cpp,
+    button: ee_ui::direct::Cpp,
+    right_button: bool,
+    modifiers: ClickModifiers,
+) -> bool {
+    if super::main_form_fields::button_record(button).is_none() {
+        return false;
+    }
+    use super::hud_direct::{CppWide, EeScreensFormCallObjects, FormCallHead};
+    use ee_base::ustring::ee_uwstring_new;
+
+    struct CallGuard(FormCallHead);
+    impl Drop for CallGuard {
+        fn drop(&mut self) {
+            // SAFETY: the three strings were allocated in `dispatch_live_click` and nothing retains them
+            unsafe {
+                self.0.text.free();
+                self.0.name.free();
+                self.0.chat.free();
+            }
+        }
+    }
+
+    struct LiveHost(ee_ui::direct::Cpp);
+    impl ButtonHost for LiveHost {
+        fn op(&mut self, op: u32, a: i64, b: i64, c: i64) -> i64 {
+            super::status_button_ffi::ee_screens_status_button_op(self.0, op, a, b, c)
+        }
+    }
+
+    let wide = || CppWide { rec: ee_uwstring_new() };
+    let mut guard = CallGuard(FormCallHead {
+        o: EeScreensFormCallObjects {
+            mForm: form,
+            mPicked: core::ptr::null_mut(),
+            mColor: core::ptr::null(),
+            mFlags: 0,
+            mMessage: core::ptr::null(),
+            mNode: core::ptr::null_mut(),
+            mUnit: core::ptr::null_mut(),
+            mCaster: core::ptr::null_mut(),
+            mCalamity: core::ptr::null_mut(),
+            mOldMedia: core::ptr::null_mut(),
+            mMedia: core::ptr::null_mut(),
+            mFirst: core::ptr::null_mut(),
+            mTile: core::ptr::null_mut(),
+            mWall: core::ptr::null_mut(),
+            mGate: core::ptr::null_mut(),
+            mButton: button,
+            mOut: core::ptr::null_mut(),
+        },
+        text: wide(),
+        name: wide(),
+        chat: wide(),
+    });
+    let mut host = LiveHost(core::ptr::from_mut(&mut guard.0).cast());
+    if right_button {
+        right_button_up_with_modifiers(&mut host, modifiers);
+    } else {
+        button_up_with_modifiers(&mut host, modifiers);
+    }
+    true
 }
 
 /// The help text's held text = a text of kind a (`EE_SCREENS_SB_TEXT_*`) with b; its length in bytes, -1 when there is

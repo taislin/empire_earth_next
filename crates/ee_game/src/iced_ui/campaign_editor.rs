@@ -10,11 +10,12 @@
 //! Pure safe Rust, generic over [`ee_iced::UiRenderer`], dispatching strictly through
 //! `screens::campaign_editor_ffi::dispatch` and safe toolkit control helpers (never `with_world_mut`).
 
-use ee_iced::{ButtonSkin, Element, FlatButton, FlatButtonSkin, ProbeWrap, SkinnedButton, UiRenderer};
-use iced_core::{alignment, Background, Border, Color, ContentFit, Length, Rectangle, Size};
-use iced_widget::{button, column, container, image, row, scrollable, text, text_input, Space, Stack};
+use ee_iced::{ButtonSkin, Element, FlatButton, FlatButtonSkin, ProbeWrap, SkinnedButton, SkinnedCombo, UiRenderer};
+use iced_core::{Background, Border, Color, ContentFit, Length, Rectangle, Size};
+use iced_widget::{button, column, container, image, row, scrollable, text_input, Space, Stack};
 
 use super::theme;
+use super::toolkit_text::{Align, ControlFont, Face, FontCache, FontScale, TextLayout};
 use crate::screens::campaign_editor::{
     EE_SCREENS_CE_ADD_SCENARIO, EE_SCREENS_CE_DELETE, EE_SCREENS_CE_EDITOR, EE_SCREENS_CE_MAIN_SCREEN,
     EE_SCREENS_CE_MOVE_DOWN, EE_SCREENS_CE_MOVE_UP, EE_SCREENS_CE_NAME_CHANGED, EE_SCREENS_CE_NEW,
@@ -196,11 +197,24 @@ pub enum Message {
 pub struct CampaignEditorScreen {
     assets: Assets,
     snapshot: Snapshot,
+    fonts: FontCache,
+}
+
+/// Fonts (`dbuicontrols.csv` form 24, `mScaleToControl = 0`, designed at 1024 x 768).
+const LABEL_FONT: ControlFont = ControlFont::tahoma(16, true, FontScale::Table);
+const BODY_FONT: ControlFont = ControlFont::tahoma(14, false, FontScale::Table);
+const BOX_PX: u32 = 14;
+
+fn placed<'a, R: UiRenderer + 'static>(text: Option<ee_iced::PlacedText>) -> Element<'a, Message, R> {
+    match text {
+        Some(t) => t.into(),
+        None => Space::new().into(),
+    }
 }
 
 impl CampaignEditorScreen {
     pub fn new(assets: Assets, snapshot: Snapshot) -> Self {
-        Self { assets, snapshot }
+        Self { assets, snapshot, fonts: FontCache::default() }
     }
 
     pub fn snapshot(&self) -> &Snapshot {
@@ -343,16 +357,14 @@ impl CampaignEditorScreen {
     pub fn view<'a, R: UiRenderer + 'static>(&'a self, size: Size) -> Element<'a, Message, R> {
         let sx = size.width / theme::DESIGN.width;
         let sy = size.height / theme::DESIGN.height;
-        let label_font = theme::sans(iced_core::font::Weight::Bold);
         let body_font = theme::sans(iced_core::font::Weight::Normal);
-        let label_size = (15.0 * sy).clamp(10.0, 26.0);
         let body_size = (13.0 * sy).clamp(9.0, 22.0);
         let flat = self.flat_skin(sy);
+        let tk = TextLayout { fonts: &self.fonts, window_height: size.height, designed_height: theme::DESIGN.height };
+        let list_font = self.fonts.get(Face::Sans, BOX_PX, false);
 
-        let place = |px: [f32; 4], content: Element<'a, Message, R>| -> Element<'a, Message, R> {
-            let rect =
-                Rectangle { x: px[0] * sx, y: px[1] * sy, width: (px[2] - px[0]) * sx, height: (px[3] - px[1]) * sy };
-            place_rect(rect, content)
+        let place = |frac: [f32; 4], content: Element<'a, Message, R>| -> Element<'a, Message, R> {
+            place_rect(theme::scale_frac_rect(frac, size), content)
         };
 
         let mut layers: Vec<Element<'_, Message, R>> = Vec::with_capacity(32);
@@ -367,50 +379,42 @@ impl CampaignEditorScreen {
         );
 
         // Static black labels (`dbuicontrols.csv`, `tahoma_16_bold`, RGB 0,0,0)
-        for (px, caption, centered) in [
-            ([12.0, 10.0, 228.2, 29.0], "Campaign Name", false),
-            ([237.2, 10.0, 465.5, 29.0], "Civilization Name", false),
-            ([572.6, 10.0, 786.8, 29.0], "Author's Name", false),
-            ([797.8, 10.0, 1013.0, 29.0], "Author's E-mail", false),
-            ([572.6, 60.1, 786.8, 79.1], "Background Image", false),
-            ([797.8, 60.1, 939.9, 79.1], "Password:", false),
-            ([12.0, 110.1, 452.4, 134.2], "Campaigns", false),
-            ([572.6, 110.1, 1013.0, 134.2], "Campaign Description", false),
-            ([12.0, 395.5, 452.4, 419.5], "Available Scenarios", false),
-            ([562.5, 395.5, 796.8, 419.5], "Scenarios in Campaign", true),
-            ([797.8, 395.5, 1013.0, 419.5], "Custom Assets", true),
+        for (frac, caption, align) in [
+            ([0.011730205, 0.01303781, 0.2228739, 0.037809648], "Campaign Name", Align::Left),
+            ([0.23167156, 0.01303781, 0.45454547, 0.037809648], "Civilization Name", Align::Left),
+            ([0.5591398, 0.01303781, 0.7683284, 0.037809648], "Author's Name", Align::Left),
+            ([0.7790811, 0.01303781, 0.9892473, 0.037809648], "Author's E-mail", Align::Left),
+            ([0.5591398, 0.07822686, 0.7683284, 0.102998696], "Background Image", Align::Left),
+            ([0.7790811, 0.07822686, 0.9178886, 0.102998696], "Password:", Align::Left),
+            ([0.011730205, 0.14341591, 0.44183773, 0.17470665], "Campaigns", Align::Left),
+            ([0.5591398, 0.14341591, 0.9892473, 0.17470665], "Campaign Description", Align::Left),
+            ([0.011730205, 0.5149935, 0.44183773, 0.5462842], "Available Scenarios", Align::Left),
+            ([0.5493646, 0.5149935, 0.7781036, 0.5462842], "Scenarios in Campaign", Align::Center),
+            ([0.7790811, 0.5149935, 0.9892473, 0.5462842], "Custom Assets", Align::Center),
         ] {
-            let align_x = if centered { alignment::Horizontal::Center } else { alignment::Horizontal::Left };
-            layers.push(place(
-                px,
-                container(text(caption).font(label_font).size(label_size).color(Color::BLACK))
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .align_x(align_x)
-                    .align_y(alignment::Vertical::Center)
-                    .into(),
-            ));
+            let r = theme::scale_frac_rect(frac, size);
+            layers.push(place_rect(r, placed(tk.label(caption, r, LABEL_FONT, 0.0, align, false, Color::BLACK))));
         }
 
         // Solid black edit boxes (`alpha = 1.0`, white text)
         layers.push(place(
-            [12.0, 30.0, 228.2, 54.1],
+            [0.011730205, 0.03911343, 0.2228739, 0.07040417],
             black_input("ce_input_name", &self.snapshot.name, body_size, Message::NameChanged),
         ));
         layers.push(place(
-            [237.2, 30.0, 452.4, 54.1],
+            [0.23167156, 0.03911343, 0.44183773, 0.07040417],
             black_input("ce_input_civ", &self.snapshot.civilization, body_size, Message::CivilizationChanged),
         ));
         layers.push(place(
-            [572.6, 30.0, 786.8, 54.1],
+            [0.5591398, 0.03911343, 0.7683284, 0.07040417],
             black_input("ce_input_author", &self.snapshot.author, body_size, Message::AuthorChanged),
         ));
         layers.push(place(
-            [797.8, 30.0, 1013.0, 54.1],
+            [0.7790811, 0.03911343, 0.9892473, 0.07040417],
             black_input("ce_input_email", &self.snapshot.email, body_size, Message::EmailChanged),
         ));
         layers.push(place(
-            [797.8, 80.1, 939.9, 104.1],
+            [0.7790811, 0.10430248, 0.9178886, 0.13559322],
             theme::bevel_frame(
                 ProbeWrap::new(
                     "ce_input_password",
@@ -429,9 +433,11 @@ impl CampaignEditorScreen {
             ),
         ));
 
-        // Campaign Description multi-line black box (leaves 19px scrollbar gutter on right matching toolkit)
-        layers.push(place(
-            [572.6, 135.2, 994.0, 384.5],
+        // Campaign Description multi-line black box (leaves 20px scrollbar gutter on right matching toolkit)
+        let desc_full = theme::scale_frac_rect([0.5591398, 0.17601043, 0.9892473, 0.5006519], size);
+        let desc_rect = Rectangle { width: (desc_full.width - 20.0).max(1.0), ..desc_full };
+        layers.push(place_rect(
+            desc_rect,
             theme::bevel_frame(
                 container(ProbeWrap::new(
                     "ce_input_description",
@@ -455,96 +461,87 @@ impl CampaignEditorScreen {
             ),
         ));
 
-        // Background Image combo box (`alpha = 0.5`, white text, dropdown arrow from `uicontrols.png`)
+        // Background Image combo box (`alpha = 0.5`, white text, `SkinnedCombo`)
+        let bg_rect = theme::scale_frac_rect([0.5591398, 0.10560626, 0.7683284, 0.1303385], size);
         let bg_name =
             self.snapshot.backgrounds.get(self.snapshot.selected_background).map(String::as_str).unwrap_or("<NONE>");
-        let arrow = image::Image::new(self.assets.controls.combo.arrow.clone())
-            .width(Length::Fixed(18.0 * sx))
-            .height(Length::Fixed(18.0 * sy))
-            .content_fit(ContentFit::Fill);
-        let bg_combo = button(
-            row![text(bg_name).font(body_font).size(body_size).color(Color::WHITE).width(Length::Fill), arrow,]
-                .align_y(alignment::Vertical::Center)
-                .width(Length::Fill)
-                .height(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding([1.0 * sy, 2.0 * sx])
-        .style(|_, _| button::Style {
-            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.5))),
-            text_color: Color::WHITE,
-            border: Border::default(),
-            ..button::Style::default()
-        })
-        .on_press(Message::CycleBackground(1));
-        layers.push(place([572.6, 81.1, 786.8, 100.1], ProbeWrap::new("ce_bg_next", bg_name, bg_combo).into()));
+        let mut combo_skin = self.assets.controls.combo.clone();
+        combo_skin.background = Color::from_rgba(0.0, 0.0, 0.0, 0.5);
+        combo_skin.text_size = body_size;
+        let cur_bg = self.snapshot.selected_background;
+        let bg_combo =
+            SkinnedCombo::new(combo_skin, "ce_bg_next", self.snapshot.backgrounds.clone(), cur_bg, move |idx| {
+                Message::CycleBackground(idx as isize - cur_bg as isize)
+            })
+            .placed_label(tk.combo(bg_name, bg_rect, BODY_FONT, 2.0, Color::WHITE));
+        layers.push(place_rect(bg_rect, bg_combo.into()));
 
-        // Flat action buttons (`alpha = 0.5`)
-        for (px, key, label, msg) in [
-            ([12.0, 65.1, 112.1, 104.1], "ce_btn_new", "New", Message::NewCampaign),
-            ([182.2, 65.1, 282.3, 104.1], "ce_btn_save", "Save", Message::SaveCampaign),
-            ([352.3, 65.1, 452.4, 104.1], "ce_btn_delete", "Delete", Message::DeleteCampaign),
-            ([950.9, 65.1, 1013.0, 104.1], "ce_btn_password_ok", "OK", Message::SubmitPassword),
-            ([462.5, 420.5, 562.5, 459.6], "ce_btn_add", "Add", Message::AddScenario),
-            ([462.5, 470.6, 562.5, 509.7], "ce_btn_remove", "Remove", Message::RemoveScenario),
-            ([462.5, 580.8, 562.5, 619.8], "ce_btn_move_up", "Up", Message::MoveScenarioUp),
-            ([462.5, 630.8, 562.5, 669.9], "ce_btn_move_down", "Down", Message::MoveScenarioDown),
+        // Flat action buttons (`alpha = 0.5`, `tahoma_14`)
+        for (frac, key, label, msg) in [
+            ([0.011730205, 0.084745765, 0.109481916, 0.13559322], "ce_btn_new", "New", Message::NewCampaign),
+            ([0.17790811, 0.084745765, 0.27565983, 0.13559322], "ce_btn_save", "Save", Message::SaveCampaign),
+            ([0.34408602, 0.084745765, 0.44183773, 0.13559322], "ce_btn_delete", "Delete", Message::DeleteCampaign),
+            ([0.92864126, 0.084745765, 0.9892473, 0.13559322], "ce_btn_password_ok", "OK", Message::SubmitPassword),
+            ([0.4516129, 0.547588, 0.5493646, 0.59843546], "ce_btn_add", "Add", Message::AddScenario),
+            ([0.4516129, 0.61277705, 0.5493646, 0.6636245], "ce_btn_remove", "Remove", Message::RemoveScenario),
+            ([0.4516129, 0.756193, 0.5493646, 0.8070404], "ce_btn_move_up", "Up", Message::MoveScenarioUp),
+            ([0.4516129, 0.821382, 0.5493646, 0.87222946], "ce_btn_move_down", "Down", Message::MoveScenarioDown),
         ] {
-            layers.push(place(
-                px,
-                theme::bevel_frame(FlatButton::new(flat.clone(), key, label).on_press(msg).into(), 2.0, false),
-            ));
+            let r = theme::scale_frac_rect(frac, size);
+            let btn = FlatButton::new(flat.clone(), key, label)
+                .placed_label(tk.button(label, r, BODY_FONT, 2.0, Color::WHITE))
+                .on_press(msg);
+            layers.push(place_rect(r, btn.into()));
         }
 
-        // Translucent list boxes (`alpha = 0.5`)
+        // Translucent list boxes (`alpha = 0.5`, `tahoma_14`)
         layers.push(place(
-            [12.0, 135.2, 452.4, 384.5],
+            [0.011730205, 0.17601043, 0.44183773, 0.5006519],
             list_box(
                 "ce_list_campaigns",
                 &self.snapshot.campaigns,
                 self.snapshot.selected_campaign,
-                body_size,
+                list_font.as_deref(),
                 Message::SelectCampaign,
             ),
         ));
         layers.push(place(
-            [12.0, 420.5, 452.4, 669.9],
+            [0.011730205, 0.547588, 0.44183773, 0.87222946],
             list_box(
                 "ce_list_available",
                 &self.snapshot.available_scenarios,
                 self.snapshot.selected_available,
-                body_size,
+                list_font.as_deref(),
                 Message::SelectAvailable,
             ),
         ));
         layers.push(place(
-            [572.6, 420.5, 786.8, 669.9],
+            [0.5591398, 0.547588, 0.7683284, 0.87222946],
             list_box(
                 "ce_list_scenarios",
                 &self.snapshot.campaign_scenarios,
                 self.snapshot.selected_scenario,
-                body_size,
+                list_font.as_deref(),
                 Message::SelectCampaignScenario,
             ),
         ));
         layers.push(place(
-            [797.8, 420.5, 1013.0, 669.9],
-            readonly_list_box("ce_list_assets", &self.snapshot.assets, body_size),
+            [0.7790811, 0.547588, 0.9892473, 0.87222946],
+            readonly_list_box("ce_list_assets", &self.snapshot.assets, list_font.as_deref()),
         ));
 
-        // Bottom two laurel buttons (`eegenericbutton.png`)
+        // Bottom two laurel buttons (`eegenericbutton.png`, `tahoma_22_bold`)
+        let mut btn_skin = self.assets.button.clone();
+        btn_skin.text_size = 22.0 * sy;
         layers.push(place(
-            [52.1, 677.9, 452.4, 761.0],
-            SkinnedButton::new(self.assets.button.clone(), "ce_btn_editor", "Scenario Editor")
+            [0.05083089, 0.88265973, 0.44183773, 0.9908735],
+            SkinnedButton::new(btn_skin.clone(), "ce_btn_editor", "Scenario Editor")
                 .on_press(Message::OpenScenarioEditor)
                 .into(),
         ));
         layers.push(place(
-            [572.6, 677.9, 973.0, 761.0],
-            SkinnedButton::new(self.assets.button.clone(), "ce_btn_main_menu", "Back")
-                .on_press(Message::CloseToMainMenu)
-                .into(),
+            [0.5591398, 0.88265973, 0.9501466, 0.9908735],
+            SkinnedButton::new(btn_skin, "ce_btn_main_menu", "Back").on_press(Message::CloseToMainMenu).into(),
         ));
 
         Stack::with_children(layers).width(Length::Fixed(size.width)).height(Length::Fixed(size.height)).into()
@@ -599,22 +596,30 @@ fn black_input<'a, R: UiRenderer + 'a>(
     )
 }
 
-fn list_box<'a, R: UiRenderer + 'a>(
+fn list_box<'a, R: UiRenderer + 'static>(
     probe_key: &'static str,
     items: &'a [String],
     selected: Option<usize>,
-    text_size: f32,
+    font: Option<&super::toolkit_text::ToolkitFont>,
     on_select: impl Fn(usize) -> Message + 'a,
 ) -> Element<'a, Message, R> {
-    let body_font = theme::sans(iced_core::font::Weight::Normal);
     let mut rows: Vec<Element<'a, Message, R>> = Vec::with_capacity(items.len());
     for (i, item) in items.iter().enumerate() {
         let is_sel = selected == Some(i);
         let fg = if is_sel { Color::WHITE } else { Color::from_rgb8(230, 230, 230) };
         let bg = if is_sel { Color::from_rgba(0.10, 0.10, 0.10, 0.35) } else { Color::TRANSPARENT };
-        let btn = button(text(item.as_str()).font(body_font).size(text_size).color(fg))
+        let (row_text, row_h): (Element<'a, Message, R>, f32) = match font {
+            Some(f) => {
+                let mut glyphs = Vec::new();
+                f.place(item, 1.0, f.ascent() as f32, &mut glyphs);
+                (f.text(glyphs, fg).into(), f.line_height() as f32)
+            }
+            None => (Space::new().into(), 0.0),
+        };
+        let btn = button(row_text)
             .width(Length::Fill)
-            .padding([1.0, 3.0])
+            .height(Length::Fixed(row_h))
+            .padding(0)
             .style(move |_theme, _status| button::Style {
                 background: Some(Background::Color(bg)),
                 text_color: fg,
@@ -625,39 +630,56 @@ fn list_box<'a, R: UiRenderer + 'a>(
         rows.push(btn.into());
     }
     let probe_label = selected.and_then(|i| items.get(i)).cloned().unwrap_or_else(|| format!("{} items", items.len()));
-    let box_el = container(scrollable(column(rows).spacing(1.0).width(Length::Fill)).height(Length::Fill))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding([1.0, 2.0])
-        .style(|_| container::Style {
-            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.5))),
-            ..container::Style::default()
-        });
+    let box_el = container(scrollable(column(rows).spacing(0.0).width(Length::Fill)).height(Length::Fill).style(
+        |theme, status| {
+            let mut st = scrollable::default(theme, status);
+            st.vertical_rail.background = None;
+            st.vertical_rail.border = Border::default();
+            st
+        },
+    ))
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .padding([1.0, 0.0])
+    .style(|_| container::Style {
+        background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.5))),
+        ..container::Style::default()
+    });
     ProbeWrap::new(probe_key, probe_label, theme::bevel_frame(box_el.into(), 2.0, true)).into()
 }
 
-fn readonly_list_box<'a, R: UiRenderer + 'a>(
+fn readonly_list_box<'a, R: UiRenderer + 'static>(
     probe_key: &'static str,
     items: &'a [String],
-    text_size: f32,
+    font: Option<&super::toolkit_text::ToolkitFont>,
 ) -> Element<'a, Message, R> {
-    let body_font = theme::sans(iced_core::font::Weight::Normal);
     let mut rows: Vec<Element<'a, Message, R>> = Vec::with_capacity(items.len());
     for item in items {
-        rows.push(
-            container(text(item.as_str()).font(body_font).size(text_size).color(Color::WHITE))
-                .padding([1.0, 3.0])
-                .into(),
-        );
+        let (row_text, row_h): (Element<'a, Message, R>, f32) = match font {
+            Some(f) => {
+                let mut glyphs = Vec::new();
+                f.place(item, 1.0, f.ascent() as f32, &mut glyphs);
+                (f.text(glyphs, Color::WHITE).into(), f.line_height() as f32)
+            }
+            None => (Space::new().into(), 0.0),
+        };
+        rows.push(container(row_text).width(Length::Fill).height(Length::Fixed(row_h)).into());
     }
-    let box_el = container(scrollable(column(rows).spacing(1.0).width(Length::Fill)).height(Length::Fill))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding([1.0, 2.0])
-        .style(|_| container::Style {
-            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.5))),
-            ..container::Style::default()
-        });
+    let box_el = container(scrollable(column(rows).spacing(0.0).width(Length::Fill)).height(Length::Fill).style(
+        |theme, status| {
+            let mut st = scrollable::default(theme, status);
+            st.vertical_rail.background = None;
+            st.vertical_rail.border = Border::default();
+            st
+        },
+    ))
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .padding([1.0, 0.0])
+    .style(|_| container::Style {
+        background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.5))),
+        ..container::Style::default()
+    });
     ProbeWrap::new(probe_key, format!("{} assets", items.len()), theme::bevel_frame(box_el.into(), 2.0, true)).into()
 }
 

@@ -272,13 +272,12 @@ impl ChatInputDialog {
             })
             .on_input(Message::EditText)
             .on_submit(Message::Send);
-        let input_box = container(input).width(Length::Fill).height(Length::Fill).center_y(Length::Fill).style(|_| {
-            container::Style {
-                background: Some(Color::BLACK.into()),
-                border: Border { color: theme::CONTROL_BORDER_COLOR, width: 1.0, radius: 0.0.into() },
-                ..Default::default()
-            }
-        });
+        let input_inner = container(input)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_y(Length::Fill)
+            .style(|_| container::Style { background: Some(Color::BLACK.into()), ..Default::default() });
+        let input_box = theme::bevel_frame(input_inner.into(), 2.0, true);
         layers.push(theme::place(
             ProbeWrap::new("chat_input", "", input_box),
             er.x,
@@ -291,7 +290,7 @@ impl ChatInputDialog {
         if !self.snapshot.is_observer {
             let mut radio_skin = self.assets.radio.clone();
             radio_skin.text_size = 13.5 * sy;
-            radio_skin.icon_size = 16.0 * sy;
+            radio_skin.icon_size = 20.0;
             for recipient in Recipient::ALL {
                 let rr = theme::scale_frac_rect(RECT_RADIOS[recipient.index()], size);
                 let checked = self.snapshot.recipient == recipient;

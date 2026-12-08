@@ -843,11 +843,11 @@ fn trigger_control_forwards_shift_modifier_to_status_button_handlers() {
         let Action::TriggerControl { right_button, shift, .. } = action else {
             panic!("expected TriggerControl");
         };
-        run_trigger_control(right_button, shift, |is_right| {
+        run_trigger_control(right_button, shift, |is_right, modifiers| {
             if is_right {
-                status_button::right_button_up(host);
+                status_button::right_button_up_with_modifiers(host, modifiers);
             } else {
-                status_button::button_up(host);
+                status_button::button_up_with_modifiers(host, modifiers);
             }
         });
     }

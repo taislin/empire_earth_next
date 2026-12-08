@@ -97,22 +97,22 @@ pub const EE_SCREENS_SETN_GET_TERRAIN_ID: u32 = 3;
 pub const EE_SCREENS_SETN_GET_COLOR_COUNT: u32 = 4;
 pub const EE_SCREENS_SETN_GET_COLOR_ID: u32 = 5;
 
-/// Live terrain type names populated into `EESEUITerrainTypeLB` (`0xcc`).
+/// Live terrain type names read from the `EESEUITerrainTypeLB` (`0xcc`) instance `ctl`.
 #[cfg(not(test))]
-pub(crate) fn terrain_type_names() -> Vec<String> {
-    super::editor_setlb_direct::terrain_type_names()
+pub(crate) fn terrain_type_names(ctl: ee_ui::direct::Cpp) -> Vec<String> {
+    super::editor_setlb_direct::terrain_type_names(ctl)
 }
 
-/// Live `(name, category)` pairs populated into `EESEUITerrainTypeLB` (`0xcc`) from `dbterrain` + `dbterraintype`.
+/// Live `(name, category)` pairs read from the `EESEUITerrainTypeLB` (`0xcc`) instance `ctl`.
 #[cfg(not(test))]
-pub(crate) fn terrain_type_entries() -> Vec<(String, String)> {
-    super::editor_setlb_direct::terrain_type_entries()
+pub(crate) fn terrain_type_entries(ctl: ee_ui::direct::Cpp) -> Vec<(String, String)> {
+    super::editor_setlb_direct::terrain_type_entries(ctl)
 }
 
-/// Live terrain color ramps populated into `EESEUITerrainColorLB` (`0xcf`) from `dbterraincolor`.
+/// Live terrain color ramps read directly from the `EESEUITerrainColorLB` (`0xcf`) instance `ctl`.
 #[cfg(not(test))]
-pub(crate) fn terrain_color_ramps() -> Vec<Vec<[f32; 3]>> {
-    super::editor_setlb_direct::terrain_color_ramps()
+pub(crate) fn terrain_color_ramps(ctl: ee_ui::direct::Cpp) -> Vec<Vec<[f32; 3]>> {
+    super::editor_setlb_direct::terrain_color_ramps(ctl)
 }
 
 const IDS_SE_TERRAIN: i32 = 20508;

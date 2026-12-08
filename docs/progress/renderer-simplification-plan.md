@@ -666,3 +666,42 @@ Until per-frame 3D draw state and terrain visibility move off `ge/`, these modul
 | `stone-later-mid` | 1200 | 0.0054% | 136 | yes/yes |
 | `stone-volcano` | 1240 | 0.9252% | 162 | yes/yes |
 | `stone-volcano-later` | 1320 | 0.0001% | 52 | yes/yes |
+
+### R4.5a Completion (2026-12-08, branch `r4-5a-draw-state-off-ge`)
+
+Replaced address-keyed `ModelStore` handles with generational `ModelId`s stored on `EeGeModel`, introduced instance-level `ModelDrawState` + sparse `NodeOverride` with pure-safe `compose_graphics_transform`, and moved `cu_direct.rs` per-frame draw state off `GEModel` (keeping `crates/ee_render/src/renderer/` at **0 `unsafe`, 0 `repr(C)`, 0 crust**):
+
+1. **Typed generational `ModelId` replacing `by_handle: HashMap<u64, ModelId>`** (`664041534`):
+   - Removed `by_handle: HashMap<u64, (ModelId, bool)>` from `ModelStore` (`crates/ee_render/src/renderer/model_store.rs`) and replaced handle-keyed APIs with direct generational `ModelId` (`Id<LoadedModel>`) operations (`insert`, `insert_dynamic`, `update_dynamic`, `is_static`, `is_dynamic`, `matches_keys`, `remove`). `ModelStore::clear()` now removes all live entries through `Table::remove` so slot generations advance across map reloads.
+   - Added `render_model_id: Option<ModelId>` directly on `EeGeModel` (`crates/ee_render/src/ge/modobj.rs`), populated on `store_loaded` and dynamic sync and unregistered on `EeGeModel::destroy`. Removed all `model.addr() as u64` / `owner as u64` address-as-handle casts from `ro_models.rs` and `modobj.rs`.
+2. **Instance-level `ModelDrawState`, sparse `NodeOverride`, and `cu_direct.rs` off `GEModel`**:
+   - Replaced per-node recursive `NodeDrawState` in `model_store.rs` with instance-level `ModelDrawState` (world/pre transform, scale, opacity, current/next frame, fraction, root material overrides, sparse `node_overrides: Vec<NodeOverride>`) and pure-safe `compose_graphics_transform` matching `model_geom::graphics_transform` bit-for-bit.
+   - Simplified `ro_models.rs`: deleted `FlatDrawNode` and per-frame `NodeDrawState` tree reconstruction; static models without sub-models skip the `EeGeModel` sub-model walk completely; static models with sub-models only emit sparse `NodeOverride` entries for sub-models with non-identity transforms or materials without reading `graphics_transform`/`opacity`/`current_frame`/`next_frame`/`fractional` on sub-models.
+   - Added `ro_models::draw_model_with_state` and moved `screens/cu_direct.rs` (`cu_model_frame`/`scale`/`transform`/`prepare`/`draw`) onto `CuState::model_scale` + `ModelDrawState` (removing 4 `unsafe` GE calls from `cu_direct.rs`).
+   - Added `model_draw_state_propagates_animation_and_composes_sparse_overrides` unit test in `model_tests.rs`.
+
+#### Census Before / After R4.5a (`a59faffa3` -> `r4-5a-draw-state-off-ge`)
+
+| Scope | `unsafe_blocks` | `unsafe_fn` | `unsafe_total` | `repr_c` | `test_unsafe` | `untyped_fns` | `int_dispatch` | `raw_ptr_fns` | `c_named_fns` | `ptr_casts` | `c_types` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `ee_render` | 512 (`0`) | 618 (`0`) | 1134 (`0`) | 36 (`0`) | 343 (`0`) | 212 (`-3`) | 108 (`0`) | 765 (`-31`) | 438 (`0`) | 347 (`-3`) | 1301 (`-37`) |
+| `ee_game` | 2086 (`-3`) | 401 (`0`) | 2501 (`-3`) | 210 (`0`) | 166 (`0`) | 1029 (`0`) | 1478 (`0`) | 1462 (`0`) | 1208 (`0`) | 3021 (`0`) | 4154 (`-1`) |
+| **Workspace TOTAL** | **5705 (`-3`)** | **2343 (`0`)** | **8122 (`-3`)** | **724 (`0`)** | **1495 (`0`)** | **3989 (`-3`)** | **3305 (`0`)** | **4836 (`-31`)** | **3841 (`0`)** | **6244 (`-3`)** | **11390 (`-38`)** |
+
+#### Verification
+- `cargo fmt --all -- --check`, `cargo clippy --offline --workspace --no-deps --all-targets -- -D warnings`, `unsafe_census.py --ratchet a59faffa3`, `extern_c_classify.py --check --strict`: all PASS.
+- `tools/build_game.py` & `tools/build_game.py --test-profile`: both PASS.
+- Unit tests (`--test-threads=1`): `ee_render` 902 passed, `ee_game` 1,540 (+ 6 integration, 2 ignored) passed, `ee_sim` 2,671 (1 ignored) passed (0 failed).
+- `tools/gates.sh`: `GATES PASS` (`tour`, `ai-game` PT 10888, `lan-game` PT host=2669 joiner=2669).
+- `oracle` seed 2: exact match (`CT 3086 pt=43204 tick=43204 ms=2700250 rng=65664aa9 oos=c2b4de7e units=373/e960cc94 ai=73ed1e7a inputs=3`).
+- `render_compare.py` (`wgpu` vs saved classic baselines at `1280x1024x24`):
+  - `extended` (15/15 steady `yes/yes`): 14/15 shots `<= 0.0066%`, `space-stars-farthest` `0.0408%`, minimap `0.0000%` (3/3).
+  - `core` (27/27 steady `yes/yes`): 25/27 shots `<= 0.0054%` (`map-sky-corner`, `map-sky-far`, `stone-fog-edge`, `stone-unexplored` `0.0000%`, `industrial-home-near` `0.0019%`), `stone-home-farthest` `0.0309%`, `stone-volcano` `1.0489%` (particle noise floor).
+
+#### Remaining `modobj` / `smallobj` / `texobj*` / `manobj` / `cppobj` / `geval/vertarr` Callers for R4.5b
+To delete `modobj`, `smallobj` (3D `EeGeMat`), `texobj*` (3D), `manobj`, `cppobj`, and `geval/vertarr` in **R4.5b**, migrate these remaining 3D caller groups onto `ModelStore` / `ModelDrawState` / `Textures`:
+1. **3D per-frame setters & material/texture overrides** (`ee_render/src/gfx/{ro_units.rs, shadows.rs, effect_*.rs}` via `gfx/raster_direct.rs`, `gfx/tags.rs::set_material_color`, and `ee_game/src/gamecpp/ro_models.rs`): still write per-frame transforms, frames, opacity, turret/wheel/gate sub-model transforms (`beam::stretch`/`unstretch`, `sub_model_offset`), player-color RGB, and texture handles into `EeGeModel`/`EeGeMat`/`EeGeTexture` before `model_draw`. Switching `gfx/ro_units.rs`, `gfx/shadows.rs`, and `gfx/effect_*.rs` to build `ModelDrawState` directly (and resolving player-color material indices from `LoadedNode::materials` + `Textures` by `TextureId`) removes the `ro_models.rs` GE-read bridge completely.
+2. **Procedural 3D meshes & effect quad vertex arrays** (`ee_game/src/gamecpp/{gfxops_direct.rs, effect_host.rs}`, `ee_game/src/screens/cu_direct.rs`, `ee_render/src/dx7/draw_ffi.rs::ge_mesh_{key,data}`): build selection rings, placement ghosts, farm meshes, the command-target arrow, and effect quad batches via `manobj::ee_ge_modman_create*`, `geval/vertarr` (`EeGeVertexArray`/`EeGePolygonArray`), `smallobj::ee_ge_mat_set*`, and `modobj::ee_ge_mod_compute_bounding_volumes`. Replacing these with direct `MeshTable`/`ModelStore` builders removes `ge_mesh_{key,data}` and `geval/vertarr`.
+3. **Model metadata, tag-point & visibility queries** (`ee_game/src/gamecpp/{camera_host.rs, unit_class_host.rs, unit_gfx.rs, render_object.rs, ro_misc.rs, picker.rs, unit_objs.rs}`, `ee_game/src/preload_media.rs`, `ee_render/src/gfx/{effect_reads.rs, gobj_media.rs, rfil.rs, units_lists.rs}`): query `Center`, `BoundingBoxes`, `FrameCount`, `FrameTagPoints`, `InternalTransforms`, `Parent`, `Name`, and `PlacedModel` (`ee_ge_pm_visible`, `ee_ge_pm_set_model`) from `EeGeModel`. Serving these from `LoadedModel` / `CollisionStore` removes all remaining `modobj` metadata reads.
+4. **3D model & texture managers / lifecycle** (`ee_game/src/gamecpp/{app_direct.rs, app_direct_ops.rs, db_media.rs, startup.rs, fx_world.rs, rast.rs}`, `ee_render/src/gfx/gobj_media.rs`, `ee_game/src/screens/obj_direct.rs`): `EeGeModelManager` / `EeGeTextureManager` load, reload, dereference, and stage-state setters.
+5. **Old-UI 2D objects (keep until `iced` Phase 3)**: `smallobj` (`EeGeWin`, `EeGeText`, `EeGeFont`), 2D `texobj*` surfaces/sprites, `dx7/{api, draw_ffi, rastobj, surfobj}.rs`, `ee_ui/*`, `ee_game/src/screens/*`, and `ee_game/src/{test_fixture, won_front, won_glue}.rs`.

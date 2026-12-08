@@ -161,20 +161,23 @@ impl ChatLogDialog {
         let title = placed(tk.label(&self.texts.title, tr, TITLE_FONT, 0.0, Align::Center, false, Color::WHITE));
         layers.push(theme::place(title, tr.x, tr.y, Length::Fixed(tr.width), Length::Fixed(tr.height)));
 
-        // Scrollable message box (`chat_log_text_box`, control 1: `bgOp=0.4`, top-aligned empty state)
+        // Scrollable message box (`chat_log_text_box`, control 1: `bgOp=0.4`, `border=1`, centered empty state)
         let lr = theme::scale_frac_rect(LOG_BOX_RECT, size);
-        // the log's lines (or the empty message) as the multi-line label shows them, left aligned
-        let body = if self.texts.lines.is_empty() {
-            self.texts.empty_message.clone()
-        } else {
-            self.texts.lines.join(
-                "
-",
-            )
-        };
+        let inner = Rectangle { width: lr.width - 2.0 * LOG_BORDER, height: lr.height - 2.0 * LOG_BORDER, ..lr };
         let log_content: Element<'_, Message, R> = match self.fonts.get(Face::Sans, LOG_PX, false) {
-            Some(font) if !body.is_empty() => {
-                let (glyphs, height) = toolkit_text::multi_line_label(&font, &body, lr, LOG_BORDER, false);
+            Some(font) if self.texts.lines.is_empty() && !self.texts.empty_message.is_empty() => {
+                // `screens::chat::open_log` centers `[No chat messages]` horizontally (`EE_SCREENS_OP_CL_CENTER`).
+                let inset = 1.0;
+                let text_w = font.measure(&self.texts.empty_message) as f32;
+                let avail_w = (inner.width - 1.0 - 2.0 * inset).max(0.0);
+                let x = (inset + (avail_w - text_w) * 0.5).floor();
+                let mut glyphs = Vec::new();
+                font.place(&self.texts.empty_message, x, inset + font.ascent() as f32, &mut glyphs);
+                font.text(glyphs, Color::WHITE).width(Length::Fill).height(Length::Fill).into()
+            }
+            Some(font) if !self.texts.lines.is_empty() => {
+                let body = self.texts.lines.join("\n");
+                let (glyphs, height) = toolkit_text::multi_line_label(&font, &body, inner, 0.0, false);
                 scrollable(font.text(glyphs, Color::WHITE).width(Length::Fill).height(Length::Fixed(height)))
                     .width(Length::Fill)
                     .height(Length::Fill)
@@ -182,11 +185,19 @@ impl ChatLogDialog {
             }
             _ => Space::new().into(),
         };
-        let log_box = container(log_content).width(Length::Fill).height(Length::Fill).style(|_| container::Style {
-            background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.4).into()),
-            border: Border::default(),
-            ..Default::default()
-        });
+        let log_box = theme::bevel_frame(
+            container(log_content)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.4).into()),
+                    border: Border::default(),
+                    ..Default::default()
+                })
+                .into(),
+            LOG_BORDER,
+            true,
+        );
         layers.push(theme::place(log_box, lr.x, lr.y, Length::Fixed(lr.width), Length::Fixed(lr.height)));
 
         // Close button (`chat_log_close_button`, control 2: `bgOp=0.5`, `tahoma_12_bold`)

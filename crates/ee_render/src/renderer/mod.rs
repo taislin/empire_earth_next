@@ -127,37 +127,38 @@ impl Renderer {
         self.models.clear_meshes();
     }
 
-    /// Returns the cached [`model_store::ModelId`] for `handle` when its hierarchy's [`models::MeshKey`]s still match
-    /// `keys`; otherwise invokes `build` with `&mut MeshTable` so missing meshes are extracted lazily and the updated
-    /// dynamic [`gltf_mesh::LoadedModel`] is registered under `handle`.
-    pub fn sync_dynamic_model_handle(
+    /// Returns `existing` when it is still live and its hierarchy's [`models::MeshKey`]s match `keys`; otherwise
+    /// invokes `build` with `&mut MeshTable` so missing meshes are extracted lazily and updates (or inserts) the
+    /// dynamic [`gltf_mesh::LoadedModel`] in [`model_store::ModelStore`].
+    pub fn sync_dynamic_model(
         &mut self,
-        handle: u64,
+        existing: Option<model_store::ModelId>,
         keys: &[models::MeshKey],
         build: impl FnOnce(&mut models::MeshTable) -> Option<gltf_mesh::LoadedModel>,
     ) -> Option<model_store::ModelId> {
-        if let Some(id) = self.model_store.id_matching_keys(handle, keys) {
-            return Some(id);
+        if let Some(id) = existing {
+            if self.model_store.matches_keys(id, keys) {
+                return Some(id);
+            }
         }
         let loaded = build(&mut self.meshes)?;
-        Some(self.model_store.register_dynamic_handle(handle, loaded))
+        Some(self.model_store.update_dynamic(existing, loaded))
     }
 
     /// Loads a decoded [`crate::ge::model_store::CemModel`] into [`models::MeshTable`] and registers its hierarchy in
-    /// [`model_store::ModelStore`] under `handle`.
+    /// [`model_store::ModelStore`], returning its generational [`model_store::ModelId`].
     pub fn register_cem_model(
         &mut self,
-        handle: u64,
         model: &crate::ge::model_store::CemModel,
         shared: &[(u32, i32)],
     ) -> Option<model_store::ModelId> {
         let loaded = self.meshes.load_cem_model(model, shared)?;
-        Some(self.model_store.register_handle(handle, loaded))
+        Some(self.model_store.insert(loaded))
     }
 
-    /// Unregisters the [`gltf_mesh::LoadedModel`] associated with `handle`.
-    pub fn unregister_model_handle(&mut self, handle: u64) -> bool {
-        self.model_store.unregister_handle(handle)
+    /// Unregisters the [`gltf_mesh::LoadedModel`] identified by `id`.
+    pub fn unregister_model(&mut self, id: model_store::ModelId) -> bool {
+        self.model_store.remove(id).is_some()
     }
 
     /// Read-only access to the renderer-owned [`model_store::ModelStore`].
@@ -170,7 +171,7 @@ impl Renderer {
     pub fn record_model(
         &mut self,
         model: model_store::ModelId,
-        draw: &model_store::NodeDrawState,
+        draw: &model_store::ModelDrawState,
         view: &model_store::ModelView,
         detail: f32,
         state: models::ModelState,
@@ -184,7 +185,7 @@ impl Renderer {
         &mut self,
         target: RecordTarget,
         model: model_store::ModelId,
-        draw: &model_store::NodeDrawState,
+        draw: &model_store::ModelDrawState,
         view: &model_store::ModelView,
         detail: f32,
         state: models::ModelState,

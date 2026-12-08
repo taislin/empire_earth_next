@@ -22,6 +22,7 @@ use iced_widget::{button, column, container, image, row, scrollable, text, Space
 
 use super::hud::{is_point_in_rects, MinimapSnapshot};
 use super::theme::{self, DESIGN};
+use super::toolkit_text::{Align, ControlFont, Face, FontCache, FontScale, TextLayout};
 use crate::screens::editor_form::{EDITOR_TABS, TOOLBAR_BUTTONS};
 use crate::screens::scenario_editor::{
     EE_SCREENS_SE_ELEVATION_TOOL, EE_SCREENS_SE_EXIT_SCENARIO, EE_SCREENS_SE_HOME_ROTATION,
@@ -546,7 +547,10 @@ pub struct EditorChromeAssets {
     /// `(normal, pressed)` 32x32 sprites for the 6 `TOOLBAR_BUTTONS`.
     pub toolbar_icons: [(iced_core::image::Handle, iced_core::image::Handle); 6],
     pub scroll_up: iced_core::image::Handle,
+    pub scroll_up_normal: iced_core::image::Handle,
     pub scroll_down: iced_core::image::Handle,
+    pub scroll_down_normal: iced_core::image::Handle,
+    pub scroll_thumb: iced_core::image::Handle,
     pub controls: theme::ControlSkins,
 }
 
@@ -590,13 +594,19 @@ impl EditorChromeAssets {
             1
         };
         let scroll_up = controls_sheet.cut(60 * cs..80 * cs, 20 * cs..40 * cs).handle();
+        let scroll_up_normal = controls_sheet.cut(40 * cs..60 * cs, 20 * cs..40 * cs).handle();
         let scroll_down = controls_sheet.cut(100 * cs..120 * cs, 20 * cs..40 * cs).handle();
+        let scroll_down_normal = controls_sheet.cut(80 * cs..100 * cs, 20 * cs..40 * cs).handle();
+        let scroll_thumb = controls_sheet.cut(80 * cs..100 * cs, 40 * cs..60 * cs).handle();
         Self {
             panel_bg,
             tab_icons: tab_icons.try_into().expect("8 tab icons"),
             toolbar_icons: toolbar_icons.try_into().expect("6 toolbar icons"),
             scroll_up,
+            scroll_up_normal,
             scroll_down,
+            scroll_down_normal,
+            scroll_thumb,
             controls: theme::control_skins(controls_sheet),
         }
     }
@@ -781,6 +791,7 @@ pub fn is_point_over_editor_ui(point: Point, rects: &[Rectangle]) -> bool {
 pub struct ScenarioEditorScreen {
     assets: Assets,
     snapshot: Snapshot,
+    fonts: FontCache,
     gpu_minimap: Option<(u64, MinimapSnapshot)>,
     terrain_category: Option<String>,
     terrain_filter: String,
@@ -794,6 +805,7 @@ impl ScenarioEditorScreen {
         Self {
             assets,
             snapshot,
+            fonts: FontCache::default(),
             gpu_minimap: None,
             terrain_category: None,
             terrain_filter: String::new(),
@@ -1188,11 +1200,19 @@ impl ScenarioEditorScreen {
                 layers.push(place(25.0, 699.0, 260.0, 21.0, create_btn.into()));
             }
             EditorTab::Terrain => {
+                let text_layout = TextLayout {
+                    fonts: &self.fonts,
+                    window_height: sy * DESIGN.height,
+                    designed_height: DESIGN.height,
+                };
+                let small_font = ControlFont::tahoma(10, false, FontScale::Table);
+                let yellow_sel = Color::from_rgb8(255, 255, 0);
+
                 // Brush Size (`editor_brush.rs`: x=5, y=616)
                 self.push_brush_group::<R>(layers, sx, sy, font, text_sz);
 
-                // Terrain / Bulldozer radio buttons (`editor_terrain.rs`: x=115, y=621 and 645; radio icon 115..131,
-                // dark label box 135..240)
+                // Terrain / Bulldozer radio buttons (`editor_terrain.rs`: x=115, y=621 and 645; 20x20 radio bitmap
+                // at x=115..135, dark label box at x=135..240, height=20)
                 for (i, (mode, key)) in [
                     (TerrainPaintMode::Terrain, "se_terrain_mode_paint"),
                     (TerrainPaintMode::Bulldozer, "se_terrain_mode_bulldozer"),
@@ -1204,115 +1224,191 @@ impl ScenarioEditorScreen {
                     let active = self.snapshot.terrain_mode == mode;
                     let icon = if active { radio_on } else { radio_off };
                     let y = 621.0 + i as f32 * 24.0;
-                    let btn = button(
-                        row![
-                            image::Image::new(icon.clone())
-                                .width(Length::Fixed(16.0 * sx))
-                                .height(Length::Fixed(16.0 * sy))
-                                .content_fit(ContentFit::Fill),
-                            Space::new().width(Length::Fixed(4.0 * sx)),
-                            container(text(label).font(font).size(text_sz).color(gold))
-                                .width(Length::Fill)
-                                .height(Length::Fill)
-                                .align_y(alignment::Vertical::Center)
-                                .padding([0.0, 3.0 * sx])
-                                .style(move |_| container::Style {
-                                    background: Some(Background::Color(dark_bg)),
-                                    border: Border::default(),
-                                    ..container::Style::default()
-                                }),
-                        ]
-                        .align_y(alignment::Vertical::Center),
-                    )
-                    .padding(0)
+                    let rect = Rectangle { x: 0.0, y: 0.0, width: 125.0 * sx, height: 20.0 * sy };
+                    let bg_row = row![
+                        image::Image::new(icon.clone())
+                            .width(Length::Fixed(20.0 * sx))
+                            .height(Length::Fixed(20.0 * sy))
+                            .content_fit(ContentFit::Fill),
+                        container(Space::new().width(Length::Fill).height(Length::Fill))
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(dark_bg)),
+                                border: Border::default(),
+                                ..container::Style::default()
+                            }),
+                    ]
                     .width(Length::Fill)
-                    .height(Length::Fill)
-                    .style(|_, _| button::Style {
-                        background: None,
-                        border: Border::default(),
-                        ..button::Style::default()
-                    })
-                    .on_press(Message::SelectTerrainMode(mode));
-                    layers.push(place(115.0, y, 125.0, 19.0, ProbeWrap::new(key, label.to_string(), btn).into()));
+                    .height(Length::Fill);
+                    let content: Element<'_, Message, R> =
+                        if let Some(placed) = text_layout.toggle(label, rect, small_font, 0.0, false, gold) {
+                            Stack::with_children(vec![
+                                bg_row.into(),
+                                placed.width(Length::Fill).height(Length::Fill).into(),
+                            ])
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .into()
+                        } else {
+                            row![
+                                image::Image::new(icon.clone())
+                                    .width(Length::Fixed(20.0 * sx))
+                                    .height(Length::Fixed(20.0 * sy))
+                                    .content_fit(ContentFit::Fill),
+                                container(text(label).font(font).size(text_sz).color(gold))
+                                    .width(Length::Fill)
+                                    .height(Length::Fill)
+                                    .align_y(alignment::Vertical::Center)
+                                    .padding([0.0, 3.0 * sx])
+                                    .style(move |_| container::Style {
+                                        background: Some(Background::Color(dark_bg)),
+                                        border: Border::default(),
+                                        ..container::Style::default()
+                                    }),
+                            ]
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .into()
+                        };
+                    let btn = button(content)
+                        .padding(0)
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(|_, _| button::Style {
+                            background: None,
+                            border: Border::default(),
+                            ..button::Style::default()
+                        })
+                        .on_press(Message::SelectTerrainMode(mode));
+                    layers.push(place(115.0, y, 125.0, 20.0, ProbeWrap::new(key, label.to_string(), btn).into()));
                 }
 
-                // Terrain Type list (`editor_terrain.rs`: header x=250, y=621, w=200, h=11; list y=636, h=85)
-                let make_scrollbar = || -> Element<'_, Message, R> {
-                    container(
-                        column![
-                            container(Space::new().width(Length::Fill).height(Length::Fixed(16.0 * sy))).style(|_| {
-                                container::Style {
-                                    background: Some(Background::Color(Color::from_rgb8(118, 125, 122))),
-                                    border: Border {
-                                        color: Color::from_rgb8(80, 86, 84),
-                                        width: 1.0,
-                                        radius: 0.0.into(),
-                                    },
-                                    ..container::Style::default()
-                                }
-                            }),
-                            Space::new().height(Length::Fill),
-                            container(Space::new().width(Length::Fill).height(Length::Fixed(16.0 * sy))).style(|_| {
-                                container::Style {
-                                    background: Some(Background::Color(Color::from_rgb8(118, 125, 122))),
-                                    border: Border {
-                                        color: Color::from_rgb8(80, 86, 84),
-                                        width: 1.0,
-                                        radius: 0.0.into(),
-                                    },
-                                    ..container::Style::default()
-                                }
-                            }),
-                        ]
+                // Toolkit `UIListBox` header with `toolkit_text`
+                let make_tk_header = |caption: &'a str, w: f32| -> Element<'a, Message, R> {
+                    let hrect = Rectangle { x: 0.0, y: 0.0, width: w * sx, height: 11.0 * sy };
+                    let inner: Element<'a, Message, R> = if let Some(placed) =
+                        text_layout.label(caption, hrect, small_font, 0.0, Align::Center, false, gold)
+                    {
+                        placed.width(Length::Fill).height(Length::Fill).into()
+                    } else {
+                        text(caption).font(font).size(text_sz).color(gold).into()
+                    };
+                    container(inner)
                         .width(Length::Fill)
-                        .height(Length::Fill),
-                    )
-                    .width(Length::Fixed(17.0 * sx))
+                        .height(Length::Fill)
+                        .align_x(alignment::Horizontal::Center)
+                        .align_y(alignment::Vertical::Center)
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(dark_bg)),
+                            border: Border::default(),
+                            ..container::Style::default()
+                        })
+                        .into()
+                };
+
+                // Toolkit `UIScrollBar` placed inside the list box at `x = right - 20` (`w = 19`, overlapping the
+                // inner pixel of the right 2px bevel): normal up arrow, thumb, transparent track, normal down arrow.
+                let make_scrollbar = || -> Element<'_, Message, R> {
+                    let sb_w = 19.0;
+                    let sb_btn = 20.0;
+                    column![
+                        image::Image::new(self.assets.chrome.scroll_up_normal.clone())
+                            .width(Length::Fixed(sb_w))
+                            .height(Length::Fixed(sb_btn))
+                            .content_fit(ContentFit::Fill),
+                        image::Image::new(self.assets.chrome.scroll_thumb.clone())
+                            .width(Length::Fixed(sb_w))
+                            .height(Length::Fixed(sb_btn))
+                            .content_fit(ContentFit::Fill),
+                        Space::new().width(Length::Fixed(sb_w)).height(Length::Fill),
+                        image::Image::new(self.assets.chrome.scroll_down_normal.clone())
+                            .width(Length::Fixed(sb_w))
+                            .height(Length::Fixed(sb_btn))
+                            .content_fit(ContentFit::Fill),
+                        Space::new().width(Length::Fixed(sb_w)).height(Length::Fixed(1.0)),
+                    ]
+                    .width(Length::Fixed(sb_w))
                     .height(Length::Fill)
-                    .style(|_| container::Style {
-                        background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.45))),
-                        border: Border { color: Color::from_rgb8(89, 101, 100), width: 1.0, radius: 0.0.into() },
-                        ..container::Style::default()
-                    })
                     .into()
                 };
-                layers.push(place(250.0, 621.0, 200.0, 11.0, make_header(self.snapshot.terrain_type_header.as_str())));
+                let hidden_sb = scrollable::Direction::Vertical(scrollable::Scrollbar::hidden());
+
+                // Terrain Type list (`editor_terrain.rs`: header x=250, y=621, w=200, h=11; list y=636, h=85;
+                // 2px sunken bevel wraps the list, scrollbar overlays x = 200 - 20..199)
+                layers.push(place(
+                    250.0,
+                    621.0,
+                    200.0,
+                    11.0,
+                    make_tk_header(self.snapshot.terrain_type_header.as_str(), 200.0),
+                ));
+                let row_h = 16.0 * sy;
+                let row_font = self.fonts.get(Face::Sans, 10, false);
                 let mut rows: Vec<Element<'_, Message, R>> = Vec::with_capacity(self.snapshot.terrain_palette.len());
                 for item in &self.snapshot.terrain_palette {
                     let is_sel = self.snapshot.selected_terrain == Some(item.id);
-                    let fg = gold;
                     let border = if is_sel {
-                        Border { color: Color::from_rgb8(240, 220, 80), width: 1.0, radius: 0.0.into() }
+                        Border { color: yellow_sel, width: 1.0, radius: 0.0.into() }
                     } else {
                         Border::default()
                     };
-                    let b = button(text(item.label.as_str()).font(font).size(text_sz).color(fg))
+                    let row_content: Element<'_, Message, R> = if let Some(ref tf) = row_font {
+                        let mut glyphs = Vec::new();
+                        let baseline = tf.ascent() as f32 + 1.0;
+                        tf.place(item.label.as_str(), 16.0 * sx, baseline, &mut glyphs);
+                        tf.text(glyphs, gold).width(Length::Fill).height(Length::Fill).into()
+                    } else {
+                        container(text(item.label.as_str()).font(font).size(text_sz).color(gold))
+                            .padding([0.0, 16.0 * sx])
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .align_y(alignment::Vertical::Center)
+                            .into()
+                    };
+                    let b = button(row_content)
                         .width(Length::Fill)
-                        .height(Length::Fixed(16.8 * sy))
-                        .padding([0.0, 18.0 * sx])
+                        .height(Length::Fixed(row_h))
+                        .padding(0)
                         .style(move |_, _| button::Style {
                             background: None,
-                            text_color: fg,
+                            text_color: gold,
                             border,
                             ..button::Style::default()
                         })
                         .on_press(Message::SelectTerrain(item.id));
                     rows.push(b.into());
                 }
-                let list_inner = theme::bevel_frame(
-                    container(scrollable(column(rows).spacing(0.0).width(Length::Fill)).height(Length::Fill))
+                let type_rows = container(
+                    scrollable(column(rows).spacing(0.0).width(Length::Fill)).direction(hidden_sb).height(Length::Fill),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(dark_bg)),
+                    border: Border::default(),
+                    ..container::Style::default()
+                });
+                let type_bevel = theme::bevel_frame(
+                    row![type_rows, Space::new().width(Length::Fixed(18.0))]
                         .width(Length::Fill)
                         .height(Length::Fill)
-                        .style(move |_| container::Style {
-                            background: Some(Background::Color(dark_bg)),
-                            border: Border::default(),
-                            ..container::Style::default()
-                        })
                         .into(),
                     2.0,
                     true,
                 );
-                let list_el = row![list_inner, make_scrollbar()].width(Length::Fill).height(Length::Fill);
+                let list_el = Stack::with_children(vec![
+                    type_bevel,
+                    theme::place(
+                        make_scrollbar(),
+                        200.0 * sx - 20.0,
+                        2.0,
+                        Length::Fixed(19.0),
+                        Length::Fixed(81.0 * sy),
+                    ),
+                ])
+                .width(Length::Fill)
+                .height(Length::Fill);
                 layers.push(place(
                     250.0,
                     636.0,
@@ -1321,52 +1417,96 @@ impl ScenarioEditorScreen {
                     ProbeWrap::new("se_terrain_palette", self.snapshot.terrain_type_header.clone(), list_el).into(),
                 ));
 
-                // Terrain Color list (`editor_terrain.rs`: header x=455, y=621, w=120, h=11; list y=636, h=85)
-                layers.push(place(455.0, 621.0, 120.0, 11.0, make_header(self.snapshot.terrain_color_header.as_str())));
+                // Terrain Color list (`editor_terrain.rs` & `editor_setnx.rs::color_draw`: header x=455, y=621,
+                // w=120, h=11; list y=636, h=85; discrete vertical color swatches drawn FIRST, then `0.4` dark
+                // overlay `C_BASE_DRAW` drawn ON TOP, then selection frame; 2px sunken bevel + scrollbar)
+                layers.push(place(
+                    455.0,
+                    621.0,
+                    120.0,
+                    11.0,
+                    make_tk_header(self.snapshot.terrain_color_header.as_str(), 120.0),
+                ));
+                let swatch_area_w = (120.0 * sx - 4.0 - 20.0).max(1.0);
                 let mut swatch_rows: Vec<Element<'_, Message, R>> =
                     Vec::with_capacity(self.snapshot.terrain_color_ramps.len());
-                for (i, ramp) in self.snapshot.terrain_color_ramps.iter().enumerate() {
-                    let bdr = if self.snapshot.selected_terrain_color == Some(i) {
-                        Border { color: Color::from_rgb8(240, 220, 80), width: 1.0, radius: 0.0.into() }
-                    } else {
-                        Border::default()
-                    };
-                    let first = ramp.first().copied().unwrap_or([0.0, 0.0, 0.0]);
-                    let last = ramp.last().copied().unwrap_or(first);
-                    let left_c =
-                        Color::from_rgb(first[0].clamp(0.0, 1.0), first[1].clamp(0.0, 1.0), first[2].clamp(0.0, 1.0));
-                    let right_c =
-                        Color::from_rgb(last[0].clamp(0.0, 1.0), last[1].clamp(0.0, 1.0), last[2].clamp(0.0, 1.0));
-                    let grad = iced_core::gradient::Linear::new(std::f32::consts::FRAC_PI_2)
-                        .add_stop(0.0, left_c)
-                        .add_stop(1.0, right_c);
-                    swatch_rows.push(
-                        container(Space::new().width(Length::Fill).height(Length::Fill))
-                            .width(Length::Fill)
-                            .height(Length::Fixed(16.8 * sy))
-                            .style(move |_| container::Style {
-                                background: Some(Background::Gradient(iced_core::Gradient::Linear(grad))),
-                                border: bdr,
-                                ..container::Style::default()
-                            })
-                            .into(),
-                    );
+                for ramp in &self.snapshot.terrain_color_ramps {
+                    let colors = ramp.len();
+                    if colors == 0 {
+                        swatch_rows.push(Space::new().width(Length::Fill).height(Length::Fixed(row_h)).into());
+                        continue;
+                    }
+                    let col_w = ((swatch_area_w / colors as f32) as u32).max(1) as f32;
+                    let mut cells: Vec<Element<'_, Message, R>> = Vec::with_capacity(colors);
+                    for c in ramp {
+                        let rgb = Color::from_rgb(c[0].clamp(0.0, 1.0), c[1].clamp(0.0, 1.0), c[2].clamp(0.0, 1.0));
+                        cells.push(
+                            container(Space::new().width(Length::Fill).height(Length::Fill))
+                                .width(Length::Fixed(col_w))
+                                .height(Length::Fixed(row_h))
+                                .style(move |_| container::Style {
+                                    background: Some(Background::Color(rgb)),
+                                    border: Border::default(),
+                                    ..container::Style::default()
+                                })
+                                .into(),
+                        );
+                    }
+                    swatch_rows.push(row(cells).spacing(0.0).width(Length::Fill).height(Length::Fixed(row_h)).into());
                 }
-                let color_inner = theme::bevel_frame(
-                    container(scrollable(column(swatch_rows).width(Length::Fill)).height(Length::Fill))
+                let mut color_stack: Vec<Element<'_, Message, R>> = vec![
+                    scrollable(column(swatch_rows).spacing(0.0).width(Length::Fill))
+                        .direction(hidden_sb)
+                        .height(Length::Fill)
+                        .into(),
+                    // `C_BASE_DRAW` 0.4 dark overlay ON TOP of the color swatches (~0.6x brightness)
+                    container(Space::new().width(Length::Fill).height(Length::Fill))
                         .width(Length::Fill)
                         .height(Length::Fill)
-                        .style(|_| container::Style {
-                            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.40))),
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(dark_bg)),
                             border: Border::default(),
                             ..container::Style::default()
                         })
                         .into(),
+                ];
+                if let Some(sel_idx) = self.snapshot.selected_terrain_color {
+                    let sel_y = sel_idx as f32 * row_h;
+                    if sel_y < 81.0 * sy {
+                        let sel_frame = container(Space::new().width(Length::Fill).height(Length::Fill))
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .style(move |_| container::Style {
+                                background: None,
+                                border: Border { color: yellow_sel, width: 1.0, radius: 0.0.into() },
+                                ..container::Style::default()
+                            });
+                        color_stack.push(theme::place(sel_frame, 0.0, sel_y, Length::Fill, Length::Fixed(row_h)));
+                    }
+                }
+                let color_inner = Stack::with_children(color_stack).width(Length::Fill).height(Length::Fill);
+                let color_bevel = theme::bevel_frame(
+                    row![color_inner, Space::new().width(Length::Fixed(18.0))]
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .into(),
                     2.0,
                     true,
                 );
-                let color_box = row![color_inner, make_scrollbar()].width(Length::Fill).height(Length::Fill);
-                layers.push(place(455.0, 636.0, 120.0, 85.0, color_box.into()));
+                let color_box = Stack::with_children(vec![
+                    color_bevel,
+                    theme::place(
+                        make_scrollbar(),
+                        120.0 * sx - 20.0,
+                        2.0,
+                        Length::Fixed(19.0),
+                        Length::Fixed(81.0 * sy),
+                    ),
+                ])
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into();
+                layers.push(place(455.0, 636.0, 120.0, 85.0, color_box));
 
                 // Terrain texture preview box (`editor_terrain.rs`: x = r[2] + 10 = 584, y = 647, 64x64)
                 let preview = container(Space::new().width(Length::Fill).height(Length::Fill))
@@ -1510,54 +1650,96 @@ impl ScenarioEditorScreen {
             ["se_brush_tiny", "se_brush_small", "se_brush_medium", "se_brush_large", "se_brush_huge"];
         let radio_on = &self.assets.chrome.controls.radio.checked;
         let radio_off = &self.assets.chrome.controls.radio.unchecked;
+        let gold = Color::from_rgb8(255, 248, 32);
+        let dark_bg = Color::from_rgba(0.0, 0.0, 0.0, 0.40);
+        let text_layout =
+            TextLayout { fonts: &self.fonts, window_height: sy * DESIGN.height, designed_height: DESIGN.height };
+        let small_font = ControlFont::tahoma(10, false, FontScale::Table);
 
-        let hdr = container(
-            text(self.snapshot.brush_size_header.as_str())
-                .font(font)
-                .size(text_sz)
-                .color(Color::from_rgb8(255, 248, 32)),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(alignment::Horizontal::Center)
-        .align_y(alignment::Vertical::Center)
-        .style(|_| container::Style {
-            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.40))),
-            ..container::Style::default()
-        });
+        let hdr_rect = Rectangle { x: 0.0, y: 0.0, width: 100.0 * sx, height: 11.0 * sy };
+        let hdr_inner: Element<'_, Message, R> = if let Some(placed) = text_layout.label(
+            self.snapshot.brush_size_header.as_str(),
+            hdr_rect,
+            small_font,
+            0.0,
+            Align::Center,
+            false,
+            gold,
+        ) {
+            placed.width(Length::Fill).height(Length::Fill).into()
+        } else {
+            text(self.snapshot.brush_size_header.as_str()).font(font).size(text_sz).color(gold).into()
+        };
+        let hdr = container(hdr_inner)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(alignment::Horizontal::Center)
+            .align_y(alignment::Vertical::Center)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(dark_bg)),
+                ..container::Style::default()
+            });
         layers.push(place_rect(Rectangle { x: 5.0 * sx, y: 616.0 * sy, width: 100.0 * sx, height: 11.0 * sy }, hdr));
 
         for (idx, &key) in BRUSH_KEYS.iter().enumerate() {
             let label = self.snapshot.brush_size_labels[idx].as_str();
             let active = self.snapshot.brush_size == idx;
             let icon = if active { radio_on } else { radio_off };
-            let btn = button(
+            let r_rect = Rectangle { x: 0.0, y: 0.0, width: 100.0 * sx, height: 20.0 * sy };
+            // `editor_setnx.rs`: brush radios set `0.4` dark background on the full 100x20 control (behind the icon too).
+            let bg_row = container(
                 row![
                     image::Image::new(icon.clone())
-                        .width(Length::Fixed(16.0 * sx))
-                        .height(Length::Fixed(16.0 * sy))
+                        .width(Length::Fixed(20.0 * sx))
+                        .height(Length::Fixed(20.0 * sy))
                         .content_fit(ContentFit::Fill),
-                    Space::new().width(Length::Fixed(4.0 * sx)),
-                    container(text(label).font(font).size(text_sz).color(Color::from_rgb8(255, 248, 32)))
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .align_y(alignment::Vertical::Center)
-                        .padding([0.0, 3.0 * sx])
-                        .style(|_| container::Style {
-                            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.40))),
-                            border: Border::default(),
-                            ..container::Style::default()
-                        }),
+                    Space::new().width(Length::Fill).height(Length::Fill),
                 ]
-                .align_y(alignment::Vertical::Center),
+                .width(Length::Fill)
+                .height(Length::Fill),
             )
-            .padding(0)
             .width(Length::Fill)
             .height(Length::Fill)
-            .style(|_, _| button::Style { background: None, border: Border::default(), ..button::Style::default() })
-            .on_press(Message::SelectBrushSize(idx));
+            .style(move |_| container::Style {
+                background: Some(Background::Color(dark_bg)),
+                border: Border::default(),
+                ..container::Style::default()
+            });
+            let content: Element<'_, Message, R> =
+                if let Some(placed) = text_layout.toggle(label, r_rect, small_font, 0.0, false, gold) {
+                    Stack::with_children(vec![bg_row.into(), placed.width(Length::Fill).height(Length::Fill).into()])
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .into()
+                } else {
+                    row![
+                        image::Image::new(icon.clone())
+                            .width(Length::Fixed(20.0 * sx))
+                            .height(Length::Fixed(20.0 * sy))
+                            .content_fit(ContentFit::Fill),
+                        container(text(label).font(font).size(text_sz).color(gold))
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .align_y(alignment::Vertical::Center)
+                            .padding([0.0, 3.0 * sx])
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(dark_bg)),
+                                border: Border::default(),
+                                ..container::Style::default()
+                            }),
+                    ]
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
+                };
+            let btn = button(content)
+                .padding(0)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(|_, _| button::Style { background: None, border: Border::default(), ..button::Style::default() })
+                .on_press(Message::SelectBrushSize(idx));
             layers.push(place_rect(
-                Rectangle { x: 5.0 * sx, y: (628.0 + idx as f32 * 20.0) * sy, width: 100.0 * sx, height: 19.0 * sy },
+                Rectangle { x: 5.0 * sx, y: (627.0 + idx as f32 * 20.0) * sy, width: 100.0 * sx, height: 20.0 * sy },
                 ProbeWrap::new(key, label.to_string(), btn),
             ));
         }

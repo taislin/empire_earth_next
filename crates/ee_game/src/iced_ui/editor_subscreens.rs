@@ -17,14 +17,15 @@
 //! dispatching strictly through `screens::scenario_editor_ffi` and safe toolkit control triggers (never `with_world_mut`).
 
 use ee_iced::{
-    toggle_tree_node, EditorWidgetSkin, Element, FlatButton, FlatButtonSkin, PaletteItem, PaletteList, PropertyChange,
-    PropertyGrid, PropertyRow, PropertyValue, TreeNode, TreeView, UiRenderer,
+    toggle_tree_node, EditorWidgetSkin, Element, FlatButton, FlatButtonSkin, PaletteItem, PaletteList, ProbeWrap,
+    PropertyChange, PropertyGrid, PropertyRow, PropertyValue, TreeNode, TreeView, UiRenderer,
 };
 use iced_core::{alignment, Background, Border, Color, ContentFit, Length, Rectangle, Size};
 use iced_widget::{button, column, container, image, row, scrollable, text, Space, Stack};
 
 use super::scenario_editor::{self, EditorChromeAssets, ToolbarAction};
 use super::theme;
+use super::toolkit_text::{Align, ControlFont, FontCache, FontScale, TextLayout};
 use crate::screens::editor_groups::{TAB_INSTRUCTIONS, TAB_MAP, TAB_PLAYERS, TAB_TRIGGERS, TAB_UNITS};
 use crate::screens::editor_players::{
     EE_SCREENS_SEPL_IDS_ALL_PLAYERS, EE_SCREENS_SEPL_IDS_END_EPOCH, EE_SCREENS_SEPL_IDS_LOBBY_RESOURCES,
@@ -829,6 +830,7 @@ fn apply_property_change(rows: &mut [PropertyRow], change: PropertyChange) -> bo
 pub struct EditorSubscreensScreen {
     assets: Assets,
     snapshot: Snapshot,
+    fonts: FontCache,
     player_category: Option<String>,
     player_filter: String,
     tech_category: Option<String>,
@@ -840,6 +842,7 @@ impl EditorSubscreensScreen {
         Self {
             assets,
             snapshot,
+            fonts: FontCache::default(),
             player_category: None,
             player_filter: String::new(),
             tech_category: None,
@@ -1127,12 +1130,26 @@ impl EditorSubscreensScreen {
         };
         let font = theme::sans(iced_core::font::Weight::Normal);
         let text_sz = (11.5 * sy).clamp(9.0, 16.0);
-        let arrow = &self.assets.chrome.controls.combo.arrow;
+        let arrow = &self.assets.chrome.scroll_down_normal;
         let gold = Color::from_rgb8(255, 248, 32);
-
         let dark_bg = Color::from_rgba(0.0, 0.0, 0.0, 0.40);
-        let dark_hdr = |caption: &'a str| -> Element<'a, Message, R> {
-            container(text(caption).font(font).size(text_sz).color(gold))
+        let text_layout = TextLayout {
+            fonts: &self.fonts,
+            window_height: sy * theme::DESIGN.height,
+            designed_height: theme::DESIGN.height,
+        };
+        // `editor_sefmx.rs`: Players tab uses `gSeplScreenFont = gU531938` (Arial 14).
+        let large_font = ControlFont::tahoma(14, false, FontScale::Table);
+
+        let dark_hdr = |caption: &'a str, w: f32, h: f32| -> Element<'a, Message, R> {
+            let rect = Rectangle { x: 0.0, y: 0.0, width: w * sx, height: h * sy };
+            let inner: Element<'a, Message, R> =
+                if let Some(placed) = text_layout.label(caption, rect, large_font, 0.0, Align::Center, false, gold) {
+                    placed.width(Length::Fill).height(Length::Fill).into()
+                } else {
+                    text(caption).font(font).size(text_sz).color(gold).into()
+                };
+            container(inner)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .align_x(alignment::Horizontal::Center)
@@ -1145,12 +1162,42 @@ impl EditorSubscreensScreen {
                 .into()
         };
 
-        let dark_cell = |value: &'a str| -> Element<'a, Message, R> {
-            let inner = container(text(value).font(font).size(text_sz).color(gold))
+        let dark_label = |caption: &'a str, w: f32, h: f32| -> Element<'a, Message, R> {
+            let rect = Rectangle { x: 0.0, y: 0.0, width: w * sx, height: h * sy };
+            let inner: Element<'a, Message, R> =
+                if let Some(placed) = text_layout.label(caption, rect, large_font, 0.0, Align::Left, false, gold) {
+                    placed.width(Length::Fill).height(Length::Fill).into()
+                } else {
+                    container(text(caption).font(font).size(text_sz).color(gold))
+                        .padding([0.0, 2.0 * sx])
+                        .align_y(alignment::Vertical::Center)
+                        .into()
+                };
+            container(inner)
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .padding([0.0, 2.0 * sx])
-                .align_y(alignment::Vertical::Center)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(dark_bg)),
+                    border: Border::default(),
+                    ..container::Style::default()
+                })
+                .into()
+        };
+
+        let dark_cell = |value: &'a str, w: f32, h: f32| -> Element<'a, Message, R> {
+            let rect = Rectangle { x: 0.0, y: 0.0, width: (w * sx - 4.0).max(1.0), height: (h * sy - 4.0).max(1.0) };
+            let inner_text: Element<'a, Message, R> =
+                if let Some(placed) = text_layout.label(value, rect, large_font, 0.0, Align::Left, false, gold) {
+                    placed.width(Length::Fill).height(Length::Fill).into()
+                } else {
+                    container(text(value).font(font).size(text_sz).color(gold))
+                        .padding([0.0, 2.0 * sx])
+                        .align_y(alignment::Vertical::Center)
+                        .into()
+                };
+            let inner = container(inner_text)
+                .width(Length::Fill)
+                .height(Length::Fill)
                 .style(move |_| container::Style {
                     background: Some(Background::Color(dark_bg)),
                     border: Border::default(),
@@ -1160,12 +1207,22 @@ impl EditorSubscreensScreen {
             theme::bevel_frame(inner, 2.0, true)
         };
 
-        let dark_combo = |value: &'a str| -> Element<'a, Message, R> {
-            let box_inner = container(text(value).font(font).size(text_sz).color(gold))
+        let dark_combo = |value: &'a str, w: f32| -> Element<'a, Message, R> {
+            let box_w = (w * sx - 19.0 * sx - 4.0).max(1.0);
+            let box_h = (19.0 * sy - 4.0).max(1.0);
+            let rect = Rectangle { x: 0.0, y: 0.0, width: box_w, height: box_h };
+            let inner_text: Element<'a, Message, R> =
+                if let Some(placed) = text_layout.label(value, rect, large_font, 0.0, Align::Left, false, gold) {
+                    placed.width(Length::Fill).height(Length::Fill).into()
+                } else {
+                    container(text(value).font(font).size(text_sz).color(gold))
+                        .padding([0.0, 2.0 * sx])
+                        .align_y(alignment::Vertical::Center)
+                        .into()
+                };
+            let box_inner = container(inner_text)
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .align_y(alignment::Vertical::Center)
-                .padding([0.0, 2.0 * sx])
                 .style(move |_| container::Style {
                     background: Some(Background::Color(dark_bg)),
                     border: Border::default(),
@@ -1175,7 +1232,7 @@ impl EditorSubscreensScreen {
             row![
                 theme::bevel_frame(box_inner, 2.0, true),
                 image::Image::new(arrow.clone())
-                    .width(Length::Fixed(18.0 * sx))
+                    .width(Length::Fixed(19.0 * sx))
                     .height(Length::Fixed(19.0 * sy))
                     .content_fit(ContentFit::Fill),
             ]
@@ -1184,7 +1241,45 @@ impl EditorSubscreensScreen {
             .into()
         };
 
-        // Top 5 sub-tab buttons (`editor_players.rs:678-688`: x = 0, 150, 300, 450, 600; w = 150, h = 25)
+        let bevel_btn = |key: &'static str,
+                         caption: &'a str,
+                         w: f32,
+                         h: f32,
+                         sunken: bool,
+                         on_press: Option<Message>|
+         -> Element<'a, Message, R> {
+            let inner_rect =
+                Rectangle { x: 0.0, y: 0.0, width: (w * sx - 6.0).max(1.0), height: (h * sy - 6.0).max(1.0) };
+            let label_el: Element<'a, Message, R> =
+                if let Some(placed) = text_layout.button(caption, inner_rect, large_font, 0.0, Color::WHITE) {
+                    placed.width(Length::Fill).height(Length::Fill).into()
+                } else {
+                    container(text(caption).font(font).size(text_sz).color(Color::WHITE))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .align_x(alignment::Horizontal::Center)
+                        .align_y(alignment::Vertical::Center)
+                        .into()
+                };
+            let mut b = button(label_el).padding(0).width(Length::Fill).height(Length::Fill).style(|_, status| {
+                let bg = match status {
+                    button::Status::Pressed => Color::from_rgba(0.12, 0.12, 0.12, 0.95),
+                    _ => Color::BLACK,
+                };
+                button::Style {
+                    background: Some(Background::Color(bg)),
+                    text_color: Color::WHITE,
+                    border: Border::default(),
+                    ..button::Style::default()
+                }
+            });
+            if let Some(msg) = on_press {
+                b = b.on_press(msg);
+            }
+            theme::bevel_frame(ProbeWrap::new(key, caption.to_string(), b).into(), 3.0, sunken)
+        };
+
+        // Top 5 sub-tab buttons (`editor_players.rs:678-688`: x = 0, 150, 300, 450, 600; w = 150, h = 25, 3px bevel)
         let sub_tabs = [
             (PlayersPage::General, "esub_players_general"),
             (PlayersPage::Diplomacy, "esub_players_diplomacy"),
@@ -1193,75 +1288,60 @@ impl EditorSubscreensScreen {
             (PlayersPage::GameOptions, "esub_players_options"),
         ];
         for (i, (page, key)) in sub_tabs.into_iter().enumerate() {
-            let skin = FlatButtonSkin {
-                background: Color::BLACK,
-                pressed_background: Color::from_rgba(0.12, 0.12, 0.12, 0.95),
-                border_color: Color::TRANSPARENT,
-                font,
-                text_size: text_sz,
-                text_color: Color::WHITE,
-                focus_color: theme::BUTTON_FOCUS_COLOR,
-            };
             let msg =
                 if i == 3 { Message::SelectSubscreen(SubscreenKind::Tech) } else { Message::SelectPlayersPage(page) };
-            let btn = FlatButton::new(skin, key, self.snapshot.players_tab_labels[i].as_str()).on_press(msg).into();
-            layers.push(place(i as f32 * 150.0, 0.0, 150.0, 25.0, theme::bevel_frame(btn, 3.0, i == 0)));
+            layers.push(place(
+                i as f32 * 150.0,
+                0.0,
+                150.0,
+                25.0,
+                bevel_btn(key, self.snapshot.players_tab_labels[i].as_str(), 150.0, 25.0, i == 0, Some(msg)),
+            ));
         }
 
-        // Left column (`editor_players.rs:634, 662-663`: Max Players x=5,y=25,w=125; combo y=47,h=20; All Players y=74)
-        layers.push(place(5.0, 25.0, 125.0, 16.0, dark_hdr(self.snapshot.max_players_label.as_str())));
-        layers.push(place(5.0, 47.0, 125.0, 20.0, dark_combo(self.snapshot.max_players_text.as_str())));
-        layers.push(place(5.0, 74.0, 100.0, 16.0, dark_hdr(self.snapshot.all_players_label.as_str())));
-        let set_all_skin = FlatButtonSkin {
-            background: Color::BLACK,
-            pressed_background: Color::from_rgba(0.15, 0.15, 0.15, 0.95),
-            border_color: Color::TRANSPARENT,
-            font,
-            text_size: text_sz,
-            text_color: Color::WHITE,
-            focus_color: theme::BUTTON_FOCUS_COLOR,
-        };
+        // Left column (`editor_players.rs:634, 662-671`, `editor_sepl.rs:533-535`:
+        // Max Players x=5,y=25,w=125,h=16; combo y=47,w=124,h=19; All Players y=74,h=16; Set All Players y=91,w=100,h=25)
+        layers.push(place(5.0, 25.0, 125.0, 16.0, dark_hdr(self.snapshot.max_players_label.as_str(), 125.0, 16.0)));
+        layers.push(place(5.0, 47.0, 124.0, 19.0, dark_combo(self.snapshot.max_players_text.as_str(), 124.0)));
+        layers.push(place(5.0, 74.0, 100.0, 16.0, dark_hdr(self.snapshot.all_players_label.as_str(), 100.0, 16.0)));
         layers.push(place(
             5.0,
-            94.0,
+            91.0,
             100.0,
-            22.0,
-            theme::bevel_frame(
-                FlatButton::new(set_all_skin, "esub_players_set_all", "Set All Players").into(),
-                2.0,
-                false,
-            ),
+            25.0,
+            bevel_btn("esub_players_set_all", "Set All Players", 100.0, 25.0, false, None),
         ));
 
         // Resources header & 5 columns (`editor_players.rs:633, 637`: x=145, w=290; cols x=145+c*55, w=55, y=50)
-        layers.push(place(145.0, 25.0, 290.0, 16.0, dark_hdr(self.snapshot.resources_label.as_str())));
+        layers.push(place(145.0, 25.0, 290.0, 16.0, dark_hdr(self.snapshot.resources_label.as_str(), 290.0, 16.0)));
         for c in 0..5 {
             layers.push(place(
                 145.0 + c as f32 * 55.0,
                 50.0,
                 55.0,
                 16.0,
-                dark_hdr(self.snapshot.resource_col_labels[c].as_str()),
+                dark_hdr(self.snapshot.resource_col_labels[c].as_str(), 55.0, 16.0),
             ));
             layers.push(place(
                 145.0 + c as f32 * 55.0,
                 74.0,
                 55.0,
                 24.0,
-                dark_cell(self.snapshot.all_players_resources[c].as_str()),
+                dark_cell(self.snapshot.all_players_resources[c].as_str(), 55.0, 24.0),
             ));
         }
 
-        // Start Epoch / End Epoch headers & All Players combos (`editor_players.rs:640-641, 883-884`: x=440 & 620, w=175)
-        layers.push(place(440.0, 50.0, 175.0, 16.0, dark_hdr(self.snapshot.start_epoch_label.as_str())));
-        layers.push(place(620.0, 50.0, 175.0, 16.0, dark_hdr(self.snapshot.end_epoch_label.as_str())));
-        layers.push(place(440.0, 74.0, 175.0, 20.0, dark_combo(self.snapshot.all_players_start_epoch.as_str())));
-        layers.push(place(620.0, 74.0, 175.0, 20.0, dark_combo(self.snapshot.all_players_end_epoch.as_str())));
+        // Start Epoch / End Epoch headers & All Players combos (`editor_players.rs:640-641, 883-884`: x=440 & 620)
+        layers.push(place(440.0, 50.0, 175.0, 16.0, dark_hdr(self.snapshot.start_epoch_label.as_str(), 175.0, 16.0)));
+        layers.push(place(620.0, 50.0, 175.0, 16.0, dark_hdr(self.snapshot.end_epoch_label.as_str(), 175.0, 16.0)));
+        layers.push(place(440.0, 74.0, 174.0, 19.0, dark_combo(self.snapshot.all_players_start_epoch.as_str(), 174.0)));
+        layers.push(place(620.0, 74.0, 174.0, 19.0, dark_combo(self.snapshot.all_players_end_epoch.as_str(), 174.0)));
 
-        // Live visible player rows (`editor_players.rs:675`: y = 130 + r * 26, h = 24; swatch x = 113, w = 22)
+        // Live visible player rows (`editor_players.rs:675, 859, 895`, `editor_sepl.rs:539`:
+        // y = 130 + r * 26, title label x=5,w=100,h=24 (no bevel); color swatch x=110,w=25,h=25 (3px raised bevel))
         for (r, row_data) in self.snapshot.player_rows.iter().enumerate() {
             let y = 130.0 + r as f32 * 26.0;
-            layers.push(place(5.0, y, 100.0, 24.0, dark_cell(row_data.title.as_str())));
+            layers.push(place(5.0, y, 100.0, 24.0, dark_label(row_data.title.as_str(), 100.0, 24.0)));
             let [cr, cg, cb] = row_data.color_rgb;
             let swatch = Color::from_rgb8(cr, cg, cb);
             let swatch_inner = container(Space::new().width(Length::Fill).height(Length::Fill))
@@ -1273,12 +1353,12 @@ impl EditorSubscreensScreen {
                     ..container::Style::default()
                 })
                 .into();
-            layers.push(place(113.0, y, 22.0, 24.0, theme::bevel_frame(swatch_inner, 2.0, false)));
+            layers.push(place(110.0, y, 25.0, 25.0, theme::bevel_frame(swatch_inner, 3.0, false)));
             for (c, val) in row_data.resources.iter().enumerate() {
-                layers.push(place(145.0 + c as f32 * 55.0, y, 55.0, 24.0, dark_cell(val.as_str())));
+                layers.push(place(145.0 + c as f32 * 55.0, y, 55.0, 24.0, dark_cell(val.as_str(), 55.0, 24.0)));
             }
-            layers.push(place(440.0, y, 175.0, 20.0, dark_combo(row_data.start_epoch.as_str())));
-            layers.push(place(620.0, y, 175.0, 20.0, dark_combo(row_data.end_epoch.as_str())));
+            layers.push(place(440.0, y, 174.0, 19.0, dark_combo(row_data.start_epoch.as_str(), 174.0)));
+            layers.push(place(620.0, y, 174.0, 19.0, dark_combo(row_data.end_epoch.as_str(), 174.0)));
         }
     }
 

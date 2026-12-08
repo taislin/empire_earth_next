@@ -299,7 +299,7 @@ impl CustomCampaignDialog {
                 let (row_text, row_h): (Element<'_, Message, R>, f32) = match &box_font {
                     Some(font) => {
                         let mut glyphs = Vec::new();
-                        font.place(name, 0.0, font.ascent() as f32, &mut glyphs);
+                        font.place(name, 1.0, font.ascent() as f32, &mut glyphs);
                         (font.text(glyphs, Color::WHITE).into(), font.line_height() as f32)
                     }
                     None => (Space::new().into(), 0.0),
@@ -323,16 +323,14 @@ impl CustomCampaignDialog {
             })
             .collect();
         let list_box = theme::bevel_frame(
-            container(
-                scrollable(column(rows).spacing(0.0).padding(1.0)).width(Length::Fill).height(Length::Fill).style(
-                    |theme, status| {
-                        let mut st = scrollable::default(theme, status);
-                        st.vertical_rail.background = None;
-                        st.vertical_rail.border = Border::default();
-                        st
-                    },
-                ),
-            )
+            container(scrollable(column(rows).spacing(0.0)).width(Length::Fill).height(Length::Fill).style(
+                |theme, status| {
+                    let mut st = scrollable::default(theme, status);
+                    st.vertical_rail.background = None;
+                    st.vertical_rail.border = Border::default();
+                    st
+                },
+            ))
             .width(Length::Fill)
             .height(Length::Fill)
             .style(|_| container::Style {

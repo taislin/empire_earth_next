@@ -259,6 +259,8 @@ pub struct EeGeModel {
     clip: [bool; 6],
     /// Generational handle in `World::collision` (NULL for procedural / unloaded models).
     collision_id: ee_sim::geom::collision::CollisionModelId,
+    /// Generational handle in `Renderer::model_store` (`None` until registered via `store_loaded` or dynamic sync).
+    render_model_id: Option<crate::renderer::model_store::ModelId>,
 }
 
 /// Every access to an object is one short statement: a host call may come back in and use it.
@@ -557,6 +559,7 @@ impl EeGeModel {
             lod_count: 1,
             clip: [false; 6],
             collision_id: ee_sim::geom::collision::CollisionModelId::NULL,
+            render_model_id: None,
         }
     }
 
@@ -613,10 +616,9 @@ impl EeGeModel {
             m.collision_id = ee_sim::geom::collision::CollisionModelId::NULL;
         }
         #[cfg(not(test))]
-        {
-            let handle = m.owner as u64;
+        if let Some(id) = m.render_model_id.take() {
             crate::gx::ffi::with_active_renderer(|r| {
-                r.unregister_model_handle(handle);
+                r.unregister_model(id);
             });
         }
         for i in 0..m.frame_count {
@@ -928,9 +930,12 @@ impl EeGeModel {
         }
         #[cfg(not(test))]
         if self.parent == 0 {
-            let handle = self.owner as u64;
+            let old = self.render_model_id.take();
             crate::gx::ffi::with_active_renderer(|r| {
-                r.register_cem_model(handle, model, shared);
+                if let Some(id) = old {
+                    r.unregister_model(id);
+                }
+                self.render_model_id = r.register_cem_model(model, shared);
             });
         }
         model.result
@@ -1654,6 +1659,12 @@ impl EeGeModel {
     pub fn polygon_array_handle(&self, lod: u32) -> usize {
         self.polygons.as_ref().and_then(|p| p.get(lod as usize).copied()).unwrap_or(0)
     }
+    pub fn pre_transform(&self) -> [[f32; 4]; 4] {
+        self.pre.m
+    }
+    pub fn post_transform(&self) -> [[f32; 4]; 4] {
+        self.post.m
+    }
     pub fn graphics_transform(&self) -> [[f32; 4]; 4] {
         self.graphics.m
     }
@@ -1686,6 +1697,12 @@ impl EeGeModel {
     }
     pub fn internal_transforms(&self) -> &[GeTransformation] {
         self.internal.as_deref().unwrap_or(&[])
+    }
+    pub fn render_model_id(&self) -> Option<crate::renderer::model_store::ModelId> {
+        self.render_model_id
+    }
+    pub fn set_render_model_id(&mut self, id: Option<crate::renderer::model_store::ModelId>) {
+        self.render_model_id = id;
     }
 }
 

@@ -277,11 +277,13 @@ pub(crate) fn dispatch_hud_action(form: Cpp, action: hud::Action) {
                 }) {
                     set_form_mouse((r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5);
                 }
-                run_trigger_control(right_button, shift, |is_right| {
-                    if is_right {
-                        slot_of(ctl, S::MouseRButtonUp, 0, 0, &NO_F);
-                    } else {
-                        slot_of(ctl, S::ButtonUp, 0, 0, &NO_F);
+                run_trigger_control(right_button, shift, |is_right, modifiers| {
+                    if !crate::screens::status_button::dispatch_live_click(form, ctl, is_right, modifiers) {
+                        if is_right {
+                            slot_of(ctl, S::MouseRButtonUp, 0, 0, &NO_F);
+                        } else {
+                            slot_of(ctl, S::ButtonUp, 0, 0, &NO_F);
+                        }
                     }
                 });
             }
@@ -332,7 +334,11 @@ pub(crate) fn dispatch_hud_action(form: Cpp, action: hud::Action) {
 }
 
 /// Dispatches a HUD control trigger (`ButtonUp` / `MouseRButtonUp`) with the captured `shift`
-/// modifier forwarded to [`crate::screens::status_button`] instead of relying on live key state.
-pub(crate) fn run_trigger_control(right_button: bool, shift: bool, invoke_slot: impl FnOnce(bool)) {
-    crate::screens::status_button::with_shift_override(shift, || invoke_slot(right_button));
+/// modifier forwarded explicitly via [`crate::screens::status_button::ClickModifiers`].
+pub(crate) fn run_trigger_control(
+    right_button: bool,
+    shift: bool,
+    invoke_slot: impl FnOnce(bool, crate::screens::status_button::ClickModifiers),
+) {
+    invoke_slot(right_button, crate::screens::status_button::ClickModifiers { shift: Some(shift) });
 }

@@ -40,20 +40,21 @@ struct ColorLine {
     end: *const [f32; 3],
 }
 
-/// The type list's own parts (once `EESEUITerrainTypeLB::mText`, `mCopyText`, `mBitmap`, `mIsSelectionFramed`).
-#[derive(Clone, Copy)]
+/// The type list's own parts (once `EESEUITerrainTypeLB::mText`, `mCopyText`, `mBitmap`, `mIsSelectionFramed`)
+/// plus the live `(name, category)` metadata populated for this list instance.
 struct TypeParts {
     text: usize,
     copy_text: usize,
     bitmap: usize,
     framed: bool,
+    entries: Vec<(String, String)>,
 }
 
 static TYPE_PARTS: Mutex<Option<HashMap<usize, TypeParts>>> = Mutex::new(None);
 
-fn parts(list: usize) -> TypeParts {
+fn read_parts<R>(list: usize, get: impl FnOnce(&TypeParts) -> R) -> R {
     let g = TYPE_PARTS.lock().unwrap_or_else(|e| e.into_inner());
-    *g.as_ref().and_then(|m| m.get(&list)).expect("a terrain type list")
+    get(g.as_ref().and_then(|m| m.get(&list)).expect("a terrain type list"))
 }
 
 fn with_parts(list: usize, set: impl FnOnce(&mut TypeParts)) {
@@ -64,13 +65,13 @@ fn with_parts(list: usize, set: impl FnOnce(&mut TypeParts)) {
 }
 
 /// The type list `list` made (`EESEUITerrainTypeLB`'s constructor's own members): two texts in the font 0x531934, a
-/// bitmap, no frame.
-pub(crate) fn type_list_made(list: usize) {
+/// bitmap, no frame, and its live `(name, category)` entries.
+pub(crate) fn type_list_made(list: usize, entries: Vec<(String, String)>) {
     let font = get!(gU531934);
     // SAFETY: the game's font (or NULL)
     let (text, copy_text) =
         unsafe { (cppobj::made::ee_ge_text_make(font) as usize, cppobj::made::ee_ge_text_make(font) as usize) };
-    let p = TypeParts { text, copy_text, bitmap: cppobj::made::ee_ge_bitmap_make() as usize, framed: false };
+    let p = TypeParts { text, copy_text, bitmap: cppobj::made::ee_ge_bitmap_make() as usize, framed: false, entries };
     TYPE_PARTS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(list, p);
 }
 
@@ -86,20 +87,28 @@ fn call(control: usize, call: L, a: isize, f: &mut [f32; 4]) -> isize {
     unsafe { ee_ui::listobj::ee_ui_list_call(&o, call, a, 0, f.as_mut_ptr()) }
 }
 
-/// Line `index` of the list's data (`which` 0) or copy (1).
-fn line<T>(control: usize, which: u32, index: i32) -> *mut T {
-    list(control)
-        .map_or(core::ptr::null_mut(), |l| ee_ui::listobj::ee_ui_list_line(&l, which, index as u32 as usize) as *mut T)
+/// Which backing buffer of a list box to read: live data (`0`) or draw-thread copy (`1`).
+#[derive(Clone, Copy)]
+enum ListBuf {
+    Data = 0,
+    Copy = 1,
 }
 
-fn lines(control: usize, which: u32) -> i32 {
-    list(control).map_or(0, |l| ee_ui::listobj::ee_ui_list_lines(&l, which) as i32)
+/// Line `index` of the list's data or copy buffer.
+fn line<T>(control: usize, buf: ListBuf, index: i32) -> *mut T {
+    list(control).map_or(core::ptr::null_mut(), |l| {
+        ee_ui::listobj::ee_ui_list_line(&l, buf as u32, index as u32 as usize) as *mut T
+    })
 }
 
-fn colors<'a>(control: usize, which: u32, index: i32) -> &'a [[f32; 3]] {
+fn lines(control: usize, buf: ListBuf) -> i32 {
+    list(control).map_or(0, |l| ee_ui::listobj::ee_ui_list_lines(&l, buf as u32) as i32)
+}
+
+fn colors<'a>(control: usize, buf: ListBuf, index: i32) -> &'a [[f32; 3]] {
     // SAFETY: a live line of the colour list (a vector of colours)
     unsafe {
-        let v = &*line::<ColorLine>(control, which, index);
+        let v = &*line::<ColorLine>(control, buf, index);
         if v.first.is_null() {
             &[]
         } else {
@@ -178,17 +187,17 @@ pub(crate) fn answer(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4])
         // ---- the host's ops (p0 the list)
         EE_SCREENS_SETN_OP_LINE_TEXTURE => {
             // SAFETY: the type list's line
-            return Some(unsafe { (*line::<EeScreensSeTerrainLine>(p[0], 0, i[0])).texture != 0 } as i32);
+            return Some(unsafe { (*line::<EeScreensSeTerrainLine>(p[0], ListBuf::Data, i[0])).texture != 0 } as i32);
         }
         EE_SCREENS_SETN_OP_COLOR_SELECT => select(p[0], i[0]),
-        EE_SCREENS_SETN_OP_COLOR_COUNT => return Some(colors(p[0], 0, i[0]).len() as i32),
+        EE_SCREENS_SETN_OP_COLOR_COUNT => return Some(colors(p[0], ListBuf::Data, i[0]).len() as i32),
         // ---- the lists
         EE_SCREENS_SETNX_TYPE_TEXT_TRANSPARENT => {
             // SAFETY: the list's live text
-            unsafe { t::ee_ge_text_set_transparent(text(parts(o).text), true) }
+            unsafe { t::ee_ge_text_set_transparent(text(read_parts(o, |p| p.text)), true) }
         }
         EE_SCREENS_SETNX_TYPE_TEXT_YELLOW => {
-            crate::screens::editor_sefmx_direct::text_fg(parts(o).text, [f[0], f[1], f[2]])
+            crate::screens::editor_sefmx_direct::text_fg(read_parts(o, |p| p.text), [f[0], f[1], f[2]])
         }
         EE_SCREENS_SETNX_TYPE_SELECTED_CLEAR | EE_SCREENS_SETNX_COLOR_SELECTED_CLEAR => {
             clear(call(o, L::SelectedBackground, 0, z))
@@ -197,19 +206,19 @@ pub(crate) fn answer(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4])
         EE_SCREENS_SETNX_COLORS_SELECTION | EE_SCREENS_SETNX_TYPES_SELECTION => return Some(selection(o, p[2])),
         EE_SCREENS_SETNX_LINE_TEXTURE => {
             // SAFETY: the type list's line
-            slot(unsafe { (*line::<EeScreensSeTerrainLine>(o, 0, i[0])).texture })
+            slot(unsafe { (*line::<EeScreensSeTerrainLine>(o, ListBuf::Data, i[0])).texture })
         }
         EE_SCREENS_SETNX_PREVIEW_RECT => {
             direct::with_fields(o as Cpp, |r| rect_out(&r.mRectangle as *const _ as *const GeRectangle));
         }
         EE_SCREENS_SETNX_SCREEN => return Some(screen(o) as i32),
-        EE_SCREENS_SETNX_LINE_COLORS => slot(colors(o, 0, i[0]).as_ptr() as usize),
+        EE_SCREENS_SETNX_LINE_COLORS => slot(colors(o, ListBuf::Data, i[0]).as_ptr() as usize),
         // ---- the colour list's draw (p1 the list)
         EE_SCREENS_SETNX_C_FOCUS_ON => {
             call(o, L::SetCopiedHasFocus, 1, z);
         }
-        EE_SCREENS_SETNX_C_COPY_COUNT | EE_SCREENS_SETNX_T_COPY_COUNT => return Some(lines(o, 1)),
-        EE_SCREENS_SETNX_C_LINE_SIZE => return Some(colors(o, 1, i[0]).len() as i32),
+        EE_SCREENS_SETNX_C_COPY_COUNT | EE_SCREENS_SETNX_T_COPY_COUNT => return Some(lines(o, ListBuf::Copy)),
+        EE_SCREENS_SETNX_C_LINE_SIZE => return Some(colors(o, ListBuf::Copy, i[0]).len() as i32),
         EE_SCREENS_SETNX_C_COPY_RECT | EE_SCREENS_SETNX_T_COPY_RECT => {
             rect_out(call(o, L::CopyTextRectangle, 0, z) as *const GeRectangle)
         }
@@ -227,7 +236,7 @@ pub(crate) fn answer(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4])
             unsafe { ee_ge_prim_place(prim(o), p[2] as *const GeRectangle, 0.0) }
         }
         EE_SCREENS_SETNX_C_RHOMBUS_COLOR => {
-            let c = &colors(o, 1, i[0])[i[1] as u32 as usize] as *const [f32; 3] as *const c_void;
+            let c = &colors(o, ListBuf::Copy, i[0])[i[1] as u32 as usize] as *const [f32; 3] as *const c_void;
             // SAFETY: a live rhombus; four colours
             unsafe {
                 ee_render::ge::prim::ee_ge_prim_vertices4(
@@ -247,40 +256,40 @@ pub(crate) fn answer(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4])
         EE_SCREENS_SETNX_RHOMBUS_DELETE | EE_SCREENS_SETNX_LINE_DELETE => prim_free(o),
         // ---- the type list's copy and draw (p1 the list)
         EE_SCREENS_SETNX_T_COPY_HAS_TEXTURE | EE_SCREENS_SETNX_T_DATA_HAS_TEXTURE => {
-            let which = (op == EE_SCREENS_SETNX_T_COPY_HAS_TEXTURE) as u32;
+            let buf = if op == EE_SCREENS_SETNX_T_COPY_HAS_TEXTURE { ListBuf::Copy } else { ListBuf::Data };
             // SAFETY: the type list's line
-            return Some(unsafe { (*line::<EeScreensSeTerrainLine>(o, which, i[0])).texture != 0 } as i32);
+            return Some(unsafe { (*line::<EeScreensSeTerrainLine>(o, buf, i[0])).texture != 0 } as i32);
         }
         EE_SCREENS_SETNX_T_COPY_RELEASE | EE_SCREENS_SETNX_T_DATA_RELEASE => {
-            let which = (op == EE_SCREENS_SETNX_T_COPY_RELEASE) as u32;
+            let buf = if op == EE_SCREENS_SETNX_T_COPY_RELEASE { ListBuf::Copy } else { ListBuf::Data };
             // SAFETY: the type list's line
-            obj_direct::texture_dereference(unsafe { (*line::<EeScreensSeTerrainLine>(o, which, i[0])).texture })
+            obj_direct::texture_dereference(unsafe { (*line::<EeScreensSeTerrainLine>(o, buf, i[0])).texture })
         }
         EE_SCREENS_SETNX_T_COPY_REFERENCE | EE_SCREENS_SETNX_T_DATA_REFERENCE => {
-            let which = (op == EE_SCREENS_SETNX_T_COPY_REFERENCE) as u32;
+            let buf = if op == EE_SCREENS_SETNX_T_COPY_REFERENCE { ListBuf::Copy } else { ListBuf::Data };
             // SAFETY: the type list's line
-            obj_direct::texture_reference(unsafe { (*line::<EeScreensSeTerrainLine>(o, which, i[0])).texture })
+            obj_direct::texture_reference(unsafe { (*line::<EeScreensSeTerrainLine>(o, buf, i[0])).texture })
         }
         EE_SCREENS_SETNX_T_COPY_CLEAR => {
             // SAFETY: the type list's copied line
-            unsafe { (*line::<EeScreensSeTerrainLine>(o, 1, i[0])).texture = 0 }
+            unsafe { (*line::<EeScreensSeTerrainLine>(o, ListBuf::Copy, i[0])).texture = 0 }
         }
         EE_SCREENS_SETNX_T_DATA_SET => {
             // SAFETY: the type list's line
-            unsafe { (*line::<EeScreensSeTerrainLine>(o, 0, i[0])).texture = p[2] }
+            unsafe { (*line::<EeScreensSeTerrainLine>(o, ListBuf::Data, i[0])).texture = p[2] }
         }
         EE_SCREENS_SETNX_T_COPY_TEXTURE => {
             // SAFETY: the type list's copied line
-            slot(unsafe { (*line::<EeScreensSeTerrainLine>(o, 1, i[0])).texture })
+            slot(unsafe { (*line::<EeScreensSeTerrainLine>(o, ListBuf::Copy, i[0])).texture })
         }
-        EE_SCREENS_SETNX_T_BITMAP_RELEASE => obj_direct::ref_release(parts(o).bitmap),
+        EE_SCREENS_SETNX_T_BITMAP_RELEASE => obj_direct::ref_release(read_parts(o, |p| p.bitmap)),
         EE_SCREENS_SETNX_T_TEXT_DELETE => {
             // SAFETY: the list's text, not used again
-            unsafe { cppobj::made::ee_ge_text_free(parts(o).text as *mut c_void) }
+            unsafe { cppobj::made::ee_ge_text_free(read_parts(o, |p| p.text) as *mut c_void) }
         }
         EE_SCREENS_SETNX_T_COPY_TEXT_DELETE => {
             // the last of the list's parts (editor_setnx.rs type_free): the list forgotten
-            let copy = parts(o).copy_text;
+            let copy = read_parts(o, |p| p.copy_text);
             // SAFETY: the list's copied text, not used again
             unsafe { cppobj::made::ee_ge_text_free(copy as *mut c_void) };
             if let Some(m) = TYPE_PARTS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
@@ -288,16 +297,16 @@ pub(crate) fn answer(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4])
             }
         }
         EE_SCREENS_SETNX_T_COPY_TEXT => {
-            let q = parts(o);
+            let (copy_text, txt) = read_parts(o, |p| (p.copy_text, p.text));
             // SAFETY: the list's two live texts
-            unsafe { t::ee_ge_text_assign(text(q.copy_text), text(q.text)) }
+            unsafe { t::ee_ge_text_assign(text(copy_text), text(txt)) }
         }
         EE_SCREENS_SETNX_T_HAS_SELECTION => return Some((call(o, L::CopiedHasSelection, 0, z) != 0) as i32),
         EE_SCREENS_SETNX_T_FOCUS_OFF => {
             call(o, L::SetCopiedHasFocus, 0, z);
         }
         EE_SCREENS_SETNX_T_SET_FRAMED => with_parts(o, |q| q.framed = i[0] != 0),
-        EE_SCREENS_SETNX_T_FRAMED => return Some(parts(o).framed as i32),
+        EE_SCREENS_SETNX_T_FRAMED => return Some(read_parts(o, |p| p.framed) as i32),
         EE_SCREENS_SETNX_T_FOCUS_COLOR => {
             let mut c = [0.0f32; 4];
             call(o, L::FocusedRectColor, 0, &mut c);
@@ -321,20 +330,22 @@ pub(crate) fn answer(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4])
             };
             slot(Box::into_raw(Box::new(l)) as usize)
         }
-        EE_SCREENS_SETNX_T_BITMAP_TEXTURE => obj_direct::bitmap_set_texture(parts(o).bitmap, p[2], screen(o) as u32),
+        EE_SCREENS_SETNX_T_BITMAP_TEXTURE => {
+            obj_direct::bitmap_set_texture(read_parts(o, |p| p.bitmap), p[2], screen(o) as u32)
+        }
         EE_SCREENS_SETNX_T_BITMAP => {
             // SAFETY: the list's live bitmap
-            slot(unsafe { cppobj::counted::<ee_render::ge::bmpobj::EeGeBitmap>(parts(o).bitmap) } as usize)
+            slot(unsafe { cppobj::counted::<ee_render::ge::bmpobj::EeGeBitmap>(read_parts(o, |p| p.bitmap)) } as usize)
         }
         EE_SCREENS_SETNX_T_BITMAP_AT => {
             // SAFETY: p2 the rectangle
             let r = unsafe { *(p[2] as *const GeRectangle) };
-            obj_direct::gb_bitmap_at(parts(o).bitmap, r.left, r.top)
+            obj_direct::gb_bitmap_at(read_parts(o, |p| p.bitmap), r.left, r.top)
         }
         EE_SCREENS_SETNX_T_DRAW_BITMAP => {
             // SAFETY: the list's live rasterizer and bitmap
             return Some(unsafe {
-                let b = cppobj::counted::<ee_render::ge::bmpobj::EeGeBitmap>(parts(o).bitmap);
+                let b = cppobj::counted::<ee_render::ge::bmpobj::EeGeBitmap>(read_parts(o, |p| p.bitmap));
                 ee_render::dx7::draw_ffi::ee_dx7r_draw_bitmap(dx7(o), screen(o), b as *mut c_void) as i32
             });
         }
@@ -374,38 +385,37 @@ pub(crate) fn answer(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4])
         EE_SCREENS_SETNX_T_DRAW_COUNT => return Some(call(o, L::DrawCount, 0, z) as u32 as i32),
         EE_SCREENS_SETNX_T_TEXT_AT => {
             // SAFETY: the list's live copied text
-            unsafe { *t::ee_ge_text_location(text(parts(o).copy_text)) = Ge2DPoint { x: f[0], y: f[1] } }
+            unsafe { *t::ee_ge_text_location(text(read_parts(o, |p| p.copy_text))) = Ge2DPoint { x: f[0], y: f[1] } }
         }
         EE_SCREENS_SETNX_T_TEXT_NAME => {
             // SAFETY: the list's live copied text; the copied line's name (a UWideString)
             unsafe {
-                let name = &(*line::<EeScreensSeTerrainLine>(o, 1, i[0])).name as *const EeUWideStringObj;
-                t::ee_ge_text_set_text(text(parts(o).copy_text), name as *const c_void)
+                let name = &(*line::<EeScreensSeTerrainLine>(o, ListBuf::Copy, i[0])).name as *const EeUWideStringObj;
+                t::ee_ge_text_set_text(text(read_parts(o, |p| p.copy_text)), name as *const c_void)
             }
         }
         EE_SCREENS_SETNX_T_DRAW_TEXT => {
             // `GetForm()->DrawClippedText(EESERect(f), mCopyText, this)`: the rectangle as UIF4 passes it
             let form = direct::with_fields(o as Cpp, |r| r.mForm).unwrap_or(core::ptr::null_mut());
             let mut r = [f[3], f[0], f[2], f[1]];
-            let copy = parts(o).copy_text as isize;
+            let copy = read_parts(o, |p| p.copy_text) as isize;
             let call = ee_ui::formobj::EeUiFormCall::DrawClippedText;
             return Some(direct::form_call_f(form, call, copy, o as isize, &mut r) as i32 as i32);
         }
         EE_SCREENS_SETNX_LINES_NEW => {
             let n = i[0] as usize;
             let mut g = STAGED_LINES.lock().unwrap_or_else(|e| e.into_inner());
-            g.clear();
-            g.reserve(n);
+            g.lines.clear();
+            g.lines.reserve(n);
             for _ in 0..n {
-                g.push(StagedTerrainLine(EeScreensSeTerrainLine {
+                g.lines.push(StagedTerrainLine(EeScreensSeTerrainLine {
                     name: EeUWideStringObj { rec: ee_base::ustring::ee_uwstring_new() },
                     texture: 0,
                     color_set: 0,
                 }));
             }
-            let mut entries = TERRAIN_TYPE_ENTRIES.lock().unwrap_or_else(|e| e.into_inner());
-            entries.clear();
-            entries.resize(n, (String::new(), String::new()));
+            g.entries.clear();
+            g.entries.resize(n, (String::new(), String::new()));
         }
         EE_SCREENS_SETNX_LINE_NAME => {
             let idx = i[0] as usize;
@@ -429,33 +439,32 @@ pub(crate) fn answer(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4])
                 .and_then(|id| ee_base::util::strings::resource_string_for_get(id as u16))
                 .map(|b| String::from_utf8_lossy(&b).trim_end_matches('\0').to_owned())
                 .unwrap_or_default();
-            let g = STAGED_LINES.lock().unwrap_or_else(|e| e.into_inner());
+            let mut g = STAGED_LINES.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(mut bytes) = ee_base::util::strings::resource_string_for_get(name_id as u16) {
-                let mut entries = TERRAIN_TYPE_ENTRIES.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(slot) = entries.get_mut(idx) {
+                if let Some(slot) = g.entries.get_mut(idx) {
                     *slot = (String::from_utf8_lossy(&bytes).trim_end_matches('\0').to_owned(), cat_name);
                 }
                 bytes.push(0);
                 // SAFETY: live `UWideString` record and NUL-terminated text
                 unsafe {
-                    ee_base::ustring::ee_uwstring_assign_text(g[idx].0.name.rec, bytes.as_ptr().cast());
+                    ee_base::ustring::ee_uwstring_assign_text(g.lines[idx].0.name.rec, bytes.as_ptr().cast());
                 }
             }
         }
         EE_SCREENS_SETNX_LINE_COLOR_SET => {
             let mut g = STAGED_LINES.lock().unwrap_or_else(|e| e.into_inner());
-            g[i[0] as usize].0.color_set = i[1] as i32;
+            g.lines[i[0] as usize].0.color_set = i[1] as i32;
         }
         EE_SCREENS_SETNX_TYPE_LIST_NEW => {
-            let g = STAGED_LINES.lock().unwrap_or_else(|e| e.into_inner());
+            let mut g = STAGED_LINES.lock().unwrap_or_else(|e| e.into_inner());
             let rect = ee_ui::rect::UiRect { left: f[0], top: f[1], right: f[2], bottom: f[3] };
-            // SAFETY: `p[1]` is a live `UIForm*`; `p[0]` is the out slot; `g` holds contiguous `EeScreensSeTerrainLine`s
+            // SAFETY: `p[1]` is a live `UIForm*`; `p[0]` is the out slot; `g.lines` holds contiguous `EeScreensSeTerrainLine`s
             let ctl = unsafe {
                 ee_ui_make_list_box_raw(
                     crate::screens::editor_ids::EE_SCREENS_SE_TERRAIN_TERRAIN_TYPE as u32,
                     &TERRAIN_LINE_OPS,
-                    g.as_ptr().cast(),
-                    g.len(),
+                    g.lines.as_ptr().cast(),
+                    g.lines.len(),
                     core::mem::size_of::<EeScreensSeTerrainLine>(),
                     0x10,
                     false,
@@ -466,12 +475,15 @@ pub(crate) fn answer(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4])
                     ee_ui::listobj::EeUiListKind::TerrainType,
                 )
             };
-            // SAFETY: `p[0]` is a live `*mut usize` out slot
-            unsafe { *(p[0] as *mut usize) = ctl as usize };
-            type_list_made(ctl as usize);
+            let entries = core::mem::take(&mut g.entries);
+            drop(g);
+            slot(ctl as usize);
+            type_list_made(ctl as usize, entries);
         }
         EE_SCREENS_SETNX_LINES_CLEAR => {
-            STAGED_LINES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            let mut g = STAGED_LINES.lock().unwrap_or_else(|e| e.into_inner());
+            g.lines.clear();
+            g.entries.clear();
         }
         EE_SCREENS_SETNX_COLORS_NEW => {
             let n = i[0] as usize;
@@ -487,7 +499,6 @@ pub(crate) fn answer(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4])
         }
         EE_SCREENS_SETNX_COLOR_LIST_NEW => {
             let g = STAGED_COLORS.lock().unwrap_or_else(|e| e.into_inner());
-            *TERRAIN_COLOR_RAMPS.lock().unwrap_or_else(|e| e.into_inner()) = g.clone();
             let views: Vec<ColorLine> = g
                 .iter()
                 .map(|v| {
@@ -519,8 +530,7 @@ pub(crate) fn answer(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4])
                     ee_ui::listobj::EeUiListKind::TerrainColor,
                 )
             };
-            // SAFETY: `p[0]` is a live `*mut usize` out slot
-            unsafe { *(p[0] as *mut usize) = ctl as usize };
+            slot(ctl as usize);
         }
         EE_SCREENS_SETNX_COLORS_CLEAR => {
             STAGED_COLORS.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -547,26 +557,45 @@ impl Drop for StagedTerrainLine {
     }
 }
 
-static STAGED_LINES: Mutex<Vec<StagedTerrainLine>> = Mutex::new(Vec::new());
-static TERRAIN_TYPE_ENTRIES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
-static TERRAIN_COLOR_RAMPS: Mutex<Vec<Vec<[f32; 3]>>> = Mutex::new(Vec::new());
-
-/// Live terrain type names populated into `EESEUITerrainTypeLB` (`0xcc`).
-#[cfg(not(test))]
-pub(crate) fn terrain_type_names() -> Vec<String> {
-    TERRAIN_TYPE_ENTRIES.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(n, _)| n.clone()).collect()
+struct StagedTerrainLines {
+    lines: Vec<StagedTerrainLine>,
+    entries: Vec<(String, String)>,
 }
 
-/// Live `(name, category)` pairs populated into `EESEUITerrainTypeLB` (`0xcc`) from `dbterrain` + `dbterraintype`.
+static STAGED_LINES: Mutex<StagedTerrainLines> =
+    Mutex::new(StagedTerrainLines { lines: Vec::new(), entries: Vec::new() });
+
+/// Live terrain type names read from the `EESEUITerrainTypeLB` (`0xcc`) instance `ctl`.
 #[cfg(not(test))]
-pub(crate) fn terrain_type_entries() -> Vec<(String, String)> {
-    TERRAIN_TYPE_ENTRIES.lock().unwrap_or_else(|e| e.into_inner()).clone()
+pub(crate) fn terrain_type_names(ctl: Cpp) -> Vec<String> {
+    if ctl.is_null() {
+        return Vec::new();
+    }
+    let g = TYPE_PARTS.lock().unwrap_or_else(|e| e.into_inner());
+    g.as_ref()
+        .and_then(|m| m.get(&(ctl as usize)))
+        .map(|p| p.entries.iter().map(|(n, _)| n.clone()).collect())
+        .unwrap_or_default()
 }
 
-/// Live terrain color ramps populated into `EESEUITerrainColorLB` (`0xcf`) from `dbterraincolor`.
+/// Live `(name, category)` pairs read from the `EESEUITerrainTypeLB` (`0xcc`) instance `ctl`.
 #[cfg(not(test))]
-pub(crate) fn terrain_color_ramps() -> Vec<Vec<[f32; 3]>> {
-    TERRAIN_COLOR_RAMPS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+pub(crate) fn terrain_type_entries(ctl: Cpp) -> Vec<(String, String)> {
+    if ctl.is_null() {
+        return Vec::new();
+    }
+    let g = TYPE_PARTS.lock().unwrap_or_else(|e| e.into_inner());
+    g.as_ref().and_then(|m| m.get(&(ctl as usize))).map(|p| p.entries.clone()).unwrap_or_default()
+}
+
+/// Live terrain color ramps read directly from the `EESEUITerrainColorLB` (`0xcf`) instance `ctl`.
+#[cfg(not(test))]
+pub(crate) fn terrain_color_ramps(ctl: Cpp) -> Vec<Vec<[f32; 3]>> {
+    if ctl.is_null() {
+        return Vec::new();
+    }
+    let n = lines(ctl as usize, ListBuf::Data).max(0);
+    (0..n).map(|i| colors(ctl as usize, ListBuf::Data, i).to_vec()).collect()
 }
 static STAGED_COLORS: Mutex<Vec<Vec<[f32; 3]>>> = Mutex::new(Vec::new());
 

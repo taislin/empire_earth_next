@@ -18,6 +18,7 @@ use iced_core::{alignment, Border, Color, Font, Length, Size};
 use iced_widget::{button, column, container, row, scrollable, text, text_input, Space};
 
 use super::theme::{self, DESIGN};
+use super::toolkit_text::{Face, FontCache};
 use super::won::skin::{
     self, place_design, NineSlicePanel, SunkenFrame3D, WonButton, WonCheck, WonCombo, WonSkinAssets,
 };
@@ -971,11 +972,12 @@ pub struct WonStagingScreen {
     assets: Assets,
     snapshot: Snapshot,
     chat_input: String,
+    fonts: FontCache,
 }
 
 impl WonStagingScreen {
     pub fn new(assets: Assets, snapshot: Snapshot) -> Self {
-        WonStagingScreen { assets, snapshot, chat_input: String::new() }
+        WonStagingScreen { assets, snapshot, chat_input: String::new(), fonts: FontCache::default() }
     }
 
     /// Replaces the snapshot on (re)open.
@@ -1374,6 +1376,24 @@ impl WonStagingScreen {
         vec![Action::KickPlayer { player_id, ban }]
     }
 
+    /// Helper to render a single-line WON label using the toolkit's font metrics (`toolkit_text`) when available.
+    fn won_label<'a, R: UiRenderer + 'static>(
+        &self,
+        content: &str,
+        px: u32,
+        bold: bool,
+        color: Color,
+    ) -> Element<'a, Message, R> {
+        if let Some(font) = self.fonts.get(Face::Sans, px.max(8), bold) {
+            let mut glyphs = Vec::new();
+            font.place(content, 0.0, font.ascent() as f32, &mut glyphs);
+            font.text(glyphs, color).into()
+        } else {
+            let weight = if bold { iced_core::font::Weight::Bold } else { iced_core::font::Weight::Normal };
+            text(content.to_owned()).size(px as f32).font(theme::sans(weight)).color(color).into()
+        }
+    }
+
     /// Builds the iced view tree for the staging room at logical `size`.
     pub fn view<R: UiRenderer + 'static>(&self, size: Size) -> Element<'_, Message, R> {
         let (sx, sy) = (size.width / DESIGN.width, size.height / DESIGN.height);
@@ -1381,8 +1401,9 @@ impl WonStagingScreen {
         let font_norm = theme::sans(iced_core::font::Weight::Normal);
         let t = &self.snapshot.texts;
         let won = &self.assets.won;
-        let lbl_px = (12.0 * sy).max(9.0);
-        let btn_px = (13.0 * sy).max(9.0);
+        let lbl_px = (11.0 * sy).max(8.0);
+        let btn_px = (11.5 * sy).max(8.0);
+        let tk_px = lbl_px.round() as u32;
 
         let mut layers: Vec<Element<'_, Message, R>> = Vec::new();
 
@@ -1399,13 +1420,14 @@ impl WonStagingScreen {
         ));
 
         // 2. Top-left GameChat (`GameStagingCtrl.cfg`)
-        let mut lines = column![].spacing(2.0 * sy).width(Length::Fill);
+        let mut lines = column![].spacing(1.0 * sy).width(Length::Fill);
         for entry in &self.snapshot.chat {
-            let line = if entry.is_system {
-                text(format!("* {}", entry.text)).size(lbl_px).font(font_norm).color(SYSTEM_CHAT_COLOR)
+            let (line_str, color) = if entry.is_system {
+                (format!("* {}", entry.text), SYSTEM_CHAT_COLOR)
             } else {
-                text(format!("{}: {}", entry.sender, entry.text)).size(lbl_px).font(font_norm).color(Color::WHITE)
+                (format!("{}: {}", entry.sender, entry.text), Color::WHITE)
             };
+            let line = self.won_label::<R>(&line_str, tk_px, false, color);
             lines = lines.push(line);
         }
         layers.push(place_design(
@@ -1477,14 +1499,14 @@ impl WonStagingScreen {
         layers.push(place_design(st.leave_btn, size, ProbeWrap::new("ws_leave", leave_label, leave_btn)));
 
         // 4. Top-right GameUserList (`GameUserListCtrl.cfg`) + Kick button
-        let mut users = column![].spacing(2.0 * sy).width(Length::Fill);
+        let mut users = column![].spacing(1.0 * sy).width(Length::Fill);
         let mut kick_target: Option<u16> = None;
         for slot in &self.snapshot.slots {
             if let SlotKind::Human { player_id, name, is_host, .. } = &slot.kind {
                 if !*is_host && kick_target.is_none() {
                     kick_target = Some(*player_id);
                 }
-                users = users.push(text(name.clone()).size(lbl_px).font(font_norm).color(Color::WHITE));
+                users = users.push(self.won_label::<R>(name, tk_px, false, Color::WHITE));
             }
         }
         layers.push(place_design(
@@ -1563,8 +1585,9 @@ impl WonStagingScreen {
         let t = &self.snapshot.texts;
         let won = &self.assets.won;
         let is_host = self.snapshot.is_host;
-        let lbl_px = (13.0 * sy).max(8.0);
-        let val_px = (13.0 * sy).max(8.0);
+        let lbl_px = (11.0 * sy).max(8.0);
+        let val_px = (11.0 * sy).max(8.0);
+        let tk_px = lbl_px.round() as u32;
 
         let mut push_combo = |x0: f32,
                               y0: f32,
@@ -1574,9 +1597,9 @@ impl WonStagingScreen {
                               selected: usize,
                               on_select: fn(usize) -> Message| {
             layers.push(place_design(
-                [x0, y0 + 1.0, x0 + 150.0, y0 + 16.0],
+                [x0, y0 + 2.0, x0 + 150.0, y0 + 16.0],
                 size,
-                text(label.to_owned()).size(lbl_px).font(font_bold).color(Color::WHITE),
+                self.won_label::<R>(label, tk_px, true, Color::WHITE),
             ));
             let current = options.get(selected).cloned().unwrap_or_default();
             let next_msg =
@@ -1699,16 +1722,24 @@ impl WonStagingScreen {
             ));
         }
 
-        // Column 3 checkboxes (`GameOptionsCtrl.cfg`: RevealMapCheck .. VictoryCheck)
+        // Column 3 checkboxes (`GameOptionsCtrl.cfg`: RevealMapCheck .. VictoryCheck; Victory hidden in Random Map)
         let cy0 = st.options_check_y0;
         let cstep = st.options_check_step;
-        let checks = [
+        let mut checks = vec![
             (cy0, "ws_reveal_map", &t.reveal_map, g.reveal_map, Message::ToggleRevealMap),
             (cy0 + cstep, "ws_custom_civs", &t.custom_civs, g.custom_civs_allowed, Message::ToggleCustomCivs),
             (cy0 + 2.0 * cstep, "ws_lock_teams", &t.lock_teams, g.lock_teams, Message::ToggleLockTeams),
             (cy0 + 3.0 * cstep, "ws_lock_speed", &t.lock_speed, g.lock_speed, Message::ToggleLockSpeed),
-            (cy0 + 4.0 * cstep, "ws_victory", &t.victory_allowed, g.victory_allowed, Message::ToggleVictory),
         ];
+        if g.game_mode != GameMode::RandomMap {
+            checks.push((
+                cy0 + 4.0 * cstep,
+                "ws_victory",
+                &t.victory_allowed,
+                g.victory_allowed,
+                Message::ToggleVictory,
+            ));
+        }
         for (y0, key, label, checked, msg) in checks {
             let chk: Element<'a, Message, R> =
                 WonCheck::new(won.checkbox.clone(), checked, label.clone(), lbl_px, sx, sy)
@@ -1744,7 +1775,7 @@ impl WonStagingScreen {
         size: Size,
         sx: f32,
         sy: f32,
-        font_bold: Font,
+        _font_bold: Font,
         font_norm: Font,
     ) {
         let t = &self.snapshot.texts;
@@ -1752,32 +1783,33 @@ impl WonStagingScreen {
         let st = &won.layout.staging;
         let is_host = self.snapshot.is_host;
         let is_random_map = self.snapshot.settings.game_mode == GameMode::RandomMap;
-        let hdr_px = (13.0 * sy).max(8.0);
-        let row_px = (13.0 * sy).max(8.0);
+        let hdr_px = (11.0 * sy).max(8.0);
+        let row_px = (11.0 * sy).max(8.0);
+        let tk_px = hdr_px.round() as u32;
         let hy = st.player_header_y;
         let name_x0 = 605.0;
         let name_x1 = name_x0 + st.player_name_w;
 
         // Header labels (`PlayerOptionsCtrl.cfg`)
         layers.push(place_design(
-            [name_x0, hy, name_x1, hy + 18.0],
+            [name_x0, hy + 1.0, name_x1, hy + 18.0],
             size,
-            text(t.players_heading.clone()).size(hdr_px).font(font_bold).color(Color::WHITE),
+            self.won_label::<R>(&t.players_heading, tk_px, true, Color::WHITE),
         ));
         layers.push(place_design(
-            [name_x1 + 10.0, hy, name_x1 + 49.0, hy + 18.0],
+            [name_x1 + 10.0, hy + 1.0, name_x1 + 49.0, hy + 18.0],
             size,
-            text(t.team_heading.clone()).size(hdr_px).font(font_bold).color(Color::WHITE),
+            self.won_label::<R>(&t.team_heading, tk_px, true, Color::WHITE),
         ));
         layers.push(place_design(
-            [845.0, hy, 905.0, hy + 18.0],
+            [845.0, hy + 1.0, 905.0, hy + 18.0],
             size,
-            text(t.citizens_heading.clone()).size(hdr_px).font(font_bold).color(Color::WHITE),
+            self.won_label::<R>(&t.citizens_heading, tk_px, true, Color::WHITE),
         ));
         layers.push(place_design(
-            [908.0, hy, 984.0, hy + 18.0],
+            [908.0, hy + 1.0, 984.0, hy + 18.0],
             size,
-            text(t.observe.clone()).size(hdr_px).font(font_bold).color(Color::WHITE),
+            self.won_label::<R>(&t.observe, tk_px, true, Color::WHITE),
         ));
 
         // 8 player slot rows (`PlayerOptionsCtrl.cfg`)

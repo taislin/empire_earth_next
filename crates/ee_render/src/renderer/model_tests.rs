@@ -997,7 +997,7 @@ fn unit_quad_mesh(
 #[test]
 fn model_store_multi_node_hierarchy_walk_composes_transforms_and_culls_without_gemodel() {
     use super::gltf_mesh::{LoadedMaterial, LoadedModel, LoadedNode, ModelBounds};
-    use super::model_store::{ModelStore, ModelView, NodeDrawState};
+    use super::model_store::{ModelDrawState, ModelStore, ModelView};
 
     let mut meshes = MeshTable::default();
     let (m_root, k_root, l_root) = unit_quad_mesh(&mut meshes, b"root", &[4]);
@@ -1083,9 +1083,9 @@ fn model_store_multi_node_hierarchy_walk_composes_transforms_and_culls_without_g
     let view = ModelView::default();
     let mut dest = ModelDraws::default();
 
-    // Walk using internal_transforms directly (transform: None) — zero GEModel!
+    // Walk using internal_transforms directly (world_transform: None) — zero GEModel!
     let emitted = store
-        .record_model(model_id, &NodeDrawState::default(), &view, 1.0, ModelState::default(), &meshes, &mut dest)
+        .record_model(model_id, &ModelDrawState::default(), &view, 1.0, ModelState::default(), &meshes, &mut dest)
         .expect("model registered");
     assert_eq!(emitted, 3, "root mat0, grandchild (through invisible child 0), sibling");
     assert_eq!(dest.pieces[0].mesh, m_root);
@@ -1105,7 +1105,7 @@ fn model_store_multi_node_hierarchy_walk_composes_transforms_and_culls_without_g
 #[test]
 fn model_store_lod_selection_and_orthographic_culling() {
     use super::gltf_mesh::{LoadedMaterial, LoadedModel, LoadedNode, ModelBounds};
-    use super::model_store::{ModelStore, ModelView, NodeDrawState};
+    use super::model_store::{ModelDrawState, ModelStore, ModelView};
 
     let mut meshes = MeshTable::default();
     // 3 LODs on root (4, 2, 1 triangles) and 2 LODs on sub-model (3, 1 triangles)
@@ -1149,7 +1149,7 @@ fn model_store_lod_selection_and_orthographic_culling() {
     let mut near_xf = IDENTITY;
     near_xf[1][3] = 20.0;
     let mut draws = ModelDraws::default();
-    let draw_near = NodeDrawState { transform: Some(near_xf), ..NodeDrawState::default() };
+    let draw_near = ModelDrawState { world_transform: Some(near_xf), ..ModelDrawState::default() };
     store.record_model(id, &draw_near, &view, 100.0, ModelState::default(), &meshes, &mut draws);
     assert_eq!(draws.pieces.len(), 2);
     assert_eq!(draws.pieces[0].indices, l_root[0].start..l_root[0].start + 12, "near root picks LOD 0");
@@ -1159,7 +1159,7 @@ fn model_store_lod_selection_and_orthographic_culling() {
     let mut far_xf = IDENTITY;
     far_xf[1][3] = 5000.0;
     let mut far_draws = ModelDraws::default();
-    let draw_far = NodeDrawState { transform: Some(far_xf), ..NodeDrawState::default() };
+    let draw_far = ModelDrawState { world_transform: Some(far_xf), ..ModelDrawState::default() };
     store.record_model(id, &draw_far, &view, 1000.0, ModelState::default(), &meshes, &mut far_draws);
     assert_eq!(far_draws.pieces.len(), 2);
     assert_eq!(far_draws.pieces[0].indices, l_root[2].start..l_root[2].start + 3, "far root picks LOD 2");
@@ -1175,7 +1175,7 @@ fn model_store_lod_selection_and_orthographic_culling() {
     outside_xf[0][3] = 500.0;
     outside_xf[1][3] = 20.0;
     let mut ortho_out = ModelDraws::default();
-    let draw_out = NodeDrawState { transform: Some(outside_xf), ..NodeDrawState::default() };
+    let draw_out = ModelDrawState { world_transform: Some(outside_xf), ..ModelDrawState::default() };
     store.record_model(id, &draw_out, &ortho_view, 1.0, ModelState::default(), &meshes, &mut ortho_out);
     assert_eq!(ortho_out.pieces.len(), 0, "outside ortho rect is culled");
 }
@@ -1183,7 +1183,7 @@ fn model_store_lod_selection_and_orthographic_culling() {
 #[test]
 fn model_store_material_overrides_specular_and_handle_lifecycle() {
     use super::gltf_mesh::{LoadedMaterial, LoadedModel, LoadedNode, ModelBounds};
-    use super::model_store::{MaterialDrawOverride, ModelStore, ModelView, NodeDrawState};
+    use super::model_store::{MaterialDrawOverride, ModelDrawState, ModelStore, ModelView};
 
     let mut meshes = MeshTable::default();
     let mut textures = Textures::default();
@@ -1229,13 +1229,13 @@ fn model_store_material_overrides_specular_and_handle_lifecycle() {
     };
 
     let mut store = ModelStore::default();
-    let handle = 0x1234_5678u64;
-    let id = store.register_handle(handle, LoadedModel { root: root.clone() });
-    assert_eq!(store.static_id_by_handle(handle), Some(id));
+    let id = store.insert(LoadedModel { root: root.clone() });
+    assert!(store.is_static(id));
+    assert!(!store.is_dynamic(id));
 
     let view = ModelView::default();
     let mut draws = ModelDraws::default();
-    let draw = NodeDrawState { opacity: 0.5, ..NodeDrawState::default() };
+    let draw = ModelDrawState { opacity: 0.5, ..ModelDrawState::default() };
     store.record_model(id, &draw, &view, 1.0, ModelState::default(), &meshes, &mut draws);
     let p = &draws.pieces[0];
     assert_eq!(p.texture, Some(tex_default));
@@ -1249,7 +1249,7 @@ fn model_store_material_overrides_specular_and_handle_lifecycle() {
 
     // Runtime MaterialDrawOverride overrides selected fields while keeping others
     let mut ov_draws = ModelDraws::default();
-    let ov_draw = NodeDrawState {
+    let ov_draw = ModelDrawState {
         materials: vec![MaterialDrawOverride {
             texture: Some(Some(tex_override)),
             diffuse: Some([0.1, 0.2, 0.3]),
@@ -1258,7 +1258,7 @@ fn model_store_material_overrides_specular_and_handle_lifecycle() {
             address_mode: Some(AddressMode::Mirror),
             ..MaterialDrawOverride::default()
         }],
-        ..NodeDrawState::default()
+        ..ModelDrawState::default()
     };
     store.record_model(id, &ov_draw, &view, 1.0, ModelState::default(), &meshes, &mut ov_draws);
     let q = &ov_draws.pieces[0];
@@ -1268,20 +1268,30 @@ fn model_store_material_overrides_specular_and_handle_lifecycle() {
     assert_eq!(q.specular_power, 32.0);
     assert_eq!(q.address_mode, AddressMode::Mirror);
 
-    // Dynamic handle is NOT returned by static_id_by_handle; unregister removes it
-    let dyn_h = 0x9999u64;
-    let dyn_id = store.register_dynamic_handle(dyn_h, LoadedModel { root });
-    assert_eq!(store.id_by_handle(dyn_h), Some(dyn_id));
-    assert_eq!(store.static_id_by_handle(dyn_h), None);
-    assert!(store.unregister_handle(handle));
-    assert_eq!(store.id_by_handle(handle), None);
-    assert!(!store.unregister_handle(handle));
+    // Dynamic entry is NOT static; remove and clear invalidate generational ModelIds without aliasing
+    let dyn_id = store.insert_dynamic(LoadedModel { root: root.clone() });
+    assert!(store.is_dynamic(dyn_id));
+    assert!(!store.is_static(dyn_id));
+    assert!(store.remove(id).is_some());
+    assert!(!store.is_static(id));
+    assert!(store.get(id).is_none());
+    assert!(store.remove(id).is_none());
+
+    // After clear(), previously issued ModelIds stay stale even when slots are reused
+    store.clear();
+    assert!(store.get(dyn_id).is_none());
+    assert!(!store.is_dynamic(dyn_id));
+    let fresh_id = store.insert(LoadedModel { root });
+    assert_ne!(fresh_id, id);
+    assert_ne!(fresh_id, dyn_id);
+    assert!(store.is_static(fresh_id));
+    assert!(store.get(dyn_id).is_none());
 }
 
 #[test]
 fn model_store_record_model_and_shadow_render_on_gpu() {
     use super::gltf_mesh::{LoadedMaterial, LoadedModel, LoadedNode, ModelBounds};
-    use super::model_store::{MaterialDrawOverride, ModelView, NodeDrawState};
+    use super::model_store::{MaterialDrawOverride, ModelDrawState, ModelView, NodeOverride};
     use super::shadows::{shadow_state, static_shadow_mesh};
     use super::{Pass, RecordTarget, Renderer};
 
@@ -1353,14 +1363,14 @@ fn model_store_record_model_and_shadow_render_on_gpu() {
     let mut shadow_xf = IDENTITY;
     shadow_xf[0][3] = 0.5;
     shadow_xf[1][3] = 0.5;
-    let shadow_draw = NodeDrawState {
-        transform: Some(shadow_xf),
+    let shadow_draw = ModelDrawState {
+        world_transform: Some(shadow_xf),
         materials: vec![MaterialDrawOverride {
             diffuse: Some([0.5, 0.5, 0.5]),
             opacity: Some(1.0),
             ..Default::default()
         }],
-        ..NodeDrawState::default()
+        ..ModelDrawState::default()
     };
     assert_eq!(
         ren.record_model_for(RecordTarget::Shadows, shadow_id, &shadow_draw, &view, 1.0, shadow_state(None, 1.0)),
@@ -1374,18 +1384,17 @@ fn model_store_record_model_and_shadow_render_on_gpu() {
     // Record glTF hierarchy via Renderer::record_model: root mat0 red, root mat1 blue, child_part green
     let lit =
         ModelState { lighting: Some(Lighting { ambient: [1.0, 1.0, 1.0], lights: vec![] }), ..ModelState::default() };
-    let model_draw = NodeDrawState {
-        transform: Some(IDENTITY),
+    let model_draw = ModelDrawState {
         materials: vec![
             MaterialDrawOverride { diffuse: Some([1.0, 0.0, 0.0]), ..Default::default() },
             MaterialDrawOverride { diffuse: Some([0.0, 0.0, 1.0]), ..Default::default() },
         ],
-        sub_models: vec![NodeDrawState {
-            transform: Some(IDENTITY),
+        node_overrides: vec![NodeOverride {
+            path: vec![0],
             materials: vec![MaterialDrawOverride { diffuse: Some([0.0, 1.0, 0.0]), ..Default::default() }],
-            ..NodeDrawState::default()
+            ..NodeOverride::default()
         }],
-        ..NodeDrawState::default()
+        ..ModelDrawState::default()
     };
     assert_eq!(ren.record_model(model_id, &model_draw, &view, 1.0, lit), 3);
     assert!(ren.run_pass(Pass::Models, Some(&targets)));
@@ -1403,7 +1412,6 @@ fn dynamic_model_sync_reuses_cached_model_and_extracts_mesh_data_lazily() {
     use super::Renderer;
 
     let mut ren = Renderer::new();
-    let handle = 0xfeed_faceu64;
     let key_a =
         MeshKey { name: b"sel_ring".to_vec(), path: vec![], vertices: 4, frames: 1, polygons: 2, content_hash: 0x1111 };
     let key_child = MeshKey {
@@ -1449,7 +1457,7 @@ fn dynamic_model_sync_reuses_cached_model_and_extracts_mesh_data_lazily() {
     // Frame 1 (cache miss): builds LoadedModel once and extracts both meshes once.
     let keys_a = [key_a.clone(), key_child.clone()];
     let id1 = ren
-        .sync_dynamic_model_handle(handle, &keys_a, |meshes| {
+        .sync_dynamic_model(None, &keys_a, |meshes| {
             build_calls += 1;
             make_model(meshes, &key_a, &key_child, &mut extract_calls)
         })
@@ -1460,7 +1468,7 @@ fn dynamic_model_sync_reuses_cached_model_and_extracts_mesh_data_lazily() {
     // Frames 2..=5 (unchanged keys): hits cached ModelId with zero rebuilds and zero extractions.
     for _ in 0..4 {
         let id_hit = ren
-            .sync_dynamic_model_handle(handle, &keys_a, |_| {
+            .sync_dynamic_model(Some(id1), &keys_a, |_| {
                 build_calls += 1;
                 panic!("builder must not run on repeated draw with unchanged MeshKeys");
             })
@@ -1473,18 +1481,18 @@ fn dynamic_model_sync_reuses_cached_model_and_extracts_mesh_data_lazily() {
     // Frame 6 (root geometry mutated, child unchanged): rebuilds LoadedModel once, extracts ONLY the new root mesh.
     let keys_b = [key_b.clone(), key_child.clone()];
     let id2 = ren
-        .sync_dynamic_model_handle(handle, &keys_b, |meshes| {
+        .sync_dynamic_model(Some(id1), &keys_b, |meshes| {
             build_calls += 1;
             make_model(meshes, &key_b, &key_child, &mut extract_calls)
         })
         .expect("mutated sync");
-    assert_eq!(id2, id1, "dynamic handle reuses its ModelId slot in-place");
+    assert_eq!(id2, id1, "dynamic sync reuses its ModelId slot in-place");
     assert_eq!(build_calls, 2);
     assert_eq!(extract_calls, 3, "only the mutated root mesh is extracted; child hits MeshTable");
 
     // Frame 7 (reverts back to keys_a): updates LoadedModel once, extracts ZERO meshes (both already in MeshTable).
     let id3 = ren
-        .sync_dynamic_model_handle(handle, &keys_a, |meshes| {
+        .sync_dynamic_model(Some(id2), &keys_a, |meshes| {
             build_calls += 1;
             make_model(meshes, &key_a, &key_child, &mut extract_calls)
         })
@@ -1492,4 +1500,112 @@ fn dynamic_model_sync_reuses_cached_model_and_extracts_mesh_data_lazily() {
     assert_eq!(id3, id1);
     assert_eq!(build_calls, 3);
     assert_eq!(extract_calls, 3, "reverting to previously seen keys must not re-extract vertex data");
+}
+
+#[test]
+fn model_draw_state_propagates_animation_and_composes_sparse_overrides() {
+    use super::gltf_mesh::{LoadedMaterial, LoadedModel, LoadedNode, ModelBounds};
+    use super::model_store::{
+        compose_graphics_transform, MaterialDrawOverride, ModelDrawState, ModelStore, ModelView, NodeOverride,
+    };
+    use crate::ge::model_geom;
+    use ee_base::math::types::GeTransformation;
+
+    // 1. compose_graphics_transform matches GEModel::PrepareTransforms bit-for-bit
+    let mut internal = translate(2.0);
+    internal[1][3] = 3.0;
+    let mut pre = IDENTITY;
+    pre[0][0] = 0.0;
+    pre[0][1] = -1.0;
+    pre[1][0] = 1.0;
+    pre[1][1] = 0.0;
+    let mut post = translate(10.0);
+    post[1][3] = 25.0;
+    let scale = 2.5f32;
+    let got = compose_graphics_transform(&internal, Some(&pre), Some(&post), scale);
+    let want = model_geom::graphics_transform(
+        &GeTransformation { m: internal },
+        &GeTransformation { m: pre },
+        &GeTransformation { m: post },
+        scale,
+    )
+    .m;
+    assert_eq!(got, want, "compose_graphics_transform matches model_geom::graphics_transform bit-for-bit");
+
+    // 2. Multi-frame hierarchy: frame, next_frame, fraction, opacity propagate down without per-node state;
+    //    sparse NodeOverride applies turret pre_transform + player-color override only to child [0].
+    let mut meshes = MeshTable::default();
+    let multi_frame_mesh = |meshes: &mut MeshTable, name: &[u8]| {
+        let mut data = square();
+        let frame0 = data.vertices.clone();
+        data.vertices.extend_from_slice(&frame0);
+        data.vertices.extend_from_slice(&frame0);
+        data.frame_count = 3;
+        let key = MeshKey { name: name.to_vec(), vertices: 4, frames: 3, polygons: 2, ..MeshKey::default() };
+        let id = meshes.id(key.clone(), || data);
+        let lods = meshes.get(id).unwrap().lods.clone();
+        (id, key, lods)
+    };
+    let (m_root, k_root, l_root) = multi_frame_mesh(&mut meshes, b"hull");
+    let (m_turret, k_turret, l_turret) = multi_frame_mesh(&mut meshes, b"turret");
+    let (m_wheel, k_wheel, l_wheel) = multi_frame_mesh(&mut meshes, b"wheel");
+
+    let node = |mesh, key, lods, xfs: Vec<[[f32; 4]; 4]>, subs| LoadedNode {
+        mesh,
+        key,
+        name: vec![],
+        center: [0.0; 3],
+        frame_radii: vec![2.0; 3],
+        frame_boxes: vec![ModelBounds::UNIT; 3],
+        internal_transforms: xfs,
+        lods,
+        materials: vec![LoadedMaterial { lod_ranges: vec![(0, 2)], diffuse: [1.0, 1.0, 1.0], ..Default::default() }],
+        frame_count: 3,
+        vertex_count: 4,
+        sub_models: subs,
+    };
+
+    let turret = node(m_turret, k_turret, l_turret, vec![translate(1.0), translate(4.0), translate(5.0)], vec![]);
+    let wheel = node(m_wheel, k_wheel, l_wheel, vec![translate(2.0), translate(6.0), translate(7.0)], vec![]);
+    let root = node(m_root, k_root, l_root, vec![IDENTITY, translate(0.5), IDENTITY], vec![turret, wheel]);
+
+    let mut store = ModelStore::default();
+    let id = store.insert(LoadedModel { root });
+    let view = ModelView::default();
+    let mut world = translate(10.0);
+    world[1][3] = 40.0;
+
+    let draw = ModelDrawState {
+        world_transform: Some(world),
+        scale: 2.0,
+        opacity: 0.5,
+        current_frame: 1,
+        next_frame: 2,
+        fraction: 0.25,
+        materials: vec![],
+        node_overrides: vec![NodeOverride {
+            path: vec![0],
+            pre_transform: Some(pre),
+            materials: vec![MaterialDrawOverride { diffuse: Some([0.0, 0.2, 1.0]), ..Default::default() }],
+            ..NodeOverride::default()
+        }],
+        ..ModelDrawState::default()
+    };
+    let mut draws = ModelDraws::default();
+    assert_eq!(store.record_model(id, &draw, &view, 1.0, ModelState::default(), &meshes, &mut draws), Some(3));
+
+    // All three nodes inherit current_frame=1, next_frame=2, fraction=0.25, opacity=0.5
+    for p in &draws.pieces {
+        assert_eq!((p.frame, p.next_frame, p.fraction), (1, 2, 0.25));
+        assert_eq!(p.diffuse[3], 0.5);
+    }
+    // Root: world(10,40,0) * scale3x3(internal[1]=translate(0.5), 2.0) -> x = 10 + 0.5 = 10.5
+    assert_eq!(draws.pieces[0].world[0][3], 10.5);
+    // Turret [0]: parent(scale 2 at x=10.5) * (internal[1]=translate(4.0) * pre) -> x = 10.5 + 2*4 = 18.5, rotated, blue
+    assert_eq!(draws.pieces[1].world[0][3], 18.5);
+    assert_eq!(draws.pieces[1].world[0][1], -2.0, "turret pre rotation scaled by root scale 2.0");
+    assert_eq!(draws.pieces[1].diffuse, [0.0, 0.2, 1.0, 0.5]);
+    // Wheel [1]: untouched by sparse NodeOverride -> white, x = 10.5 + 2*6 = 22.5
+    assert_eq!(draws.pieces[2].world[0][3], 22.5);
+    assert_eq!(draws.pieces[2].diffuse, [1.0, 1.0, 1.0, 0.5]);
 }

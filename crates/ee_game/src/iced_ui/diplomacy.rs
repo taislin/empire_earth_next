@@ -86,7 +86,8 @@ const RES_ICON_UVS: [[u32; 4]; 5] = [
     [147, 35, 199, 70], // iron
 ];
 
-/// Fractional rectangles from `dbuiback.csv` and `dbuicontrols.csv` (form 27).
+/// Fractional rectangles from `dbuiforms.csv`, `dbuiback.csv`, and `dbuicontrols.csv` (form 27).
+const RECT_FORM: [f32; 4] = [0.04398827, 0.06518905, 0.95796674, 0.84745765];
 const RECT_PANEL: [f32; 4] = [0.042033236, 0.06258149, 0.9599218, 0.84745765];
 const RECT_TITLE: [f32; 4] = [0.05376344, 0.06518905, 0.9481916, 0.11734029];
 
@@ -336,7 +337,7 @@ impl Assets {
         });
         let net_sheet = theme::texture("network")?;
         let ns = (net_sheet.width / 128).max(1);
-        let status_icon = net_sheet.cut(0..25 * ns, 0..25 * ns).handle();
+        let status_icon = net_sheet.cut(0..24 * ns, 0..24 * ns).handle();
         Ok(Assets { panel, checkbox, resource_icons, status_icon })
     }
 }
@@ -443,10 +444,12 @@ impl DiplomacyDialog {
         let (sx, sy) = (size.width / DESIGN.width, size.height / DESIGN.height);
         let mut layers: Vec<Element<'_, Message, R>> = Vec::new();
 
-        // Silver-framed panel (`diplomacy_background`, row 18: `attr=(1,0,0)` small corners, opacity 0.5)
+        // Silver-framed panel (`diplomacy_background`, row 18: `attr=(1,0,0)` small corners, opacity 0.5),
+        // clipped to form 27's `dbuiforms.csv` bounds (`RECT_FORM`) so its 2px overhang matches the toolkit.
         let pr = theme::scale_frac_rect(RECT_PANEL, size);
+        let fr = theme::scale_frac_rect(RECT_FORM, size);
         layers.push(theme::place(
-            SkinnedPanel::new(self.assets.panel.clone(), 0.5, false, sx, sy),
+            SkinnedPanel::new(self.assets.panel.clone(), 0.5, false, sx, sy).clip_to(fr),
             pr.x,
             pr.y,
             Length::Fixed(pr.width),
@@ -480,21 +483,41 @@ impl DiplomacyDialog {
             layers.push(theme::place(icon, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height)));
         }
 
-        // Local player row (controls 11..=18: `tahoma_14`, white, centered)
+        // Local player row (controls 11..=18: `tahoma_14`, white, centered, `mBackgroundOpacity = 0.3`)
         let row_font = theme::sans(iced_core::font::Weight::Normal);
+        let cell_bg = Color::from_rgba(0.0, 0.0, 0.0, 0.3);
         let place_cell = |label: String, cols: [f32; 2], y0: f32, y1: f32| -> Element<'_, Message, R> {
             let r = theme::scale_frac_rect([cols[0], y0, cols[1], y1], size);
-            let c = placed(tk.label(&label, r, TEXT_FONT, 0.0, Align::Center, false, Color::WHITE));
+            let c =
+                iced_widget::container(placed(tk.label(&label, r, TEXT_FONT, 0.0, Align::Center, false, Color::WHITE)))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(move |_| iced_widget::container::Style {
+                        background: Some(cell_bg.into()),
+                        ..Default::default()
+                    });
             theme::place(c, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height))
         };
 
-        // Local status indicator (`textures\Network.sst`, control 11)
-        let lsr = theme::scale_frac_rect([COL_STATUS[0], LOCAL_Y0, COL_STATUS[1], LOCAL_Y1], size);
-        let local_icon = image(self.assets.status_icon.clone())
+        // Status icon helper (`screens::diplomacy`: `HUMAN_COLOUR` / `COMPUTER_COLOUR` behind `network.sst`)
+        let human_bg = Color::from_rgb(0.667, 0.616, 0.0);
+        let computer_bg = Color::from_rgb(0.85, 0.85, 0.85);
+        let place_status = |y0: f32, y1: f32, bg_color: Color| -> Element<'_, Message, R> {
+            let sr = theme::scale_frac_rect([COL_STATUS[0], y0, COL_STATUS[1], y1], size);
+            let icon = iced_widget::container(
+                image(self.assets.status_icon.clone())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .content_fit(ContentFit::Fill),
+            )
             .width(Length::Fill)
             .height(Length::Fill)
-            .content_fit(ContentFit::Fill);
-        layers.push(theme::place(local_icon, lsr.x, lsr.y, Length::Fixed(lsr.width), Length::Fixed(lsr.height)));
+            .style(move |_| iced_widget::container::Style { background: Some(bg_color.into()), ..Default::default() });
+            theme::place(icon, sr.x, sr.y, Length::Fixed(sr.width), Length::Fixed(sr.height))
+        };
+
+        // Local status indicator (`textures\Network.sst`, control 11)
+        layers.push(place_status(LOCAL_Y0, LOCAL_Y1, human_bg));
 
         layers.push(place_cell(self.snapshot.local_name.clone(), COL_NAME, LOCAL_Y0, LOCAL_Y1));
         layers.push(place_cell(self.snapshot.local_civ.clone(), COL_CIV, LOCAL_Y0, LOCAL_Y1));
@@ -504,7 +527,7 @@ impl DiplomacyDialog {
 
         // Opponent rows (controls 19..=183)
         let mut cb_skin = self.assets.checkbox.clone();
-        cb_skin.icon_size = (18.0 * sy).max(12.0);
+        cb_skin.icon_size = 20.0;
         let mut tribute_skin = theme::flat_button_skin(0.0, 15.0 * sy);
         tribute_skin.font = row_font;
 
@@ -513,12 +536,7 @@ impl DiplomacyDialog {
             let y1 = y0 + ROW_HEIGHT;
 
             // Status indicator (`textures\Network.sst`)
-            let sr = theme::scale_frac_rect([COL_STATUS[0], y0, COL_STATUS[1], y1], size);
-            let status_icon = image(self.assets.status_icon.clone())
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .content_fit(ContentFit::Fill);
-            layers.push(theme::place(status_icon, sr.x, sr.y, Length::Fixed(sr.width), Length::Fixed(sr.height)));
+            layers.push(place_status(y0, y1, if row.human { human_bg } else { computer_bg }));
 
             // Custom chat checkbox (`row_control + 1`)
             let cr = theme::scale_frac_rect([COL_CHAT[0], y0, COL_CHAT[1], y1], size);

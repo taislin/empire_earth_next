@@ -329,11 +329,11 @@ fn read_splash_snapshot(form: Cpp) -> splash::Snapshot {
 #[cfg(not(test))]
 fn read_form_backdrop(form: Cpp) -> Option<super::super::theme::MapBackdrop> {
     const BACKDROP_ID: u32 = 0xffff_fffe;
-    let bg = crate::screens::scr_direct::form_background(form as usize, BACKDROP_ID);
-    if bg == 0 {
+    let bg = direct::form_call(form, ee_ui::formobj::EeUiFormCall::BackgroundById, BACKDROP_ID as isize, 0) as Cpp;
+    if bg.is_null() {
         return None;
     }
-    direct::with_background(bg as Cpp, |r| {
+    direct::with_background(bg, |r| {
         if !(r.mIsVisible && r.mBitmapCount > 0) {
             return None;
         }

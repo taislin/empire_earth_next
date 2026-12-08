@@ -4,10 +4,11 @@
 //! through `screens::scenario_screens`.
 
 use ee_iced::{ButtonSkin, ComboSkin, Element, ProbeWrap, SkinnedButton, SkinnedCombo, UiRenderer};
-use iced_core::{alignment, Border, Color, Length, Size};
-use iced_widget::{button, column, container, image, scrollable, text, Stack};
+use iced_core::{Border, Color, Length, Rectangle, Size};
+use iced_widget::{button, column, container, image, scrollable, Space, Stack};
 
 use super::theme::{self, DESIGN};
+use super::toolkit_text::{self, Align, ControlFont, Face, FontCache, FontScale, TextLayout};
 use crate::screens::custom_campaign::{
     EE_SCREENS_OP_FORM_LIST_COUNT, EE_SCREENS_OP_FORM_LIST_SELECTION, EE_SCREENS_TEXT_FORM_LIST_DATA,
 };
@@ -194,6 +195,21 @@ impl Assets {
 pub struct CampaignScenarioScreen {
     assets: Assets,
     snapshot: Snapshot,
+    fonts: FontCache,
+}
+
+/// Fonts (`dbuicontrols.csv` form 33, `mScaleToControl = 0`, designed at 1024 x 768).
+const TITLE_FONT: ControlFont = ControlFont::times(36, true, FontScale::Table);
+const SECTION_FONT: ControlFont = ControlFont::tahoma(16, true, FontScale::Table);
+const BODY_FONT: ControlFont = ControlFont::tahoma(14, false, FontScale::Table);
+const BOX_PX: u32 = 14;
+const BOX_BORDER: f32 = 2.0;
+
+fn placed<'a, R: UiRenderer + 'static>(text: Option<ee_iced::PlacedText>) -> Element<'a, Message, R> {
+    match text {
+        Some(t) => t.into(),
+        None => Space::new().into(),
+    }
 }
 
 #[cfg(test)]
@@ -227,7 +243,7 @@ impl CampaignScenarioScreen {
     }
 
     pub fn new(assets: Assets, snapshot: Snapshot) -> Self {
-        CampaignScenarioScreen { assets, snapshot }
+        CampaignScenarioScreen { assets, snapshot, fonts: FontCache::default() }
     }
 
     /// Replaces the snapshot when form 33 (re)opens.
@@ -275,7 +291,8 @@ impl CampaignScenarioScreen {
     /// Lays out form 33 at `size` (`R`: `iced_wgpu` in game or `iced_tiny_skia` in unit tests).
     /// Probed widgets in toolkit control order: scenario_list (2), difficulty (6), start (7), back (8).
     pub fn view<R: UiRenderer + 'static>(&self, size: Size) -> Element<'_, Message, R> {
-        let (sx, sy) = (size.width / DESIGN.width, size.height / DESIGN.height);
+        let sy = size.height / DESIGN.height;
+        let tk = TextLayout { fonts: &self.fonts, window_height: size.height, designed_height: DESIGN.height };
         let mut layers: Vec<Element<'_, Message, R>> = Vec::new();
 
         // Dynamic campaign backdrop (`-2`) when loaded, else tiled full-screen background (`bkg_boats_planes`)
@@ -290,30 +307,18 @@ impl CampaignScenarioScreen {
 
         // Title (`cs_campaign_title_label_white`, control 0: `times_new_roman36_bold`)
         let tr = theme::scale_frac_rect(RECT_TITLE, size);
-        let title = container(
-            text(self.snapshot.title.clone())
-                .size(36.0 * sy)
-                .font(theme::serif(iced_core::font::Weight::Bold))
-                .color(TITLE_COLOR),
-        )
-        .center_x(Length::Fill)
-        .center_y(Length::Fill);
+        let title = placed(tk.label(&self.snapshot.title, tr, TITLE_FONT, 0.0, Align::Center, false, TITLE_COLOR));
         layers.push(theme::place(title, tr.x, tr.y, Length::Fixed(tr.width), Length::Fixed(tr.height)));
 
         // Select scenario label (`cs_select_scenario_label`, control 1)
         let slr = theme::scale_frac_rect(RECT_SELECT_LABEL, size);
-        let select_hdr = container(
-            text(self.snapshot.select_label.clone())
-                .size(14.0 * sy)
-                .font(theme::sans(iced_core::font::Weight::Bold))
-                .color(Color::WHITE),
-        )
-        .center_x(Length::Fill)
-        .center_y(Length::Fill);
+        let select_hdr =
+            placed(tk.label(&self.snapshot.select_label, slr, SECTION_FONT, 0.0, Align::Center, false, Color::WHITE));
         layers.push(theme::place(select_hdr, slr.x, slr.y, Length::Fixed(slr.width), Length::Fixed(slr.height)));
 
-        // Scenario list (`cs_select_scenario_list_box`, control 2)
+        // Scenario list (`cs_select_scenario_list_box`, control 2: `op=0.5`, `bdr=2`, `tahoma_14`)
         let lr = theme::scale_frac_rect(RECT_SCENARIO_LIST, size);
+        let box_font = self.fonts.get(Face::Sans, BOX_PX, false);
         let rows: Vec<Element<'_, Message, R>> = self
             .snapshot
             .scenarios
@@ -321,14 +326,18 @@ impl CampaignScenarioScreen {
             .enumerate()
             .map(|(i, name)| {
                 let selected = self.snapshot.selected_scenario == Some(i);
-                let row_text = text(name.clone())
-                    .size(13.0 * sy)
-                    .font(theme::sans(iced_core::font::Weight::Normal))
-                    .color(Color::WHITE)
-                    .align_x(alignment::Horizontal::Left);
+                let (row_text, row_h): (Element<'_, Message, R>, f32) = match &box_font {
+                    Some(font) => {
+                        let mut glyphs = Vec::new();
+                        font.place(name, 1.0, font.ascent() as f32, &mut glyphs);
+                        (font.text(glyphs, Color::WHITE).into(), font.line_height() as f32)
+                    }
+                    None => (Space::new().into(), 0.0),
+                };
                 button(row_text)
                     .width(Length::Fill)
-                    .padding([1.0 * sy, 3.0 * sx])
+                    .height(Length::Fixed(row_h))
+                    .padding(0)
                     .style(move |_theme, status| {
                         let bg = if selected {
                             Some(LIST_SELECTED_BG.into())
@@ -343,14 +352,26 @@ impl CampaignScenarioScreen {
                     .into()
             })
             .collect();
-        let list_box = container(scrollable(column(rows).spacing(1.0)).width(Length::Fill).height(Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(|_| container::Style {
-                background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.5).into()),
-                border: Border { color: Color::from_rgb8(89, 101, 100), width: 2.0, radius: 0.0.into() },
-                ..Default::default()
+        let list_scroll =
+            scrollable(column(rows).spacing(0.0)).width(Length::Fill).height(Length::Fill).style(|theme, status| {
+                let mut st = scrollable::default(theme, status);
+                st.vertical_rail.background = None;
+                st.vertical_rail.border = Border::default();
+                st
             });
+        let list_box = theme::bevel_frame(
+            container(list_scroll)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.5).into()),
+                    border: Border::default(),
+                    ..Default::default()
+                })
+                .into(),
+            BOX_BORDER,
+            true,
+        );
         layers.push(theme::place(
             ProbeWrap::new("scenario_list", "", list_box),
             lr.x,
@@ -361,71 +382,73 @@ impl CampaignScenarioScreen {
 
         // Scenario intro label (`cs_scenario_intro_label`, control 3)
         let ilr = theme::scale_frac_rect(RECT_INTRO_LABEL, size);
-        let intro_hdr = container(
-            text(self.snapshot.intro_label.clone())
-                .size(14.0 * sy)
-                .font(theme::sans(iced_core::font::Weight::Bold))
-                .color(Color::WHITE),
-        )
-        .center_x(Length::Fill)
-        .center_y(Length::Fill);
+        let intro_hdr =
+            placed(tk.label(&self.snapshot.intro_label, ilr, SECTION_FONT, 0.0, Align::Center, false, Color::WHITE));
         layers.push(theme::place(intro_hdr, ilr.x, ilr.y, Length::Fixed(ilr.width), Length::Fixed(ilr.height)));
 
-        // Scenario intro multi-line box (`cs_scen_intro_text_multi_line_label`, control 4)
+        // Scenario intro multi-line box (`cs_scen_intro_text_multi_line_label`, control 4: `op=0.5`, `bdr=2`, `tahoma_14`)
         let ir = theme::scale_frac_rect(RECT_INTRO_TEXT, size);
         let intro_body = if self.snapshot.description.is_empty() {
             &self.snapshot.no_description
         } else {
             &self.snapshot.description
         };
-        let intro_box = container(
-            scrollable(
-                container(
-                    text(intro_body.clone())
-                        .size(14.0 * sy)
-                        .line_height(text::LineHeight::Absolute((16.0 * sy).into()))
-                        .font(theme::sans(iced_core::font::Weight::Normal))
-                        .color(Color::WHITE),
-                )
-                .padding(iced_core::Padding { top: 3.0 * sy, right: 32.0 * sx, bottom: 2.0 * sy, left: 6.0 * sx })
-                .width(Length::Fill),
-            )
-            .width(Length::Fill)
-            .height(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(|_| container::Style {
-            background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.5).into()),
-            border: Border { color: Color::from_rgb8(89, 101, 100), width: 2.0, radius: 0.0.into() },
-            ..Default::default()
+        let intro_inner = Rectangle { width: ir.width - 2.0 * BOX_BORDER, height: ir.height - 2.0 * BOX_BORDER, ..ir };
+        let intro_text: Element<'_, Message, R> = match &box_font {
+            Some(font) => {
+                let (glyphs, height) = toolkit_text::multi_line_label(font, intro_body, intro_inner, 0.0, false);
+                font.text(glyphs, Color::WHITE).width(Length::Fill).height(Length::Fixed(height)).into()
+            }
+            None => Space::new().into(),
+        };
+        let intro_scroll = scrollable(intro_text).width(Length::Fill).height(Length::Fill).style(|theme, status| {
+            let mut st = scrollable::default(theme, status);
+            st.vertical_rail.background = None;
+            st.vertical_rail.border = Border::default();
+            st
         });
+        let intro_box = theme::bevel_frame(
+            container(intro_scroll)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.5).into()),
+                    border: Border::default(),
+                    ..Default::default()
+                })
+                .into(),
+            BOX_BORDER,
+            true,
+        );
         layers.push(theme::place(intro_box, ir.x, ir.y, Length::Fixed(ir.width), Length::Fixed(ir.height)));
 
         // Difficulty label (`cs_difficulty_label`, control 5)
         let dlr = theme::scale_frac_rect(RECT_DIFFICULTY_LABEL, size);
-        let diff_hdr = container(
-            text(self.snapshot.difficulty_label.clone())
-                .size(14.0 * sy)
-                .font(theme::sans(iced_core::font::Weight::Bold))
-                .color(Color::WHITE),
-        )
-        .center_x(Length::Fill)
-        .center_y(Length::Fill);
+        let diff_hdr = placed(tk.label(
+            &self.snapshot.difficulty_label,
+            dlr,
+            SECTION_FONT,
+            0.0,
+            Align::Center,
+            false,
+            Color::WHITE,
+        ));
         layers.push(theme::place(diff_hdr, dlr.x, dlr.y, Length::Fixed(dlr.width), Length::Fixed(dlr.height)));
 
-        // Difficulty combo (`cs_difficulty_combo_box`, control 6: `mBackgroundOpacity: 1.0`)
+        // Difficulty combo (`cs_difficulty_combo_box`, control 6: `mBackgroundOpacity: 1.0`, `bdr=2`, `tahoma_14`)
         let dr = theme::scale_frac_rect(RECT_DIFFICULTY_COMBO, size);
         let mut combo_skin = self.assets.combo.clone();
         combo_skin.background = Color::BLACK;
         combo_skin.text_size = 13.0 * sy;
+        let selected_diff = self.snapshot.difficulties.get(self.snapshot.difficulty).map(String::as_str).unwrap_or("");
         let combo = SkinnedCombo::new(
             combo_skin,
             "difficulty",
             self.snapshot.difficulties.clone(),
             self.snapshot.difficulty,
             Message::SelectDifficulty,
-        );
+        )
+        .placed_label(tk.combo(selected_diff, dr, BODY_FONT, BOX_BORDER, Color::WHITE));
         layers.push(theme::place(combo, dr.x, dr.y, Length::Fixed(dr.width), Length::Fixed(dr.height)));
 
         // Start Game button (`cs_start_game_button`, control 7)

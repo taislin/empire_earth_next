@@ -9,11 +9,11 @@
 //! and scaled to the viewport.
 
 use ee_iced::{ButtonSkin, Element, FlatButton, PanelSkin, ProbeWrap, Rgba, SkinnedButton, SkinnedPanel, UiRenderer};
-use iced_core::{alignment, Border, Color, ContentFit, Length, Rectangle, Size};
-use iced_widget::{button, column, container, image, row, scrollable, text, text_input, Space, Stack};
+use iced_core::{Border, Color, ContentFit, Length, Rectangle, Size};
+use iced_widget::{button, column, container, image, row, scrollable, text_input, Space, Stack};
 
 use super::theme::{self, DESIGN};
-use super::toolkit_text::{Align, ControlFont, FontCache, FontScale, TextLayout};
+use super::toolkit_text::{Align, ControlFont, Face, FontCache, FontScale, TextLayout};
 use crate::screens::civ_builder::{
     EE_SCREENS_CB_ACCEPT_CHANGES, EE_SCREENS_CB_ACCEPT_CHANGE_NAME, EE_SCREENS_CB_ACCEPT_LOAD,
     EE_SCREENS_CB_ACCEPT_SAVE, EE_SCREENS_CB_CANCEL_CHANGES, EE_SCREENS_CB_CANCEL_LOAD, EE_SCREENS_CB_CANCEL_NAME,
@@ -109,8 +109,9 @@ const RECT_NAME_EDIT: [f32; 4] = frac_rect(0.350_438_06, 0.459_098_5, 0.649_561_
 const RECT_NAME_OK: [f32; 4] = frac_rect(0.350_438_06, 0.565_943_24, 0.493_116_4, 0.599_332_2);
 const RECT_NAME_CANCEL: [f32; 4] = frac_rect(0.506_883_6, 0.565_943_24, 0.649_561_94, 0.599_332_2);
 
-// Form 16 rectangles (`civbuilder_save_civilization_form`; background clipped to form rect `dbuiforms.csv`)
+// Form 16 rectangles (`civbuilder_save_civilization_form`; background row 42 clipped to form rect `dbuiforms.csv`)
 const RECT_DIALOG_BG: [f32; 4] = frac_rect(0.250_312_9, 0.250_417_35, 0.749_687_14, 0.749_582_65);
+const RECT_SAVE_PANEL_BG: [f32; 4] = frac_rect(0.250_312_9, 0.250_417_35, 0.750_938_65, 0.751_252_1);
 const RECT_SAVE_TITLE: [f32; 4] = frac_rect(0.275_344_2, 0.267_111_87, 0.724_655_8, 0.310_517_52);
 const RECT_SAVE_NAME_LABEL: [f32; 4] = frac_rect(0.275_344_2, 0.317_195_33, 0.460_575_73, 0.348_914_86);
 const RECT_SAVE_NAME_EDIT: [f32; 4] = frac_rect(0.463_078_86, 0.317_195_33, 0.724_655_8, 0.348_914_86);
@@ -128,7 +129,6 @@ const RECT_LOAD_CANCEL: [f32; 4] = frac_rect(0.575_719_65, 0.684_474_1, 0.724_65
 
 // Colours (`dbuicontrols.csv` & `civ_list.rs`)
 const DARK_BLUE_TEXT: Color = Color::from_rgb8(0, 0, 100);
-const HEADER_COLOR: Color = Color::from_rgb8(110, 20, 0);
 const UPGRADE_SELECTED_BG: Color = Color::from_rgba8(240, 245, 67, 0.72);
 const UPGRADE_HOVER_BG: Color = Color::from_rgba8(240, 245, 67, 0.35);
 const FILE_LIST_BG: Color = Color::from_rgba8(0, 0, 0, 0.5);
@@ -139,8 +139,8 @@ const FILE_HOVER_BG: Color = Color::from_rgba8(40, 60, 95, 0.65);
 pub(crate) const SCROLL_BAR_WIDTH: f32 = 20.0;
 const SCROLL_BUTTON_SIZE: f32 = 20.0;
 const UPGRADE_SCROLL_BG: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.2);
-const UPGRADE_ROW_HEIGHT: f32 = 17.0;
-const FILE_ROW_HEIGHT: f32 = 17.0;
+const UPGRADE_ROW_HEIGHT: f32 = 15.0;
+const FILE_ROW_HEIGHT: f32 = 16.0;
 
 /// Returns whether a list of `item_count` rows overflows `list_height` and requires a toolkit scrollbar.
 pub(crate) fn list_needs_scrollbar(item_count: usize, list_height: f32, row_height: f32) -> bool {
@@ -646,11 +646,11 @@ impl CivBuilderScreen {
         track_bg: Color,
         track_border: Option<Color>,
         interactive: bool,
-        sx: f32,
-        sy: f32,
+        _sx: f32,
+        _sy: f32,
     ) -> Element<'a, Message, R> {
-        let bar_w = SCROLL_BAR_WIDTH * sx;
-        let btn_h = SCROLL_BUTTON_SIZE * sy;
+        let bar_w = SCROLL_BAR_WIDTH;
+        let btn_h = SCROLL_BUTTON_SIZE;
         let up_btn = image(self.assets.scroll_up.clone())
             .width(Length::Fixed(bar_w))
             .height(Length::Fixed(btn_h))
@@ -691,57 +691,70 @@ impl CivBuilderScreen {
         show_points: bool,
         available: bool,
         interactive: bool,
-        list_height: f32,
+        list_rect: Rectangle,
         sx: f32,
         sy: f32,
     ) -> Element<'a, Message, R> {
-        let mut col = column![].spacing(1.0 * sy).width(Length::Fill);
+        let list_height = list_rect.height;
+        let row_px = 14;
+        let norm_font = self.fonts.get(Face::Sans, row_px, false);
+        let bold_font = self.fonts.get(Face::Sans, row_px, true);
+        let row_h = norm_font.as_deref().map(|f| f.line_height() as f32).unwrap_or(UPGRADE_ROW_HEIGHT * sy);
+        let needs_sb = list_needs_scrollbar(rows.len(), list_height, row_h);
+        let text_w = (list_rect.width - if needs_sb { SCROLL_BAR_WIDTH } else { 0.0 }).max(1.0);
+        let mut col = column![].spacing(0.0).width(Length::Fill);
         for row_item in rows {
             match row_item {
                 UpgradeRow::Header { category, is_special } => {
-                    let weight =
-                        if *is_special { iced_core::font::Weight::Bold } else { iced_core::font::Weight::Normal };
-                    let hdr =
-                        container(text(category.clone()).size(12.5 * sy).font(theme::sans(weight)).color(HEADER_COLOR))
-                            .padding([2.0 * sy, 4.0 * sx])
-                            .width(Length::Fill);
-                    col = col.push(hdr);
+                    let f = if *is_special { &bold_font } else { &norm_font };
+                    let elem: Element<'_, Message, R> = match f {
+                        Some(font) => {
+                            let mut glyphs = Vec::new();
+                            font.place(category, 2.0, font.ascent() as f32, &mut glyphs);
+                            font.text(glyphs, Color::BLACK).width(Length::Fill).height(Length::Fixed(row_h)).into()
+                        }
+                        None => Space::new().height(Length::Fixed(row_h)).into(),
+                    };
+                    col = col.push(elem);
                 }
                 UpgradeRow::Upgrade { line, label, points, selected, .. } => {
-                    let mut line_row = row![
-                        Space::new().width(14.0 * sx),
-                        text(label.clone())
-                            .size(12.0 * sy)
-                            .font(theme::sans(iced_core::font::Weight::Normal))
-                            .color(Color::BLACK)
-                            .width(Length::Fill),
-                    ]
-                    .align_y(alignment::Vertical::Center)
-                    .width(Length::Fill);
-
-                    if show_points {
-                        line_row = line_row.push(
-                            text(points.clone())
-                                .size(12.0 * sy)
-                                .font(theme::sans(iced_core::font::Weight::Normal))
-                                .color(DARK_BLUE_TEXT),
-                        );
-                        line_row = line_row.push(Space::new().width(6.0 * sx));
-                    }
+                    let row_content: Element<'_, Message, R> = match &norm_font {
+                        Some(font) => {
+                            let mut glyphs = Vec::new();
+                            let base_y = font.ascent() as f32;
+                            font.place(label, 14.0 * sx, base_y, &mut glyphs);
+                            let name_el: Element<'_, Message, R> = font.text(glyphs, Color::BLACK).into();
+                            if show_points {
+                                let mut pt_glyphs = Vec::new();
+                                let pw = font.measure(points) as f32;
+                                let px = (text_w - pw - 6.0 * sx).max(0.0).floor();
+                                font.place(points, px, base_y, &mut pt_glyphs);
+                                let pt_el: Element<'_, Message, R> = font.text(pt_glyphs, DARK_BLUE_TEXT).into();
+                                Stack::with_children(vec![name_el, pt_el])
+                                    .width(Length::Fill)
+                                    .height(Length::Fixed(row_h))
+                                    .into()
+                            } else {
+                                container(name_el).width(Length::Fill).height(Length::Fixed(row_h)).into()
+                            }
+                        }
+                        None => Space::new().height(Length::Fixed(row_h)).into(),
+                    };
 
                     let is_selected = *selected;
-                    let mut btn = button(line_row).padding([2.0 * sy, 4.0 * sx]).width(Length::Fill).style(
-                        move |_theme, status| {
-                            let bg = if is_selected {
-                                Some(UPGRADE_SELECTED_BG.into())
-                            } else if matches!(status, button::Status::Hovered | button::Status::Pressed) {
-                                Some(UPGRADE_HOVER_BG.into())
-                            } else {
-                                None
-                            };
-                            button::Style { background: bg, ..Default::default() }
-                        },
-                    );
+                    let mut btn =
+                        button(row_content).padding(0).width(Length::Fill).height(Length::Fixed(row_h)).style(
+                            move |_theme, status| {
+                                let bg = if is_selected {
+                                    Some(UPGRADE_SELECTED_BG.into())
+                                } else if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                                    Some(UPGRADE_HOVER_BG.into())
+                                } else {
+                                    None
+                                };
+                                button::Style { background: bg, ..Default::default() }
+                            },
+                        );
 
                     if interactive && !self.snap.main.locked {
                         let msg = if available { Message::BuyUpgrade(*line) } else { Message::ReturnUpgrade(*line) };
@@ -762,7 +775,7 @@ impl CivBuilderScreen {
                 st
             })
             .into();
-        if list_needs_scrollbar(rows.len(), list_height, UPGRADE_ROW_HEIGHT * sy) {
+        if needs_sb {
             let probe_key = if available { "available_scrollbar" } else { "purchased_scrollbar" };
             let bar = self.view_scrollbar::<R>(probe_key, UPGRADE_SCROLL_BG, None, interactive, sx, sy);
             row![scroll, bar].width(Length::Fill).height(Length::Fill).into()
@@ -923,30 +936,16 @@ impl CivBuilderScreen {
 
         // Control 7 (203): Available Bonuses List Box (right column)
         let r = control_rect(RECT_AVAILABLE_LIST, size);
-        let avail_list = self.view_upgrade_list::<R>(
-            &main.available,
-            main.available_show_points,
-            true,
-            interactive,
-            r.height,
-            sx,
-            sy,
-        );
+        let avail_list =
+            self.view_upgrade_list::<R>(&main.available, main.available_show_points, true, interactive, r, sx, sy);
         let avail_elem: Element<'_, Message, R> =
             if interactive { ProbeWrap::new("available_list", "", avail_list).into() } else { avail_list };
         layers.push(theme::place(avail_elem, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height)));
 
         // Control 8 (204): Purchased Bonuses List Box (left column)
         let r = control_rect(RECT_PURCHASED_LIST, size);
-        let bought_list = self.view_upgrade_list::<R>(
-            &main.purchased,
-            main.purchased_show_points,
-            false,
-            interactive,
-            r.height,
-            sx,
-            sy,
-        );
+        let bought_list =
+            self.view_upgrade_list::<R>(&main.purchased, main.purchased_show_points, false, interactive, r, sx, sy);
         let bought_elem: Element<'_, Message, R> =
             if interactive { ProbeWrap::new("purchased_list", "", bought_list).into() } else { bought_list };
         layers.push(theme::place(bought_elem, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height)));
@@ -1101,69 +1100,56 @@ impl CivBuilderScreen {
         sx: f32,
         sy: f32,
     ) -> Element<'a, Message, R> {
+        let file_font = self.fonts.get(Face::Sans, 14, false);
+        let row_h = file_font.as_deref().map(|f| f.line_height() as f32).unwrap_or(FILE_ROW_HEIGHT * sy);
         let mut col = column![].spacing(0.0).width(Length::Fill);
         for (idx, file) in files.iter().enumerate() {
             let is_sel = selected == Some(idx);
-            let item = button(
-                container(
-                    text(file.clone())
-                        .size(12.5 * sy)
-                        .font(theme::sans(iced_core::font::Weight::Normal))
-                        .color(if is_sel { theme::BUTTON_FOCUS_COLOR } else { Color::WHITE }),
-                )
+            let fg = if is_sel { theme::BUTTON_FOCUS_COLOR } else { Color::WHITE };
+            let row_text: Element<'_, Message, R> = match &file_font {
+                Some(font) => {
+                    let mut glyphs = Vec::new();
+                    font.place(file, 1.0, font.ascent() as f32, &mut glyphs);
+                    font.text(glyphs, fg).width(Length::Fill).height(Length::Fixed(row_h)).into()
+                }
+                None => Space::new().height(Length::Fixed(row_h)).into(),
+            };
+            let item = button(row_text)
+                .on_press(on_select(idx))
+                .padding(0)
                 .width(Length::Fill)
-                .height(Length::Fill)
-                .align_y(alignment::Vertical::Center),
-            )
-            .on_press(on_select(idx))
-            .padding([0.0, 4.0 * sx])
-            .width(Length::Fill)
-            .height(Length::Fixed(FILE_ROW_HEIGHT * sy))
-            .style(move |_theme, status| {
-                let bg = if is_sel {
-                    Some(FILE_SELECTED_BG.into())
-                } else if matches!(status, button::Status::Hovered | button::Status::Pressed) {
-                    Some(FILE_HOVER_BG.into())
-                } else {
-                    None
-                };
-                button::Style { background: bg, ..Default::default() }
-            });
+                .height(Length::Fixed(row_h))
+                .style(move |_theme, status| {
+                    let bg = if is_sel {
+                        Some(FILE_SELECTED_BG.into())
+                    } else if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                        Some(FILE_HOVER_BG.into())
+                    } else {
+                        None
+                    };
+                    button::Style { background: bg, ..Default::default() }
+                });
             col = col.push(item);
         }
-        let scroll: Element<'_, Message, R> = scrollable(col)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(|theme, status| {
+        let scroll: Element<'_, Message, R> =
+            container(scrollable(col).width(Length::Fill).height(Length::Fill).style(|theme, status| {
                 let mut st = scrollable::default(theme, status);
                 st.vertical_rail.background = None;
                 st.vertical_rail.border = Border::default();
                 st.vertical_rail.scroller.background = Color::TRANSPARENT.into();
                 st
-            })
+            }))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(|_| container::Style { background: Some(FILE_LIST_BG.into()), ..Default::default() })
             .into();
-        let body: Element<'_, Message, R> = if list_needs_scrollbar(files.len(), list_height, FILE_ROW_HEIGHT * sy) {
-            let bar = self.view_scrollbar::<R>(
-                scrollbar_key,
-                Color::TRANSPARENT,
-                Some(theme::CONTROL_BORDER_COLOR),
-                true,
-                sx,
-                sy,
-            );
+        let body: Element<'_, Message, R> = if list_needs_scrollbar(files.len(), list_height - 4.0, row_h) {
+            let bar = self.view_scrollbar::<R>(scrollbar_key, Color::TRANSPARENT, None, true, sx, sy);
             row![scroll, bar].width(Length::Fill).height(Length::Fill).into()
         } else {
             scroll
         };
-        container(body)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(|_| container::Style {
-                background: Some(FILE_LIST_BG.into()),
-                border: Border { color: theme::CONTROL_BORDER_COLOR, width: 1.0, radius: 0.0.into() },
-                ..Default::default()
-            })
-            .into()
+        theme::bevel_frame(body, 2.0, true)
     }
 
     /// Styled dark edit box matching Forms 15 / 16.
@@ -1189,16 +1175,10 @@ impl CivBuilderScreen {
                 value: Color::WHITE,
                 selection: Color::from_rgb8(50, 100, 200),
             });
-        container(input)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_y(Length::Fill)
-            .style(|_| container::Style {
-                background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.5).into()),
-                border: Border { color: theme::CONTROL_BORDER_COLOR, width: 1.0, radius: 0.0.into() },
-                ..Default::default()
-            })
-            .into()
+        let inner = container(input).width(Length::Fill).height(Length::Fill).center_y(Length::Fill).style(|_| {
+            container::Style { background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.5).into()), ..Default::default() }
+        });
+        theme::bevel_frame(inner.into(), 2.0, true)
     }
 
     /// Renders an active modal sub-dialog (Form 15, 16, or 17) on top of Form 7.
@@ -1283,10 +1263,12 @@ impl CivBuilderScreen {
                 save_label,
                 cancel_label,
             } => {
-                // `dbuiback.csv` row 42: `EEGenericBack.sst`, `attr=(1,0,0)` (small corners), opacity 0.7
-                let bg = control_rect(RECT_DIALOG_BG, size);
+                // `dbuiback.csv` row 42: `EEGenericBack.sst`, `attr=(1,0,0)` (small corners), opacity 0.7,
+                // clipped to form 16's `dbuiforms.csv` bounds (`RECT_DIALOG_BG`).
+                let bg = control_rect(RECT_SAVE_PANEL_BG, size);
+                let clip = control_rect(RECT_DIALOG_BG, size);
                 layers.push(theme::place(
-                    SkinnedPanel::new(self.assets.panel.clone(), 0.7, false, psx, psy),
+                    SkinnedPanel::new(self.assets.panel.clone(), 0.7, false, psx, psy).clip_to(clip),
                     bg.x,
                     bg.y,
                     Length::Fixed(bg.width),
@@ -1344,10 +1326,12 @@ impl CivBuilderScreen {
                     Length::Fixed(r.width),
                     Length::Fixed(r.height),
                 ));
+                let btn_font = ControlFont::tahoma(14, false, FontScale::Control);
                 // Control 2 (421): Delete
                 let r = control_rect(RECT_SAVE_DELETE, size);
                 layers.push(theme::place(
                     FlatButton::new(flat.clone(), "save_delete", delete_label.clone())
+                        .placed_label(tk.button(delete_label, r, btn_font, 2.0, Color::WHITE))
                         .on_press(Message::Press(EE_SCREENS_CB_DELETE)),
                     r.x,
                     r.y,
@@ -1358,6 +1342,7 @@ impl CivBuilderScreen {
                 let r = control_rect(RECT_SAVE_OK, size);
                 layers.push(theme::place(
                     FlatButton::new(flat.clone(), "save_ok", save_label.clone())
+                        .placed_label(tk.button(save_label, r, btn_font, 2.0, Color::WHITE))
                         .on_press(Message::Press(EE_SCREENS_CB_ACCEPT_SAVE)),
                     r.x,
                     r.y,
@@ -1368,6 +1353,7 @@ impl CivBuilderScreen {
                 let r = control_rect(RECT_SAVE_CANCEL, size);
                 layers.push(theme::place(
                     FlatButton::new(flat, "save_cancel", cancel_label.clone())
+                        .placed_label(tk.button(cancel_label, r, btn_font, 2.0, Color::WHITE))
                         .on_press(Message::Press(EE_SCREENS_CB_CANCEL_SAVE)),
                     r.x,
                     r.y,

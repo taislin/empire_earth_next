@@ -41,7 +41,7 @@ fn read_list_lines(form: Cpp, id: u32) -> Vec<String> {
         return Vec::new();
     }
     if id == scenario_editor::CTL_TERRAIN_TYPE_LIST {
-        return crate::screens::editor_terrain::terrain_type_names();
+        return crate::screens::editor_terrain::terrain_type_names(ctl);
     }
     let combo_l = direct::combo_list(ctl);
     let list_ctl = if combo_l.is_null() { ctl } else { combo_l };
@@ -149,11 +149,13 @@ impl scenario_editor::ScenarioEditorHost for LiveScenarioEditorHost {
     }
 
     fn terrain_entries(&mut self) -> Vec<(String, String)> {
-        crate::screens::editor_terrain::terrain_type_entries()
+        let ctl = control_by_id(self.0, scenario_editor::CTL_TERRAIN_TYPE_LIST);
+        crate::screens::editor_terrain::terrain_type_entries(ctl)
     }
 
     fn terrain_color_ramps(&mut self) -> Vec<Vec<[f32; 3]>> {
-        crate::screens::editor_terrain::terrain_color_ramps()
+        let ctl = control_by_id(self.0, scenario_editor::CTL_TERRAIN_COLOR_LIST);
+        crate::screens::editor_terrain::terrain_color_ramps(ctl)
     }
 
     fn minimap(&mut self, rect_w: f32, rect_h: f32) -> hud::MinimapSnapshot {
@@ -255,12 +257,7 @@ impl editor_subscreens::EditorSubscreensHost for LiveScenarioEditorHost {
         if ctl.is_null() {
             return None;
         }
-        let state = crate::sim_driver::sed_host::shell_op(
-            ctl as usize,
-            crate::screens::shells_seditor::EE_SCREENS_SKOP_DIPLOMACY_STATE,
-            0,
-            0,
-        );
+        let state = crate::screens::uit_direct::editor_diplomacy_state(ctl);
         Some(match state {
             0 => editor_subscreens::DiplomaticStance::Ally,
             1 => editor_subscreens::DiplomaticStance::Enemy,
@@ -272,12 +269,7 @@ impl editor_subscreens::EditorSubscreensHost for LiveScenarioEditorHost {
         let base =
             editor_subscreens::CTL_PLAYERS_ROW_BASE + (player_idx as u32) * editor_subscreens::CTL_PLAYERS_ROW_STRIDE;
         let ctl = control_by_id(self.0, base + 10);
-        let color_idx = if ctl.is_null() {
-            player_idx
-        } else {
-            crate::sim_driver::sed_host::shell_op(ctl as usize, crate::screens::shells::EE_SCREENS_SKOP_COLOR, 0, 0)
-                .max(0) as usize
-        };
+        let color_idx = if ctl.is_null() { player_idx } else { crate::screens::uit_direct::editor_color_index(ctl) };
         let mut rgb = [0.0f32; 3];
         ee_data::tables::ee_data_player_color(color_idx, 0, &mut rgb);
         [
