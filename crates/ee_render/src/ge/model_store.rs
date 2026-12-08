@@ -45,7 +45,7 @@ pub struct CemMaterial {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CemPolygons {
     pub created: Option<u32>,
-    pub indices: Vec<u32>,
+    pub indices: Vec<u16>,
 }
 
 /// One frame. The vertices and tag points go into the arrays of frame `target` (the last frame for a frame the

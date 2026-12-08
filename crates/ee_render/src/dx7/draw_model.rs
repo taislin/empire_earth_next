@@ -7,6 +7,7 @@
 #![allow(clippy::unnecessary_cast)]
 
 use core::ffi::c_void;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::dx7::draw::*;
 use crate::dx7::vertex::{float_to_long, Dx7StdColorVertex, Dx7Vertex};
@@ -92,6 +93,35 @@ pub trait ModelHost: DrawHost {
     /// `GetVertexArray(frame)`'s vertex memory (standard or coloured by the model's vertex type).
     fn frame_vertices(&mut self, model: Handle, frame: u32) -> *const c_void;
     fn sub_model(&mut self, model: Handle, index: u32) -> Handle;
+}
+
+/// The unit being drawn: its wheels' turn as a fraction of a whole one (`f32` bits; 0 when none), for its moving tracks.
+static TRACK_TURN: AtomicU32 = AtomicU32::new(0);
+
+/// A MOVING TRACK (the rebuilt models' tracks, pilot unit_kit.py): a vertex whose texture coordinate u is 100 + N + u
+/// lies on a track's strip of links, N links to one turn of the vehicle's wheels, a link 1/256 of the picture along u.
+/// The strip runs on with the wheels (`turn`, the first wheel's turn as a fraction of a whole one): u becomes its
+/// fraction plus `frac(turn x N) / 256`. Diverges from the original (which had no such models); the Age-of-AI DLL of the
+/// same models did it in its vertex shader.
+pub fn set_track_turn(turn: f32) {
+    TRACK_TURN.store(turn.to_bits(), Ordering::Relaxed);
+}
+
+fn track_u(u: f32, turn: f32) -> f32 {
+    let strip = u.floor();
+    let links = strip - 100.0;
+    let run = turn * links;
+    u - strip + (run - run.floor()) / 256.0
+}
+
+/// The moving tracks among the vertices made for the draw ([`set_track_turn`]).
+fn run_tracks(out: &mut [Dx7StdColorVertex]) {
+    let turn = f32::from_bits(TRACK_TURN.load(Ordering::Relaxed));
+    for v in out {
+        if v.tu >= 100.0 {
+            v.tu = track_u(v.tu, turn);
+        }
+    }
 }
 
 fn white_copy(source: &[Dx7Vertex], out: &mut [Dx7StdColorVertex]) {
@@ -241,21 +271,23 @@ pub fn draw_model(h: &mut impl ModelHost, model: Handle, detail: f32, orthograph
 }
 
 /// `DrawModelHierarchy`: composes the transforms, culls, picks the root's level of detail from its on-screen size and
-/// draws each material's triangles; stops at the first sub-model error. `parent` replaces the C++ transform stack.
+/// draws each material's triangles; stops at the first sub-model error. `parent` replaces the C++ transform stack and
+/// carries the root's chosen LOD, so a submodel uses the same distance-appropriate level (clamped to its own count).
 pub fn draw_model_hierarchy(
     h: &mut impl ModelHost,
     model: Handle,
     detail: f32,
     orthographic: bool,
-    parent: Option<(&Transform, f32)>,
+    parent: Option<(&Transform, f32, u32)>,
 ) -> LongResult {
     let mut result: LongResult = 0;
     let info = h.model_info(model);
-    let (transform, scale, has_parent) = match parent {
-        None => (info.transform, info.scale, false),
-        Some((p, parent_scale)) => (compose(p, &info.transform), info.scale * parent_scale, true),
+    let (transform, scale, has_parent, root_lod) = match parent {
+        None => (info.transform, info.scale, false, 0),
+        Some((p, parent_scale, root_lod)) => (compose(p, &info.transform), info.scale * parent_scale, true, root_lod),
     };
     let (visible, clipped) = h.model_visible(model, scale, &transform, orthographic);
+    let mut child_lod = root_lod;
     if visible {
         let lod = if !has_parent {
             let width = h.view_width();
@@ -271,8 +303,9 @@ pub fn draw_model_hierarchy(
                 lod
             }
         } else {
-            0
+            root_lod.min(info.lod_count.saturating_sub(1))
         };
+        child_lod = if has_parent { root_lod } else { lod };
         h.set_transform(TS_WORLD, &to_d3d(&transform));
         result = h.set_render_state(RS_CLIPPING, clipped as u32);
         let indices = h.polygon_indices(model, lod);
@@ -304,6 +337,7 @@ pub fn draw_model_hierarchy(
                 }
             };
             copy_material_vertices(h, model, &info, material.vertex_start, material.vertex_length, buffer);
+            run_tracks(buffer);
             result = h.unlock_vb();
             let start = h.vb_position();
             let first_index = unsafe { indices.add(material.polygon_start as usize * 3) };
@@ -321,7 +355,7 @@ pub fn draw_model_hierarchy(
     let mut j = 0;
     while j < info.sub_model_count && result == 0 {
         let sub = h.sub_model(model, j);
-        result = draw_model_hierarchy(h, sub, detail, orthographic, Some((&transform, scale)));
+        result = draw_model_hierarchy(h, sub, detail, orthographic, Some((&transform, scale, child_lod)));
         j += 1;
     }
     result
@@ -723,6 +757,25 @@ mod tests {
         let r = draw_3d_line(&mut h, &pts, T1M as Handle, 0.0, false, &vp());
         finish(&mut h, r);
         check(h, "line3d_short");
+    }
+
+    #[test]
+    fn tracks_run_with_the_wheels() {
+        // 12 links a turn: a quarter turn runs 3 links, whole links wrap to none
+        assert!((track_u(112.25, 0.0) - 0.25).abs() < 1e-6);
+        assert!((track_u(112.25, 1.0 / 24.0) - (0.25 + 0.5 / 256.0)).abs() < 1e-5);
+        assert!((track_u(112.25, 0.25) - 0.25).abs() < 1e-5);
+        assert!((track_u(112.25, 0.3) - (0.25 + 0.6 / 256.0)).abs() < 1e-4);
+        // an ordinary coordinate is left alone
+        let mut v = [cv(1.0)];
+        v[0].tu = 3.5;
+        set_track_turn(0.4);
+        run_tracks(&mut v);
+        assert_eq!(v[0].tu, 3.5);
+        v[0].tu = 108.5;
+        run_tracks(&mut v);
+        set_track_turn(0.0);
+        assert!((v[0].tu - (0.5 + 0.2 / 256.0)).abs() < 1e-4);
     }
 
     #[test]

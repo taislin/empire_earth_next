@@ -123,11 +123,12 @@ fn png(rgb: [u8; 3]) -> Vec<u8> {
 fn a_texture_is_its_png_and_the_further_frames_up_to_the_first_missing_one() {
     let (a, b) = (png([1, 2, 3]), png([4, 5, 6]));
     let host = TestHost::new(&[("t\\x.png", &a), ("t\\x@1.png", &b), ("t\\x@3.png", &a)]);
-    let (r, t) = find_texture(&host, b"t\\x");
+    let (r, t, _) = find_texture(&host, b"t\\x");
     assert_eq!(r, K_ERROR_OK);
     assert_eq!(
         host.take_log(),
         [
+            "find t\\x_m.png false",
             "find t\\x.png true",
             "open t\\x.png",
             "close t\\x.png",
@@ -141,7 +142,7 @@ fn a_texture_is_its_png_and_the_further_frames_up_to_the_first_missing_one() {
     assert!(host.is_open_empty());
 
     let host = TestHost::new(&[]);
-    let (r, t) = find_texture(&host, b"t\\missing");
+    let (r, t, _) = find_texture(&host, b"t\\missing");
     assert_eq!(r, K_ERROR_NOT_FOUND);
     assert!(t.is_none());
 }
@@ -150,7 +151,7 @@ fn a_texture_is_its_png_and_the_further_frames_up_to_the_first_missing_one() {
 fn a_frame_that_does_not_decode_stops_the_game_with_the_first_files_name() {
     let a = png([1, 2, 3]);
     let host = TestHost::new(&[("t\\x.png", &a), ("t\\x@1.png", b"not a png")]);
-    let (r, t) = find_texture(&host, b"t\\x");
+    let (r, t, _) = find_texture(&host, b"t\\x");
     assert_eq!(r, K_ERROR_FAILED);
     assert!(t.is_none());
     assert_eq!(host.take_log().last().unwrap(), "verify t\\x.png: not a PNG file");
@@ -197,6 +198,40 @@ fn a_model_is_glb_first_then_gltf_with_its_buffers_beside_it() {
     assert_eq!(r, K_ERROR_NOT_FOUND);
     assert!(m.is_none());
     assert_eq!(host.take_log(), ["find models\\none.glb false", "find models\\none.gltf false"]);
+}
+
+#[test]
+fn the_goliath_pack_comes_first_and_its_buffers_fall_back_to_the_original() {
+    let doc = br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":3,"uri":"a.bin"}]}"#;
+    let host = TestHost::new(&[
+        ("models-goliath\\m.gltf", doc),
+        ("models-goliath\\a.bin", &[4, 5, 6]),
+        ("models\\m.gltf", doc),
+        ("models\\a.bin", &[1, 2, 3]),
+    ]);
+    let (r, m) = find_model_in(&host, b"models-goliath\\m", &[], b"models\\m");
+    assert_eq!(r, K_ERROR_FAILED);
+    assert!(m.is_none());
+    let log = host.take_log();
+    assert_eq!(log[0], "find models-goliath\\m.glb false");
+    assert_eq!(log[1], "find models-goliath\\m.gltf true");
+    assert_eq!(log[2], "open models-goliath\\m.gltf");
+    assert_eq!(log[3], "close models-goliath\\m.gltf");
+    assert_eq!(log[4], "find models-goliath\\a.bin true");
+    assert!(log.contains(&"verify models-goliath\\m.gltf: no node with a mesh".to_string()));
+    assert!(!log.iter().any(|l| l == "find models\\a.bin true"));
+
+    // a buffer that only the original has is found beside the original model
+    let host = TestHost::new(&[("models-goliath\\m.gltf", doc), ("models\\a.bin", &[1, 2, 3])]);
+    let (r, _) = find_model_in(&host, b"models-goliath\\m", &[], b"models\\m");
+    assert_eq!(r, K_ERROR_FAILED);
+    let log = host.take_log();
+    assert_eq!(log[0], "find models-goliath\\m.glb false");
+    assert_eq!(log[1], "find models-goliath\\m.gltf true");
+    assert_eq!(log[2], "open models-goliath\\m.gltf");
+    assert_eq!(log[3], "close models-goliath\\m.gltf");
+    assert_eq!(log[4], "find models-goliath\\a.bin false");
+    assert_eq!(log[5], "find models\\a.bin true");
 }
 
 #[test]

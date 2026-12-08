@@ -5012,7 +5012,8 @@ BEGIN
     33100, L"Textures: Original"
     33101, L"Textures: 2x Upscale"
     33102, L"Textures: 4x Upscale"
-    33103, L"Use the high-resolution texture pack (Data\\Textures-4x) for units, buildings, terrain and effects, at 2x or 4x the original size. Textures the pack does not have stay original. Uses more video memory. (Note: changes to this option take effect only if you exit and restart Empire Earth: Art of Conquest.)"
+    33103, L"Textures: Goliath Models"
+    33104, L"Use the high-resolution texture pack (Data\\Textures-4x) for units, buildings, terrain and effects, at 2x or 4x the original size, or the rebuilt Goliath pack (Data\\Textures-goliath and Data\\Models-goliath). Textures or models the pack does not have stay original. Uses more video memory. (Note: changes to this option take effect only if you exit and restart Empire Earth: Art of Conquest.)"
 END
 
 // port: the modern display and audio settings (EEUIManager.h kGameSettingsWindowModeComboBox..)

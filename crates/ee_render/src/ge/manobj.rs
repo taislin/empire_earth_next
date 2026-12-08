@@ -179,9 +179,18 @@ pub(crate) unsafe fn direct_op(
         }
         EeGeManOp::TexFindFile => {
             let name = std::ffi::CStr::from_ptr(a as *const std::ffi::c_char).to_bytes();
-            let (r, tex) = crate::openformats::find::find_texture_in_path(obj, name);
-            *(c as *mut *mut ee_base::png::PngTexture) =
-                tex.map_or(std::ptr::null_mut(), |t| Box::into_raw(Box::new(t)));
+            let (r, tex, payload) = crate::openformats::find::find_texture_in_path(obj, name);
+            let raw = match tex {
+                Some(texture) => {
+                    let raw = Box::into_raw(Box::new(texture));
+                    if let Some(payload) = payload {
+                        crate::gx::compressed::register(raw as usize, payload);
+                    }
+                    raw
+                }
+                None => std::ptr::null_mut(),
+            };
+            *(c as *mut *mut ee_base::png::PngTexture) = raw;
             return Some(r as isize);
         }
         EeGeManOp::TexNew => return Some(cppobj::made::texture_make(owner) as isize),
@@ -242,6 +251,13 @@ pub(crate) fn dump_line(kind: &str, name: &[u8], count: i32) -> Vec<u8> {
 /// The original's buffer for a created model's name (`char theBuffer[1024]`): the name is cut to 1,023 bytes.
 const CREATED_NAME_CAPACITY: usize = 1024;
 
+/// The cached models' memory budget. Past it, the least recently used file-loaded models with no reference beyond
+/// the cache are released; a model still in use is never removed. The game reloads an evicted type from its file.
+const MODEL_CACHE_BUDGET: u64 = 2 << 30;
+
+/// The prefix of a made model's cache name (not loaded from a file, so it is never evicted by the budget).
+const CREATED_MODEL_PREFIX: &[u8] = b"GEModelManager::CreateModel(";
+
 /// The C string at `s` as bytes (empty for NULL).
 ///
 /// # Safety
@@ -271,6 +287,17 @@ pub(crate) fn next_after(map: &BTreeMap<Vec<u8>, usize>, key: Option<&[u8]>) -> 
     .map(|(k, v)| (k.clone(), *v))
 }
 
+/// The cache's eviction order: every file-loaded model, oldest `last_use` first (made models are kept).
+fn trim_order(models: &BTreeMap<Vec<u8>, usize>, last_use: &BTreeMap<usize, u64>) -> Vec<(Vec<u8>, usize)> {
+    let mut victims: Vec<(Vec<u8>, usize, u64)> = models
+        .iter()
+        .filter(|(key, _)| !key.starts_with(CREATED_MODEL_PREFIX))
+        .map(|(key, &model)| (key.clone(), model, *last_use.get(&model).unwrap_or(&0)))
+        .collect();
+    victims.sort_by_key(|&(_, _, used)| used);
+    victims.into_iter().map(|(key, model, _)| (key, model)).collect()
+}
+
 /// The model manager's dump heading.
 const MODEL_DUMP_HEADER: &[u8] = b"\n\n*********Model Manager - Current Loaded Files In Memory*********\n\n\0";
 
@@ -284,8 +311,16 @@ pub struct EeGeModelManager {
     path: usize,
     /// `mCriticalSection`.
     lock: usize,
-    /// `mMemoryFootprint`: the cached models' `SizeOf`s.
+    /// `mMemoryFootprint`: the file-loaded cached models' `SizeOf`s (the original's `unsigned long`).
     footprint: u32,
+    /// The same footprint in 64 bits: the true total, which the trim's budget compares.
+    cache_bytes: u64,
+    /// The trim's budget (`MODEL_CACHE_BUDGET`; tests keep the golden replay untrimmed).
+    budget: u64,
+    /// The cache's least-recently-used order: model -> the `clock` at its last load (a hit or an insert).
+    last_use: BTreeMap<usize, u64>,
+    /// The clock `last_use` counts.
+    clock: u64,
 }
 
 impl EeGeModelManager {
@@ -317,7 +352,18 @@ impl EeGeModelManager {
     /// # Safety
     /// `host` is valid for `owner` from now until `destroy`.
     pub unsafe fn create(host: EeGeManHostFn, owner: *mut c_void, path: usize) -> *mut Self {
-        let mut mgr = Box::new(Self { host, owner, models: BTreeMap::new(), path, lock: 0, footprint: 0 });
+        let mut mgr = Box::new(Self {
+            host,
+            owner,
+            models: BTreeMap::new(),
+            path,
+            lock: 0,
+            footprint: 0,
+            cache_bytes: 0,
+            budget: MODEL_CACHE_BUDGET,
+            last_use: BTreeMap::new(),
+            clock: 0,
+        });
         if path != 0 {
             mgr.op(EeGeManOp::PathReference, path, 0, 0, 0);
         }
@@ -388,6 +434,31 @@ impl EeGeModelManager {
         self.leave();
     }
 
+    /// Marks `model` as the most recently used cached model.
+    fn touch(&mut self, model: usize) {
+        self.clock = self.clock.wrapping_add(1);
+        self.last_use.insert(model, self.clock);
+    }
+
+    /// Releases the least recently used file-loaded models that nobody else references until the cache is back under
+    /// [`MODEL_CACHE_BUDGET`]. `keep` (the model just loaded, before its caller has taken its reference) and made
+    /// models are never evicted. The lock is held by the caller.
+    fn trim(&mut self, keep: usize) {
+        if self.cache_bytes <= self.budget {
+            return;
+        }
+        for (key, model) in trim_order(&self.models, &self.last_use) {
+            if self.cache_bytes <= self.budget {
+                break;
+            }
+            if model == keep || self.models.get(&key).copied() != Some(model) {
+                continue;
+            }
+            // SAFETY: the cache's models are live and the lock is held
+            let _ = unsafe { self.remove_entry(&key, model) };
+        }
+    }
+
     /// `LoadModel`: the cached model of that name, else its file found, stored and cached; 0 when there is none or it
     /// does not store.
     ///
@@ -399,6 +470,7 @@ impl EeGeModelManager {
         let mut model = 0;
         if let Some(&cached) = self.models.get(&key) {
             model = cached;
+            self.touch(model);
         } else {
             let mut file: usize = 0;
             let path = self.path;
@@ -414,8 +486,11 @@ impl EeGeModelManager {
                 let stored = self.op(EeGeManOp::ModelStoreLoaded, model, file as isize, textures as isize, 0);
                 if stored as i32 == OK {
                     self.models.insert(key, model);
+                    self.touch(model);
                     let size = self.op(EeGeManOp::ModelSizeOf, model, 0, 0, 0) as u32;
                     self.footprint = self.footprint.wrapping_add(size);
+                    self.cache_bytes = self.cache_bytes.saturating_add(size as u64);
+                    self.trim(model);
                 } else {
                     self.op(EeGeManOp::BaseDereference, model, 0, 0, 0);
                     model = 0;
@@ -438,8 +513,10 @@ impl EeGeModelManager {
         if remove {
             let size = self.op(EeGeManOp::ModelSizeOf, model, 0, 0, 0) as u32;
             self.footprint = self.footprint.wrapping_sub(size);
+            self.cache_bytes = self.cache_bytes.saturating_sub(size as u64);
             self.op(EeGeManOp::BaseDereference, model, 0, 0, 0);
             self.models.remove(key);
+            self.last_use.remove(&model);
         }
         result
     }

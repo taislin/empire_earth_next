@@ -173,9 +173,9 @@ pub enum EEGameSettingsControl {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EETextureResolutionControl {
     kTextureResolutionControlID = 90001,
-    /// "Textures: Original", then 2x (33101) and 4x (33102)
+    /// "Textures: Original", then 2x (33101), 4x (33102) and Goliath (33103)
     kTextureResolutionOriginalString = 33100,
-    kTextureResolutionHelpString = 33103,
+    kTextureResolutionHelpString = 33104,
 }
 
 /// Control indices (UIForm::GetControl: the control's index in the form, dbuicontrols +0x29c) of form 4 'In Game

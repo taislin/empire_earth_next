@@ -74,7 +74,7 @@ pub const EE_SCREENS_UM_TEXTURE_RESOLUTION_ID: i32 = 90001;
 pub const EE_SCREENS_UM_TEXTURE_RESOLUTION_INDEX: i32 = 111;
 /// `kTextureResolutionOriginalString`, `kTextureResolutionHelpString`.
 pub const EE_SCREENS_UM_TEXTURE_RESOLUTION_STRING: i32 = 33100;
-pub const EE_SCREENS_UM_TEXTURE_RESOLUTION_HELP: i32 = 33103;
+pub const EE_SCREENS_UM_TEXTURE_RESOLUTION_HELP: i32 = 33104;
 /// `kFormLobby`.
 pub const EE_SCREENS_UM_FORM_LOBBY: i32 = 26;
 /// `kLobbyEngineControlID`, `kLobbyEngineHeader`, `kLobbyEngineCombo`, `kLobbyEngineLabel`.
@@ -173,7 +173,9 @@ pub fn construct(h: &mut impl UiHost) {
     h.op(EE_SCREENS_UM_OP_REGISTER, 0, 0, 0);
     h.op(EE_SCREENS_UM_OP_LOAD_DATABASE, 0, 0, 0);
     // the settings' texture resolution combo box, in the video tab's right column below the weather effects check
-    // box: a copy of the video card combo box (151) with the strings 33100..33102
+    // box: a copy of the video card combo box (151) with the strings 33100..33102, and 33103 for the Goliath pack's
+    // line when its folders are there
+    let goliath = crate::screens::settings::goliath_assets_present();
     add_like(
         h,
         EeScreensManagerControl {
@@ -184,9 +186,9 @@ pub fn construct(h: &mut impl UiHost) {
             left: 0.2473,
             right: 0.4614,
             top: 0.325,
-            bottom: 0.325 + 0.025 + 3.0 * 0.022,
+            bottom: 0.325 + 0.025 + (if goliath { 4.0 } else { 3.0 }) * 0.022,
             string_begin: EE_SCREENS_UM_TEXTURE_RESOLUTION_STRING,
-            string_end: EE_SCREENS_UM_TEXTURE_RESOLUTION_STRING + 2,
+            string_end: EE_SCREENS_UM_TEXTURE_RESOLUTION_STRING + (if goliath { 3 } else { 2 }),
             help: EE_SCREENS_UM_TEXTURE_RESOLUTION_HELP as u32,
         },
     );

@@ -1111,6 +1111,9 @@ impl EeGeModel {
     /// # Safety
     /// The model's sub-models are live.
     pub unsafe fn set_current_frame(&mut self, frame: u32) {
+        // a rebuilt model may have fewer frames than the game asks for (a construction frame on a one-frame
+        // model): use its last frame instead of indexing past its arrays
+        let frame = frame.min(self.frame_count.saturating_sub(1));
         self.current_frame = frame;
         self.tags = at(&self.frame_tags, frame);
         self.graphics_box = base(&mut self.boxes).wrapping_add(frame as usize);
@@ -1442,9 +1445,14 @@ pub unsafe fn ee_ge_pm_assign(p: *mut c_void, from: *const c_void) {
 pub unsafe fn ee_ge_pm_visible(p: *const c_void, viewport: *const GeViewport, orthographic: bool) -> bool {
     let p = &*p.cast::<PlacedModel>();
     let m = &*cppobj::counted::<EeGeModel>(p.model as usize);
-    let f = p.frame as usize;
     let (internal, boxes, radii) = (m.internal.as_ref(), m.boxes.as_ref(), m.radii.as_ref());
     let (internal, boxes, radii) = (internal.expect("frames"), boxes.expect("frames"), radii.expect("frames"));
+    if internal.is_empty() || boxes.is_empty() || radii.is_empty() {
+        return false;
+    }
+    // a rebuilt model may have fewer frames than the game asks for (a construction frame on a one-frame
+    // model): use its last frame instead of indexing past the arrays
+    let f = (p.frame as usize).min(internal.len() - 1).min(boxes.len() - 1).min(radii.len() - 1);
     crate::ge::physical::model_visible(
         &p.location,
         p.scale,

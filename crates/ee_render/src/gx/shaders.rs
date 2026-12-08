@@ -45,6 +45,7 @@ struct FF {
 @group(0) @binding(0) var<uniform> u: FF;
 @group(0) @binding(1) var tex: texture_2d<f32>;
 @group(0) @binding(2) var smp: sampler;
+@group(0) @binding(3) var mat: texture_2d<f32>;   // the material map (crate::gx::compressed); alpha 0: none
 
 struct VIn { @location(0) pos: vec3f, @location(1) nrm: vec3f, @location(2) bgra: vec4f, @location(3) uv: vec2f };
 struct VOut {
@@ -53,6 +54,8 @@ struct VOut {
     @location(1) INTERP specular: vec4f,
     @location(2) uv: vec2f,
     @location(3) fog: f32,
+    @location(4) vpos: vec3f,   // view space, for the material map
+    @location(5) vnrm: vec3f,
 };
 
 @vertex fn vertex_main(v: VIn) -> VOut {
@@ -63,6 +66,8 @@ struct VOut {
     o.pos = clip;
     o.uv = v.uv;
     let P = (u.wv * vec4f(v.pos, 1.0)).xyz;
+    o.vpos = P;
+    o.vnrm = (u.wv * vec4f(v.nrm, 0.0)).xyz;
     let col = v.bgra.zyxw;   // the ARGB dword's bytes are B, G, R, A
     var diffuse = col;
     var spec = vec4f(0.0);
@@ -128,8 +133,58 @@ fn passes(f: u32, a: f32, r: f32) -> bool {
     }
 }
 
+// A material map: the surface's tilt in the texture's directions turns the normal the lights fall on; the lit colour
+// is scaled by the light on the tilted normal over that on the plain one (within 0.45 .. 1.7), and a highlight added
+// as rough or smooth as the map says. The texture's directions from the screen derivatives: the models carry no
+// tangents. Unlit draws (buildings lit by the game) take the directional lights set, enabled or not: the sun.
+fn material_light(i: VOut, color: vec3f, ux: vec2f, uy: vec2f, px: vec3f, py: vec3f) -> vec3f {
+    let m = textureSampleGrad(mat, smp, i.uv, ux, uy);
+    if (m.a < 0.03 || dot(i.vnrm, i.vnrm) < 1e-8) { return color; }
+    let n = normalize(i.vnrm);
+    let a = cross(py, n);
+    let b = cross(n, px);
+    let s = select(-1.0, 1.0, dot(cross(px, py), n) >= 0.0);
+    var tu = (a * ux.x + b * uy.x) * s;
+    let tv = (a * ux.y + b * uy.y) * s;
+    tu = tu - n * dot(tu, n);
+    if (dot(tu, tu) < 1e-16 || dot(tv, tv) < 1e-16) { return color; }
+    tu = normalize(tu);
+    var bt = cross(n, tu);
+    if (dot(bt, tv) < 0.0) { bt = -bt; }
+    let sl = (m.rg * 255.0 - 128.0) / 127.0;
+    let mp = normalize(n * sqrt(max(0.04, 1.0 - dot(sl, sl))) + sl.x * tu + sl.y * bt);
+    let eye = normalize(-i.vpos);
+    let spec = saturate((m.a - 0.0625) / 0.9375);
+    var am = u.ambient.rgb;
+    var plain = vec3f(0.0);
+    var tilted = vec3f(0.0);
+    var shine = vec3f(0.0);
+    var found = false;
+    for (var j = 0u; j < 8u; j = j + 1u) {
+        let L = u.lights[j];
+        if (L.kind.x != 3u || (u.mode.x != 0u && L.kind.y == 0u)) { continue; }
+        found = true;
+        let l = -L.direction.xyz;
+        let dc = L.diffuse.rgb;
+        am = am + L.ambient.rgb;
+        let hv = normalize(l + eye + 1e-6);
+        let nl = saturate(dot(mp, l));
+        let pl = saturate(dot(n, l));
+        plain = plain + dc * pl;
+        tilted = tilted + dc * max(0.0, pl + (dot(mp, l) - dot(n, l)) * smoothstep(-0.1, 0.25, dot(n, l)));
+        shine = shine + dc * pow(saturate(dot(mp, hv)), mix(96.0, 6.0, m.b * m.b)) * nl;
+    }
+    if (!found) { return color; }
+    let k = clamp((am + tilted + 0.15) / (am + plain + 0.15), vec3f(0.45), vec3f(1.7));
+    return saturate(color * k + shine * spec * (1.0 - 0.7 * m.b));
+}
+
 @fragment fn fragment_main(i: VOut) -> @location(0) vec4f {
     let t = textureSampleBias(tex, smp, i.uv, u.pixel.w);
+    let ux = dpdx(i.uv);
+    let uy = dpdy(i.uv);
+    let px = dpdx(i.vpos);
+    let py = dpdy(i.vpos);
     var c = i.diffuse;
     if (u.stage.x != 1u) {
         let rgb = op(u.stage.x, arg(u.stage.y, t, i.diffuse), arg(u.stage.z, t, i.diffuse)).rgb;
@@ -141,6 +196,7 @@ fn passes(f: u32, a: f32, r: f32) -> bool {
         if (u.stage2.w != 0u && t.a == 0.0) { discard; }
     }
     var rgb = c.rgb;
+    if (u.stage.x != 1u) { rgb = material_light(i, rgb, ux, uy, px, py); }
     if (u.mode.w != 0u) { rgb = min(rgb + i.specular.rgb, vec3f(1.0)); }
     rgb = mix(u.fogColor.rgb, rgb, i.fog);
     if (u.stage2.z != 0u && !passes(u.stage2.z, round(c.a * 255.0), u.pixel.z)) { discard; }

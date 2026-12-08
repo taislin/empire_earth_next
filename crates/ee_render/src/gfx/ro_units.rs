@@ -566,7 +566,14 @@ fn draw_unit_model<R: Raster>(x: &mut R, s: &EeGfxUnitsScene, u: &EeGfxRenderUni
         1 => u.object_opacity * 0.5,
         _ => 1.0,
     };
+    // the rebuilt models' moving tracks run with the first wheel (dx7::draw_model::set_track_turn)
+    let turn = u.wheel_angles.first().map_or(0.0, |a| {
+        let f = a * core::f32::consts::FRAC_1_PI * 0.5;
+        f - f.floor()
+    });
+    crate::dx7::draw_model::set_track_turn(turn);
     x.model_draw(model, opacity);
+    crate::dx7::draw_model::set_track_turn(0.0);
     if u.object2.is_null() || !u.drawn2 || u.model2.is_null() {
         return;
     }
