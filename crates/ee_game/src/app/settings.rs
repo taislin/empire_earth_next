@@ -177,6 +177,8 @@ pub struct EeAppSettingsFields {
     pub mIcedWonDialogs: bool,
     /// port: the multiplayer game staging room drawn by iced (config.yaml `ui_iced: won_staging`)
     pub mIcedWonStaging: bool,
+    /// port: the generic modal dialog (`EEUIFError`) drawn by iced (config.yaml `ui_iced: modal_dialog`)
+    pub mIcedModalDialog: bool,
     /// port: explicit windowed client width in pixels (config.yaml `display: window_width`; 0 = auto 80% of display)
     pub mWindowWidth: i32,
     /// port: explicit windowed client height in pixels (config.yaml `display: window_height`; 0 = auto 80% of display)
@@ -303,6 +305,7 @@ impl Default for EeAppSettingsFields {
             mIcedWonInternet: false,
             mIcedWonDialogs: false,
             mIcedWonStaging: false,
+            mIcedModalDialog: false,
             mWindowWidth: 0,
             mWindowHeight: 0,
         }
@@ -529,6 +532,7 @@ fn setting_rows() -> Vec<Row> {
         flag("ui_iced", "won_internet", s_bool!(mIcedWonInternet)),
         flag("ui_iced", "won_dialogs", s_bool!(mIcedWonDialogs)),
         flag("ui_iced", "won_staging", s_bool!(mIcedWonStaging)),
+        flag("ui_iced", "modal_dialog", s_bool!(mIcedModalDialog)),
         row("input", "mouse_sensitivity", Percent, s_float!(mMouseSensitivity), 1, ANY_MAXIMUM, true),
         flag("input", "right_hand_mouse", s_bool!(mRightHandMouseOrientation)),
         row("input.scroll", "side_speed", Percent, s_float!(mSideScrollSpeed), 1, ANY_MAXIMUM, true),

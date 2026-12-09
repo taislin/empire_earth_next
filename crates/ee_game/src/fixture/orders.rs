@@ -1333,6 +1333,39 @@ pub fn start(seq: u64, kind: u64) -> &'static str {
     "order-started"
 }
 
+/// `pickselect <form> <type> 0`: a left click on the local player's own built unit of class type `wanted`
+/// (0x29 the capitol, 0x23 the town centre) where the game's own picker finds it in the game view, at its grid point
+/// nearest its centroid (as an order's click), through the platform's events: the game selects it as a player's click
+/// does. On a thread of its own (the scan takes the world's read lock, which is never taken under the UI lock) ->
+/// "pick-started", or "rejected" without a game; the thread writes "TEST UI pickselect <id> at <x> <y>" or
+/// "TEST UI pickselect none" to stderr. The selection's telemetry (boxsel's "selinfo") tells what was selected.
+pub fn pick_select(wanted: u64) -> &'static str {
+    let need = host::EE_FIXTURE_STATE_MOUSE | host::EE_FIXTURE_STATE_PHYSICS | host::EE_FIXTURE_STATE_LOCK;
+    if host::state() & need != need {
+        return "rejected";
+    }
+    std::thread::spawn(move || {
+        let found = host::with_read_lock(|| {
+            // SAFETY: the world's read lock is held
+            let t = crate::gamecpp::records::world_read();
+            let (points, _) = scan(0);
+            points.into_iter().find_map(|(id, at)| {
+                let u = own_complex(&t, id)?;
+                (unit_type(&u) == wanted && u.is_built() && is_living(&u)).then(|| (id, click_order(&at)[0]))
+            })
+        })
+        .flatten();
+        match found {
+            Some((id, (x, y))) => {
+                host::stderr(&format!("TEST UI pickselect {id} at {x:.0} {y:.0}\n"));
+                click(x, y, 1, false);
+            }
+            None => host::stderr("TEST UI pickselect none\n"),
+        }
+    });
+    "pick-started"
+}
+
 /// The order lines for the ui-state file (the hook's copy).
 pub fn snapshot() -> String {
     let s = order().clone();

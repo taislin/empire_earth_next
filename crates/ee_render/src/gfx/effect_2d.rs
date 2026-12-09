@@ -285,7 +285,7 @@ impl Effect2DHost for &EeGfxEffect2DHost {
         self.ask().plane_model()
     }
     fn selection_size(&mut self) -> f32 {
-        self.ask().with_views(|u, _| effect_views::selection_size(u))
+        self.ask().with_views(|w, u, _| effect_views::selection_size(w, u))
     }
     fn confirm_enemy(&mut self) -> bool {
         self.ask().with_views(effect_views::confirm_enemy)
@@ -297,7 +297,7 @@ impl Effect2DHost for &EeGfxEffect2DHost {
         self.ask().confirm_unit()
     }
     fn unit_location(&mut self) -> GeTransformation {
-        self.ask().with_views(|u, _| effect_views::unit_location(u))
+        self.ask().with_views(|w, u, _| effect_views::unit_location(w, u))
     }
     fn terrain_z(&mut self, x: f32, y: f32) -> f32 {
         (self.terrain_z)(self.context, x, y)
@@ -330,13 +330,13 @@ impl Effect2DHost for &EeGfxEffect2DHost {
         (self.draw_blood)(self.context)
     }
     fn has_complex(&mut self) -> bool {
-        self.ask().with_views(|u, _| effect_views::has_complex(u))
+        self.ask().with_views(|w, u, _| effect_views::has_complex(w, u))
     }
     fn default_point(&mut self) -> Ge3DPoint {
         self.ask().default_point()
     }
     fn stats_scale(&mut self) -> f32 {
-        self.ask().with_views(|u, _| effect_views::unit_scale(u))
+        self.ask().with_views(|_, u, _| effect_views::unit_scale(u))
     }
     fn tile_blocked(&mut self, x: i32, y: i32) -> bool {
         (self.tile_blocked)(self.context, x, y)
@@ -369,7 +369,7 @@ impl Effect2DHost for &EeGfxEffect2DHost {
         (self.part_follow)(self.context, index)
     }
     fn max_hit_points(&mut self) -> i32 {
-        self.ask().with_views(|u, _| effect_views::max_hit_points(u))
+        self.ask().with_views(|_, u, _| effect_views::max_hit_points(u))
     }
     fn unit_point(&mut self) -> Ge3DPoint {
         self.ask().unit_point()

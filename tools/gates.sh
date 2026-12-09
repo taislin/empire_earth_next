@@ -68,6 +68,14 @@ if [ "$1" = "--iced" ]; then
   }
   echo "== iced parity gate: tour"; iced_gate tour "$DATA"
   echo "== iced parity gate: iced"; iced_gate iced "$DATA"
+  # the region limits against this run's real captures: each wrong view (another screen or tab) must fail them
+  echo "== iced region limits: real wrong views"
+  if EE_ICED_CAPTURES=build/gates/iced_compare/iced EE_ICED_REQUIRE_CAPTURES=1 "$P" -I tools/iced_compare_tests.py \
+      IcedCompareGateTests.test_wrong_view_fails_every_region_limit > build/gates/iced_regions.log 2>&1; then
+    echo "   RESULT PASS region limits"
+  else
+    echo "   RESULT FAIL region limits (build/gates/iced_regions.log)"; FAILED=1
+  fi
   echo "== iced parity gate: won"; iced_gate won "${DATA:---data build/open_data/tree}"
   if [ "$FAILED" = 0 ]; then echo "ICED GATES PASS"; else echo "ICED GATES FAIL"; exit 1; fi
   exit 0

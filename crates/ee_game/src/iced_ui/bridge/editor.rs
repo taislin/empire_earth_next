@@ -4,9 +4,27 @@
 use ee_ui::direct::{self, Cpp};
 
 #[cfg(not(test))]
-use super::super::{editor_subscreens, editor_triggers, hud, scenario_editor};
+use super::super::{editor_subscreens, hud};
+use super::super::{editor_triggers, scenario_editor};
 #[cfg(not(test))]
 use super::hud::LiveHudHost;
+
+/// How `Action::TriggerControl(control)` is dispatched to the live scenario editor toolkit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TriggerControlTarget {
+    /// Tab radio button (0..7) dispatched via `EE_SCREENS_SKOP_CHECK_DIRECT`.
+    Tab(u32),
+    /// Regular button or checkbox (including `CTL_HIDE_UI_CHECKBOX`) dispatched via `EeUiOp::ButtonUp`.
+    ButtonUp(u32),
+}
+
+pub(crate) fn classify_trigger_control(control: u32) -> TriggerControlTarget {
+    if (scenario_editor::CTL_TAB_BASE..scenario_editor::CTL_TAB_BASE + 7).contains(&control) {
+        TriggerControlTarget::Tab(control - scenario_editor::CTL_TAB_BASE)
+    } else {
+        TriggerControlTarget::ButtonUp(control)
+    }
+}
 
 #[cfg(not(test))]
 fn control_by_id(form: Cpp, id: u32) -> Cpp {
@@ -146,13 +164,16 @@ impl scenario_editor::ScenarioEditorHost for LiveScenarioEditorHost {
         read_is_visible(self.0, control)
     }
 
-    fn active_tab_index(&mut self) -> usize {
-        crate::sim_driver::sed_host::slot(crate::screens::editor_form::EE_SCREENS_SEFM_CURRENT_TAB)
+    fn slider_value(&mut self, control: u32) -> Option<i32> {
+        read_slider_value(self.0, control)
     }
 
-    fn ui_hidden(&mut self) -> bool {
-        let ctl = control_by_id(self.0, scenario_editor::CTL_HIDE_UI_CHECKBOX);
-        !ctl.is_null() && !self.is_checked(scenario_editor::CTL_HIDE_UI_CHECKBOX)
+    fn unit_type_mode(&mut self) -> usize {
+        crate::screens::shells_unit::ee_screens_shell_unit_type_mode().max(0) as usize
+    }
+
+    fn active_tab_index(&mut self) -> usize {
+        crate::sim_driver::sed_host::slot(crate::screens::editor_form::EE_SCREENS_SEFM_CURRENT_TAB)
     }
 
     fn terrain_entries(&mut self) -> Vec<(String, String)> {
@@ -182,9 +203,8 @@ pub(crate) fn dispatch_scenario_editor_action(form: Cpp, action: scenario_editor
             let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
             crate::screens::scenario_editor_ffi::dispatch(&mut host, event);
         }
-        scenario_editor::Action::TriggerControl(control) => {
-            if (scenario_editor::CTL_TAB_BASE..scenario_editor::CTL_TAB_BASE + 7).contains(&control) {
-                let tab_idx = control - scenario_editor::CTL_TAB_BASE;
+        scenario_editor::Action::TriggerControl(control) => match classify_trigger_control(control) {
+            TriggerControlTarget::Tab(tab_idx) => {
                 let btn = crate::sim_driver::sed_host::slot(
                     crate::screens::editor_form::EE_SCREENS_SEFM_TAB_BUTTON + tab_idx,
                 );
@@ -194,14 +214,14 @@ pub(crate) fn dispatch_scenario_editor_action(form: Cpp, action: scenario_editor
                     0,
                     0,
                 );
-            } else {
+            }
+            TriggerControlTarget::ButtonUp(control) => {
                 let ctl = control_by_id(form, control);
                 if !ctl.is_null() {
-                    let mut f = [0.0f32; 4];
-                    direct::control_virtual(ctl, ee_ui::obj::EeUiOp::ButtonUp, 0, 0, &mut f);
+                    direct::button_virtual_up(ctl);
                 }
             }
-        }
+        },
         scenario_editor::Action::SelectListLine { control, line } => {
             let ctl = control_by_id(form, control);
             if !ctl.is_null() {
@@ -245,6 +265,19 @@ impl editor_subscreens::EditorSubscreensHost for LiveScenarioEditorHost {
 
     fn is_visible(&mut self, control: u32) -> bool {
         <Self as scenario_editor::ScenarioEditorHost>::is_visible(self, control)
+    }
+
+    fn slider_value(&mut self, control: u32) -> Option<i32> {
+        read_slider_value(self.0, control)
+    }
+
+    fn players_page(&mut self) -> usize {
+        for (i, &ctl_id) in editor_subscreens::CTL_PLAYERS_TABS.iter().enumerate() {
+            if read_is_checked(self.0, ctl_id) {
+                return i;
+            }
+        }
+        0
     }
 
     fn active_tab_index(&mut self) -> usize {
@@ -315,6 +348,11 @@ pub(crate) fn dispatch_editor_subscreens_action(form: Cpp, action: editor_subscr
                     0,
                     0,
                 );
+            } else if editor_subscreens::CTL_PLAYERS_TABS.contains(&control) {
+                let ctl = control_by_id(form, control);
+                if !ctl.is_null() {
+                    direct::button_call(ctl, ee_ui::buttonobj::EeUiButtonCall::RadioCheck, 0, 0);
+                }
             } else {
                 let ctl = control_by_id(form, control);
                 if !ctl.is_null() {
@@ -514,13 +552,13 @@ fn read_detail_controls(form: Cpp, sub: editor_triggers::TriggerSubScreen) -> Ve
             for id in [0x837, 0x838, 0x84c, 0x84d] {
                 push(id, K::Edit, false);
             }
-            for id in [0x839, 0x83a, 0x83b, 0x83c, 0x83d, 0x83e, 0x83f, 0x840, 0x855, 0x856] {
+            for id in [0x839, 0x83a, 0x83b, 0x83c, 0x83d, 0x83e, 0x83f, 0x840, 0x845, 0x855, 0x856] {
                 push(id, K::Label, false);
             }
             for id in [0x841, 0x842, 0x843, 0x847, 0x849, 0x84b, 0x84f, 0x851, 0x853, 0x854] {
                 push(id, K::Combo, false);
             }
-            for id in [0x844, 0x845, 0x846, 0x848, 0x84a, 0x84e, 0x850, 0x852, 0x857] {
+            for id in [0x844, 0x846, 0x848, 0x84a, 0x84e, 0x850, 0x852, 0x857] {
                 push(id, K::Check, false);
             }
         }
@@ -559,9 +597,8 @@ pub(crate) fn dispatch_editor_triggers_action(form: Cpp, action: editor_triggers
                 crate::screens::scenario_editor_ffi::dispatch(&mut host, ev);
             }
         }
-        editor_triggers::Action::TriggerControl(control) => {
-            if (scenario_editor::CTL_TAB_BASE..scenario_editor::CTL_TAB_BASE + 7).contains(&control) {
-                let tab_idx = control - scenario_editor::CTL_TAB_BASE;
+        editor_triggers::Action::TriggerControl(control) => match classify_trigger_control(control) {
+            TriggerControlTarget::Tab(tab_idx) => {
                 let btn = crate::sim_driver::sed_host::slot(
                     crate::screens::editor_form::EE_SCREENS_SEFM_TAB_BUTTON + tab_idx,
                 );
@@ -571,14 +608,14 @@ pub(crate) fn dispatch_editor_triggers_action(form: Cpp, action: editor_triggers
                     0,
                     0,
                 );
-            } else {
+            }
+            TriggerControlTarget::ButtonUp(control) => {
                 let ctl = control_by_id(form, control);
                 if !ctl.is_null() {
-                    let mut f = [0.0f32; 4];
-                    direct::control_virtual(ctl, ee_ui::obj::EeUiOp::ButtonUp, 0, 0, &mut f);
+                    direct::button_virtual_up(ctl);
                 }
             }
-        }
+        },
         editor_triggers::Action::SetEditText { control, text, commit_event } => {
             use crate::screens::menus::MenuHost;
             let ctl = control_by_id(form, control);
@@ -591,5 +628,140 @@ pub(crate) fn dispatch_editor_triggers_action(form: Cpp, action: editor_triggers
                 crate::screens::scenario_editor_ffi::dispatch(&mut ev_host, ev);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::screens::editor_events::{
+        SeeHost, SeeKind, EE_SCREENS_SEE_CHANGE_VIEWPORT, EE_SCREENS_SEE_HIDE_UI, EE_SCREENS_SEE_OP_CHECKED,
+        EE_SCREENS_SEE_OP_HAS_EDITOR, EE_SCREENS_SEE_OP_POST_VIEWPORT, EE_SCREENS_SEE_OP_SET_GAME_VIEW,
+    };
+    use crate::screens::editor_form::{EditorForm, EE_SCREENS_SEFM_UI_HIDDEN};
+    use crate::screens::editor_players::SeplHost;
+
+    struct DummySeplHost;
+    impl SeplHost for DummySeplHost {
+        fn op(&mut self, _op: u32, _p: [usize; 3], _i: &mut [i32; 4], _f: &mut [f32; 4]) -> i32 {
+            0
+        }
+    }
+
+    struct HideUiHost<'a> {
+        checked: bool,
+        form: &'a EditorForm,
+        posted: Option<([f32; 4], bool)>,
+    }
+
+    impl SeeHost for HideUiHost<'_> {
+        fn op(&mut self, id: u32, _p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 {
+            match id {
+                EE_SCREENS_SEE_OP_CHECKED => i32::from(self.checked),
+                EE_SCREENS_SEE_OP_POST_VIEWPORT => {
+                    self.posted = Some((*f, i[0] != 0));
+                    0
+                }
+                EE_SCREENS_SEE_OP_HAS_EDITOR => 1,
+                EE_SCREENS_SEE_OP_SET_GAME_VIEW => {
+                    let mut sepl = DummySeplHost;
+                    self.form.set_game_view(&mut sepl, *f, i[0] != 0);
+                    0
+                }
+                _ => 0,
+            }
+        }
+    }
+
+    struct DummyUiHost;
+    impl scenario_editor::ScenarioEditorHost for DummyUiHost {
+        fn string(&mut self, id: u32) -> String {
+            format!("s{id}")
+        }
+        fn label_text(&mut self, _control: u32) -> String {
+            String::new()
+        }
+        fn list_lines(&mut self, _control: u32) -> Vec<String> {
+            Vec::new()
+        }
+        fn active_tab_index(&mut self) -> usize {
+            4
+        }
+    }
+    impl editor_triggers::EditorTriggersHost for DummyUiHost {
+        fn string(&mut self, id: u32) -> String {
+            format!("s{id}")
+        }
+        fn label_text(&mut self, _control: u32) -> String {
+            String::new()
+        }
+        fn list_lines(&mut self, _control: u32) -> Vec<String> {
+            Vec::new()
+        }
+        fn list_selection(&mut self, _control: u32) -> Option<usize> {
+            None
+        }
+        fn is_visible(&mut self, _control: u32) -> bool {
+            false
+        }
+        fn is_checked(&mut self, _control: u32) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn hide_ui_dispatches_button_up_and_toggles_sefm_ui_hidden() {
+        // Both ScenarioEditor and EditorTriggers route Hide UI through ButtonUp (not CheckToggle).
+        let mut ui_host = DummyUiHost;
+        let blank = ee_iced::Rgba { width: 1, height: 1, pixels: vec![0, 0, 0, 255] };
+        let chrome = scenario_editor::EditorChromeAssets::from_textures(&blank, &blank, &blank);
+        let mut se = scenario_editor::ScenarioEditorScreen::new(
+            scenario_editor::Assets { chrome: chrome.clone() },
+            scenario_editor::Snapshot::read(&mut ui_host),
+        );
+        let se_actions = se.update(scenario_editor::Message::ToggleHideUi);
+        assert_eq!(se_actions, vec![scenario_editor::Action::TriggerControl(scenario_editor::CTL_HIDE_UI_CHECKBOX)]);
+        assert_eq!(
+            classify_trigger_control(scenario_editor::CTL_HIDE_UI_CHECKBOX),
+            TriggerControlTarget::ButtonUp(scenario_editor::CTL_HIDE_UI_CHECKBOX)
+        );
+
+        let mut et = editor_triggers::EditorTriggersScreen::new(
+            editor_triggers::Assets { chrome },
+            editor_triggers::Snapshot::read(&mut ui_host),
+        );
+        let et_actions = et.update(editor_triggers::Message::ToggleHideUi);
+        assert_eq!(et_actions, vec![editor_triggers::Action::TriggerControl(editor_triggers::CTL_HIDE_UI_CHECKBOX)]);
+        assert_eq!(
+            classify_trigger_control(editor_triggers::CTL_HIDE_UI_CHECKBOX),
+            TriggerControlTarget::ButtonUp(editor_triggers::CTL_HIDE_UI_CHECKBOX)
+        );
+
+        // Tabs still route via CheckDirect, not ButtonUp.
+        assert_eq!(classify_trigger_control(scenario_editor::CTL_TAB_BASE + 4), TriggerControlTarget::Tab(4));
+
+        // Simulate UICheckBox::ButtonUp -> CheckToggle -> SeeKind::HideUi -> ChangeViewport -> EditorForm::set_game_view.
+        let form = EditorForm::new(0);
+        assert_eq!(form.get(EE_SCREENS_SEFM_UI_HIDDEN), 0);
+        let mut host = HideUiHost { checked: true, form: &form, posted: None };
+        let mut hide_ev = SeeKind::new(&mut host, EE_SCREENS_SEE_HIDE_UI, 0).expect("HideUi event");
+        hide_ev.set_hide_ui_views([0.0, 0.0, 1024.0, 606.0], [0.0, 0.0, 1024.0, 447.0]);
+
+        // Click 1: checked -> unchecked (UI hidden = true).
+        host.checked = !host.checked;
+        hide_ev.process(&mut host, 0);
+        let (rect, is_checked) = host.posted.take().expect("HideUi must post viewport");
+        let mut vp_ev = SeeKind::new(&mut host, EE_SCREENS_SEE_CHANGE_VIEWPORT, 0).expect("ChangeViewport event");
+        vp_ev.set_viewport(rect, is_checked);
+        vp_ev.process(&mut host, 0);
+        assert_eq!(form.get(EE_SCREENS_SEFM_UI_HIDDEN), 1);
+
+        // Click 2: unchecked -> checked (UI hidden = false).
+        host.checked = !host.checked;
+        hide_ev.process(&mut host, 0);
+        let (rect, is_checked) = host.posted.take().expect("HideUi must post viewport");
+        vp_ev.set_viewport(rect, is_checked);
+        vp_ev.process(&mut host, 0);
+        assert_eq!(form.get(EE_SCREENS_SEFM_UI_HIDDEN), 0);
     }
 }

@@ -9,7 +9,8 @@ use std::os::raw::c_void;
 use ee_base::math::transform::RotationOrder;
 use ee_base::math::types::GeTransformation;
 use ee_base::math::um;
-use ee_sim::world::{ClassView, MapView, PlayerView, StatsView, TileView, UnitView, WorldRead};
+use ee_sim::world::{ClassView, MapView, PlayerView, StatsView, TileView, UnitView};
+use ee_sim::World;
 
 use crate::gfx::capture::{object_place, object_scale, sway_fraction};
 use crate::gfx::effects::EeGfxColor;
@@ -172,9 +173,9 @@ pub trait FillHost {
     /// without a scaffolding class
     fn scaffolding(&mut self, player: i32, class: u64) -> u64;
     /// `gWorld.GetUnit(id)` (0: none)
-    fn unit(&mut self, id: i32) -> u64;
+    fn unit(&mut self, world: &World, id: i32) -> u64;
     /// the carrier's `FindWaypointAtTile(x, y)`: the waypoint's location
-    fn waypoint(&mut self, carrier: u64, x: i32, y: i32) -> EeGfxFillPoint;
+    fn waypoint(&mut self, world: &World, carrier: u64, x: i32, y: i32) -> EeGfxFillPoint;
 }
 
 /// A morale area effect's strength.
@@ -286,24 +287,24 @@ impl FillHost for &EeGfxFillHost {
     fn scaffolding(&mut self, player: i32, class: u64) -> u64 {
         (self.scaffolding)(self.context, player, class)
     }
-    fn unit(&mut self, id: i32) -> u64 {
+    fn unit(&mut self, _world: &World, id: i32) -> u64 {
         (self.unit)(self.context, id)
     }
-    fn waypoint(&mut self, carrier: u64, x: i32, y: i32) -> EeGfxFillPoint {
+    fn waypoint(&mut self, _world: &World, carrier: u64, x: i32, y: i32) -> EeGfxFillPoint {
         (self.waypoint)(self.context, carrier, x, y)
     }
 }
 
 /// `GetTileHasTree`: whether a unit on the tile (none off the map) is of a tree class.
-pub fn tile_has_tree(tile: Option<TileView<'_>>) -> bool {
+pub fn tile_has_tree(world: &World, tile: Option<TileView<'_>>) -> bool {
     let mut result = false;
     if let Some(tile) = tile {
-        for unit in tile.units() {
+        for unit in tile.units_in(world) {
             if result {
                 break;
             }
             // a node of no unit: the C++ would read through NULL; the game's nodes always hold a unit
-            result = unit.and_then(|u| u.class()).is_some_and(|c| c.tree());
+            result = unit.and_then(|u| u.class_in(world)).is_some_and(|c| c.tree());
         }
     }
     result
@@ -339,7 +340,7 @@ fn ratio(a: i32, b: i32) -> f32 {
 /// and sway) and the picker's transformation; returns whether the object is selected (the viewed unit, or in the free
 /// camera an editor-selected or rectangle-picked one). `out.object` is set.
 pub fn fill_object_fields<H: FillHost>(
-    t: &WorldRead,
+    world: &World,
     unit: UnitView<'_>,
     out: &mut EeGfxFillObject,
     frame: &EeGfxFillFrame,
@@ -347,11 +348,10 @@ pub fn fill_object_fields<H: FillHost>(
     host: &mut H,
 ) -> bool {
     let mut selected = false;
-    // SAFETY: the C++ passes the live current player and map
-    let player = { PlayerView::of(t, frame.player) }.expect("a current player");
-    let map = { MapView::of(t, frame.map) }.expect("a map");
+    let player = PlayerView::from_world_handle(world, frame.player).expect("a current player");
+    let map = MapView::from_world_handle(world, frame.map).expect("a map");
     let id = unit.id();
-    let class = unit.class().expect("a unit's class");
+    let class = unit.class_in(world).expect("a unit's class");
     let size = tile_size(class);
     let stats = unit.stats().expect("a unit's stats");
     let (tile_x, tile_y) = unit.tile_xy();
@@ -368,7 +368,9 @@ pub fn fill_object_fields<H: FillHost>(
     out.is_fogged = false;
     out.model_scale = stats.scale();
     out.model_scale *= object_scale(id as i32);
-    if !tile_has_tree(map.tile(tile_x - 1, tile_y - 1)) || !tile_has_tree(map.tile(tile_x + 1, tile_y + 1)) {
+    if !tile_has_tree(world, map.tile(tile_x - 1, tile_y - 1))
+        || !tile_has_tree(world, map.tile(tile_x + 1, tile_y + 1))
+    {
         out.scale = class.unit_class().fields.mShadowScale;
         out.f1c = class.unit_class().fields.mL170;
     } else {
@@ -394,6 +396,7 @@ pub fn fill_object_fields<H: FillHost>(
 
 /// The complex unit's cargo's bars, the unit's own bar and its power's (a selected or pointed-at complex unit).
 fn bars<H: FillHost>(
+    world: &World,
     unit: UnitView<'_>,
     complex: UnitView<'_>,
     current: PlayerView<'_>,
@@ -401,12 +404,12 @@ fn bars<H: FillHost>(
     head: &mut EeGfxFillUnit,
     host: &mut H,
 ) {
-    let owner = complex.player().expect("a unit's owner");
+    let owner = complex.player_in(world).expect("a unit's owner");
     let cargo = complex.cargo_len();
     if cargo > 0 && (owner.handle() == current.handle() || owner.enemy(current.id() as usize) == 0) {
         host.bars_resize(out, cargo + 1);
         for j in 0..cargo {
-            let c = complex.cargo(j).expect("a cargo unit");
+            let c = complex.cargo_in(world, j).expect("a cargo unit");
             let max = max_hit_points(c.stats().expect("a cargo unit's stats"));
             host.bars_set(out, j + 1, ratio(c.hit_points() as i32, max));
         }
@@ -423,24 +426,23 @@ fn bars<H: FillHost>(
 /// result's `circle`: the priest tower's range circle is drawn; `fighting`: what it adds to the frame's count.
 ///
 /// # Safety
-/// `out` is a valid render unit head (the host gets it back for the vectors and the name); `frame.player` is a
-/// live player.
+/// `out` is a valid render unit head (the host gets it back for the vectors and the name).
 pub unsafe fn fill_unit_fields<H: FillHost>(
-    t: &WorldRead,
+    world: &World,
     unit: UnitView<'_>,
     out: *mut EeGfxFillUnit,
     frame: &EeGfxFillFrame,
     host: &mut H,
 ) -> EeGfxFillUnitResult {
     let mut result = EeGfxFillUnitResult::default();
-    // SAFETY: the C++ passes the render unit, the live current player
+    // SAFETY: the caller passes a valid render unit head
     let head = unsafe { &mut *out };
-    let current = { PlayerView::of(t, frame.player) }.expect("a current player");
-    let tile = unit.tile();
-    let complex = unit.complex_unit();
-    let class = unit.class().expect("a unit's class");
+    let current = PlayerView::from_world_handle(world, frame.player).expect("a current player");
+    let tile = unit.tile_in(world);
+    let complex = unit.complex_unit_in(world);
+    let class = unit.class_in(world).expect("a unit's class");
     let stats = unit.stats().expect("a unit's stats");
-    let owner = unit.player().expect("a unit's owner");
+    let owner = unit.player_in(world).expect("a unit's owner");
     let (tile_x, tile_y) = unit.tile_xy();
     let category = class.category();
     let food = unit.resource_type() == EE_GFX_FILL_RESOURCE_FOOD && unit.resource_amount() > 0;
@@ -473,7 +475,7 @@ pub unsafe fn fill_unit_fields<H: FillHost>(
     let editor_selected = unit.rts_fields().mIsEditorSelected;
     if let Some(c) = complex {
         let ch = c.handle();
-        let c_class = c.class().expect("a unit's class");
+        let c_class = c.class_in(world).expect("a unit's class");
         let cf = c.complex_fields();
         head.scale = host.physical_scale(ch);
         head.is_tinted = cf.mIsTinted;
@@ -488,7 +490,7 @@ pub unsafe fn fill_unit_fields<H: FillHost>(
         }
         if frame.music_follows_battle
             && c.hit_points() != 0
-            && c.active_goal().is_some_and(|(kind, _)| {
+            && c.active_goal_in(world).is_some_and(|(kind, _)| {
                 kind == EE_GFX_FILL_GOAL_ATTACK_UNIT
                     || kind == EE_GFX_FILL_GOAL_ATTACK_GROUND
                     || kind == EE_GFX_FILL_GOAL_CAST_CALAMITY
@@ -513,12 +515,12 @@ pub unsafe fn fill_unit_fields<H: FillHost>(
         if selected {
             if !host.land_building(class.handle()) || unit.hit_points() != 0 {
                 head.selection_size = class_fields.mSelectionSize;
-                bars(unit, c, current, out, head, host);
+                bars(world, unit, c, current, out, head, host);
                 host.select(out);
             }
         } else if frame.pointed == unit.handle() {
             host.name_from_stats(out, ch);
-            bars(unit, c, current, out, head, host);
+            bars(world, unit, c, current, out, head, host);
             host.point_at(out);
             let gaia = frame.world_player;
             if owner.handle() != gaia && owner.handle() != current.handle() {
@@ -593,11 +595,11 @@ pub unsafe fn fill_unit_fields<H: FillHost>(
         let path_marker =
             class.unit_type() == EE_GFX_FILL_TYPE_WAYPOINT || class.unit_type() == EE_GFX_FILL_TYPE_PATH_POINT;
         let carrier_id = unit.hit_points() as i32;
-        if path_marker && host.unit(carrier_id) != 0 {
-            // SAFETY: the C++'s live unit
-            let carrier = { UnitView::of(t, host.unit(carrier_id)) }.and_then(|u| u.complex_unit());
+        if path_marker && host.unit(world, carrier_id) != 0 {
+            let carrier =
+                UnitView::from_world_handle(world, host.unit(world, carrier_id)).and_then(|u| u.complex_unit_in(world));
             if let Some(carrier) = carrier {
-                let waypoint = host.waypoint(carrier.handle(), tile_x as i32, tile_y as i32);
+                let waypoint = host.waypoint(world, carrier.handle(), tile_x as i32, tile_y as i32);
                 if waypoint.found {
                     point = waypoint.point;
                     if host.valid_tile(um_floor(point[0]), um_floor(point[1])) {
@@ -644,6 +646,7 @@ fn um_floor(value: f32) -> i32 {
 /// `IsUnitDrawn`'s facts of a unit on a tile of the walk (walk.rs `unit_drawn` decides over them): its class's,
 /// stats' and owner's, the tile's sight by the current player, the complex unit's command, class and foundation.
 pub fn unit_drawn_facts(
+    world: &World,
     unit: UnitView<'_>,
     tile: TileView<'_>,
     current: PlayerView<'_>,
@@ -651,9 +654,9 @@ pub fn unit_drawn_facts(
     unit_count: u32,
     object_count: u32,
 ) -> EeGfxUnitFacts {
-    let complex = unit.complex_unit();
-    let class = unit.class().expect("a unit's class");
-    let owner = unit.player().expect("a unit's owner");
+    let complex = unit.complex_unit_in(world);
+    let class = unit.class_in(world).expect("a unit's class");
+    let owner = unit.player_in(world).expect("a unit's owner");
     let (tile_x, tile_y) = unit.tile_xy();
     let mut f = EeGfxUnitFacts {
         food: unit.resource_type() == EE_GFX_FILL_RESOURCE_FOOD && unit.resource_amount() > 0,
@@ -678,7 +681,7 @@ pub fn unit_drawn_facts(
         ..EeGfxUnitFacts::default()
     };
     if let Some(c) = complex {
-        let c_class = c.class().expect("a unit's class");
+        let c_class = c.class_in(world).expect("a unit's class");
         f.dead = c.command_handle() != 0 && c.command_type() == EE_GFX_FILL_ACTION_DEAD;
         f.complex_gate = c_class.category() == EE_GFX_FILL_CATEGORY_GATE;
         f.complex_path_point = c_class.unit_type() == EE_GFX_FILL_TYPE_PATH_POINT;
@@ -691,7 +694,7 @@ pub fn unit_drawn_facts(
 /// `IsUnitDrawn` (EERenderObject.cpp) through Rust: the facts over the views, the decision walk.rs's.
 ///
 /// # Safety
-/// As [`ee_gfx_fill_object_fields`]; `unit`, `tile` and `player` are live, `host` valid.
+/// `host` is a valid pointer.
 pub unsafe fn ee_gfx_fill_unit_drawn(
     unit: u64,
     tile: u64,
@@ -701,15 +704,14 @@ pub unsafe fn ee_gfx_fill_unit_drawn(
     object_count: u32,
     host: *mut EeGfxDrawnHost,
 ) -> bool {
+    let facts = ee_sim::world::game_hooks::with_world(|world| {
+        let unit = UnitView::from_world_handle(world, unit).expect("a unit");
+        let tile = TileView::from_world_handle(world, tile).expect("a tile");
+        let current = PlayerView::from_world_handle(world, player).expect("a current player");
+        unit_drawn_facts(world, unit, tile, current, free_camera, unit_count, object_count)
+    });
     // SAFETY: the function's contract
-    unsafe {
-        let t = WorldRead::begin();
-        let unit = UnitView::of(&t, unit).expect("a unit");
-        let tile = TileView::of(&t, tile).expect("a tile");
-        let current = PlayerView::of(&t, player).expect("a current player");
-        let facts = unit_drawn_facts(unit, tile, current, free_camera, unit_count, object_count);
-        unit_drawn(&facts, &mut *host)
-    }
+    unsafe { unit_drawn(&facts, &mut *host) }
 }
 
 /// `GetUnitOpacity`'s calls that are not views.
@@ -744,11 +746,39 @@ fn point3(p: ee_base::math::types::Ge3DPoint) -> [f32; 3] {
 const EE_GFX_FILL_HIDDEN_MOVED: u8 = 0x10;
 const EE_GFX_FILL_SEE_THROUGH: f32 = 0.35;
 
+/// Snapshot of the unit fields read by [`unit_opacity_from_facts`] so the `&World` borrow ends before
+/// `ee_units_update_hidden` or host callbacks run.
+struct UnitOpacityFacts {
+    unit_handle: u64,
+    class_handle: u64,
+    obstacle: bool,
+    hidden_flags: u8,
+    complex: Option<(u64, u32, [[f32; 4]; 4])>,
+    tile_xy: (i64, i64),
+    stats_scale: f32,
+}
+
+impl UnitOpacityFacts {
+    fn of(world: &World, unit: UnitView<'_>) -> Self {
+        let complex = unit.complex_unit_in(world);
+        let class = unit.class_in(world).expect("a unit's class");
+        Self {
+            unit_handle: unit.handle(),
+            class_handle: class.handle(),
+            obstacle: class.unit_class().fields.mIsObstacle,
+            hidden_flags: unit.hidden_flags(),
+            complex: complex.map(|c| (c.handle(), c.complex_fields().mAnimation, c.transform_in(world))),
+            tile_xy: unit.tile_xy(),
+            stats_scale: if complex.is_none() { unit.stats().expect("a unit's stats").scale() } else { 0.0 },
+        }
+    }
+}
+
 /// `GetUnitOpacity`: a unit's opacity this frame (the see-through modes, its own fade, a land building fading in
 /// front of the near clipping plane) and whether it is drawn translucent.
 #[allow(clippy::too_many_arguments)]
-pub fn unit_opacity(
-    unit: UnitView<'_>,
+fn unit_opacity_from_facts(
+    facts: &UnitOpacityFacts,
     show_hidden: i32,
     in_cinematic: bool,
     orthographic: bool,
@@ -757,46 +787,42 @@ pub fn unit_opacity(
     opacity: &mut f32,
 ) -> bool {
     let ctx = host.context;
-    let complex = unit.complex_unit();
-    let class = unit.class().expect("a unit's class");
-    let obstacle = class.unit_class().fields.mIsObstacle;
     let mut result = false;
     *opacity = 1.0;
     if show_hidden == 1 {
-        if (obstacle || unit.hidden_flags() & EE_GFX_FILL_HIDDEN_MOVED == EE_GFX_FILL_HIDDEN_MOVED)
+        if (facts.obstacle || facts.hidden_flags & EE_GFX_FILL_HIDDEN_MOVED == EE_GFX_FILL_HIDDEN_MOVED)
             // the unit's `UpdateHidden()` (ee_sim units hidden.rs; it may write the hidden flags)
-            // SAFETY: a viewed unit is live and the renderer holds the world for its read
-            && { ee_sim::units::hidden::ee_units_update_hidden(unit.handle()) }
+            && ee_sim::units::hidden::ee_units_update_hidden(facts.unit_handle)
         {
             result = true;
             *opacity = EE_GFX_FILL_SEE_THROUGH;
         }
-    } else if show_hidden == 2 && obstacle {
+    } else if show_hidden == 2 && facts.obstacle {
         result = true;
         *opacity = EE_GFX_FILL_SEE_THROUGH;
     }
-    if let Some(c) = complex {
-        result = (host.own)(ctx, c.handle(), result, opacity);
+    if let Some((c_handle, _, _)) = facts.complex {
+        result = (host.own)(ctx, c_handle, result, opacity);
     }
-    if (host.land_building)(ctx, class.handle()) && !in_cinematic && !orthographic {
+    if (host.land_building)(ctx, facts.class_handle) && !in_cinematic && !orthographic {
         let (center, scale, frame, index);
-        if let Some(c) = complex {
-            index = c.complex_fields().mAnimation;
-            scale = (host.physical_scale)(ctx, c.handle());
-            frame = (host.physical_frame)(ctx, c.handle());
-            center = apply_point(&c.transform(), point3((host.model_center)(ctx, unit.handle(), index)));
+        if let Some((c_handle, anim, transform)) = facts.complex {
+            index = anim;
+            scale = (host.physical_scale)(ctx, c_handle);
+            frame = (host.physical_frame)(ctx, c_handle);
+            center = apply_point(&transform, point3((host.model_center)(ctx, facts.unit_handle, index)));
         } else {
-            let (x, y) = unit.tile_xy();
+            let (x, y) = facts.tile_xy;
             let mut m = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
             m[0][3] = x as i32 as f32 + 0.5;
             m[1][3] = y as i32 as f32 + 0.5;
             m[2][3] = (host.mesh_z)(ctx, m[0][3], m[1][3]);
             index = 0;
             frame = 0;
-            scale = unit.stats().expect("a unit's stats").scale();
-            center = apply_point(&m, point3((host.model_center)(ctx, unit.handle(), index)));
+            scale = facts.stats_scale;
+            center = apply_point(&m, point3((host.model_center)(ctx, facts.unit_handle, index)));
         }
-        let radius = (host.model_radius)(ctx, unit.handle(), index, frame);
+        let radius = (host.model_radius)(ctx, facts.unit_handle, index, frame);
         let point = ee_base::math::types::Ge3DPoint { x: center[0], y: center[1], z: center[2] };
         (result, *opacity) = crate::gfx::view::near_fade(viewport, point, radius, scale, result, *opacity);
     }
@@ -806,7 +832,7 @@ pub fn unit_opacity(
 /// `GetUnitOpacity` (EERenderObject.cpp) through Rust.
 ///
 /// # Safety
-/// As [`ee_gfx_fill_object_fields`]; the pointers are valid.
+/// `viewport`, `host` and `opacity` are valid pointers.
 pub unsafe fn ee_gfx_fill_unit_opacity(
     unit: u64,
     show_hidden: i32,
@@ -816,10 +842,12 @@ pub unsafe fn ee_gfx_fill_unit_opacity(
     host: *const EeGfxOpacityHost,
     opacity: *mut f32,
 ) -> bool {
+    let facts = ee_sim::world::game_hooks::with_world(|world| {
+        let unit = UnitView::from_world_handle(world, unit).expect("a unit");
+        UnitOpacityFacts::of(world, unit)
+    });
     // SAFETY: the function's contract
     unsafe {
-        let t = WorldRead::begin();
-        let unit = UnitView::of(&t, unit).expect("a unit");
-        unit_opacity(unit, show_hidden, in_cinematic, orthographic, &*viewport, &*host, &mut *opacity)
+        unit_opacity_from_facts(&facts, show_hidden, in_cinematic, orthographic, &*viewport, &*host, &mut *opacity)
     }
 }

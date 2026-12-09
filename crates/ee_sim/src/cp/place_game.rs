@@ -16,6 +16,7 @@ use super::place_host::{EeCpUnitInfo, PlaceHost, Rect, RectFilter, Tile};
 use super::placement::{self as pl, EeCpPlaceResult, EeCpPlacement};
 
 /// What the C++ hands every call: the computer player and its placement.
+#[derive(Clone)]
 pub struct EeCpPlaceCtx {
     /// the `EEComputerPlayer*` (its `EEPlayer*`: the first base)
     pub player: u64,
@@ -23,10 +24,8 @@ pub struct EeCpPlaceCtx {
     pub player_id: u32,
     /// the player's record (`static_cast<EeCpFields*>(player)`)
     pub fields: *mut EeCpFields,
-    /// `mPlacement->mTownCenterTile`'s `mX`, `mY` (null: no placement)
-    pub town: *mut i32,
-    /// `mPlacement->mRust` (null: no placement)
-    pub placement: *mut EeCpPlacement,
+    /// owned placement object (`None`: no placement)
+    pub placement: Option<std::sync::Arc<super::placement::EeCpPlacementObj>>,
     /// `EESimCaptureRecord::Active()`: the tile lists go through the noted entry points (their TEST ONLY notes)
     pub capture: u8,
 }
@@ -35,7 +34,8 @@ impl EeCpPlaceCtx {
     /// The player's record (the game object's, not this context's: a short-lived `&mut` per access).
     #[allow(clippy::mut_from_ref)]
     pub fn record(&self) -> &mut EeCpFields {
-        crate::world::unit_arrays::mut_at(self.fields as usize)
+        // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+        unsafe { crate::world::unit_arrays::mut_at(self.fields as usize) }
     }
     /// The record's centres' handles, in order (taken before the forwarders run).
     pub fn center_handles(&self) -> Vec<u64> {
@@ -46,15 +46,11 @@ impl EeCpPlaceCtx {
         self.town_access(None)
     }
     pub(crate) fn town_access(&self, set: Option<(usize, i32)>) -> Option<Tile> {
-        let p = self.town;
-        if p.is_null() {
-            return None;
-        }
-        let tile = crate::world::unit_arrays::slice_at_mut::<i32>(p as usize, 2);
+        let p = self.placement.as_ref()?;
         if let Some((k, v)) = set {
-            tile[k] = v;
+            p.town[k].store(v, std::sync::atomic::Ordering::Relaxed);
         }
-        Some([tile[0], tile[1]])
+        Some(p.town_tile())
     }
     pub(crate) fn set_town_tile(&self, t: Tile) {
         self.town_access(Some((0, t[0])));
@@ -328,26 +324,26 @@ impl PlaceHost for Game<'_> {
         if center == 0 {
             return Vec::new();
         }
-        with_center(center, |c| c.units.clone())
+        self.with_center(center, |c| c.units.clone())
     }
     fn center_unit(&mut self, center: u64) -> u32 {
         if center == 0 {
             return u32::MAX;
         }
-        with_center(center, |c| c.main)
+        self.with_center(center, |c| c.main)
     }
     fn center_active(&mut self, center: u64) -> bool {
-        with_center(center, |c| c.active)
+        self.with_center(center, |c| c.active)
     }
     fn center_set_order(&mut self, center: u64, ids: &[u32]) {
-        with_center(center, |c| {
+        self.with_center(center, |c| {
             for (slot, &id) in c.units.iter_mut().zip(ids) {
                 *slot = id;
             }
         });
     }
     fn center_clear_units(&mut self, center: u64) {
-        with_center(center, |c| c.units.clear());
+        self.with_center(center, |c| c.units.clear());
     }
     fn center_add_unit(&mut self, center: u64, unit: u64) {
         lists::add_unit(self, center, unit);
@@ -356,7 +352,7 @@ impl PlaceHost for Game<'_> {
         if id as i32 != -1 {
             let u = self.world_complex_unit(id);
             let handle = if u != 0 { self.unit_handle(u) } else { lists::EE_CP_LISTS_NONE };
-            with_center(center, |c| c.main = handle);
+            self.with_center(center, |c| c.main = handle);
             let main = self.resolve(handle);
             if main != 0 {
                 self.unit_reference(main);
@@ -364,9 +360,18 @@ impl PlaceHost for Game<'_> {
                 return 3;
             }
         } else {
-            with_center(center, |c| c.main = lists::EE_CP_LISTS_NONE);
+            self.with_center(center, |c| c.main = lists::EE_CP_LISTS_NONE);
         }
         0
+    }
+    fn with_center_mut(&mut self, center: u64, f: &mut dyn FnMut(&mut lists::CpCenter)) {
+        if let Some(c) = self.pending_centers.iter_mut().find(|cc| lists::center_addr(cc) == center) {
+            f(c);
+            return;
+        }
+        if let Some(c) = self.ctx().record().lists_mut().center_mut(center) {
+            f(c);
+        }
     }
     fn unit_reference(&mut self, unit: u64) {
         self.q(EE_CP_CENTER_UNIT_REFERENCE, unit, &[]);
@@ -761,8 +766,14 @@ fn unit_view<R>(unit: u64, f: impl FnOnce(crate::world::UnitView<'_>) -> R) -> O
     world_read(|t| crate::world::UnitView::of_id(t, id).map(f))
 }
 
-fn with_center<R>(center: u64, f: impl FnOnce(&mut lists::CpCenter) -> R) -> R {
-    lists::with_center(center, f)
+impl Game<'_> {
+    fn with_center<R>(&mut self, center: u64, f: impl FnOnce(&mut lists::CpCenter) -> R) -> R {
+        if let Some(c) = self.pending_centers.iter_mut().find(|cc| lists::center_addr(cc) == center) {
+            return f(c);
+        }
+        let c = self.ctx().record().lists_mut().center_mut(center).expect("live resource centre");
+        f(c)
+    }
 }
 
 /// The host over a call's context, and the placement's own data (None: no placement).
@@ -770,12 +781,11 @@ fn game(ctx: &EeCpPlaceCtx) -> Game<'_> {
     Game { ctx, scopes: Vec::new(), pending_centers: Vec::new() }
 }
 
-/// Runs `f` with the host over `ctx` and its placement state (None when null).
+/// Runs `f` with the host over `ctx` and its placement state (None when absent).
 fn with_state<R>(ctx: &EeCpPlaceCtx, f: impl FnOnce(&mut Game<'_>, Option<&mut EeCpPlacement>) -> R) -> R {
     let mut h = game(ctx);
-    let s =
-        (!ctx.placement.is_null()).then(|| crate::world::unit_arrays::mut_at::<EeCpPlacement>(ctx.placement as usize));
-    f(&mut h, s)
+    let mut guard = ctx.placement.as_ref().map(|p| p.rust.lock().unwrap_or_else(|e| e.into_inner()));
+    f(&mut h, guard.as_deref_mut())
 }
 
 // ---- EECPPlacement's members

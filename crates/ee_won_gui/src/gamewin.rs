@@ -860,6 +860,11 @@ pub(crate) fn wm_field(f: EeWonWmField) -> Option<isize> {
     wm(EeWonWmCall::GetField, f as isize, 0)
 }
 
+/// Whether the game's window manager has a modal dialog up (`GetField(ModalComponent)`); false without a manager.
+pub fn modal_open() -> bool {
+    wm_field(EeWonWmField::ModalComponent).is_some_and(|component| component != 0)
+}
+
 /// The window's entry gone (its Rust window freed).
 pub(crate) fn unbind(window: isize) {
     let old = WINDOWS.lock().ok().and_then(|mut m| m.remove(&window));

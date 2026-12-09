@@ -149,6 +149,69 @@ class IcedViewCoverageTests(unittest.TestCase):
             errors = iced_view_coverage.check_coverage(**kw)
             self.assertTrue(any('duplicate view id' in e for e in errors), errors)
 
+    def test_enum_variants_reads_unit_tuple_and_struct_variants(self):
+        src = '''pub enum Other { A }
+#[derive(Clone)]
+pub enum WonDialog {
+    /// a doc
+    DirectConnect(DirectConnectDialog),
+    Name {
+        text: String,
+        inner: Vec<(u8, u8)>,
+    },
+    #[default]
+    None,
+    Summary = 0,
+}
+'''
+        self.assertEqual(iced_view_coverage._enum_variants(src, 'WonDialog'), ['DirectConnect', 'Name', 'None', 'Summary'])
+        self.assertIsNone(iced_view_coverage._enum_variants(src, 'Missing'))
+
+    def test_real_code_views_cover_the_screens_and_their_tabs(self):
+        keys, errors = iced_view_coverage.derive_code_views()
+        self.assertEqual(errors, [])
+        for key in ('screen:Hud', 'screen:CivName', 'editor_tab:Units', 'editor_tab:Elevation', 'trigger_sub:Objects',
+                    'players_page:Ai', 'post_game_tab:Misc', 'civ_dialog:Load', 'intro_page:History',
+                    'won_sub_view:Login', 'staging_tab:TeamChat', 'dialog_mode:Password', 'file_picker:InGameLoad', 'settings_variant:InGame', 'hud_state:building'):
+            self.assertIn(key, keys)
+
+    def _repo_inventory(self, edit):
+        inv = json.loads(iced_view_coverage.DEFAULT_INVENTORY.read_text(encoding='utf-8'))
+        edit(inv['views'])
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        path = pathlib.Path(td.name) / 'iced-views.json'
+        path.write_text(json.dumps(inv), encoding='utf-8')
+        return iced_view_coverage.check_coverage(inventory_path=path)
+
+    def test_a_code_view_without_an_inventory_view_fails(self):
+        def drop(views):
+            views[:] = [v for v in views if v['id'] != 'editor_units_tab']
+        errors = self._repo_inventory(drop)
+        self.assertTrue(any("code view 'editor_tab:Units' has no inventory view" in e for e in errors), errors)
+
+    def test_a_stale_code_name_fails(self):
+        def stale(views):
+            views[0]['code'] = ['screen:NoSuchScreen']
+        errors = self._repo_inventory(stale)
+        self.assertTrue(any("'screen:NoSuchScreen' is no variant" in e for e in errors), errors)
+
+    def test_a_view_without_code_names_fails(self):
+        def bare(views):
+            views[0].pop('code')
+        errors = self._repo_inventory(bare)
+        self.assertTrue(any('"code" must be a non-empty list' in e for e in errors), errors)
+
+    def test_deferred_is_not_a_reason(self):
+        for reason in ('Deferred: tracked for next coverage wave', 'verified via Simulator golden',
+                       'Covered by unit/Simulator tests and pixel golden'):
+            def defer(views, reason=reason):
+                v = next(v for v in views if v['id'] == 'editor_units_tab')
+                v.update(milestone=None, exercise=None, exclusion_reason=reason)
+            errors = self._repo_inventory(defer)
+            self.assertTrue(any('is not a reason the fixture cannot reach it' in e for e in errors), (reason, errors))
+
+
 
 if __name__ == '__main__':
     unittest.main()

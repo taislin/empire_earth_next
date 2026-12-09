@@ -8,7 +8,7 @@ use super::terrain::*;
 use super::terrain_pass::TerrainPass;
 use super::test_gpu;
 use super::textures::{Image, TextureLoad, Textures};
-use crate::ge::terrain_visible::{GeVisiblePolygon, GeVisibleVertex, VisiblePlan};
+use crate::renderer::terrain_visible::{GeVisiblePolygon, GeVisibleVertex, VisiblePlan};
 use ee_base::math::types::Ge3DPoint;
 
 /// A grid of points: heights `z(x, y)`, normals up, colour `color`, every point there but those in `missing`.

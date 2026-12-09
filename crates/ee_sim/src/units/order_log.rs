@@ -342,8 +342,7 @@ impl OrderWorld for Game<'_> {
     }
     fn makes_unit(&mut self, tech: i64) -> Option<i64> {
         let node = self.player.tech_tree()?.node(tech)?;
-        let d = node.data()?;
-        let data = d.get();
+        let data = node.data()?;
         data.mMakesUnit.then_some(i64::from(data.mUnitClass))
     }
     fn group_units(&mut self) -> Vec<Option<(i64, u64)>> {

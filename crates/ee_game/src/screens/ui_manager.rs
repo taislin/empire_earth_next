@@ -158,6 +158,19 @@ const ENGINE_ROW_TOP: f32 = 0.104_302_48;
 const ENGINE_ROW_STEP: f32 = 0.039_113_43;
 const ENGINE_ROW_HEIGHT: f32 = 0.024_771_84;
 
+/// The template (its controls table row, `AddControlLike`'s first argument) of a settings control the port adds past
+/// the database (`form_index` on the settings form): the texture resolution box and [`PORT_CONTROLS`]; `None` for
+/// the database's own.
+pub(crate) fn settings_control_template(form_index: u32) -> Option<u32> {
+    if form_index as i32 == EE_SCREENS_UM_TEXTURE_RESOLUTION_INDEX {
+        return Some(TEXTURE_RESOLUTION_TEMPLATE as u32);
+    }
+    PORT_CONTROLS.iter().find(|c| c.1 as u32 == form_index).map(|c| c.0 as u32)
+}
+
+/// The texture resolution box's template: the video card combo box.
+const TEXTURE_RESOLUTION_TEMPLATE: i32 = 151;
+
 fn add_like(h: &mut impl UiHost, c: EeScreensManagerControl) {
     h.op(EE_SCREENS_UM_OP_ADD_LIKE, 0, 0, &c as *const EeScreensManagerControl as i64);
 }
@@ -179,7 +192,7 @@ pub fn construct(h: &mut impl UiHost) {
     add_like(
         h,
         EeScreensManagerControl {
-            template_id: 151,
+            template_id: TEXTURE_RESOLUTION_TEMPLATE,
             id: EE_SCREENS_UM_TEXTURE_RESOLUTION_ID,
             form_index: EE_SCREENS_UM_TEXTURE_RESOLUTION_INDEX,
             group: 1,

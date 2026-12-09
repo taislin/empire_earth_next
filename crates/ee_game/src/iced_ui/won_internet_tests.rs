@@ -222,6 +222,7 @@ fn sample_login_snapshot() -> WonInternetSnapshot {
         texts: english(),
         active_tab: RootTab::Internet,
         sub_view: WonSubView::Login,
+        host_sub_view: None,
         connection_status: ConnectionStatus::Connected,
         motd: "Welcome to Empire Earth Online (WON.net)!".into(),
         server_news: "Season 4 Ladder is live. Report bugs on the community tracker.".into(),
@@ -744,7 +745,7 @@ fn the_screen_source_has_no_literal_user_facing_text() {
 fn root_and_login_interaction_and_probes() {
     theme::load_test_fonts();
     let t = english();
-    let s = WonRootScreen::new(Assets::synthetic(), sample_login_snapshot());
+    let mut s = WonRootScreen::new(Assets::synthetic(), sample_login_snapshot());
     let mut ui = simulator_at(&s, SIZE_1024);
     ui.find(t.announcements.as_str()).expect("announcements header");
     ui.find(t.username.as_str()).expect("username label");
@@ -764,6 +765,9 @@ fn root_and_login_interaction_and_probes() {
         ]
     );
     // "Login" (the panel's title and its button) and "Announcements" repeat: by probe key
+    // Login button is disabled until both username and password are entered (matching LoginCtrl.cfg)
+    assert_eq!(click_key(&s, SIZE_1024, "won_login_submit"), vec![]);
+    s.update(Message::LoginPasswordChanged("secret".into()));
     assert_eq!(click_key(&s, SIZE_1024, "won_login_submit"), vec![Message::SubmitLogin]);
     assert_eq!(click_key(&s, SIZE_1024, "won_login_overview"), vec![Message::OpenRootOverview]);
     assert_eq!(click_key(&s, SIZE_1024, "won_bottom_back"), vec![Message::BackToMainMenu]);
@@ -846,20 +850,30 @@ fn create_account_tou_and_credits_interaction() {
     let t = english();
     let mut s = WonRootScreen::new(Assets::synthetic(), sample_login_snapshot());
 
-    // Create Account view: authentic LoginScreen right panel with birthdate & newsletter controls
+    // Create Account view: authentic LoginScreen right panel (`CreateAccountCtrl.cfg`) with birthdate & newsletter
     s.update(Message::OpenCreateAccount);
     let mut ui = simulator_at(&s, SIZE_1024);
     ui.find(t.create_title.as_str()).expect("create account title");
     ui.find(t.reenter_password.as_str()).expect("re-enter label");
     ui.find(t.birthdate.as_str()).expect("birthdate label");
-    ui.find(t.tou_agree.as_str()).expect("the terms not yet agreed to");
-    ui.click(t.tou_title.as_str()).expect("View TOU button");
+    ui.find(t.username_desc.as_str()).expect("username rule below label");
+    // Create button is disabled while form fields are empty/invalid (matching CreateAccountCtrl::UpdateCreateButton)
     ui.click(t.create.as_str()).expect("Create button");
-    assert_eq!(ui.into_messages().collect::<Vec<_>>(), vec![Message::OpenTou, Message::SubmitCreateAccount]);
-    assert_eq!(click_key(&s, SIZE_1024, "won_create_cancel"), vec![Message::CancelCreateAccount]);
+    assert_eq!(ui.into_messages().collect::<Vec<_>>(), vec![]);
     assert_eq!(click_key(&s, SIZE_1024, "won_create_newsletter"), vec![Message::ToggleNewsletter]);
+    // Fill valid fields and verify Create button becomes clickable
+    s.update(Message::CreateUsernameChanged("Augustus".into()));
+    s.update(Message::CreatePasswordChanged("pass1234".into()));
+    s.update(Message::CreateConfirmPasswordChanged("pass1234".into()));
+    s.update(Message::CreateEmailChanged("augustus@rome.example".into()));
+    s.update(Message::CreateBirthMonthChanged("09".into()));
+    s.update(Message::CreateBirthDayChanged("23".into()));
+    s.update(Message::CreateBirthYearChanged("1980".into()));
+    s.update(Message::ToggleTouAgreeCheck);
+    assert_eq!(click_key(&s, SIZE_1024, "won_create_submit"), vec![Message::SubmitCreateAccount]);
 
     // a form error shows in the lobby's words
+    s.update(Message::CreateUsernameChanged(String::new()));
     s.update(Message::SubmitCreateAccount);
     simulator_at(&s, SIZE_1024).find(t.username_desc.as_str()).expect("the user name's rule as the error");
 
@@ -1043,6 +1057,13 @@ fn pixels_login_and_internet_lobby_800x600_and_1024x768() {
         let mut ui = simulator_at(&s, SIZE_1024);
         check(&mut ui, "won_internet_tou_1024x768")
     };
+    let init_failed_1024 = {
+        let mut snap = sample_login_snapshot();
+        snap.connection_status = ConnectionStatus::Disconnected;
+        let s = WonRootScreen::new(Assets::synthetic(), snap);
+        let mut ui = simulator_at(&s, SIZE_1024);
+        check(&mut ui, "won_internet_init_failed_1024x768")
+    };
     let credits_1024 = {
         let mut snap = sample_login_snapshot();
         snap.sub_view = WonSubView::Credits;
@@ -1054,6 +1075,7 @@ fn pixels_login_and_internet_lobby_800x600_and_1024x768() {
     assert_ne!(login_800, login_1024);
     assert_ne!(lobby_800, lobby_1024);
     assert_ne!(login_1024, lobby_1024);
+    assert_ne!(init_failed_1024, login_1024);
     assert_ne!(root_1024, lobby_1024);
     assert_ne!(create_1024, login_1024);
     assert_ne!(tou_1024, credits_1024);

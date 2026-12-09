@@ -40,7 +40,8 @@ pub(crate) fn transports_view(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32
         }
         // `EEPickTileNear(the tiles, theUnit, a, false, b)` (b a location's three floats)
         EE_UNITS_UCX_PICK_TILE_NEAR | EE_UNITS_UCX_SET_POINT => {
-            let io = crate::world::unit_arrays::mut_at::<[f32; 3]>(b as usize);
+            // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+            let io = unsafe { crate::world::unit_arrays::mut_at::<[f32; 3]>(b as usize) };
             if op == EE_UNITS_UCX_SET_POINT {
                 *io = [f[0], f[1], f[2]];
                 0

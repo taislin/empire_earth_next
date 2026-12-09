@@ -34,6 +34,10 @@ pub mod stats;
 pub mod targets;
 pub mod terrain;
 pub mod terrain_pass;
+pub mod terrain_state;
+pub mod terrain_visible;
+pub mod terrain_volume;
+pub mod terrain_water;
 pub mod textures;
 pub mod water;
 pub mod world2d;
@@ -305,21 +309,22 @@ impl Renderer {
         self.models.draw(&draws, sampler, &mut self.meshes, &mut self.textures, targets)
     }
 
-    /// The effects recorded since the last flush drawn in submission order (quad batches + 3D effect models), and
-    /// forgotten (the camera kept for the next).
+    /// The effects recorded since the last flush drawn in [`effects::EffectDraws::draw_order`] (quad batches + 3D
+    /// effect models in submission order, the additive glows last), and forgotten (the camera kept for the next).
     fn draw_effects(&mut self, targets: &FrameTargets<'_>) -> u64 {
         let Some(frame) = self.frame.as_mut() else { return 0 };
         if frame.effects.is_empty() {
             return 0;
         }
         let draws = frame.effects.take_draws();
+        let ops = draws.draw_order();
         let mut calls = 0u64;
         let mut i = 0;
-        while i < draws.ops.len() {
-            match &draws.ops[i] {
+        while i < ops.len() {
+            match &ops[i] {
                 effects::EffectOp::Quads(_) => {
                     let mut batch_indices = Vec::new();
-                    while let Some(effects::EffectOp::Quads(idx)) = draws.ops.get(i) {
+                    while let Some(effects::EffectOp::Quads(idx)) = ops.get(i) {
                         batch_indices.push(*idx);
                         i += 1;
                     }

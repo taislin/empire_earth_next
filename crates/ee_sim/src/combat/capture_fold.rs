@@ -115,8 +115,8 @@ pub mod game {
         output: &crate::combat::goals::EeCombatConditionOut,
     ) {
         let mut data = Vec::with_capacity(std::mem::size_of_val(input) + std::mem::size_of_val(output));
-        data.extend_from_slice(crate::combat::captured::bytes_of(input));
-        data.extend_from_slice(crate::combat::captured::bytes_of(output));
+        data.extend_from_slice(&crate::combat::captured::bytes_of(input));
+        data.extend_from_slice(&crate::combat::captured::bytes_of(output));
         fold(EE_COMBAT_FOLD_CONDITION, &data);
     }
 

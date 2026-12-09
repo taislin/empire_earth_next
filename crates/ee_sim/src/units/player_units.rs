@@ -243,10 +243,12 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
         self.saved_mut(|s| f(s))
     }
     pub(crate) fn saved_mut<R>(&mut self, f: impl FnOnce(&mut EeUnitsPlayerSaved) -> R) -> R {
-        f(crate::world::unit_arrays::mut_at::<EeUnitsPlayerSaved>(self.saved as usize))
+        // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+        f(unsafe { crate::world::unit_arrays::mut_at::<EeUnitsPlayerSaved>(self.saved as usize) })
     }
     pub(crate) fn fields_mut<R>(&mut self, f: impl FnOnce(&mut EeUnitsPlayerFields) -> R) -> R {
-        f(crate::world::unit_arrays::mut_at::<EeUnitsPlayerFields>(self.fields as usize))
+        // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+        f(unsafe { crate::world::unit_arrays::mut_at::<EeUnitsPlayerFields>(self.fields as usize) })
     }
     pub(crate) fn wonders<R>(&mut self, f: impl FnOnce(&mut EeUnitsPlayerWonders) -> R) -> R {
         self.fields_mut(|fl| f(&mut fl.mWonderState))
@@ -982,8 +984,10 @@ pub fn ee_units_player_share_bonus(refs: &[EeUnitsPlayerRefs], remove: bool, bon
         .iter()
         .map(|r| {
             (!r.fields.is_null()).then(|| ShareView {
-                holds: ref_at::<EeUnitsPlayerFields>(r.fields as usize).mWonderState.powers.contains(&4),
-                enemies: ref_at::<EeUnitsPlayerSaved>(r.saved as usize).mEnemies,
+                // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                holds: unsafe { ref_at::<EeUnitsPlayerFields>(r.fields as usize) }.mWonderState.powers.contains(&4),
+                // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                enemies: unsafe { ref_at::<EeUnitsPlayerSaved>(r.saved as usize) }.mEnemies,
             })
         })
         .collect();
@@ -992,7 +996,8 @@ pub fn ee_units_player_share_bonus(refs: &[EeUnitsPlayerRefs], remove: bool, bon
             continue;
         }
         let change = share_change(share_balance(&views, i), remove, bonus, bonus2, limit);
-        let f = mut_at::<EeUnitsPlayerFields>(refs[i].fields as usize);
+        // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+        let f = unsafe { mut_at::<EeUnitsPlayerFields>(refs[i].fields as usize) };
         f.mShareBonus = f.mShareBonus.wrapping_add(change);
     }
 }

@@ -331,7 +331,8 @@ pub fn base_host_op(
 ) -> i64 {
     let [a, b] = targets;
     let inner =
-        crate::world::view::Record::<EeUnitsGoalHost>::at_offset(context.as_ptr::<EeUnitsGoalHost>() as usize, 0).get();
+        // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
+        unsafe { crate::world::view::Record::<EeUnitsGoalHost>::at_offset(context.as_ptr::<EeUnitsGoalHost>() as usize, 0) }.get();
     match op {
         EE_UNITS_GOAL_HOST_NEW_GOAL => goal_new(a as u8, b != 0) as i64,
         EE_UNITS_GOAL_HOST_GOAL_ARG => i64::from(goal_b1c(a)),
@@ -413,7 +414,8 @@ pub fn base_host_op(
         // the typed file calls on the context's C++ file (`GetIsOpen`, `Write`, `Read` of `i[0]`'s kind)
         EE_UNITS_GOAL_HOST_FILE_OPEN | EE_UNITS_GOAL_HOST_WRITE | EE_UNITS_GOAL_HOST_READ => {
             let file =
-                crate::world::view::Record::<EeUnitsGoalContext>::at_offset(inner.context as usize, 0).get().file;
+                // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
+                unsafe { crate::world::view::Record::<EeUnitsGoalContext>::at_offset(inner.context as usize, 0) }.get().file;
             file_call(&mut ee_base::fs::cppfile::CppFile(file), op, io)
         }
         // the compound operations in their statements (goal_split.rs), the rest one statement of the wrapped table
@@ -543,7 +545,12 @@ pub(crate) fn delete_goal(goal: u64) {
 
 fn dispatch_goal_raw(op: i32, goal: u64, targets: (u64, u64), io: *mut EeUnitsGoalIo) -> i64 {
     let mut local = EeUnitsGoalIo::default();
-    let io = if io.is_null() { &mut local } else { crate::world::unit_arrays::mut_at::<EeUnitsGoalIo>(io as usize) };
+    // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+    let io = if io.is_null() {
+        &mut local
+    } else {
+        unsafe { crate::world::unit_arrays::mut_at::<EeUnitsGoalIo>(io as usize) }
+    };
     dispatch_goal(op, goal, targets, io, std::ptr::null_mut())
 }
 
@@ -685,9 +692,12 @@ mod tests {
         _io: &mut EeUnitsGoalIo,
     ) -> i64 {
         let [a, _b] = targets;
-        crate::world::view::Record::<std::sync::atomic::AtomicI64>::from_ptr(
-            context.as_ptr::<std::sync::atomic::AtomicI64>(),
-        )
+        // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
+        unsafe {
+            crate::world::view::Record::<std::sync::atomic::AtomicI64>::from_ptr(
+                context.as_ptr::<std::sync::atomic::AtomicI64>(),
+            )
+        }
         .get()
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         i64::from(op) * 1000 + a as i64

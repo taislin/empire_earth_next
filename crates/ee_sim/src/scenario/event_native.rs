@@ -86,7 +86,7 @@ fn ui_post(message: u32, p1: i64) {
 ///
 /// # Safety
 /// The handles in `a` are the operation's live objects (event.rs's contract), on the simulation thread.
-pub fn event(op: u32, a: &[i64; 4]) -> Option<i64> {
+pub unsafe fn event(op: u32, a: &[i64; 4]) -> Option<i64> {
     // SAFETY (every statement): the caller's contract
     unsafe {
         Some(match op {
@@ -131,7 +131,8 @@ pub fn event(op: u32, a: &[i64; 4]) -> Option<i64> {
                 0
             }
             EE_SCENARIO_EV_NODE_SET_BUTTON => {
-                (crate::host::game().ee_gamecpp_tech_node_set_button)(ptr(a[0]), a[1] as u32);
+                let node = crate::tech::tree_objects::from_handle(a[0]).expect("a live tech node");
+                (crate::host::game().ee_gamecpp_tech_node_set_button)(node, a[1] as u32);
                 0
             }
             EE_SCENARIO_EV_BUTTON => {
@@ -188,7 +189,6 @@ pub fn event(op: u32, a: &[i64; 4]) -> Option<i64> {
                     crate::scenario::entry::EeScenarioYCtx::None,
                     crate::scenario::effect_text::EE_SCENARIO_WY_SOUND_OBJECT,
                     &[a[0], a[1], a[2], a[3], 0, 0],
-                    None,
                 )
             }),
             EE_SCENARIO_EV_PLAY => {
@@ -203,7 +203,6 @@ pub fn event(op: u32, a: &[i64; 4]) -> Option<i64> {
                         crate::scenario::entry::EeScenarioYCtx::None,
                         crate::scenario::effect_text::EE_SCENARIO_WY_SOUND_PLAY,
                         &[a[0], a[1], a[2], a[3], 0, 0],
-                        None,
                     );
                 }
                 0
@@ -378,7 +377,8 @@ fn with_stats_mut(
     let t = crate::world::view::WorldRead::begin();
     let Some(s) = crate::world::view::StatsView::of(&t, upgrade) else { return };
     let Some(class) = s.class() else { return };
-    f(&t, crate::world::unit_arrays::mut_at(s.fields().ptr() as usize), class);
+    // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+    f(&t, unsafe { crate::world::unit_arrays::mut_at(s.fields().ptr() as usize) }, class);
 }
 
 /// `upgrade->SetRange(value)`: `ee_units_upgrade_set_range(upgrade, upgrade->mUnitClass,

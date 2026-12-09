@@ -22,7 +22,7 @@ use ee_base::math::types::{Ge3DPoint, GeBoundingBox, GeTransformation};
 
 use crate::ge::cppobj;
 use crate::ge::modobj::{ee_ge_mod_dereference, ee_ge_mod_get, ee_ge_mod_ptr, EeGeModPtr, EeGeModVal, EeGeModel};
-use crate::ge::smallobj::{ee_ge_mat_color, ee_ge_mat_name, EeGeMat};
+use crate::ge::smallobj::{ee_ge_mat_name, EeGeMat};
 
 /// A graphic's model parts (`EEGraphicObject`'s 14 states).
 const PARTS: usize = 14;
@@ -378,13 +378,10 @@ impl TagModels for CppModels {
             })
             .collect()
     }
+    /// The player colour in the model's root's draw state (R4.5b step 2: not on the GE material).
     fn set_material_color(&self, model: usize, i: usize, color: [f32; 3]) {
-        let materials = Self::ptr(model, EeGeModPtr::Materials).cast::<usize>();
-        // SAFETY: the model's live material; `GEColor` is its three floats
-        unsafe {
-            let c = ee_ge_mat_color(cppobj::counted::<EeGeMat>(*materials.add(i))).cast::<[f32; 3]>();
-            *c = color;
-        }
+        // SAFETY: a live model and its parents
+        unsafe { EeGeModel::with_root_draw(Self::rust(model), |d, path| d.set_material_color(path, i, color)) }
     }
     fn reference(&self, model: usize) {
         // SAFETY: a live model

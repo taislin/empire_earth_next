@@ -4,6 +4,7 @@
 
 use super::ScreenId;
 
+pub(crate) mod fonts;
 pub(super) mod layout;
 pub(super) mod skin;
 
@@ -38,8 +39,11 @@ pub fn lobby_covered() -> bool {
 pub(super) struct LobbyState {
     /// a modal dialog of the lobby's own is up
     pub modal: bool,
-    /// an active `lobbyops.rs` modal dialog (`MessageBox`, `YesNo`, `RunOpWithStatus*`) is up for `WonDialogs`
+    /// an active `lobbyops.rs` / `logicshell.rs` modal dialog (`MessageBox`, `YesNo`, `RunOpWithStatus*`,
+    /// `AddFriend`, `Password`) is up for `WonDialogs`
     pub iced_dialog: bool,
+    /// an active `AccountLogic` modal dialog (`TOUDialog`, `CreditsDialog`) rendered inside `WonInternet`
+    pub internet_dialog: bool,
     /// this player is in a game (hosting or joined): the staging room
     pub in_game: bool,
     /// the Internet screens (the login or the rooms)
@@ -62,6 +66,9 @@ pub(super) fn choose_stack(state: Option<LobbyState>, enabled: impl Fn(ScreenId)
     } else {
         None
     };
+    if state.internet_dialog && enabled(ScreenId::WonInternet) {
+        return Some(vec![ScreenId::WonInternet]);
+    }
     if state.iced_dialog && enabled(ScreenId::WonDialogs) {
         let mut stack: Vec<ScreenId> = base.into_iter().collect();
         stack.push(ScreenId::WonDialogs);
@@ -159,6 +166,10 @@ mod tests {
         // Works over WonStaging too
         let staging = LobbyState { modal: true, iced_dialog: true, lan: true, in_game: true, ..Default::default() };
         assert_eq!(choose_stack(Some(staging), all), Some(vec![ScreenId::WonStaging, ScreenId::WonDialogs]));
+        // TOU / Credits dialogs stay covered by WonInternet directly
+        let internet_dlg = LobbyState { modal: true, internet_dialog: true, internet: true, ..Default::default() };
+        assert_eq!(choose_stack(Some(internet_dlg), all), Some(vec![ScreenId::WonInternet]));
+        assert_eq!(choose_stack(Some(internet_dlg), only(ScreenId::LanLobby)), Some(Vec::new()));
     }
 
     #[test]
@@ -262,5 +273,34 @@ mod tests {
         }));
         assert!(res.is_err());
         assert_eq!(state.active_depth.get(), None);
+    }
+
+    #[test]
+    fn open_create_account_tou_credits_emit_live_actions_and_survive_refresh() {
+        use super::super::won_internet;
+
+        let snap = |sv| won_internet::WonInternetSnapshot {
+            sub_view: sv,
+            host_sub_view: Some(sv),
+            ..won_internet::WonInternetSnapshot::default()
+        };
+
+        let mut screen =
+            won_internet::WonRootScreen::new(won_internet::Assets::synthetic(), snap(won_internet::WonSubView::Login));
+
+        assert_eq!(
+            screen.update(won_internet::Message::OpenCreateAccount),
+            vec![won_internet::Action::OpenCreateAccount]
+        );
+        screen.refresh_snapshot(snap(won_internet::WonSubView::CreateAccount));
+        assert_eq!(screen.snapshot().sub_view, won_internet::WonSubView::CreateAccount);
+
+        assert_eq!(screen.update(won_internet::Message::OpenTou), vec![won_internet::Action::OpenTou]);
+        screen.refresh_snapshot(snap(won_internet::WonSubView::TermsOfUse));
+        assert_eq!(screen.snapshot().sub_view, won_internet::WonSubView::TermsOfUse);
+
+        assert_eq!(screen.update(won_internet::Message::OpenCredits), vec![won_internet::Action::OpenCredits]);
+        screen.refresh_snapshot(snap(won_internet::WonSubView::Credits));
+        assert_eq!(screen.snapshot().sub_view, won_internet::WonSubView::Credits);
     }
 }

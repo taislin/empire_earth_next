@@ -12,6 +12,8 @@ use super::super::{
     splash, ui_manager, won, ScreenId,
 };
 #[cfg(not(test))]
+use super::dialogs::read_modal_dialog_snapshot;
+#[cfg(not(test))]
 use super::editor::{read_editor_subscreens_snapshot, read_editor_triggers_snapshot, read_scenario_editor_snapshot};
 #[cfg(not(test))]
 use super::hud::read_hud_snapshot;
@@ -39,6 +41,10 @@ pub(crate) fn read_opened(screen: ScreenId, form: Cpp) -> OpenedTexts {
         ScreenId::LoadSave => {
             let snap = file_picker::Snapshot::read(&mut host, file_picker::FilePickerKind::LoadGame);
             OpenedTexts::FilePicker(file_picker::FilePickerKind::LoadGame, snap)
+        }
+        ScreenId::InGameLoad => {
+            let snap = file_picker::Snapshot::read(&mut host, file_picker::FilePickerKind::InGameLoad);
+            OpenedTexts::FilePicker(file_picker::FilePickerKind::InGameLoad, snap)
         }
         ScreenId::ScenarioPicker => {
             let snap = file_picker::Snapshot::read(&mut host, file_picker::FilePickerKind::Scenario);
@@ -120,6 +126,7 @@ pub(crate) fn read_opened(screen: ScreenId, form: Cpp) -> OpenedTexts {
             let snap = won::read_won_staging_snapshot();
             OpenedTexts::WonStaging(Box::new(snap))
         }
+        ScreenId::ModalDialog => OpenedTexts::ModalDialog(read_modal_dialog_snapshot(form)),
     }
 }
 
@@ -135,9 +142,10 @@ pub(crate) fn poll_screen(screen: ScreenId, form: Cpp) {
                 m.updated_random_map = Some(Box::new(snap));
             }
         });
-    } else if matches!(screen, ScreenId::LoadSave | ScreenId::ScenarioPicker) {
+    } else if matches!(screen, ScreenId::LoadSave | ScreenId::InGameLoad | ScreenId::ScenarioPicker) {
         let kind = match screen {
             ScreenId::LoadSave => file_picker::FilePickerKind::LoadGame,
+            ScreenId::InGameLoad => file_picker::FilePickerKind::InGameLoad,
             _ => file_picker::FilePickerKind::Scenario,
         };
         let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
@@ -281,6 +289,14 @@ pub(crate) fn poll_screen(screen: ScreenId, form: Cpp) {
             if m.last_won_staging.as_ref() != Some(&snap) {
                 m.last_won_staging = Some(snap.clone());
                 m.updated_won_staging = Some(Box::new(snap));
+            }
+        });
+    } else if screen == ScreenId::ModalDialog {
+        let snap = read_modal_dialog_snapshot(form);
+        mailbox(|m| {
+            if m.last_modal_dialog.as_ref() != Some(&snap) {
+                m.last_modal_dialog = Some(snap.clone());
+                m.updated_modal_dialog = Some(snap);
             }
         });
     }

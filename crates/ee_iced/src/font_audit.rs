@@ -100,6 +100,8 @@ impl<E: text::Editor<Font = Font>> text::Editor for AuditEditor<E> {
 /// Transparent [`UiRenderer`] wrapper that records every [`Font`] passed to `fill_paragraph`, `fill_editor`, or
 /// `fill_text`.
 pub struct FontAuditRenderer<R> {
+    /// The texts drawn with `fill_text` (the placed glyphs), in draw order.
+    drawn: Vec<String>,
     inner: R,
     requested: Vec<Font>,
     draw_calls: usize,
@@ -107,7 +109,12 @@ pub struct FontAuditRenderer<R> {
 
 impl<R> FontAuditRenderer<R> {
     pub fn new(inner: R) -> Self {
-        Self { inner, requested: Vec::new(), draw_calls: 0 }
+        Self { inner, requested: Vec::new(), draw_calls: 0, drawn: Vec::new() }
+    }
+
+    /// The texts drawn with `fill_text` (the placed glyphs), in draw order.
+    pub fn drawn_texts(&self) -> &[String] {
+        &self.drawn
     }
 
     pub fn requested_fonts(&self) -> &[Font] {
@@ -212,6 +219,7 @@ impl<R: text::Renderer<Font = Font>> text::Renderer for FontAuditRenderer<R> {
 
     fn fill_text(&mut self, t: text::Text<String, Self::Font>, position: Point, color: Color, clip_bounds: Rectangle) {
         self.record(t.font);
+        self.drawn.push(t.content.clone());
         self.inner.fill_text(t, position, color, clip_bounds);
     }
 }
@@ -227,6 +235,18 @@ pub fn audit_rendered_fonts_with_count<M, R: UiRenderer>(
     size: Size,
     inner: R,
 ) -> Result<(Vec<Font>, usize), Vec<String>> {
+    audit_rendered_fonts_with_host_fonts(element, size, inner, &[]).map(|(fonts, calls, _)| (fonts, calls))
+}
+
+/// [`audit_rendered_fonts_with_count`] with the caller's host fallback faces loaded (a translation's CJK font,
+/// [`crate::HostFallbackFont`]): those are allowed beside the compiled-in faces. Returns the requested fonts, the
+/// text draw calls and the texts drawn with `fill_text`.
+pub fn audit_rendered_fonts_with_host_fonts<M, R: UiRenderer>(
+    element: Element<'_, M, Theme, FontAuditRenderer<R>>,
+    size: Size,
+    inner: R,
+    host_fonts: &[crate::HostFallbackFont],
+) -> Result<(Vec<Font>, usize, Vec<String>), Vec<String>> {
     let mut renderer = FontAuditRenderer::new(inner);
     let cache = iced_runtime::user_interface::Cache::default();
     let mut ui = iced_runtime::UserInterface::build(element, size, cache, &mut renderer);
@@ -236,12 +256,12 @@ pub fn audit_rendered_fonts_with_count<M, R: UiRenderer>(
     let draw_calls = renderer.text_draw_calls();
     let mut errors = Vec::new();
     for &font in &requested {
-        if let Err(err) = crate::check_builtin_font(font) {
+        if let Err(err) = crate::check_font_with_host_fonts(font, host_fonts) {
             errors.push(err);
         }
     }
     if errors.is_empty() {
-        Ok((requested, draw_calls))
+        Ok((requested, draw_calls, renderer.drawn))
     } else {
         Err(errors)
     }

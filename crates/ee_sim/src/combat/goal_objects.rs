@@ -43,6 +43,10 @@ pub trait GoalHost {
         let _ = b;
         self.op(code, a, args)
     }
+    /// the unit's class's name (empty without a class)
+    fn class_name(&mut self, _unit: u64) -> String {
+        String::new()
+    }
 }
 
 /// The common goal I/O block (`EeUnitsGoalIo`: same type, no mirror mismatch).
@@ -454,6 +458,14 @@ impl GoalHost for TableHost<'_> {
         let r = self.call(code, a, b, &mut io);
         *args = io.i;
         r
+    }
+    fn class_name(&mut self, unit: u64) -> String {
+        crate::combat::world_views::read_world(|w| {
+            let u = w.units().get_by_handle(unit)?;
+            let cls = w.unit_classes().get(u.unit.mUnitClass?)?;
+            Some(cls.name_str().to_owned())
+        })
+        .unwrap_or_default()
     }
 }
 

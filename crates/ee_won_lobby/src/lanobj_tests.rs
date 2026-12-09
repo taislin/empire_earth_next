@@ -208,8 +208,152 @@ fn team_chat_delivers_to_teammates_only_not_opponents() {
     lan.handle_chat_request(lan::CHAT_TEAM, &text, 0, 0x104 as *mut c_void);
     assert!(DELIVERED.with(|v| v.borrow().is_empty()), "team 0 has no teammates");
 
-    // Normal (non-team) chat from client 0x101 broadcasts to everyone.
+    // Normal (non-team) chat from client 0x101 broadcasts: shown by the host itself (no pending sockets here; the
+    // sockets' side is `team_chat_crosses_the_wire_from_the_sender_to_its_teammates_only`'s)
     DELIVERED.with(|v| v.borrow_mut().clear());
     lan.handle_chat_request(0, &text, 0, 0x101 as *mut c_void);
-    assert!(DELIVERED.with(|v| !v.borrow().is_empty()), "non-team chat should broadcast");
+    assert_eq!(DELIVERED.with(|v| v.borrow().clone()), vec![0x101], "non-team chat is broadcast (shown locally)");
+}
+
+#[test]
+fn team_chat_crosses_the_wire_from_the_sender_to_its_teammates_only() {
+    // Three players' LAN objects, each with its own scripted host (the logic pointer tells them apart): the host
+    // 0x101 (team 1), the joiner 0x102 (team 1, the sender) and an opponent 0x103 (team 2). The joiner's
+    // `send_chat_line(team: true)` (what `lanview::send_chat` calls for the iced staging room's Team Chat) goes to
+    // the host as bytes; the host reads them as the joiner's and routes the line; each line it sends is read by the
+    // receiving player's object, which shows it (LanRecvChat) with its flags.
+    const HOST: usize = 0x61;
+    const JOINER: usize = 0x62;
+    const OPPONENT: usize = 0x63;
+    const CLIENTS: [(usize, u8); 3] = [(0x101, 1), (0x102, 1), (0x103, 2)];
+    const SOCKET: usize = 0x1000; // a player's socket: its client + SOCKET
+
+    #[derive(Default)]
+    struct Wire {
+        /// (sending object, socket or client it went to, the message's bytes)
+        sent: Vec<(usize, usize, Vec<u8>)>,
+        /// (showing object, the line's flags, its text)
+        shown: Vec<(usize, u16, String)>,
+    }
+    thread_local! {
+        static WIRE: RefCell<Wire> = RefCell::new(Wire::default());
+    }
+    fn team_of(ptr: *mut c_void) -> u8 {
+        CLIENTS.iter().find(|&&(c, _)| c == ptr as usize).map_or(0, |&(_, t)| t)
+    }
+    fn bytes(c: isize, d: isize) -> Vec<u8> {
+        // SAFETY: the message's bytes the object passed (c its data, d its length)
+        unsafe { std::slice::from_raw_parts(c as *const u8, d as usize) }.to_vec()
+    }
+    fn me(logic: usize) -> isize {
+        match logic {
+            HOST => 0x101,
+            JOINER => 0x102,
+            _ => 0x103,
+        }
+    }
+    fn host_cb(logic: *mut c_void, op: Op, a: *mut c_void, b: *mut c_void, c: isize, d: isize) -> isize {
+        let logic = logic as usize;
+        match op {
+            Op::ClientId => a as isize,
+            Op::LanMyClient => me(logic),
+            Op::LanFindClient => c,
+            Op::ClientIsIgnored => 0,
+            // the host listens; the others have the host's socket
+            Op::LanListenSocket => isize::from(logic == HOST),
+            Op::LanServerSocket => isize::from(logic != HOST),
+            Op::LanClientCount => CLIENTS.len() as isize,
+            Op::LanClientAt => CLIENTS[c as usize].0 as isize,
+            Op::LanClientSocket => a as isize + SOCKET as isize,
+            Op::ClientIsTeammate => isize::from(crate::eegame::is_teammate(team_of(a), team_of(b))),
+            Op::LanPendingCount => CLIENTS.len() as isize - 1,
+            Op::LanPendingAt => (CLIENTS[c as usize + 1].0 + SOCKET) as isize,
+            Op::LanSocketClient => a as isize - SOCKET as isize,
+            Op::LanServerSend | Op::LanClientSocketSend | Op::LanSocketSend => {
+                let to = if op == Op::LanServerSend { 0x101 } else { b as usize };
+                WIRE.with(|w| w.borrow_mut().sent.push((logic, to, bytes(c, d))));
+                1
+            }
+            Op::LanRecvChat => {
+                let text = String::from_utf16_lossy(&units(&bytes(c, (d & 0xffff_ffff) * 2)));
+                let flags = (d >> 32) as u16;
+                WIRE.with(|w| w.borrow_mut().shown.push((logic, flags, text)));
+                1
+            }
+            _ => 0,
+        }
+    }
+    fn take_sent() -> Vec<(usize, usize, Vec<u8>)> {
+        WIRE.with(|w| std::mem::take(&mut w.borrow_mut().sent))
+    }
+    fn take_shown() -> Vec<(usize, u16, String)> {
+        WIRE.with(|w| std::mem::take(&mut w.borrow_mut().shown))
+    }
+
+    let host = EeWonLan::new(HOST as *mut c_void, Some(host_cb));
+    host.is_captain.set(true);
+    let joiner = EeWonLan::new(JOINER as *mut c_void, Some(host_cb));
+    let opponent = EeWonLan::new(OPPONENT as *mut c_void, Some(host_cb));
+    let player_of = |client: usize| match client {
+        0x102 => &joiner,
+        _ => &opponent,
+    };
+    // delivers the host's socket sends to their players' objects; the socket carries a message without its 2-byte
+    // length (the stream's framing), as the receiving end's LanRecvMsgTake hands it over
+    let deliver = |sent: Vec<(usize, usize, Vec<u8>)>| {
+        let mut to = Vec::new();
+        for (from, socket, msg) in sent {
+            assert_eq!(from, HOST, "only the host sends lines");
+            let client = if socket > SOCKET { socket - SOCKET } else { socket };
+            to.push(client);
+            player_of(client).handle_message(Msg::built(&msg[2..]), 0x101 as *mut c_void);
+        }
+        to
+    };
+
+    // 1. team chat from the joiner: one request on the wire to the host, flagged CHAT_TEAM
+    let line: Vec<u16> = "flank east".encode_utf16().collect();
+    assert!(joiner.send_chat_line(&line, true));
+    let request = take_sent();
+    assert_eq!(request.len(), 1);
+    let (from, to, wire) = &request[0];
+    assert_eq!((*from, *to), (JOINER, 0x101), "the request goes to the host");
+    match lan::read_game(wire, 2) {
+        Ok(GameMsg::ChatRequest { flags, text, target }) => {
+            assert_eq!(flags & lan::CHAT_TEAM, lan::CHAT_TEAM, "the request carries CHAT_TEAM");
+            assert_eq!((text, target), (line.clone(), 0));
+        }
+        other => panic!("not a chat request: {other:?}"),
+    }
+    // the host reads it as the joiner's and sends the line to the joiner's team only: itself (shown locally) and
+    // the joiner (its socket); never the opponent
+    host.handle_message(Msg::built(&wire[2..]), 0x102 as *mut c_void);
+    let reached = deliver(take_sent());
+    assert_eq!(reached, vec![0x102], "the line goes out to the teammate's socket only");
+    let shown = take_shown();
+    assert_eq!(
+        shown,
+        vec![(HOST, lan::CHAT_TEAM, "flank east".to_owned()), (JOINER, lan::CHAT_TEAM, "flank east".to_owned()),],
+        "shown by the sender's team (the host and the joiner), as a team line; the opponent shows nothing"
+    );
+
+    // 2. the same line to everyone: every other player's socket, and the host itself, each shows it untagged
+    assert!(joiner.send_chat_line(&line, false));
+    let request = take_sent();
+    assert_eq!(request.len(), 1);
+    host.handle_message(Msg::built(&request[0].2[2..]), 0x102 as *mut c_void);
+    let mut reached = deliver(take_sent());
+    reached.sort_unstable();
+    assert_eq!(reached, vec![0x102, 0x103], "a line to everyone reaches every other player's socket");
+    let mut shown = take_shown();
+    shown.sort_unstable();
+    assert_eq!(
+        shown,
+        vec![
+            (HOST, 0, "flank east".to_owned()),
+            (JOINER, 0, "flank east".to_owned()),
+            (OPPONENT, 0, "flank east".to_owned()),
+        ],
+        "every player shows it, none as a team line"
+    );
 }

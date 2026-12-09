@@ -220,6 +220,11 @@ impl EeUiCombo {
     pub fn list_cpp(&self) -> isize {
         self.list
     }
+
+    /// `mIsListBoxOpen`: the drop-down list is open.
+    pub fn is_list_open(&self) -> bool {
+        self.f.get().is_list_box_open
+    }
 }
 
 /// NUL-terminated bytes at `p` (with the terminator).

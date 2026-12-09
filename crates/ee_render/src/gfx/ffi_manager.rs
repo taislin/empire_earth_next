@@ -14,7 +14,6 @@
 use std::ffi::c_void;
 
 use ee_base::math::types::{Ge3DLine, Ge3DPoint, GeTransformation};
-use ee_sim::world::{UnitView, WorldRead};
 
 use crate::gfx::effect_manager::{self, EeGfxEffectEntry, ManagerHost, StoreAccess};
 use crate::gfx::effect_obj::{self as obj, EffectPtr};
@@ -404,17 +403,8 @@ pub(crate) fn create(m: *mut EeGfxEffectManager, args: &EeGfxEffectArgs, out_han
         };
         (check(args.unit), check(args.to_unit))
     });
-    let fallback_alive = |unit: u64| {
-        unit != 0 && {
-            // SAFETY: synthetic non-arena test handle
-            {
-                let t = WorldRead::begin();
-                UnitView::of(&t, unit).expect("an entry's unit").complex_unit_handle() != 0
-            }
-        }
-    };
-    let unit_alive = unit_in_arena.unwrap_or_else(|| fallback_alive(args.unit));
-    let to_alive = to_in_arena.unwrap_or_else(|| fallback_alive(args.to_unit));
+    let unit_alive = unit_in_arena.unwrap_or(false);
+    let to_alive = to_in_arena.unwrap_or(false);
     let plan = effect_manager::plan(args.entry, g.mKind as i32, detail_ok, unit_alive, to_alive);
     if !plan.create {
         return plan.result;

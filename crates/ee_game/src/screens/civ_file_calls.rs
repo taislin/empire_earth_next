@@ -5,8 +5,6 @@
 //! upgrades; was the C++ `EECivFileContext` until player/tech round 13). The request's ops (the checks, the grant's
 //! message, the refusal's chat lines) are gamecpp message.rs' own host's since game core round 26.
 
-use core::ffi::c_char;
-
 use ee_base::ustring::EeUWideStringObj;
 use ee_sim::tech::civ_file::*;
 
@@ -37,12 +35,6 @@ pub(crate) unsafe fn context<'a>(ctx: usize) -> &'a mut CivFileContext {
 pub(crate) fn host<C: Cpp + ?Sized>(c: &mut C, ctx: usize, call: &EeTechCivFileCall, r: &mut EeTechCivFileReply) {
     match call.op {
         EE_TECH_CIVF_OP_LOAD => r.value = c.civf_load(ctx, call.a != 0),
-        EE_TECH_CIVF_OP_STATE => {
-            r.text = c.civf_name(ctx) as *const c_char;
-            r.characters = c.civf_name_characters(ctx);
-            r.upgrades = c.civf_upgrades(ctx) as *const u32;
-            r.count = c.civf_upgrade_count(ctx);
-        }
         EE_TECH_CIVF_OP_NAME_STRING => c.civf_name_string(ctx, call.a),
         EE_TECH_CIVF_OP_CIV_RESET => {
             c.civf_civ_clear(ctx);
@@ -82,15 +74,6 @@ mod tests {
             "civf_civ_can_afford(7, 131075)\ncivf_cost()\ncivf_civ_max_points(7)\ncivf_civ_set_points_and_max(7, 130)\n\
              civf_civ_buy(7, 131075)"
         );
-    }
-
-    #[test]
-    fn the_state_hands_the_contexts_name_and_upgrades() {
-        let mut fake = Fake::default();
-        fake.answer("civf_name", &[0x1000]).answer("civf_name_characters", &[4]).answer("civf_upgrade_count", &[2]);
-        let mut r = EeTechCivFileReply::default();
-        host(&mut fake, 7, &call(EE_TECH_CIVF_OP_STATE, 0), &mut r);
-        assert_eq!((r.text as usize, r.characters, r.count), (0x1000, 4, 2));
     }
 
     #[test]

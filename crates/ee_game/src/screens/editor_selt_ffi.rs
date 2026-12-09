@@ -68,40 +68,50 @@ fn statement(op: u32, p: [usize; 3], a: [i64; 4]) -> i64 {
         // player p1's mTechnologies->Get(a0)->LoadMedia(p1) / UnloadMedia(p1) (the tree is Rust's: tech_tree objects.rs)
         EE_SCREENS_SELTX_TECH_LOAD_MEDIA | EE_SCREENS_SELTX_TECH_UNLOAD_MEDIA => {
             use crate::tech_tree::objects::{ee_gamecpp_tech_obj_media, get, player_tree};
-            let node = get(player_tree(p[1]), a[0] as u32 as i32);
-            ee_gamecpp_tech_obj_media(node as *mut c_void, p[1] as *mut c_void, op == EE_SCREENS_SELTX_TECH_LOAD_MEDIA);
+            let node = get(player_tree(p[1]), a[0] as u32 as i32).expect("the tree's tech node");
+            ee_gamecpp_tech_obj_media(node, p[1] as *mut c_void, op == EE_SCREENS_SELTX_TECH_LOAD_MEDIA);
             0
         }
         // the manager's import errors (its Rust record): their count, error a0 into p2's a3 bytes
         EE_SCREENS_SELTX_ERROR_COUNT | EE_SCREENS_SELTX_ERROR => {
-            use ee_sim::scenario::entry::{data_of, element_record, EE_SCENARIO_EN_MANAGER};
-            let errors = &data_of(element_record(EE_SCENARIO_EN_MANAGER, 0) as usize as *mut c_void).mImportErrors;
-            if op == EE_SCREENS_SELTX_ERROR_COUNT {
-                return errors.mCount as i64;
-            }
-            // SAFETY: a0 indexes the errors (the caller's loop); p2 holds a3 bytes
-            unsafe {
-                let text = (*errors.mData.add(a[0] as usize)).bytes();
-                let n = text.len().min(a[3].max(0) as usize);
-                core::ptr::copy_nonoverlapping(text.as_ptr(), p[2] as *mut u8, n);
-                text.len() as i64
-            }
+            use ee_sim::scenario::entry::{element_record, EE_SCENARIO_EN_MANAGER};
+            let mid = ee_sim::ids::ScenarioManagerId::from_raw(element_record(EE_SCENARIO_EN_MANAGER, 0))
+                .expect("live manager");
+            ee_sim::scenario::store::with_manager(mid, |mgr| {
+                let errors = &mgr.data.mImportErrors;
+                if op == EE_SCREENS_SELTX_ERROR_COUNT {
+                    return errors.items.len() as i64;
+                }
+                // SAFETY: a0 indexes the errors (the caller's loop); p2 holds a3 bytes
+                unsafe {
+                    let text = errors.items[a[0] as usize].bytes_vec();
+                    let n = text.len().min(a[3].max(0) as usize);
+                    core::ptr::copy_nonoverlapping(text.as_ptr(), p[2] as *mut u8, n);
+                    text.len() as i64
+                }
+            })
+            .unwrap_or(0)
         }
         // the spec p1's file name against the manager's export file name (`UWideString(GetFile())`), or stored there
         EE_SCREENS_SELTX_NAME_CHANGED | EE_SCREENS_SELTX_SET_EXPORT_NAME => {
             use ee_base::ustring::{ee_uwstring_assign, EeUWideStringObj};
-            use ee_sim::scenario::entry::{data_of, element_record, EE_SCENARIO_EN_MANAGER};
+            use ee_sim::scenario::entry::{element_record, EE_SCENARIO_EN_MANAGER};
             // SAFETY: the statement's live spec p1
             let file = unsafe { core::ffi::CStr::from_ptr(ee_base::fs::spec::file_name(p[1] as *const c_void)) };
-            let name = &mut data_of(element_record(EE_SCENARIO_EN_MANAGER, 0) as usize as *mut c_void).mExportFileName;
+            let mid = ee_sim::ids::ScenarioManagerId::from_raw(element_record(EE_SCENARIO_EN_MANAGER, 0))
+                .expect("live manager");
             let mut w = EeUWideStringObj::from_bytes(file.to_bytes());
-            let r = if op == EE_SCREENS_SELTX_NAME_CHANGED {
-                (w.bytes() != name.bytes()) as i64
-            } else {
-                // SAFETY: both strings live
-                unsafe { ee_uwstring_assign(name.rec, w.rec) };
-                0
-            };
+            let r = ee_sim::scenario::store::with_manager_mut(mid, |mgr| {
+                let name = &mut mgr.data.mExportFileName;
+                if op == EE_SCREENS_SELTX_NAME_CHANGED {
+                    (w.bytes() != name.bytes_vec().as_slice()) as i64
+                } else {
+                    // SAFETY: both strings live
+                    unsafe { ee_uwstring_assign(name.as_ptr(), w.rec) };
+                    0
+                }
+            })
+            .unwrap_or(0);
             // SAFETY: the temporary, freed once
             unsafe { w.free() };
             r
@@ -143,10 +153,7 @@ fn world(op: u32, p: [usize; 3], a: [i64; 4]) -> Option<i64> {
         // SAFETY: the live user interface
         unsafe { crate::screens::ui_objects_ffi::ee_screens_ui_post(ui().cast(), message, null_mut(), null_mut()) };
     };
-    let mesh = || {
-        // SAFETY: the world's live map's objects
-        unsafe { crate::rts::map::map_ref(records::g_rts().mMap as usize).terrain_mesh_handle() as *mut c_void }
-    };
+    let mesh = || crate::gamecpp::rast::render_terrain_of_mut(records::g_rts().mMap as usize);
     let editor = || crate::screens::editor_form_ffi::editor_rust() as usize;
     // SAFETY: (every arm) the statement's live objects, as the C++ statement used them
     unsafe {

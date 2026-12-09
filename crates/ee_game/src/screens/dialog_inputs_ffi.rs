@@ -48,7 +48,7 @@ pub unsafe fn ee_screens_dialog_show(
                 &[],
                 7,
                 1,
-                u32::MAX,
+                crate::iced_ui::FORM_MODAL_DIALOG,
                 true,
             )
         };

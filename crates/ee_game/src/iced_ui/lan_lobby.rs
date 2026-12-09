@@ -20,8 +20,8 @@ use iced_widget::{button, column, container, image, row, scrollable, text, text_
 
 use super::theme::{self, DESIGN};
 use super::won::skin::{
-    self, place_design, EtchedSeparator, NineSlicePanel, SunkenFrame3D, WonButton, WonCheck, WonCombo, WonSkinAssets,
-    WonSpriteButton,
+    self, place_design, EtchedFrame3D, EtchedSeparator, NineSlicePanel, SunkenFrame3D, WonButton, WonCheck, WonCombo,
+    WonSkinAssets, WonSpriteButton,
 };
 
 /// The form id iced claims for the LAN lobby.
@@ -96,7 +96,7 @@ const SLOT_KICK_KEYS: [&str; MAX_STAGING_SLOTS] = [
     "lan_slot_kick_7",
 ];
 
-const TEAM_CHAT_COLOR: Color = Color::from_rgb8(0xB0, 0xB0, 0xFF);
+pub(crate) const TEAM_CHAT_COLOR: Color = Color::from_rgb8(0xB0, 0xB0, 0xFF);
 const WHISPER_COLOR: Color = Color::from_rgb8(0x90, 0xFF, 0x90);
 const STATUS_OPEN_COLOR: Color = Color::from_rgb8(110, 225, 130);
 const STATUS_PROGRESS_COLOR: Color = Color::from_rgb8(235, 175, 70);
@@ -172,6 +172,9 @@ pub struct Texts {
     pub game_options: String,
     pub lobby_chat: String,
     pub team_chat: String,
+    /// `ChatCtrl.NormalChat` ("<l1>: <c1><s1>"), `.TeamChat` ("<c8>(Team) <c1><l1>: <s1>"): a chat line, a team line
+    pub normal_chat_line: String,
+    pub team_chat_line: String,
     /// `PlayerOptionsCtrl.PlayersHeading`, `.TeamHeading`
     pub players_heading: String,
     pub team_heading: String,
@@ -267,6 +270,8 @@ impl Texts {
             game_options: get("GameStagingCtrl", "GameOptions"),
             lobby_chat: get("GameStagingCtrl", "LobbyChat"),
             team_chat: get("GameStagingCtrl", "TeamChat"),
+            normal_chat_line: get("ChatCtrl", "NormalChat"),
+            team_chat_line: get("ChatCtrl", "TeamChat"),
             players_heading: get("PlayerOptionsCtrl", "PlayersHeading"),
             team_heading: get("PlayerOptionsCtrl", "TeamHeading"),
             teams,
@@ -616,7 +621,7 @@ pub enum Action {
 /// The screen's pictures.
 #[derive(Clone)]
 pub struct Assets {
-    won: WonSkinAssets,
+    pub(super) won: WonSkinAssets,
 }
 
 impl Assets {
@@ -650,6 +655,11 @@ pub struct LanLobbyScreen {
 }
 
 impl LanLobbyScreen {
+    /// The lobby's pictures to upload before the first frame ([`WonSkinAssets::preload_images`]).
+    pub fn preload_images(&self) -> Vec<iced_core::image::Handle> {
+        self.assets.won.preload_images()
+    }
+
     pub fn new(assets: Assets, snapshot: Snapshot) -> Self {
         let create_form = CreateGameForm { game_name: snapshot.player_name.clone(), password: String::new() };
         LanLobbyScreen {
@@ -1104,18 +1114,11 @@ impl LanLobbyScreen {
         let lbl_px = (12.0 * sy).max(9.0);
         let btn_px = (12.0 * sy).max(9.0);
 
-        // Outer sunken frame (`CommonOptions.cfg` `Frame`) over full-brightness `bkg_fleet.jpg`
-        layers.push(place_design(opt.outer_frame, size, SunkenFrame3D { thickness: 1.0, fill: None }));
+        // Outer 2px sunken frame (`CommonOptions.cfg` `Frame`) over full-brightness `bkg_fleet.jpg`
+        layers.push(place_design(opt.outer_frame, size, SunkenFrame3D { thickness: 2.0, fill: None }));
 
-        // ---- Common Options framed group
-        layers.push(place_design(
-            opt.common_frame,
-            size,
-            container(Space::new().width(Length::Fill).height(Length::Fill))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(options_group_style),
-        ));
+        // ---- Common Options framed group (`MSEtchedFrameGroup`)
+        layers.push(place_design(opt.common_frame, size, EtchedFrame3D { fill: Some(skin::TRANSLUCENT_BG) }));
         layers.push(place_design(
             opt.common_title,
             size,
@@ -1247,15 +1250,8 @@ impl LanLobbyScreen {
             ProbeWrap::new("lan_opt_user_remove", t.remove.clone(), remove_user_btn),
         ));
 
-        // ---- Advanced Network Options framed group
-        layers.push(place_design(
-            opt.network_frame,
-            size,
-            container(Space::new().width(Length::Fill).height(Length::Fill))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(options_group_style),
-        ));
+        // ---- Advanced Network Options framed group (`MSEtchedFrameGroup`)
+        layers.push(place_design(opt.network_frame, size, EtchedFrame3D { fill: Some(skin::TRANSLUCENT_BG) }));
         layers.push(place_design(
             opt.network_title,
             size,
@@ -1361,24 +1357,26 @@ impl LanLobbyScreen {
                 .style(|_| container::Style { background: Some(skin::BORDER_FACE.into()), ..Default::default() }),
         ));
 
-        // Black help viewer panel displaying the live text from `BrowserComponent`
-        let body = container(
-            scrollable(
-                container(text(h.text.clone()).size(lbl_px).font(normal()).color(Color::WHITE))
-                    .padding([6.0 * sy, 8.0 * sx])
-                    .width(Length::Fill),
+        // Black help viewer panel with 2px sunken 3D frame displaying the live text from `BrowserComponent`
+        layers.push(place_design(hl.browser, size, SunkenFrame3D { thickness: 2.0, fill: Some(Color::BLACK) }));
+        let body = scrollable(
+            container(
+                text(h.text.clone())
+                    .size(lbl_px)
+                    .line_height(iced_core::text::LineHeight::Absolute(iced_core::Pixels(15.0 * sy)))
+                    .font(normal())
+                    .color(Color::WHITE),
             )
-            .width(Length::Fill)
-            .height(Length::Fill),
+            .padding([6.0 * sy, 6.0 * sx])
+            .width(Length::Fill),
         )
         .width(Length::Fill)
-        .height(Length::Fill)
-        .style(|_| container::Style {
-            background: Some(Color::BLACK.into()),
-            border: Border { color: Color::WHITE, width: 1.0, radius: 0.0.into() },
-            ..Default::default()
-        });
-        layers.push(place_design(hl.browser, size, body));
+        .height(Length::Fill);
+        layers.push(place_design(
+            [hl.browser[0] + 2.0, hl.browser[1] + 2.0, hl.browser[2] - 2.0, hl.browser[3] - 2.0],
+            size,
+            body,
+        ));
 
         // Bottom navigation toolbar: Back, Forward, Stop, Refresh, Home
         let nav_buttons: [(&'static str, [f32; 4], &str, bool, Message); 5] = [
@@ -1418,18 +1416,7 @@ impl LanLobbyScreen {
         }
 
         // Find framed group (`FindFrame` `MSEtchedFrameGroup`)
-        layers.push(place_design(
-            hl.find_frame,
-            size,
-            container(Space::new().width(Length::Fill).height(Length::Fill))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(|_| container::Style {
-                    background: Some(skin::BORDER_FACE.into()),
-                    border: Border { color: Color::WHITE, width: 1.0, radius: 0.0.into() },
-                    ..Default::default()
-                }),
-        ));
+        layers.push(place_design(hl.find_frame, size, EtchedFrame3D { fill: Some(skin::BORDER_FACE) }));
         layers.push(place_design(
             hl.find_title,
             size,
@@ -1438,15 +1425,16 @@ impl LanLobbyScreen {
                 .style(|_| container::Style { background: Some(skin::BORDER_FACE.into()), ..Default::default() }),
         ));
 
+        layers.push(place_design(hl.find_input, size, SunkenFrame3D { thickness: 2.0, fill: Some(Color::BLACK) }));
         let find_input = text_input("", &self.help_find_query)
             .on_input(Message::HelpFindChanged)
             .on_submit(Message::HelpFindNext)
             .size(lbl_px)
             .font(normal())
-            .padding([2.0 * sy, 4.0 * sx])
+            .padding([1.0 * sy, 4.0 * sx])
             .style(black_input_style);
         layers.push(place_design(
-            hl.find_input,
+            [hl.find_input[0] + 2.0, hl.find_input[1] + 2.0, hl.find_input[2] - 2.0, hl.find_input[3] - 2.0],
             size,
             ProbeWrap::new("lan_help_find_input", self.help_find_query.clone(), find_input),
         ));
@@ -1845,27 +1833,22 @@ impl LanLobbyScreen {
             size,
             NineSlicePanel::new(won.dialog_back.clone(), sx, sy),
         ));
+        // the lobby's PasswordDialog at 1024 x 768 (measured from its frame): the title and close button on the top
+        // row, the separator under them, the password input (no label) the dialog's width, OK and Cancel centred
+        // below it 10 apart
         layers.push(place_design(
-            [383.0, 300.0, 616.0, 320.0],
+            [407.0, 333.0, 590.0, 353.0],
             size,
             text(t.password_title.clone()).size((14.0 * sy).max(10.0)).font(bold()).color(Color::WHITE),
         ));
         layers.push(place_design(
-            [622.0, 300.0, 642.0, 320.0],
+            [596.0, 333.0, 616.0, 353.0],
             size,
             WonSpriteButton::new(won.close_button.clone(), Some(Message::CancelJoin)),
         ));
-        layers.push(place_design([378.0, 322.0, 618.0, 326.0], size, EtchedSeparator));
-
+        layers.push(place_design([402.0, 357.0, 591.0, 360.0], size, EtchedSeparator));
         layers.push(place_design(
-            [383.0, 344.0, 466.0, 368.0],
-            size,
-            container(text(t.password.clone()).size(lbl_px).font(normal()).color(Color::WHITE))
-                .height(Length::Fill)
-                .align_y(alignment::Vertical::Center),
-        ));
-        layers.push(place_design(
-            [470.0, 344.0, 639.0, 368.0],
+            [407.0, 364.0, 617.0, 386.0],
             size,
             Self::input(
                 "lan_join_password",
@@ -1882,7 +1865,7 @@ impl LanLobbyScreen {
             .on_press(Message::ConfirmJoin)
             .into();
         layers.push(place_design(
-            [397.0, 404.0, 507.0, 434.0],
+            [407.0, 393.0, 507.0, 423.0],
             size,
             ProbeWrap::new("lan_join_confirm", t.ok.clone(), ok_btn),
         ));
@@ -1892,7 +1875,7 @@ impl LanLobbyScreen {
                 .on_press(Message::CancelJoin)
                 .into();
         layers.push(place_design(
-            [515.0, 404.0, 625.0, 434.0],
+            [517.0, 393.0, 617.0, 423.0],
             size,
             ProbeWrap::new("lan_join_cancel", t.cancel.clone(), cancel_btn),
         ));
@@ -1931,8 +1914,10 @@ impl LanLobbyScreen {
             } else {
                 Color::WHITE
             };
-            lines =
-                lines.push(text(format!("{}: {}", entry.sender, entry.text)).size(lbl_px).font(normal()).color(color));
+            // the lobby's own line templates: a team line's "(Team)" comes from ChatCtrl.TeamChat
+            let template = if entry.team { &t.team_chat_line } else { &t.normal_chat_line };
+            let line = super::won_staging::chat_text_with(template, &entry.sender, Some(&entry.text));
+            lines = lines.push(text(line).size(lbl_px).font(normal()).color(color));
         }
         layers.push(place_design(
             st.chat_log,
@@ -2161,22 +2146,10 @@ fn framed_box_style(_theme: &iced_core::Theme) -> container::Style {
     }
 }
 
-fn options_group_style(_theme: &iced_core::Theme) -> container::Style {
-    container::Style {
-        background: Some(skin::TRANSLUCENT_BG.into()),
-        border: Border { color: Color::WHITE, width: 1.0, radius: 0.0.into() },
-        ..Default::default()
-    }
-}
-
-fn black_input_style(_theme: &iced_core::Theme, status: text_input::Status) -> text_input::Style {
-    let border = match status {
-        text_input::Status::Focused { .. } => skin::TEXT_ACTIVE,
-        _ => Color::WHITE,
-    };
+fn black_input_style(_theme: &iced_core::Theme, _status: text_input::Status) -> text_input::Style {
     text_input::Style {
-        background: Color::BLACK.into(),
-        border: Border { color: border, width: 1.0, radius: 0.0.into() },
+        background: Color::TRANSPARENT.into(),
+        border: Border::default(),
         icon: Color::WHITE,
         placeholder: skin::TEXT_DISABLED,
         value: Color::WHITE,

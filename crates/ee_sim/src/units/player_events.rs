@@ -646,7 +646,8 @@ fn with_events_ptr<R>(ptr: *mut EeUnitsPlayerEvents, f: impl FnOnce(&mut EeUnits
     if ptr.is_null() {
         return None;
     }
-    Some(f(crate::world::unit_arrays::mut_at(ptr as usize)))
+    // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+    Some(f(unsafe { crate::world::unit_arrays::mut_at(ptr as usize) }))
 }
 
 #[allow(clippy::too_many_arguments)]

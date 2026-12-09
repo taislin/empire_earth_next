@@ -583,7 +583,7 @@ pub(crate) fn dispatch_live_click(
             mColor: core::ptr::null(),
             mFlags: 0,
             mMessage: core::ptr::null(),
-            mNode: core::ptr::null_mut(),
+            mNode: None,
             mUnit: core::ptr::null_mut(),
             mCaster: core::ptr::null_mut(),
             mCalamity: core::ptr::null_mut(),

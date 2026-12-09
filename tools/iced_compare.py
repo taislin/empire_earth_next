@@ -36,25 +36,122 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 GAME_FORM = 11
 EDITOR_FORM = 4294967295
 
-# Expected editor tab (0=Map, 2=Terrain, 4=Triggers, 5=Players) and trigger sub-screen
-# (0=Triggers, 1=Conditions, 2=Effects, 3=Objects, 4=Areas) for each editor milestone.
+# Expected toolkit/iced top form ID for each tour milestone.
+EXPECTED_TOUR_FORM = {
+    'main-menu': 12,
+    'settings-video': 5,
+    'settings-audio': 5,
+    'settings-interface': 5,
+    'settings-closed': 12,
+    'single-player': 6,
+    'random-map-setup': 26,
+    'gameplay': 11,
+}
+
+# Expected editor tab (0=Map, 1=Elevation, 2=Terrain, 3=Units, 4=Triggers, 5=Players, 6=Instructions),
+# trigger sub-screen (0=Triggers, 1=Conditions, 2=Effects, 3=Objects, 4=Areas),
+# players sub-page (0=Page1, 1=Page2, 2=AI, 3=Tech, 4=Options), and ui_hidden (0/1) for each editor milestone.
 EXPECTED_EDITOR_STATE = {
     'editor': dict(editor_tab=0),
     'editor-map-tab': dict(editor_tab=0),
-    'editor-players-tab': dict(editor_tab=5),
+    'editor-elevation-tab': dict(editor_tab=1),
     'editor-terrain-tab': dict(editor_tab=2),
+    'editor-units-tab': dict(editor_tab=3),
     'editor-triggers-tab': dict(editor_tab=4, editor_trigger_sub=0),
     'editor-triggers-conditions': dict(editor_tab=4, editor_trigger_sub=1),
     'editor-triggers-effects': dict(editor_tab=4, editor_trigger_sub=2),
+    'editor-triggers-objects': dict(editor_tab=4, editor_trigger_sub=3),
     'editor-triggers-areas': dict(editor_tab=4, editor_trigger_sub=4),
+    'editor-hidden-ui': dict(editor_tab=4, editor_ui_hidden=1),
+    'editor-players-tab': dict(editor_tab=5, editor_players_page=0),
+    'editor-players-page2': dict(editor_tab=5, editor_players_page=1),
+    'editor-players-ai': dict(editor_tab=5, editor_players_page=2),
+    'editor-tech-tab': dict(editor_tab=5, editor_players_page=3),
+    'editor-players-options': dict(editor_tab=5, editor_players_page=4),
+    'editor-instructions-tab': dict(editor_tab=6),
+}
+
+# The view each milestone of a forced or opened state must show on both runs (the milestone row's `view`, which the
+# drivers derive from the toolkit's own state and, when iced draws, from the iced widgets that view draws:
+# fixture_game.py modal_dialog_view / combo_open_view, lan_game.py lobby_view). A missing or other view is a state
+# mismatch: the right view was not shown.
+EXPECTED_VIEWS = {
+    'confirm-dialog': 'modal_dialog:question',
+    'modal-message': 'modal_dialog:message',
+    'modal-yes-no-cancel': 'modal_dialog:yes_no_cancel',
+    'modal-password': 'modal_dialog:password',
+    'modal-cancel': 'modal_dialog:cancel',
+    'random-map-combo-open': 'combo_open',
+    'joiner-lan-password': 'lan_password_prompt',
+    'joiner-dialog-error': 'message_box',
+    'host-dialog-confirm': 'yes_no',
+    'host-dialog-lan-name': 'lan_name',
+    'host-dialog-lan-port': 'lan_port',
+}
+
+# Expected WON Internet sub-view and active modal dialog kind for each WON Internet milestone.
+EXPECTED_WON_INTERNET_STATE = {
+    'host-internet-login': dict(won_subview='login', won_dialog='none'),
+    'host-internet-create-account': dict(won_subview='create_account', won_dialog='none'),
+    'host-internet-tou': dict(won_dialog='tou'),
+    'host-internet-credits': dict(won_dialog='credits'),
+    'host-internet-lobby': dict(won_subview='internet_lobby', won_dialog='none'),
+    'host-dialog-add-friend': dict(won_subview='internet_lobby', won_dialog='add_friend'),
+    # the LAN gate's lobby dialogs (lan_game.py --password-join): the lobby's own state line on both runs
+    'joiner-lan-password': dict(won_subview='lan'),
+    'joiner-dialog-error': dict(won_subview='lan', won_dialog='message_box'),
+    'host-dialog-confirm': dict(won_dialog='yes_no'),
+    'host-dialog-lan-name': dict(won_subview='lan', won_dialog='lan_name'),
+    'host-dialog-lan-port': dict(won_subview='lan', won_dialog='lan_port'),
 }
 
 # Groups of milestones representing distinct screens/tabs/sub-tabs that MUST NOT be pixel-identical
 # to each other on either A (toolkit) or B (iced).
 DISTINCT_MILESTONE_GROUPS = (
-    ('editor', 'editor-map-tab', 'editor-players-tab', 'editor-terrain-tab', 'editor-triggers-tab'),
-    ('editor-triggers-tab', 'editor-triggers-conditions', 'editor-triggers-effects', 'editor-triggers-areas'),
+    (
+        'editor',
+        'editor-map-tab',
+        'editor-elevation-tab',
+        'editor-terrain-tab',
+        'editor-units-tab',
+        'editor-triggers-tab',
+        'editor-players-tab',
+        'editor-instructions-tab',
+        'editor-hidden-ui',
+    ),
+    (
+        'editor-players-tab',
+        'editor-players-page2',
+        'editor-players-ai',
+        'editor-tech-tab',
+        'editor-players-options',
+    ),
+    (
+        'editor-triggers-tab',
+        'editor-triggers-conditions',
+        'editor-triggers-effects',
+        'editor-triggers-objects',
+        'editor-triggers-areas',
+    ),
     ('settings-video', 'settings-audio', 'settings-interface'),
+    ('post-game', 'post-game-timeline', 'post-game-military', 'post-game-economy',
+     'post-game-epoch', 'post-game-society', 'post-game-misc'),
+    ('scenario-intro', 'scenario-intro-hints', 'scenario-intro-history', 'scenario-intro-map'),
+    ('civ-builder', 'civ-name', 'civ-save', 'civ-load'),
+    (
+        'host-lobby-open',
+        'host-internet-login',
+        'host-internet-create-account',
+        'host-internet-tou',
+        'host-internet-credits',
+        'host-internet-lobby',
+        'host-dialog-add-friend',
+    ),
+    ('confirm-dialog', 'modal-message', 'modal-yes-no-cancel', 'modal-password', 'modal-cancel'),
+    ('random-map-setup', 'random-map-combo-open'),
+    ('joiner-lan-list', 'joiner-lan-password', 'joiner-dialog-error'),
+    ('host-staging-ready', 'host-staging-team-chat', 'host-dialog-confirm'),
+    ('host-lobby-options', 'host-dialog-lan-name', 'host-dialog-lan-port'),
 )
 
 # Trigger sub-tab milestones whose right-hand detail workbench (x=328..1016, y=454..602 at 1024x768)
@@ -62,50 +159,82 @@ DISTINCT_MILESTONE_GROUPS = (
 TRIGGER_WORKBENCH_MILESTONES = (
     'editor-triggers-conditions',
     'editor-triggers-effects',
+    'editor-triggers-objects',
     'editor-triggers-areas',
 )
 
 # Per-region diff limits against A for the key regions each milestone is about:
 # {milestone: ((region_label, (x0_frac, y0_frac, x1_frac, y1_frac), max_region_diff_pct), ...)}
 #
-# Calibrated from real A/B and cross-milestone wrong-view captures by `tools/iced_region_calibrate.py`
-# and recorded in `docs/progress/iced-region-calibration.json` (every limit sits above the measured
-# right-view A/B diff and strictly below every cross-milestone wrong-view diff).
+# Measured on Windows (1024 x 768, tolerance 8; docs/progress/iced-region-calibration.json, the script's output,
+# commit 4d94d5699): each limit is the right view's A/B diff + 0.5, rounded up to 0.5; each wrong view must exceed
+# the limit of at least one region of its milestone (the conditions / effects detail panes are alike: the workbench
+# tells them apart).
+#   milestone                   | region        | right A/B | wrong views (iced capture of the peer vs A)            | limit
+#   editor                      | tab body      |   4.43%  | 36.88 terrain-tab, 89.72 players-tab, 23.75 tab        | 5.0%
+#   editor-map-tab              | tab body      |   4.43%  | 41.36 terrain-tab, 89.72 players-tab, 23.75 tab        | 5.0%
+#   editor-terrain-tab          | tab body      |   7.79%  | 37.45 editor, 41.93 map-tab, 91.80 players-tab, 40.27  | 8.5%
+#   editor-players-tab          | players panel |   2.30%  | 99.94 editor, 99.94 map-tab, 99.94 terrain-tab, 98.00  | 3.0%
+#   editor-triggers-tab         | workbench     |   1.17%  | 21.59 conditions, 22.33 effects, 16.38 areas           | 2.0%
+#   editor-triggers-tab         | detail pane   |   0.16%  | 38.63 conditions, 38.63 effects, 40.79 areas           | 1.0%
+#   editor-triggers-conditions  | workbench     |   4.16%  | 21.91 tab, 8.60 effects, 11.67 areas                   | 5.0%
+#   editor-triggers-conditions  | detail pane   |   3.14%  | 38.61 tab, 2.86 effects, 12.58 areas                   | 4.0%
+#   editor-triggers-effects     | workbench     |   3.28%  | 22.68 tab, 8.29 conditions, 12.31 areas                | 4.0%
+#   editor-triggers-effects     | detail pane   |   2.17%  | 38.61 tab, 2.66 conditions, 12.23 areas                | 3.0%
+#   editor-triggers-areas       | workbench     |   2.65%  | 16.29 tab, 11.16 conditions, 11.77 effects             | 3.5%
+#   editor-triggers-areas       | detail pane   |   3.91%  | 40.53 tab, 12.01 conditions, 11.68 effects             | 4.5%
+#   civ-builder                 | bonuses list  |  15.55%  | 86.50 civ-save, 99.04 civ-choice, 99.38 main-menu      | 16.5%
 REGION_LIMITS = {
     'editor': (
-        ('tab body', (0.0, 598.0 / 768.0, 850.0 / 1024.0, 1.0), 6.0),
+        ('tab body', (0.0, 598.0 / 768.0, 850.0 / 1024.0, 1.0), 5.0),
     ),
     'editor-map-tab': (
-        ('tab body', (0.0, 598.0 / 768.0, 850.0 / 1024.0, 1.0), 6.0),
+        ('tab body', (0.0, 598.0 / 768.0, 850.0 / 1024.0, 1.0), 5.0),
     ),
     'editor-terrain-tab': (
-        ('tab body', (0.0, 598.0 / 768.0, 850.0 / 1024.0, 1.0), 9.0),
+        ('tab body', (0.0, 598.0 / 768.0, 850.0 / 1024.0, 1.0), 8.5),
     ),
     'editor-players-tab': (
-        ('players panel', (0.0, 0.0, 800.0 / 1024.0, 600.0 / 768.0), 3.5),
+        ('players panel', (0.0, 0.0, 800.0 / 1024.0, 600.0 / 768.0), 3.0),
     ),
     'editor-triggers-tab': (
-        ('workbench', (0.0, 456.0 / 768.0, 1.0, 1.0), 2.5),
-        ('detail pane', (328.0 / 1024.0, 454.0 / 768.0, 1016.0 / 1024.0, 602.0 / 768.0), 1.5),
+        ('workbench', (0.0, 456.0 / 768.0, 1.0, 1.0), 2.0),
+        ('detail pane', (328.0 / 1024.0, 454.0 / 768.0, 1016.0 / 1024.0, 602.0 / 768.0), 1.0),
     ),
     'editor-triggers-conditions': (
-        ('workbench', (0.0, 456.0 / 768.0, 1.0, 1.0), 5.5),
-        ('detail pane', (0.0, 602.0 / 768.0, 760.0 / 1024.0, 700.0 / 768.0), 10.0),
+        ('workbench', (0.0, 456.0 / 768.0, 1.0, 1.0), 5.0),
+        ('detail pane', (328.0 / 1024.0, 454.0 / 768.0, 1016.0 / 1024.0, 602.0 / 768.0), 4.0),
     ),
     'editor-triggers-effects': (
-        ('workbench', (0.0, 456.0 / 768.0, 1.0, 1.0), 4.5),
-        ('detail pane', (0.0, 602.0 / 768.0, 760.0 / 1024.0, 700.0 / 768.0), 8.0),
+        ('workbench', (0.0, 456.0 / 768.0, 1.0, 1.0), 4.0),
+        ('detail pane', (328.0 / 1024.0, 454.0 / 768.0, 1016.0 / 1024.0, 602.0 / 768.0), 3.0),
     ),
     'editor-triggers-areas': (
-        ('workbench', (0.0, 456.0 / 768.0, 1.0, 1.0), 4.0),
-        ('detail pane', (328.0 / 1024.0, 454.0 / 768.0, 1016.0 / 1024.0, 602.0 / 768.0), 5.0),
+        ('workbench', (0.0, 456.0 / 768.0, 1.0, 1.0), 3.5),
+        ('detail pane', (328.0 / 1024.0, 454.0 / 768.0, 1016.0 / 1024.0, 602.0 / 768.0), 4.5),
     ),
     'civ-builder': (
-        ('bonuses list', (520.0 / 1024.0, 208.0 / 768.0, 770.0 / 1024.0, 625.0 / 768.0), 17.0),
+        ('bonuses list', (520.0 / 1024.0, 208.0 / 768.0, 770.0 / 1024.0, 625.0 / 768.0), 16.5),
     ),
 }
 
-# All 29 ui_iced config switches (crates/ee_game/src/app/settings.rs).
+# Wrong-view peers: for each REGION_LIMITS milestone, the other screens or tabs of its family (same chrome) whose
+# capture must fail its region limits (checked in every run, check_content_assertions 5; and calibrated by
+# tools/iced_region_calibrate.py). `editor` and `editor-map-tab` are both the Map tab (the second after a blank map
+# is made), so neither is the other's wrong view.
+WRONG_VIEW_PEERS = {
+    'editor': ('editor-terrain-tab', 'editor-players-tab', 'editor-triggers-tab'),
+    'editor-map-tab': ('editor-terrain-tab', 'editor-players-tab', 'editor-triggers-tab'),
+    'editor-terrain-tab': ('editor', 'editor-map-tab', 'editor-players-tab', 'editor-triggers-tab'),
+    'editor-players-tab': ('editor', 'editor-map-tab', 'editor-terrain-tab', 'editor-triggers-tab'),
+    'editor-triggers-tab': ('editor-triggers-conditions', 'editor-triggers-effects', 'editor-triggers-areas'),
+    'editor-triggers-conditions': ('editor-triggers-tab', 'editor-triggers-effects', 'editor-triggers-areas'),
+    'editor-triggers-effects': ('editor-triggers-tab', 'editor-triggers-conditions', 'editor-triggers-areas'),
+    'editor-triggers-areas': ('editor-triggers-tab', 'editor-triggers-conditions', 'editor-triggers-effects'),
+    'civ-builder': ('civ-save', 'civ-choice', 'main-menu'),
+}
+
+# All 30 ui_iced config switches (crates/ee_game/src/app/settings.rs).
 ALL_ICED_SWITCHES = (
     'ui_iced.main_menu',
     'ui_iced.single_player',
@@ -136,6 +265,7 @@ ALL_ICED_SWITCHES = (
     'ui_iced.won_internet',
     'ui_iced.won_dialogs',
     'ui_iced.won_staging',
+    'ui_iced.modal_dialog',
 )
 
 # Built-in per-milestone overrides: {milestone_name: {"max_diff": float_percent, "reason": str}}.
@@ -162,32 +292,60 @@ EXPECTED_MILESTONES = {
         'chat-log',
         'civ-builder',
         'civ-choice',
+        'civ-load',
+        'civ-name',
         'civ-save',
+        'confirm-dialog',
         'custom-campaign',
         'diplomacy',
         'editor',
+        'editor-elevation-tab',
+        'editor-hidden-ui',
+        'editor-instructions-tab',
         'editor-map-tab',
+        'editor-players-ai',
+        'editor-players-options',
+        'editor-players-page2',
         'editor-players-tab',
+        'editor-tech-tab',
         'editor-terrain-tab',
         'editor-triggers-areas',
         'editor-triggers-conditions',
         'editor-triggers-effects',
+        'editor-triggers-objects',
         'editor-triggers-tab',
+        'editor-units-tab',
         'game-tools',
         'hud',
         'hud-building',
         'hud-one-unit',
         'hud-selected',
         'hud-training-queue',
+        'in-game-load',
         'load-game',
         'main-menu',
+        'modal-cancel',
+        'modal-message',
+        'modal-password',
+        'modal-yes-no-cancel',
         'pause-menu',
         'post-game',
+        'post-game-economy',
+        'post-game-epoch',
+        'post-game-military',
+        'post-game-misc',
+        'post-game-society',
+        'post-game-timeline',
+        'random-map-combo-open',
         'random-map-setup',
         'save-game',
         'scenario-intro',
+        'scenario-intro-hints',
+        'scenario-intro-history',
+        'scenario-intro-map',
         'scenario-picker',
         'settings-audio',
+        'settings-in-game',
         'settings-interface',
         'settings-video',
         'single-player',
@@ -195,7 +353,16 @@ EXPECTED_MILESTONES = {
     ),
     'won': (
         'host-create-dialog',
+        'host-dialog-add-friend',
+        'host-dialog-confirm',
+        'host-dialog-lan-name',
+        'host-dialog-lan-port',
         'host-direct-connect',
+        'host-internet-create-account',
+        'host-internet-credits',
+        'host-internet-lobby',
+        'host-internet-login',
+        'host-internet-tou',
         'host-lan-screen',
         'host-lobby-help',
         'host-lobby-open',
@@ -203,7 +370,9 @@ EXPECTED_MILESTONES = {
         'host-staging-host',
         'host-staging-ready',
         'host-staging-team-chat',
+        'joiner-dialog-error',
         'joiner-lan-list',
+        'joiner-lan-password',
         'joiner-lan-screen',
         'joiner-lobby-open',
         'joiner-staging-joiner',
@@ -379,16 +548,23 @@ def _parse_ids(count_str, ids_str):
 
 
 def parse_ui_state(text):
-    """Extract form, stack, PT (ticks), selection, editor tab/trigger_sub, and iced probed editor state."""
+    """Extract form, stack, PT (ticks), selection, editor tab/trigger_sub/players_page/ui_hidden, and iced probed state."""
     info = dict(
         form=None,
         stack=None,
+        iced_top_form=None,
         pt=None,
         selection=None,
         editor_tab=None,
         editor_trigger_sub=None,
+        editor_players_page=None,
+        editor_ui_hidden=None,
         iced_editor_tab=None,
         iced_trigger_sub=None,
+        iced_players_page=None,
+        iced_ui_hidden=None,
+        won_subview=None,
+        won_dialog=None,
     )
     for line in text.splitlines():
         p = line.split()
@@ -397,6 +573,8 @@ def parse_ui_state(text):
                 info['form'] = int(p[1])
             elif p[:1] == ['stack'] and len(p) >= 2:
                 info['stack'] = [int(v) for v in p[1:]]
+            elif p[:1] == ['iced_top_form'] and len(p) >= 2:
+                info['iced_top_form'] = int(p[1])
             elif p[:2] == ['game', 'ms'] and len(p) >= 5 and p[3] == 'ticks':
                 info['pt'] = int(p[4])
             elif p[:1] == ['selection'] and len(p) == 3:
@@ -404,9 +582,18 @@ def parse_ui_state(text):
             elif p[:1] == ['editor'] and len(p) >= 5 and p[1] == 'tab' and p[3] == 'trigger_sub':
                 info['editor_tab'] = int(p[2])
                 info['editor_trigger_sub'] = int(p[4])
+                if len(p) >= 9 and p[5] == 'players_page' and p[7] == 'ui_hidden':
+                    info['editor_players_page'] = int(p[6])
+                    info['editor_ui_hidden'] = int(p[8])
             elif p[:1] == ['iced_editor_tab'] and len(p) >= 4 and p[2] == 'iced_trigger_sub':
                 info['iced_editor_tab'] = int(p[1])
                 info['iced_trigger_sub'] = int(p[3])
+                if len(p) >= 8 and p[4] == 'iced_players_page' and p[6] == 'iced_ui_hidden':
+                    info['iced_players_page'] = int(p[5])
+                    info['iced_ui_hidden'] = int(p[7])
+            elif p[:1] == ['wonstate'] and len(p) >= 5 and p[1] == 'subview' and p[3] == 'dialog':
+                info['won_subview'] = p[2]
+                info['won_dialog'] = p[4]
         except (IndexError, ValueError):
             pass
     return info
@@ -485,12 +672,20 @@ def milestone_state(ev_dir, name, summary_map, bmp_path=None):
     state = dict(
         form=None,
         stack=None,
+        iced_top_form=None,
         pt=None,
         selection=None,
         editor_tab=None,
         editor_trigger_sub=None,
+        editor_players_page=None,
+        editor_ui_hidden=None,
         iced_editor_tab=None,
         iced_trigger_sub=None,
+        iced_players_page=None,
+        iced_ui_hidden=None,
+        view=None,
+        won_subview=None,
+        won_dialog=None,
     )
     txt = bmp_path.with_suffix('.txt') if bmp_path is not None else (ev_dir / f'{name}.txt')
     if txt.is_file():
@@ -501,6 +696,8 @@ def milestone_state(ev_dir, name, summary_map, bmp_path=None):
             state['form'] = int(row['form'])
         if row.get('stack') is not None:
             state['stack'] = [int(v) for v in row['stack']]
+        if row.get('iced_top_form') is not None:
+            state['iced_top_form'] = int(row['iced_top_form'])
         if row.get('pt') is not None:
             state['pt'] = int(row['pt'])
         if row.get('selection') is not None:
@@ -509,10 +706,24 @@ def milestone_state(ev_dir, name, summary_map, bmp_path=None):
             state['editor_tab'] = int(row['editor_tab'])
         if row.get('editor_trigger_sub') is not None:
             state['editor_trigger_sub'] = int(row['editor_trigger_sub'])
+        if row.get('editor_players_page') is not None:
+            state['editor_players_page'] = int(row['editor_players_page'])
+        if row.get('editor_ui_hidden') is not None:
+            state['editor_ui_hidden'] = int(row['editor_ui_hidden'])
         if row.get('iced_editor_tab') is not None:
             state['iced_editor_tab'] = int(row['iced_editor_tab'])
         if row.get('iced_trigger_sub') is not None:
             state['iced_trigger_sub'] = int(row['iced_trigger_sub'])
+        if row.get('iced_players_page') is not None:
+            state['iced_players_page'] = int(row['iced_players_page'])
+        if row.get('iced_ui_hidden') is not None:
+            state['iced_ui_hidden'] = int(row['iced_ui_hidden'])
+        if row.get('view') is not None:
+            state['view'] = str(row['view'])
+        if row.get('won_subview') is not None:
+            state['won_subview'] = str(row['won_subview'])
+        if row.get('won_dialog') is not None:
+            state['won_dialog'] = str(row['won_dialog'])
     return state
 
 
@@ -561,6 +772,14 @@ def check_milestone_state(name, state_a, state_b, gameplay, exercise=None):
         if stack_a != stack_b:
             issues.append(f'stack mismatch (A={stack_a}, B={stack_b})')
 
+    exp_form = EXPECTED_TOUR_FORM.get(name)
+    if exp_form is not None and require_form:
+        if form_a != exp_form or form_b != exp_form:
+            issues.append(f'expected form {exp_form} for {name} (A={form_a}, B={form_b})')
+        iced_top_b = state_b.get('iced_top_form')
+        if iced_top_b is not None and iced_top_b != exp_form:
+            issues.append(f'iced_top_form mismatch: expected {exp_form} for {name} (B_iced={iced_top_b})')
+
     exp_ed = EXPECTED_EDITOR_STATE.get(name)
     if exp_ed is not None:
         if form_a != EDITOR_FORM or form_b != EDITOR_FORM:
@@ -580,6 +799,41 @@ def check_milestone_state(name, state_a, state_b, gameplay, exercise=None):
             iced_sub_b = state_b.get('iced_trigger_sub')
             if iced_sub_b != exp_sub:
                 issues.append(f'iced probe trigger sub-tab mismatch: expected {exp_sub} (B_iced={iced_sub_b})')
+        if 'editor_players_page' in exp_ed:
+            exp_pp = exp_ed['editor_players_page']
+            pp_a, pp_b = state_a.get('editor_players_page'), state_b.get('editor_players_page')
+            if pp_a != exp_pp or pp_b != exp_pp:
+                issues.append(f'players sub-page mismatch: expected {exp_pp} (A={pp_a}, B={pp_b})')
+            iced_pp_b = state_b.get('iced_players_page')
+            if iced_pp_b != exp_pp:
+                issues.append(f'iced probe players sub-page mismatch: expected {exp_pp} (B_iced={iced_pp_b})')
+        if 'editor_ui_hidden' in exp_ed:
+            exp_h = exp_ed['editor_ui_hidden']
+            h_a, h_b = state_a.get('editor_ui_hidden'), state_b.get('editor_ui_hidden')
+            if h_a != exp_h or h_b != exp_h:
+                issues.append(f'editor ui_hidden mismatch: expected {exp_h} (A={h_a}, B={h_b})')
+            iced_h_b = state_b.get('iced_ui_hidden')
+            if iced_h_b != exp_h:
+                issues.append(f'iced probe ui_hidden mismatch: expected {exp_h} (B_iced={iced_h_b})')
+
+    exp_view = EXPECTED_VIEWS.get(name)
+    if exp_view is not None:
+        view_a, view_b = state_a.get('view'), state_b.get('view')
+        if view_a != exp_view or view_b != exp_view:
+            issues.append(f'view mismatch: expected {exp_view} (A={view_a}, B={view_b})')
+
+    exp_won = EXPECTED_WON_INTERNET_STATE.get(name)
+    if exp_won is not None:
+        if 'won_subview' in exp_won:
+            exp_sv = exp_won['won_subview']
+            sv_a, sv_b = state_a.get('won_subview'), state_b.get('won_subview')
+            if sv_a != exp_sv or sv_b != exp_sv:
+                issues.append(f'won subview mismatch: expected {exp_sv} (A={sv_a}, B={sv_b})')
+        if 'won_dialog' in exp_won:
+            exp_dlg = exp_won['won_dialog']
+            dlg_a, dlg_b = state_a.get('won_dialog'), state_b.get('won_dialog')
+            if dlg_a != exp_dlg or dlg_b != exp_dlg:
+                issues.append(f'won dialog mismatch: expected {exp_dlg} (A={dlg_a}, B={dlg_b})')
 
     if gameplay:
         gp_ok, gp_reason = check_gameplay_state(state_a, state_b)
@@ -706,6 +960,18 @@ def check_content_assertions(images_a, images_b, tolerance):
             pct = _region_diff_pct(images_a[name], images_b[name], box_frac, tolerance)
             if pct > max_pct:
                 fail(name, f'region {label!r} diff {pct:.2f}% exceeds limit {max_pct:.2f}%')
+        # 5. ... and the limits must tell this milestone from its peers in this very run: the iced capture of each
+        # peer (another screen or tab of the same family) against this milestone's toolkit one must exceed the limit
+        # of at least one of its regions (a region can be alike on two views: the conditions and effects detail
+        # panes, which the workbench tells apart)
+        for peer in WRONG_VIEW_PEERS.get(name, ()):
+            if peer not in images_b or images_b[peer][:2] != images_a[name][:2]:
+                continue
+            wrong = [(label, _region_diff_pct(images_a[name], images_b[peer], box_frac, tolerance), max_pct)
+                     for label, box_frac, max_pct in regions]
+            if not any(pct > max_pct for _, pct, max_pct in wrong):
+                shown = ', '.join(f'{label!r} {pct:.2f}% <= {max_pct:.2f}%' for label, pct, max_pct in wrong)
+                fail(name, f'no region limit catches the wrong view {peer!r} ({shown})')
 
     return failures
 
@@ -767,7 +1033,8 @@ def parse_size(spec):
 
 def run(exercise, switches, on, data, extra, owner, size=DEFAULT_SIZE, blank=False):
     if exercise == 'won':
-        driver_cmd = [sys.executable, '-I', 'tools/harness/lan_game.py', '--lobby-only', '--timeout', '900']
+        driver_cmd = [sys.executable, '-I', 'tools/harness/lan_game.py', '--lobby-only', '--password-join',
+                      '--timeout', '900']
     else:
         driver_cmd = [sys.executable, '-I', 'tools/harness/fixture_game.py', '--exercise', exercise, '--timeout', '900']
         if exercise == 'tour' and '--seed' not in extra:

@@ -284,6 +284,21 @@ pub struct WonSkinAssets {
     pub password_icon: image::Handle,
 }
 
+impl WonSkinAssets {
+    /// Large WON background and logo pictures that must upload synchronously before frame 1
+    /// (prevents `iced_wgpu` background-upload race where `bkg_fleet.jpg` misses the first frame).
+    pub fn preload_handles(&self) -> Vec<image::Handle> {
+        vec![
+            self.main_bg.clone(),
+            self.main_bg_tile.clone(),
+            self.fleet_bg.clone(),
+            self.game_logo.clone(),
+            self.sierra_logo.clone(),
+            self.default_banner.clone(),
+        ]
+    }
+}
+
 fn find_won_file(rel: &str) -> Option<PathBuf> {
     let base = Path::new("Data/WONLobby Resources");
     let direct = base.join(rel);
@@ -362,6 +377,19 @@ fn framed_rgba(w: u32, h: u32, fill: [u8; 4], border: [u8; 4]) -> Rgba {
 }
 
 impl WonSkinAssets {
+    /// The lobby's big pictures (the backdrops, the logos, the banner), uploaded before a lobby screen's first frame
+    /// (`Overlay::preload`): iced_wgpu draws nothing for a picture until its upload is done.
+    pub fn preload_images(&self) -> Vec<image::Handle> {
+        vec![
+            self.main_bg.clone(),
+            self.main_bg_tile.clone(),
+            self.fleet_bg.clone(),
+            self.game_logo.clone(),
+            self.sierra_logo.clone(),
+            self.default_banner.clone(),
+        ]
+    }
+
     /// Deterministic synthetic assets for headless unit tests.
     #[cfg(test)]
     pub fn synthetic() -> Self {
@@ -1423,6 +1451,66 @@ impl<'a, M: 'a, R: UiRenderer + 'a> From<SunkenFrame3D> for Element<'a, M, R> {
     }
 }
 
+/// 2px etched 3D group frame (`MSEtchedFrameGroup`: outer `BORDER_SHADOW`, inner `BORDER_LIGHT` on all 4 sides).
+pub struct EtchedFrame3D {
+    pub fill: Option<Color>,
+}
+
+impl<M, R: UiRenderer> Widget<M, iced_core::Theme, R> for EtchedFrame3D {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn layout(&mut self, _tree: &mut Tree, _renderer: &R, limits: &layout::Limits) -> layout::Node {
+        layout::Node::new(limits.resolve(Length::Fill, Length::Fill, Size::ZERO))
+    }
+
+    fn draw(
+        &self,
+        _tree: &Tree,
+        renderer: &mut R,
+        _theme: &iced_core::Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+    ) {
+        let b = layout.bounds();
+        let x0 = b.x.round();
+        let y0 = b.y.round();
+        let w = b.width.round();
+        let h = b.height.round();
+        if w <= 2.0 || h <= 2.0 {
+            return;
+        }
+        let quad = |x: f32, y: f32, qw: f32, qh: f32| renderer::Quad {
+            bounds: Rectangle { x, y, width: qw, height: qh },
+            border: Border::default(),
+            shadow: Default::default(),
+            snap: false,
+        };
+        if let Some(bg) = self.fill {
+            renderer.fill_quad(quad(x0 + 1.0, y0 + 1.0, w - 2.0, h - 2.0), Background::Color(bg));
+        }
+        // Top & left etched groove: outer shadow, inner light
+        renderer.fill_quad(quad(x0, y0, w - 1.0, 1.0), Background::Color(BORDER_SHADOW));
+        renderer.fill_quad(quad(x0, y0, 1.0, h - 1.0), Background::Color(BORDER_SHADOW));
+        renderer.fill_quad(quad(x0 + 1.0, y0 + 1.0, w - 3.0, 1.0), Background::Color(BORDER_LIGHT));
+        renderer.fill_quad(quad(x0 + 1.0, y0 + 1.0, 1.0, h - 3.0), Background::Color(BORDER_LIGHT));
+        // Bottom & right etched groove: inner shadow, outer light
+        renderer.fill_quad(quad(x0 + 1.0, y0 + h - 2.0, w - 2.0, 1.0), Background::Color(BORDER_SHADOW));
+        renderer.fill_quad(quad(x0 + w - 2.0, y0 + 1.0, 1.0, h - 2.0), Background::Color(BORDER_SHADOW));
+        renderer.fill_quad(quad(x0, y0 + h - 1.0, w, 1.0), Background::Color(BORDER_LIGHT));
+        renderer.fill_quad(quad(x0 + w - 1.0, y0, 1.0, h), Background::Color(BORDER_LIGHT));
+    }
+}
+
+impl<'a, M: 'a, R: UiRenderer + 'a> From<EtchedFrame3D> for Element<'a, M, R> {
+    fn from(w: EtchedFrame3D) -> Self {
+        Element::new(w)
+    }
+}
+
 /// Places `content` at exact native pixel rectangle `[x0, y0, x1, y1]`.
 pub fn place_native<'a, M: 'a, R: UiRenderer + 'a>(
     rect: [f32; 4],
@@ -1499,6 +1587,38 @@ pub fn won_root_chrome<'a, M: Clone + 'a, R: UiRenderer + 'a>(
     )
 }
 
+/// Renders the 6-tab `InternetScreen` chrome (`Quick Play`, `Lobby`, `Game`, `Community`, `Options`, `Help`).
+#[allow(clippy::too_many_arguments)]
+pub fn won_internet_chrome_tabs<'a, M: Clone + 'a, R: UiRenderer + 'a>(
+    skin: &WonSkinAssets,
+    size: Size,
+    tab_labels: [&str; 6],
+    tab_probe_keys: [Option<&'static str>; 6],
+    tab_on_press: [Option<M>; 6],
+    active_tab: usize,
+    game_tab_enabled: bool,
+    logout_label: &str,
+    logout_probe_key: &'static str,
+    on_logout: Option<M>,
+    content_layers: Vec<Element<'a, M, R>>,
+) -> Element<'a, M, R> {
+    won_root_chrome_tabs_slice(
+        skin,
+        size,
+        &tab_labels,
+        &tab_probe_keys,
+        &tab_on_press,
+        &skin.layout.internet.internet_tab_x,
+        &skin.layout.internet.internet_tab_inactive_x,
+        active_tab,
+        game_tab_enabled,
+        logout_label,
+        logout_probe_key,
+        on_logout,
+        content_layers,
+    )
+}
+
 /// Variant of [`won_root_chrome`] that also wires optional probe keys and click handlers for each of the 5 top tabs.
 #[allow(clippy::too_many_arguments)]
 pub fn won_root_chrome_tabs<'a, M: Clone + 'a, R: UiRenderer + 'a>(
@@ -1507,6 +1627,39 @@ pub fn won_root_chrome_tabs<'a, M: Clone + 'a, R: UiRenderer + 'a>(
     tab_labels: [&str; 5],
     tab_probe_keys: [Option<&'static str>; 5],
     tab_on_press: [Option<M>; 5],
+    active_tab: usize,
+    game_tab_enabled: bool,
+    logout_label: &str,
+    logout_probe_key: &'static str,
+    on_logout: Option<M>,
+    content_layers: Vec<Element<'a, M, R>>,
+) -> Element<'a, M, R> {
+    won_root_chrome_tabs_slice(
+        skin,
+        size,
+        &tab_labels,
+        &tab_probe_keys,
+        &tab_on_press,
+        &skin.layout.root.top_tab_x,
+        &skin.layout.root.top_tab_inactive_x,
+        active_tab,
+        game_tab_enabled,
+        logout_label,
+        logout_probe_key,
+        on_logout,
+        content_layers,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn won_root_chrome_tabs_slice<'a, M: Clone + 'a, R: UiRenderer + 'a>(
+    skin: &WonSkinAssets,
+    size: Size,
+    tab_labels: &[&str],
+    tab_probe_keys: &[Option<&'static str>],
+    tab_on_press: &[Option<M>],
+    top_tab_x: &[[f32; 2]],
+    top_tab_inactive_x: &[[f32; 2]],
     active_tab: usize,
     game_tab_enabled: bool,
     logout_label: &str,
@@ -1561,16 +1714,17 @@ pub fn won_root_chrome_tabs<'a, M: Clone + 'a, R: UiRenderer + 'a>(
 
     // 3. Inactive top tabs (drawn right-to-left BEFORE TabBorder so left tab's right edge overlaps right tab's left edge)
     let tab_font_px = 18.5;
-    for idx in (0..5).rev() {
+    let tab_count = tab_labels.len();
+    for idx in (0..tab_count).rev() {
         if idx == active_tab {
             continue;
         }
         let label = tab_labels[idx];
         let disabled = idx == 2 && !game_tab_enabled;
         let rect = [
-            root.top_tab_inactive_x[idx][0],
+            top_tab_inactive_x[idx][0],
             root.top_tab_inactive_y[0],
-            root.top_tab_inactive_x[idx][1],
+            top_tab_inactive_x[idx][1],
             root.top_tab_inactive_y[1],
         ];
         if let Some(key) = tab_probe_keys[idx] {
@@ -1604,13 +1758,9 @@ pub fn won_root_chrome_tabs<'a, M: Clone + 'a, R: UiRenderer + 'a>(
     stack = stack.push(place_native(tab_frame_rect, NineSlicePanel::new(skin.tab_border.clone(), 1.0, 1.0)));
 
     // 6. Active top tab (drawn ON TOP of TabBorder)
-    if active_tab < 5 {
-        let rect = [
-            root.top_tab_x[active_tab][0],
-            root.top_tab_active_y[0],
-            root.top_tab_x[active_tab][1],
-            root.top_tab_active_y[1],
-        ];
+    if active_tab < tab_count {
+        let rect =
+            [top_tab_x[active_tab][0], root.top_tab_active_y[0], top_tab_x[active_tab][1], root.top_tab_active_y[1]];
         if let Some(key) = tab_probe_keys[active_tab] {
             let probe_rect = [rect[0] + 4.0, rect[1], rect[2] - 4.0, rect[3]];
             stack = stack.push(place_native(

@@ -1,13 +1,13 @@
-//! Rust-owned raw-pointer array trait ([`RawArray`]) still used by scenario record arrays (`scenario/elements.rs`),
+//! The array members of records ([`VecMember`]: scenario record arrays, `scenario/elements.rs`, and the area effect lists),
 //! plus safe helpers for `EEComplexUnit`'s owned `Vec` containers.
-
-use std::mem::ManuallyDrop;
-use std::ptr::null_mut;
 
 use super::unit_fields::EeUnitsComplexUnitFields;
 
 /// Borrows `count` initialized elements starting at `addr` (empty if `addr == 0` or `count == 0`).
-pub(crate) fn slice_at<'a, T>(addr: usize, count: usize) -> &'a [T] {
+///
+/// # Safety
+/// `addr` is 0 or the exposed address of `count` initialized `T`s that stay live and unwritten for `'a`.
+pub(crate) unsafe fn slice_at<'a, T>(addr: usize, count: usize) -> &'a [T] {
     if addr == 0 || count == 0 {
         return &[];
     }
@@ -16,7 +16,11 @@ pub(crate) fn slice_at<'a, T>(addr: usize, count: usize) -> &'a [T] {
 }
 
 /// Mutably borrows `count` initialized elements starting at `addr` (empty if `addr == 0` or `count == 0`).
-pub(crate) fn slice_at_mut<'a, T>(addr: usize, count: usize) -> &'a mut [T] {
+///
+/// # Safety
+/// `addr` is 0 or the exposed address of `count` initialized `T`s that stay live for `'a` and are reached through
+/// no other reference meanwhile.
+pub(crate) unsafe fn slice_at_mut<'a, T>(addr: usize, count: usize) -> &'a mut [T] {
     if addr == 0 || count == 0 {
         return &mut [];
     }
@@ -25,19 +29,30 @@ pub(crate) fn slice_at_mut<'a, T>(addr: usize, count: usize) -> &'a mut [T] {
 }
 
 /// Borrows a single initialized `T` at non-zero `addr`.
+///
+/// # Safety
+/// As [`slice_at`] for one `T`; `addr` is not 0.
 #[inline]
-pub(crate) fn ref_at<'a, T>(addr: usize) -> &'a T {
-    &slice_at::<T>(addr, 1)[0]
+pub(crate) unsafe fn ref_at<'a, T>(addr: usize) -> &'a T {
+    // SAFETY: the caller's contract
+    &(unsafe { slice_at::<T>(addr, 1) })[0]
 }
 
 /// Mutably borrows a single initialized `T` at non-zero `addr`.
+///
+/// # Safety
+/// As [`slice_at_mut`] for one `T`; `addr` is not 0.
 #[inline]
-pub(crate) fn mut_at<'a, T>(addr: usize) -> &'a mut T {
-    &mut slice_at_mut::<T>(addr, 1)[0]
+pub(crate) unsafe fn mut_at<'a, T>(addr: usize) -> &'a mut T {
+    // SAFETY: the caller's contract
+    &mut (unsafe { slice_at_mut::<T>(addr, 1) })[0]
 }
 
 /// Copies the bytes of a NUL-terminated C string at `addr` (empty if `addr == 0`).
-pub(crate) fn cstr_bytes_at(addr: usize) -> Vec<u8> {
+///
+/// # Safety
+/// `addr` is 0 or the exposed address of a live NUL-terminated C string.
+pub(crate) unsafe fn cstr_bytes_at(addr: usize) -> Vec<u8> {
     if addr == 0 {
         return Vec::new();
     }
@@ -45,46 +60,31 @@ pub(crate) fn cstr_bytes_at(addr: usize) -> Vec<u8> {
     unsafe { std::ffi::CStr::from_ptr(std::ptr::with_exposed_provenance(addr)) }.to_bytes().to_vec()
 }
 
-/// An array member's parts.
-pub trait RawArray {
+/// An array member of a record: a `Vec` the record owns (were raw `Vec` parts until the census-laundering fix).
+pub trait VecMember {
     type T;
-    fn parts(&mut self) -> (&mut *mut Self::T, &mut usize, &mut usize);
-    fn data(&self) -> (*mut Self::T, usize);
+    fn vec(&self) -> &Vec<Self::T>;
+    fn vec_mut(&mut self) -> &mut Vec<Self::T>;
 
     /// The elements.
     fn as_slice(&self) -> &[Self::T] {
-        let (data, count) = self.data();
-        slice_at(data as usize, count)
+        self.vec()
     }
     /// The elements, writable.
     fn as_mut_slice(&mut self) -> &mut [Self::T] {
-        let (data, count) = self.data();
-        slice_at_mut(data as usize, count)
+        self.vec_mut()
     }
     fn len(&self) -> usize {
-        self.data().1
+        self.vec().len()
     }
     fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.vec().is_empty()
     }
     /// `f` on the array as a `Vec` (the record reads empty meanwhile; its storage kept or handed back).
     fn with<R>(&mut self, f: impl FnOnce(&mut Vec<Self::T>) -> R) -> R {
-        let (data, count, capacity) = self.parts();
-        let mut v = if data.is_null() || *capacity == 0 {
-            Vec::new()
-        } else {
-            // SAFETY: the parts of a Vec this module made (or zeroed: handled above)
-            unsafe { Vec::from_raw_parts(*data, *count, *capacity) }
-        };
-        *data = null_mut();
-        *count = 0;
-        *capacity = 0;
+        let mut v = std::mem::take(self.vec_mut());
         let r = f(&mut v);
-        let mut v = ManuallyDrop::new(v);
-        let (data, count, capacity) = self.parts();
-        *capacity = v.capacity();
-        *count = v.len();
-        *data = if *capacity == 0 { null_mut() } else { v.as_mut_ptr() };
+        *self.vec_mut() = v;
         r
     }
     fn push(&mut self, value: Self::T) {
@@ -111,17 +111,26 @@ pub trait RawArray {
             v.extend_from_slice(other);
         });
     }
-    /// The storage freed, the array zeroed.
+    /// The storage freed, the array emptied.
     fn free(&mut self) {
         self.with(|v| *v = Vec::new());
     }
-    /// The parts zeroed without freeing (the constructor's: the member is not yet initialized).
-    fn init(&mut self) {
-        let (data, count, capacity) = self.parts();
-        *data = null_mut();
-        *count = 0;
-        *capacity = 0;
-    }
+}
+
+/// [`VecMember`] for a record type whose `items` field is its `Vec`.
+#[macro_export]
+macro_rules! vec_member {
+    ($t:ty, $item:ty) => {
+        impl $crate::world::unit_arrays::VecMember for $t {
+            type T = $item;
+            fn vec(&self) -> &Vec<$item> {
+                &self.items
+            }
+            fn vec_mut(&mut self) -> &mut Vec<$item> {
+                &mut self.items
+            }
+        }
+    };
 }
 
 /// Clears all owned `Vec` containers on `EEComplexUnit`.

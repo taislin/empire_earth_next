@@ -16,7 +16,7 @@
 #![allow(clippy::unnecessary_cast)]
 
 use ee_base::math::types::{Ge3DLine, GeVector};
-use ee_sim::world::{UnitView, WorldRead, WorldView};
+use ee_sim::world::{UnitView, WorldView};
 
 use crate::gfx::effect_manager::EeGfxEffectEntry;
 use crate::gfx::effect_obj::{self as obj};
@@ -120,8 +120,8 @@ const SWEEP: &[Case] = &[
 ];
 
 /// A swept unit: on the map, alive, with stats (and a tile node), its complex unit placed.
-fn placed(u: &UnitView<'_>) -> bool {
-    let Some(c) = u.complex_unit() else { return false };
+fn placed(world: &ee_sim::World, u: &UnitView<'_>) -> bool {
+    let Some(c) = u.complex_unit_in(world) else { return false };
     u.hit_points() > 0 && u.stats().is_some() && c.has_tile_node() && c.tile_xy().0 != -10000
 }
 
@@ -138,42 +138,45 @@ pub unsafe fn ee_gfx_effects_sweep(m: *mut EeGfxEffectManager) {
     (w.capture)(EeGfxCaptureOp::Only, 0, tags.as_ptr() as *const u8, 3);
     (w.capture)(EeGfxCaptureOp::Exclusive, 1, std::ptr::null(), 0);
     let graphic = obj::world().unit_graphic;
-    // SAFETY: the game's world, held by the caller
-    let (units, armed) = {
-        let t = WorldRead::begin();
-        let world = WorldView::global(&t).expect("the world");
+    let (units, candidates) = ee_sim::world::game_hooks::with_world(|sim_world| {
+        let world = WorldView::from_world(sim_world).expect("the world");
         let mut units = [0u64; 2];
         let players = world.num_players();
         let mut p = 1;
         while (p as u64) < players && units[1] == 0 {
-            let newest = world.player(p).map_or(0, |pl| pl.units().filter(placed).last().map_or(0, |u| u.handle()));
+            let newest = world.player_in(sim_world, p).map_or(0, |pl| {
+                pl.units_in(sim_world).filter(|u| placed(sim_world, u)).last().map_or(0, |u| u.handle())
+            });
             if newest != 0 {
                 units[if units[0] == 0 { 0 } else { 1 }] = newest;
             }
             p += 1;
         }
-        let mut armed = 0u64;
+        let mut candidates = Vec::new();
         for p in 1..players as usize {
-            let Some(pl) = world.player(p) else { continue };
-            for u in pl.units() {
-                if !placed(&u) {
+            let Some(pl) = world.player_in(sim_world, p) else { continue };
+            for u in pl.units_in(sim_world) {
+                if !placed(sim_world, &u) {
                     continue;
                 }
-                let model = graphic(std::ptr::null_mut(), u.handle());
-                if model == 0 {
-                    continue;
-                }
-                let c = u.complex_unit().expect("a placed unit's complex unit");
-                if let Some(list) = Gobj(model as usize).weapon_tags(effect_reads::animation(&c)) {
-                    let weapon = c.complex_fields().mWeaponTagPoint;
-                    if (weapon as usize) < list.len() {
-                        armed = u.handle();
-                    }
-                }
+                let c = u.complex_unit_in(sim_world).expect("a placed unit's complex unit");
+                candidates.push((u.handle(), effect_reads::animation(&c), c.complex_fields().mWeaponTagPoint));
             }
         }
-        (units, armed)
-    };
+        (units, candidates)
+    });
+    let mut armed = 0u64;
+    for (handle, anim, weapon) in candidates {
+        let model = graphic(std::ptr::null_mut(), handle);
+        if model == 0 {
+            continue;
+        }
+        if let Some(list) = Gobj(model as usize).weapon_tags(anim) {
+            if (weapon as usize) < list.len() {
+                armed = handle;
+            }
+        }
+    }
     if units[0] != 0 {
         let first = units[0];
         let b = if units[1] != 0 { units[1] } else { first };
@@ -210,14 +213,16 @@ pub unsafe fn ee_gfx_effects_sweep(m: *mut EeGfxEffectManager) {
 /// One case's creation, steps, save, copy, destruction and record.
 unsafe fn sweep_case(m: *mut EeGfxEffectManager, kind: i32, entry: Entry, g: u64, row: u32, a: u64, b: u64) {
     let w = mgr::mworld();
-    // SAFETY: the game's world; the units are placed
-    let (at, to, location) = {
-        let t = WorldRead::begin();
-        let ua = UnitView::of(&t, a).expect("unit A");
-        let ub = UnitView::of(&t, b).expect("unit B");
-        let c = ua.complex_unit().expect("A's complex unit");
-        (effect_reads::unit_position(&ua), effect_reads::unit_position(&ub), effect_reads::physical(&c).location)
-    };
+    let (at, to, location) = ee_sim::world::game_hooks::with_world(|sim_world| {
+        let ua = UnitView::from_world_handle(sim_world, a).expect("unit A");
+        let ub = UnitView::from_world_handle(sim_world, b).expect("unit B");
+        let c = ua.complex_unit_in(sim_world).expect("A's complex unit");
+        (
+            effect_reads::unit_position_in(sim_world, &ua),
+            effect_reads::unit_position_in(sim_world, &ub),
+            effect_reads::physical(&c).location,
+        )
+    });
     let mut handle = 0u32;
     let own_kind = GraphicEffect(g as usize).fields().mKind;
     GraphicEffect(g as usize).set_kind(kind as _);

@@ -8,7 +8,6 @@
 use crate::scenario::ca_compose::{
     EE_SCENARIO_WK_EFFECT_ADD, EE_SCENARIO_WK_EFFECT_FIELDS, EE_SCENARIO_WK_EFFECT_FREE, EE_SCENARIO_WK_EFFECT_NEW,
 };
-use crate::scenario::fields::EeScenarioEffectFields;
 use crate::scenario::host::*;
 use crate::scenario::player::EE_SCENARIO_WRITE_PENDING_POPULATION;
 use crate::scenario::tokens::{
@@ -176,12 +175,14 @@ pub fn compose_write(w: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, b: i64, c
     let mut x = |op: u32, a0: i64| w(op, [a0, 0, 0, 0, 0, 0]);
     let effect = x(EE_SCENARIO_WK_EFFECT_NEW, 0);
     x(EE_SCENARIO_RX_EFFECT_COPY, effect);
-    let e = crate::scenario::elements::of_handle::<EeScenarioEffectFields>(
-        x(EE_SCENARIO_WK_EFFECT_FIELDS, effect) as usize
-    );
-    e.mPlayer = b as u32;
-    e.mPlayerAttributeMode = 0;
-    e.mPlayerAttributeAmount = c as u32;
+    let eid = crate::ids::ScenarioElementId::from_raw(x(EE_SCENARIO_WK_EFFECT_FIELDS, effect) as u64)
+        .expect("live effect id");
+    crate::scenario::store::with_effect_mut(eid, |ef| {
+        let e = &mut ef.mFields;
+        e.mPlayer = b as u32;
+        e.mPlayerAttributeMode = 0;
+        e.mPlayerAttributeAmount = c as u32;
+    });
     x(EE_SCENARIO_WK_EFFECT_ADD, effect);
     x(EE_SCENARIO_WK_EFFECT_FREE, effect);
     true
@@ -309,14 +310,15 @@ mod tests {
 
     #[test]
     fn pending_population_copies_the_effect() {
-        let mut e = EeScenarioEffectFields { mPlayerAttributeMode: 3, ..Default::default() };
-        let ep = core::ptr::from_mut(&mut e) as usize as i64;
+        let eid = crate::scenario::store::new_element(crate::scenario::lists::EE_SCENARIO_LIST_EFFECTS).unwrap();
+        crate::scenario::store::with_effect_mut(eid, |ef| ef.mFields.mPlayerAttributeMode = 3);
+        let ep = eid.to_raw() as i64;
         let mut ops = Vec::new();
         let done = {
             let mut w = |op: u32, v: [i64; 6]| -> i64 {
                 ops.push((op, v[0]));
                 match op {
-                    EE_SCENARIO_WK_EFFECT_NEW => 40,
+                    EE_SCENARIO_WK_EFFECT_NEW => ep,
                     EE_SCENARIO_WK_EFFECT_FIELDS => ep,
                     _ => 0,
                 }
@@ -325,6 +327,8 @@ mod tests {
             compose_write(&mut w, EE_SCENARIO_WRITE_PENDING_POPULATION, 2, 150)
         };
         assert!(done);
+        let e = crate::scenario::store::with_effect(eid, |ef| ef.mFields).unwrap();
+        crate::scenario::store::remove_element(eid);
         assert_eq!((e.mPlayer, e.mPlayerAttributeMode, e.mPlayerAttributeAmount), (2, 0, 150));
         let order: Vec<u32> = ops.iter().map(|o| o.0).collect();
         assert_eq!(

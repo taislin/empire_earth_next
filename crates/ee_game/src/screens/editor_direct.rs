@@ -16,7 +16,6 @@
 
 use core::ffi::c_void;
 
-use ee_sim::scenario::elements::EESMEffect;
 use ee_ui::buttonobj::EeUiButtonCall;
 use ee_ui::comboobj::EeUiComboCall;
 use ee_ui::controlobj::EeUiControlCall;
@@ -292,16 +291,12 @@ pub unsafe fn seet(condition: bool, op: u32, p: [usize; 3], i: &mut [i32; 4], f:
             unsafe { (*crate::gamecpp::records::uc_fields(c)).mNameStringID as i32 }
         }
         // the effect's objects (the effect screen's only: its record's list)
-        EE_SCREENS_SEET_OP_OBJECT_COUNT if !condition => {
-            // SAFETY: p1 is the live effect
-            ee_sim::scenario::elements::of_handle::<EESMEffect>(p[1]).mObjects.mCount as i32
-        }
-        EE_SCREENS_SEET_OP_OBJECT if !condition => {
-            // SAFETY: p1 is the live effect; i2 indexes its objects
-            unsafe {
-                *ee_sim::scenario::elements::of_handle::<EESMEffect>(p[1]).mObjects.mData.add(i[2] as usize) as i32
-            }
-        }
+        EE_SCREENS_SEET_OP_OBJECT_COUNT if !condition => ee_sim::ids::ScenarioElementId::from_raw(p[1] as u64)
+            .and_then(|id| ee_sim::scenario::store::with_effect(id, |e| e.mObjects.items.len() as i32))
+            .unwrap_or(0),
+        EE_SCREENS_SEET_OP_OBJECT if !condition => ee_sim::ids::ScenarioElementId::from_raw(p[1] as u64)
+            .and_then(|id| ee_sim::scenario::store::with_effect(id, |e| e.mObjects.items[i[2] as usize] as i32))
+            .unwrap_or(0),
         EE_SCREENS_SEET_OP_DISPLAY => {
             direct::control_virtual(at(), EeUiOp::SetDisplayMode, i[2] as u32 as isize, 0, &mut [0.0; 4]);
             0
@@ -835,14 +830,11 @@ pub fn sets(op: u32, p: [usize; 3], i: &[i32; 4]) -> Option<i32> {
     use crate::screens::editor_tscreen::*;
     let c = p[0] as Cpp;
     Some(match op {
-        EE_SCREENS_SETS_OP_DEBUG_IDS => {
-            use ee_sim::scenario::entry::{element_record, EE_SCENARIO_EN_MANAGER_FIELDS};
-            let m = crate::gamecpp::records::g_fields().mScenarioManager as u64;
-            let f = element_record(EE_SCENARIO_EN_MANAGER_FIELDS, m) as usize
-                as *const ee_sim::scenario::manager::EeScenarioManagerFields;
-            // SAFETY: the world's live scenario manager's record
-            unsafe { (*f).mShowDebugIDs as i32 }
-        }
+        EE_SCREENS_SETS_OP_DEBUG_IDS => ee_sim::ids::ScenarioManagerId::from_raw(
+            crate::gamecpp::records::g_fields().mScenarioManager as usize as u64,
+        )
+        .and_then(|mid| ee_sim::scenario::store::with_manager(mid, |mgr| mgr.fields.mShowDebugIDs as i32))
+        .unwrap_or(0),
         EE_SCREENS_SETS_OP_LIST_SELECTION => match direct::list_op(c, EeUiOp::ListSelection, 0, 0, 0) {
             Some((0, f)) => f[0].to_bits() as i32,
             _ => -1,

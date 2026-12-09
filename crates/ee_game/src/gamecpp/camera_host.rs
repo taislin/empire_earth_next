@@ -65,15 +65,8 @@ pub fn ee_gamecpp_camera_unit_point(unit: *mut c_void, out: *mut c_void) {
 fn set_world_camera(view: &ee_base::math::types::GeTransformation) {
     let w = crate::gamecpp::records::g_rts();
     let manager = crate::gamecpp::records::g_fields().mScenarioManager as P;
-    if manager != 0 {
-        use ee_sim::scenario::entry::{element_record, EE_SCENARIO_EN_MANAGER_FIELDS};
-        use ee_sim::scenario::manager::EeScenarioManagerFields;
-        if super::records::at_head_mut::<EeScenarioManagerFields>(
-            element_record(EE_SCENARIO_EN_MANAGER_FIELDS, manager as _) as usize,
-            0,
-        )
-        .mIsMovingCamera
-        {
+    if let Some(mid) = ee_sim::ids::ScenarioManagerId::from_raw(manager as u64) {
+        if ee_sim::scenario::store::with_manager(mid, |mgr| mgr.fields.mIsMovingCamera).unwrap_or(false) {
             return;
         }
     }

@@ -56,13 +56,15 @@ pub fn ee_units_statistics_file(
         r
     } else if save {
         crate::units::player_stats::save(
-            crate::world::unit_arrays::ref_at(s.mStats.as_ptr() as usize),
+            // SAFETY: a live record (host contract, unverified: census-laundering.md)
+            unsafe { crate::world::unit_arrays::ref_at(s.mStats.as_ptr() as usize) },
             s.mEndTime,
             |op, io| file_primitive(file, op, 0, io),
         )
     } else {
         crate::units::player_stats::load(
-            crate::world::unit_arrays::mut_at(s.mStats.as_ptr() as usize),
+            // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+            unsafe { crate::world::unit_arrays::mut_at(s.mStats.as_ptr() as usize) },
             &mut s.mEndTime,
             |op, io| file_primitive(file, op, 0, io),
         )

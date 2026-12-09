@@ -66,17 +66,8 @@ mod live {
             }),
             EE_SCREENS_SEETX_TECHS_NODE_IDS => {
                 // `gTechTree.GetNodeIDs` appended
-                let tree = crate::tech_tree::objects::global_tree() as *mut core::ffi::c_void;
-                // SAFETY: the database tree; the count, then the ids into the grown list
-                unsafe {
-                    use crate::tech_tree::host::ee_gamecpp_tech_node_ids as ids;
-                    let more = ids(tree, true, 0, core::ptr::null_mut(), 0);
-                    with(&TECHS, |v| {
-                        let n = v.len();
-                        v.resize(n + more, 0);
-                        ids(tree, true, 0, v.as_mut_ptr().add(n), more);
-                    });
-                }
+                let more = crate::tech_tree::host::node_ids(crate::tech_tree::objects::global_tree());
+                with(&TECHS, |v| v.extend(more));
                 0
             }
             EE_SCREENS_SEETX_TECHS_PUSH => with(&TECHS, |v| {

@@ -172,6 +172,9 @@ pub(super) fn run(call: &mut EeFixtureCall, sink: &mut EeFixtureSink) -> Option<
                         c.i[2] = selection(S::ComboSelection, combo);
                         let box_ = sim_go(S::ComboList, combo, &[]) as u64;
                         c.i[3] = if box_ != 0 { sim_go(S::ListLineCount, box_, &[]) } else { 0 };
+                        c.i[4] = i64::from(ee_ui::direct::combo_list_open(core::ptr::with_exposed_provenance_mut(
+                            combo as usize,
+                        )));
                         lines(box_, sink);
                         1
                     } else if check != 0 {
@@ -580,7 +583,9 @@ pub(super) fn run(call: &mut EeFixtureCall, sink: &mut EeFixtureSink) -> Option<
             Op::FxUnitPatrolGroup => {
                 gc::records::cx(c.h as usize).mPatrolGroup.map_or(0, ee_sim::ids::PatrolGroupId::to_raw) as i64
             }
-            Op::FxTownPatrolGroup => gc::records::town(c.h as usize).mPatrolGroup as i64,
+            Op::FxTownPatrolGroup => {
+                gc::records::town(c.h as usize).mPatrolGroup.map_or(0, ee_sim::ids::PatrolGroupId::to_raw) as i64
+            }
             Op::FxPhysicsValue => {
                 let physics = gc::globals::get!(gPhysics) as usize;
                 let r = crate::physics::rec(physics);

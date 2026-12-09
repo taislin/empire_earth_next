@@ -40,17 +40,23 @@ pub struct Record {
 
 impl Record {
     fn level(self, i: usize) -> i32 {
-        *crate::world::view::Record::<i32>::at_offset(self.levels as usize, (i * std::mem::size_of::<i32>()) as u64)
-            .get()
+        // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
+        *unsafe {
+            crate::world::view::Record::<i32>::at_offset(self.levels as usize, (i * std::mem::size_of::<i32>()) as u64)
+        }
+        .get()
     }
     fn set_level(self, i: usize, v: i32) {
-        crate::world::unit_arrays::slice_at_mut::<i32>(self.levels as usize, LEVELS)[i] = v;
+        // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+        (unsafe { crate::world::unit_arrays::slice_at_mut::<i32>(self.levels as usize, LEVELS) })[i] = v;
     }
     fn get_total(self) -> i32 {
-        *crate::world::view::Record::<i32>::at_offset(self.total as usize, 0).get()
+        // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
+        *unsafe { crate::world::view::Record::<i32>::at_offset(self.total as usize, 0) }.get()
     }
     fn set_total(self, v: i32) {
-        *crate::world::unit_arrays::mut_at::<i32>(self.total as usize) = v;
+        // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+        *unsafe { crate::world::unit_arrays::mut_at::<i32>(self.total as usize) } = v;
     }
 }
 

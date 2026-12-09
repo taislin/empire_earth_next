@@ -15,7 +15,8 @@ use crate::world::unit_class_fields::EeUnitsUnitClassFields;
 
 /// The record at `object + offset`.
 fn rec<'a, T>(object: usize, offset: u64) -> &'a mut T {
-    crate::world::unit_arrays::mut_at(object + offset as usize)
+    // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+    unsafe { crate::world::unit_arrays::mut_at(object + offset as usize) }
 }
 
 /// A unit class's record (`c` a `UnitClass` handle).

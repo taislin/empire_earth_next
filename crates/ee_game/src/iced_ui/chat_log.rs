@@ -7,7 +7,8 @@ use iced_core::{Border, Color, Length, Rectangle, Size};
 use iced_widget::{container, scrollable, Space, Stack};
 
 use super::theme::{self, DESIGN};
-use super::toolkit_text::{self, Align, ControlFont, Face, FontCache, FontScale, TextLayout};
+use super::toolkit_text::{self, Align, FontCache, TextLayout};
+use super::ui_db::{ScreenFonts, UiDb};
 use crate::screens::chat::{
     ChatHost, EE_SCREENS_CL_CLOSE, EE_SCREENS_GAME_CL_COUNT, EE_SCREENS_TEXT_CL_NAME, EE_SCREENS_TEXT_CL_PLAYER,
     EE_SCREENS_TEXT_CL_TEXT,
@@ -76,17 +77,19 @@ impl Texts {
 #[derive(Clone)]
 pub struct Assets {
     panel: PanelSkin,
+    /// The controls' fonts (their `dbuicontrols` records).
+    fonts: ScreenFonts,
 }
 
 impl Assets {
     #[cfg(test)]
     pub(crate) fn synthetic() -> Assets {
-        Assets { panel: theme::synthetic_panel_skin() }
+        Assets { panel: theme::synthetic_panel_skin(), fonts: fonts(&UiDb::repo()).expect("form 29's fonts") }
     }
 
-    pub fn load() -> Result<Assets, String> {
+    pub fn load(db: &UiDb) -> Result<Assets, String> {
         let panel = theme::load_panel_skin()?;
-        Ok(Assets { panel })
+        Ok(Assets { panel, fonts: fonts(db)? })
     }
 }
 
@@ -101,9 +104,18 @@ pub struct ChatLogDialog {
 /// The dialog's fonts (`dbuicontrols.csv` form 29): the title `tahoma_16_bold` and the close button
 /// `tahoma_12_bold` scaled to the control; the log `tahoma_12` at the table's size, a multi-line label with a
 /// 1 px border.
-const TITLE_FONT: ControlFont = ControlFont::tahoma(16, true, FontScale::Control);
-const CLOSE_FONT: ControlFont = ControlFont::tahoma(12, true, FontScale::Control);
-const LOG_PX: u32 = 12;
+/// The form (`dbuiforms`).
+pub const FORM_CHAT_LOG: u32 = 29;
+
+/// The dialog's text controls (`dbuicontrols` form 29): the title, the log and the close button.
+const CTL_TITLE: u32 = 0;
+const CTL_LOG: u32 = 1;
+const CTL_CLOSE: u32 = 2;
+
+/// The fonts of the dialog's text controls, from their `dbuicontrols` records.
+fn fonts(db: &UiDb) -> Result<ScreenFonts, String> {
+    db.screen_fonts(&[(FORM_CHAT_LOG, &[CTL_TITLE, CTL_LOG, CTL_CLOSE])])
+}
 const LOG_BORDER: f32 = 1.0;
 
 /// A placed text as an element (nothing when there is no text).
@@ -119,6 +131,12 @@ pub(crate) fn close_button_rect(size: Size) -> Rectangle {
 }
 
 impl ChatLogDialog {
+    /// The scale the screen is drawn at (the frame's physical pixels per logical one): its text's drop shadow
+    /// depends on it.
+    pub fn set_render_scale(&mut self, scale: f32) {
+        self.fonts.set_render_scale(scale);
+    }
+
     pub fn new(assets: Assets, texts: Texts) -> ChatLogDialog {
         ChatLogDialog { assets, texts, fonts: FontCache::default() }
     }
@@ -157,34 +175,45 @@ impl ChatLogDialog {
 
         // Title label (`chat_log_text_label`, control 0: `tahoma_16_bold`)
         let tr = theme::scale_frac_rect(TITLE_RECT, size);
-        let tk = TextLayout { fonts: &self.fonts, window_height: size.height, designed_height: 600.0 };
-        let title = placed(tk.label(&self.texts.title, tr, TITLE_FONT, 0.0, Align::Center, false, Color::WHITE));
+        let fonts = &self.assets.fonts;
+        let designed_height = fonts.designed_height(FORM_CHAT_LOG);
+        let tk = TextLayout { fonts: &self.fonts, window_height: size.height, designed_height };
+        let title = placed(tk.label(
+            &self.texts.title,
+            tr,
+            fonts.of(FORM_CHAT_LOG, CTL_TITLE),
+            0.0,
+            Align::Center,
+            false,
+            Color::WHITE,
+        ));
         layers.push(theme::place(title, tr.x, tr.y, Length::Fixed(tr.width), Length::Fixed(tr.height)));
 
         // Scrollable message box (`chat_log_text_box`, control 1: `bgOp=0.4`, `border=1`, centered empty state)
         let lr = theme::scale_frac_rect(LOG_BOX_RECT, size);
         let inner = Rectangle { width: lr.width - 2.0 * LOG_BORDER, height: lr.height - 2.0 * LOG_BORDER, ..lr };
-        let log_content: Element<'_, Message, R> = match self.fonts.get(Face::Sans, LOG_PX, false) {
-            Some(font) if self.texts.lines.is_empty() && !self.texts.empty_message.is_empty() => {
-                // `screens::chat::open_log` centers `[No chat messages]` horizontally (`EE_SCREENS_OP_CL_CENTER`).
-                let inset = 1.0;
-                let text_w = font.measure(&self.texts.empty_message) as f32;
-                let avail_w = (inner.width - 1.0 - 2.0 * inset).max(0.0);
-                let x = (inset + (avail_w - text_w) * 0.5).floor();
-                let mut glyphs = Vec::new();
-                font.place(&self.texts.empty_message, x, inset + font.ascent() as f32, &mut glyphs);
-                font.text(glyphs, Color::WHITE).width(Length::Fill).height(Length::Fill).into()
-            }
-            Some(font) if !self.texts.lines.is_empty() => {
-                let body = self.texts.lines.join("\n");
-                let (glyphs, height) = toolkit_text::multi_line_label(&font, &body, inner, 0.0, false);
-                scrollable(font.text(glyphs, Color::WHITE).width(Length::Fill).height(Length::Fixed(height)))
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .into()
-            }
-            _ => Space::new().into(),
-        };
+        let log_content: Element<'_, Message, R> =
+            match self.fonts.control(fonts.of(FORM_CHAT_LOG, CTL_LOG), lr, LOG_BORDER, size.height, designed_height) {
+                Some(font) if self.texts.lines.is_empty() && !self.texts.empty_message.is_empty() => {
+                    // `screens::chat::open_log` centers `[No chat messages]` horizontally (`EE_SCREENS_OP_CL_CENTER`).
+                    let inset = 1.0;
+                    let text_w = font.measure(&self.texts.empty_message) as f32;
+                    let avail_w = (inner.width - 1.0 - 2.0 * inset).max(0.0);
+                    let x = (inset + (avail_w - text_w) * 0.5).floor();
+                    let mut glyphs = Vec::new();
+                    font.place(&self.texts.empty_message, x, inset + font.ascent() as f32, &mut glyphs);
+                    font.text(glyphs, Color::WHITE).width(Length::Fill).height(Length::Fill).into()
+                }
+                Some(font) if !self.texts.lines.is_empty() => {
+                    let body = self.texts.lines.join("\n");
+                    let (glyphs, height) = toolkit_text::multi_line_label(&font, &body, inner, 0.0, false);
+                    scrollable(font.text(glyphs, Color::WHITE).width(Length::Fill).height(Length::Fixed(height)))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .into()
+                }
+                _ => Space::new().into(),
+            };
         let log_box = theme::bevel_frame(
             container(log_content)
                 .width(Length::Fill)
@@ -206,7 +235,7 @@ impl ChatLogDialog {
         close_skin.font = theme::sans(iced_core::font::Weight::Bold);
         close_skin.border_color = Color::from_rgba(0.5, 0.5, 0.5, 0.4);
         let close_btn = FlatButton::new(close_skin, "close", self.texts.close_label.clone())
-            .placed_label(tk.button(&self.texts.close_label, cr, CLOSE_FONT, 1.0, Color::WHITE))
+            .placed_label(tk.button(&self.texts.close_label, cr, fonts.of(FORM_CHAT_LOG, CTL_CLOSE), 1.0, Color::WHITE))
             .on_press(Message::Close);
         layers.push(theme::place(close_btn, cr.x, cr.y, Length::Fixed(cr.width), Length::Fixed(cr.height)));
 

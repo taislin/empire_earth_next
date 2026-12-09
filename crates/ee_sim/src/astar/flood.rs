@@ -15,7 +15,6 @@ use crate::astar::machine::{self, Host, MachineState};
 use crate::astar::path_search::capture_storage;
 use crate::astar::search_note::*;
 use crate::astar::storage::{AStarRect, GridKind, List, Storage, StorageKind};
-use std::ptr;
 
 /// Which goal a fill has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,7 +33,7 @@ pub enum EeAStarFloodKind {
 
 /// The goal's members the pass reads and writes between fills: the next ids, and each kind's fill state (the one of
 /// the fill's kind is used).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone)]
 pub struct EeAStarFloodState {
     /// `mNextID` (continent, hill, sub sector), `mNextPathAreaID`, `mNextIndex` (choke point): 1 at the start
     pub next_id: i32,
@@ -57,7 +56,7 @@ impl EeAStarFloodState {
             choke: EeAStarChokeFill::default(),
             path_area: EeAStarPathAreaFill { owner_id: -1, next_forest_id: 1, check_corners: -1, ..Default::default() },
             sector: EeAStarPathSectorFill {
-                path_area_storage: ptr::null(),
+                path_area_storage: None,
                 classify_tiles: false,
                 tile_count: 0,
                 tile_bounds: AStarRect::default(),
@@ -716,7 +715,7 @@ pub(crate) mod test_view {
     pub(crate) fn no_area(_: &EeAStarWorldView, _: u16) -> EeAStarPathAreaInfo {
         unreachable!()
     }
-    pub(crate) fn no_stored(_: &EeAStarWorldView, _: *const c_void, _: i32, _: i32) -> u16 {
+    pub(crate) fn no_stored(_: &EeAStarWorldView, _: Option<&super::EeAStarFlood>, _: i32, _: i32) -> u16 {
         unreachable!()
     }
     pub(crate) fn no_blocker(_: &EeAStarWorldView, _: i32, _: i32) -> EeAStarBlocker {

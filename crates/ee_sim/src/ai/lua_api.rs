@@ -166,11 +166,6 @@ impl<'a> LuaCtx<'a> {
     }
 
     lua_methods! {
-        fn alloc_userdata() -> *mut c_void => |l| {
-            let mut ud = std::ptr::null_mut();
-            lua_getallocf(l, &mut ud);
-            ud
-        };
         fn set_hook(func: Option<lua_Hook>, mask: i32, count: i32) => |l| lua_sethook(l, func, mask, count);
         fn abs_index(idx: i32) -> i32 => |l| lua_absindex(l, idx);
         fn get_top() -> i32 => |l| lua_gettop(l);
@@ -208,7 +203,6 @@ impl<'a> LuaCtx<'a> {
                 Some(CStr::from_ptr(p))
             }
         };
-        fn to_userdata(idx: i32) -> *mut c_void => |l| lua_touserdata(l, idx);
         fn raw_len(idx: i32) -> u64 => |l| lua_rawlen(l, idx);
         fn to_pointer(idx: i32) -> *const c_void => |l| lua_topointer(l, idx);
         fn upvalue_userdata(n: i32) -> *mut c_void => |l| lua_touserdata(l, lua_upvalueindex(n));

@@ -430,7 +430,8 @@ fn hdr_strings(header: P) -> [*mut EeUStringObj; 4] {
 /// `new EEPSaveGameHeader`: the members made in order (the strings, the options, the media strings), then the
 /// constructor's body ([`hdr_init`]).
 pub fn ee_gamecpp_hdr_new() -> *mut c_void {
-    let header = Box::into_raw(Box::new(super::mem_zeroed::<HeaderM>())) as P;
+    // SAFETY: the record is plain data, valid all-zero (no Vec, Box or reference)
+    let header = Box::into_raw(Box::new(unsafe { super::mem_zeroed::<HeaderM>() })) as P;
     for s in hdr_strings(header) {
         *super::records::ref_mut(s) = EeUStringObj::new();
     }
@@ -584,7 +585,7 @@ fn load_header(header: P, file: Pf) -> i64 {
 fn media_io(header: P, file: Pf, save: bool) -> i64 {
     #[cfg(not(test))]
     return ee_sim::scenario::entry::ee_scenario_en_media_io(
-        hdr_media(header) as *mut c_void,
+        super::records::at_head_mut::<ee_sim::scenario::elements::EESMMediaStrings>(hdr_media(header), 0),
         file.0 as *mut c_void,
         save,
     ) as i64;

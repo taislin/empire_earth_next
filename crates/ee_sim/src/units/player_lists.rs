@@ -388,7 +388,8 @@ pub fn player_lists(p: u64) -> *mut EeUnitsPlayerLists {
 /// Runs `f` mutably on player `p`'s lists (`mLists`).
 #[cfg(not(test))]
 pub(crate) fn with_lists_mut<R>(p: u64, f: impl FnOnce(&mut EeUnitsPlayerLists) -> R) -> R {
-    f(crate::world::unit_arrays::mut_at(player_lists(p) as usize))
+    // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+    f(unsafe { crate::world::unit_arrays::mut_at(player_lists(p) as usize) })
 }
 
 /// One [`ListOp`] on player `p`'s list `list` (the game's hosts').

@@ -110,23 +110,6 @@ pub const LAYOUT: EeAStarCmLayout = EeAStarCmLayout {
     sub_tiles: offset_of!(EeAStarSubSectorObj, tiles),
 };
 
-fn boxed<T>(v: T) -> usize {
-    Box::into_raw(Box::new(v)) as usize
-}
-
-fn raw_ref<'a, T>(ptr: usize) -> &'a T {
-    crate::world::view::Record::<T>::at_offset(ptr, 0).get()
-}
-
-fn raw_mut<'a, T>(ptr: usize) -> &'a mut T {
-    crate::world::unit_arrays::mut_at(ptr)
-}
-
-fn take_box<T>(ptr: usize) -> Box<T> {
-    // SAFETY: `ptr` was allocated via `boxed::<T>` and is reclaimed exactly once here.
-    unsafe { Box::from_raw(core::ptr::with_exposed_provenance_mut::<T>(ptr)) }
-}
-
 enum AreaPayload {
     Continent(Box<EeAStarContinentObj>),
     PathArea(Box<EeAStarPathAreaObj>),
@@ -270,20 +253,70 @@ impl Area {
     }
 }
 
-/// Owned arena of continent-manager areas (`Arena<AreaId, Area>`), plus CP herds and towns,
+/// Owned arena of continent-manager areas (`Arena<AreaId, Area>`), plus CP herds,
 /// stored in [`World`](crate::world::World).
 ///
-/// Herds and towns use separate arenas so continent-manager `AreaId` slot ordering (H2) is
-/// completely unaffected by herd/town allocation and deallocation.
-#[derive(Default, Debug)]
+/// Herds use a separate arena so continent-manager `AreaId` slot ordering (H2) is
+/// completely unaffected by herd allocation and deallocation. CP towns are stored in a
+/// thread-local [`TownTable`] because `EeTownFields` contains raw pointers (`!Send`).
+#[derive(Default)]
 pub struct AreaTable {
     arena: Arena<AreaId, Area>,
     by_handle: BTreeMap<u64, AreaId>,
-    herds: Arena<AreaId, usize>,
+    herds: Arena<AreaId, Box<EeCpHerdObj>>,
     herd_by_handle: BTreeMap<u64, AreaId>,
-    towns: Arena<AreaId, usize>,
+}
+
+impl std::fmt::Debug for AreaTable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AreaTable").field("areas", &self.arena.len()).field("herds", &self.herds.len()).finish()
+    }
+}
+
+#[derive(Default)]
+struct TownTable {
+    towns: Arena<AreaId, Box<EeCpTownObj>>,
     town_by_handle: BTreeMap<u64, AreaId>,
 }
+
+impl TownTable {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn alloc_town(&mut self, player: u64) -> (AreaId, u64) {
+        let town = EeTownFields {
+            mPlayer: crate::units::player_objects::HumanPlayerHandle::from_raw(player as usize),
+            ..EeTownFields::default()
+        };
+        let mut obj = Box::new(EeCpTownObj { area: EeAStarAreaObj::default(), town });
+        let handle = std::ptr::from_mut(obj.as_mut()).expose_provenance() as u64;
+        let id = self.towns.insert(obj);
+        self.town_by_handle.insert(handle, id);
+        (id, handle)
+    }
+
+    fn remove_town(&mut self, handle: u64) -> Option<Box<EeCpTownObj>> {
+        let id = self.town_by_handle.remove(&handle)?;
+        self.towns.remove(id)
+    }
+
+    fn contains(&self, handle: u64) -> bool {
+        self.town_by_handle.contains_key(&handle)
+    }
+
+    fn get(&self, handle: u64) -> Option<&EeCpTownObj> {
+        let id = *self.town_by_handle.get(&handle)?;
+        self.towns.get(id).map(Box::as_ref)
+    }
+
+    fn get_mut(&mut self, handle: u64) -> Option<&mut EeCpTownObj> {
+        let id = *self.town_by_handle.get(&handle)?;
+        self.towns.get_mut(id).map(Box::as_mut)
+    }
+}
+
+static TOWN_STORE: LazyLock<Mutex<TownTable>> = LazyLock::new(|| Mutex::new(TownTable::new()));
 
 impl AreaTable {
     /// Creates an empty area table.
@@ -375,9 +408,9 @@ impl AreaTable {
         let mut area = EeAStarAreaObj::default();
         area.area.area_type = area_type;
         let herd = EeHerdFields::default();
-        let ptr = boxed(EeCpHerdObj { area, herd });
-        let handle = ptr as u64;
-        let id = self.herds.insert(ptr);
+        let mut obj = Box::new(EeCpHerdObj { area, herd });
+        let handle = std::ptr::from_mut(obj.as_mut()).expose_provenance() as u64;
+        let id = self.herds.insert(obj);
         self.herd_by_handle.insert(handle, id);
         (id, handle)
     }
@@ -385,29 +418,10 @@ impl AreaTable {
     /// Removes a CP herd from this table and returns its owned box for teardown.
     pub fn remove_herd(&mut self, handle: u64) -> Option<Box<EeCpHerdObj>> {
         let id = self.herd_by_handle.remove(&handle)?;
-        let ptr = self.herds.remove(id)?;
-        Some(take_box(ptr))
+        self.herds.remove(id)
     }
 
-    /// Allocates a new CP town in this table, returning its [`AreaId`] and transitional handle.
-    pub fn alloc_town(&mut self, player: u64) -> (AreaId, u64) {
-        let town =
-            EeTownFields { mPlayer: std::ptr::with_exposed_provenance_mut(player as usize), ..EeTownFields::default() };
-        let ptr = boxed(EeCpTownObj { area: EeAStarAreaObj::default(), town });
-        let handle = ptr as u64;
-        let id = self.towns.insert(ptr);
-        self.town_by_handle.insert(handle, id);
-        (id, handle)
-    }
-
-    /// Removes a CP town from this table and returns its owned box for teardown.
-    pub fn remove_town(&mut self, handle: u64) -> Option<Box<EeCpTownObj>> {
-        let id = self.town_by_handle.remove(&handle)?;
-        let ptr = self.towns.remove(id)?;
-        Some(take_box(ptr))
-    }
-
-    /// Resolves a transitional handle's [`AreaKind`] across CM areas, herds, and towns.
+    /// Resolves a transitional handle's [`AreaKind`] across CM areas and herds in this table.
     pub fn area_kind_of(&self, handle: u64) -> Option<AreaKind> {
         if let Some(&id) = self.by_handle.get(&handle) {
             return self.arena.get(id).map(|a| AreaKind::Cm(a.kind()));
@@ -415,38 +429,24 @@ impl AreaTable {
         if self.herd_by_handle.contains_key(&handle) {
             return Some(AreaKind::Herd);
         }
-        if self.town_by_handle.contains_key(&handle) {
-            return Some(AreaKind::Town);
-        }
         None
     }
 
     /// Returns the `EeHerdFields` pointer for a herd handle owned by this table.
     pub fn herd_fields_ptr(&self, handle: u64) -> Option<*mut EeHerdFields> {
         let id = *self.herd_by_handle.get(&handle)?;
-        let ptr = *self.herds.get(id)?;
-        Some(core::ptr::from_ref(&raw_ref::<EeCpHerdObj>(ptr).herd).cast_mut())
+        let obj = self.herds.get(id)?;
+        Some(core::ptr::from_ref(&obj.herd).cast_mut())
     }
 
-    /// Returns the `EeTownFields` pointer for a town handle owned by this table.
-    pub fn town_fields_ptr(&self, handle: u64) -> Option<*mut EeTownFields> {
-        let id = *self.town_by_handle.get(&handle)?;
-        let ptr = *self.towns.get(id)?;
-        Some(core::ptr::from_ref(&raw_ref::<EeCpTownObj>(ptr).town).cast_mut())
-    }
-
-    /// Returns the `mTiles` sparse-array pointer for any CM area, herd, or town in this table.
+    /// Returns the `mTiles` sparse-array pointer for any CM area or herd in this table.
     pub fn area_tiles_ptr(&mut self, handle: u64) -> Option<*mut EeSparseArray> {
         if let Some(&id) = self.by_handle.get(&handle) {
             return self.arena.get_mut(id)?.payload.tiles_ptr();
         }
         if let Some(&id) = self.herd_by_handle.get(&handle) {
-            let ptr = *self.herds.get(id)?;
-            return Some(std::ptr::from_mut(&mut raw_mut::<EeCpHerdObj>(ptr).area.tiles));
-        }
-        if let Some(&id) = self.town_by_handle.get(&handle) {
-            let ptr = *self.towns.get(id)?;
-            return Some(std::ptr::from_mut(&mut raw_mut::<EeCpTownObj>(ptr).area.tiles));
+            let obj = self.herds.get_mut(id)?;
+            return Some(std::ptr::from_mut(&mut obj.area.tiles));
         }
         None
     }
@@ -509,38 +509,34 @@ pub(crate) fn with_area<R>(handle: u64, f: impl FnOnce(&mut EeAStarAreaRecord, &
     if handle == 0 {
         return None;
     }
-    let mut store = AREA_STORE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(&id) = store.by_handle.get(&handle) {
-        let area = store.arena.get_mut(id)?;
-        let base = area.payload.area_base_mut()?;
-        return Some(f(&mut base.area, &mut base.tiles));
+    {
+        let mut store = AREA_STORE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&id) = store.by_handle.get(&handle) {
+            let area = store.arena.get_mut(id)?;
+            let base = area.payload.area_base_mut()?;
+            return Some(f(&mut base.area, &mut base.tiles));
+        }
+        if let Some(&id) = store.herd_by_handle.get(&handle) {
+            let obj = store.herds.get_mut(id)?;
+            return Some(f(&mut obj.area.area, &mut obj.area.tiles));
+        }
     }
-    let ptr = if let Some(&id) = store.herd_by_handle.get(&handle) {
-        *store.herds.get(id)?
-    } else if let Some(&id) = store.town_by_handle.get(&handle) {
-        *store.towns.get(id)?
-    } else {
-        return None;
-    };
-    let obj = raw_mut::<EeAStarAreaObj>(ptr);
-    Some(f(&mut obj.area, &mut obj.tiles))
+    let mut towns = TOWN_STORE.lock().unwrap_or_else(|e| e.into_inner());
+    let obj = towns.get_mut(handle)?;
+    Some(f(&mut obj.area.area, &mut obj.area.tiles))
 }
 
-fn area_ref_in(store: &AreaTable, handle: u64) -> Option<&EeAStarAreaObj> {
+fn area_ref_in<'a>(store: &'a AreaTable, towns: &'a TownTable, handle: u64) -> Option<&'a EeAStarAreaObj> {
     if handle == 0 {
         return None;
     }
     if let Some(&id) = store.by_handle.get(&handle) {
         return store.arena.get(id)?.payload.area_base();
     }
-    let ptr = if let Some(&id) = store.herd_by_handle.get(&handle) {
-        *store.herds.get(id)?
-    } else if let Some(&id) = store.town_by_handle.get(&handle) {
-        *store.towns.get(id)?
-    } else {
-        return None;
-    };
-    Some(raw_ref::<EeAStarAreaObj>(ptr))
+    if let Some(&id) = store.herd_by_handle.get(&handle) {
+        return Some(&store.herds.get(id)?.area);
+    }
+    towns.get(handle).map(|o| &o.area)
 }
 
 pub(crate) fn with_two_areas<R>(
@@ -549,8 +545,9 @@ pub(crate) fn with_two_areas<R>(
     f: impl FnOnce(&EeAStarAreaRecord, &EeSparseArray, &EeAStarAreaRecord, &EeSparseArray) -> R,
 ) -> Option<R> {
     let store = AREA_STORE.lock().unwrap_or_else(|e| e.into_inner());
-    let oa = area_ref_in(&store, a)?;
-    let ob = area_ref_in(&store, b)?;
+    let towns = TOWN_STORE.lock().unwrap_or_else(|e| e.into_inner());
+    let oa = area_ref_in(&store, &towns, a)?;
+    let ob = area_ref_in(&store, &towns, b)?;
     Some(f(&oa.area, &oa.tiles, &ob.area, &ob.tiles))
 }
 
@@ -619,9 +616,6 @@ pub fn new_herd(area_type: i32) -> u64 {
 }
 
 /// Removes a CP herd from `AREA_STORE` and frees its area hull and tile set.
-///
-/// # Safety
-/// `h` is 0 or a live handle from [`new_herd`] whose herd lists have already been freed, not used after.
 pub fn delete_herd_storage(h: u64) {
     if h == 0 {
         return;
@@ -629,20 +623,17 @@ pub fn delete_herd_storage(h: u64) {
     drop(AREA_STORE.lock().unwrap_or_else(|e| e.into_inner()).remove_herd(h));
 }
 
-/// Allocates a new CP town in `AREA_STORE`; returns its transitional handle.
+/// Allocates a new CP town in `TOWN_STORE`; returns its transitional handle.
 pub fn new_town_storage(player: u64) -> u64 {
-    AREA_STORE.lock().unwrap_or_else(|e| e.into_inner()).alloc_town(player).1
+    TOWN_STORE.lock().unwrap_or_else(|e| e.into_inner()).alloc_town(player).1
 }
 
-/// Removes a CP town from `AREA_STORE` and frees its area hull and tile set.
-///
-/// # Safety
-/// `h` is 0 or a live handle from [`new_town_storage`] whose town state has already been reset, not used after.
+/// Removes a CP town from `TOWN_STORE` and frees its area hull and tile set.
 pub fn delete_town_storage(h: u64) {
     if h == 0 {
         return;
     }
-    drop(AREA_STORE.lock().unwrap_or_else(|e| e.into_inner()).remove_town(h));
+    drop(TOWN_STORE.lock().unwrap_or_else(|e| e.into_inner()).remove_town(h));
 }
 
 /// Resolves a transitional area handle's [`AreaKind`] across CM areas, herds, and towns.
@@ -650,7 +641,10 @@ pub fn area_kind_of(handle: u64) -> Option<AreaKind> {
     if handle == 0 {
         return None;
     }
-    AREA_STORE.lock().unwrap_or_else(|e| e.into_inner()).area_kind_of(handle)
+    if let Some(kind) = AREA_STORE.lock().unwrap_or_else(|e| e.into_inner()).area_kind_of(handle) {
+        return Some(kind);
+    }
+    TOWN_STORE.lock().unwrap_or_else(|e| e.into_inner()).contains(handle).then_some(AreaKind::Town)
 }
 
 /// Resolves a herd handle's `EeHerdFields` pointer via `AREA_STORE` (falling back to `HERD_FIELDS` for test fakes).
@@ -664,12 +658,17 @@ pub fn herd_fields_ptr(handle: u64) -> *mut EeHerdFields {
     std::ptr::with_exposed_provenance_mut(handle as usize + HERD_FIELDS)
 }
 
-/// Resolves a town handle's `EeTownFields` pointer via `AREA_STORE` (falling back to `TOWN_FIELDS` for test fakes).
+/// Resolves a town handle's `EeTownFields` pointer via `TOWN_STORE` (falling back to `TOWN_FIELDS` for test fakes).
 pub fn town_fields_ptr(handle: u64) -> *mut EeTownFields {
     if handle == 0 {
         return std::ptr::null_mut();
     }
-    if let Some(ptr) = AREA_STORE.lock().unwrap_or_else(|e| e.into_inner()).town_fields_ptr(handle) {
+    if let Some(ptr) = TOWN_STORE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(handle)
+        .map(|o| core::ptr::from_ref(&o.town).cast_mut())
+    {
         return ptr;
     }
     std::ptr::with_exposed_provenance_mut(handle as usize + TOWN_FIELDS)
@@ -682,28 +681,33 @@ pub(crate) fn with_herd_fields<R>(handle: u64, f: impl FnOnce(&EeHerdFields) -> 
     }
     let store = AREA_STORE.lock().unwrap_or_else(|e| e.into_inner());
     let id = *store.herd_by_handle.get(&handle)?;
-    let ptr = *store.herds.get(id)?;
-    Some(f(&raw_ref::<EeCpHerdObj>(ptr).herd))
+    let obj = store.herds.get(id)?;
+    Some(f(&obj.herd))
 }
 
-/// Runs `f` on the `EeTownFields` of a live town handle owned by `AREA_STORE`.
+/// Runs `f` on the `EeTownFields` of a live town handle owned by `TOWN_STORE`.
 #[cfg(not(test))]
 pub(crate) fn with_town_fields<R>(handle: u64, f: impl FnOnce(&EeTownFields) -> R) -> Option<R> {
     if handle == 0 {
         return None;
     }
-    let store = AREA_STORE.lock().unwrap_or_else(|e| e.into_inner());
-    let id = *store.town_by_handle.get(&handle)?;
-    let ptr = *store.towns.get(id)?;
-    Some(f(&raw_ref::<EeCpTownObj>(ptr).town))
+    TOWN_STORE.lock().unwrap_or_else(|e| e.into_inner()).get(handle).map(|obj| f(&obj.town))
 }
 
-/// Resolves an area handle's `mTiles` sparse-array pointer via `AREA_STORE`.
+/// Resolves an area handle's `mTiles` sparse-array pointer via `AREA_STORE` / `TOWN_STORE`.
 pub fn area_tiles_ptr(handle: u64) -> *mut EeSparseArray {
     if handle == 0 {
         return std::ptr::null_mut();
     }
     if let Some(ptr) = AREA_STORE.lock().unwrap_or_else(|e| e.into_inner()).area_tiles_ptr(handle) {
+        return ptr;
+    }
+    if let Some(ptr) = TOWN_STORE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_mut(handle)
+        .map(|obj| std::ptr::from_mut(&mut obj.area.tiles))
+    {
         return ptr;
     }
     // Fallback for test-constructed stack `EeAStarAreaObj`s not registered in `AREA_STORE`.
@@ -781,24 +785,23 @@ mod tests {
         let mut table = AreaTable::new();
         let (cm0, h_cm0) = table.alloc(EeAStarCmTable::PathAreas);
         let (_, h_herd) = table.alloc_herd(9);
-        let (_, h_town) = table.alloc_town(0x1234);
+        let h_town = new_town_storage(0x1234);
         let (cm1, _) = table.alloc(EeAStarCmTable::PathAreas);
 
         assert_eq!(cm0.index() + 1, cm1.index());
         assert_eq!(table.area_kind_of(h_cm0), Some(AreaKind::Cm(EeAStarCmTable::PathAreas)));
         assert_eq!(table.area_kind_of(h_herd), Some(AreaKind::Herd));
-        assert_eq!(table.area_kind_of(h_town), Some(AreaKind::Town));
+        assert_eq!(area_kind_of(h_town), Some(AreaKind::Town));
         assert!(table.herd_fields_ptr(h_herd).is_some());
-        assert!(table.town_fields_ptr(h_town).is_some());
+        assert!(!town_fields_ptr(h_town).is_null());
         assert!(table.area_tiles_ptr(h_herd).is_some_and(|p| !p.is_null()));
-        assert!(table.area_tiles_ptr(h_town).is_some_and(|p| !p.is_null()));
+        assert!(!area_tiles_ptr(h_town).is_null());
 
         let herd = table.remove_herd(h_herd).expect("herd removed");
         assert_eq!(table.area_kind_of(h_herd), None);
         drop(herd);
 
-        let town = table.remove_town(h_town).expect("town removed");
-        assert_eq!(table.area_kind_of(h_town), None);
-        drop(town);
+        delete_town_storage(h_town);
+        assert_eq!(area_kind_of(h_town), None);
     }
 }

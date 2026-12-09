@@ -9,7 +9,7 @@ use std::ffi::c_void;
 
 use ee_base::math::types::Ge3DPoint;
 use ee_data::tables::EeDataGraphicObjectFields;
-use ee_sim::world::{ClassView, WorldRead};
+use ee_sim::world::ClassView;
 
 use crate::ge::cppobj;
 use crate::ge::modobj::{ee_ge_mod_ptr, EeGeModPtr, EeGeModel};
@@ -45,7 +45,7 @@ fn color(c: [f32; 3]) -> EeGfxColor {
 }
 
 /// One render unit as its passes read it (`UnitRecord`).
-fn unit_record<'a>(t: &WorldRead, unit: &'a EeGfxListUnit) -> EeGfxRenderUnit<'a> {
+fn unit_record<'a>(world: &ee_sim::World, unit: &'a EeGfxListUnit) -> EeGfxRenderUnit<'a> {
     let u = unit.head;
     let g = layout();
     let object = u.source as usize;
@@ -110,8 +110,7 @@ fn unit_record<'a>(t: &WorldRead, unit: &'a EeGfxListUnit) -> EeGfxRenderUnit<'a
         r.texture2 = object_word(object2, g.gobj_texture, 0) as EeGfxModel;
         r.drawn2 = object_fields(object2).mIsDrawn;
     }
-    // SAFETY: the render unit's live class
-    if let Some(class) = ClassView::of(t, u.info) {
+    if let Some(class) = ClassView::from_world_handle(world, u.info) {
         r.inner_collision_sphere = class.inner_collision_sphere();
         r.air = class.domains() & MOVEMENT_AIR != 0;
     }
@@ -182,13 +181,33 @@ fn pool_or_none(entry: *const c_void, pool: usize, stride: usize) -> i32 {
 /// # Safety
 /// The frame's pointers are live (the fill's lists, under the world's read lock); `scene`'s viewport valid.
 pub unsafe fn draw_lists(mut raster: &EeGfxRaster, f: &EeGfxRfilFrame, s: EeGfxUnitsScene<'_>, labels: bool) {
-    // SAFETY: inside the graphics thread's fill, the world's read lock held
-    let t = { WorldRead::begin() };
     let (units_pool, unit_stride) = (f.units as usize, std::mem::size_of::<EeGfxListUnit>());
     let (shadows_pool, shadow_stride) = (f.shadows as usize, std::mem::size_of::<EeGfxFillObject>());
     // SAFETY: the caller's contract
     let units_src = unsafe { slice(f.units, f.units_used) };
-    let units: Vec<EeGfxRenderUnit<'_>> = units_src.iter().map(|u| unit_record(&t, u)).collect();
+    // SAFETY: the caller's contract
+    let ghosts_src = unsafe { slice(f.ghosts.data as *const EeGfxListGhost, f.ghosts.count) };
+    let (units, ghosts): (Vec<EeGfxRenderUnit<'_>>, Vec<EeGfxGhostRecord<'_>>) =
+        ee_sim::world::game_hooks::with_world(|world| {
+            let units = units_src.iter().map(|u| unit_record(world, u)).collect();
+            let ghosts = ghosts_src
+                .iter()
+                .map(|record| {
+                    let u = record.unit.head;
+                    EeGfxGhostRecord {
+                        unit: unit_record(world, &record.unit),
+                        heights: record.heights,
+                        cells: record.cells,
+                        tile_x: record.tile_x as i32,
+                        tile_y: record.tile_y as i32,
+                        grid_size: u.grid_size as i32,
+                        can_place: u.can_place,
+                        land_building: ClassView::from_world_handle(world, u.info).is_some_and(|c| c.land_building()),
+                    }
+                })
+                .collect();
+            (units, ghosts)
+        });
     let objects: Vec<EeGfxRenderObject> =
         (0..f.shadows_used).map(|i| object_record(&rd::<EeGfxFillObject>(shadows_pool, i * shadow_stride))).collect();
     let lists = [
@@ -199,25 +218,6 @@ pub unsafe fn draw_lists(mut raster: &EeGfxRaster, f: &EeGfxRfilFrame, s: EeGfxU
         map_indices(f.maps[4], shadows_pool, shadow_stride),
         pointer_indices(f.selected_objects, shadows_pool, shadow_stride),
     ];
-    // SAFETY: the caller's contract
-    let ghosts_src = unsafe { slice(f.ghosts.data as *const EeGfxListGhost, f.ghosts.count) };
-    let ghosts: Vec<EeGfxGhostRecord<'_>> = ghosts_src
-        .iter()
-        .map(|record| {
-            let u = record.unit.head;
-            EeGfxGhostRecord {
-                unit: unit_record(&t, &record.unit),
-                heights: record.heights,
-                cells: record.cells,
-                tile_x: record.tile_x as i32,
-                tile_y: record.tile_y as i32,
-                grid_size: u.grid_size as i32,
-                can_place: u.can_place,
-                // SAFETY: the record's live class
-                land_building: { ClassView::of(&t, u.info) }.is_some_and(|c| c.land_building()),
-            }
-        })
-        .collect();
     let debug_text: &[u8] = if f.label_name.is_null() {
         &[]
     } else {
@@ -240,7 +240,6 @@ pub unsafe fn draw_lists(mut raster: &EeGfxRaster, f: &EeGfxRfilFrame, s: EeGfxU
         debug_text,
         ..s
     };
-    drop(t);
     if labels {
         draw_labels(&mut raster, &s);
     } else {

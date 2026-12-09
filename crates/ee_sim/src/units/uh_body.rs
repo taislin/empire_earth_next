@@ -670,7 +670,8 @@ pub(crate) mod game {
                 if let Some(v) = crate::units::cu_view::uh_view(op, a, b, c, d, f) {
                     return v;
                 }
-                if let Some(v) = crate::units::grp_fwd_view::uh_fwd(op, a, b, c, d) {
+                // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
+                if let Some(v) = unsafe { crate::units::grp_fwd_view::uh_fwd(op, a, b, c, d) } {
                     return v;
                 }
                 if let Some(v) = crate::units::host_fwd::uh_map(op, a, b, c, d, f) {

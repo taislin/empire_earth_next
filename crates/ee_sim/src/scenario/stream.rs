@@ -204,18 +204,18 @@ impl Stream for EeScenarioStream<'_> {
         value
     }
     fn entry_count(&mut self, slot: u32) -> u32 {
+        use crate::scenario::trigger_members::{GameTrHost, TrHost, EE_SCENARIO_TR_COUNT};
         let t = self.trigger();
         let b = crate::scenario::trigger_members::list(slot as i64);
-        crate::scenario::trigger_members::game(b + crate::scenario::trigger_members::EE_SCENARIO_TR_COUNT, t, 0, 0)
-            as u32
+        GameTrHost.op(b + EE_SCENARIO_TR_COUNT, t, 0, 0) as u32
     }
     fn entry_at(&mut self, slot: u32, index: u32) -> EeScenarioEntry {
         use crate::scenario::trigger_members::*;
         let (t, b, i) = (self.trigger(), list(slot as i64), index as i64);
         EeScenarioEntry {
-            first: game(b + EE_SCENARIO_TR_FIRST, t, i, 0) as u32,
-            op: game(b + EE_SCENARIO_TR_OPERATOR, t, i, 0) as i32,
-            value: game(b + EE_SCENARIO_TR_SECOND, t, i, 0) as u32,
+            first: GameTrHost.op(b + EE_SCENARIO_TR_FIRST, t, i, 0) as u32,
+            op: GameTrHost.op(b + EE_SCENARIO_TR_OPERATOR, t, i, 0) as i32,
+            value: GameTrHost.op(b + EE_SCENARIO_TR_SECOND, t, i, 0) as u32,
         }
     }
     fn entry_set(&mut self, slot: u32, index: u32, entry: EeScenarioEntry) {
@@ -223,8 +223,8 @@ impl Stream for EeScenarioStream<'_> {
         let (t, k, i) = (self.trigger(), slot as i64, index as i64);
         // a condition's first number is its negation flag (`first != 0`), an effect's its delay (`(long)first`)
         let first = if k == 0 { (entry.first != 0) as i64 } else { entry.first as i32 as u32 as i64 };
-        set_entry(&mut game, t, k, i, first, entry.value as i64);
-        set_operator(&mut game, t, k, i, entry.op as i64);
+        set_entry(&mut GameTrHost, t, k, i, first, entry.value as i64);
+        set_operator(&mut GameTrHost, t, k, i, entry.op as i64);
     }
     fn element_load(&mut self, kind: u32) -> i32 {
         // composed of the C++'s single statements (manager_compose.rs)

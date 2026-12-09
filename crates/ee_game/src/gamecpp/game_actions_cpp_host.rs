@@ -919,7 +919,7 @@ pub unsafe fn ga(op: u32, r: *mut c_void, p: *mut c_void, i: *mut i64, f: *mut f
                 let pl_idx = (&*a).players[iv(1) as usize] as usize;
                 let pl = rec::g_player(pl_idx);
                 let tech = (*ee_sim::units::player_objects::objects_of(pl as u64)).mTechnologies;
-                let start_epoch = (*tech.cast::<ee_sim::tech::nodes::EeTechTreeFields>()).mStartEpoch as usize;
+                let start_epoch = crate::tech_tree::objects::with_tree(tech.raw(), |t| t.mStartEpoch as usize);
                 let se = crate::screens::editor_form_ffi::editor_rust();
                 let lt = crate::screens::editor_form_ffi::ee_screens_sefm_get(
                     se,
@@ -956,7 +956,7 @@ pub unsafe fn ga(op: u32, r: *mut c_void, p: *mut c_void, i: *mut i64, f: *mut f
                 let pl_idx = (&*a).players[iv(1) as usize] as usize;
                 let pl = rec::g_player(pl_idx);
                 let tech = (*ee_sim::units::player_objects::objects_of(pl as u64)).mTechnologies;
-                let start_epoch = (*tech.cast::<ee_sim::tech::nodes::EeTechTreeFields>()).mStartEpoch as usize;
+                let start_epoch = crate::tech_tree::objects::with_tree(tech.raw(), |t| t.mStartEpoch as usize);
                 let se = crate::screens::editor_form_ffi::editor_rust();
                 let lt = crate::screens::editor_form_ffi::ee_screens_sefm_get(
                     se,

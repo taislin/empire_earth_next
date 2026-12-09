@@ -203,3 +203,35 @@ What is left:
 - Retired the last WP-C layout offset (`EeWorldLayout::tile_units` and `Tile::units_len`); ported `tools/gx_test` GPU checks into `ee_render/src/gx/gpu.rs` unit tests, moved `GX.h` to `tools/sdl_test/GX.h`, and deleted `tools/gx_test`.
 - Census (`--ratchet 05591071b` PASS): `ee_game` `ptr_casts` 5006 -> 5005, all other metrics unchanged.
 - Checks: rust gate PASS, `build.py --sim` & `--test-profile windowed-software` 0/0, release cargo build PASS, oracle seeds 2-7 identical, `gates.sh` GATES PASS.
+
+## Sim records lane (sim-records, 2026-12-09)
+
+Base: rust 59bdf152c. Record-pointer subsystems of ee_sim made typed, owned data.
+
+- **Tech tree nodes, epochs and node data**: owned by the world's tech store (`ee_sim::tech::store::TechStore` in
+  `World`, kept across games): `Arena<TechNodeId, TechNode>` (an epoch is a node with `EpochLists`: its nodes by id
+  as `TechNodeId`s, its loaded classes) and `Arena<TechDataId, TechNodeData>` (the record plus its unit classes and
+  cost tables, shared by a tree's copies by id). `EeTechNodeRef {obj, node, data}` is gone (walks take
+  `TechNodeId`), as are `node_drop`, `lists(usize)`, `data_drop`, `mLists`, `mClassTable` and the host's
+  `EPOCH_NODES` raw buffer. Store access is short `with`/`with_mut` windows (never across a host call). Ids cross
+  integer host arguments as `TechNodeId::to_raw` (`tree_objects::handle`/`from_handle`; ee_game
+  `tech_tree::objects::handle_of`/`node_of_handle`); the UI call record's `mNode` is `Option<TechNodeId>`. The host
+  table lost `ee_gamecpp_tech_obj_get`/`_obsolete`/`_unit_class` (ee_sim's own); the others take `TechNodeId`.
+- **Message codec**: `ee_sim::netmsg::ffi` exports/imports over typed members (`Outgoing`/`Member`,
+  `Imported`/`Incoming`, a `Source` for the received bytes) instead of raw `EeNetMsgSlot` pointers; the header's
+  wire order is `ne_records::wire_header`/`set_wire_header`. The builder registry (a static table of transmuted fn
+  pointers) is gone: `lle::nemsg::convert_memory` dispatches on the type's range.
+- Census vs 59bdf152c: ee_sim unsafe_total 118 -> 100 (tech/tree_objects 4 -> 0, tech/nodes 1 -> 0, netmsg/ffi
+  9 -> 0, netmsg/ne_records 4 -> 0); ee_game 2491 -> 2470. The raw pointers left in the codec's callers are
+  ee_game's own message objects (`lle/netrecord.rs` +5, `lle/nemsg.rs` +1: the record's malloc'd block, a received
+  buffer with no length), now visible as `unsafe` there.
+- Left at a boundary: the trees themselves (an address: `gTechTree`'s zeroed static storage, the player's
+  `TechTreeHandle`, `TechCtx`, trees passed through i64 host arguments); the game's and engine's message objects
+  (`P` addresses with C-layout byte records); scenario elements (`scenario/elements.rs`, `host_native.rs`) and the
+  units record pointers (goals, atc, unit_file, player_native, rust_goal, upgrade_media) were not reached.
+
+## Census laundering (sim-launder, 2026-12-09)
+
+Part of the ee_sim 5,798 -> 118 fall above was laundering (safe fns dereferencing addresses they are given).
+The inventory, what was made `unsafe` again or typed, the census rise (ee_sim 100 -> 740 vs rust 94805db54) and the follow-up work:
+docs/progress/census-laundering.md.

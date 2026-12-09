@@ -515,8 +515,6 @@ pub fn footprint_tile(ctx: Option<&std::cell::RefCell<QueryContext>>, object: u6
 }
 
 /// `EECombatFacesPoint(class, unit, location, useTolerance)` (the point's x, y)
-/// # Safety
-/// Inside the game's call; the class and unit live.
 #[cfg(not(test))]
 pub fn ee_units_cgq_faces_point(class: u64, unit: u64, x: f32, y: f32, use_tolerance: bool) -> bool {
     faces_point(&mut facing::Game, class, unit, x, y, use_tolerance)
@@ -725,8 +723,6 @@ pub fn cgq_hit_distance_squared(unit: u64, target: u64, x: f32, y: f32) -> f32 {
 }
 
 /// `EECombatIsSeenBy(unit, player, explored)`
-/// # Safety
-/// Every handle a live object of its kind or 0.
 #[cfg(not(test))]
 pub fn ee_units_cgq_is_seen_by(unit: u64, player: u64, explored: bool) -> bool {
     let q = &mut game::Game;

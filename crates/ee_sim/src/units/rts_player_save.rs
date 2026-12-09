@@ -51,7 +51,8 @@ impl Rec {
         out
     }
     fn set(&self, f: impl FnOnce(&mut EeUnitsRtsPlayerFields)) {
-        f(crate::world::unit_arrays::mut_at::<EeUnitsRtsPlayerFields>(self.0 as usize))
+        // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+        f(unsafe { crate::world::unit_arrays::mut_at::<EeUnitsRtsPlayerFields>(self.0 as usize) })
     }
 }
 

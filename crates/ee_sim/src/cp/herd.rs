@@ -367,6 +367,8 @@ pub trait HerdHost {
     /// The `EEHerd*` the herd is.
     fn this(&self) -> u64;
     fn call(&mut self, op: i32, a: u64, b: u64, io: &mut EeHerdIo) -> i64;
+    fn animal_fields(&mut self, animal: u64) -> EeDataAnimalFields;
+    fn with_other_fields(&mut self, herd: u64, f: &mut dyn FnMut(&EeHerdFields));
 }
 
 /// A slot of a placed formation.
@@ -404,8 +406,14 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
         if herd == self.h.this() {
             return f(self.f);
         }
-        let p = self.op0(EE_CP_HERD_FIELDS_OF, herd, 0) as usize;
-        f(crate::world::view::Record::<EeHerdFields>::at_offset(p, 0).get())
+        let mut f = Some(f);
+        let mut out = None;
+        self.h.with_other_fields(herd, &mut |fields| {
+            if let Some(f) = f.take() {
+                out = Some(f(fields));
+            }
+        });
+        out.expect("live herd fields")
     }
 
     fn unit_count(&mut self) -> usize {
@@ -503,10 +511,7 @@ impl<'h, H: HerdHost + ?Sized> Herd<'h, H> {
         (r & 1 != 0, r & 2 != 0)
     }
     fn animal_of(&mut self, animal: u64) -> EeDataAnimalFields {
-        let p = std::ptr::with_exposed_provenance::<EeDataAnimalFields>(
-            self.op0(EE_CP_HERD_ANIMAL_FIELDS, animal, 0) as usize
-        );
-        *crate::world::view::Record::<EeDataAnimalFields>::at_offset(p as usize, 0).get()
+        self.h.animal_fields(animal)
     }
     fn position(&mut self, u: u64) -> Ge3DPoint {
         let mut io = EeHerdIo::default();

@@ -281,6 +281,12 @@ fn poll(dir: &str, last: &mut u64) {
                         c.i(3)
                     ));
                     out.push_str(&text::lines(&c.sink.texts));
+                    if c.result == 1 && c.i(4) != 0 {
+                        out.push_str(&format!(
+                            "comboopen {i}
+"
+                        ));
+                    }
                 }
                 2 => out.push_str(&format!("check {i} {}\n", c.i(2))),
                 _ => {}
@@ -304,10 +310,39 @@ fn poll(dir: &str, last: &mut u64) {
             } else {
                 -1
             };
+            let players_page = if tab == 5 {
+                let mut found = 0i32;
+                let form_ptr = ee_ui::direct::manager_current_form(crate::gamecpp::globals::get!(gUIManager));
+                if !form_ptr.is_null() {
+                    for (i, &ctl_id) in crate::iced_ui::editor_subscreens::CTL_PLAYERS_TABS.iter().enumerate() {
+                        let ctl = ee_ui::direct::form_control_by_id(form_ptr, ctl_id);
+                        if !ctl.is_null()
+                            && ee_ui::direct::button_call(ctl, ee_ui::buttonobj::EeUiButtonCall::RadioIsChecked, 0, 0)
+                                .unwrap_or(0)
+                                != 0
+                        {
+                            found = i as i32;
+                            break;
+                        }
+                    }
+                }
+                found
+            } else {
+                -1
+            };
+            let ui_hidden = i32::from(
+                crate::sim_driver::sed_host::slot(crate::screens::editor_form::EE_SCREENS_SEFM_UI_HIDDEN) != 0,
+            );
             out.push_str(&format!(
-                "editor tab {tab} trigger_sub {sub}
+                "editor tab {tab} trigger_sub {sub} players_page {players_page} ui_hidden {ui_hidden}
 "
             ));
+        }
+        #[cfg(not(test))]
+        if form_id == i64::from(crate::iced_ui::FORM_MODAL_DIALOG) && form_handle != 0 {
+            let mode =
+                crate::iced_ui::fixture_modal_dialog_mode(core::ptr::with_exposed_provenance_mut(form_handle as usize));
+            out.push_str(&super::force::modal_dialog_line(mode));
         }
         out.push_str(&crate::iced_ui::fixture_lines());
         telemetry(&mut out);
@@ -474,6 +509,9 @@ fn execute(dir: &str, form: u64, form_id: u64, count: u64, last: &mut u64) {
     } else if op == "order" && on_form {
         hold_release();
         result = super::orders::start(seq, b);
+    } else if op == "pickselect" && five && on_form && b <= 0xffff {
+        hold_release();
+        result = super::orders::pick_select(b);
     } else if op == "halt" && five && on_form {
         super::scene::halt(c);
         result = "halted";
@@ -483,12 +521,28 @@ fn execute(dir: &str, form: u64, form_id: u64, count: u64, last: &mut u64) {
     } else if op == "camera" && five && on_form && b <= 10_000_000 && c <= 10_000_000 {
         super::scene::camera(b as f32 / 100.0, c as f32 / 100.0);
         result = "camera-moved";
+    } else if let Some(forced) = (cfg!(feature = "test_profile") && op == "dialog" && on_form)
+        .then(|| super::force::ForcedDialog::try_from(b).ok())
+        .flatten()
+    {
+        super::force::dialog(forced);
+        result = "dialog-shown";
     } else if op == "editorstep" && on_form {
         result = editor_step(seq, line);
     } else if has_control && op == "lselect" && five && control_op(Op::ListSelect, c) {
         result = "list-selected";
     } else if has_control && op == "editnum" && five && control_op(Op::EditNumber, c) {
         result = "edit-set";
+    }
+    // (not while an iced screen covers the WON lobby: the lobby's screens are pumped on the UI thread by the lobby's
+    // own wait filter, and the lobby's dialog state is that thread's: pumped from here the stack would read no lobby
+    // dialog, drop the covering screen and clear the click just queued for it)
+    #[cfg(not(test))]
+    if result != "rejected"
+        && matches!(op, "click" | "clickevent" | "screenevent" | "iclick" | "itype" | "select" | "check")
+        && !crate::iced_ui::lobby_covered()
+    {
+        crate::iced_ui::pump_begin();
     }
     verdict(result, op, b, c, a, seq, form_id);
 }

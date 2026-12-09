@@ -85,6 +85,21 @@ const FONTS: [(u8, bool, i64, i64); 38] = [
     (3, false, 72, 1522),
 ];
 
+/// The global fonts the scenario editor's screens draw with, by their place in [`FONTS`]: `gU531930` (Arial 10:
+/// `gSeplScreenFont`'s small font, `EE_SCREENS_SEPL_FONT_530`) and `gU531938` (Arial 14: the large font,
+/// `EE_SCREENS_SEPL_FONT_538`).
+pub(crate) const FONT_U531930: usize = 2;
+pub(crate) const FONT_U531934: usize = 3;
+pub(crate) const FONT_U531938: usize = 4;
+/// `gFontArial18` (the editor's `EE_SCREENS_SEPL_FONT_ARIAL18`).
+pub(crate) const FONT_ARIAL18: usize = 6;
+
+/// The global font `k`'s family (0 Arial, 1 Times New Roman, 2 Courier New, 3 Tahoma), boldness and size ([`FONTS`]).
+pub(crate) fn global_font(k: usize) -> (u8, bool, i64) {
+    let (family, bold, size, _) = FONTS[k];
+    (family, bold, size)
+}
+
 /// The font globals in [`FONTS`] order (were Empire Earth.cpp's `kFonts`).
 fn font_slot(k: usize) -> &'static core::sync::atomic::AtomicPtr<c_void> {
     use super::globals as g;
@@ -782,7 +797,7 @@ pub fn ee_gamecpp_startup_graphics_shutdown() {
     }
     super::utilities::display_clear();
     super::app_direct_ops::delete_game_window();
-    super::effect_host::ee_gamecpp_fx_batch_delete();
+    ee_render::gfx::effect_batch::release_vertices();
     super::rast::rast().deactivate();
     crate::rts::render_objects::new_user_interface(core::ptr::null_mut());
     super::app_direct_ops::delete_texture_manager();
@@ -874,12 +889,11 @@ pub fn ee_gamecpp_startup_change_screen(width: u32, height: u32, full_screen: bo
         super::rast_clear(false, screen as u32, &window_rect(&origin, &old_end));
         super::rast_clear(true, screen as u32, &window_rect(&origin, &old_end));
         super::app_direct_ops::screen_release_window();
-        super::effect_host::ee_gamecpp_fx_batch_delete();
+        ee_render::gfx::effect_batch::release_vertices();
         super::rast::rast().deactivate();
     }
     let r = super::rast::rast().activate();
     verify(r == KESE_OK, 2978);
-    super::effect_host::ee_gamecpp_fx_batch_create();
     let r = super::app_direct_ops::screen_capture();
     verify(r == KESE_OK, 2987);
     ee_gamecpp_startup_video_mode(
@@ -1018,7 +1032,6 @@ pub fn ee_gamecpp_startup_display() -> bool {
         s.mGameBitDepth = if cfg!(feature = "test_profile") { 32 } else { 16 };
     }
     super::preferences::save_g_prefs();
-    super::effect_host::ee_gamecpp_fx_batch_create();
     let mut desktop = GeRectangle::default();
     super::app_direct_ops::screen_desktop_rect(core::ptr::from_mut(&mut desktop).cast());
     let origin = [desktop.left, desktop.top];
@@ -1252,10 +1265,7 @@ fn load_family(f: *mut c_void) -> i32 {
     res as i32
 }
 fn load_tech_tree(f: *mut c_void) -> i32 {
-    crate::tech_tree::host::ee_gamecpp_tech_load_file(
-        core::ptr::addr_of!(super::global_objects::gTechTree) as *mut c_void,
-        f,
-    )
+    crate::tech_tree::host::ee_gamecpp_tech_load_file(crate::tech_tree::objects::global_tree() as *mut c_void, f)
 }
 fn load_ai_targeting(f: *mut c_void) -> i32 {
     super::db_media::read_records(

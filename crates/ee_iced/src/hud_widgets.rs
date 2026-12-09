@@ -186,7 +186,7 @@ pub struct SpriteButton<'a, M> {
     font: iced_core::Font,
     text_size: f32,
     text_color: Color,
-    text_shadow: bool,
+    text_shadow: Option<f32>,
     align_x: text::Alignment,
     forced_pressed: bool,
     disabled: bool,
@@ -214,7 +214,7 @@ impl<'a, M: Clone> SpriteButton<'a, M> {
             font: iced_core::Font::DEFAULT,
             text_size: 12.0,
             text_color: Color::WHITE,
-            text_shadow: false,
+            text_shadow: None,
             align_x: text::Alignment::Center,
             forced_pressed: false,
             disabled: false,
@@ -247,8 +247,8 @@ impl<'a, M: Clone> SpriteButton<'a, M> {
     }
 
     /// Enables the toolkit `mStyle10` 1 px down-right drop shadow on button text (`tahoma_12_shadow`).
-    pub fn text_shadow(mut self, shadow: bool) -> Self {
-        self.text_shadow = shadow;
+    pub fn text_shadow(mut self, offset: Option<f32>) -> Self {
+        self.text_shadow = offset;
         self
     }
 
@@ -528,8 +528,7 @@ impl<M: Clone, R: crate::UiRenderer> Widget<M, iced_core::Theme, R> for SpriteBu
                 wrapping: text::Wrapping::None,
             };
             let pos = Point::new(bounds.x + 3.0, bounds.y + 1.0);
-            if self.text_shadow {
-                let sh = crate::shadow_offset_logical();
+            if let Some(sh) = self.text_shadow {
                 renderer.fill_text(text.clone(), Point::new(pos.x + sh, pos.y + sh), Color::BLACK, clip);
             }
             renderer.fill_text(text, pos, Color::WHITE, clip);
@@ -558,8 +557,7 @@ impl<M: Clone, R: crate::UiRenderer> Widget<M, iced_core::Theme, R> for SpriteBu
                 wrapping: text::Wrapping::None,
             };
             let pos = Point::new(tx, bounds.center_y());
-            if self.text_shadow {
-                let sh = crate::shadow_offset_logical();
+            if let Some(sh) = self.text_shadow {
                 let shade = if color.r + color.g + color.b > 0.1 { Color::BLACK } else { Color::WHITE };
                 renderer.fill_text(text.clone(), Point::new(pos.x + sh, pos.y + sh), shade, clip);
             }
@@ -2214,7 +2212,7 @@ mod tests {
             let widget: SpriteButton<'_, ()> = SpriteButton::new("btn")
                 .backdrop(Some(Color::from_rgb8(180, 180, 180)))
                 .label("123", font, 16.0, Color::WHITE)
-                .text_shadow(shadow);
+                .text_shadow(shadow.then(|| crate::shadow_offset_logical(1.0)));
             let mut renderer = iced_tiny_skia::Renderer::new(font, Pixels(16.0));
             let element: Element<'_, (), iced_core::Theme, iced_tiny_skia::Renderer> = widget.into();
             let cache = iced_runtime::user_interface::Cache::default();
@@ -2247,7 +2245,7 @@ mod tests {
         let plain = render(false);
         let shadowed = render(true);
         assert_eq!(dark_pixels(&plain), 0, "plain white label on light backdrop must have no dark shadow pixels");
-        assert!(dark_pixels(&shadowed) > 0, "text_shadow(true) must draw dark drop-shadow pixels");
+        assert!(dark_pixels(&shadowed) > 0, "text_shadow(Some(..)) must draw dark drop-shadow pixels");
     }
 
     #[test]

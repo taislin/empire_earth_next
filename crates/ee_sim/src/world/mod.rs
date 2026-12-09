@@ -35,7 +35,7 @@ pub(crate) mod view_tests;
 
 pub use goal::{Goal, GoalKind, Goals};
 pub use group::{Group, GroupKind, Groups};
-pub use map::{Map, Tile};
+pub use map::{Map, MapRenderSlot, Tile};
 pub use player::{ComputerPlayer, Player};
 pub use state::World;
 pub use tech_view::{NodeView, TechTreeView};

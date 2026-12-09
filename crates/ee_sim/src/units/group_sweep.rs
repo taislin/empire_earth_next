@@ -585,9 +585,7 @@ pub mod game {
     }
 
     /// The tree's node ids, epoch by epoch, in the order of `GetNodeIDs`, with each node's data (None: no data).
-    fn nodes<'t>(
-        p: &PlayerView<'t>,
-    ) -> Vec<(i64, Option<crate::world::view::Record<'t, crate::tech::nodes::EeTechNodeDataFields>>)> {
+    fn nodes(p: &PlayerView<'_>) -> Vec<(i64, Option<crate::tech::nodes::EeTechNodeDataFields>)> {
         let mut out = Vec::new();
         let Some(tree) = p.tech_tree() else { return out };
         for e in 0..tree.epochs() {
@@ -610,7 +608,7 @@ pub mod game {
         let find = |unit_type: u64| {
             nodes
                 .iter()
-                .find(|(_, d)| d.is_some_and(|d| d.get().mUnitClass as i64 == unit_type as i64))
+                .find(|(_, d)| d.is_some_and(|d| d.mUnitClass as i64 == unit_type as i64))
                 .map_or(NONE, |(id, _)| *id as i32)
         };
         let build_techs = [find(UNIT_TYPE_GRANARY), find(UNIT_TYPE_HOUSE), find(UNIT_TYPE_CAPITOL)];
@@ -620,7 +618,7 @@ pub mod game {
         let mut slots = [NONE; 3];
         for (id, d) in &nodes {
             let Some(d) = d else { continue };
-            if d.get().mCalamity == 0 || *id == TECH_TELEPORT {
+            if d.mCalamity == 0 || *id == TECH_TELEPORT {
                 continue;
             }
             let Some((_, class_enum, by_all)) = host.calamity_of(HostRef(p.handle() as *mut c_void), *id as i32) else {
@@ -645,7 +643,7 @@ pub mod game {
         let mut by_kind = [NONE; 11];
         for (id, d) in &nodes {
             let Some(d) = d else { continue };
-            let (kind, class) = (d.get().mKind as i64, d.get().mUnitClass as i64);
+            let (kind, class) = (d.mKind as i64, d.mUnitClass as i64);
             if (0..10).contains(&kind) && by_kind[kind as usize] == NONE {
                 by_kind[kind as usize] = *id as i32;
             }

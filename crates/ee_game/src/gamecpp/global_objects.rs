@@ -523,7 +523,11 @@ pub(crate) unsafe fn init_globals() {
     (*st).mChecksum = Box::into_raw(Box::new(ee_base::error::checksum::EeErrorChecksum::new(true)));
     crate::gamecpp::state::ee_gamecpp_state_init(st.cast());
 
-    // gUnitSetManager: empty; gAEManager: already zeroed.
+    // gUnitSetManager: empty; gAEManager: Rust Vecs initialized in place.
+    gAEManager
+        .as_mut_ptr()
+        .cast::<ee_sim::tech::area_effect::EeAreaEffectManagerFields>()
+        .write(ee_sim::tech::area_effect::EeAreaEffectManagerFields::default());
     crate::gamecpp::ambient_io::init_game();
 
     init_uws(gCampaignAOCRoman.as_mut_ptr().cast(), Some(c"AOCRoman"));

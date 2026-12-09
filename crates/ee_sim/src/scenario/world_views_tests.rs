@@ -20,23 +20,20 @@ impl Lookups for Look<'_> {
             _ => 0,
         }
     }
-    fn effect(&self, _: *mut c_void) -> *const EeScenarioEffectFields {
-        &self.effect
-    }
-    fn fields(&self, _: u32, _: *mut c_void) -> *const c_void {
-        std::ptr::null()
+    fn effect(&self, _: *mut c_void) -> Option<EeScenarioEffectFields> {
+        Some(self.effect)
     }
     fn area_center(&self, index: i64) -> i64 {
         index + 1
     }
-    fn area(&self, _: i64) -> *const crate::scenario::area_fields::EeScenarioAreaFields {
-        std::ptr::null()
+    fn area(&self, _: i64) -> Option<crate::ids::ScenarioElementId> {
+        None
     }
-    fn object(&self, _: i64) -> *const crate::scenario::fields::EeScenarioObjectFields {
-        std::ptr::null()
+    fn object(&self, _: i64) -> Option<crate::ids::ScenarioElementId> {
+        None
     }
-    fn trigger(&self, _: i64) -> *const crate::scenario::fields::EeScenarioTriggerFields {
-        std::ptr::null()
+    fn trigger(&self, _: i64) -> Option<crate::ids::ScenarioElementId> {
+        None
     }
     fn change_unit(&self, _: u32, _: bool, _: u64, _: i32, _: u32, _: bool, _: i32) {}
 }
@@ -51,13 +48,9 @@ fn ask(f: &Fixture, unit: usize, op: u32, a: [i64; 6]) -> Option<i64> {
     let _guard = with_fixture_world(f);
     let look =
         Look { f, effect: EeScenarioEffectFields { mTechnology: -3, mTaskArea: 0xffff_fff0, ..Default::default() } };
-    let mut ctx = EeScenarioHostContext { unit: unit as *mut c_void, ..Default::default() };
-    answer(
-        crate::scenario::host::ScenarioHostCtx::from_ptr((&mut ctx as *mut EeScenarioHostContext).cast::<c_void>()),
-        op,
-        &a,
-        &look,
-    )
+    let mut ctx = crate::scenario::entry::EeScenarioHostContext { unit: unit as *mut c_void, ..Default::default() };
+    let mut target = crate::scenario::host::ScenarioHostTarget::Host(&mut ctx);
+    answer(&mut target, op, &a, &look)
 }
 
 const SOLDIER: i64 = 0x0100_0002;

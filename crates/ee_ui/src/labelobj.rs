@@ -100,6 +100,8 @@ pub enum EeUiLabelCall {
     SetScrollBarBgColor = 33,
     /// `SetTextRectangle(f)`.
     SetTextRectangle = 34,
+    /// `GetAlignment()` (`0` left, `1` center, `2` right).
+    Alignment = 35,
 
     // ---- UITLScrolling
     /// The constructor's part after `UITextLabel`'s: the polls, the draw text (font `a`), the offsets.
@@ -680,6 +682,7 @@ impl EeUiLabel {
             C::CopiedTextRectangle => return self.copied_text_rect.as_ptr() as isize,
             C::ScrollBarRectangle => return self.scroll_bar_rect.as_ptr() as isize,
             C::SetAlignment => self.alignment.set(a as u32),
+            C::Alignment => return self.alignment.get() as isize,
             C::SetStartingDisplayLine => {
                 let bar = self.scroll_bar.get();
                 if bar != 0 {

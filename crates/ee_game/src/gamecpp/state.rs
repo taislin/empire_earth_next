@@ -337,13 +337,15 @@ pub fn ee_gamecpp_state_repair_restorables(st: *mut c_void) {
             }
             Restorable::Doppelganger(r) => {
                 // SAFETY: a loaded doppelganger (its RepairPointers by kind)
-                ee_sim::units::dop_calls::ee_units_dop_call(
-                    ee_sim::units::dop_calls::EE_UNITS_DC_REPAIR_POINTERS,
-                    r as *mut c_void,
-                    std::ptr::null_mut(),
-                    major as i64,
-                    minor as i64,
-                );
+                unsafe {
+                    ee_sim::units::dop_calls::ee_units_dop_call(
+                        ee_sim::units::dop_calls::EE_UNITS_DC_REPAIR_POINTERS,
+                        r as *mut c_void,
+                        std::ptr::null_mut(),
+                        major as i64,
+                        minor as i64,
+                    )
+                };
             }
         }
         i += 1;

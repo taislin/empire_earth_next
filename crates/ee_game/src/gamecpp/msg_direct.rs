@@ -253,10 +253,14 @@ pub(crate) fn voting_propose(edict: u16) {
 pub(crate) fn scenario_set_last_chat(text: P) {
     #[cfg(not(test))]
     {
-        let manager = records::g_fields().mScenarioManager as P;
-        let offset = core::mem::offset_of!(super::scenario_host::EeScenarioManagerLayout, mData)
-            + core::mem::offset_of!(ee_sim::scenario::elements::EeScenarioManagerData, mLastChatText);
-        super::wstr::assign_from(manager + offset, text);
+        if let Some(mid) =
+            ee_sim::ids::ScenarioManagerId::from_raw(records::g_fields().mScenarioManager as usize as u64)
+        {
+            let bytes = super::wstr::bytes(text);
+            ee_sim::scenario::store::with_manager_mut(mid, |mgr| {
+                mgr.data.mLastChatText.assign_bytes(&bytes);
+            });
+        }
     }
     #[cfg(test)]
     let _ = text;

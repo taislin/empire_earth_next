@@ -138,10 +138,9 @@ pub(crate) fn seunx(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) 
             EE_SCREENS_SEUN_OP_UNLOAD_WALL => {
                 use crate::tech_tree::objects::{get, player_tree};
                 let w = &*(p[2] as *const EeScreensBuildWallFields);
-                let node = get(player_tree(p[1] as _), w.technology as i32);
-                let data = (*ee_sim::tech::tree_objects::node(node as usize)).mData
-                    as *const ee_sim::tech::nodes::EeTechNodeDataFields;
-                h(O::PlUnloadClassMedia, p[1] as _, &[(*data).mUnitClass as i32 as i64]);
+                let node = get(player_tree(p[1] as _), w.technology as i32).expect("the tree's tech node");
+                let class = crate::tech_tree::objects::nd(node).mUnitClass;
+                h(O::PlUnloadClassMedia, p[1] as _, &[class as i64]);
             }
             EE_SCREENS_SEUN_OP_START_SELECTION => start(p[0], false, f[0], f[1]),
             EE_SCREENS_SEUN_OP_START_COMMAND => start(p[0], true, f[0], f[1]),

@@ -397,6 +397,13 @@ pub fn button_call(control: Cpp, call: EeUiButtonCall, a: isize, b: isize) -> Op
     button_call_f(control, call, a, b, &mut buf())
 }
 
+/// Invokes the virtual `ButtonUp()` on a button control (reaches shell overrides such as `EEUIFError` buttons).
+pub fn button_virtual_up(control: Cpp) {
+    if let Some(b) = get_ref::<EeUiButton>(Kind::Button, control) {
+        b.dispatch_button_up();
+    }
+}
+
 /// The button's attached `UITextLabel*` (`GetTextLabel()`), or null if none / not a button.
 pub fn button_text_label(control: Cpp) -> Cpp {
     get_ref::<EeUiButton>(Kind::Button, control).map_or(core::ptr::null_mut(), |b| b.label())
@@ -567,6 +574,11 @@ pub fn list_line(control: Cpp, index: isize) -> Option<Vec<u8>> {
 /// The combo box `control`'s drop-down list (its `UILBString*`), NULL when `control` is not a combo box.
 pub fn combo_list(control: Cpp) -> Cpp {
     get_ref::<EeUiCombo>(Kind::Combo, control).map_or(core::ptr::null_mut(), |c| c.list_cpp() as Cpp)
+}
+
+/// Whether the combo box `control`'s drop-down list is open (false when `control` is not a combo box).
+pub fn combo_list_open(control: Cpp) -> bool {
+    get_ref::<EeUiCombo>(Kind::Combo, control).is_some_and(|c| c.is_list_open())
 }
 
 /// The graph `control` (a `UIGraph`) handed to `f`; `None` when `control` is not a graph.

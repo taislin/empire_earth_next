@@ -44,7 +44,8 @@ thread_local! {
 fn player_id(ghost: u64) -> i32 {
     // the record is the ghost's first base, at offset 0 (units round 19: no vtable)
     let player =
-        crate::world::view::Record::<EeUnitsGhostFields>::at_offset(ghost as usize, 0).get().mPlayer as usize as u64;
+        // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
+        unsafe { crate::world::view::Record::<EeUnitsGhostFields>::at_offset(ghost as usize, 0) }.get().mPlayer as usize as u64;
     crate::units::host_fwd::player_id_of(player) as i32
 }
 
@@ -152,7 +153,8 @@ pub(crate) fn ghost_scratch_view(op: i32, ghost: u64, a: u64, b: i64, c: i64) ->
         _ => {}
     }
 
-    let t = || crate::world::unit_arrays::mut_at::<GeTransformation>(transform(ghost) as usize);
+    // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+    let t = || unsafe { crate::world::unit_arrays::mut_at::<GeTransformation>(transform(ghost) as usize) };
     Some(match op {
         EE_UNITS_GHOST_POSITION_FROM_TRANSFORM => {
             let m = &t().m;
@@ -214,15 +216,20 @@ pub(crate) fn ghost_scratch_view(op: i32, ghost: u64, a: u64, b: i64, c: i64) ->
         EE_UNITS_GHOST_M_CHECKSUM_CLASS_TEXT => {
             let name = host(EE_UNITS_GHOST_M_CLASS_NAME, ghost, a, b, c) as usize;
             let mut text = b"The Object Type was ".to_vec();
-            text.extend_from_slice(&crate::world::unit_arrays::cstr_bytes_at(name));
+            // SAFETY: a live C string (host contract, unverified: census-laundering.md)
+            text.extend_from_slice(&unsafe { crate::world::unit_arrays::cstr_bytes_at(name) });
             TEXT.set(text);
             0
         }
         EE_UNITS_GHOST_M_CHECKSUM_ADD => {
-            let set = *crate::world::unit_arrays::ref_at::<*mut EeErrorChecksum>(a as usize);
+            // SAFETY: a live record (host contract, unverified: census-laundering.md)
+            let set = *unsafe { crate::world::unit_arrays::ref_at::<*mut EeErrorChecksum>(a as usize) };
             #[allow(clippy::unnecessary_cast)] // the original's `(long)` into an `unsigned long`, kept in 32 bits
             let value = b as i32 as u32 as u32;
-            TEXT.with_borrow(|t| crate::world::unit_arrays::mut_at::<EeErrorChecksum>(set as usize).add(t, value));
+            // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+            TEXT.with_borrow(|t| {
+                unsafe { crate::world::unit_arrays::mut_at::<EeErrorChecksum>(set as usize) }.add(t, value)
+            });
             0
         }
         _ => return None,

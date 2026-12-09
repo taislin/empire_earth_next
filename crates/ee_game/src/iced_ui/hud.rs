@@ -31,6 +31,8 @@ use iced_core::{alignment, image, text as iced_text, Border, Color, Font, Length
 use iced_widget::{container, text, Space};
 
 use super::theme::{self, DESIGN};
+use super::toolkit_text::{ControlFont, FontCache, FontScale};
+use super::ui_db::UiDb;
 use crate::screens::main_game::{
     EE_SCREENS_MG_CANCEL_UI_MODE, EE_SCREENS_MG_DISPLAY_CHAT, EE_SCREENS_MG_DISPLAY_CIV_BUILDER,
     EE_SCREENS_MG_DISPLAY_DIPLOMACY, EE_SCREENS_MG_DISPLAY_OPTIONS, EE_SCREENS_MG_FLARE,
@@ -301,9 +303,9 @@ pub struct ControlDef {
     pub pressed: Option<SpriteCut>,
     pub backdrop: Option<[u8; 4]>,
     pub border_width: f32,
-    pub font_size: f32,
-    pub font_bold: bool,
-    pub font_shadow: bool,
+    /// The control's font (its `dbuicontrols` record's `dbuifonts` row, sized as `SetupFont` sizes it), resolved
+    /// from the UI database when the HUD's assets load ([`Form11Db::resolve_fonts`]); `None` without one.
+    pub font: Option<ControlFont>,
     pub text_color: [u8; 4],
     pub align: TextAlign,
     pub blocks_world_clicks: bool,
@@ -314,23 +316,6 @@ pub struct ControlDef {
 pub struct Form11Db {
     pub backgrounds: Vec<BgDef>,
     pub controls: Vec<ControlDef>,
-}
-
-fn font_spec(font_name: &str) -> (f32, bool, bool) {
-    let Some(spec) = super::toolkit_text::dbuifont_spec(font_name) else {
-        return (12.0, false, false);
-    };
-    let size = match spec.px {
-        24.. => 17.0,
-        22 => 16.0,
-        18..=21 => 14.0,
-        16..=17 => 13.5,
-        14..=15 => 13.0,
-        12..=13 if spec.bold => 14.0,
-        12..=13 => 12.5,
-        _ => 12.0,
-    };
-    (size, spec.bold, spec.shadow)
 }
 
 fn control_role_for_type(index: u32, control_type: u32) -> Option<ControlRole> {
@@ -381,6 +366,14 @@ fn csv_col<'a>(hdr: &HashMap<String, usize>, row: &'a [String], name: &str) -> &
 }
 
 impl Form11Db {
+    /// Gives each control its font from its `dbuicontrols` record (form 11, by `mFormIndex`); a control without a
+    /// font keeps none.
+    pub fn resolve_fonts(&mut self, db: &UiDb) {
+        for c in &mut self.controls {
+            c.font = db.control_at(FORM_MAIN_GAME, c.index).ok().and_then(|r| db.record_font(r));
+        }
+    }
+
     /// Loads form 11's backgrounds and controls from `Data/db/{dbuiback.csv, dbuicontrols.csv}` under `root`
     /// using the game's `ee_data::text::parse_csv` loader. Fails loudly on missing or corrupt tables.
     pub fn load_from_root(root: &Path) -> Result<Self, String> {
@@ -499,7 +492,6 @@ impl Form11Db {
                 None
             };
             let border_width = csv_col(&ch, row, "mBorderThickness").parse::<f32>().unwrap_or(0.0);
-            let (font_size, font_bold, font_shadow) = font_spec(csv_col(&ch, row, "mFontTableIndex"));
             let text_color = [
                 csv_col(&ch, row, "mTextForegroundRed").parse().unwrap_or(255),
                 csv_col(&ch, row, "mTextForegroundGreen").parse().unwrap_or(255),
@@ -515,9 +507,7 @@ impl Form11Db {
                 pressed,
                 backdrop,
                 border_width,
-                font_size,
-                font_bold,
-                font_shadow,
+                font: None,
                 text_color,
                 align,
                 blocks_world_clicks: blocks_world_clicks(index, role),
@@ -723,14 +713,12 @@ impl Form11Db {
             pressed: Some(cut(tex, press_uv)),
             backdrop: None,
             border_width: 0.0,
-            font_size: 11.0,
-            font_bold: false,
-            font_shadow: false,
+            font: None,
             text_color: [255, 255, 255, 255],
             align: TextAlign::Center,
             blocks_world_clicks: true,
         };
-        let lbl = |index, rect_frac, font_size, font_bold, align, backdrop, blocks| ControlDef {
+        let lbl = |index, rect_frac, align, backdrop, blocks| ControlDef {
             index,
             role: ControlRole::Label,
             rect_frac,
@@ -738,9 +726,7 @@ impl Form11Db {
             pressed: None,
             backdrop,
             border_width: 0.0,
-            font_size,
-            font_bold,
-            font_shadow: false,
+            font: None,
             text_color: [255, 255, 255, 255],
             align,
             blocks_world_clicks: blocks,
@@ -751,23 +737,15 @@ impl Form11Db {
             btn(CTL_CHAT, [0.9581, 0.0, 0.9969, 0.0283], "topbuttons", [14, 176, 76, 210], [103, 176, 165, 210]),
             btn(CTL_OPTIONS, [0.0031, 0.0, 0.0419, 0.0283], "topbuttons", [14, 71, 76, 105], [103, 71, 165, 105]),
             btn(CTL_CIV_BUILDER, [0.0906, 0.0, 0.1263, 0.0283], "topbuttons", [14, 36, 76, 70], [103, 36, 165, 70]),
-            lbl(CTL_FOOD, [0.2238, 0.9142, 0.275, 0.9375], 11.0, false, TextAlign::Left, None, true),
-            lbl(CTL_WOOD, [0.33, 0.9142, 0.3813, 0.9375], 11.0, false, TextAlign::Left, None, true),
-            lbl(CTL_STONE, [0.4369, 0.9142, 0.4881, 0.9375], 11.0, false, TextAlign::Left, None, true),
-            lbl(CTL_GOLD, [0.5438, 0.9142, 0.595, 0.9375], 11.0, false, TextAlign::Left, None, true),
-            lbl(CTL_IRON, [0.65, 0.9142, 0.7013, 0.9375], 11.0, false, TextAlign::Left, None, true),
-            lbl(CTL_HELP_INFO, [0.0, 0.9733, 1.0, 1.0], 12.0, false, TextAlign::Left, None, true),
-            lbl(
-                CTL_WIN_LOSE,
-                [0.625, 0.0333, 0.9906, 0.0692],
-                15.0,
-                true,
-                TextAlign::Right,
-                Some([0, 0, 0, 77]),
-                false,
-            ),
-            lbl(CTL_POPULATION, [0.755, 0.9142, 0.8075, 0.9375], 11.0, false, TextAlign::Center, None, true),
-            lbl(CTL_TITLE, [0.3125, 0.0, 0.6875, 0.0283], 12.0, true, TextAlign::Center, None, true),
+            lbl(CTL_FOOD, [0.2238, 0.9142, 0.275, 0.9375], TextAlign::Left, None, true),
+            lbl(CTL_WOOD, [0.33, 0.9142, 0.3813, 0.9375], TextAlign::Left, None, true),
+            lbl(CTL_STONE, [0.4369, 0.9142, 0.4881, 0.9375], TextAlign::Left, None, true),
+            lbl(CTL_GOLD, [0.5438, 0.9142, 0.595, 0.9375], TextAlign::Left, None, true),
+            lbl(CTL_IRON, [0.65, 0.9142, 0.7013, 0.9375], TextAlign::Left, None, true),
+            lbl(CTL_HELP_INFO, [0.0, 0.9733, 1.0, 1.0], TextAlign::Left, None, true),
+            lbl(CTL_WIN_LOSE, [0.625, 0.0333, 0.9906, 0.0692], TextAlign::Right, Some([0, 0, 0, 77]), false),
+            lbl(CTL_POPULATION, [0.755, 0.9142, 0.8075, 0.9375], TextAlign::Center, None, true),
+            lbl(CTL_TITLE, [0.3125, 0.0, 0.6875, 0.0283], TextAlign::Center, None, true),
             ControlDef {
                 index: CTL_MINIMAP,
                 role: ControlRole::MiniMap,
@@ -776,9 +754,7 @@ impl Form11Db {
                 pressed: None,
                 backdrop: None,
                 border_width: 0.0,
-                font_size: 11.0,
-                font_bold: false,
-                font_shadow: false,
+                font: None,
                 text_color: [255, 255, 255, 255],
                 align: TextAlign::Left,
                 blocks_world_clicks: true,
@@ -791,9 +767,7 @@ impl Form11Db {
                 pressed: None,
                 backdrop: Some([255, 255, 255, 38]),
                 border_width: 1.0,
-                font_size: 11.0,
-                font_bold: false,
-                font_shadow: false,
+                font: None,
                 text_color: [255, 255, 255, 255],
                 align: TextAlign::Center,
                 blocks_world_clicks: true,
@@ -806,14 +780,12 @@ impl Form11Db {
                 pressed: None,
                 backdrop: Some([18, 16, 12, 230]),
                 border_width: 1.0,
-                font_size: 11.0,
-                font_bold: false,
-                font_shadow: false,
+                font: None,
                 text_color: [255, 255, 255, 255],
                 align: TextAlign::Center,
                 blocks_world_clicks: true,
             },
-            lbl(CTL_UNIT_NAME, [0.0, 0.7508, 0.16, 0.7733], 13.0, false, TextAlign::Left, None, true),
+            lbl(CTL_UNIT_NAME, [0.0, 0.7508, 0.16, 0.7733], TextAlign::Left, None, true),
             ControlDef {
                 index: CTL_SECONDARY_BAR,
                 role: ControlRole::StatusBar,
@@ -822,23 +794,13 @@ impl Form11Db {
                 pressed: None,
                 backdrop: Some([255, 255, 255, 38]),
                 border_width: 1.0,
-                font_size: 11.0,
-                font_bold: false,
-                font_shadow: false,
+                font: None,
                 text_color: [255, 255, 255, 255],
                 align: TextAlign::Center,
                 blocks_world_clicks: true,
             },
-            lbl(CTL_CIV_NAME, [0.0, 0.725, 0.16, 0.748], 13.0, true, TextAlign::Center, None, true),
-            lbl(
-                CTL_GAME_CLOCK,
-                [0.7625, 0.0, 0.8656, 0.0283],
-                12.0,
-                false,
-                TextAlign::Center,
-                Some([0, 0, 0, 255]),
-                true,
-            ),
+            lbl(CTL_CIV_NAME, [0.0, 0.725, 0.16, 0.748], TextAlign::Center, None, true),
+            lbl(CTL_GAME_CLOCK, [0.7625, 0.0, 0.8656, 0.0283], TextAlign::Center, Some([0, 0, 0, 255]), true),
             btn(CTL_BRIEFING, [0.8719, 0.0, 0.9106, 0.0283], "topbuttons", [14, 141, 76, 175], [103, 141, 165, 175]),
             btn(CTL_IDLE_CITIZEN, [0.8888, 0.9517, 0.925, 0.9983], "mgbevels", [95, 0, 152, 57], [153, 0, 210, 57]),
             btn(CTL_HIDDEN_UNITS, [0.9256, 0.9517, 0.9619, 0.9983], "mgbevels", [0, 67, 57, 124], [58, 67, 115, 124]),
@@ -900,9 +862,7 @@ impl Form11Db {
                 pressed: Some(cut("act_borderdown", [0, 0, 63, 63])),
                 backdrop: None,
                 border_width: 0.0,
-                font_size: 11.0,
-                font_bold: false,
-                font_shadow: false,
+                font: None,
                 text_color: [255, 255, 255, 255],
                 align: TextAlign::Center,
                 blocks_world_clicks: true,
@@ -927,8 +887,6 @@ impl Form11Db {
             controls.push(lbl(
                 CTL_CHAT_LINE_FIRST + i as u32,
                 [0.0, y0, 0.925, y0 + 0.0283],
-                12.0,
-                false,
                 TextAlign::Left,
                 Some([0, 0, 0, 115]),
                 false,
@@ -1351,6 +1309,8 @@ fn cut_button_cell(tex: &Rgba, col: i32, row: i32) -> Rgba {
 #[derive(Clone, Debug)]
 pub struct Assets {
     pub db: Form11Db,
+    /// Form 11's designed height (`dbuiforms` `mDesignedHeight`: its window-scaled fonts scale by it).
+    pub designed_height: f32,
     pub font_regular: Font,
     pub font_bold: Font,
     /// Pre-cut sprite handles keyed by [`SpriteCut`] (avoids per-frame PNG cutting).
@@ -1385,8 +1345,10 @@ impl Assets {
     }
 
     /// Loads form 11's db definitions and preloads + cuts every referenced HUD texture from `Data/Textures/`.
-    pub fn load() -> Result<Self, String> {
-        let db = Form11Db::load_from_root(Path::new("."))?;
+    pub fn load(ui_db: &UiDb) -> Result<Self, String> {
+        let mut db = Form11Db::load_from_root(Path::new("."))?;
+        db.resolve_fonts(ui_db);
+        let designed_height = ui_db.form(FORM_MAIN_GAME).ok_or("dbuiforms: no form 11")?.designed_height;
         let mut raw_textures: HashMap<String, Rgba> = HashMap::new();
         let mut cuts: Vec<SpriteCut> = Vec::new();
 
@@ -1445,6 +1407,7 @@ impl Assets {
 
         Ok(Assets {
             db,
+            designed_height,
             font_regular: theme::sans(iced_core::font::Weight::Normal),
             font_bold: theme::sans(iced_core::font::Weight::Bold),
             sprites,
@@ -1456,8 +1419,11 @@ impl Assets {
     }
 
     /// Synthetic HUD assets for unit & `iced_tiny_skia` golden tests (no `Data/` files required).
+    #[cfg(test)]
     pub fn synthetic() -> Self {
-        let db = Form11Db::builtin();
+        let mut db = Form11Db::builtin();
+        let ui_db = UiDb::repo();
+        db.resolve_fonts(&ui_db);
         let mut sprites = HashMap::new();
 
         let make_solid = |w: u32, h: u32, rgba: [u8; 4]| -> image::Handle {
@@ -1510,6 +1476,7 @@ impl Assets {
 
         Assets {
             db,
+            designed_height: ui_db.form(FORM_MAIN_GAME).map_or(1200.0, |f| f.designed_height),
             font_regular: theme::sans(iced_core::font::Weight::Normal),
             font_bold: theme::sans(iced_core::font::Weight::Bold),
             sprites,
@@ -1588,6 +1555,8 @@ pub struct HudScreen {
     hover_help: String,
     bg_by_id: HashMap<u32, usize>,
     ctl_by_index: HashMap<u32, usize>,
+    /// The toolkit's fonts, for the sizes `SetupFont` gives the controls' fonts (`toolkit_text`).
+    fonts: FontCache,
 }
 
 /// Returns `true` when `point` falls inside any HUD panel rectangle (used for 3D world click pass-through).
@@ -1604,10 +1573,24 @@ fn rgba_color(c: [u8; 4]) -> Color {
 }
 
 impl HudScreen {
+    /// The scale the screen is drawn at (the frame's physical pixels per logical one): its text's drop shadow
+    /// depends on it.
+    pub fn set_render_scale(&mut self, scale: f32) {
+        self.fonts.set_render_scale(scale);
+    }
+
     pub fn new(assets: Assets, snapshot: Snapshot) -> Self {
         let bg_by_id = assets.db.backgrounds.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
         let ctl_by_index = assets.db.controls.iter().enumerate().map(|(i, c)| (c.index, i)).collect();
-        HudScreen { assets, snapshot, gpu_minimap: None, hover_help: String::new(), bg_by_id, ctl_by_index }
+        HudScreen {
+            assets,
+            snapshot,
+            gpu_minimap: None,
+            hover_help: String::new(),
+            bg_by_id,
+            ctl_by_index,
+            fonts: FontCache::default(),
+        }
     }
 
     /// Cached revision of the Renderer R3.8 GPU minimap (`0` when using CPU fallback).
@@ -1754,8 +1737,13 @@ impl HudScreen {
                 continue;
             }
 
-            let font = if def.font_bold { self.assets.font_bold } else { self.assets.font_regular };
-            let text_size = (def.font_size * scale_y).round().max(9.0);
+            // the control's record font at the size `SetupFont` gives it in this window
+            let ctl_font = def.font.unwrap_or(ControlFont::tahoma(12, false, FontScale::Table));
+            let font = if ctl_font.bold { self.assets.font_bold } else { self.assets.font_regular };
+            let text_size = self
+                .fonts
+                .control_px(ctl_font, rect, def.border_width, viewport.height, self.assets.designed_height)
+                .unwrap_or(ctl_font.px) as f32;
             let text_color = rgba_color(def.text_color);
 
             match def.role {
@@ -1824,8 +1812,8 @@ impl HudScreen {
                         btn =
                             btn.label(live_ctl.text.clone(), font, text_size, text_color).align_x(def.align.to_iced());
                     }
-                    if def.font_shadow {
-                        btn = btn.text_shadow(true);
+                    if ctl_font.shadow {
+                        btn = btn.text_shadow(Some(ee_iced::shadow_offset_logical(self.fonts.render_scale())));
                     }
                     items.push((rect, btn.into()));
                 }

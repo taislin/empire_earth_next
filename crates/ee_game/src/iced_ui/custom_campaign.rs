@@ -8,7 +8,8 @@ use iced_core::{Border, Color, Length, Size};
 use iced_widget::{button, column, container, scrollable, Space, Stack};
 
 use super::theme::{self, DESIGN};
-use super::toolkit_text::{self, Align, ControlFont, Face, FontCache, FontScale, TextLayout};
+use super::toolkit_text::{self, Align, FontCache, TextLayout};
+use super::ui_db::{ScreenFonts, UiDb};
 use crate::screens::custom_campaign::{
     CustomCampaignHost, EE_SCREENS_CC_CANCEL, EE_SCREENS_CC_OK, EE_SCREENS_CC_SELECT, EE_SCREENS_OP_FORM_LIST_COUNT,
     EE_SCREENS_OP_FORM_LIST_SELECTION, EE_SCREENS_TEXT_FORM_LIST_DATA,
@@ -113,15 +114,21 @@ impl Snapshot {
 pub struct Assets {
     background: iced_core::image::Handle,
     panel: PanelSkin,
+    /// The controls' fonts (their `dbuicontrols` records).
+    fonts: ScreenFonts,
 }
 
 impl Assets {
     #[cfg(test)]
     pub(crate) fn synthetic() -> Assets {
-        Assets { background: theme::synthetic_background(190), panel: theme::synthetic_panel_skin() }
+        Assets {
+            background: theme::synthetic_background(190),
+            panel: theme::synthetic_panel_skin(),
+            fonts: fonts(&UiDb::repo()).expect("form 34's fonts"),
+        }
     }
 
-    pub fn load() -> Result<Assets, String> {
+    pub fn load(db: &UiDb) -> Result<Assets, String> {
         // `dbuiback.csv` row 153: `camped.sst` is 4x3 tiles of 256x256 with active artwork in `0..800 x 0..600`.
         let mut tiles = Vec::with_capacity(12);
         for row in 1..=3 {
@@ -135,7 +142,7 @@ impl Assets {
         let ch = (600 * tile_scale).min(stitched.height);
         let background = stitched.cut(0..cw, 0..ch).handle();
         let panel = theme::load_panel_skin()?;
-        Ok(Assets { background, panel })
+        Ok(Assets { background, panel, fonts: fonts(db)? })
     }
 }
 
@@ -150,10 +157,21 @@ pub struct CustomCampaignDialog {
 /// The dialog's fonts (`dbuicontrols.csv` form 34): the title `tahoma_30`, the headings `tahoma_14` and the buttons
 /// `tahoma_12_bold` scaled to the control; the list and the description `tahoma_12` at the table's size, each with a
 /// 1 px border.
-const TITLE_FONT: ControlFont = ControlFont::tahoma(30, false, FontScale::Control);
-const HEADING_FONT: ControlFont = ControlFont::tahoma(14, false, FontScale::Control);
-const BUTTON_FONT: ControlFont = ControlFont::tahoma(12, true, FontScale::Control);
-const BOX_PX: u32 = 12;
+/// The dialog's text controls (`dbuicontrols` form 34).
+const CTL_TITLE: u32 = 0;
+const CTL_DESCRIPTION_BOX: u32 = 1;
+const CTL_LIST_BOX: u32 = 2;
+const CTL_CANCEL: u32 = 3;
+const CTL_OK: u32 = 4;
+const CTL_LIST_LABEL: u32 = 5;
+const CTL_DESCRIPTION_LABEL: u32 = 6;
+
+/// The fonts of the dialog's text controls, from their `dbuicontrols` records.
+fn fonts(db: &UiDb) -> Result<ScreenFonts, String> {
+    let controls =
+        [CTL_TITLE, CTL_DESCRIPTION_BOX, CTL_LIST_BOX, CTL_CANCEL, CTL_OK, CTL_LIST_LABEL, CTL_DESCRIPTION_LABEL];
+    db.screen_fonts(&[(FORM_CUSTOM_CAMPAIGN, &controls)])
+}
 const BOX_BORDER: f32 = 1.0;
 
 /// A placed text as an element (nothing when there is no text).
@@ -180,6 +198,12 @@ pub(crate) fn list_box_rect(size: Size) -> iced_core::Rectangle {
 }
 
 impl CustomCampaignDialog {
+    /// The scale the screen is drawn at (the frame's physical pixels per logical one): its text's drop shadow
+    /// depends on it.
+    pub fn set_render_scale(&mut self, scale: f32) {
+        self.fonts.set_render_scale(scale);
+    }
+
     pub fn new(assets: Assets, snapshot: Snapshot) -> Self {
         CustomCampaignDialog { assets, snapshot, fonts: FontCache::default() }
     }
@@ -229,21 +253,32 @@ impl CustomCampaignDialog {
 
         // Title (`choose_custom_camp_label`, control 0: `tahoma_30`, black)
         let tr = theme::scale_frac_rect(RECT_TITLE, size);
-        let tk = TextLayout { fonts: &self.fonts, window_height: size.height, designed_height: 600.0 };
-        let title = placed(tk.label(&self.snapshot.title, tr, TITLE_FONT, 0.0, Align::Center, false, Color::BLACK));
+        let fonts = &self.assets.fonts;
+        let font = |control: u32| fonts.of(FORM_CUSTOM_CAMPAIGN, control);
+        let designed_height = fonts.designed_height(FORM_CUSTOM_CAMPAIGN);
+        let tk = TextLayout { fonts: &self.fonts, window_height: size.height, designed_height };
+        let title =
+            placed(tk.label(&self.snapshot.title, tr, font(CTL_TITLE), 0.0, Align::Center, false, Color::BLACK));
         layers.push(theme::place(title, tr.x, tr.y, Length::Fixed(tr.width), Length::Fixed(tr.height)));
 
         // Column headers (controls 5 & 6: `tahoma_14`, black)
         let llr = theme::scale_frac_rect(RECT_LIST_LABEL, size);
-        let list_hdr =
-            placed(tk.label(&self.snapshot.list_label, llr, HEADING_FONT, 0.0, Align::Center, false, Color::BLACK));
+        let list_hdr = placed(tk.label(
+            &self.snapshot.list_label,
+            llr,
+            font(CTL_LIST_LABEL),
+            0.0,
+            Align::Center,
+            false,
+            Color::BLACK,
+        ));
         layers.push(theme::place(list_hdr, llr.x, llr.y, Length::Fixed(llr.width), Length::Fixed(llr.height)));
 
         let dlr = theme::scale_frac_rect(RECT_DESC_LABEL, size);
         let desc_hdr = placed(tk.label(
             &self.snapshot.description_label,
             dlr,
-            HEADING_FONT,
+            font(CTL_DESCRIPTION_LABEL),
             0.0,
             Align::Center,
             false,
@@ -253,7 +288,7 @@ impl CustomCampaignDialog {
 
         // Description box (`choose_custom_camp_descrip_text_box`, control 1: `bgOp=0.4`)
         let dr = theme::scale_frac_rect(RECT_DESC_BOX, size);
-        let box_font = self.fonts.get(Face::Sans, BOX_PX, false);
+        let box_font = self.fonts.control(font(CTL_DESCRIPTION_BOX), dr, BOX_BORDER, size.height, designed_height);
         // `UITextLabel` with `label_type == 1` (`ee_ui::labelobj::EeUiLabel::new`) always reserves
         // the 20 px scrollbar strip on the right (`text_rect.right = r.right - SCROLL_BAR_WIDTH - 1`).
         let inner = iced_core::Rectangle { width: dr.width - BOX_BORDER, height: dr.height - 2.0 * BOX_BORDER, ..dr };
@@ -288,6 +323,7 @@ impl CustomCampaignDialog {
 
         // Campaign list box (`choose_custom_camp_camp_list_box`, control 2: `bgOp=0.4`)
         let lr = theme::scale_frac_rect(RECT_LIST_BOX, size);
+        let list_font = self.fonts.control(font(CTL_LIST_BOX), lr, BOX_BORDER, size.height, designed_height);
         let rows: Vec<Element<'_, Message, R>> = self
             .snapshot
             .campaigns
@@ -296,11 +332,11 @@ impl CustomCampaignDialog {
             .map(|(i, name)| {
                 let selected = self.snapshot.selected == Some(i);
                 // the row's line at the text rectangle's left, a line height tall (`UILBString`)
-                let (row_text, row_h): (Element<'_, Message, R>, f32) = match &box_font {
+                let (row_text, row_h): (Element<'_, Message, R>, f32) = match &list_font {
                     Some(font) => {
                         let mut glyphs = Vec::new();
-                        font.place(name, 1.0, font.ascent() as f32, &mut glyphs);
-                        (font.text(glyphs, Color::WHITE).into(), font.line_height() as f32)
+                        font.place(name, 0.0, 1.0 + font.ascent() as f32, &mut glyphs);
+                        (font.text(glyphs, Color::WHITE).into(), font.line_height() as f32 + 1.0)
                     }
                     None => (Space::new().into(), 0.0),
                 };
@@ -350,14 +386,14 @@ impl CustomCampaignDialog {
         btn_skin.font = theme::sans(iced_core::font::Weight::Bold);
         let cr = theme::scale_frac_rect(RECT_BTN_CANCEL, size);
         let cancel_btn = FlatButton::new(btn_skin.clone(), "cancel", self.snapshot.cancel_label.clone())
-            .placed_label(tk.button(&self.snapshot.cancel_label, cr, BUTTON_FONT, 2.0, Color::WHITE))
+            .placed_label(tk.button(&self.snapshot.cancel_label, cr, font(CTL_CANCEL), 2.0, Color::WHITE))
             .on_press(Message::Cancel);
         layers.push(theme::place(cancel_btn, cr.x, cr.y, Length::Fixed(cr.width), Length::Fixed(cr.height)));
 
         // OK button (`choose_custom_camp_ok_button`, control 4)
         let or = theme::scale_frac_rect(RECT_BTN_OK, size);
         let ok_btn = FlatButton::new(btn_skin, "ok", self.snapshot.ok_label.clone())
-            .placed_label(tk.button(&self.snapshot.ok_label, or, BUTTON_FONT, 2.0, Color::WHITE))
+            .placed_label(tk.button(&self.snapshot.ok_label, or, font(CTL_OK), 2.0, Color::WHITE))
             .on_press(Message::Ok);
         layers.push(theme::place(ok_btn, or.x, or.y, Length::Fixed(or.width), Length::Fixed(or.height)));
 

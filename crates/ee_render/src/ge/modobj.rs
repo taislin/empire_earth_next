@@ -282,6 +282,10 @@ pub struct EeGeModel {
     /// Cached `MeshKey` tagged with the frame-0 vertex array and LOD-0 polygon array write revisions so steady
     /// dynamic/Effects/`draw_model_with_state` frames reuse the key in O(1) without re-hashing every vertex.
     cached_mesh_key: Option<CachedMeshKey>,
+    /// What the draws set on this model as a root (R4.5b step 1): the per-frame transforms, scale, opacity, frames
+    /// and fraction of it and of its sub-models (sparse `NodeOverride`s), kept until set again as the original's
+    /// fields were. The raster table's setters write it ([`Self::with_root_draw`]); the draw reads it whole.
+    draw: crate::renderer::model_store::ModelDrawState,
     #[cfg(test)]
     mesh_key_computes: u32,
 }
@@ -586,6 +590,7 @@ impl EeGeModel {
             dynamic_render_model_id: None,
             static_loaded: false,
             cached_mesh_key: None,
+            draw: crate::renderer::model_store::ModelDrawState::default(),
             #[cfg(test)]
             mesh_key_computes: 0,
         }
@@ -1547,22 +1552,6 @@ pub unsafe fn ee_ge_pm_visible(p: *const c_void, viewport: *const GeViewport, or
     )
 }
 
-/// `PrepareTransforms`.
-///
-/// # Safety
-/// `p` is live.
-pub unsafe fn ee_ge_mod_prepare_transforms(p: *mut EeGeModel) {
-    (*p).prepare_transforms();
-}
-
-/// `SetGraphicsCurrentFrame`.
-///
-/// # Safety
-/// `p` is live.
-pub unsafe fn ee_ge_mod_set_current_frame(p: *mut EeGeModel, frame: u32) {
-    (*p).set_current_frame(frame);
-}
-
 /// `SetSubModel(model, index)`.
 ///
 /// # Safety
@@ -1721,30 +1710,35 @@ impl EeGeModel {
     pub fn polygon_array_handle(&self, lod: u32) -> usize {
         self.polygons.as_ref().and_then(|p| p.get(lod as usize).copied()).unwrap_or(0)
     }
-    pub fn pre_transform(&self) -> [[f32; 4]; 4] {
-        self.pre.m
+
+    /// The Rust vertex array of `frame` (None for a missing frame or a C++ array without one).
+    ///
+    /// # Safety
+    /// The frame's vertex array handle, when not 0, is a live `CppArray` whose Rust array is an
+    /// [`crate::geval::vertarr::EeGeVertexArray`] that outlives the borrow of `self`.
+    unsafe fn vertex_array(&self, frame: u32) -> Option<&crate::geval::vertarr::EeGeVertexArray> {
+        let handle = self.vertex_array_handle(frame);
+        if handle == 0 {
+            return None;
+        }
+        let arr = &*core::ptr::with_exposed_provenance::<cppobj::CppArray>(handle);
+        arr.rust.cast::<crate::geval::vertarr::EeGeVertexArray>().as_ref()
     }
-    pub fn post_transform(&self) -> [[f32; 4]; 4] {
-        self.post.m
+
+    /// The Rust polygon array of level of detail `lod` (None for a missing level or a C++ array without one).
+    ///
+    /// # Safety
+    /// The level's polygon array handle, when not 0, is a live `CppArray` whose Rust array is an
+    /// [`crate::geval::vertarr::EeGePolygonArray`] that outlives the borrow of `self`.
+    unsafe fn polygon_array(&self, lod: u32) -> Option<&crate::geval::vertarr::EeGePolygonArray> {
+        let handle = self.polygon_array_handle(lod);
+        if handle == 0 {
+            return None;
+        }
+        let arr = &*core::ptr::with_exposed_provenance::<cppobj::CppArray>(handle);
+        arr.rust.cast::<crate::geval::vertarr::EeGePolygonArray>().as_ref()
     }
-    pub fn graphics_transform(&self) -> [[f32; 4]; 4] {
-        self.graphics.m
-    }
-    pub fn graphics_scale(&self) -> f32 {
-        self.graphics_scale
-    }
-    pub fn opacity(&self) -> f32 {
-        self.opacity
-    }
-    pub fn current_frame(&self) -> u32 {
-        self.current_frame
-    }
-    pub fn next_frame(&self) -> u32 {
-        self.next_frame
-    }
-    pub fn fractional(&self) -> f32 {
-        self.fractional
-    }
+
     pub fn sub_model_handles(&self) -> &[usize] {
         self.subs.as_deref().unwrap_or(&[])
     }
@@ -1783,6 +1777,35 @@ impl EeGeModel {
     pub fn is_static_loaded(&self) -> bool {
         self.static_loaded
     }
+
+    /// The draw state the draws set on this model as a root ([`Self::with_root_draw`]).
+    pub fn draw_state(&self) -> &crate::renderer::model_store::ModelDrawState {
+        &self.draw
+    }
+
+    /// `f` on the draw state a setter on model `p` writes: its root's (up the `parent` links), with `p`'s sub-model
+    /// path from that root (empty for a root). A parent that does not list `p` ends the walk there.
+    ///
+    /// # Safety
+    /// `p` is live, and so is every parent up its `parent` links.
+    pub unsafe fn with_root_draw<R>(
+        p: *mut Self,
+        f: impl FnOnce(&mut crate::renderer::model_store::ModelDrawState, &[u32]) -> R,
+    ) -> R {
+        let mut path = Vec::new();
+        let mut node = p;
+        while (*node).parent != 0 {
+            let parent: *mut Self = cppobj::counted((*node).parent);
+            let me = (*node).owner;
+            let Some(index) = (*parent).sub_model_handles().iter().position(|&h| h == me) else {
+                break;
+            };
+            path.push(index as u32);
+            node = parent;
+        }
+        path.reverse();
+        f(&mut (*node).draw, &path)
+    }
     #[cfg(test)]
     pub fn has_parent(&self) -> bool {
         self.parent != 0
@@ -1813,25 +1836,13 @@ impl EeGeModel {
     /// # Safety
     /// The model's name, vertex arrays, and polygon arrays are live.
     pub unsafe fn mesh_key(&mut self, path: &[u32]) -> crate::renderer::models::MeshKey {
-        use crate::geval::vertarr::{EeGePolygonArray, EeGeVertexArray};
+        use crate::geval::vertarr::EeGeVertexArray;
         use crate::renderer::models::MeshHasher;
         let va0_handle = self.vertex_array_handle(0);
-        let va0 = if va0_handle != 0 {
-            let arr = &*core::ptr::with_exposed_provenance::<cppobj::CppArray>(va0_handle);
-            arr.rust.cast::<EeGeVertexArray>().as_ref()
-        } else {
-            None
-        };
-        let va0_rev = va0.map_or(0, EeGeVertexArray::revision);
+        let va0_rev = self.vertex_array(0).map_or(0, EeGeVertexArray::revision);
 
         let pa0_handle = self.polygon_array_handle(0);
-        let pa0 = if pa0_handle != 0 {
-            let arr = &*core::ptr::with_exposed_provenance::<cppobj::CppArray>(pa0_handle);
-            arr.rust.cast::<EeGePolygonArray>().as_ref()
-        } else {
-            None
-        };
-        let pa0_rev = pa0.map_or(0, |a| a.0.revision());
+        let pa0_rev = self.polygon_array(0).map_or(0, |a| a.0.revision());
 
         let name = self.name_handle();
         let name_bytes = if name == 0 { &[][..] } else { cppobj::ustr(name).text_bytes() };
@@ -1865,6 +1876,7 @@ impl EeGeModel {
             self.mesh_key_computes += 1;
         }
 
+        let (va0, pa0) = (self.vertex_array(0), self.polygon_array(0));
         let mut hasher = MeshHasher::default();
         for c in self.center() {
             hasher.write_f32(c);
@@ -1927,9 +1939,57 @@ impl EeGeModel {
         key
     }
 
+    /// This GE model's mesh: every frame's vertex array (standard ones white, as the classic's copy), every level of
+    /// detail's polygon array.
+    ///
+    /// # Safety
+    /// The model's vertex arrays and polygon arrays are live (see [`Self::vertex_array`], [`Self::polygon_array`]).
+    pub unsafe fn mesh_data(&self) -> crate::renderer::models::MeshData {
+        use crate::geval::vertarr::EeGeVertexArray;
+        use crate::renderer::models::{MeshData, ModelVertex};
+        let vertex_count = self.vertex_count();
+        let frame_count = self.frame_count();
+        let lod_count = self.lod_count();
+        let mut data = MeshData { vertex_count, frame_count, ..MeshData::default() };
+        for frame in 0..frame_count {
+            let mut vertices: Vec<ModelVertex> = match self.vertex_array(frame) {
+                Some(EeGeVertexArray::Standard(a)) => a
+                    .vertices()
+                    .iter()
+                    .map(|v| ModelVertex {
+                        position: [v.x, v.y, v.z],
+                        normal: [v.nx, v.ny, v.nz],
+                        color: 0xffff_ffff,
+                        uv: [v.tu, v.tv],
+                    })
+                    .collect(),
+                Some(EeGeVertexArray::Color(a)) => a
+                    .vertices()
+                    .iter()
+                    .map(|v| ModelVertex {
+                        position: [v.x, v.y, v.z],
+                        normal: [v.nx, v.ny, v.nz],
+                        color: v.color,
+                        uv: [v.tu, v.tv],
+                    })
+                    .collect(),
+                None => Vec::new(),
+            };
+            vertices.resize(vertex_count as usize, ModelVertex::default());
+            data.vertices.extend(vertices);
+        }
+        for lod in 0..lod_count {
+            let start = data.indices.len() as u32;
+            if let Some(a) = self.polygon_array(lod) {
+                data.indices.extend_from_slice(a.0.indices());
+            }
+            data.lods.push(start..data.indices.len() as u32);
+        }
+        data
+    }
+
     /// Builds a [`crate::renderer::gltf_mesh::LoadedNode`] for this model node (without sub-models), uploading or
-    /// reusing its mesh in `meshes` under `key` (extracting every frame's vertex array and every LOD's polygon array on
-    /// a `MeshTable` miss) and populating materials (`name`, `texture_filename`, `texture_index`, `lod_ranges`,
+    /// reusing its mesh in `meshes` under `key` ([`Self::mesh_data`] on a `MeshTable` miss) and populating materials (`name`, `texture_filename`, `texture_index`, `lod_ranges`,
     /// `vertex_start`, `vertex_count`, `diffuse`, `opacity`), bounding volumes, and internal transforms.
     ///
     /// # Safety
@@ -1940,62 +2000,9 @@ impl EeGeModel {
         meshes: &mut crate::renderer::models::MeshTable,
     ) -> crate::renderer::gltf_mesh::LoadedNode {
         use crate::ge::smallobj::{ee_ge_mat_color, ee_ge_mat_opacity};
-        use crate::geval::vertarr::{EeGePolygonArray, EeGeVertexArray};
         use crate::renderer::gltf_mesh::{LoadedMaterial, LoadedNode, ModelBounds};
-        use crate::renderer::models::{MeshData, ModelVertex};
 
-        let mesh = meshes.id(key.clone(), || {
-            let vertex_count = self.vertex_count();
-            let frame_count = self.frame_count();
-            let lod_count = self.lod_count();
-            let mut data = MeshData { vertex_count, frame_count, ..MeshData::default() };
-            for frame in 0..frame_count {
-                let array = self.vertex_array_handle(frame);
-                let rust = if array == 0 {
-                    None
-                } else {
-                    let arr = &*core::ptr::with_exposed_provenance::<cppobj::CppArray>(array);
-                    arr.rust.cast::<EeGeVertexArray>().as_ref()
-                };
-                let mut vertices: Vec<ModelVertex> = match rust {
-                    Some(EeGeVertexArray::Standard(a)) => a
-                        .vertices()
-                        .iter()
-                        .map(|v| ModelVertex {
-                            position: [v.x, v.y, v.z],
-                            normal: [v.nx, v.ny, v.nz],
-                            color: 0xffff_ffff,
-                            uv: [v.tu, v.tv],
-                        })
-                        .collect(),
-                    Some(EeGeVertexArray::Color(a)) => a
-                        .vertices()
-                        .iter()
-                        .map(|v| ModelVertex {
-                            position: [v.x, v.y, v.z],
-                            normal: [v.nx, v.ny, v.nz],
-                            color: v.color,
-                            uv: [v.tu, v.tv],
-                        })
-                        .collect(),
-                    None => Vec::new(),
-                };
-                vertices.resize(vertex_count as usize, ModelVertex::default());
-                data.vertices.extend(vertices);
-            }
-            for lod in 0..lod_count {
-                let array = self.polygon_array_handle(lod);
-                let start = data.indices.len() as u32;
-                if array != 0 {
-                    let arr = &*core::ptr::with_exposed_provenance::<cppobj::CppArray>(array);
-                    if let Some(a) = arr.rust.cast::<EeGePolygonArray>().as_ref() {
-                        data.indices.extend_from_slice(a.0.indices());
-                    }
-                }
-                data.lods.push(start..data.indices.len() as u32);
-            }
-            data
-        });
+        let mesh = meshes.id(key.clone(), || self.mesh_data());
         let lods = meshes.get(mesh).map(|e| e.lods.clone()).unwrap_or_default();
         let lod_count = self.lod_count();
         let mat_handles = self.material_handles();

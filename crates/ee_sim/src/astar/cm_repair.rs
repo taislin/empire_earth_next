@@ -106,7 +106,7 @@ fn points_of(h: u64, out: &mut Vec<EeHullPoint>) {
 }
 
 fn create(h: u64, tiles: &[EeHullPoint]) {
-    host(EE_ASTAR_CM_AREA_CREATE, [h, tiles.as_ptr() as u64], [tiles.len() as i64, 0, 0, 0]);
+    crate::astar::cm_host::area_create_tiles(h, tiles);
 }
 
 /// The area goes: its continent's and sectors' lists, the sub sectors that named it take `new_id`, the serial table,

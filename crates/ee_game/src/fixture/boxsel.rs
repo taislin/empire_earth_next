@@ -13,7 +13,8 @@
 //! says how long each took. The verdicts: "box-started" (or "box-busy", "box-no-candidate"), then "box-released".
 //!
 //! Every poll then writes, read under the world's read lock: "selection <n> <ids>" (the local player's active
-//! group), "view <l> <t> <r> <b>" (the game view's rectangle) and for the last box command "boxselect seq <s> mode
+//! group), for each of its units "selinfo <id> type <unit type> building <0|1> queue <training queue length>",
+//! "view <l> <t> <r> <b>" (the game view's rectangle) and for the last box command "boxselect seq <s> mode
 //! <m> phase <p> lasso <n> <ids> before <n> <ids> expected <n> <ids> match <0|1> dead <id|-1> dead_in_lasso <0|1>
 //! dead_state <none|gone|invalid|dying|alive>" (phase 1 dragging, 2 released, 3 the message seen). expected is the
 //! original's rule applied to the objects: of the box's ids, the local player's own units that are their own complex
@@ -124,8 +125,19 @@ pub fn snapshot() -> String {
         let player = WorldView::global(&t)?.current_player()?;
         let handles = active_group()?;
         let mut group = Vec::new();
+        let mut kinds = String::new();
         let (mut candidate, mut fallback) = (-1i64, -1i64); // a living unit it may delete; else any living one
         for &h in &handles {
+            // what each selected unit is: its class's unit type, a building or not, its training queue's length
+            if let Some(line) = ee_sim::units::unit_geom::with_unit(h, |u| {
+                let class = u.class();
+                let unit_type = class.as_ref().map_or(0, |c| c.unit_type());
+                let building = class.as_ref().is_some_and(|c| c.land_building());
+                let queue = if u.is_complex() { u.build_queue_len() } else { 0 };
+                format!("selinfo {} type {unit_type} building {} queue {queue}\n", u.id(), i32::from(building))
+            }) {
+                kinds.push_str(&line);
+            }
             let Some((id, living)) =
                 ee_sim::units::unit_geom::with_unit(h, |u| (i64::from(u.id()), u.valid() && u.hit_points() > 0))
             else {
@@ -149,6 +161,7 @@ pub fn snapshot() -> String {
             s.boxed.clone()
         };
         let mut out = format!("selection {}\n", text::ids(group.clone()));
+        out.push_str(&kinds);
         if boxed.seq != 0 {
             let mut expected = Vec::new();
             if boxed.mode == 1 {

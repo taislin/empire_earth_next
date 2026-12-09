@@ -1101,7 +1101,8 @@ pub fn run<H: PlayerBodyHost>(h: &mut H, player: u64, what: u32, a: u64, b: i64,
 /// town_split.rs): one statement of the player's C++ on player `player`.
 #[cfg(not(test))]
 pub(crate) fn body_host(op: i32, player: u64, a: u64, b: i64, c: i64) -> i64 {
-    crate::units::player_native::body(op, player, a, b, c)
+    // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
+    unsafe { crate::units::player_native::body(op, player, a, b, c) }
         .or_else(|| crate::units::player_upgrades::body(op, player, b))
         .unwrap_or_else(|| (crate::host::game().ee_units_player_body_host)(op, player, a, b, c, 0))
 }

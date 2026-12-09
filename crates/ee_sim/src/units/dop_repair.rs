@@ -716,7 +716,8 @@ pub(crate) mod game {
                 return v;
             }
             let mut fields = || crate::units::obj_fields::EeUnitsComplexDopFields::of(unit);
-            if let Some(v) = crate::units::cu_view::dop_view(op, unit, a, b, c, &mut fields) {
+            // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
+            if let Some(v) = unsafe { crate::units::cu_view::dop_view(op, unit, a, b, c, &mut fields) } {
                 return v;
             }
             if let Some(v) = crate::units::dop_fwd_view::dop_fwd(op, unit, a, b, c) {
@@ -730,7 +731,8 @@ pub(crate) mod game {
                     class,
                 );
             }
-            if let Some(v) = crate::units::host_fwd::dop(op, unit, a, b, c) {
+            // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
+            if let Some(v) = unsafe { crate::units::host_fwd::dop(op, unit, a, b, c) } {
                 return v;
             }
             (crate::host::game().ee_units_dop_host)(op, unit, a, b, c)

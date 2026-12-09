@@ -22,14 +22,6 @@ pub struct EePathAsgFlags {
     pub flags: [bool; 17],
 }
 
-/// Reads an `EECPASGFlags` value from a caller-provided handle (0 returns default flags).
-pub(crate) fn read_asg_flags(flags: u64) -> EePathAsgFlags {
-    if flags == 0 {
-        return EePathAsgFlags::default();
-    }
-    *crate::world::view::Record::<EePathAsgFlags>::at_offset(flags as usize, 0).get()
-}
-
 /// A request: its reference count and its fields (the saved record's) and path.
 #[derive(Debug)]
 pub struct PathRequest {
@@ -86,25 +78,16 @@ pub fn from_record(rr: &RequestRecord) -> u64 {
 }
 
 /// The request's saved record (`EERequestRecordOf`).
-///
-/// # Safety
-/// `h` a live request.
 pub fn record(h: u64) -> RequestRecord {
     record_of(h)
 }
 
 /// `Reference()`.
-///
-/// # Safety
-/// `h` a live request.
 pub fn reference(h: u64) {
     add_ref(h);
 }
 
 /// `Dereference()`: freed at the last reference.
-///
-/// # Safety
-/// `h` a live request; not used after its last reference.
 pub fn dereference(h: u64) {
     release(h);
 }
@@ -208,17 +191,11 @@ fn after_load_last() {}
 // ---- the C++ callers' accessors (the opaque `EEAutoPathRequest*`)
 
 /// `Dereference()`.
-///
-/// # Safety
-/// `h` a live request.
 pub fn ee_path_request_dereference(h: *mut c_void) {
     release(h as u64);
 }
 
 /// `mIsDone`.
-///
-/// # Safety
-/// `h` a live request.
 pub fn ee_path_request_done(h: *const c_void) -> bool {
     with_request(h as u64, |q| q.r.done).unwrap_or(false)
 }
@@ -247,7 +224,7 @@ pub fn request_path(
         player,
         from: (from.0 as i32, from.1 as i32),
         to: (to.0 as i32, to.1 as i32),
-        flags: core::ptr::from_ref(flags) as usize as u64,
+        flags: *flags,
         kind,
         revs,
         modifier,
@@ -262,9 +239,6 @@ pub fn cancel(h: u64) {
 }
 
 /// `gPathManager.CancelAutoPathRequest(request)` then `request->Dereference()`.
-///
-/// # Safety
-/// `h` a live request with the caller's reference.
 pub fn cancel_and_release(h: u64) {
     cancel(h);
     release(h);
@@ -274,9 +248,6 @@ pub fn cancel_and_release(h: u64) {
 /// with the unit class's terrain flags (`RequestPath(player, from, to, flags, 1, 10, NULL, 1)`); whether its path's
 /// last tile is in `to`'s sub sector, or in a neighbour whose links to it are blocked for the flags. The request is
 /// released (not cancelled), as the C++ did.
-///
-/// # Safety
-/// `unit` a live complex unit.
 #[cfg(not(test))]
 pub fn path_reachable(unit: u64, from: (i32, i32), to: (i32, i32)) -> bool {
     use crate::astar::pm_host::sub_sector_at;

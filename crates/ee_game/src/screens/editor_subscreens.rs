@@ -186,6 +186,30 @@ impl ConditionScreen {
         self.types.destroy(&mut at(h, self.controls, None, 0));
     }
 
+    fn with_cx<H: SeplHost + ?Sized, R>(
+        &self,
+        h: &mut H,
+        entry: Entry,
+        write_back: bool,
+        f: impl FnOnce(&mut Cx<'_, H>) -> R,
+    ) -> R {
+        if let Some((e, _)) = entry {
+            if let Some(id) = ee_sim::ids::ScenarioElementId::from_raw(e as u64) {
+                let mut local = ee_sim::scenario::store::with_condition(id, |c| c.mFields).unwrap_or_default();
+                let r = {
+                    let mut c = Fx { h, controls: self.controls, effect: e, fields: &mut local, me: 0 };
+                    f(&mut c)
+                };
+                if write_back {
+                    ee_sim::scenario::store::with_condition_mut(id, |c| c.mFields = local);
+                }
+                return r;
+            }
+        }
+        let mut c = at(h, self.controls, entry, 0);
+        f(&mut c)
+    }
+
     fn cx<'a, H: SeplHost + ?Sized>(&self, h: &'a mut H, entry: Entry) -> Cx<'a, H> {
         at(h, self.controls, entry, 0)
     }
@@ -195,7 +219,7 @@ impl ConditionScreen {
     }
 
     fn type_call<H: SeplHost + ?Sized>(&self, h: &mut H, slot: u32, entry: Entry) {
-        self.types.call(&mut self.cx(h, entry), self.ty.get(), slot);
+        self.with_cx(h, entry, false, |c| self.types.call(c, self.ty.get(), slot));
     }
 
     /// `GetNames`: the user conditions' names into the vector `names`.
@@ -229,12 +253,13 @@ impl ConditionScreen {
             EE_SCREENS_SESC_STORE => {
                 // the original reads a missing condition: nothing here
                 let Some(e) = self.entry(h, sel) else { return };
-                let mut c = self.cx(h, Some(e));
-                if c.e().mType != C_ALWAYS_TRUE as u32 {
-                    store_texts(&mut c);
-                    self.types.call(&mut c, self.ty.get(), EE_SCREENS_SEET_STORE);
-                    c.e().mType = self.ty.get() as u32;
-                }
+                self.with_cx(h, Some(e), true, |c| {
+                    if c.e().mType != C_ALWAYS_TRUE as u32 {
+                        store_texts(c);
+                        self.types.call(c, self.ty.get(), EE_SCREENS_SEET_STORE);
+                        c.e().mType = self.ty.get() as u32;
+                    }
+                });
             }
             EE_SCREENS_SESC_HIDE => {
                 display(s, self.title, false);
@@ -270,11 +295,10 @@ impl ConditionScreen {
     /// own screen).
     fn load<S: SeplHost + ?Sized, H: SeplHost + ?Sized>(&self, s: &mut S, h: &mut H, sel: i32) {
         let Some(e) = self.entry(h, sel) else { return };
-        let entry_ty = {
-            let mut c = self.cx(h, Some(e));
-            show_texts(&mut c);
+        let entry_ty = self.with_cx(h, Some(e), false, |c| {
+            show_texts(c);
             c.e().mType
-        };
+        });
         if self.ty.get() != entry_ty as u32 {
             self.type_call(h, EE_SCREENS_SEET_HIDE, None);
             self.ty.set(entry_ty as u32);
@@ -373,6 +397,31 @@ impl EffectScreen {
         self.types.destroy(&mut at(h, self.controls, None, me));
     }
 
+    fn with_fx<H: SeplHost + ?Sized, R>(
+        &self,
+        h: &mut H,
+        entry: Entry,
+        me: usize,
+        write_back: bool,
+        f: impl FnOnce(&mut Fx<'_, H>) -> R,
+    ) -> R {
+        if let Some((e, _)) = entry {
+            if let Some(id) = ee_sim::ids::ScenarioElementId::from_raw(e as u64) {
+                let mut local = ee_sim::scenario::store::with_effect(id, |ef| ef.mFields).unwrap_or_default();
+                let r = {
+                    let mut c = Fx { h, controls: self.controls, effect: e, fields: &mut local, me };
+                    f(&mut c)
+                };
+                if write_back {
+                    ee_sim::scenario::store::with_effect_mut(id, |ef| ef.mFields = local);
+                }
+                return r;
+            }
+        }
+        let mut c = at(h, self.controls, entry, me);
+        f(&mut c)
+    }
+
     fn fx<'a, H: SeplHost + ?Sized>(&self, h: &'a mut H, entry: Entry, me: usize) -> Fx<'a, H> {
         at(h, self.controls, entry, me)
     }
@@ -382,7 +431,7 @@ impl EffectScreen {
     }
 
     fn type_call<H: SeplHost + ?Sized>(&self, h: &mut H, me: usize, slot: u32, entry: Entry) {
-        self.types.call(&mut self.fx(h, entry, me), self.ty.get(), slot);
+        self.with_fx(h, entry, me, false, |c| self.types.call(c, self.ty.get(), slot));
     }
 
     /// `GetNames`: the user effects' names into the vector `names`.
@@ -424,10 +473,11 @@ impl EffectScreen {
             EE_SCREENS_SESC_STORE => {
                 // the original reads a missing effect: nothing here
                 let Some(e) = self.entry(h, sel) else { return };
-                let mut c = self.fx(h, Some(e), me);
-                store_texts(&mut c);
-                self.types.call(&mut c, self.ty.get(), EE_SCREENS_SEET_STORE);
-                c.e().mType = self.ty.get() as u32;
+                self.with_fx(h, Some(e), me, true, |c| {
+                    store_texts(c);
+                    self.types.call(c, self.ty.get(), EE_SCREENS_SEET_STORE);
+                    c.e().mType = self.ty.get() as u32;
+                });
             }
             EE_SCREENS_SESC_HIDE => {
                 display(s, self.type_combo, false);
@@ -472,11 +522,10 @@ impl EffectScreen {
     /// `Load`: the selected effect's name and text, its type shown (the no-effect type twice) and loaded.
     fn load<S: SeplHost + ?Sized, H: SeplHost + ?Sized>(&self, s: &mut S, h: &mut H, me: usize, sel: i32) {
         let Some(e) = self.entry(h, sel) else { return };
-        let entry_ty = {
-            let mut c = self.fx(h, Some(e), me);
-            show_texts(&mut c);
+        let entry_ty = self.with_fx(h, Some(e), me, false, |c| {
+            show_texts(c);
             c.e().mType
-        };
+        });
         self.type_call(h, me, EE_SCREENS_SEET_HIDE, None);
         self.ty.set(entry_ty as u32);
         if entry_ty != 0 {

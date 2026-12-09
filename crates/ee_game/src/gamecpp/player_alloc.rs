@@ -46,7 +46,6 @@ mod game {
         );
         let raw = Box::into_raw(player);
         let p = raw as P;
-        let pu = p as u64;
         let pv = raw.cast::<c_void>();
         // the constructor's body
         ee_sim::units::player::ee_units_player_set_host(crate::gamecpp::player_hosts::ee_plcpp_host);
@@ -72,7 +71,7 @@ mod game {
                 pl.names.mHumanName.as_obj().assign_str("");
                 pl.objects.mHumanPlayer = ee_sim::units::player_objects::HumanPlayerHandle::from_ptr(raw.cast());
             }
-            NewKind::Computer => ee_sim::cp::player_game::ee_cp_pl_construct(pu),
+            NewKind::Computer => ee_sim::cp::player_game::ee_cp_pl_construct(player_mut(p)),
         }
         p
     }
@@ -87,7 +86,7 @@ mod game {
         // SAFETY: a live `Player` made by `new`, not used after
         unsafe {
             if player_mut(p).is_computer() {
-                ee_sim::cp::player_game::ee_cp_pl_destroy(pu);
+                ee_sim::cp::player_game::ee_cp_pl_destroy(player_mut(p));
             }
             player_mut(p).kind.mKind = EeUnitsPlayerKindTag::Plain;
             ee_sim::units::player_body::game::ee_units_player_body(

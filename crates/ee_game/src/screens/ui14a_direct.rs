@@ -406,7 +406,7 @@ pub(crate) fn mm_send_flare(x: i64, y: i64) {
 }
 pub(crate) fn mm_form_ui_state_clear(map: usize) {
     let form = crate::screens::uit_direct::sh_control_form(map);
-    main_form_ffi::set_ui_state_of(form as *mut c_void, 0)
+    main_form_ffi::set_ui_state_of(form, 0)
 }
 /// `EENewMRecord(kMessageEndCinematic, {gWorld.mSavedGameSpeed})`.
 pub(crate) fn ev_end_cinematic() {
@@ -828,7 +828,7 @@ fn with_form_call<R>(form: *mut c_void, f: impl FnOnce(*mut c_void) -> R) -> R {
 }
 /// `SBRF(rec)`: the call's button's form.
 fn button_form(rec: usize) -> *mut c_void {
-    crate::screens::uit_direct::sh_control_form(fc(rec).o.mButton as usize) as *mut c_void
+    crate::screens::uit_direct::sh_control_form(fc(rec).o.mButton as usize)
 }
 fn start_mode(rec: usize, mode: u32, technology: i64) {
     with_form_call(button_form(rec), |call| main_form_ffi::ee_screens_main_form_start(call, mode, technology))
@@ -971,55 +971,55 @@ fn current_tree() -> usize {
     tt::player_tree(es_direct::current_player())
 }
 pub(crate) fn mg_node_available(node: usize) -> bool {
-    tt::is_available(node)
+    tt::is_available(tt::live(node))
 }
 pub(crate) fn sbt_node(rec: usize) -> usize {
-    tt::get(current_tree(), call_button(rec).mTechnology)
+    tt::handle_of(tt::get(current_tree(), call_button(rec).mTechnology))
 }
 pub(crate) fn mf_node_load(rec: usize, technology: i64) {
-    fc(rec).o.mNode = tt::get(current_tree(), technology as i32) as *mut c_void
+    fc(rec).o.mNode = tt::get(current_tree(), technology as i32)
 }
 /// `node->Contains(unit)`.
 pub(crate) fn sbt_node_contains(node: usize, unit: i64) -> bool {
-    // SAFETY: the live node's data
-    unsafe { &*tt::node_data(node) }.contains_class(unit as i32)
+    let contains = ee_sim::tech::tree_objects::with_node_data(tt::live(node), |d| d.contains_class(unit as i32));
+    contains.expect("a loaded tech node's data")
+}
+/// The current tree's node of a technology (the buttons and the shell ask for the tree's own).
+fn tree_node(tree: usize, technology: i64) -> ee_sim::ids::TechNodeId {
+    tt::get(tree, technology as i32).expect("the tree's tech node")
 }
 pub(crate) fn sbt_set_node_object(button: usize, technology: i64) {
-    let object = tt::button(tt::get(current_tree(), technology as i32)) as *mut c_void;
+    let object = tt::button(tree_node(current_tree(), technology)) as *mut c_void;
     with_rec!(button, StatusButtonObjects, SboF, |r| r.mButtonObject = object)
 }
 /// `mBuildGate.mWallType = the node's first unit class`.
 pub(crate) fn mf_gate_wall_type_from_node(rec: usize) {
-    objects(form(rec)).mBuildGate.wall_type = tt::unit_class(fc(rec).o.mNode as usize, 0) as i32
+    let node = fc(rec).o.mNode.expect("the form's tech node");
+    objects(form(rec)).mBuildGate.wall_type = tt::unit_class(node, 0)
 }
 pub(crate) fn sh_tree_depends(tree: usize, technology: i64, on: i64) -> i64 {
-    let node = tt::get(tree, technology as i32);
-    (tt::walk(node, EeTechNodeOp::DependsOn, on as i32 as i32, false, 0) != 0) as i64
+    let node = tree_node(tree, technology);
+    (tt::walk(node, EeTechNodeOp::DependsOn, on as i32, false, 0) != 0) as i64
 }
 pub(crate) fn sh_tree_set_obsoleted(tree: usize, technology: i64, obsoleted: bool) {
-    tt::walk(tt::get(tree, technology as i32), EeTechNodeOp::SetEditorObsoleted, obsoleted as i32, true, 0);
+    tt::walk(tree_node(tree, technology), EeTechNodeOp::SetEditorObsoleted, obsoleted as i32, true, 0);
 }
 /// `tree->Get(technology)->mEpoch <= tree->mCurrentEpoch`.
 pub(crate) fn sh_tree_epoch_reached(tree: usize, technology: i64) -> bool {
-    // SAFETY: the tree's live node
-    let epoch = unsafe { (*tt::node_fields(tt::get(tree, technology as i32))).mEpoch };
-    epoch as i64 <= tt::current_epoch(tree)
+    tt::nf(tree_node(tree, technology)).mEpoch as i64 <= tt::current_epoch(tree)
 }
 pub(crate) fn sh_tree_obsoleted(tree: usize, technology: i64) -> i64 {
-    // SAFETY: the tree's live node
-    unsafe { (*tt::node_fields(tt::get(tree, technology as i32))).mScenEditorObsoleted as i64 }
+    tt::nf(tree_node(tree, technology)).mScenEditorObsoleted as i64
 }
 /// The portrait's name being built (`EEScratch<UWideString>(kScratchPTName)`).
 fn pt_name() -> *mut crate::screens::hud_direct::CppWide {
     crate::screens::str_direct::scratch_handle(crate::screens::scratch::EeScreensScratch::kScratchPTName)
 }
 pub(crate) fn pt_name_node(node: usize) {
-    // SAFETY: the live node's data
-    load_string(unsafe { (*tt::node_data(node)).mNameID } as i64, pt_name())
+    load_string(tt::nd(tt::live(node)).mNameID as i64, pt_name())
 }
 pub(crate) fn pt_name_unit_class(node: usize) {
-    // SAFETY: the live node's data
-    let class = r::uc_at(unsafe { (*tt::node_data(node)).mUnitClass } as usize);
+    let class = r::uc_at(tt::nd(tt::live(node)).mUnitClass as usize);
     load_string(r::uc(class).mNameStringID as i64, pt_name())
 }
 pub(crate) fn mf_text_epoch_title(rec: usize) {
@@ -1028,17 +1028,12 @@ pub(crate) fn mf_text_epoch_title(rec: usize) {
 }
 pub(crate) fn sbt_text_node_cost(rec: usize, node: usize) {
     let out = &mut fc(rec).text as *mut _ as *mut c_void;
-    crate::tech_tree::host::ee_gamecpp_tech_cost_string(
-        node as *mut c_void,
-        call_button(rec).mUnitType as i32,
-        1.0,
-        out,
-    )
+    crate::tech_tree::host::ee_gamecpp_tech_cost_string(tt::live(node), call_button(rec).mUnitType as i32, 1.0, out)
 }
 pub(crate) fn up_text_cost(call: usize, node: usize, unit: usize, factor: f32) {
     let out = &mut upc(call).text as *mut _ as *mut c_void;
     let class = r::uc(class_of(unit)).mUnitType as i32;
-    crate::tech_tree::host::ee_gamecpp_tech_cost_string(node as *mut c_void, class, factor, out)
+    crate::tech_tree::host::ee_gamecpp_tech_cost_string(tt::live(node), class, factor, out)
 }
 
 // ---- the media and the sounds (`EEMedia::Get`, `EESoundObject::Get`: the db tables' rows)
@@ -1157,8 +1152,7 @@ pub(crate) fn pt_progress(unit: usize) -> f32 {
 }
 /// `PT_UNIT(p)->GetPlayer()->mUnitClassUpgrades[node->mData->mUnitClass]`.
 pub(crate) fn pt_node_upgrade(p: usize, node: usize) -> usize {
-    // SAFETY: the live node's data
-    let class = unsafe { (*tt::node_data(node)).mUnitClass } as u32;
+    let class = tt::nd(tt::live(node)).mUnitClass as u32;
     r::player_upgrade(r::unit_player(portrait_unit(p)), class)
 }
 
@@ -1209,7 +1203,7 @@ pub(crate) fn md_calamity_check(rec: usize, x: f32, y: f32) -> i64 {
 }
 /// `mCalamity->Cast(mForm->GetMouseLocation())`.
 pub(crate) fn mf_calamity_cast(rec: usize) {
-    let (x, y) = crate::screens::uit_direct::sh_form_mouse(form(rec) as usize);
+    let (x, y) = crate::screens::uit_direct::sh_form_mouse(form(rec));
     gaf::ee_screens_ga_cast(ga(objects(form(rec)).mCalamity), x, y)
 }
 /// `mScroll->Update(gMouse->mPosition)`.

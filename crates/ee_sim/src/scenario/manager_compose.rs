@@ -143,18 +143,14 @@ fn float(v: i64) -> f32 {
 /// `MoveCameraToStart`: the camera one step from the line's start towards the scenario's start (`mStartX`,
 /// `mStartY`), the step `(mZoom + 0.5) * gSideScrollSpeed`.
 pub fn move_camera_to_start<H: Round>(h: &mut H) {
-    let point = h.op(EE_SCENARIO_ROUND_LINE_START, 0, 0, 0.0) as usize;
-    let p = crate::scenario::elements::of_handle::<[f32; 3]>(point);
-    let mut at = [p[0], p[1]];
+    let packed = h.op(EE_SCENARIO_ROUND_LINE_START, 0, 0, 0.0) as u64;
+    let mut at = [f32::from_bits(packed as u32), f32::from_bits((packed >> 32) as u32)];
     let zoom = float(h.op(EE_SCENARIO_ROUND_CAMERA_ZOOM_FIELD, 0, 0, 0.0));
     let speed = float(h.op(EE_SCENARIO_ROUND_SIDE_SCROLL_SPEED, 0, 0, 0.0));
     if !h.fields(|f| camera_step(f, &mut at, (zoom + 0.5) * speed)) {
         return;
     }
-    let p = crate::scenario::elements::of_handle::<[f32; 3]>(point);
-    p[0] = at[0];
-    p[1] = at[1];
-    h.op(EE_SCENARIO_ROUND_CAMERA_SET_START, 0, 0, 0.0);
+    h.op(EE_SCENARIO_ROUND_CAMERA_SET_START, at[0].to_bits() as i64, at[1].to_bits() as i64, 0.0);
 }
 
 /// The round host's operations composed here, or `None` for the others (the capture: only while recording).
@@ -192,7 +188,7 @@ pub fn ee_scenario_move_camera_to_start(mut host: EeScenarioRoundHost) {
 
 /// `EEScenarioManager::ObjectChanged`: the object's parent set (`parent`) or its conditions renamed.
 pub fn object_changed(
-    host: &crate::scenario::lists::EeScenarioListHost,
+    host: &crate::scenario::lists::EeScenarioListHost<'_>,
     object: *mut c_void,
     parent: bool,
     value: i32,

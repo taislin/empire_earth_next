@@ -1,5 +1,5 @@
 //! The convex hull of `lle/U2DPolygon.h` (`U2DConvexHull<T>::Compute`, `U2DGrahamsAlgorithm<T>`, `GetScanLines`),
-//! shared by its two instantiations: the engine's `float` one (the terrain volume's, `terrain_volume.rs`; only the
+//! shared by its two instantiations: the engine's `float` one (the terrain volume's, `renderer/terrain_volume.rs`; only the
 //! renderer asks it) and the AI's `long` one (`ee_astar` hull.rs: every AI area's hull, simulation code).
 //!
 //! The C++'s arithmetic is kept: the points in `T`, the side test in `double` from `T` differences, the row walk's

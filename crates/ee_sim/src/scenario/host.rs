@@ -148,48 +148,67 @@ pub trait Host {
 /// A tile list handed over by the host ([`Host::tiles`]).
 pub struct EeScenarioTiles(pub Vec<(i32, i32)>);
 
-/// Opaque handle to a scenario host context (`EeScenarioHostContext` or manager pointer).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ScenarioHostCtx(pub usize);
+/// Typed target for a scenario host call (`EeScenarioHostContext` or `EeScenarioRun`).
+pub enum ScenarioHostTarget<'a> {
+    Host(&'a mut crate::scenario::entry::EeScenarioHostContext),
+    Run(&'a mut crate::scenario::run_state::EeScenarioRun),
+}
 
-impl ScenarioHostCtx {
+impl ScenarioHostTarget<'_> {
     #[inline]
-    pub fn from_ptr<T>(p: *mut T) -> Self {
-        Self(p as usize)
+    pub fn host(&self) -> &crate::scenario::entry::EeScenarioHostContext {
+        match self {
+            Self::Host(h) => h,
+            Self::Run(r) => &r.ctx,
+        }
     }
     #[inline]
-    pub fn as_ptr<T>(self) -> *mut T {
-        core::ptr::with_exposed_provenance_mut(self.0)
+    pub fn host_mut(&mut self) -> &mut crate::scenario::entry::EeScenarioHostContext {
+        match self {
+            Self::Host(h) => h,
+            Self::Run(r) => &mut r.ctx,
+        }
+    }
+    #[inline]
+    pub fn run_mut(&mut self) -> Option<&mut crate::scenario::run_state::EeScenarioRun> {
+        match self {
+            Self::Host(_) => None,
+            Self::Run(r) => Some(r),
+        }
+    }
+    #[inline]
+    pub fn run_state_mut(&mut self) -> Option<&mut crate::scenario::run_state::EeScenarioRunState> {
+        self.run_mut().map(|r| &mut r.state)
     }
 }
 
 /// The internal host table: a context and the operation callbacks.
-pub struct EeScenarioHost {
-    pub ctx: ScenarioHostCtx,
-    pub read: fn(ctx: ScenarioHostCtx, op: u32, args: [i32; 4]) -> i64,
+pub struct EeScenarioHost<'a> {
+    pub ctx: ScenarioHostTarget<'a>,
+    pub read: fn(ctx: &mut ScenarioHostTarget<'_>, op: u32, args: [i32; 4]) -> i64,
     /// TEST ONLY: [`Host::players`].
     pub players: fn(kind: i32, single: bool, result: i32, players: Option<&[i32]>, seed: u32),
     /// [`Host::write`].
-    pub write: fn(ctx: ScenarioHostCtx, op: u32, player: i32, args: [i64; 3]),
+    pub write: fn(ctx: &mut ScenarioHostTarget<'_>, op: u32, player: i32, args: [i64; 3]),
     /// [`Host::tiles`]: the host fills `list`.
     pub tiles: fn(op: u32, a: i32, b: i32, c: i32, list: &mut EeScenarioTiles),
     /// [`Host::world`] (`args` six values).
-    pub world: fn(ctx: ScenarioHostCtx, op: u32, args: &[i64; 6]) -> i64,
+    pub world: fn(ctx: &mut ScenarioHostTarget<'_>, op: u32, args: &[i64; 6]) -> i64,
     /// [`Host::object`]: the object's numbers, `None` for none.
     pub object: fn(index: i32) -> Option<crate::scenario::fields::EeScenarioObjectFields>,
 }
 
-impl EeScenarioHost {
-    fn call_read(&self, op: u32, a: i32, b: i32, c: i32, d: i32) -> i64 {
-        (self.read)(self.ctx, op, [a, b, c, d])
+impl EeScenarioHost<'_> {
+    fn call_read(&mut self, op: u32, a: i32, b: i32, c: i32, d: i32) -> i64 {
+        (self.read)(&mut self.ctx, op, [a, b, c, d])
     }
 
-    fn call_world(&self, op: u32, args: [i64; 6]) -> i64 {
-        (self.world)(self.ctx, op, &args)
+    fn call_world(&mut self, op: u32, args: [i64; 6]) -> i64 {
+        (self.world)(&mut self.ctx, op, &args)
     }
 }
 
-impl Host for EeScenarioHost {
+impl Host for EeScenarioHost<'_> {
     fn read4(&mut self, op: u32, a: i32, b: i32, c: i32, d: i32) -> i64 {
         let mut cpp = |op: u32| self.call_read(op, 0, 0, 0, 0);
         // the members the world views hold (unit_views.rs); the host answers the rest
@@ -199,11 +218,12 @@ impl Host for EeScenarioHost {
         }
         let _ = &mut cpp;
         // the sequences composed in Rust over the world channel's statements (read_compose.rs)
+        #[cfg(not(test))]
+        let object_fn = self.object;
         let mut w = |op: u32, args: [i64; 6]| self.call_world(op, args);
         // the world's members the views answer (world_views.rs read)
         #[cfg(not(test))]
         {
-            let object_fn = self.object;
             let mut unit = |id: i64| w(crate::scenario::read_compose::EE_SCENARIO_RX_UNIT, [id, 0, 0, 0, 0, 0]) as u64;
             if let Some(value) = crate::scenario::world_views::read(op, a, b, &mut unit, &object_fn) {
                 return value;
@@ -236,7 +256,7 @@ impl Host for EeScenarioHost {
         if crate::scenario::world_views::write(op, player as i64, b, c) {
             return;
         }
-        (self.write)(self.ctx, op, player, [b, c, d])
+        (self.write)(&mut self.ctx, op, player, [b, c, d])
     }
     fn tiles(&mut self, op: u32, a: i32, b: i32, c: i32) -> Vec<(i32, i32)> {
         // the lists composed in Rust (object_reads.rs): the side and corner lists ee_sim units', the others the

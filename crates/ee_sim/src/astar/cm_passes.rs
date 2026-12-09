@@ -145,11 +145,12 @@ impl Cm {
     }
 
     fn rec(&self) -> &EeAStarCmRecord {
-        crate::world::view::Record::<EeAStarCmRecord>::at_offset(self.0.as_ptr() as usize, 0).get()
+        crate::astar::world_view::cm().expect("the continent manager's record is registered")
     }
 
     fn rec_mut(&mut self) -> &mut EeAStarCmRecord {
-        crate::world::unit_arrays::mut_at(self.0.as_ptr() as usize)
+        // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+        unsafe { crate::world::unit_arrays::mut_at(self.0.as_ptr() as usize) }
     }
 
     fn resize(&mut self, t: EeAStarCmTable, n: usize) {
@@ -593,8 +594,8 @@ impl Cm {
             }
             self.add_area(f);
         }
-        self.create_path_sectors(p, &pf.fill.f);
-        drop(pf);
+        let areas = std::sync::Arc::from(pf.fill.f);
+        self.create_path_sectors(p, areas);
         let subs = self.rec().tables().tables[EeAStarCmTable::PathSubSectors as usize].clone();
         for &s in subs.iter().rev() {
             let Some((continent_id, sector_h)) = objects::with_sub(s, |sr, _| (sr.continent_id, sr.sector)) else {
@@ -650,7 +651,7 @@ impl Cm {
     fn sub_sector_create(&mut self, fill: &mut Fill, sector: u64, out: &mut BTreeMap<u16, u64>) {
         let id = self.rec_mut().new_sub_sector_id();
         let mut tiles = fill.collect(id as u32);
-        let st = fill.state().sector;
+        let st = fill.state().sector.clone();
         let s = new_object(EeAStarCmTable::PathSubSectors);
         tiles.sort_by(|a, b| continent_grid::point_cmp(*a, *b));
         objects::with_sub(s, |sr, sub_tiles| {
@@ -681,7 +682,7 @@ fn set_region_size(v: i32) {
 
 impl Cm {
     /// `CreatePathSectors(map, areas)`: `areas` the path area fill (its id grid).
-    fn create_path_sectors(&mut self, p: &Pass, areas: &EeAStarFlood) {
+    fn create_path_sectors(&mut self, p: &Pass, areas: std::sync::Arc<EeAStarFlood>) {
         let mut fill = Fill::new(EeAStarFloodKind::PathSector, 0xf, p);
         let mut subs: BTreeMap<u16, u64> = BTreeMap::new();
         let mut id: u16 = 1;
@@ -710,7 +711,7 @@ impl Cm {
             }
         }
         fill.corners(false);
-        fill.state().sector.path_area_storage = core::ptr::from_ref(areas).cast();
+        fill.state().sector.path_area_storage = Some(areas);
         for i in (0..p.size).rev() {
             for j in (0..p.size).rev() {
                 if fill.id(i, j) != 0 || p.tile(i, j).is_none() {

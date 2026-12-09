@@ -147,16 +147,6 @@ fn host_out_abc(op: i32, player: CpHandle, args: [i64; 3], out: *mut c_void) -> 
                 continents()[a as usize] as i64
             }
         }
-        more::EE_AI_UNITS_HOST_AREA_INFO => {
-            let h = a as u64;
-            let r = crate::world::unit_arrays::mut_at::<more::EeAiUnitsArea>(out as usize);
-            if let Some((id, category)) = crate::astar::objects::with_continent(h, |c| (c.id, c.category)) {
-                r.id = id as i32;
-                r.category = category as i32;
-            }
-            r.tiles = crate::astar::objects::with_area(h, |_, tiles| tiles.set.size()).unwrap_or(0);
-            0
-        }
         more::EE_AI_UNITS_HOST_FOREST_AT => {
             let Some(r) = cm else { return 0 };
             i64::from(r.area_at(crate::astar::cm_queries::CmArea::Forest, a as i32, b as i32) != 0)
@@ -179,10 +169,6 @@ fn host_out(op: i32, me: CpHandle, a: i64, out: *mut c_void) -> i64 {
     host_out_abc(op, me, [a, 0, 0], out)
 }
 
-fn host_out_ab(request: i32, me: CpHandle, a: i64, b: i64, out: *mut c_void) -> i64 {
-    host_out_abc(request, me, [a, b, 0], out)
-}
-
 fn now() -> i32 {
     host(EE_AI_UNITS_HOST_NOW, CpHandle::NULL, 0, 0, 0) as i32
 }
@@ -197,7 +183,7 @@ fn continent(x: i32, y: i32, sea: bool) -> u16 {
 }
 
 fn class_by_name(name: &CStr) -> i32 {
-    host(EE_AI_UNITS_HOST_CLASS_BY_NAME, CpHandle::NULL, name.as_ptr() as i64, 0, 0) as i32
+    crate::ai::names_db::class_by_name(name.to_bytes()) as i32
 }
 
 fn unit_handle(id: i32) -> u64 {
@@ -236,7 +222,8 @@ impl StateRef {
 
     #[allow(clippy::mut_from_ref)]
     fn get_mut(&self) -> &mut UnitsState {
-        crate::world::unit_arrays::mut_at(self.0 as usize)
+        // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+        unsafe { crate::world::unit_arrays::mut_at(self.0 as usize) }
     }
 }
 
@@ -504,10 +491,8 @@ fn name_of(s: &mut UnitsState, unit_type: i32) -> &CStr {
     s.names
         .entry(unit_type)
         .or_insert_with(|| {
-            let mut buf = vec![0u8; 1024];
-            let n = host_out(EE_AI_UNITS_HOST_CLASS_NAME, CpHandle::NULL, unit_type as i64, buf.as_mut_ptr().cast());
-            buf.truncate(n.clamp(0, 1023) as usize);
-            CString::new(buf).unwrap_or_default()
+            let name = crate::ai::names_db::class_name(i64::from(unit_type));
+            CString::new(&name[..name.len().min(1023)]).unwrap_or_default()
         })
         .as_c_str()
 }
@@ -676,7 +661,8 @@ fn with_units_state_mut<R>(me: CpHandle, f: impl FnOnce(&mut UnitsState) -> R) -
     if s.is_null() {
         return None;
     }
-    Some(f(crate::world::unit_arrays::mut_at(s as usize)))
+    // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+    Some(f(unsafe { crate::world::unit_arrays::mut_at(s as usize) }))
 }
 
 /// Frees `me`'s per-unit state if present.
@@ -787,8 +773,6 @@ pub(crate) fn on_damage(me: CpHandle, attacker_player: i32, amount: i32, unit: u
 }
 
 /// `EECPUnitsOnDealt`: a hit one of the player's units dealt to `victim`.
-///
-/// # Safety
 /// `EECPUnitsOnDealt(me, amount, victim)`: records damage dealt by `me` to an enemy `victim`.
 pub(crate) fn ee_ai_units_on_dealt(me: u64, amount: i32, victim: u64) {
     let cp = CpHandle(me);
@@ -1232,7 +1216,7 @@ fn push_record(l: LuaCtx<'_>, g: &Game<'_>, s: StateRef, u: &UnitView<'_>) {
     }
     set_str(l, c"action", act);
     let mut f = EeAiUnitsFacts::default();
-    host_out(EE_AI_UNITS_HOST_FACTS, g.me_ptr, c.handle() as i64, std::ptr::from_mut(&mut f).cast());
+    host_ops::facts(g.me_ptr.as_ptr(), c.handle(), &mut f);
     if f.has_goal {
         set_int(l, c"tx", f.tx);
         set_int(l, c"ty", f.ty);
@@ -2018,14 +2002,14 @@ fn run(g: &Game<'_>, s: StateRef, m: &EeAiUnitsMessage, take_them: bool) {
             }
         }
     }
-    let mut m = *m;
-    host_out(EE_AI_UNITS_HOST_EXEC, g.me_ptr, 0, std::ptr::from_mut(&mut m).cast());
+    let m = *m;
+    case_ops::exec(g.me_ptr.as_ptr(), &m);
 }
 
 fn exec_plain(g: &Game<'_>, m: &EeAiUnitsMessage) {
     let mut m = *m;
     m.mode = 1;
-    host_out(EE_AI_UNITS_HOST_EXEC, g.me_ptr, 0, std::ptr::from_mut(&mut m).cast());
+    case_ops::exec(g.me_ptr.as_ptr(), &m);
 }
 
 /// `EECPUnitsBegin`: the ids at 1, the charge, the own units -> Some(the result's count) when refused
@@ -2311,13 +2295,7 @@ fn queued_at(g: &Game<'_>, s: &UnitsState) -> i32 {
 }
 
 fn tech_by_name(l: LuaCtx<'_>, i: i32) -> i32 {
-    host(
-        EE_AI_UNITS_HOST_TECH_BY_NAME,
-        CpHandle::NULL,
-        l.to_cstr(i).map_or(std::ptr::null(), CStr::as_ptr) as i64,
-        0,
-        0,
-    ) as i32
+    l.to_cstr(i).map_or(-1, |s| crate::ai::names_db::tech_by_name(s.to_bytes()) as i32)
 }
 
 /// `ai.train(buildings, type, n)` / `ai.research(buildings, tech)`: the queue of the least busy of the buildings
@@ -2899,7 +2877,7 @@ fn lua_find_site(l: LuaCtx<'_>) -> i32 {
     // margin: the footprint grown by a tile on every side is free as well; far: the rings from max inward
     let margin = opt_bool(l, 4, c"margin", false);
     let far = opt_bool(l, 4, c"far", false);
-    let mut size = tile_size(&class);
+    let size = tile_size(&class);
     charge(l, s, COST_CALL + ((2 * max + 1) * (2 * max + 1)) as i64 * if margin { 6 } else { 4 });
     let mut found: Option<(i32, i32)> = None;
     let mut k = min;
@@ -2920,13 +2898,7 @@ fn lua_find_site(l: LuaCtx<'_>) -> i32 {
                     continue;
                 }
                 if host(EE_AI_UNITS_HOST_CAN_PLACE, me_ptr, unit_type as i64, tx as i64, ty as i64) != 0
-                    && (!margin
-                        || host_out_abc(
-                            EE_AI_UNITS_HOST_BLOCK_TAKES,
-                            me_ptr,
-                            [unit_type as i64, tx as i64, ty as i64],
-                            std::ptr::from_mut(&mut size).cast(),
-                        ) != 0)
+                    && (!margin || case_ops::block_takes(me_ptr.as_ptr(), unit_type, tx, ty, size))
                 {
                     found = Some((tx, ty));
                     break;

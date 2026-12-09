@@ -295,6 +295,7 @@ enum HostCmd<'a> {
     ReferenceCounted(P),
     MediaLoad(P, bool),
     FwriteBytes(P, &'a [u8]),
+    Fflush(P),
     UrandomGenerate(&'a mut ee_base::random::EeURandom, &'a mut f32),
     TimeOfDay(&'a mut ee_base::time::EeTimeOfDay),
     UckDispatch(usize, P, u64, i64, i64, *mut f32),
@@ -378,6 +379,7 @@ fn exec_host(cmd: HostCmd<'_>) -> isize {
                 libc::fwrite(bytes.as_ptr().cast(), 1, bytes.len(), file as *mut libc::FILE);
                 0
             }
+            HostCmd::Fflush(file) => libc::fflush(core::ptr::with_exposed_provenance_mut(file)) as isize,
             HostCmd::UrandomGenerate(rng, out) => {
                 *out = ee_base::random::ee_urandom_generate(rng);
                 0
@@ -835,6 +837,13 @@ pub(crate) fn gfx_effect_unload(index: u32) {
 pub(crate) fn fwrite_bytes(file: P, bytes: &[u8]) {
     if file != 0 && !bytes.is_empty() {
         exec_host(HostCmd::FwriteBytes(file, bytes));
+    }
+}
+
+/// Flushes a C `FILE*` stream (`fflush`).
+pub(crate) fn fflush_stream(file: P) {
+    if file != 0 {
+        exec_host(HostCmd::Fflush(file));
     }
 }
 
@@ -1511,8 +1520,11 @@ pub(crate) fn write_unaligned<T>(ptr: *mut T, val: T) {
 }
 
 /// Returns a zero-initialized C POD record `T`.
-pub(crate) fn mem_zeroed<T>() -> T {
-    // SAFETY: caller uses this only on C POD structs valid when all-zero
+///
+/// # Safety
+/// `T` is valid all-zero (a plain record: no reference, `Vec`, `Box`, enum without a zero variant, ...).
+pub(crate) unsafe fn mem_zeroed<T>() -> T {
+    // SAFETY: the caller's contract
     unsafe { core::mem::zeroed() }
 }
 

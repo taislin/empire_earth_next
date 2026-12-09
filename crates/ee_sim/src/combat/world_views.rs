@@ -7,12 +7,10 @@
 #![allow(clippy::unnecessary_cast)]
 
 use crate::combat::damage::{
-    EE_COMBAT_W_AREA_CAPTURE, EE_COMBAT_W_DAMAGE_CAPTURE, EE_COMBAT_W_EXPERIENCE, EE_COMBAT_W_HIT_CAPTURE,
-    EE_COMBAT_W_NODE_NEXT, EE_COMBAT_W_NODE_UNIT, EE_COMBAT_W_SET_RESOURCE, EE_COMBAT_W_TILE_UNITS,
+    EE_COMBAT_W_EXPERIENCE, EE_COMBAT_W_HIT_CAPTURE, EE_COMBAT_W_NODE_NEXT, EE_COMBAT_W_NODE_UNIT,
+    EE_COMBAT_W_SET_RESOURCE, EE_COMBAT_W_TILE_UNITS,
 };
-use crate::combat::leaves::{
-    EE_COMBAT_W_CAPTURE, EE_COMBAT_W_POSITION, EE_COMBAT_W_SEES_MAP, EE_COMBAT_W_TILE_AT, EE_COMBAT_W_TILE_HEIGHT,
-};
+use crate::combat::leaves::{EE_COMBAT_W_POSITION, EE_COMBAT_W_SEES_MAP, EE_COMBAT_W_TILE_AT, EE_COMBAT_W_TILE_HEIGHT};
 use crate::combat::world::{
     EeCombatWorldArgs, EE_COMBAT_W_CORNER_BLOCKED, EE_COMBAT_W_LAST_ATTACKER, EE_COMBAT_W_MUZZLE_FLASH,
     EE_COMBAT_W_SET_AMMUNITION, EE_COMBAT_W_SET_FLIGHT_TIME, EE_COMBAT_W_SHOT_EFFECT_BETWEEN, EE_COMBAT_W_SPARKS_AT,
@@ -109,9 +107,6 @@ pub fn answers(code: i32) -> bool {
             | EE_COMBAT_W_POSITION
             | EE_COMBAT_W_TILE_AT
             | EE_COMBAT_W_CORNER_BLOCKED
-            | EE_COMBAT_W_CAPTURE
-            | EE_COMBAT_W_DAMAGE_CAPTURE
-            | EE_COMBAT_W_AREA_CAPTURE
             | EE_COMBAT_W_HIT_CAPTURE
     ) || cfg!(not(test))
         && matches!(
@@ -205,11 +200,18 @@ const XA_AREA_DAMAGE: u32 = 4;
 
 /// TEST ONLY: the area damage's records: CBAD (the attacker, the centre, the radius, the victims) and CBXA (the
 /// victims' FNV-1a 32 of id, hit points and resource amount after the hits).
-fn area_capture(t: &WorldRead, object: u64, other: u64, a: &EeCombatWorldArgs) {
+pub(crate) fn area_capture(
+    t: &WorldRead,
+    object: u64,
+    other: u64,
+    victim_handles: &[u64],
+    tile: [i32; 2],
+    radius: f32,
+    friendly: bool,
+) {
     if !crate::app::capture_record::active() {
         return;
     }
-    let victim_handles = crate::world::unit_arrays::slice_at::<u64>(a[0] as usize, a[1] as usize);
     let (victims, unit, target) = read_world(|w| {
         let victims: Vec<UnitView<'_>> = victim_handles
             .iter()
@@ -221,12 +223,12 @@ fn area_capture(t: &WorldRead, object: u64, other: u64, a: &EeCombatWorldArgs) {
     });
     let mut r = crate::app::capture_record::Record::new(u32::from_le_bytes(*b"CBAD"));
     r.i32(unit.id() as i32);
-    r.i32(a[2] as i32);
-    r.i32(a[3] as i32);
-    r.f32(f32::from_bits(a[4] as u32));
-    r.i32(a[5] as i32);
+    r.i32(tile[0]);
+    r.i32(tile[1]);
+    r.f32(radius);
+    r.i32(i32::from(friendly));
     r.i32(target.filter(|t| t.complex_unit_handle() != 0).map_or(-1, |t| t.id() as i32));
-    r.i32(a[1] as i32);
+    r.i32(victim_handles.len() as i32);
     for v in &victims {
         r.i32(v.id() as i32);
     }
@@ -250,14 +252,14 @@ fn x_action(func: u32, unit: u64, target: u64, before: u32) {
     let _ = (func, unit, target, before);
 }
 
-/// TEST ONLY: a record of `tag` from two byte ranges (`EECombatCapture`'s and the formulas' records).
-fn capture(tag: u32, first: (u64, usize), second: (u64, usize)) {
+/// TEST ONLY: a record of `tag` from two byte slices (`EECombatCapture`'s and the formulas' records).
+pub(crate) fn capture_bytes(tag: u32, first: &[u8], second: &[u8]) {
     if !crate::app::capture_record::active() {
         return;
     }
     let mut r = crate::app::capture_record::Record::new(tag);
-    r.bytes(crate::world::unit_arrays::slice_at::<u8>(first.0 as usize, first.1));
-    r.bytes(crate::world::unit_arrays::slice_at::<u8>(second.0 as usize, second.1));
+    r.bytes(first);
+    r.bytes(second);
     r.commit();
 }
 
@@ -372,18 +374,8 @@ pub fn world_op(
             #[cfg(test)]
             return None;
         }
-        // TEST ONLY: a formula's record (a[0] the tag, then two byte ranges)
-        EE_COMBAT_W_CAPTURE => capture(a[0] as u32, (a[1] as u64, a[2] as usize), (a[3] as u64, a[4] as usize)),
-        // TEST ONLY: CBAD and CBXA (the victims in a[0], a[1] of them)
-        EE_COMBAT_W_AREA_CAPTURE => area_capture(t, object, other, a),
         // TEST ONLY: CBXA of ApplyHit
         EE_COMBAT_W_HIT_CAPTURE => x_action(XA_APPLY_HIT, object, other, 0),
-        // TEST ONLY: CBDM, the damage's input and output records
-        EE_COMBAT_W_DAMAGE_CAPTURE => capture(
-            u32::from_le_bytes(*b"CBDM"),
-            (a[0] as u64, std::mem::size_of::<crate::combat::EeCombatDamageIn>()),
-            (a[1] as u64, std::mem::size_of::<crate::combat::EeCombatDamageOut>()),
-        ),
         _ => return None,
     }
     Some(0)

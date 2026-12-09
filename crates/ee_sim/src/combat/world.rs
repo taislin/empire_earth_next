@@ -169,11 +169,56 @@ const W_PATH_LIMIT: i32 = 0x23;
 pub trait WorldHost: QueryHost {
     /// `EE_COMBAT_W_*` on `object` and `other` with `args` (read and written).
     fn op(&mut self, code: i32, object: EeCombatHandle, other: EeCombatHandle, args: &mut EeCombatWorldArgs) -> u64;
+    /// TEST ONLY: a formula's capture record (`tag`, input bytes, output bytes).
+    fn capture_bytes(&mut self, _tag: u32, _first: &[u8], _second: &[u8]) {}
+    /// TEST ONLY: a damage formula's capture record (`CBDM`).
+    fn capture_damage(
+        &mut self,
+        _unit: EeCombatHandle,
+        _target: EeCombatHandle,
+        _input: &crate::combat::EeCombatDamageIn,
+        _output: &crate::combat::EeCombatDamageOut,
+    ) {
+    }
+    /// TEST ONLY: an area-damage capture record (`CBAD` + `CBXA`).
+    fn capture_area(
+        &mut self,
+        _unit: EeCombatHandle,
+        _target: EeCombatHandle,
+        _victims: &[u64],
+        _tile: [i32; 2],
+        _radius: f32,
+        _friendly: bool,
+    ) {
+    }
 }
 
 impl<H: WorldHost> WorldHost for Stored<'_, H> {
     fn op(&mut self, code: i32, object: EeCombatHandle, other: EeCombatHandle, args: &mut EeCombatWorldArgs) -> u64 {
         self.host.op(code, object, other, args)
+    }
+    fn capture_bytes(&mut self, tag: u32, first: &[u8], second: &[u8]) {
+        self.host.capture_bytes(tag, first, second);
+    }
+    fn capture_damage(
+        &mut self,
+        unit: EeCombatHandle,
+        target: EeCombatHandle,
+        input: &crate::combat::EeCombatDamageIn,
+        output: &crate::combat::EeCombatDamageOut,
+    ) {
+        self.host.capture_damage(unit, target, input, output);
+    }
+    fn capture_area(
+        &mut self,
+        unit: EeCombatHandle,
+        target: EeCombatHandle,
+        victims: &[u64],
+        tile: [i32; 2],
+        radius: f32,
+        friendly: bool,
+    ) {
+        self.host.capture_area(unit, target, victims, tile, radius, friendly);
     }
 }
 
@@ -692,7 +737,6 @@ impl WorldHost for EeCombatWorldHost<'_> {
     fn op(&mut self, code: i32, object: EeCombatHandle, other: EeCombatHandle, args: &mut EeCombatWorldArgs) -> u64 {
         if crate::combat::world_views::answers(code) && crate::world::game_hooks::is_installed() {
             if let Some(r) = crate::combat::world_views::with_read(|t| {
-                // SAFETY: the host's call runs on the simulation thread, which holds the world; its handles are live
                 crate::combat::world_views::world_op(t, code, object, other, self.class, args)
             }) {
                 return r;
@@ -721,6 +765,39 @@ impl WorldHost for EeCombatWorldHost<'_> {
             }
         }
         (self.op)(self.query.ctx, code, object, other, args)
+    }
+    fn capture_bytes(&mut self, tag: u32, first: &[u8], second: &[u8]) {
+        if crate::world::game_hooks::is_installed() {
+            crate::combat::world_views::capture_bytes(tag, first, second);
+        }
+    }
+    fn capture_damage(
+        &mut self,
+        _unit: EeCombatHandle,
+        _target: EeCombatHandle,
+        input: &crate::combat::EeCombatDamageIn,
+        output: &crate::combat::EeCombatDamageOut,
+    ) {
+        if crate::world::game_hooks::is_installed() {
+            let first = crate::combat::captured::bytes_of(input);
+            let second = crate::combat::captured::bytes_of(output);
+            crate::combat::world_views::capture_bytes(u32::from_le_bytes(*b"CBDM"), &first, &second);
+        }
+    }
+    fn capture_area(
+        &mut self,
+        unit: EeCombatHandle,
+        target: EeCombatHandle,
+        victims: &[u64],
+        tile: [i32; 2],
+        radius: f32,
+        friendly: bool,
+    ) {
+        if crate::world::game_hooks::is_installed() {
+            crate::combat::world_views::with_read(|t| {
+                crate::combat::world_views::area_capture(t, unit, target, victims, tile, radius, friendly);
+            });
+        }
     }
 }
 

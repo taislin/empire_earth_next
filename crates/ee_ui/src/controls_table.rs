@@ -399,7 +399,7 @@ pub(crate) fn move_horizontally(
 
 /// `SetupFont`: a scaled font's size follows the window (not the control) when asked, and always for the controls
 /// with lines of text (combo boxes, multi-line edit boxes and labels, list boxes, the scrolling label).
-pub(crate) fn font_scales_to_window(control_type: u32, scale_to_window: bool) -> bool {
+pub fn font_scales_to_window(control_type: u32, scale_to_window: bool) -> bool {
     scale_to_window
         || matches!(
             control_type,

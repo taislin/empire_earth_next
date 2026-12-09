@@ -1644,7 +1644,8 @@ pub fn run<H: SessHost + ?Sized>(h: &mut H, server: bool, what: u32, a: i64, b: 
         EE_NETMSG_SESS_DO_CAST_VOTE => cast_vote(&mut s, a, b != 0, c),
         EE_NETMSG_SESS_DO_RECONNECT_TIMED_OUT => reconnect_wait_timed_out(&mut s),
         EE_NETMSG_SESS_DO_LAGGERS => {
-            let slots = crate::world::unit_arrays::slice_at::<u8>(a as usize, b as usize).to_vec();
+            // SAFETY: a live record (host contract, unverified: census-laundering.md)
+            let slots = unsafe { crate::world::unit_arrays::slice_at::<u8>(a as usize, b as usize) }.to_vec();
             report_laggers(&mut s, &slots, c != 0)
         }
         EE_NETMSG_SESS_DO_SLOT_INFO => send_slot_info(&mut s),

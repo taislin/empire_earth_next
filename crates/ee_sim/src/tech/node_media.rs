@@ -12,7 +12,8 @@ use std::ffi::c_void;
 
 use ee_base::util::strings::resource_string;
 
-use crate::tech::nodes::{EeTechHostIo, EeTechNodeRef, TechHost, EE_TECH_HOST_EFFECT_COUNT};
+use crate::ids::TechNodeId;
+use crate::tech::nodes::{EeTechHostIo, TechHost, EE_TECH_HOST_EFFECT_COUNT};
 
 /// Effect `v[0]` of the researched event of `node` -> `v[0]` its kind, `v[1]` the media id it uses (by kind: the
 /// button, the area effect template, the media item, the new unit class, else the sound), `v[2]` 1 when its attribute
@@ -60,7 +61,7 @@ pub fn effect_media(kind: i32, area_effect: bool) -> Option<i32> {
 }
 
 /// `EETechTreeNode::LoadMedia(player)` (`load`) or `UnloadMedia(player)`.
-pub fn node_media<H: TechHost + ?Sized>(h: &mut H, n: EeTechNodeRef, player: *mut c_void, load: bool) {
+pub fn node_media<H: TechHost + ?Sized>(h: &mut H, n: TechNodeId, player: *mut c_void, load: bool) {
     let d = crate::tech::nodes::data(n);
     if d.mMakesUnit {
         media(h, player, EE_TECH_MEDIA_CLASS, d.mUnitClass as i32, load);
@@ -68,7 +69,7 @@ pub fn node_media<H: TechHost + ?Sized>(h: &mut H, n: EeTechNodeRef, player: *mu
     }
     let effects = h.op_node(EE_TECH_HOST_EFFECT_COUNT, n, &[]);
     for i in 0..effects {
-        let mut io = EeTechHostIo { node: n, ..Default::default() };
+        let mut io = EeTechHostIo { node: Some(n), ..Default::default() };
         io.v[0] = i;
         h.call(EE_TECH_HOST_MEDIA_EFFECT, &mut io);
         if let Some(what) = effect_media(io.v[0], io.v[2] != 0) {
@@ -83,13 +84,7 @@ pub fn node_media<H: TechHost + ?Sized>(h: &mut H, n: EeTechNodeRef, player: *mu
 
 /// `EETechTreeEpoch::LoadMediaOfKind(kind)` (`load`) or `UnloadMediaOfKind`: the epoch's nodes of that kind, in id
 /// order, for the tree's player.
-pub fn epoch_media_of_kind<H: TechHost + ?Sized>(
-    h: &mut H,
-    e: EeTechNodeRef,
-    kind: i32,
-    load: bool,
-    player: *mut c_void,
-) {
+pub fn epoch_media_of_kind<H: TechHost + ?Sized>(h: &mut H, e: TechNodeId, kind: i32, load: bool, player: *mut c_void) {
     for n in h.epoch_nodes(e) {
         if crate::tech::nodes::data(n).mKind as i32 == kind {
             node_media(h, n, player, load);
@@ -142,12 +137,12 @@ mod tests {
 
     struct Host {
         effects: Vec<[i32; 3]>,
-        nodes: Vec<EeTechNodeRef>,
+        nodes: Vec<TechNodeId>,
         log: Vec<[i32; 3]>,
     }
 
     impl TechHost for Host {
-        fn epoch_nodes(&mut self, _epoch: EeTechNodeRef) -> Vec<EeTechNodeRef> {
+        fn epoch_nodes(&mut self, _epoch: TechNodeId) -> Vec<TechNodeId> {
             self.nodes.clone()
         }
         fn call(&mut self, op: i32, io: &mut EeTechHostIo) -> i32 {
@@ -166,10 +161,9 @@ mod tests {
 
     #[test]
     fn the_media_walk() {
-        let mut node = crate::tech::nodes::node_fields_new();
-        let mut data =
-            EeTechNodeDataFields { mID: 1074, mMakesUnit: true, mUnitClass: 9, mKind: 7, ..Default::default() };
-        let n = EeTechNodeRef { obj: std::ptr::null_mut(), node: &mut node, data: &mut data };
+        let node = crate::tech::nodes::node_fields_new();
+        let data = EeTechNodeDataFields { mID: 1074, mMakesUnit: true, mUnitClass: 9, mKind: 7, ..Default::default() };
+        let n = crate::tech::store::test_node(node, Some(data), false);
         let effects = vec![[1, 40, 0], [2, 3, 0], [2, 4, 1], [6, 5, 0], [0x11, 6, 0], [0x13, 7, 0], [9, 8, 0]];
         let mut h = Host { effects, nodes: vec![n], log: Vec::new() };
         node_media(&mut h, n, std::ptr::null_mut(), true);

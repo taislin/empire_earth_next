@@ -25,9 +25,8 @@ impl ShellHost for CppHost {
                 i64::from(ee_sim::tech::tech_ids::epoch_of(a as i32 as i32))
             }
             crate::screens::shells_tech::EE_SCREENS_SH_TECH_DATA_ID => {
-                use crate::tech_tree::objects::{get, global_tree, node_data};
-                // SAFETY: the database tree's live node and its data
-                unsafe { (*node_data(get(global_tree(), a as i32))).mID as i64 }
+                use crate::tech_tree::objects::{global_tree, tree_data};
+                tree_data(global_tree(), a as i32).mID as i64
             }
             // SAFETY: the shell's form
             EE_SCREENS_SH_MAP_KIND => {

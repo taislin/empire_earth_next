@@ -244,19 +244,25 @@ pub fn store(fields: &mut EeCpFields, write: &EeScenarioAiWrite, next_attack_now
     }
 }
 
-/// The world operation `op` composed (`EE_SCENARIO_WORLD_AI_STORE`: player a0, the write at a1), or `None` for the
-/// others.
+/// The world operation `op` composed (`EE_SCENARIO_WORLD_AI_STORE`: player a0, kind a1, field a2, long_value a3,
+/// float_value bits a4), or `None` for the others.
 pub fn compose(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: [i64; 6]) -> Option<i64> {
     if op != EE_SCENARIO_WORLD_AI_STORE {
         return None;
     }
-    let write = *crate::scenario::elements::of_handle::<EeScenarioAiWrite>(a[1] as usize);
+    let write = EeScenarioAiWrite {
+        kind: a[1] as u32,
+        field: a[2] as u32,
+        long_value: a[3] as i32,
+        float_value: f32::from_bits(a[4] as u32),
+    };
     let fields = cpp(EE_SCENARIO_WK_AI_FIELDS, [a[0], 0, 0, 0, 0, 0]) as usize;
     if write.kind == EE_SCENARIO_AI_KIND_CALL && write.field == EE_SCENARIO_AI_CALL_NEXT_ATTACK_TIME_NOW {
         cpp(EE_SCENARIO_WK_AI_NEXT_ATTACK_NOW, [a[0], 0, 0, 0, 0, 0]);
         return Some(0);
     }
-    store(crate::scenario::elements::of_handle::<EeCpFields>(fields), &write, &mut || {});
+    // SAFETY: a live computer player fields record from `EE_SCENARIO_WK_AI_FIELDS`
+    store(unsafe { crate::world::unit_arrays::mut_at::<EeCpFields>(fields) }, &write, &mut || {});
     Some(0)
 }
 
@@ -331,10 +337,12 @@ mod tests {
                     0
                 }
             };
-            let at = |w: &EeScenarioAiWrite| core::ptr::from_ref(w) as usize as i64;
-            assert_eq!(compose(&mut cpp, EE_SCENARIO_WORLD_AI_STORE, [4, at(&w), 0, 0, 0, 0]), Some(0));
+            let args = |p: i64, w: &EeScenarioAiWrite| {
+                [p, w.kind as i64, w.field as i64, w.long_value as i64, w.float_value.to_bits() as i64, 0]
+            };
+            assert_eq!(compose(&mut cpp, EE_SCENARIO_WORLD_AI_STORE, args(4, &w)), Some(0));
             assert_eq!(compose(&mut cpp, EE_SCENARIO_WORLD_AI_STORE + 1, [0; 6]), None);
-            compose(&mut cpp, EE_SCENARIO_WORLD_AI_STORE, [4, at(&now), 0, 0, 0, 0]);
+            compose(&mut cpp, EE_SCENARIO_WORLD_AI_STORE, args(4, &now));
         }
         assert_eq!(
             ops,

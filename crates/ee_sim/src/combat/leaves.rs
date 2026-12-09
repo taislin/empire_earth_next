@@ -108,14 +108,15 @@ fn flag<H: WorldHost>(h: &mut H, code: i32, object: EeCombatHandle) -> bool {
 }
 
 /// The capture record of a formula (the input's and the output's bytes), as `EECombatCapture` wrote it.
-fn capture<H: WorldHost, I, O>(h: &mut H, tag: u32, input: &I, output: &O) {
-    let mut a = [0i64; 12];
-    a[0] = i64::from(tag);
-    a[1] = core::ptr::from_ref(input) as usize as i64;
-    a[2] = std::mem::size_of::<I>() as i64;
-    a[3] = core::ptr::from_ref(output) as usize as i64;
-    a[4] = std::mem::size_of::<O>() as i64;
-    h.op(EE_COMBAT_W_CAPTURE, 0, 0, &mut a);
+fn capture<H: WorldHost, I: crate::combat::captured::CaptureBytes, O: crate::combat::captured::CaptureBytes>(
+    h: &mut H,
+    tag: u32,
+    input: &I,
+    output: &O,
+) {
+    let first = crate::combat::captured::bytes_of(input);
+    let second = crate::combat::captured::bytes_of(output);
+    h.capture_bytes(tag, &first, &second);
 }
 
 /// `EEGetHitDistanceSquared(unit, target, -10000, -10000)` (the off-map point: from the unit's own position): the
@@ -428,6 +429,15 @@ struct DropRecord {
     y: f32,
     z: f32,
     target: i32,
+}
+
+impl crate::combat::captured::CaptureBytes for DropRecord {
+    fn write_capture_bytes(&self, out: &mut Vec<u8>) {
+        self.x.write_capture_bytes(out);
+        self.y.write_capture_bytes(out);
+        self.z.write_capture_bytes(out);
+        self.target.write_capture_bytes(out);
+    }
 }
 
 /// `EEFindDropLocation(unit, &target, &point, target_in)`: where a unit's drop or shot lands on `target_in` (its

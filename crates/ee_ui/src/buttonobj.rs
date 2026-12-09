@@ -504,6 +504,11 @@ impl EeUiButton {
         r
     }
 
+    /// Invokes the virtual `ButtonUp()` through the button's host table (reaches shell overrides such as `EEUIFEBOK`).
+    pub fn dispatch_button_up(&self) {
+        self.op(Op::ButtonUp, 0, 0);
+    }
+
     /// `DrawTextA`: the control's text, then the copied text clipped to its rectangle.
     pub fn draw_text(&self) -> isize {
         let mut r = self.op(Op::BaseDrawText, 0, 0);

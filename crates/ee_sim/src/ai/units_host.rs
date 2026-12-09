@@ -64,39 +64,23 @@ fn table(r: &EeAStarCmRecord, t: EeAStarCmTable) -> &[u64] {
 }
 
 /// The operations whose bodies are Rust (None: the C++ host's).
-pub(super) fn op(op: i32, player: crate::ai::CpHandle, args: [i64; 3], out: usize) -> Option<i64> {
-    use crate::world::unit_arrays::{mut_at, ref_at};
+pub(super) fn op(op: i32, player: crate::ai::CpHandle, args: [i64; 3], _out: usize) -> Option<i64> {
     let me = player.as_ptr();
     let [a, b, _] = args;
     Some(match op {
-        EE_AI_UNITS_HOST_FACTS => {
-            facts(me, a as u64, mut_at::<EeAiUnitsFacts>(out));
-            0
-        }
-        more::EE_AI_UNITS_HOST_TUNING => {
-            tuning(me, mut_at::<EeAiUnitsTuning>(out));
-            0
-        }
-        more::EE_AI_UNITS_HOST_AREA_POINT => area_point(a as u64, b, mut_at::<EeAiUnitsArea>(out)),
-        more::EE_AI_UNITS_HOST_AREA_PICK => {
-            area_pick(mut_at::<EeAiUnitsAreaPick>(out));
-            0
-        }
-        more::EE_AI_UNITS_HOST_WATER_SHORE => water_shore(mut_at::<EeAiUnitsTiles>(out)),
-        more::EE_AI_UNITS_HOST_WALL_LINE => {
-            let t = mut_at::<EeAiUnitsTiles>(out);
-            let (from, to) = ([t.from[0] as i32, t.from[1] as i32], [t.to[0] as i32, t.to[1] as i32]);
-            let n = crate::units::uu_note::Note::begin(37);
-            n.i(from[0].into()).i(from[1].into()).i(to[0].into()).i(to[1].into());
-            let tiles = crate::units::uu::wall_line(&mut crate::units::uu_host::Game, from, to);
-            n.t(&tiles);
-            drop(n);
-            tiles_out(t, tiles.iter().map(|p| (p[0] as i32, p[1] as i32)).collect())
-        }
-        more::EE_AI_UNITS_HOST_WALL_BLOCKED => i64::from(wall_blocked(me, ref_at::<EeAiUnitsTiles>(out))),
         more::EE_AI_UNITS_HOST_GATE_SIDE => gate_side(me, a as i32, b as i32),
         _ => return None,
     })
+}
+
+pub(super) fn wall_line(t: &mut EeAiUnitsTiles) -> i64 {
+    let (from, to) = ([t.from[0] as i32, t.from[1] as i32], [t.to[0] as i32, t.to[1] as i32]);
+    let n = crate::units::uu_note::Note::begin(37);
+    n.i(from[0].into()).i(from[1].into()).i(to[0].into()).i(to[1].into());
+    let tiles = crate::units::uu::wall_line(&mut crate::units::uu_host::Game, from, to);
+    n.t(&tiles);
+    drop(n);
+    tiles_out(t, tiles.iter().map(|p| (p[0] as i32, p[1] as i32)).collect())
 }
 
 pub(super) fn tiles_out(t: &mut EeAiUnitsTiles, tiles: Vec<(i32, i32)>) -> i64 {
@@ -107,7 +91,7 @@ pub(super) fn tiles_out(t: &mut EeAiUnitsTiles, tiles: Vec<(i32, i32)>) -> i64 {
 
 /// `EE_AI_UNITS_HOST_FACTS`: the goal's place and target, a gatherer's kind and wait, a stalled builder, the home
 /// base, the terrain it crosses, the garrison, the stance.
-fn facts(me: *mut c_void, unit: u64, f: &mut EeAiUnitsFacts) {
+pub(super) fn facts(me: *mut c_void, unit: u64, f: &mut EeAiUnitsFacts) {
     f.reset();
     let Some(uid) = crate::ai::unit_id_of(unit) else { return };
     crate::ai::ai_world_read(|t| {
@@ -198,7 +182,7 @@ fn facts(me: *mut c_void, unit: u64, f: &mut EeAiUnitsFacts) {
 }
 
 /// ai.tuning's values beyond the computer player's record.
-fn tuning(me: *mut c_void, t: &mut EeAiUnitsTuning) {
+pub(super) fn tuning(me: *mut c_void, t: &mut EeAiUnitsTuning) {
     let q = |op: i32, a: i64| cpp(op, me, a, 0, 0, std::ptr::null_mut());
     t.deathmatch = crate::cp::player_game::is_deathmatch();
     let options = crate::world::view::world_options(false);
@@ -283,7 +267,7 @@ fn random_point(area: u64, seed: i64) -> Option<(i32, i32)> {
     .flatten()
 }
 
-fn area_point(area: u64, seed: i64, out: &mut EeAiUnitsArea) -> i64 {
+pub(super) fn area_point(area: u64, seed: i64, out: &mut EeAiUnitsArea) -> i64 {
     match random_point(area, seed) {
         Some((x, y)) => {
             out.x = x;
@@ -321,7 +305,7 @@ fn pick_of(found: &[u64], p: &mut EeAiUnitsAreaPick) {
 }
 
 /// ai.forest_point, ai.hill_point, ai.choke_point (`kind` 0, 1, 2) on the land `land`.
-fn area_pick(p: &mut EeAiUnitsAreaPick) {
+pub(super) fn area_pick(p: &mut EeAiUnitsAreaPick) {
     let Some(r) = record() else { return };
     let land = p.land;
     let (x, y, radius) = (p.x, p.y, p.r);
@@ -379,7 +363,7 @@ fn area_pick(p: &mut EeAiUnitsAreaPick) {
 }
 
 /// The largest water body's shore tiles next to the land mass at the tile; -1 when it does not touch it.
-fn water_shore(t: &mut EeAiUnitsTiles) -> i64 {
+pub(super) fn water_shore(t: &mut EeAiUnitsTiles) -> i64 {
     let Some(r) = record() else { return -1 };
     let water_id = r.largest_continent(k::CATEGORY_WATER) as u16;
     let continents = table(r, EeAStarCmTable::Continents);
@@ -407,7 +391,7 @@ fn water_shore(t: &mut EeAiUnitsTiles) -> i64 {
 
 /// IsPathBlocked (EECPWallManager::PlanWall): a land building on the line or within 2 tiles of it, the player's own
 /// wall pieces on the line excepted.
-fn wall_blocked(me: *mut c_void, t: &EeAiUnitsTiles) -> bool {
+pub(super) fn wall_blocked(me: *mut c_void, t: &EeAiUnitsTiles) -> bool {
     let line: Vec<[i32; 2]> = t.xy.iter().map(|&(x, y)| [x, y]).collect();
     let mut all: Vec<[i32; 2]> = Vec::new();
     for p in &line {

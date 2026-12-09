@@ -3,19 +3,16 @@
 #![allow(non_snake_case)]
 
 use std::ffi::c_void;
+use std::sync::Arc;
 
-/// `struct EECPPlacement` (a view of [`super::placement::EeCpPlacementObj`])
-pub struct EeCxxCpPlacement {
-    _opaque: [u8; 0],
-}
+use super::placement::EeCpPlacementObj;
+
 /// `struct EECPNextState` (the next engine's state, Rust's `NextState`)
 pub struct EeCxxCpNextState {
     _opaque: [u8; 0],
 }
 
 crate::units::player_objects::define_player_handle! {
-    /// Opaque handle to `EECPPlacement`.
-    CpPlacementHandle => EeCxxCpPlacement;
     /// Opaque handle to `EECPNextState`.
     CpNextStateHandle => EeCxxCpNextState;
     /// Opaque handle to the per-unit Lua interface state.
@@ -23,10 +20,10 @@ crate::units::player_objects::define_player_handle! {
 }
 
 /// Computer-player runtime object handles and engine kind.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct EeCpObjects {
-    /// the placement searches (with the town centre tile; made by `Init`, deleted by the destructor)
-    pub mPlacement: CpPlacementHandle,
+    /// the placement searches (with the town centre tile; made by `Init`, dropped with `ComputerPlayer`)
+    pub placement: Option<Arc<EeCpPlacementObj>>,
     /// the engine (`EECPEngineKind`: always kEECPEngineNext, 1)
     pub mEngine: u8,
     /// the next engine's state (null until made)
@@ -39,7 +36,7 @@ impl Default for EeCpObjects {
     /// default values: null handles, the next engine
     fn default() -> Self {
         EeCpObjects {
-            mPlacement: CpPlacementHandle::NONE,
+            placement: None,
             mEngine: 1,
             mNextState: CpNextStateHandle::NONE,
             mUnitsState: CpUnitsStateHandle::NONE,
@@ -68,7 +65,7 @@ mod tests {
     fn default_engine_is_next() {
         let o = EeCpObjects::default();
         assert_eq!(o.mEngine, 1);
-        assert!(o.mPlacement.is_null());
+        assert!(o.placement.is_none());
         assert!(o.mNextState.is_null());
         assert!(o.mUnitsState.is_null());
     }

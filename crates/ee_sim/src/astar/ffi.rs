@@ -91,7 +91,8 @@ pub struct EeAStarViewCallbacks {
     pub tile_value: fn(v: &EeAStarWorldView, x: i32, y: i32) -> i32,
     pub path_area_at: fn(v: &EeAStarWorldView, x: i32, y: i32) -> EeAStarPathAreaInfo,
     pub path_area: fn(v: &EeAStarWorldView, id: u16) -> EeAStarPathAreaInfo,
-    pub stored_path_area_id: fn(v: &EeAStarWorldView, storage: *const c_void, x: i32, y: i32) -> u16,
+    pub stored_path_area_id:
+        fn(v: &EeAStarWorldView, storage: Option<&crate::astar::flood::EeAStarFlood>, x: i32, y: i32) -> u16,
     pub resource_kind: fn(v: &EeAStarWorldView, x: i32, y: i32) -> i32,
     pub has_blocker: fn(v: &EeAStarWorldView, x: i32, y: i32) -> bool,
     pub first_blocker_id: fn(v: &EeAStarWorldView, x: i32, y: i32) -> i32,
@@ -185,7 +186,7 @@ impl AreaView for CView<'_> {
     fn path_area(&mut self, id: u16) -> EeAStarPathAreaInfo {
         (self.0.path_area)(&self.0.view, id)
     }
-    fn stored_path_area_id(&mut self, storage: *const c_void, x: i32, y: i32) -> u16 {
+    fn stored_path_area_id(&mut self, storage: Option<&crate::astar::flood::EeAStarFlood>, x: i32, y: i32) -> u16 {
         (self.0.stored_path_area_id)(&self.0.view, storage, x, y)
     }
     fn resource_kind(&mut self, x: i32, y: i32) -> i32 {

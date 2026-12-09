@@ -9,11 +9,6 @@ pub struct EeCxxWorldPlayer {
 pub struct EeCxxMap {
     _opaque: [u8; 0],
 }
-/// `class GETerrainMesh` (the map's terrain mesh: the C++ handle of its Rust object, ee_render ge tmobj.rs; no
-/// vtable, so the object is that one pointer).
-pub struct EeCxxTerrainMesh {
-    _opaque: [u8; 0],
-}
 /// `class TSReadWriteLock` (the world's lock).
 pub struct EeCxxReadWriteLock {
     _opaque: [u8; 0],

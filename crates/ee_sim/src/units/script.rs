@@ -510,7 +510,8 @@ mod tests {
         if action == 0 {
             0
         } else {
-            crate::world::view::Record::<Action>::at_offset(action as usize, 0).get().kind
+            // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
+            unsafe { crate::world::view::Record::<Action>::at_offset(action as usize, 0) }.get().kind
         }
     }
 
@@ -642,7 +643,7 @@ mod op_source_tests {
                 EE_UNITS_SCRIPT_H_LENGTH => self.length,
                 EE_UNITS_SCRIPT_H_READ => {
                     // SAFETY: the source's buffer of b + 1 bytes
-                    let out = crate::world::unit_arrays::slice_at_mut::<u8>(a as usize, b as usize + 1);
+                    let out = unsafe { crate::world::unit_arrays::slice_at_mut::<u8>(a as usize, b as usize + 1) };
                     out[..b as usize].copy_from_slice(&b"abcdef"[..b as usize]);
                     0
                 }

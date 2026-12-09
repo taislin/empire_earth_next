@@ -221,6 +221,10 @@ pub trait PlaceHost {
     /// Restore's main unit: `mUnit` from its saved id `id` (`dynamic_cast<EEComplexUnit*>(gWorld.GetUnit(id))`,
     /// referenced) unless it is -1 (then none); 3 when the unit is gone, else 0
     fn center_restore_main(&mut self, center: u64, id: u32) -> i32;
+    /// Borrows the live resource centre identified by `center` from the host's owned lists.
+    fn with_center_mut(&mut self, _center: u64, _f: &mut dyn FnMut(&mut crate::cp::lists::CpCenter)) {
+        panic!("PlaceHost::with_center_mut not implemented");
+    }
 
     // ---- units and classes
     /// the unit registered under a handle id (`EEUnitHandle::Get`; 0: none)

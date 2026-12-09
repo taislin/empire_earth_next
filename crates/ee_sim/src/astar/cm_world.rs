@@ -15,6 +15,8 @@ pub const EE_ASTAR_CM_REGROW_UNIT: i32 = 47;
 pub const EE_ASTAR_CM_SET_REGROWING: i32 = 48;
 /// `&gPhysics->mRandom` (the physics' `URandom`, an `EeURandom`)
 pub const EE_ASTAR_CM_PHYSICS_RANDOM: i32 = 49;
+/// One `gPhysics->mRandom.Generate()` draw returned as `f32::to_bits() as i64`.
+pub const EE_ASTAR_CM_PHYSICS_RANDOM_DRAW: i32 = 50;
 
 fn host(op: i32, h: u64, i: [i64; 4]) -> i64 {
     let mut io = EeAStarCmIo { h: [h, 0], i };
@@ -23,9 +25,6 @@ fn host(op: i32, h: u64, i: [i64; 4]) -> i64 {
 
 /// `EEAIForest::RegrowTrees`: when the tile is in the forest, `count` trees (unit type 0x147) at random forest
 /// tiles within `radius` of it (11 tries each, else the tile), flagged as regrowing -> whether it is in the forest.
-///
-/// # Safety
-/// `forest` is a live forest.
 pub fn ee_astar_forest_regrow(forest: u64, x: i32, y: i32, radius: i32, count: i32) -> bool {
     if !cm_io::contains(forest, x, y) {
         return false;
@@ -60,13 +59,7 @@ pub(crate) fn ee_astar_area_random_point(area: u64) -> crate::astar::hull::EeHul
         if tiles.set.size() <= 0 {
             return crate::astar::hull::EeHullPoint::new(0, 0);
         }
-        let random = core::ptr::with_exposed_provenance_mut::<ee_base::random::EeURandom>(host(
-            EE_ASTAR_CM_PHYSICS_RANDOM,
-            0,
-            [0; 4],
-        ) as usize);
-        // SAFETY: `gPhysics->mRandom` is the live physics RNG on the simulation thread.
-        let p = tiles.set.random_point(&mut || unsafe { ee_base::random::ee_urandom_generate(random) });
+        let p = tiles.set.random_point(&mut || f32::from_bits(host(EE_ASTAR_CM_PHYSICS_RANDOM_DRAW, 0, [0; 4]) as u32));
         crate::astar::hull::EeHullPoint::new(p.x, p.y)
     })
     .unwrap_or_else(|| crate::astar::hull::EeHullPoint::new(0, 0))

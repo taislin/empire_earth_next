@@ -515,8 +515,9 @@ pub(crate) fn sepx(op: u32, p: [usize; 3], i: &mut [i32; 4]) -> Option<i32> {
             }
             EE_SCREENS_SEPX_POST_406 | EE_SCREENS_SEPX_POST_407 => {
                 let pl = crate::gamecpp::records::g_player(i[0] as usize);
-                let epoch = (*crate::tech_tree::objects::tree_fields(crate::tech_tree::objects::player_tree(pl)))
-                    .mStartEpoch as isize as usize;
+                let epoch = crate::tech_tree::objects::with_tree(crate::tech_tree::objects::player_tree(pl), |t| {
+                    t.mStartEpoch as isize as usize
+                });
                 let msg = if op == EE_SCREENS_SEPX_POST_406 { 0x406 } else { 0x407 };
                 crate::screens::editor_selt_direct::post_editor(msg, i[0] as isize as usize, epoch);
             }
@@ -903,7 +904,7 @@ pub(crate) fn seunx(op: u32, p: [usize; 3], i: &[i32; 4], f: &[f32; 4]) -> Optio
                 let (pl, cls) = (crate::gamecpp::records::unit_player(p[2]), crate::gamecpp::records::unit_class(p[2]));
                 let tech = (*crate::gamecpp::records::uc_fields(cls)).mTechnology;
                 let node = crate::tech_tree::objects::get(crate::tech_tree::objects::player_tree(pl), tech);
-                let wt = crate::tech_tree::objects::ee_gamecpp_tech_obj_unit_class(node as *mut c_void, 0);
+                let wt = crate::tech_tree::objects::unit_class(node.expect("the tree's tech node"), 0);
                 (*(ptr::<EeScreensSeUnitParts>(p[1] as usize))).mBuildGate.wall_type = wt as i32;
             }
             EE_SCREENS_SEUNX_GATE_UPDATE | EE_SCREENS_SEUNX_WALL_UPDATE => {

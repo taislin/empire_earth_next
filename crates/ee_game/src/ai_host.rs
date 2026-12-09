@@ -158,7 +158,7 @@ pub fn ee_ai_next_host(op: i32, me: u64, args: [i64; 3], out: u64) -> i64 {
             EE_AI_NEXT_HOST_UNIT => crate::rts::world::g_world_unit(a as u32) as i64,
             EE_AI_NEXT_HOST_NODE_COST => {
                 let cost = crate::tech_tree::objects::ee_gamecpp_tech_obj_cost(
-                    core::ptr::with_exposed_provenance_mut::<c_void>(a as usize),
+                    crate::tech_tree::objects::live(a as usize),
                     b as i32,
                     c as i32,
                     1.0,
@@ -276,7 +276,7 @@ pub fn ee_ai_units_host_cpp(op: i32, me: u64, args: [i64; 3], out: u64) -> i64 {
             EE_AI_UNITS_HOST_FILLS_GARRISON => i64::from(ee_cp_engine_fills_garrison(me)),
             EE_AI_UNITS_HOST_NODE_COST => {
                 let cost = crate::tech_tree::objects::ee_gamecpp_tech_obj_cost(
-                    core::ptr::with_exposed_provenance_mut::<c_void>(a as usize),
+                    crate::tech_tree::objects::live(a as usize),
                     b as i32,
                     c as i32,
                     1.0,

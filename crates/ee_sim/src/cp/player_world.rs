@@ -17,7 +17,6 @@ use super::place_world::{
     EE_CP_CENTER_EFFECT_AT, EE_CP_CENTER_EFFECT_COUNT, EE_CP_CENTER_EFFECT_DIRTY, EE_CP_CENTER_UPGRADE,
 };
 use super::player_game::*;
-use crate::world::unit_arrays::RawArray;
 use crate::world::{ClassView, PlayerView, StatsView, UnitView, WorldRead, WorldView};
 
 fn p(h: u64) -> *mut c_void {
@@ -114,10 +113,11 @@ pub(crate) fn cpp_op(ctx: &EeCpPlaceCtx, op: i32, a: u64, b_: u64, io: &mut EeCp
         || crate::units::player::with_player(me, |pl| pl.objects.mTechnologies.cast::<c_void>()).unwrap_or(null_mut());
     Some(match op {
         EE_CP_PLAYER_TEAM_WONDERS => b((crate::host::game().ee_gamecpp_wonder_enough)(v[0] as usize)),
-        EE_CP_PLAYER_NODE_OBSOLETE => b((crate::host::game().ee_gamecpp_tech_obj_obsolete)((crate::host::game()
-            .ee_gamecpp_tech_obj_get)(
-            tree(), v[0] as i32
-        ))),
+        EE_CP_PLAYER_NODE_OBSOLETE => {
+            // the original called through a null node when the tree has none (never in play)
+            let node = crate::tech::tree_objects::tree_get(tree() as usize, v[0] as i32).expect("the tree's node");
+            b(crate::tech::tree_objects::is_obsolete(node))
+        }
         EE_CP_PLACE_HAS_PATHFINDING => b((crate::host::game().ee_screens_civm_has_power)(
             me as usize,
             crate::tech_consts::EECivPowerID::kCivPowerPathfinding as i32,
@@ -125,8 +125,9 @@ pub(crate) fn cpp_op(ctx: &EeCpPlaceCtx, op: i32, a: u64, b_: u64, io: &mut EeCp
         EE_CP_PLAYER_RESET_SOL => {
             let t = tree() as usize;
             let epoch = crate::tech::tree_objects::with_tree_mut(t, |tf| tf.mCurrentEpoch);
-            let node = crate::tech::tree_objects::tree_get(t, epoch) as usize;
-            crate::tech::tree_objects::with_node_mut(node, |n| n.mCurrentSOL = 0);
+            if let Some(node) = crate::tech::tree_objects::tree_get(t, epoch) {
+                crate::tech::tree_objects::with_node_mut(node, |n| n.mCurrentSOL = 0);
+            }
             0
         }
         super::place_world::EE_CP_CENTER_EFFECT_RADIUS => {
@@ -200,10 +201,10 @@ pub(crate) fn cpp_op(ctx: &EeCpPlaceCtx, op: i32, a: u64, b_: u64, io: &mut EeCp
                 let id = crate::cp::unit_id_in(w, a);
                 let u = id.and_then(|id| w.units().get(id));
                 match op {
-                    EE_CP_CENTER_EFFECT_COUNT => UnitRead::Done(u.map_or(0, |u| u.complex.mAreaEffects.mCount as i64)),
-                    EE_CP_CENTER_EFFECT_AT => UnitRead::Done(
-                        u.map_or(0, |u| u.complex.mAreaEffects.as_slice()[v[0] as usize] as usize as i64),
-                    ),
+                    EE_CP_CENTER_EFFECT_COUNT => UnitRead::Done(u.map_or(0, |u| u.complex.mAreaEffects.len() as i64)),
+                    EE_CP_CENTER_EFFECT_AT => {
+                        UnitRead::Done(u.map_or(0, |u| u.complex.mAreaEffects.items()[v[0] as usize] as usize as i64))
+                    }
                     EE_CP_PLAYER_UNIT_IS_BUILDING | EE_CP_PLAYER_IS_TRANSPORT | EE_CP_PLAYER_ACTION_CHANGED => {
                         UnitRead::Class(
                             u.and_then(|u| u.unit.mUnitClass)
@@ -296,8 +297,8 @@ pub(crate) fn cpp_op(ctx: &EeCpPlaceCtx, op: i32, a: u64, b_: u64, io: &mut EeCp
                     };
                     let tree = crate::units::player::with_player(owner, |pl| pl.objects.mTechnologies.cast::<c_void>())
                         .unwrap_or(null_mut());
-                    let node = (crate::host::game().ee_gamecpp_tech_obj_get)(tree, technology as i32);
-                    b(!node.is_null() && (crate::host::game().ee_gamecpp_tech_obj_obsolete)(node))
+                    let node = crate::tech::tree_objects::tree_get(tree as usize, technology as i32);
+                    b(node.is_some_and(crate::tech::tree_objects::is_obsolete))
                 }
                 _ => unreachable!(),
             }
@@ -558,11 +559,11 @@ pub(crate) fn cpp_op(ctx: &EeCpPlaceCtx, op: i32, a: u64, b_: u64, io: &mut EeCp
             use crate::tech::tree_objects as to;
             let tree = crate::units::player::with_player(me, |pl| pl.objects.mTechnologies)
                 .unwrap_or(crate::units::player_objects::TechTreeHandle::NONE);
-            let node = to::tree_get(tree.raw(), v0) as usize;
+            let node = to::tree_get(tree.raw(), v0);
             if op == EE_CP_PLAYER_EPOCH_MEDIA {
                 let player = (crate::host::game().ee_gamecpp_tech_tree_player)(tree.cast()) as usize;
-                to::walk_epoch(node, EeTechEpochOp::MediaOfKind, 7, v1 != 0, player);
-            } else if node != 0 && to::is_epoch(node) {
+                to::walk_epoch(node.expect("the epoch's node"), EeTechEpochOp::MediaOfKind, 7, v1 != 0, player);
+            } else if let Some(node) = node.filter(|&n| to::is_epoch(n)) {
                 to::walk_epoch(node, EeTechEpochOp::ResearchKind, 7, true, 0);
             }
             0

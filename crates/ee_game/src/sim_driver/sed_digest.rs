@@ -15,10 +15,7 @@ use ee_sim::scenario::lists::{
 };
 
 use ee_render::gx::cformat::format_g;
-use ee_sim::scenario::entry::{
-    element_record, EE_SCENARIO_EN_AREA_FIELDS, EE_SCENARIO_EN_CONDITION_FIELDS, EE_SCENARIO_EN_EFFECT_FIELDS,
-    EE_SCENARIO_EN_MANAGER_FIELDS, EE_SCENARIO_EN_OBJECT_FIELDS, EE_SCENARIO_EN_TRIGGER_FIELDS,
-};
+use ee_sim::scenario::entry::{element_record, EE_SCENARIO_EN_AREA_FIELDS};
 use ee_sim::scenario::fields::{
     EeScenarioConditionFields, EeScenarioEffectFields, EeScenarioTConditionWrapper, EeScenarioTEffectWrapper,
 };
@@ -183,9 +180,12 @@ pub fn digest(label: &str, out: &mut Vec<String>) {
 // ------------------------------------------------------------------------------------------------ the scenario lists
 
 /// The scenario manager's list in `kind` (triggers, conditions, effects, pending effects, objects, areas): its
-/// elements.
+/// elements as packed [`ee_sim::ids::ScenarioElementId`] handles.
 pub fn sm_list(list: u32) -> Vec<usize> {
     ee_sim::scenario::entry::manager_list(x::sm() as *mut c_void, list)
+        .into_iter()
+        .map(|id| id.to_raw() as usize)
+        .collect()
 }
 
 /// The scenario element `element`'s record (its base class; `op` an `EE_SCENARIO_EN_*_FIELDS`).
@@ -195,35 +195,40 @@ fn with_record<T, R>(op: u32, element: usize, f: impl FnOnce(&mut T) -> R) -> R 
 }
 
 fn with_effect_fields<R>(e: usize, f: impl FnOnce(&mut EeScenarioEffectFields) -> R) -> R {
-    with_record(EE_SCENARIO_EN_EFFECT_FIELDS, e, f)
+    let id = ee_sim::ids::ScenarioElementId::from_raw(e as u64).expect("live effect id");
+    ee_sim::scenario::store::with_effect_mut(id, |ef| f(&mut ef.mFields)).expect("live effect")
 }
 
 fn with_condition_fields<R>(c: usize, f: impl FnOnce(&mut EeScenarioConditionFields) -> R) -> R {
-    with_record(EE_SCENARIO_EN_CONDITION_FIELDS, c, f)
+    let id = ee_sim::ids::ScenarioElementId::from_raw(c as u64).expect("live condition id");
+    ee_sim::scenario::store::with_condition_mut(id, |cond| f(&mut cond.mFields)).expect("live condition")
 }
 
 fn with_object_fields<R>(o: usize, f: impl FnOnce(&mut ee_sim::scenario::fields::EeScenarioObjectFields) -> R) -> R {
-    with_record(EE_SCENARIO_EN_OBJECT_FIELDS, o, f)
+    let id = ee_sim::ids::ScenarioElementId::from_raw(o as u64).expect("live object id");
+    ee_sim::scenario::store::with_object_mut(id, |obj| f(&mut obj.mFields)).expect("live object")
 }
 
 fn with_trigger_fields<R>(t: usize, f: impl FnOnce(&mut ee_sim::scenario::fields::EeScenarioTriggerFields) -> R) -> R {
-    with_record(EE_SCENARIO_EN_TRIGGER_FIELDS, t, f)
+    let id = ee_sim::ids::ScenarioElementId::from_raw(t as u64).expect("live trigger id");
+    ee_sim::scenario::store::with_trigger_mut(id, |tr| f(&mut tr.mFields)).expect("live trigger")
 }
 
 fn with_manager_fields<R>(m: usize, f: impl FnOnce(&mut ee_sim::scenario::manager::EeScenarioManagerFields) -> R) -> R {
-    with_record(EE_SCENARIO_EN_MANAGER_FIELDS, m, f)
+    let mid = ee_sim::ids::ScenarioManagerId::from_raw(m as u64).expect("live manager id");
+    ee_sim::scenario::store::with_manager_mut(mid, |mgr| f(&mut mgr.fields)).expect("live manager")
 }
 
-/// A trigger's condition entry (`EESMTConditionWrapper`, the record itself).
+/// A trigger's condition entry (`EESMTConditionWrapper`, from `ScenarioStore`).
 fn condition_entry(c: usize) -> EeScenarioTConditionWrapper {
-    // SAFETY: the trigger's live entry
-    *gc::records::at_head_mut::<EeScenarioTConditionWrapper>(c, 0)
+    let id = ee_sim::ids::ScenarioCondEntryId::from_raw(c as u64).expect("live condition entry id");
+    ee_sim::scenario::store::cond_entry(id).expect("live condition entry")
 }
 
-/// A trigger's effect entry (`EESMTEffectWrapper`, the record itself).
+/// A trigger's effect entry (`EESMTEffectWrapper`, from `ScenarioStore`).
 fn effect_entry(e: usize) -> EeScenarioTEffectWrapper {
-    // SAFETY: as condition_entry
-    *gc::records::at_head_mut::<EeScenarioTEffectWrapper>(e, 0)
+    let id = ee_sim::ids::ScenarioEffEntryId::from_raw(e as u64).expect("live effect entry id");
+    ee_sim::scenario::store::eff_entry(id).expect("live effect entry")
 }
 
 /// `gWorld.mGameOptions`.
@@ -634,11 +639,19 @@ pub fn area_digest(out: &mut Vec<String>) {
         rect_text(x::brush_rect(b))
     ));
     for (i, &a) in sm_list(L_AREAS).iter().enumerate() {
+        let area_rect = ee_sim::ids::ScenarioElementId::from_raw(a as u64)
+            .and_then(|id| {
+                ee_sim::scenario::store::with_area(id, |ar| {
+                    let r = ar.mFields.mRect;
+                    [r.mLeft, r.mTop, r.mRight, r.mBottom]
+                })
+            })
+            .unwrap_or([0.0; 4]);
         out.push(format!(
             "  area {i} mode={} rect={} {} anchor={} {},{} '{}' '{}'",
             h(O::AreaSelectMode, a, &[]) as u32,
             h(O::AreaHasRectangle, a, &[]),
-            rect_text(x::rect(h(O::AreaRect, a, &[]) as usize)),
+            rect_text(area_rect),
             h(O::AreaHasAnchor, a, &[]),
             h(O::AreaAnchorX, a, &[]) as i32,
             h(O::AreaAnchorY, a, &[]) as i32,
@@ -901,7 +914,10 @@ pub fn players_digest(out: &mut Vec<String>) {
             out.push(format!("  player {p} none"));
             continue;
         }
-        let t = crate::tech_tree::objects::tf(crate::tech_tree::objects::player_tree(q));
+        let (cur_epoch, start_epoch, end_epoch) =
+            crate::tech_tree::objects::with_tree(crate::tech_tree::objects::player_tree(q), |t| {
+                (t.mCurrentEpoch, t.mStartEpoch, t.mEndEpoch)
+            });
         let caps: Vec<String> = (2..7).map(|i| (h(O::PlayerResourceCap, q, &[i]) as i32).to_string()).collect();
         let enemies: String = (0..n).map(|j| (h(O::PlayerEnemy, q, &[j as i64]) as i32).to_string()).collect();
         let mut line = format!(
@@ -909,9 +925,9 @@ pub fn players_digest(out: &mut Vec<String>) {
             ht(O::PlayerName, q, 0),
             colour(gc::pcolor(q)),
             ht(O::PlayerCivilizationFile, q, 0),
-            t.mCurrentEpoch,
-            t.mStartEpoch,
-            t.mEndEpoch,
+            cur_epoch,
+            start_epoch,
+            end_epoch,
             caps.join(","),
             (gc::map::shared_los(q) as i64),
             crate::civilization::fields(ee_sim::units::player_objects::civilization_of(q as u64) as usize).mPurchasedUpgrades.mCount as u64,

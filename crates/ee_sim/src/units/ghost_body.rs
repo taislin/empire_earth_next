@@ -676,10 +676,13 @@ pub mod game {
             }
             // units round 20 (fork C): the ghost's class's IsLandBuilding (uck_dispatch.rs)
             if op == EE_UNITS_GHOST_IS_LAND_BUILDING {
-                let class = crate::world::view::Record::<crate::units::obj_fields::EeUnitsGhostFields>::at_offset(
-                    ghost as usize,
-                    0,
-                )
+                // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
+                let class = unsafe {
+                    crate::world::view::Record::<crate::units::obj_fields::EeUnitsGhostFields>::at_offset(
+                        ghost as usize,
+                        0,
+                    )
+                }
                 .get()
                 .mUnitClass as u64;
                 return crate::units::cu_fwd_view::class_test(

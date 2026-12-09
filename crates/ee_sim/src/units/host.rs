@@ -689,7 +689,7 @@ pub mod game {
         fn technology_unit_class(&mut self, player: HostRef, technology: i32) -> Option<i64> {
             with_player(player, |p| {
                 let node = p.tech_tree()?.node(i64::from(technology))?;
-                Some(node.data().map_or(-1, |d| d.get().mUnitClass as i64))
+                Some(node.data().map_or(-1, |d| d.mUnitClass as i64))
             })
             .flatten()
         }
@@ -791,8 +791,7 @@ pub mod game {
             with_player(player, |p| {
                 p.tech_tree()
                     .and_then(|tree| tree.node(i64::from(technology)))
-                    .and_then(|n| n.data())
-                    .is_some_and(|d| d.get().contains_class(unit_type as i32))
+                    .is_some_and(|n| n.contains_class(unit_type as i32))
             })
             .unwrap_or(false)
         }
@@ -801,7 +800,8 @@ pub mod game {
         }
         fn calamity_cost(&mut self, class: HostRef) -> i64 {
             // `GetCost()`: the class's record (at its address: the class has no vtable)
-            crate::units::rec::with_calamity_class(class.0 as usize as u64, |c| c.mCost as i64).unwrap_or(0)
+            // SAFETY: a live calamity class (host contract, unverified: census-laundering.md)
+            unsafe { crate::units::rec::with_calamity_class(class.0 as usize as u64, |c| c.mCost as i64) }.unwrap_or(0)
         }
         fn unit_player(&mut self, unit: u32) -> HostRef {
             // the unit's mPlayer

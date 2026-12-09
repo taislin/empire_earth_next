@@ -147,8 +147,9 @@ fn atoi(s: &[u8]) -> i32 {
 
 /// The effect's text the file holds (empty for one with none).
 fn effect_text<L: Lists + ?Sized, T: Text + ?Sized>(l: &mut L, t: &mut T, e: Element) -> Vec<u8> {
-    let f = l.effect(e);
-    let (kind, media, object) = (f.mType, f.mMediaAction, f.mObjectAction);
+    let mut info = (0u32, 0u32, 0u32);
+    l.with_effect(e, &mut |f| info = (f.mType, f.mMediaAction, f.mObjectAction));
+    let (kind, media, object) = info;
     if kind == EFFECT_MEDIA {
         match media {
             MEDIA_CHANGE_TEXT => t.text(EE_SCENARIO_TEXT_DESCRIPTION, e),
@@ -194,7 +195,12 @@ pub fn export<L: Lists + ?Sized, T: Text + ?Sized>(l: &mut L, t: &mut T) -> i32 
     while i < l.count(EE_SCENARIO_LIST_CONDITIONS) && result == 0 {
         let c = l.at(EE_SCENARIO_LIST_CONDITIONS, i);
         i += 1;
-        if c.is_null() || l.condition(c).mType != CONDITION_CHAT {
+        if c.is_null() {
+            continue;
+        }
+        let mut is_chat = false;
+        l.with_condition(c, &mut |f| is_chat = f.mType == CONDITION_CHAT);
+        if !is_chat {
             continue;
         }
         let text = t.text(EE_SCENARIO_TEXT_CHAT, c);
@@ -314,9 +320,13 @@ fn take(parsed: (i32, Option<Vec<u8>>), name: &mut Vec<u8>) -> i32 {
 
 /// Whether the effect takes a text (`ExportText`'s kinds).
 fn effect_has_text<L: Lists + ?Sized>(l: &mut L, e: Element) -> bool {
-    let f = l.effect(e);
-    f.mType == EFFECT_MEDIA && matches!(f.mMediaAction, MEDIA_CHANGE_TEXT | MEDIA_SEND_DIALOGUE | MEDIA_SEND_CHAT)
-        || f.mType == EFFECT_OBJECT && f.mObjectAction == OBJECT_CLASS_NAME
+    let mut has = false;
+    l.with_effect(e, &mut |f| {
+        has = f.mType == EFFECT_MEDIA
+            && matches!(f.mMediaAction, MEDIA_CHANGE_TEXT | MEDIA_SEND_DIALOGUE | MEDIA_SEND_CHAT)
+            || f.mType == EFFECT_OBJECT && f.mObjectAction == OBJECT_CLASS_NAME;
+    });
+    has
 }
 
 /// `ValidateText`: an error for every entry that is not a media string's, names no element of a kind that takes a
@@ -348,14 +358,18 @@ pub fn validate<L: Lists + ?Sized, T: Text + ?Sized>(l: &mut L, t: &mut T, lines
             let c = lists::find(l, EE_SCENARIO_LIST_CONDITIONS, id);
             if c.is_null() {
                 (EE_SCENARIO_TEXT_ERROR_CONDITION_ID, id, Vec::new())
-            } else if l.condition(c).mType == CONDITION_CHAT {
-                let n = l.name(EE_SCENARIO_LIST_CONDITIONS, c);
-                if utf8::compare(&name, &n) == 0 {
-                    continue;
-                }
-                (EE_SCENARIO_TEXT_ERROR_CONDITION_NAME, 0, n)
             } else {
-                (EE_SCENARIO_TEXT_ERROR_CONDITION_TYPE, 0, Vec::new())
+                let mut is_chat = false;
+                l.with_condition(c, &mut |f| is_chat = f.mType == CONDITION_CHAT);
+                if is_chat {
+                    let n = l.name(EE_SCENARIO_LIST_CONDITIONS, c);
+                    if utf8::compare(&name, &n) == 0 {
+                        continue;
+                    }
+                    (EE_SCENARIO_TEXT_ERROR_CONDITION_NAME, 0, n)
+                } else {
+                    (EE_SCENARIO_TEXT_ERROR_CONDITION_TYPE, 0, Vec::new())
+                }
             }
         } else if let Some(p) = parse_player(line) {
             let id = take(p, &mut name);
@@ -408,8 +422,9 @@ pub fn apply<L: Lists + ?Sized, T: Text + ?Sized>(
                 continue;
             }
             l.set_name(EE_SCENARIO_LIST_EFFECTS, e, &name);
-            let f = l.effect(e);
-            let (kind, media, object) = (f.mType, f.mMediaAction, f.mObjectAction);
+            let mut info = (0u32, 0u32, 0u32);
+            l.with_effect(e, &mut |f| info = (f.mType, f.mMediaAction, f.mObjectAction));
+            let (kind, media, object) = info;
             if kind == EFFECT_MEDIA {
                 match media {
                     MEDIA_CHANGE_TEXT => t.set_text(EE_SCENARIO_TEXT_DESCRIPTION, e, text),
@@ -429,7 +444,11 @@ pub fn apply<L: Lists + ?Sized, T: Text + ?Sized>(
             let id = take(p, &mut name);
             let c = lists::find(l, EE_SCENARIO_LIST_CONDITIONS, id);
             result = 0;
-            if !c.is_null() && l.condition(c).mType == CONDITION_CHAT {
+            let mut is_chat = false;
+            if !c.is_null() {
+                l.with_condition(c, &mut |f| is_chat = f.mType == CONDITION_CHAT);
+            }
+            if is_chat {
                 l.set_name(EE_SCENARIO_LIST_CONDITIONS, c, &name);
                 t.set_text(EE_SCENARIO_TEXT_CHAT, c, text);
             } else {
@@ -573,13 +592,13 @@ impl Text for HostText<'_, '_> {
 }
 
 /// `ExportText` ([`export`]).
-pub fn ee_scenario_text_export(lists: &EeScenarioListHost, host: &mut EeScenarioTextHost<'_>) -> i32 {
+pub fn ee_scenario_text_export(lists: &EeScenarioListHost<'_>, host: &mut EeScenarioTextHost<'_>) -> i32 {
     export(&mut HostLists(lists), &mut HostText(host))
 }
 
 /// `ImportTriggerText` ([`import`]): `kind` the file's version, `validate` the editor's first pass.
 pub fn ee_scenario_text_import(
-    lists: &EeScenarioListHost,
+    lists: &EeScenarioListHost<'_>,
     host: &mut EeScenarioTextHost<'_>,
     kind: u32,
     validate: bool,
@@ -721,22 +740,22 @@ mod tests {
         fn set_id(&mut self, _: u32, _: Element, _: u32) {
             unimplemented!()
         }
-        fn condition(&mut self, e: Element) -> &mut EeScenarioConditionFields {
-            &mut self.els[un(e)].condition
+        fn with_condition(&mut self, e: Element, f: &mut dyn FnMut(&mut EeScenarioConditionFields)) {
+            f(&mut self.els[un(e)].condition);
         }
-        fn effect(&mut self, e: Element) -> &mut EeScenarioEffectFields {
-            &mut self.els[un(e)].effect
+        fn with_effect(&mut self, e: Element, f: &mut dyn FnMut(&mut EeScenarioEffectFields)) {
+            f(&mut self.els[un(e)].effect);
         }
-        fn object(&mut self, _: Element) -> &mut EeScenarioObjectFields {
+        fn with_object(&mut self, _: Element, _: &mut dyn FnMut(&mut EeScenarioObjectFields)) {
             unimplemented!()
         }
-        fn effect_objects(&mut self, _: Element) -> &mut [u32] {
+        fn with_effect_objects(&mut self, _: Element, _: &mut dyn FnMut(&mut [u32])) {
             unimplemented!()
         }
         fn entry_count(&mut self, _: Element, _: bool) -> usize {
             unimplemented!()
         }
-        fn entry(&mut self, _: Element, _: bool, _: usize) -> &mut u32 {
+        fn with_entry(&mut self, _: Element, _: bool, _: usize, _: &mut dyn FnMut(&mut u32)) {
             unimplemented!()
         }
         fn resource(&mut self, _: usize) -> Vec<u8> {
@@ -751,11 +770,11 @@ mod tests {
         fn out_name(&mut self, _: &[u8]) {
             unimplemented!()
         }
-        fn manager(&mut self) -> &mut EeScenarioManagerFields {
-            &mut self.manager
+        fn with_manager(&mut self, f: &mut dyn FnMut(&mut EeScenarioManagerFields)) {
+            f(&mut self.manager);
         }
-        fn timed(&mut self) -> &mut EeScenarioTimedQueue {
-            &mut self.timed
+        fn with_timed(&mut self, f: &mut dyn FnMut(&mut EeScenarioTimedQueue)) {
+            f(&mut self.timed);
         }
     }
 

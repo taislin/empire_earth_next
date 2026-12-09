@@ -453,20 +453,21 @@ fn record_case(key: u32, p: usize, i: &[i64; 8], f: &mut [f32; 8]) -> Option<i64
 fn tech(key: u32, i: &[i64; 8]) -> Option<i64> {
     use crate::screens::game_actions::{EE_SCREENS_GA_K_NODE_CONTAINS, EE_SCREENS_GA_OP_TECH};
     use crate::screens::game_actions_host::EE_SCREENS_GAH_K_CLASS;
-    use crate::tech_tree::objects::{class_at, get, node_data, player_tree};
+    use crate::tech_tree::objects::{class_at, get, player_tree};
     if key != EE_SCREENS_GAH_K_CLASS && key != (EE_SCREENS_GA_OP_TECH << 8 | EE_SCREENS_GA_K_NODE_CONTAINS as u32) {
         return None;
     }
     // SAFETY: the actions run on the UI thread inside the game's call, which holds the world
     let t = crate::gamecpp::records::world_read();
     let player = ee_sim::world::WorldView::global(&t)?.current_player()?.handle() as usize;
-    let data = node_data(get(player_tree(player), i[1] as i32));
+    let node = get(player_tree(player), i[1] as i32).expect("the tree's tech node");
+    let (class, contains) =
+        ee_sim::tech::tree_objects::with_node_data(node, |d| (d.fields.mUnitClass, d.contains_class(i[2] as i32)))
+            .expect("a loaded tech node's data");
     if key == EE_SCREENS_GAH_K_CLASS {
-        // SAFETY: the node's live data
-        return Some(class_at(unsafe { (*data).mUnitClass } as i64) as i64);
+        return Some(class_at(class as i64) as i64);
     }
-    // SAFETY: as above
-    Some(i64::from(unsafe { &*data }.contains_class(i[2] as i32)))
+    Some(i64::from(contains))
 }
 
 impl GaHost for Host {

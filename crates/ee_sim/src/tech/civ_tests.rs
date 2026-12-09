@@ -572,10 +572,9 @@ impl CivFileHost for Files {
                 r.value = result;
             }
             EE_TECH_CIVF_OP_STATE => {
-                r.text = self.name.as_ptr() as *const c_char;
+                r.text = self.name.clone();
                 r.characters = self.name.len() as u32 - 1;
-                r.upgrades = self.upgrades.as_ptr();
-                r.count = self.upgrades.len();
+                r.upgrades = self.upgrades.clone();
             }
             EE_TECH_CIVF_OP_CAN_BUY => r.value = self.flags[0] as i64,
             EE_TECH_CIVF_OP_PURCHASED => r.value = self.flags[1] as i64,

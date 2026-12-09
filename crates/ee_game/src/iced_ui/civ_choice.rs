@@ -8,7 +8,8 @@ use iced_core::{Border, Color, Length, Size};
 use iced_widget::{button, column, container, image, scrollable, Space, Stack};
 
 use super::theme::{self, DESIGN};
-use super::toolkit_text::{Align, ControlFont, FontCache, FontScale, TextLayout};
+use super::toolkit_text::{Align, ControlFont, FontCache, TextLayout};
+use super::ui_db::{ScreenFonts, UiDb};
 use crate::screens::civ_choice::{EE_SCREENS_PDCS_CANCEL, EE_SCREENS_PDCS_OK, EE_SCREENS_PDCS_SELECT};
 use crate::screens::civ_list::{self, TOKEN_CATEGORY, TOKEN_NAME, TOKEN_UPGRADE, TOKEN_VALUE};
 use crate::screens::civ_whole::IDS_SPECIAL_POWERS;
@@ -35,12 +36,14 @@ const RECT_LOADING: [f32; 4] = [0.0, 0.050083473, 1.0, 0.07512521];
 pub(crate) const RECT_CIV_LIST: [f32; 4] = [0.02503129, 0.081803, 0.48811013, 0.81803006];
 const RECT_STATS_LIST: [f32; 4] = [0.51314145, 0.081803, 0.97622025, 0.81803006];
 
-/// Toolkit fonts (`dbuicontrols.csv` form 35).
-const TITLE_FONT: ControlFont = ControlFont::tahoma(30, false, FontScale::Control);
-const LOADING_FONT: ControlFont = ControlFont::tahoma(10, true, FontScale::Control);
-const BUTTON_FONT: ControlFont = ControlFont::tahoma(12, true, FontScale::Control);
-const LIST_BOLD_FONT: ControlFont = ControlFont::tahoma(12, true, FontScale::Window);
-const LIST_PLAIN_FONT: ControlFont = ControlFont::tahoma(12, false, FontScale::Window);
+/// The form's text controls (`dbuicontrols` form 35): the buttons, the title, the two lists and the loading line.
+const CTL_TITLE: u32 = 2;
+const CTL_LOADING: u32 = 5;
+
+/// The fonts of the form's text controls, from their `dbuicontrols` records.
+fn fonts(db: &UiDb) -> Result<ScreenFonts, String> {
+    db.screen_fonts(&[(FORM_CIV_CHOICE, &[CTL_CANCEL, CTL_OK, CTL_TITLE, CTL_CIV_LIST, CTL_STATS_LIST, CTL_LOADING])])
+}
 const LIST_BORDER: f32 = 1.0;
 
 /// Colours (`dbuicontrols.csv` & `screens::civ_choice` `EE_SCREENS_OP_PDCS_STYLE`).
@@ -171,15 +174,21 @@ impl Snapshot {
 pub struct Assets {
     background: iced_core::image::Handle,
     panel: PanelSkin,
+    /// The controls' fonts (their `dbuicontrols` records).
+    fonts: ScreenFonts,
 }
 
 impl Assets {
     #[cfg(test)]
     pub(crate) fn synthetic() -> Assets {
-        Assets { background: theme::synthetic_background(190), panel: theme::synthetic_panel_skin() }
+        Assets {
+            background: theme::synthetic_background(190),
+            panel: theme::synthetic_panel_skin(),
+            fonts: fonts(&UiDb::repo()).expect("form 35's fonts"),
+        }
     }
 
-    pub fn load() -> Result<Assets, String> {
+    pub fn load(db: &UiDb) -> Result<Assets, String> {
         // `dbuiback.csv` row 156: `camped.sst` is 4x3 tiles of 256x256 with active artwork in `0..800 x 0..600`.
         let mut tiles = Vec::with_capacity(12);
         for row in 1..=3 {
@@ -193,7 +202,7 @@ impl Assets {
         let ch = (600 * tile_scale).min(stitched.height);
         let background = stitched.cut(0..cw, 0..ch).handle();
         let panel = theme::load_gold_panel_skin()?;
-        Ok(Assets { background, panel })
+        Ok(Assets { background, panel, fonts: fonts(db)? })
     }
 }
 
@@ -245,6 +254,12 @@ pub(crate) fn civ_list_rect(size: Size) -> iced_core::Rectangle {
 }
 
 impl CivChoiceScreen {
+    /// The scale the screen is drawn at (the frame's physical pixels per logical one): its text's drop shadow
+    /// depends on it.
+    pub fn set_render_scale(&mut self, scale: f32) {
+        self.fonts.set_render_scale(scale);
+    }
+
     pub fn new(assets: Assets, snapshot: Snapshot) -> Self {
         CivChoiceScreen { assets, snapshot, fonts: FontCache::default() }
     }
@@ -280,7 +295,10 @@ impl CivChoiceScreen {
     /// Probed widgets in toolkit control order: cancel (0, if visible), ok (1), civ_list (3), stats_list (4).
     pub fn view<R: UiRenderer + 'static>(&self, size: Size) -> Element<'_, Message, R> {
         let sy = size.height / DESIGN.height;
-        let tk = TextLayout { fonts: &self.fonts, window_height: size.height, designed_height: 600.0 };
+        let fonts = &self.assets.fonts;
+        let font = |control: u32| fonts.of(FORM_CIV_CHOICE, control);
+        let designed_height = fonts.designed_height(FORM_CIV_CHOICE);
+        let tk = TextLayout { fonts: &self.fonts, window_height: size.height, designed_height };
         let mut layers: Vec<Element<'_, Message, R>> = Vec::new();
 
         // Full-screen tiled parchment background (`predefined_civ_form_bg`, `camped.sst`)
@@ -304,7 +322,7 @@ impl CivChoiceScreen {
         if self.snapshot.show_cancel {
             let cr = theme::scale_frac_rect(RECT_BTN_CANCEL, size);
             let cancel_btn = FlatButton::new(btn_skin.clone(), "cancel", self.snapshot.cancel_label.clone())
-                .placed_label(tk.button(&self.snapshot.cancel_label, cr, BUTTON_FONT, 2.0, Color::WHITE))
+                .placed_label(tk.button(&self.snapshot.cancel_label, cr, font(CTL_CANCEL), 2.0, Color::WHITE))
                 .on_press(Message::Cancel);
             layers.push(theme::place(cancel_btn, cr.x, cr.y, Length::Fixed(cr.width), Length::Fixed(cr.height)));
         }
@@ -312,19 +330,20 @@ impl CivChoiceScreen {
         // OK button (`predefined_civ_ok_button`, control 1)
         let or = theme::scale_frac_rect(RECT_BTN_OK, size);
         let ok_btn = FlatButton::new(btn_skin, "ok", self.snapshot.ok_label.clone())
-            .placed_label(tk.button(&self.snapshot.ok_label, or, BUTTON_FONT, 2.0, Color::WHITE))
+            .placed_label(tk.button(&self.snapshot.ok_label, or, font(CTL_OK), 2.0, Color::WHITE))
             .on_press(Message::Ok);
         layers.push(theme::place(ok_btn, or.x, or.y, Length::Fixed(or.width), Length::Fixed(or.height)));
 
         // Title (`predefined_text_label`, control 2: `tahoma_30`, RGB 0,0,0)
         let tr = theme::scale_frac_rect(RECT_TITLE, size);
-        let title = placed(tk.label(&self.snapshot.title, tr, TITLE_FONT, 0.0, Align::Center, false, Color::BLACK));
+        let title =
+            placed(tk.label(&self.snapshot.title, tr, font(CTL_TITLE), 0.0, Align::Center, false, Color::BLACK));
         layers.push(theme::place(title, tr.x, tr.y, Length::Fixed(tr.width), Length::Fixed(tr.height)));
 
         // Loading indicator (`predefined_loading_text_label`, control 5: `tahoma_10_bold`, RGB 20,20,20)
         if let Some(ref loading) = self.snapshot.loading_text {
             let lr = theme::scale_frac_rect(RECT_LOADING, size);
-            let label = placed(tk.label(loading, lr, LOADING_FONT, 0.0, Align::Center, false, LOADING_COLOR));
+            let label = placed(tk.label(loading, lr, font(CTL_LOADING), 0.0, Align::Center, false, LOADING_COLOR));
             layers.push(theme::place(label, lr.x, lr.y, Length::Fixed(lr.width), Length::Fixed(lr.height)));
         }
 
@@ -333,8 +352,9 @@ impl CivChoiceScreen {
         // flips the right list to plain after drawing "Special Powers".
         let cl = theme::scale_frac_rect(RECT_CIV_LIST, size);
         let sl = theme::scale_frac_rect(RECT_STATS_LIST, size);
-        let bold_font = self.fonts.control(LIST_BOLD_FONT, cl, LIST_BORDER, size.height, 600.0);
-        let plain_font = self.fonts.control(LIST_PLAIN_FONT, sl, LIST_BORDER, size.height, 600.0);
+        let bold_font = self.fonts.control(font(CTL_CIV_LIST), cl, LIST_BORDER, size.height, designed_height);
+        let plain = ControlFont { bold: false, ..font(CTL_STATS_LIST) };
+        let plain_font = self.fonts.control(plain, sl, LIST_BORDER, size.height, designed_height);
         // `UILBString` / `EECBUIListBox` sets `mLineHeight = font.height() + 1` (`ee_ui/src/lle_make.rs`).
         let row_h = bold_font.as_deref().map(|f| (f.line_height() + 1) as f32).unwrap_or(16.0 * sy);
 

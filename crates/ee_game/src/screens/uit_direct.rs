@@ -39,12 +39,12 @@ fn bg_form(bg: usize) -> Cpp {
 }
 
 /// `form->GetMouseLocation()` for the other direct modules.
-pub(crate) fn sh_form_mouse(form: usize) -> (f32, f32) {
-    form_mouse(ui(form))
+pub(crate) fn sh_form_mouse(form: Cpp) -> (f32, f32) {
+    form_mouse(form)
 }
 /// `control->GetForm()` for the other direct modules.
-pub(crate) fn sh_control_form(c: usize) -> usize {
-    ctl_form(c) as usize
+pub(crate) fn sh_control_form(c: usize) -> Cpp {
+    ctl_form(c)
 }
 /// The control's form (`GetForm()`), NULL for an unknown control.
 fn ctl_form(c: usize) -> Cpp {
@@ -787,7 +787,7 @@ fn with_node<R>(node: usize, default: R, f: impl FnOnce(&NodeView<'_>) -> R) -> 
 macro_rules! node_data {
     ($node:expr, $default:expr, $f:ident) => {
         // SAFETY: live tech node data under WorldRead
-        with_node($node, $default, |n| n.data().map_or($default, |d| unsafe { (*d.ptr()).$f }))
+        with_node($node, $default, |n| n.data().map_or($default, |d| d.$f))
     };
 }
 
@@ -878,7 +878,7 @@ pub(crate) fn pt_node_makes_unit(node: usize) -> bool {
 }
 /// `(int64_t)R(rec)->mNode->mData->mCalamity` (an `unsigned long`).
 pub(crate) fn mf_node_calamity(rec: usize) -> i64 {
-    let node = with_call(rec, |c| c.mNode as usize);
+    let node = with_call(rec, |c| crate::tech_tree::objects::handle_of(c.mNode));
     node_data!(node, 0, mCalamity) as i64
 }
 pub(crate) fn sbt_node_kind(node: usize) -> i64 {
@@ -897,12 +897,10 @@ pub(crate) fn sbt_node_name_id(node: usize) -> i64 {
     node_data!(node, 0, mNameID) as i64
 }
 pub(crate) fn mg_node_object(node: usize) -> usize {
-    // SAFETY: live tech node fields under WorldRead
-    with_node(node, 0, |n| unsafe { (*n.fields().ptr()).mButton } as usize)
+    with_node(node, 0, |n| n.fields().mButton.raw())
 }
 pub(crate) fn mg_node_allowed(node: usize) -> bool {
-    // SAFETY: live tech node fields under WorldRead
-    with_node(node, false, |n| unsafe { (*n.fields().ptr()).mIsAllowed })
+    with_node(node, false, |n| n.fields().mIsAllowed)
 }
 
 pub(crate) fn mg_player_observer(player: usize) -> bool {
@@ -1128,7 +1126,7 @@ pub(crate) fn mf_has_caster(rec: usize) -> bool {
     with_call(rec, |c| !c.mCaster.is_null())
 }
 pub(crate) fn mf_has_node(rec: usize) -> bool {
-    with_call(rec, |c| !c.mNode.is_null())
+    with_call(rec, |c| c.mNode.is_some())
 }
 pub(crate) fn mf_has_calamity(rec: usize) -> bool {
     with_call(rec, |c| !c.mCalamity.is_null())
@@ -1300,7 +1298,7 @@ pub(crate) fn up_cost_factor(call: usize, unit: usize) -> f32 {
 }
 /// `gUnitClassTable[R(rec)->mNode->mData->mUnitClass] != NULL`.
 pub(crate) fn mf_node_class_exists(rec: usize) -> bool {
-    let node = with_call(rec, |c| c.mNode as usize);
+    let node = with_call(rec, |c| crate::tech_tree::objects::handle_of(c.mNode));
     let class = node_data!(node, -1, mUnitClass) as i64;
     with_class_at(class, false, |_| true)
 }
@@ -1365,7 +1363,7 @@ pub(crate) fn mf_gate_set_technology(rec: usize, technology: i32) {
 }
 /// `mBuildGate.mUnitClass = gUnitClassTable[R(rec)->mNode->mData->mUnitClass]` (NULL without a node or a class).
 pub(crate) fn mf_gate_class_from_node(rec: usize) {
-    let node = with_call(rec, |c| c.mNode as usize);
+    let node = with_call(rec, |c| crate::tech_tree::objects::handle_of(c.mNode));
     let class = with_class_at(node_data!(node, -1, mUnitClass) as i64, 0, |c| c.handle() as usize);
     with_gate(rec, |g| g.unit_class = ui(class))
 }

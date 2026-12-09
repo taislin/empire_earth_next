@@ -17,7 +17,6 @@ use ee_audio::sound::managerobj::ee_sound_manager_node_set_parameters;
 use ee_base::math::types::{Ge3DPoint, GeTransformation, GeVector};
 use ee_base::math::um;
 use ee_render::dx7::api::SurfaceDescription;
-use ee_render::geval::vertarr::{ee_ge_va_destroy, ee_ge_va_new, ee_ge_va_set_vertex, EeGeVertexArray};
 use ee_render::gfx::effect_confirm::EeGfxConfirmGoal;
 use ee_render::gfx::effect_glow::EeGfxGlowArea;
 use ee_render::gfx::effect_obj::{
@@ -28,7 +27,7 @@ use ee_render::gfx::effect_placement::{EE_GFX_TRACK_GIRAFFE, EE_GFX_TRACK_HORSE}
 use ee_render::gfx::effect_sprite::EeGfx2DPoint;
 use ee_render::gfx::effect_state::EeGfxDamagedTick;
 use ee_render::gfx::effect_weather::{EE_GFX_RAIN_FADE_SHARE, EE_GFX_RAIN_FADE_TIME};
-use ee_render::gfx::effects::{EeGfxColor, EeGfxEffectQuad};
+use ee_render::gfx::effects::EeGfxColor;
 use ee_render::gfx::ffi_manager::EeGfxCaptureOp;
 use ee_render::gfx::ffi_mesh::{ee_gfx_volcano_build, ee_gfx_volcano_image, EeGfxFarmTerrain, EeGfxVolcanoTerrain};
 use ee_render::gfx::goal_markers::{EeGfxGoalPlayer, EeGfxGoalStep, EeGfxGoalUnit};
@@ -920,39 +919,7 @@ pub fn ee_gamecpp_fx_memory_file_data(file: *mut c_void, len: *mut u32) -> *cons
     super::mem_file_data(file as P)
 }
 
-// ---- the quad batches' arrays (EEEffect.cpp's 0x4e8db8, 0x4e8da8, 0x4e8df0; were EEGraphics.cpp's sEffectVertices,
-// sEffectPolygons): their Rust arrays (ee_render geval vertarr.rs)
-
-/// The camera batch's and the ground batch's coloured vertex arrays.
-static BATCH_VERTICES: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
-
-fn batch_vertices(which: u32) -> *mut EeGeVertexArray {
-    BATCH_VERTICES[which as usize].load(Ordering::Relaxed) as *mut EeGeVertexArray
-}
-
-/// A batch's quad: its four vertices from `index` on (the raster table's batch_quad; AddEffectQuad).
-pub fn ee_gamecpp_fx_batch_quad(which: u32, quad: *const EeGfxEffectQuad, index: u32) {
-    let q = super::records::at_head_mut::<EeGfxEffectQuad>(quad as P, 0);
-    let va = super::records::at_head_mut::<EeGeVertexArray>(batch_vertices(which) as P, 0);
-    let color = [q.color.red, q.color.green, q.color.blue];
-    let normal = [q.normal.x, q.normal.y, q.normal.z];
-    for i in 0..4usize {
-        let point = [q.points[i].x, q.points[i].y, q.points[i].z];
-        let coord = [q.coords[i].u, q.coords[i].v];
-        ee_ge_va_set_vertex(va, color, point, normal, coord, q.opacities[i], index + i as u32);
-    }
-}
-
-/// Allocates both quad-batch coloured vertex arrays (camera and ground batches).
-pub fn ee_gamecpp_fx_batch_create() {
-    for v in &BATCH_VERTICES {
-        v.store(ee_ge_va_new(1, 0x800) as usize, Ordering::Relaxed);
-    }
-}
-
 enum FxCmd {
-    BatchDelete,
-    BatchDraw(u32, u32, *mut c_void),
     DecalImpact(u64, Ge3DPoint),
     DecalTrack(u64, Ge3DPoint, u32, f32, f32),
 }
@@ -961,25 +928,6 @@ fn exec_fx(cmd: FxCmd) -> i32 {
     // SAFETY: live GE batch arrays, rasterizer, and graphic effect handles
     unsafe {
         match cmd {
-            FxCmd::BatchDelete => {
-                for v in &BATCH_VERTICES {
-                    let v = v.swap(0, Ordering::Relaxed) as *mut EeGeVertexArray;
-                    if !v.is_null() {
-                        ee_ge_va_destroy(v);
-                    }
-                }
-                0
-            }
-            FxCmd::BatchDraw(which, count, texture) => {
-                let vertices = batch_vertices(which);
-                let va = &*vertices;
-                if let EeGeVertexArray::Color(a) = va {
-                    let n = (count as usize).min(a.vertices().len());
-                    let batch = ee_render::renderer::effects::EffectBatchKind::from_batch(which == 0);
-                    super::ro_models::record_batch(batch, &a.vertices()[..n], texture as usize);
-                }
-                0
-            }
             FxCmd::DecalImpact(geff, pt) => {
                 ee_gfx_effects_decal_impact(geff, pt);
                 0
@@ -990,17 +938,6 @@ fn exec_fx(cmd: FxCmd) -> i32 {
             }
         }
     }
-}
-
-/// The quad batches' arrays deleted.
-pub fn ee_gamecpp_fx_batch_delete() {
-    exec_fx(FxCmd::BatchDelete);
-}
-
-/// `gRasterizer->Draw(*polygons, count / 2, *vertices[which], count, texture, gScreenIndex, gOrthographicView)`: the
-/// batch's quads drawn (the raster table's batch_draw).
-pub(crate) fn batch_draw(which: u32, count: u32, texture: *mut c_void) -> i32 {
-    exec_fx(FxCmd::BatchDraw(which, count, texture))
 }
 
 // ---- the battlefield decals' entry points

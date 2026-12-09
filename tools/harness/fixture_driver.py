@@ -566,13 +566,15 @@ def _ids(count, text):
 def box_state(text):
     """The fixture's box selection lines (EETestFixture.cpp "the box selection") -> dict(selection=[ids] or None,
     view=(l, t, r, b) or None, box=dict(seq, mode, phase, lasso, before, expected, match, dead, dead_in_lasso,
-    dead_state) or None)."""
-    out = dict(selection=None, view=None, box=None)
+    dead_state) or None, kinds={id: dict(type, building, queue)} for the selected units)."""
+    out = dict(selection=None, view=None, box=None, kinds={})
     for line in text.splitlines():
         p = line.split()
         try:
             if p[:1] == ['selection'] and len(p) == 3:
                 out['selection'] = _ids(p[1], p[2])
+            elif p[:1] == ['selinfo'] and len(p) == 8:   # a selected unit: its class's type, building, queue length
+                out['kinds'][int(p[1])] = dict(type=int(p[3]), building=p[5] == '1', queue=int(p[7]))
             elif p[:1] == ['view'] and len(p) == 5:
                 out['view'] = tuple(int(v) for v in p[1:5])
             elif p[:1] == ['boxselect'] and len(p) == 24:
@@ -587,13 +589,18 @@ def box_state(text):
 BOX_MODES = {'select': 0, 'add': 1, 'dead': 2}
 
 
-def box_step(g, form, name, mode, box, timeout=None):
+def box_step(g, form, name, mode, box, timeout=None, on_released=None):
     """One box selection through the fixture's boxselect command (the real press, drag and release) -> the step's
     evidence; raises when the fixture refuses it, no box selection message is built, or the selected group does not
     settle on the expected units (the original's rule over the box's ids) within timeout s (30; the dead step 120:
     its unit must be gone first, about 30 s of a Very Fast game)."""
-    if timeout is None:
-        timeout = 120 if mode == 'dead' else 30
+    return box_settle(g, box_drag(g, form, name, mode, box), name, mode, box, timeout)
+
+
+def box_drag(g, form, name, mode, box):
+    """The box's press, drag and release (boxselect) -> its command's seq once the fixture released it; raises when the
+    fixture refuses it. The selection message is the simulation's to apply: with the simulation halted (halt) it
+    waits for the next tick, so a caller can drag at a held tick and let the simulation run to a set one after."""
     x0, y0, x1, y1 = (int(v) for v in box)
     seq = g.command(f'boxselect {form} {BOX_MODES[mode]} {x0} {y0} {x1} {y1}')
     # the fixture waits for each stage the UI thread must reach (up to 20 s each), never for a time
@@ -605,6 +612,14 @@ def box_step(g, form, name, mode, box, timeout=None):
     verdict = g.verdict(seq)
     if verdict != 'box-released':   # box-stalled: a stage the UI never reached (game.log "BOXSELECT seq N stalled at")
         raise RuntimeError(f'box {name}: the fixture says {verdict!r} for boxselect mode {mode} {box}')
+    return seq
+
+
+def box_settle(g, seq, name, mode, box, timeout=None):
+    """Waits for box command `seq`'s selection to settle on the expected units -> the step's evidence (box_step)."""
+    if timeout is None:
+        timeout = 120 if mode == 'dead' else 30
+    x0, y0, x1, y1 = (int(v) for v in box)
     end = time.monotonic() + timeout
     matched, last, seen = 0, None, []
     while time.monotonic() < end:
@@ -632,6 +647,7 @@ def box_step(g, form, name, mode, box, timeout=None):
     b = (last or {}).get('box') or {}
     row = dict(step=name, mode=mode, box=[x0, y0, x1, y1], seq=seq, phase=b.get('phase'), lasso=b.get('lasso'),
                before=b.get('before'), expected=b.get('expected'), selection=(last or {}).get('selection'),
+               kinds=(last or {}).get('kinds') or {},
                match=matched >= 2, dead=b.get('dead'), dead_in_lasso=b.get('dead_in_lasso'),
                dead_state=b.get('dead_state'), seen=seen[-8:])
     g.note(f'BOX {name}: mode {mode} box {row["box"]} lasso {len(row["lasso"] or [])} selection '

@@ -49,6 +49,19 @@ pub fn make_fixed(message_type: u8, values: *const u32, count: usize) -> usize {
     super::netrecord::alloc_and_fill(message_type, &v)
 }
 
+/// A received message's bytes, trusted as the original's imports trusted them (they take no length).
+pub(crate) struct Received(pub(crate) *const u8);
+
+impl ee_sim::netmsg::ffi::Source for Received {
+    fn bytes(&self, offset: usize, len: usize, _member: &'static str) -> Result<&[u8], ee_sim::netmsg::codec::Error> {
+        if len == 0 {
+            return Ok(&[]);
+        }
+        // SAFETY: the received message holds the member the class's layout reads at `offset`
+        Ok(unsafe { core::slice::from_raw_parts(self.0.wrapping_add(offset), len) })
+    }
+}
+
 /// `new unsigned char[size]`.
 pub fn bytes_new(size: usize) -> *mut u8 {
     // SAFETY: libc::malloc of at least 1 byte
@@ -226,13 +239,19 @@ pub fn execute(m: usize) {
     crate::gamecpp::mrecord::execute(m, 0)
 }
 
-/// `NEMessage::ConvertMemoryToMessage(data)`: the registered builder's message (NULL for a type with none).
+/// `NEMessage::ConvertMemoryToMessage(data)`: the message of the type at `data[1]` (the original's factory: the
+/// engine's types 0x20..0x3c, the game's 0x41..0xfd; NULL for any other).
 ///
 /// # Safety
 /// `data` holds a received message (NULL fails the check).
 pub(crate) unsafe fn convert_memory(data: *mut u8) -> *mut c_void {
     super::netrecord::verify_at(!data.is_null(), 31, c"inMemory != NULL");
-    ee_sim::netmsg::ne_records::ee_netmsg_build(data)
+    match *data.add(1) {
+        #[cfg(not(test))]
+        0x20..=0x3c => super::netrecord::ee_ne_record_build(data),
+        0x41..=0xfd => crate::gamecpp::entry::build_ee_msg(data),
+        _ => std::ptr::null_mut(),
+    }
 }
 
 /// `NEMRecord::Value(i)` of an engine message.

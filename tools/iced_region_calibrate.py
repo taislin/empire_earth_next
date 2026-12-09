@@ -8,13 +8,17 @@ Usage:
 Reads the side-by-side PNGs (`A | 8px gap | B | 8px gap | diff`) produced by
 `tools/iced_compare.py`, measures each `REGION_LIMITS` entry's right-view A vs B diff
 and cross-milestone wrong-view A vs other-B diffs, and writes a JSON calibration table
-(numbers only; no retail images). Pure Python stdlib.
+(numbers only; no retail images) with the platform and commit it was measured on. Pure Python stdlib.
+Commit its output as written: a limit is set in iced_compare.REGION_LIMITS just above the measured right view, the
+script run again, and its unedited output committed.
 """
 
 import argparse
 import json
 import pathlib
+import platform
 import struct
+import subprocess
 import sys
 import zlib
 
@@ -24,19 +28,8 @@ import iced_compare
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEFAULT_OUT = ROOT / 'docs' / 'progress' / 'iced-region-calibration.json'
 
-# Wrong-view peer milestones compared against each calibrated milestone's A capture.
-# Each peer is another real screen/tab from the same UI family (same chrome/background).
-WRONG_VIEW_PEERS = {
-    'editor': ('editor-map-tab', 'editor-terrain-tab', 'editor-players-tab', 'editor-triggers-tab'),
-    'editor-map-tab': ('editor', 'editor-terrain-tab', 'editor-players-tab', 'editor-triggers-tab'),
-    'editor-terrain-tab': ('editor', 'editor-map-tab', 'editor-players-tab', 'editor-triggers-tab'),
-    'editor-players-tab': ('editor', 'editor-map-tab', 'editor-terrain-tab', 'editor-triggers-tab'),
-    'editor-triggers-tab': ('editor-triggers-conditions', 'editor-triggers-effects', 'editor-triggers-areas'),
-    'editor-triggers-conditions': ('editor-triggers-tab', 'editor-triggers-effects', 'editor-triggers-areas'),
-    'editor-triggers-effects': ('editor-triggers-tab', 'editor-triggers-conditions', 'editor-triggers-areas'),
-    'editor-triggers-areas': ('editor-triggers-tab', 'editor-triggers-conditions', 'editor-triggers-effects'),
-    'civ-builder': ('civ-save', 'civ-choice', 'main-menu'),
-}
+# Wrong-view peer milestones: iced_compare.WRONG_VIEW_PEERS (the gate checks them in every run too).
+WRONG_VIEW_PEERS = iced_compare.WRONG_VIEW_PEERS
 
 
 def read_png_rgb(path):
@@ -111,7 +104,7 @@ def split_side_by_side(png_path, gap_px=8):
     return (w, h, rows_a), (w, h, rows_b)
 
 
-def calibrate(captures_dir, tolerance=8):
+def calibrate(captures_dir, tolerance=8, commit=None):
     """Compute right-view and wrong-view region diffs for every entry in `iced_compare.REGION_LIMITS`."""
     captures_dir = pathlib.Path(captures_dir)
     needed = set(iced_compare.REGION_LIMITS.keys())
@@ -164,16 +157,37 @@ def calibrate(captures_dir, tolerance=8):
                 'min_wrong_view_diff_pct': min_wrong,
                 'headroom_above_right_pct': round(limit_pct - right_pct, 2),
                 'margin_below_wrong_pct': round(min_wrong - limit_pct, 2),
-                'catches_all_wrong_views': bool(limit_pct < min_wrong),
+                'catches_all_wrong_views': bool(limit_pct < min_wrong),   # this region alone
             })
 
+    # each wrong view must be caught by at least one of the milestone's regions
+    caught = {}
+    for milestone, peers in WRONG_VIEW_PEERS.items():
+        mine = [e for e in entries if e['milestone'] == milestone]
+        caught[milestone] = {peer: [e['region'] for e in mine if e['wrong_view_diffs_pct'][peer] > e['limit_pct']]
+                             for peer in peers}
     return {
+        'platform': f'{platform.system()} {platform.release()} {platform.machine()}',
+        'commit': commit or _commit(),
         'resolution': [size[0], size[1]],
         'tolerance': tolerance,
         'all_limits_pass_right_view': all(e['right_view_diff_pct'] <= e['limit_pct'] for e in entries),
-        'all_limits_catch_wrong_views': all(e['catches_all_wrong_views'] for e in entries),
+        'all_wrong_views_caught': all(regions for peers in caught.values() for regions in peers.values()),
+        'wrong_views_caught_by': caught,
         'regions': entries,
     }
+
+
+def _commit():
+    """The checkout's commit (with '+dirty' when it has changes), or 'unknown' without git."""
+    try:
+        sha = subprocess.run(['git', 'rev-parse', '--short=9', 'HEAD'], cwd=ROOT, capture_output=True, text=True,
+                             check=True).stdout.strip()
+        dirty = subprocess.run(['git', 'status', '--porcelain', '--untracked-files=no'], cwd=ROOT,
+                               capture_output=True, text=True, check=True).stdout.strip()
+        return sha + ('+dirty' if dirty else '')
+    except (OSError, subprocess.CalledProcessError):
+        return 'unknown'
 
 
 def main():
@@ -181,20 +195,23 @@ def main():
     parser.add_argument('--captures', required=True, help='Path to build/gates/iced_compare/iced directory')
     parser.add_argument('--out', default=str(DEFAULT_OUT), help='Output calibration JSON path')
     parser.add_argument('--tolerance', type=int, default=8, help='Per-channel pixel tolerance (default: 8)')
+    parser.add_argument('--commit', help='the commit the captures were made with (default: the checkout)')
     args = parser.parse_args()
 
-    data = calibrate(args.captures, tolerance=args.tolerance)
+    data = calibrate(args.captures, tolerance=args.tolerance, commit=args.commit)
     out_path = pathlib.Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8', newline='\n')
     print(f'Wrote {len(data["regions"])} calibrated regions to {out_path}')
     for e in data['regions']:
-        status = 'OK' if (e['right_view_diff_pct'] <= e['limit_pct'] and e['catches_all_wrong_views']) else 'WARN'
+        status = 'OK' if e['right_view_diff_pct'] <= e['limit_pct'] else 'WARN'
         print(
             f'  [{status}] {e["milestone"]:28s} {e["region"]:14s} '
             f'right={e["right_view_diff_pct"]:5.2f}% limit={e["limit_pct"]:5.2f}% '
             f'min_wrong={e["min_wrong_view_diff_pct"]:5.2f}% ({e["wrong_view_diffs_pct"]})'
         )
+    uncaught = [f'{m} vs {p}' for m, peers in data['wrong_views_caught_by'].items() for p, r in peers.items() if not r]
+    print('every wrong view caught' if not uncaught else f'UNCAUGHT wrong views: {uncaught}')
     return 0
 
 

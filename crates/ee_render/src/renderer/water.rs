@@ -1,6 +1,6 @@
 //! The water pass's description (R3.3): what the classic `DrawWater(GETerrainMesh&)` drew, as data built on the CPU.
 //!
-//! - **The polygons** are the visible plan's water polygons (`ge/terrain_visible.rs`): each water tile's two
+//! - **The polygons** are the visible plan's water polygons (`renderer/terrain_visible.rs`): each water tile's two
 //!   triangles over the water's surface points, the shore's corners at alpha 0 and the open water's at 0.5, the
 //!   texture coordinates 0..1 a tile; drawn material by material in the water material list's order, each material
 //!   showing its frame of the water's animation (`UpdateWaterAnimation`: material i the frame after i).
@@ -17,7 +17,7 @@ use super::terrain::{
     corners_by_material, CornerAt, CornerColor, MaterialDraw, PlannedPolygon, TerrainCorner, WindowUpload,
 };
 use super::textures::TextureId;
-use crate::ge::terrain_visible::{VisiblePlan, WATER_POLYGON_CAPACITY};
+use crate::renderer::terrain_visible::{VisiblePlan, WATER_POLYGON_CAPACITY};
 
 /// The frame's water.
 #[derive(Clone, Debug, Default, PartialEq)]

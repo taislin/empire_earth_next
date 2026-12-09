@@ -95,7 +95,7 @@ mod game {
                 let kind = PlayerView::of(&t, player)
                     .and_then(|p| p.tech_tree())
                     .and_then(|tr| tr.node(v0))
-                    .map(|n| n.data().map_or(0, |d| d.get().mKind as i64));
+                    .map(|n| n.data().map_or(0, |d| d.mKind as i64));
                 match kind {
                     Some(k) => {
                         io.v[0] = k;

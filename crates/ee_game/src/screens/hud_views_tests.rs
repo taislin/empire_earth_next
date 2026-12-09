@@ -80,7 +80,6 @@ fn hud_reads_over_the_views() {
         w.install_map(map);
     });
 
-    let mut sim_world = ee_sim::World::new();
     let (cargo_id, cargo_h) = ee_sim::world::game_hooks::with_world_mut(|w| {
         w.units_mut().insert(
             {
@@ -91,47 +90,55 @@ fn hud_reads_over_the_views() {
             false,
         )
     });
-    let (citizen_id, citizen_h) = sim_world.units_mut().insert(
-        {
-            let mut u = Box::new(Unit::new(true));
-            u.rts.mObjectKind.mValue = 2;
-            u.rts.mTileNode = ee_sim::ids::TileNodeHandle::from_raw(1);
-            u.rts.mPlayer = Some(me_id);
-            u.unit.mUnitClass = Some(citizen_cid);
-            u.unit.mStats = ee_sim::ids::StatsHandle::from_raw(addr(&*stats));
-            u.rts.mUnitID = 77;
-            u.rts.mTileX = 5;
-            u.rts.mTileY = -3;
-            u.unit.mHitPoints = 19;
-            u.complex.mProductionTime = 1234;
-            u.complex.mCurrentResearch = -1;
-            u.complex.mPower = 6;
-            u.complex.mCargo = vec![Some(cargo_id)];
-            u.complex.mBuildQueue = vec![
-                ee_sim::world::unit_fields::EeUnitsProductionEntry { mTechnology: 101, mFlag: 0 },
-                ee_sim::world::unit_fields::EeUnitsProductionEntry { mTechnology: 202, mFlag: 0 },
-            ];
-            u
-        },
-        false,
-    );
-    sim_world.units_mut().get_mut(citizen_id).unwrap().unit.mComplexUnit = Some(citizen_id);
-    let (_, airport_h) = sim_world.units_mut().insert(
-        {
-            let mut u = Box::new(Unit::new(false));
-            u.rts.mObjectKind.mValue = 1;
-            u.rts.mPlayer = Some(enemy_id);
-            u.unit.mUnitClass = Some(airport_cid);
-            u.unit.mStats = ee_sim::ids::StatsHandle::from_raw(addr(&*stats));
-            u
-        },
-        false,
-    );
+    let (citizen_id, citizen_h) = ee_sim::world::game_hooks::with_world_mut(|w| {
+        w.units_mut().insert(
+            {
+                let mut u = Box::new(Unit::new(true));
+                u.rts.mObjectKind.mValue = 2;
+                u.rts.mTileNode = ee_sim::ids::TileNodeHandle::from_raw(1);
+                u.rts.mPlayer = Some(me_id);
+                u.unit.mUnitClass = Some(citizen_cid);
+                u.unit.mStats = ee_sim::ids::StatsHandle::from_raw(addr(&*stats));
+                u.rts.mUnitID = 77;
+                u.rts.mTileX = 5;
+                u.rts.mTileY = -3;
+                u.unit.mHitPoints = 19;
+                u.complex.mProductionTime = 1234;
+                u.complex.mCurrentResearch = -1;
+                u.complex.mPower = 6;
+                u.complex.mCargo = vec![Some(cargo_id)];
+                u.complex.mBuildQueue = vec![
+                    ee_sim::world::unit_fields::EeUnitsProductionEntry { mTechnology: 101, mFlag: 0 },
+                    ee_sim::world::unit_fields::EeUnitsProductionEntry { mTechnology: 202, mFlag: 0 },
+                ];
+                u
+            },
+            false,
+        )
+    });
+    ee_sim::world::game_hooks::with_world_mut(|w| {
+        w.units_mut().get_mut(citizen_id).unwrap().unit.mComplexUnit = Some(citizen_id)
+    });
+    let (_, airport_h) = ee_sim::world::game_hooks::with_world_mut(|w| {
+        w.units_mut().insert(
+            {
+                let mut u = Box::new(Unit::new(false));
+                u.rts.mObjectKind.mValue = 1;
+                u.rts.mPlayer = Some(enemy_id);
+                u.unit.mUnitClass = Some(airport_cid);
+                u.unit.mStats = ee_sim::ids::StatsHandle::from_raw(addr(&*stats));
+                u
+            },
+            false,
+        )
+    });
     {
         let t = token();
-        let v = UnitView::of_id_in(&t, &sim_world, citizen_id).expect("arena citizen view");
-        assert_eq!((v.id(), v.hit_points(), v.complex_unit_handle()), (77, 19, citizen_h));
-        assert_eq!(v.complex_unit_in(&sim_world).map(|u| u.id()), Some(77));
+        ee_sim::world::game_hooks::with_world(|w| {
+            let v = UnitView::of_id_in(&t, w, citizen_id).expect("arena citizen view");
+            assert_eq!((v.id(), v.hit_points(), v.complex_unit_handle()), (77, 19, citizen_h));
+            assert_eq!(v.complex_unit_in(w).map(|u| u.id()), Some(77));
+        });
     }
     let selection: Vec<usize> = vec![citizen_h as usize, airport_h as usize];
     let units: Vec<u64> = selection.iter().map(|&u| u as u64).collect();
@@ -230,17 +237,19 @@ fn hud_reads_over_the_views() {
     assert_eq!(v.upgrades_armor, [false, false, false, true, false, false]);
     assert!(v.friendly && v.complex && v.two_bars);
     assert_eq!((v.power, v.stats_power, v.complex_class_transport), (6, 11, 2));
-    let (_, enemy_box_h) = sim_world.units_mut().insert(
-        {
-            let mut u = Box::new(Unit::new(false));
-            u.rts.mObjectKind.mValue = 1;
-            u.rts.mPlayer = Some(enemy_id);
-            u.unit.mUnitClass = Some(citizen_cid);
-            u.unit.mStats = ee_sim::ids::StatsHandle::from_raw(addr(&*stats));
-            u
-        },
-        false,
-    );
+    let (_, enemy_box_h) = ee_sim::world::game_hooks::with_world_mut(|w| {
+        w.units_mut().insert(
+            {
+                let mut u = Box::new(Unit::new(false));
+                u.rts.mObjectKind.mValue = 1;
+                u.rts.mPlayer = Some(enemy_id);
+                u.unit.mUnitClass = Some(citizen_cid);
+                u.unit.mStats = ee_sim::ids::StatsHandle::from_raw(addr(&*stats));
+                u
+            },
+            false,
+        )
+    });
     let e = status_box_view(enemy_box_h as i64, false, true);
     assert!(!e.friendly && !e.complex && !e.two_bars);
     assert!(status_box_view(enemy_box_h as i64, false, false) == EeScreensHudUnit { friendly: false, ..e });
@@ -299,8 +308,8 @@ fn hud_reads_over_the_views() {
         id
     });
     let action = Box::new(5u32);
-    {
-        let citizen = sim_world.units_mut().get_mut(citizen_id).unwrap();
+    ee_sim::world::game_hooks::with_world_mut(|w| {
+        let citizen = w.units_mut().get_mut(citizen_id).unwrap();
         citizen.rts.mNext = Some(dead_id);
         citizen.rts.mTile = Some(ee_sim::ids::TilePos::new(0, 0));
         citizen.complex.mGoalState = ee_sim::ids::GoalId::from_raw(goal);
@@ -308,7 +317,7 @@ fn hud_reads_over_the_views() {
         citizen.complex.mContainer = Some(container_id);
         citizen.complex.mIsCommandable = true;
         citizen.rts.mTileX = -10000;
-    }
+    });
     stats.fields.mMaxVelocity = 2.5;
     ee_sim::world::game_hooks::with_world_mut(|w| {
         w.player_mut(me_id).unwrap().objects.mFirstUnit =

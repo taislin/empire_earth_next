@@ -1051,7 +1051,17 @@ fn set_ai_variable<H: Host>(h: &mut H, e: &EeScenarioEffectFields) {
             continue;
         }
         for write in &writes {
-            w(h, EE_SCENARIO_WORLD_AI_STORE, &[p as i64, core::ptr::from_ref(write) as usize as i64]);
+            w(
+                h,
+                EE_SCENARIO_WORLD_AI_STORE,
+                &[
+                    p as i64,
+                    write.kind as i64,
+                    write.field as i64,
+                    write.long_value as i64,
+                    write.float_value.to_bits() as i64,
+                ],
+            );
         }
         if deferred {
             let id = h.read(EE_SCENARIO_READ_PLAYER_ID, p, 0);

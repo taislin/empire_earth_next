@@ -8,13 +8,12 @@
 use std::ffi::c_void;
 
 use ee_base::math::types::{Ge3DPoint, GeRectangle, GeTransformation};
-use ee_render::gfx::effects::{EeGfxColor, EeGfxEffectQuad};
+use ee_render::gfx::effects::EeGfxColor;
 use ee_render::gfx::fill::EeGfxOpacityHost;
 use ee_render::gfx::lighting::EeGfxLighting;
 use ee_render::gfx::mesh::{EeGfxMeshTriangle, EeGfxMeshVertex};
 use ee_render::gfx::raster::{EeGfxModel, EeGfxRaster, EeGfxScreenLine, EeGfxTextureLoad};
 
-use super::effect_host::ee_gamecpp_fx_batch_quad;
 use super::render_object::{
     ee_gamecpp_ro_depth_range, ee_gamecpp_ro_draw_text, ee_gamecpp_ro_fog_factor, ee_gamecpp_ro_lighting,
     ee_gamecpp_ro_load_texture, ee_gamecpp_ro_rear_clipping, ee_gamecpp_ro_screen_line, ee_gamecpp_ro_screen_point,
@@ -108,11 +107,15 @@ fn camera_inverse() -> GeTransformation {
 fn camera_pitch() -> f32 {
     super::ro_views::snapshot().camera_pitch
 }
-fn batch_quad(which: u32, quad: *const EeGfxEffectQuad, index: u32) {
-    ee_gamecpp_fx_batch_quad(which, quad, index);
-}
-fn batch_draw(which: u32, count: u32, texture: EeGfxModel) -> i32 {
-    super::effect_host::batch_draw(which, count, texture as *mut c_void)
+/// `gRasterizer->Draw(polygons, count / 2, vertices, count, texture, ...)`: the flushed batch recorded into the
+/// effects' pass.
+fn batch_draw(
+    batch: ee_render::renderer::effects::EffectBatchKind,
+    vertices: &[ee_render::renderer::effects::EffectVertex],
+    texture: EeGfxModel,
+) -> i32 {
+    super::ro_models::record_batch(batch, vertices, texture as usize);
+    0
 }
 fn screen() -> u32 {
     super::rast::screen_index() as u32
@@ -148,7 +151,6 @@ static RASTER: EeGfxRaster = EeGfxRaster {
     label,
     camera_inverse,
     camera_pitch,
-    batch_quad,
     batch_draw,
     screen,
     rasterizer,

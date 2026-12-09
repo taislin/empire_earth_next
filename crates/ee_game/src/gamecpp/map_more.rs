@@ -25,7 +25,7 @@ use ee_sim::units::map_save::{
 };
 use ee_sim::units::player_save::EeUnitsPlayerSaveIo;
 
-use super::rast::{mesh_of, terrain_of, terrain_of_mut};
+use super::rast::{terrain_of, terrain_of_mut};
 use ee_sim::world::map_fields::{EeUnitsMapFields, EeUnitsRtsMapFields};
 
 use crate::sight_capture::{ee_app_sight_enter, ee_app_sight_leave, EE_APP_SIGHT_CIRCLE};
@@ -73,8 +73,6 @@ fn fields<'a>(m: P) -> &'a mut EeUnitsMapFields {
 
 enum MapMoreCmd<'a> {
     CaptureLeave(bool, P, Option<&'a ee_sim::terrain::TerrainField>, u32, &'a [i32; 6], &'a [i32; 4]),
-    MeshNew(*mut c_void),
-    MeshDestroy(*mut ee_render::ge::tmobj::EeGeTerrainMesh),
     #[cfg(not(test))]
     RtsMapConstruct(*mut c_void, f32),
     #[cfg(not(test))]
@@ -83,7 +81,7 @@ enum MapMoreCmd<'a> {
     CaptureSight(u32, u32, f32, f32, f32, bool, &'a ee_sim::terrain::TerrainField),
 }
 
-fn exec_mm(cmd: MapMoreCmd<'_>) -> *mut ee_render::ge::tmobj::EeGeTerrainMesh {
+fn exec_mm(cmd: MapMoreCmd<'_>) {
     // SAFETY: live map/terrain-mesh/capture objects owned by world or caller
     unsafe {
         match cmd {
@@ -96,30 +94,20 @@ fn exec_mm(cmd: MapMoreCmd<'_>) -> *mut ee_render::ge::tmobj::EeGeTerrainMesh {
                     args.as_ptr(),
                     rect.as_ptr(),
                 );
-                std::ptr::null_mut()
-            }
-            MapMoreCmd::MeshNew(mesh) => ee_render::ge::game_hosts::ee_ge_tm_game_new(mesh),
-            MapMoreCmd::MeshDestroy(rust) => {
-                ee_render::ge::tmobj::EeGeTerrainMesh::destroy(rust);
-                std::ptr::null_mut()
             }
             #[cfg(not(test))]
             MapMoreCmd::RtsMapConstruct(map, slope) => {
                 crate::rts::map::ee_rts_map_construct(map, slope);
-                std::ptr::null_mut()
             }
             #[cfg(not(test))]
             MapMoreCmd::RtsMapDestruct(map) => {
                 crate::rts::map::ee_rts_map_destruct(map);
-                std::ptr::null_mut()
             }
             MapMoreCmd::MapRef(m, out) => {
                 *out = core::ptr::from_ref(crate::rts::map::map_ref(m));
-                std::ptr::null_mut()
             }
             MapMoreCmd::CaptureSight(op, id, x, y, r, shared, terrain) => {
                 crate::app::map_capture::ee_app_capture_sight(op, id, x, y, r, shared, terrain);
-                std::ptr::null_mut()
             }
         }
     }
@@ -231,25 +219,6 @@ pub fn ee_gamecpp_mx_construct(map: *mut c_void, width: i32, height: i32, player
     fields(m).mU19565C = super::db_media::first_cliff_terrain() as u32;
 }
 
-/// `GETerrainMesh` layout (`lle/GETerrainMesh.h`: single `URust<EeGeTerrainMesh>`).
-#[repr(C)]
-struct GeTerrainMeshObj {
-    rust: *mut ee_render::ge::tmobj::EeGeTerrainMesh,
-}
-
-fn terrain_mesh_new() -> *mut c_void {
-    let mesh = Box::into_raw(Box::new(GeTerrainMeshObj { rust: core::ptr::null_mut() }));
-    super::records::ref_mut(mesh).rust = exec_mm(MapMoreCmd::MeshNew(mesh.cast()));
-    mesh.cast()
-}
-
-fn terrain_mesh_delete(mesh: *mut c_void) {
-    if !mesh.is_null() {
-        let m = super::take_boxed::<GeTerrainMeshObj>(mesh as P);
-        exec_mm(MapMoreCmd::MeshDestroy(m.rust));
-    }
-}
-
 fn install_new_map() -> P {
     crate::sim_world::with_world_mut(|w| w.install_map(Box::new(ee_sim::world::Map::new(0.40824828f32)))) as usize
 }
@@ -258,7 +227,7 @@ fn alloc_map_base() -> *mut c_void {
     let map = install_new_map() as *mut c_void;
     #[cfg(not(test))]
     exec_mm(MapMoreCmd::RtsMapConstruct(map, 0.40824828f32));
-    crate::rts::map::map_mut(map as usize).set_terrain_mesh_handle(terrain_mesh_new() as usize);
+    super::rast::attach_render_terrain(crate::rts::map::map_mut(map as usize));
     crate::rts::map::map_mut(map as usize).terrain = ee_sim::terrain::TerrainField::new();
     map
 }
@@ -288,8 +257,8 @@ pub fn map_delete(map: *mut c_void) {
     super::map::map_destroy(map as P);
     #[cfg(not(test))]
     exec_mm(MapMoreCmd::RtsMapDestruct(map));
-    let mesh = map_ref(map as usize).terrain_mesh_handle() as *mut c_void;
-    terrain_mesh_delete(mesh);
+    // the terrain's render state (its texture sets, then its frame's textures released)
+    crate::rts::map::map_mut(map as usize).render.clear();
     // the map itself, not whichever was installed last (a game state's and a world's live at once)
     let _ = crate::sim_world::with_world_mut(|w| w.remove_map(map as u64));
 }
@@ -567,7 +536,7 @@ pub fn ee_gamecpp_mx_save_op(
             0
         }
         EE_UNITS_MAP_SAVE_MESH_LOAD => {
-            let valid = super::records::ref_of(mesh_of(map)).valid_texture_sets();
+            let valid = super::rast::render_terrain_of(map).valid_texture_sets();
             terrain_of_mut(map).load(&mut CppFileIo(ee_base::fs::CppFile(c.file as *mut c_void)), &valid)
         }
         EE_UNITS_MAP_SAVE_MESH_SAVE => {
@@ -586,8 +555,8 @@ pub fn ee_gamecpp_mx_save_op(
         }
         EE_UNITS_MAP_SAVE_SET_TYPE => map_set_terrain_type(e as P, x, y, (io.i >> 32) as i32),
         EE_UNITS_MAP_SAVE_TERRAIN_LOAD => {
-            let mesh = map_ref(ee).terrain_mesh_handle() as *mut c_void;
-            super::db_media::ee_gamecpp_db_terrain_mesh(c.terrain as *mut c_void, mesh, true);
+            let render = super::rast::render_terrain_of_mut(ee);
+            super::db_media::ee_gamecpp_db_terrain_mesh(c.terrain as *mut c_void, render, true);
             0
         }
         EE_UNITS_MAP_SAVE_SET_DEFAULT => map_save_set_default(e as P, c.default, x, y),

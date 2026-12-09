@@ -844,6 +844,43 @@ fn set_sub_model_moves_the_parent() {
     }
 }
 
+/// R4.5b step 1: a setter on a sub-model writes its root's draw state at the sub-model's path (the index in each
+/// parent's sub-model array), and the model's own transforms stay as loaded.
+#[test]
+fn with_root_draw_finds_the_root_and_the_sub_model_path() {
+    with(|w| *w = World::default());
+    let n = testing::new_ustring("");
+    // SAFETY: the mock host
+    unsafe {
+        let mut made = Vec::new();
+        for counts in [[1, 1, 0, 0, 1, 2], [1, 1, 0, 0, 1, 1], [1, 1, 0, 0, 1, 0]] {
+            let h = new_object(Kind::Model(std::ptr::null_mut()));
+            let p = EeGeModel::create_with_counts(host, h, counts, n, 0, MODEL_MANAGER + 1);
+            new_model(p, h);
+            made.push((h, p));
+        }
+        let [(_, root), (child, cp), (grandchild, gp)] = [made[0], made[1], made[2]];
+        (*root).set_sub_model(child, 1);
+        (*cp).set_sub_model(grandchild, 0);
+        assert_eq!(EeGeModel::with_root_draw(gp, |_, path| path.to_vec()), [1, 0]);
+        assert_eq!(EeGeModel::with_root_draw(cp, |_, path| path.to_vec()), [1]);
+        assert!(EeGeModel::with_root_draw(root, |_, path| path.is_empty()));
+        let mut turned = GeTransformation::IDENTITY;
+        turned.m[0][3] = 4.0;
+        EeGeModel::with_root_draw(gp, |d, path| d.set_pre(path, turned.m));
+        EeGeModel::with_root_draw(root, |d, path| d.set_opacity(path, 0.5));
+        let d = (*root).draw_state();
+        assert_eq!(d.node(&[1, 0]).and_then(|o| o.pre_transform), Some(turned.m));
+        assert_eq!(d.opacity, 0.5);
+        assert_eq!(
+            *(ee_ge_mod_ptr(gp, EeGeModPtr::PreTransform) as *const GeTransformation),
+            GeTransformation::IDENTITY
+        );
+        assert_eq!((*gp).draw_state(), &crate::renderer::model_store::ModelDrawState::default());
+        testing::delete_ustring(n);
+    }
+}
+
 /// PrepareTransforms scales the 3x3 of internal x pre by the graphics scale, the sub-models' too.
 #[test]
 fn prepare_transforms_applies_the_graphics_scale() {
@@ -1234,6 +1271,11 @@ fn lazy_static_from_ge_model_matches_eager_register_cem_model() {
             assert_eq!(lazy.vertex_count, eager.vertex_count, "vertex_count");
             assert_eq!(lazy.materials.len(), eager.materials.len(), "material count");
             for (lm, em) in lazy.materials.iter().zip(eager.materials.iter()) {
+                assert_eq!(lm.name, em.name, "material name");
+                assert_eq!(lm.texture_filename, em.texture_filename, "material texture_filename");
+                assert_eq!(lm.texture_index, em.texture_index, "material texture_index");
+                assert_eq!(lm.diffuse, em.diffuse, "material diffuse");
+                assert_eq!(lm.opacity, em.opacity, "material opacity");
                 assert_eq!(lm.lod_ranges, em.lod_ranges, "material lod_ranges");
                 assert_eq!(lm.vertex_start, em.vertex_start, "material vertex_start");
                 assert_eq!(lm.vertex_count, em.vertex_count, "material vertex_count");

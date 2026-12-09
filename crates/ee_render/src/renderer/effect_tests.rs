@@ -76,6 +76,119 @@ fn effect_draws_preserves_interleaved_submission_order() {
 }
 
 #[test]
+fn draw_order_puts_additive_glows_after_blended_smoke_and_models() {
+    // the stone-volcano-later crater's pass 6 as the Windows heap ordered its textures: the lava glow first
+    let quad = quad_verts(-1.0, -1.0, 1.0, 1.0, 0.5, 0xffff_ffff);
+    let push = |d: &mut EffectDraws, kind, blend| {
+        d.push_quad_batch(
+            kind,
+            &quad,
+            None,
+            effect_state(blend, None, 0.0),
+            0.0,
+            AddressMode::Wrap,
+            StageOp::Modulate,
+            StageOp::Modulate,
+        )
+    };
+    let mut d = EffectDraws::default();
+    push(&mut d, EffectBatchKind::CameraAdditive, Blend::Add); // sfx_lavaglow
+    push(&mut d, EffectBatchKind::GroundBlended, Blend::Alpha); // sfx_smokepuff
+    d.record_models(0, 1);
+    push(&mut d, EffectBatchKind::CameraAdditive, Blend::Add); // sfx_firetrail
+    push(&mut d, EffectBatchKind::GroundBlended, Blend::Alpha);
+    assert_eq!(
+        d.ops,
+        vec![EffectOp::Quads(0), EffectOp::Quads(1), EffectOp::Models(0..1), EffectOp::Quads(2), EffectOp::Quads(3)]
+    );
+    // the smoke and the model keep their order, the glows follow in theirs
+    assert_eq!(
+        d.draw_order(),
+        vec![EffectOp::Quads(1), EffectOp::Models(0..1), EffectOp::Quads(3), EffectOp::Quads(0), EffectOp::Quads(2)]
+    );
+    // an additive batch that writes depth stays where it was submitted
+    let mut d = EffectDraws::default();
+    let mut writing = effect_state(Blend::Add, None, 0.0);
+    writing.depth.write = true;
+    d.push_quad_batch(
+        EffectBatchKind::CameraAdditive,
+        &quad,
+        None,
+        writing,
+        0.0,
+        AddressMode::Wrap,
+        StageOp::Modulate,
+        StageOp::Modulate,
+    );
+    push(&mut d, EffectBatchKind::GroundBlended, Blend::Alpha);
+    assert_eq!(d.draw_order(), vec![EffectOp::Quads(0), EffectOp::Quads(1)]);
+}
+
+#[test]
+fn additive_glow_over_blended_smoke_keeps_its_red_whatever_the_submission_order() {
+    // GPU: a red additive glow and a half-opaque grey smoke quad over black, submitted glow first (the order the
+    // Windows heap gave the crater's pass); drawn in draw_order the glow's red is added over the smoke
+    let Some(gpu) = test_gpu::fallback() else { return };
+    let size = (8, 8);
+    let (color, depth) = test_gpu::target(&gpu, size);
+    let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
+    let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
+    test_gpu::fill(&gpu, &color, [0, 0, 0, 255]);
+    clear_depth(&gpu, &depth_view, 1.0);
+    let mut pass = EffectPass::default();
+    let mut textures = Textures::default();
+    let mut d = EffectDraws::default();
+    d.models.camera_inverse = IDENTITY;
+    d.models.camera_to_clip = IDENTITY;
+    d.models.viewport = [0, 0, size.0, size.1];
+    let full = |argb| quad_verts(-1.0, -1.0, 1.0, 1.0, 0.5, argb);
+    d.push_quad_batch(
+        EffectBatchKind::CameraAdditive,
+        &full(0xffc8_0000),
+        None,
+        effect_state(Blend::Add, None, 0.0),
+        0.0,
+        AddressMode::Wrap,
+        StageOp::Modulate,
+        StageOp::Modulate,
+    );
+    d.push_quad_batch(
+        EffectBatchKind::GroundBlended,
+        &full(0x8080_8080),
+        None,
+        effect_state(Blend::Alpha, None, 0.0),
+        0.0,
+        AddressMode::Wrap,
+        StageOp::Modulate,
+        StageOp::Modulate,
+    );
+    let targets = FrameTargets {
+        device: &gpu.device,
+        queue: &gpu.queue,
+        color: &color_view,
+        color_format: wgpu::TextureFormat::Bgra8Unorm,
+        depth: Some(&depth_view),
+        logical: size,
+        physical: size,
+    };
+    let order: Vec<usize> = d
+        .draw_order()
+        .into_iter()
+        .map(|op| match op {
+            EffectOp::Quads(i) => i,
+            EffectOp::Models(_) => unreachable!("no models"),
+        })
+        .collect();
+    assert_eq!(order, vec![1, 0], "the smoke first, the glow over it");
+    assert_eq!(pass.draw_batches(&d, &order, &mut textures, &targets), 2);
+    let px = capture::read_texture(&gpu.device, &gpu.queue, &color).unwrap();
+    // BGRA: the smoke's grey 128 at alpha ~0.5 over black -> ~64; the glow then adds 200 red -> ~255 red
+    let p = pixel(&px, size.0, 4, 4);
+    assert!(i32::from(p[2]) >= 250, "the glow's red kept over the smoke: {p:?}");
+    assert!((i32::from(p[1]) - 64).abs() <= 2 && (i32::from(p[0]) - 64).abs() <= 2, "the smoke's grey: {p:?}");
+}
+
+#[test]
 fn batch_uniform_words_packs_ambient_fog_and_alpha_test() {
     let fog = Some(Fog { start: 10.0, end: 30.0, color: [51, 102, 153] });
     let state = effect_state(Blend::Alpha, fog, 64.0);

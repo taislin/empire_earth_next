@@ -265,7 +265,7 @@ impl ClsGame {
         }
         #[cfg(not(test))]
         // SAFETY: the statements whose callee is Rust (uc_host_fwd.rs), on the live objects the bodies hand over
-        if let Some(v) = crate::units::uc_host_fwd::cls(op, a, b, c, d, io) {
+        if let Some(v) = unsafe { crate::units::uc_host_fwd::cls(op, a, b, c, d, io) } {
             return v;
         }
         0

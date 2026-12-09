@@ -141,22 +141,6 @@ pub(crate) fn shot_x(unit: u64, op: i32, a: u64, f: &mut [f32; 4]) -> Option<i64
             let s = unit_view(&t, unit)?.stats()?;
             s.links().mDeathSound.raw() as i64
         }
-        // `theUnit->SetTransformation(*a, true)`: the transformation's x and y (its last column)
-        EE_COMBAT_SHOT_X_SET_TRANSFORMATION => {
-            let m = crate::world::unit_arrays::ref_at::<[[f32; 4]; 4]>(a as usize);
-            let w = crate::units::u12a_small::EE_UNITS_CU_T_DO_SET_TRANSFORMATION;
-            let u = core::ptr::with_exposed_provenance_mut::<c_void>(unit as usize);
-            let tm = core::ptr::with_exposed_provenance::<c_void>(a as usize);
-            crate::units::u12a_small::game::ee_units_cu_tiny(w, u, tm, 1, 0, m[0][3], m[1][3], 0.0);
-            0
-        }
-        // `*a = the unit's mPhysicalModel.GetLocation()`
-        EE_COMBAT_SHOT_X_LOCATION_MATRIX => {
-            let m = unit_view(&t, unit)?.transform();
-            *crate::world::unit_arrays::mut_at::<ee_base::math::types::GeTransformation>(a as usize) =
-                ee_base::math::types::GeTransformation { m };
-            0
-        }
         // the world map's ground point of f (EEPhysics.cpp)
         EE_COMBAT_SHOT_X_GROUND_POINT => {
             let out = (crate::host::game().ee_units_pm_host_ground_point)(f[0], f[1], f[2]);

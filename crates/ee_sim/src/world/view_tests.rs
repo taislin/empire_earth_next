@@ -573,3 +573,61 @@ fn group_and_stats_links() {
     crate::units::group_obj::free_detached(g);
     crate::units::group_obj::free_detached(empty);
 }
+
+#[test]
+fn typed_from_world_views_and_no_raw_unit_fallback() {
+    let mut world = crate::World::new();
+    let cid = crate::ids::ClassId::new(12);
+    let mut cls = UnitClass::new();
+    cls.fields.mFamily = 7;
+    let cls_handle = world.unit_classes_mut().insert(cid, cls);
+
+    let pid = crate::ids::PlayerId::new(2).unwrap();
+    let mut pl = Box::new(crate::world::player::Player::new());
+    pl.rts.mPlayerID = 2;
+    world.set_player(pid, pl);
+    let pl_handle = world.player_handle(pid);
+
+    let mut map = Box::new(crate::world::map::Map::new(1.0));
+    map.rts.mSize = 2;
+    map.reserve_tiles(1);
+    map.reset_grid(4);
+    let pos = crate::ids::TilePos::new(1, 1);
+    let (tile_idx, tile_handle) = map.take_next_tile(0.0).unwrap();
+    map.set_grid_slot(1, 1, Some(tile_idx));
+    map.tile_by_array_index_mut(tile_idx as usize).unwrap().set_terrain_type(5);
+    let map_handle = world.install_map(map);
+
+    let mut u = Box::new(Unit::new(true));
+    u.rts.mObjectKind.mValue = crate::units::kinds::EE_OBJECT_COMPLEX_UNIT;
+    u.rts.mPlayer = Some(pid);
+    u.rts.mTile = Some(pos);
+    u.unit.mUnitClass = Some(cid);
+    let (uid, uh) = world.units_mut().insert(u, false);
+
+    // Typed &World constructors succeed without WorldRead.
+    let uv = UnitView::from_world_id(&world, uid).expect("unit by id");
+    assert_eq!(UnitView::from_world_handle(&world, uh).map(|v| v.handle()), Some(uh));
+    assert_eq!(ClassView::from_world(&world, cid).map(|c| c.family()), Some(7));
+    assert_eq!(ClassView::from_world_handle(&world, cls_handle).map(|c| c.family()), Some(7));
+    assert_eq!(PlayerView::from_world(&world, pid).map(|p| p.id()), Some(2));
+    assert_eq!(PlayerView::from_world_handle(&world, pl_handle).map(|p| p.id()), Some(2));
+    assert_eq!(MapView::from_world(&world).map(|m| m.size()), Some(2));
+    assert_eq!(MapView::from_world_handle(&world, map_handle).map(|m| m.size()), Some(2));
+    assert_eq!(TileView::from_world(&world, pos).map(|t| t.terrain_type()), Some(5));
+    assert_eq!(TileView::from_world_handle(&world, tile_handle).map(|t| t.terrain_type()), Some(5));
+    assert_eq!(uv.class_in(&world).map(|c| c.family()), Some(7));
+    assert_eq!(uv.player_in(&world).map(|p| p.id()), Some(2));
+    assert_eq!(uv.tile_in(&world).map(|t| t.terrain_type()), Some(5));
+
+    // A unit outside the arena is never dereferenced by UnitView::of / from_world_handle.
+    let orphan = Box::new(Unit::new(true));
+    let orphan_handle = std::ptr::from_ref(&*orphan) as usize as u64;
+    let t = read_token();
+    assert!(UnitView::of(&t, orphan_handle).is_none());
+    assert!(UnitView::from_world_handle(&world, orphan_handle).is_none());
+    assert!(ClassView::from_world_handle(&world, 0xdead_beef).is_none());
+    assert!(PlayerView::from_world_handle(&world, 0xdead_beef).is_none());
+    assert!(TileView::from_world_handle(&world, 0xdead_beef).is_none());
+    assert!(MapView::from_world_handle(&world, 0xdead_beef).is_none());
+}

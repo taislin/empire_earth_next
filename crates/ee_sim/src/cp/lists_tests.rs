@@ -12,7 +12,7 @@ fn centres_are_listed_at_either_end_and_keep_their_address() {
     let b_addr = center_addr(&b);
     l.list_center(a, false);
     l.list_center(b, true);
-    with_center(a_addr, |c| c.units.push(7));
+    l.center_mut(a_addr).unwrap().units.push(7);
     assert_eq!(l.handles().collect::<Vec<_>>(), vec![b_addr, a_addr]);
     assert_eq!(l.handle_at(1), a_addr);
     assert_eq!(l.centers[1].units, vec![7]);

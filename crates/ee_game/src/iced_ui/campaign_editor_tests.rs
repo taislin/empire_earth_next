@@ -111,7 +111,8 @@ fn synthetic_assets() -> Assets {
     let button = theme::gold_button_skin(&button_rgba);
     let sheet = Rgba { width: 128, height: 128, pixels: [180, 185, 190, 255].repeat(128 * 128) };
     let controls = theme::control_skins(&sheet);
-    Assets { background, button, controls }
+    let fonts = super::fonts(&crate::iced_ui::ui_db::UiDb::repo()).expect("form 24's fonts");
+    Assets { background, button, controls, fonts }
 }
 
 fn check_snapshot(ui: &mut Simulator<'_, Message, Theme, Cpu>, name: &str) -> String {

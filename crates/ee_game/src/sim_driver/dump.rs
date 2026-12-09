@@ -233,7 +233,7 @@ fn dump_players(o: &mut Out) {
                 continue;
             }
             let tf = *crate::gamecpp::records::town(town);
-            let group = tf.mPatrolGroup as usize as i64;
+            let group = tf.mPatrolGroup.map_or(0, ee_sim::ids::PatrolGroupId::to_raw) as i64;
             s.push_str(&format!(
                 "TOWN {i} {} units={} patrol={} hull=",
                 ld(tf.mTownID as i64),

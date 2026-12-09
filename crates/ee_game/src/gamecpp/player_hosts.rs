@@ -588,6 +588,14 @@ pub(crate) mod hosts {
         }
     }
 
+    /// Reads the `EeDataAnimalFields` record of animal handle `v` by value.
+    pub fn cp_animal_fields(v: u64) -> ee_data::tables::EeDataAnimalFields {
+        if v == 0 {
+            return ee_data::tables::EeDataAnimalFields::default();
+        }
+        *records::at_head_mut::<ee_data::tables::EeDataAnimalFields>(v as P, 0)
+    }
+
     // ---- the player's load and save (ee_units player_save.rs) and its units'
 
     /// The context of the load's and save's operations and of a unit's (was `EEPlayerSaveContext`).

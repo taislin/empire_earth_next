@@ -29,7 +29,7 @@ struct World {
     fled: Vec<u64>,
     generate: f32,
     /// the record FIELDS_OF hands out
-    fields_of: u64,
+    other_fields: EeHerdFields,
     /// the formation's slots (x, y, z, heading)
     slots: Vec<[f32; 4]>,
 }
@@ -111,7 +111,7 @@ impl HerdHost for World {
                 io.f[0] = self.generate;
                 0
             }
-            EE_CP_HERD_FIELDS_OF => self.fields_of as i64,
+            EE_CP_HERD_FIELDS_OF => 0,
             EE_CP_HERD_DAMAGE_FACTOR => {
                 io.f[0] = 1.0;
                 0
@@ -150,7 +150,7 @@ impl HerdHost for World {
             }
             EE_CP_HERD_CONTINENT_OF | EE_CP_HERD_CONTINENT_AT => 1,
             EE_CP_HERD_ANIMAL => ANIMAL as i64,
-            EE_CP_HERD_ANIMAL_FIELDS => &*self.animal as *const EeDataAnimalFields as i64,
+            EE_CP_HERD_ANIMAL_FIELDS => 0,
             EE_CP_HERD_ANIMAL_ON_MAP => 1,
             EE_CP_HERD_NUM_TILES => self.tiles,
             EE_CP_HERD_AREA_CREATE => {
@@ -191,6 +191,12 @@ impl HerdHost for World {
             }
             _ => 0,
         }
+    }
+    fn animal_fields(&mut self, _animal: u64) -> EeDataAnimalFields {
+        *self.animal
+    }
+    fn with_other_fields(&mut self, _herd: u64, f: &mut dyn FnMut(&EeHerdFields)) {
+        f(&self.other_fields);
     }
 }
 

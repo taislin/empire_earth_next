@@ -16,12 +16,12 @@
 
 use crate::ge::bitmap::{bitmap_corners, rhombus_corners, stretched_coords};
 use crate::ge::physical::model_visible;
-use crate::ge::terrain_visible::{
+use crate::ge::viewport::GeViewport;
+use crate::renderer::terrain_visible::{
     update_visible_terrain, GeTextureSetView, GeVisibleInput, TextureOrder, VisiblePlan, TERRAIN_POLYGON_CAPACITY,
     WATER_POLYGON_CAPACITY,
 };
-use crate::ge::terrain_water::water_texture_indices;
-use crate::ge::viewport::GeViewport;
+use crate::renderer::terrain_water::water_texture_indices;
 use ee_base::math::transform::RotationOrder;
 use ee_base::math::types::{Ge2DPoint, Ge3DPlane, Ge3DPoint, GeBoundingBox, GeRectangle, GeTransformation, GeVector};
 use ee_sim::terrain::mesh::{flat_mesh, GeTmTile};

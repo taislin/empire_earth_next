@@ -9,7 +9,8 @@ use iced_core::{Color, ContentFit, Length, Rectangle, Size};
 use iced_widget::{image, Stack};
 
 use super::theme::{self, DESIGN};
-use super::toolkit_text::{Align, ControlFont, FontCache, FontScale, TextLayout};
+use super::toolkit_text::{Align, FontCache, TextLayout};
+use super::ui_db::{ScreenFonts, UiDb};
 use crate::screens::diplomacy::{
     DiplomacyHost, EE_SCREENS_DS_ALLIED, EE_SCREENS_DS_CANCEL, EE_SCREENS_DS_CLEAR, EE_SCREENS_DS_CUSTOM_CHAT,
     EE_SCREENS_DS_OK, EE_SCREENS_DS_TRIBUTE_LOWER, EE_SCREENS_DS_TRIBUTE_RAISE, EE_SCREENS_GAME_DS_CURRENT,
@@ -300,6 +301,8 @@ pub struct Assets {
     checkbox: ToggleSkin,
     resource_icons: [iced_core::image::Handle; 5],
     status_icon: iced_core::image::Handle,
+    /// The controls' fonts (their `dbuicontrols` records).
+    fonts: ScreenFonts,
 }
 
 impl Assets {
@@ -323,10 +326,11 @@ impl Assets {
                 swatch(120, 135, 155),
             ],
             status_icon: swatch(180, 180, 180),
+            fonts: fonts(&UiDb::repo()).expect("form 27's fonts"),
         }
     }
 
-    pub fn load() -> Result<Assets, String> {
+    pub fn load(db: &UiDb) -> Result<Assets, String> {
         let panel = theme::load_panel_skin()?;
         let checkbox = theme::load_control_skins()?.checkbox;
         let hud_sheet = theme::texture("ingamebackground_01a")?;
@@ -338,7 +342,7 @@ impl Assets {
         let net_sheet = theme::texture("network")?;
         let ns = (net_sheet.width / 128).max(1);
         let status_icon = net_sheet.cut(0..24 * ns, 0..24 * ns).handle();
-        Ok(Assets { panel, checkbox, resource_icons, status_icon })
+        Ok(Assets { panel, checkbox, resource_icons, status_icon, fonts: fonts(db)? })
     }
 }
 
@@ -350,10 +354,30 @@ pub struct DiplomacyDialog {
     fonts: FontCache,
 }
 
-/// The dialog's fonts (`dbuicontrols.csv` form 27, every text control scaled to its rectangle): the title
-/// `times_new_roman24_bold`, everything else Tahoma.
-const TITLE_FONT: ControlFont = ControlFont::times(24, true, FontScale::Control);
-const TEXT_FONT: ControlFont = ControlFont::tahoma(14, false, FontScale::Control);
+/// The dialog's text controls (`dbuicontrols` form 27): the title, the column headings (1..=5), the local player's
+/// row (12, 13, its resources 14..=18), an opponent row's name, civilization and stance (`row_control + 2..=4`) and
+/// tributes (`row_control + 6..=10`), the bottom buttons.
+const CTL_TITLE: u32 = 0;
+const CTL_HEADINGS: [u32; 5] = [1, 2, 3, 4, 5];
+const CTL_LOCAL_NAME: u32 = 12;
+const CTL_LOCAL_CIV: u32 = 13;
+const CTL_LOCAL_RESOURCES: u32 = 14;
+const CTL_OK: u32 = 184;
+const CTL_CLEAR: u32 = 185;
+const CTL_CANCEL: u32 = 186;
+
+/// The fonts of the dialog's text controls, from their `dbuicontrols` records.
+fn fonts(db: &UiDb) -> Result<ScreenFonts, String> {
+    let mut controls = vec![CTL_TITLE, CTL_LOCAL_NAME, CTL_LOCAL_CIV, CTL_OK, CTL_CLEAR, CTL_CANCEL];
+    controls.extend(CTL_HEADINGS);
+    controls.extend((0..5).map(|k| CTL_LOCAL_RESOURCES + k));
+    for row in 0..DS_MAX_ROWS as u32 {
+        let first = DS_FIRST_ROW + row * 11;
+        controls.extend([first + 2, first + 3, first + 4]);
+        controls.extend((6..=10).map(|k| first + k));
+    }
+    db.screen_fonts(&[(FORM_DIPLOMACY, &controls)])
+}
 /// The local player's resource amounts (`d_players_*_label`, number labels): rows 120 to 139, under the icons.
 const LOCAL_RES_Y0: f32 = 0.15645372;
 const LOCAL_RES_Y1: f32 = 0.18122555;
@@ -379,6 +403,12 @@ pub(crate) fn cancel_button_rect(size: Size) -> Rectangle {
 }
 
 impl DiplomacyDialog {
+    /// The scale the screen is drawn at (the frame's physical pixels per logical one): its text's drop shadow
+    /// depends on it.
+    pub fn set_render_scale(&mut self, scale: f32) {
+        self.fonts.set_render_scale(scale);
+    }
+
     pub fn new(assets: Assets, snapshot: Snapshot) -> Self {
         DiplomacyDialog { assets, snapshot, fonts: FontCache::default() }
     }
@@ -458,22 +488,26 @@ impl DiplomacyDialog {
 
         // Title (`d_diplomacy_title_label`, control 0: `times_new_roman24_bold`, white)
         let tr = theme::scale_frac_rect(RECT_TITLE, size);
-        let tk = TextLayout { fonts: &self.fonts, window_height: size.height, designed_height: DESIGN.height };
-        let title = placed(tk.label(&self.snapshot.title, tr, TITLE_FONT, 0.0, Align::Center, false, Color::WHITE));
+        let fonts = &self.assets.fonts;
+        let font = |control: u32| fonts.of(FORM_DIPLOMACY, control);
+        let designed_height = fonts.designed_height(FORM_DIPLOMACY);
+        let tk = TextLayout { fonts: &self.fonts, window_height: size.height, designed_height };
+        let title =
+            placed(tk.label(&self.snapshot.title, tr, font(CTL_TITLE), 0.0, Align::Center, false, Color::WHITE));
         layers.push(theme::place(title, tr.x, tr.y, Length::Fixed(tr.width), Length::Fixed(tr.height)));
 
         // Column headers (controls 1..=10)
-        let place_hdr = |label: &str, cols: [f32; 2], align: Align| -> Element<'_, Message, R> {
+        let place_hdr = |label: &str, control: u32, cols: [f32; 2], align: Align| -> Element<'_, Message, R> {
             let r = theme::scale_frac_rect([cols[0], HDR_Y0, cols[1], HDR_Y1], size);
-            let w = placed(tk.label(label, r, TEXT_FONT, 0.0, align, false, Color::WHITE));
+            let w = placed(tk.label(label, r, font(control), 0.0, align, false, Color::WHITE));
             theme::place(w, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height))
         };
         // the Chat heading is right-aligned (`d_chat_label`), the others centred
-        layers.push(place_hdr(&self.snapshot.chat_header, [0.058651026, 0.10654937], Align::Right));
-        layers.push(place_hdr(&self.snapshot.player_header, COL_NAME, Align::Center));
-        layers.push(place_hdr(&self.snapshot.civ_header, COL_CIV, Align::Center));
-        layers.push(place_hdr(&self.snapshot.stance_header, COL_STANCE, Align::Center));
-        layers.push(place_hdr(&self.snapshot.ally_header, [0.62561095, 0.70185727], Align::Center));
+        layers.push(place_hdr(&self.snapshot.chat_header, CTL_HEADINGS[0], [0.058651026, 0.10654937], Align::Right));
+        layers.push(place_hdr(&self.snapshot.player_header, CTL_HEADINGS[1], COL_NAME, Align::Center));
+        layers.push(place_hdr(&self.snapshot.civ_header, CTL_HEADINGS[2], COL_CIV, Align::Center));
+        layers.push(place_hdr(&self.snapshot.stance_header, CTL_HEADINGS[3], COL_STANCE, Align::Center));
+        layers.push(place_hdr(&self.snapshot.ally_header, CTL_HEADINGS[4], [0.62561095, 0.70185727], Align::Center));
         for (k, cols) in RES_ICON_COLS.iter().enumerate() {
             let r = theme::scale_frac_rect([cols[0], RES_ICON_Y0, cols[1], RES_ICON_Y1], size);
             let icon = image(self.assets.resource_icons[k].clone())
@@ -486,16 +520,20 @@ impl DiplomacyDialog {
         // Local player row (controls 11..=18: `tahoma_14`, white, centered, `mBackgroundOpacity = 0.3`)
         let row_font = theme::sans(iced_core::font::Weight::Normal);
         let cell_bg = Color::from_rgba(0.0, 0.0, 0.0, 0.3);
-        let place_cell = |label: String, cols: [f32; 2], y0: f32, y1: f32| -> Element<'_, Message, R> {
+        let place_cell = |label: String, control: u32, cols: [f32; 2], y0: f32, y1: f32| -> Element<'_, Message, R> {
             let r = theme::scale_frac_rect([cols[0], y0, cols[1], y1], size);
-            let c =
-                iced_widget::container(placed(tk.label(&label, r, TEXT_FONT, 0.0, Align::Center, false, Color::WHITE)))
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .style(move |_| iced_widget::container::Style {
-                        background: Some(cell_bg.into()),
-                        ..Default::default()
-                    });
+            let c = iced_widget::container(placed(tk.label(
+                &label,
+                r,
+                font(control),
+                0.0,
+                Align::Center,
+                false,
+                Color::WHITE,
+            )))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(move |_| iced_widget::container::Style { background: Some(cell_bg.into()), ..Default::default() });
             theme::place(c, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height))
         };
 
@@ -519,15 +557,21 @@ impl DiplomacyDialog {
         // Local status indicator (`textures\Network.sst`, control 11)
         layers.push(place_status(LOCAL_Y0, LOCAL_Y1, human_bg));
 
-        layers.push(place_cell(self.snapshot.local_name.clone(), COL_NAME, LOCAL_Y0, LOCAL_Y1));
-        layers.push(place_cell(self.snapshot.local_civ.clone(), COL_CIV, LOCAL_Y0, LOCAL_Y1));
+        layers.push(place_cell(self.snapshot.local_name.clone(), CTL_LOCAL_NAME, COL_NAME, LOCAL_Y0, LOCAL_Y1));
+        layers.push(place_cell(self.snapshot.local_civ.clone(), CTL_LOCAL_CIV, COL_CIV, LOCAL_Y0, LOCAL_Y1));
         for (k, amount) in self.snapshot.local_resources.iter().enumerate() {
-            layers.push(place_cell(amount.to_string(), COL_RESOURCES[k], LOCAL_RES_Y0, LOCAL_RES_Y1));
+            layers.push(place_cell(
+                amount.to_string(),
+                CTL_LOCAL_RESOURCES + k as u32,
+                COL_RESOURCES[k],
+                LOCAL_RES_Y0,
+                LOCAL_RES_Y1,
+            ));
         }
 
         // Opponent rows (controls 19..=183)
         let mut cb_skin = self.assets.checkbox.clone();
-        cb_skin.icon_size = 20.0;
+        cb_skin.icon_size = 19.0;
         let mut tribute_skin = theme::flat_button_skin(0.0, 15.0 * sy);
         tribute_skin.font = row_font;
 
@@ -546,14 +590,14 @@ impl DiplomacyDialog {
             layers.push(theme::place(chat_cb, cr.x, cr.y, Length::Fixed(cr.width), Length::Fixed(cr.height)));
 
             // Name, Civilization, and Stance (`tahoma_14`, white, centered)
-            layers.push(place_cell(row.name.clone(), COL_NAME, y0, y1));
-            layers.push(place_cell(row.civilization.clone(), COL_CIV, y0, y1));
+            layers.push(place_cell(row.name.clone(), row.row_control + 2, COL_NAME, y0, y1));
+            layers.push(place_cell(row.civilization.clone(), row.row_control + 3, COL_CIV, y0, y1));
             let stance_text = if row.their_stance_friendly {
                 self.snapshot.friendly_label.clone()
             } else {
                 self.snapshot.hostile_label.clone()
             };
-            layers.push(place_cell(stance_text, COL_STANCE, y0, y1));
+            layers.push(place_cell(stance_text, row.row_control + 4, COL_STANCE, y0, y1));
 
             // Ally checkbox (`row_control + 5`, disabled when teams are locked)
             let ar = theme::scale_frac_rect([COL_ALLY[0], y0, COL_ALLY[1], y1], size);
@@ -573,7 +617,8 @@ impl DiplomacyDialog {
                     skin.border_color = theme::BUTTON_FOCUS_COLOR;
                 }
                 let tkey = TRIBUTE_KEYS.get(row.row_index).and_then(|r| r.get(res)).copied().unwrap_or("tribute");
-                let placed_amount = tk.button(&amount.to_string(), tr, TEXT_FONT, 2.0, skin.text_color);
+                let placed_amount =
+                    tk.button(&amount.to_string(), tr, font(row.row_control + 6 + res as u32), 2.0, skin.text_color);
                 let btn = FlatButton::new(skin, tkey, amount.to_string())
                     .placed_label(placed_amount)
                     .on_press(Message::RaiseTribute { row: idx, resource: res });
@@ -588,7 +633,7 @@ impl DiplomacyDialog {
         let okr = ok_button_rect(size);
         layers.push(theme::place(
             FlatButton::new(btn_skin.clone(), "ok", self.snapshot.ok_label.clone())
-                .placed_label(tk.button(&self.snapshot.ok_label, okr, TEXT_FONT, 2.0, Color::WHITE))
+                .placed_label(tk.button(&self.snapshot.ok_label, okr, font(CTL_OK), 2.0, Color::WHITE))
                 .on_press(Message::Ok),
             okr.x,
             okr.y,
@@ -599,7 +644,7 @@ impl DiplomacyDialog {
         let clr = clear_button_rect(size);
         layers.push(theme::place(
             FlatButton::new(btn_skin.clone(), "clear_tributes", self.snapshot.clear_label.clone())
-                .placed_label(tk.button(&self.snapshot.clear_label, clr, TEXT_FONT, 2.0, Color::WHITE))
+                .placed_label(tk.button(&self.snapshot.clear_label, clr, font(CTL_CLEAR), 2.0, Color::WHITE))
                 .on_press(Message::ClearTributes),
             clr.x,
             clr.y,
@@ -610,7 +655,7 @@ impl DiplomacyDialog {
         let canr = cancel_button_rect(size);
         layers.push(theme::place(
             FlatButton::new(btn_skin, "cancel", self.snapshot.cancel_label.clone())
-                .placed_label(tk.button(&self.snapshot.cancel_label, canr, TEXT_FONT, 2.0, Color::WHITE))
+                .placed_label(tk.button(&self.snapshot.cancel_label, canr, font(CTL_CANCEL), 2.0, Color::WHITE))
                 .on_press(Message::Cancel),
             canr.x,
             canr.y,

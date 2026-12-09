@@ -693,7 +693,8 @@ fn kinds_call(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<
                 population(x, op == EE_UNITS_UCK_D_POPULATION_ADD)?
             }
             EE_UNITS_UCK_BOARDING_LOCATION => {
-                let at = *crate::world::unit_arrays::ref_at::<[f32; 3]>(b as usize);
+                // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                let at = *unsafe { crate::world::unit_arrays::ref_at::<[f32; 3]>(b as usize) };
                 return Some(i64::from(crate::units::ucx_transports::game::ee_units_ucx_boarding(
                     [class, unit, a],
                     at,
@@ -764,7 +765,9 @@ fn kinds_call(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<
             }
             // b the transformation
             EE_UNITS_UCK_D_MINING_CREATE_UNIT_AT => {
-                let mat = (!m.is_null()).then(|| *crate::world::unit_arrays::ref_at::<[[f32; 4]; 4]>(m as usize));
+                // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                let mat =
+                    (!m.is_null()).then(|| *unsafe { crate::world::unit_arrays::ref_at::<[[f32; 4]; 4]>(m as usize) });
                 return Some(ee_units_ucb_call(
                     EE_UNITS_UCB_DO_MINING_CREATE_UNIT_AT,
                     [class, 0, a],
@@ -774,11 +777,14 @@ fn kinds_call(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<
             }
             EE_UNITS_UCK_D_NAVAL_PRIEST_CREATE_UNIT_AT => {
                 let w = EE_UNITS_UCG_DO_NAVAL_PRIEST_CREATE_UNIT_AT;
-                let mat = crate::world::unit_arrays::ref_at::<[[f32; 4]; 4]>(m as usize);
+                // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                let mat = unsafe { crate::world::unit_arrays::ref_at::<[[f32; 4]; 4]>(m as usize) };
                 return Some(sea_call(w, [class, 0, a], [player * 2 + found, 0], SeaArg::Matrix(mat)));
             }
             EE_UNITS_UCK_D_SPACE_BUILDING_CREATE_UNIT_AT => {
-                let mat = (!m.is_null()).then(|| *crate::world::unit_arrays::ref_at::<[[f32; 4]; 4]>(m as usize));
+                // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                let mat =
+                    (!m.is_null()).then(|| *unsafe { crate::world::unit_arrays::ref_at::<[[f32; 4]; 4]>(m as usize) });
                 return Some(ee_units_ucb_call(
                     EE_UNITS_UCB_DO_SPACE_CREATE_UNIT_AT,
                     [class, 0, a],
@@ -787,16 +793,21 @@ fn kinds_call(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<
                 ));
             }
             EE_UNITS_UCK_D_BUILDING_CREATE_UNIT_AT => {
-                let mat = (!m.is_null()).then(|| *crate::world::unit_arrays::ref_at::<[[f32; 4]; 4]>(m as usize));
+                // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                let mat =
+                    (!m.is_null()).then(|| *unsafe { crate::world::unit_arrays::ref_at::<[[f32; 4]; 4]>(m as usize) });
                 return Some(ee_units_ucb_call(EE_UNITS_UCB_DO_CREATE_UNIT_AT, [class, 0, a], [player, found], mat));
             }
             EE_UNITS_UCK_D_SUBMERGED_CREATE_UNIT_AT => {
                 let w = EE_UNITS_UCG_DO_SUBMERGED_CREATE_UNIT_AT;
-                let mat = crate::world::unit_arrays::ref_at::<[[f32; 4]; 4]>(m as usize);
+                // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                let mat = unsafe { crate::world::unit_arrays::ref_at::<[[f32; 4]; 4]>(m as usize) };
                 return Some(sea_call(w, [class, 0, a], [player * 2 + found, 0], SeaArg::Matrix(mat)));
             }
             EE_UNITS_UCK_D_BASE_CREATE_UNIT_AT => {
-                let mat = (!m.is_null()).then(|| *crate::world::unit_arrays::ref_at::<[[f32; 4]; 4]>(m as usize));
+                // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                let mat =
+                    (!m.is_null()).then(|| *unsafe { crate::world::unit_arrays::ref_at::<[[f32; 4]; 4]>(m as usize) });
                 return Some(uc_call(EE_UNITS_UC_DO_BASE_CREATE_UNIT_AT, [class, 0, a], [player, found], None, mat));
             }
             EE_UNITS_UCK_D_GATE_GATE_REPLACED => {
@@ -834,7 +845,8 @@ fn kinds_call(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<
                     EE_UNITS_UCS_DO_PROJECTILE_LAUNCH,
                     (k as usize as u64, u as usize as u64),
                     0,
-                    (!at.is_null()).then(|| crate::world::unit_arrays::ref_at(at as usize)),
+                    // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                    (!at.is_null()).then(|| unsafe { crate::world::unit_arrays::ref_at(at as usize) }),
                 )));
             }
             // a the location, b and c the tile's x and y outputs
@@ -848,9 +860,12 @@ fn kinds_call(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<
                     EE_UNITS_UCK_D_AMBIENT_TO_TILE => EE_UNITS_UCG_DO_AMBIENT_LOCATION_TO_TILE,
                     _ => EE_UNITS_UCG_DO_SUBMERGED_LOCATION_TO_TILE,
                 };
-                let point = *crate::world::unit_arrays::ref_at::<[f32; 3]>(a as usize);
-                let tx = crate::world::unit_arrays::mut_at::<i32>(b as usize);
-                let ty = crate::world::unit_arrays::mut_at::<i32>(c as usize);
+                // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                let point = *unsafe { crate::world::unit_arrays::ref_at::<[f32; 3]>(a as usize) };
+                // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+                let tx = unsafe { crate::world::unit_arrays::mut_at::<i32>(b as usize) };
+                // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+                let ty = unsafe { crate::world::unit_arrays::mut_at::<i32>(c as usize) };
                 sea_call(w, [class, 0, 0], [0, 0], SeaArg::ToTile { point, x: tx, y: ty });
             }
             EE_UNITS_UCK_D_BASE_REMOVE_FROM_REGION => {

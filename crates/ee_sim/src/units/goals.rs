@@ -185,7 +185,7 @@ pub fn unit_queues(unit: u64) -> Vec<*mut EeUnitsGoalQueue> {
 
 pub(crate) fn with_queue<R>(unit: u64, index: usize, f: impl FnOnce(&mut EeUnitsGoalQueue) -> R) -> Option<R> {
     // SAFETY: a live queue of the unit
-    unit_queues(unit).get(index).map(|q| f(crate::world::unit_arrays::mut_at(*q as usize)))
+    unit_queues(unit).get(index).map(|q| f(unsafe { crate::world::unit_arrays::mut_at(*q as usize) }))
 }
 
 fn clear_unit_queue(unit: u64, index: usize, w: &mut dyn GoalWorld) {

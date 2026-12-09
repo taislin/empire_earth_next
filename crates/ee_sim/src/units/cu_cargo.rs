@@ -684,7 +684,9 @@ pub fn unload_cargo_at<H: CuHost + ?Sized>(h: &mut H, unit: u64, index: i64, loc
             sa(h, EE_UNITS_CU_UNIT_SET_PLANET, unit, cargo);
             if s(h, EE_UNITS_CU_IS_AIR_BASE, unit) == 0 {
                 // a copy of the location at cruise altitude (units round 14: was EECuSetTransformationAtZ)
-                let mut t = *crate::world::view::Record::<[[f32; 4]; 4]>::at_offset(location as usize, 0).get();
+                // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
+                let mut t =
+                    *unsafe { crate::world::view::Record::<[[f32; 4]; 4]>::at_offset(location as usize, 0) }.get();
                 t[2][3] += float(sa(h, EE_UNITS_CU_UNIT_CRUISE_ALTITUDE, unit, cargo));
                 sab(h, EE_UNITS_CU_UNIT_SET_TRANSFORMATION, unit, cargo, t.as_ptr() as usize as i64);
             }

@@ -93,8 +93,7 @@ pub(crate) fn ui_message(op: u32, a: i64) -> Option<i64> {
             let t = crate::gamecpp::records::world_read();
             let id = ee_sim::world::WorldView::global(&t).and_then(|w| {
                 let tree = w.player(w.current_player_index() as usize)?.tech_tree()?;
-                // SAFETY: live tech tree fields under WorldRead
-                Some(unsafe { (*tree.fields().ptr()).mEpochNameID } as i64)
+                Some(tree.with_fields(|f| f.mEpochNameID) as i64)
             });
             if let Some(id) = id {
                 let label = direct::control(ui_objects::main_game_form(), MAIN_GAME_TITLE);

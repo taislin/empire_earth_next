@@ -295,9 +295,8 @@ pub(crate) fn open_call(m: &PathManager, host: &mut dyn PathHost, c: &PathCall) 
             rec.u32(player as u32);
             tile(&mut rec, from);
             tile(&mut rec, to);
-            let f = crate::astar::request::read_asg_flags(flags);
-            rec.i32(i64::from(f.player) as i32);
-            for b in f.flags {
+            rec.i32(i64::from(flags.player) as i32);
+            for b in flags.flags {
                 rec.u32(u32::from(b));
             }
             rec.i32(kind as i32);

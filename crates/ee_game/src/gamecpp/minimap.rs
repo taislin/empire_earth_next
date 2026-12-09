@@ -33,7 +33,6 @@ use ee_render::dx7::surfobj::{
 #[cfg(not(test))]
 use ee_render::ge::texobj_tex::EeGeTexVal;
 use ee_render::ge::texture_ffi::ee_ge_pack_color_float;
-use ee_render::ge::tmobj::EeGeTerrainMesh;
 use ee_sim::terrain::TerrainField;
 
 use super::P;
@@ -186,16 +185,14 @@ fn unit_item(u: P) -> EeAppMiniMapItem {
 
 /// Direct Rust [`MiniMapHost`] implementation for `EEMiniMap`.
 struct MiniMapIoHost {
-    /// the world's map (its terrain) and its terrain mesh (the colour table); 0 and null outside a game
+    /// the world's map (its terrain, and its terrain render state's colour table); 0 outside a game
     map: usize,
-    mesh: *mut EeGeTerrainMesh,
 }
 
 impl MiniMapIoHost {
     fn new() -> Self {
         let map = super::map::world_map();
-        let mesh = if map != 0 { super::rast::mesh_of(map).cast_mut() } else { std::ptr::null_mut() };
-        Self { map, mesh }
+        Self { map }
     }
 
     fn terrain(&self) -> &'static TerrainField {
@@ -264,12 +261,7 @@ impl MiniMapHost for MiniMapIoHost {
         self.terrain().tile(x, y).texture_set_id as u32
     }
     fn vertex_color(&mut self, x: u32, y: u32) -> [f32; 3] {
-        // SAFETY: the world's map's live mesh
-        super::records::at_head_mut::<ee_render::ge::tmobj::EeGeTerrainMesh>(self.mesh as P, 0).vertex_color(
-            self.terrain(),
-            x,
-            y,
-        )
+        super::rast::render_terrain_of(self.map).vertex_color(self.terrain(), x, y)
     }
     fn normal(&mut self, x: u32, y: u32) -> GeVector {
         *self.terrain().point(x, y).normal.expect("a quantized normal")

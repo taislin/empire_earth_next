@@ -51,8 +51,6 @@ pub const EE_UNITS_CG_STILL_REACHABLE: i32 = 17;
 pub const EE_UNITS_CG_ENEMY_IN_RANGE: i32 = 18;
 /// class `a`'s `MissileEvaluateCondition(unit, b)`
 pub const EE_UNITS_CG_MISSILE_CONDITION: i32 = 19;
-/// the three floats at `b` = attack-ground goal `a`'s `GetGroundTarget()`
-pub const EE_UNITS_CG_GROUND_TARGET: i32 = 20;
 /// `unit->CanReachTile(b, c)`
 pub const EE_UNITS_CG_CAN_REACH_TILE: i32 = 21;
 /// `unit->GetUnitClass()->FacesPoint(unit, attack-ground goal a's GetGroundTarget(), true)`
@@ -69,10 +67,6 @@ pub const EE_UNITS_CG_CLASS: i32 = 26;
 pub const EE_UNITS_CG_GROUND_IMPACT: i32 = 27;
 /// class `a`'s `CheckWaterImpact(unit)`
 pub const EE_UNITS_CG_WATER_IMPACT: i32 = 28;
-/// the 16 floats at `b` = `unit->mPhysicalModel.GetLocation().mMatrix`
-pub const EE_UNITS_CG_LOCATION: i32 = 29;
-/// `unit->SetTransformation(the transformation at b, true)`
-pub const EE_UNITS_CG_SET_TRANSFORMATION: i32 = 30;
 /// `unit->SetCurrentPhysicsAction(b)`
 pub const EE_UNITS_CG_PHYSICS_ACTION: i32 = 31;
 /// `unit->mAnimation`
@@ -111,6 +105,12 @@ pub(crate) const TAG_CBGS: u32 = u32::from_le_bytes(*b"CBGS");
 pub trait CgHost {
     /// one statement (`EE_UNITS_CG_*`)
     fn cg(&mut self, op: i32, unit: u64, a: u64, b: i64, c: i64, f: &mut [f32; 4]) -> i64;
+    /// `unit->mPhysicalModel.GetLocation().mMatrix`
+    fn location(&mut self, unit: u64) -> [[f32; 4]; 4];
+    /// `unit->SetTransformation(*m, true)`
+    fn set_transformation(&mut self, unit: u64, m: &GeTransformation);
+    /// attack-ground goal `goal`'s `GetGroundTarget()`
+    fn ground_target(&mut self, goal: u64) -> [f32; 3];
     /// store.rs `fill_condition`
     fn fill_condition(&mut self, kind: i32, unit: u64, event: u32, target: u64, complex: u64) -> EeCombatConditionIn;
     /// store.rs `fill_step`
@@ -152,11 +152,9 @@ pub fn heal_location_condition<H: CgHost + ?Sized>(h: &mut H, unit: u64, event: 
     if event != TRIGGER_COMPLETED_FACING {
         return false;
     }
-    let mut m = [0.0f32; 16];
-    op(h, EE_UNITS_CG_LOCATION, unit, 0, m.as_mut_ptr() as i64);
-    let t = crate::combat::geometry::matrix(&m);
+    let t = GeTransformation { m: h.location(unit) };
     face_yaw_with(0.0, t, |turned| {
-        op(h, EE_UNITS_CG_SET_TRANSFORMATION, unit, 0, core::ptr::from_ref(turned) as usize as i64);
+        h.set_transformation(unit, turned);
     })
 }
 
@@ -233,8 +231,7 @@ impl<H: CgHost + ?Sized> Reads<'_, H> {
                 _ => self.h.base_condition(self.class, self.unit, self.event) as u32,
             },
             EE_COMBAT_READ_CAN_REACH_TILE => {
-                let mut p = [0.0f32; 3];
-                self.op(EE_UNITS_CG_GROUND_TARGET, self.goal, p.as_mut_ptr() as i64);
+                let p = self.h.ground_target(self.goal);
                 let (x, y) = (ee_base::math::um::floor(p[0]), ee_base::math::um::floor(p[1]));
                 b(self.h.cg(EE_UNITS_CG_CAN_REACH_TILE, self.unit, 0, x as i32 as i64, y as i32 as i64, &mut [0.0; 4]))
             }
@@ -384,6 +381,16 @@ pub(crate) mod game {
         fn cg(&mut self, op: i32, unit: u64, a: u64, b: i64, c: i64, f: &mut [f32; 4]) -> i64 {
             crate::combat::cg_view::cg_plain(op, unit, a, b, c, f).unwrap_or(0)
         }
+        fn location(&mut self, unit: u64) -> [[f32; 4]; 4] {
+            crate::combat::cg_view::cg_location(unit)
+        }
+        fn set_transformation(&mut self, unit: u64, m: &GeTransformation) {
+            crate::combat::cg_view::cg_set_transformation(unit, m);
+        }
+        fn ground_target(&mut self, goal: u64) -> [f32; 3] {
+            let p = crate::combat::goal_objects::ee_combat_ground_target_point(goal);
+            [p.x, p.y, p.z]
+        }
         fn fill_condition(
             &mut self,
             kind: i32,
@@ -417,7 +424,7 @@ pub(crate) mod game {
             if !crate::app::capture_record::active() {
                 return;
             }
-            crate::app::capture_record::commit(TAG_CBGS, crate::combat::captured::bytes_of(i));
+            crate::app::capture_record::commit(TAG_CBGS, &crate::combat::captured::bytes_of(i));
         }
     }
 

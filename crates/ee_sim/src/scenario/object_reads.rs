@@ -392,8 +392,10 @@ mod tests {
             EE_SCENARIO_WZ_POINT_X | EE_SCENARIO_WZ_PREVIOUS_X => Some(-3),
             EE_SCENARIO_WZ_POINT_Y | EE_SCENARIO_WZ_PREVIOUS_Y => Some(4),
             EE_SCENARIO_WZ_NEAREST_TILE => {
-                *crate::scenario::elements::of_handle::<i32>(v[2] as usize) = 6;
-                *crate::scenario::elements::of_handle::<i32>(v[3] as usize) = 7;
+                // SAFETY: stack-local `out_x` and `out_y` passed by `compose`
+                *unsafe { crate::world::unit_arrays::mut_at::<i32>(v[2] as usize) } = 6;
+                // SAFETY: stack-local `out_x` and `out_y` passed by `compose`
+                *unsafe { crate::world::unit_arrays::mut_at::<i32>(v[3] as usize) } = 7;
                 Some(0)
             }
             _ => None,

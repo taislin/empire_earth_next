@@ -109,6 +109,18 @@ impl UWideStringHandle {
         Self::NONE
     }
 
+    /// Allocates a new empty `UWideString` record.
+    #[inline]
+    pub fn new() -> Self {
+        Self::from_ptr(EeUWideStringObj::new().rec)
+    }
+
+    /// Allocates a new `UWideString` record initialized with `bytes`.
+    #[inline]
+    pub fn from_bytes(bytes: &[u8]) -> Self {
+        Self::from_ptr(EeUWideStringObj::from_bytes(bytes).rec)
+    }
+
     /// Builds a temporary [`EeUWideStringObj`] view (same pointer, no ownership change).
     #[inline]
     pub fn as_obj(self) -> EeUWideStringObj {
@@ -127,6 +139,12 @@ impl UWideStringHandle {
         self.as_obj().bytes().to_vec()
     }
 
+    /// `GetString()` pointer (C string, NULL for an unallocated handle).
+    #[inline]
+    pub fn string(self) -> *const core::ffi::c_char {
+        self.as_obj().string()
+    }
+
     /// Runs `f` with a shared reference to the underlying record, if non-null.
     #[inline]
     pub fn with_record<R>(self, f: impl FnOnce(&EeUWideString) -> R) -> Option<R> {
@@ -139,10 +157,28 @@ impl UWideStringHandle {
         self.as_obj().as_record_mut().map(f)
     }
 
+    /// Deep-copies the underlying `UWideString` record.
+    #[inline]
+    pub fn clone_handle(&self) -> Self {
+        Self::from_ptr(self.as_obj().clone_handle().rec)
+    }
+
+    /// Clears the underlying `UWideString` contents without freeing the record.
+    #[inline]
+    pub fn clear(&mut self) {
+        self.as_obj().clear();
+    }
+
     /// `operator=(const UWideString&)`.
     #[inline]
     pub fn assign(&mut self, src: &Self) {
         self.as_obj().assign(&src.as_obj());
+    }
+
+    /// Assigns from an [`EeUWideStringObj`] handle.
+    #[inline]
+    pub fn assign_obj(&mut self, src: &EeUWideStringObj) {
+        self.as_obj().assign(src);
     }
 
     /// Assigns a Rust `&str` if the handle is non-null.

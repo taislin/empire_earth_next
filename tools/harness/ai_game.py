@@ -59,7 +59,7 @@ OPTIONS=28                # in-game options (EE_SCREENS_MG_DISPLAY_OPTIONS on ma
 
 
 def parse_state(text):
-    out=dict(form=None,command=None,pid=None,stack=[],controls={},screens={},combos={},checks={},iced={},editor_tab=None,editor_trigger_sub=None,iced_editor_tab=None,iced_trigger_sub=None)
+    out=dict(form=None,command=None,pid=None,stack=[],controls={},screens={},combos={},checks={},iced={},iced_top_form=None,editor_tab=None,editor_trigger_sub=None,editor_players_page=None,editor_ui_hidden=None,iced_editor_tab=None,iced_trigger_sub=None,iced_players_page=None,iced_ui_hidden=None)
     for line in text.splitlines():
         part=line.split(' ')
         try:
@@ -67,10 +67,15 @@ def parse_state(text):
             elif part[0]=='command':out['command']=int(part[1])
             elif part[0]=='pid':out['pid']=int(part[1])
             elif part[0]=='stack':out['stack']=[int(v) for v in part[1:]]
+            elif part[0]=='iced_top_form' and len(part)>=2:out['iced_top_form']=int(part[1])
             elif part[0]=='editor' and len(part)>=5 and part[1]=='tab' and part[3]=='trigger_sub':
                 out['editor_tab']=int(part[2]);out['editor_trigger_sub']=int(part[4])
+                if len(part)>=9 and part[5]=='players_page' and part[7]=='ui_hidden':
+                    out['editor_players_page']=int(part[6]);out['editor_ui_hidden']=int(part[8])
             elif part[0]=='iced_editor_tab' and len(part)>=4 and part[2]=='iced_trigger_sub':
                 out['iced_editor_tab']=int(part[1]);out['iced_trigger_sub']=int(part[3])
+                if len(part)>=8 and part[4]=='iced_players_page' and part[6]=='iced_ui_hidden':
+                    out['iced_players_page']=int(part[5]);out['iced_ui_hidden']=int(part[7])
             elif part[0]=='control':
                 out['controls'][int(part[1])]=part[3]
                 if len(part)>=6 and part[4]=='screen':out['screens'][int(part[1])]=int(part[5],16)   # EEScreenEvent's code

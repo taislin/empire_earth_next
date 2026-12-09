@@ -666,6 +666,12 @@ impl EeWonStaging {
         drop(game);
     }
 
+    /// This player entered the game's staging room (hosted it, or the join completed); false while a join still
+    /// runs (its password, its connect) and after leaving.
+    pub fn in_staging(&self) -> bool {
+        self.in_staging.load(Ordering::Relaxed)
+    }
+
     /// Leaves or dissolves the current game, confirming if asked; false only when the player cancels.
     pub fn leave_game(&self, confirm: bool) -> bool {
         if self.game().is_null() {

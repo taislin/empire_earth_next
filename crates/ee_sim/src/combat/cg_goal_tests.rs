@@ -18,24 +18,20 @@ struct Mock {
 impl CgHost for Mock {
     fn cg(&mut self, op: i32, _unit: u64, a: u64, b: i64, c: i64, f: &mut [f32; 4]) -> i64 {
         self.log.push((op, a, b, c));
-        match op {
-            EE_UNITS_CG_GROUND_TARGET => {
-                // SAFETY: the body's point
-                unsafe { *(b as usize as *mut [f32; 3]) = [2.5, -0.5, 0.0] };
-            }
-            EE_UNITS_CG_LOCATION => {
-                // SAFETY: the body's matrix: the identity (facing +y)
-                let m = unsafe { &mut *(b as usize as *mut [f32; 16]) };
-                *m = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
-            }
-            EE_UNITS_CG_SET_TRANSFORMATION => {
-                // SAFETY: the body's transformation
-                self.turned.push(unsafe { *(b as usize as *const GeTransformation) });
-            }
-            EE_UNITS_CG_LINE_OF_SIGHT => f[0] = 6.0,
-            _ => {}
+        if op == EE_UNITS_CG_LINE_OF_SIGHT {
+            f[0] = 6.0;
         }
         self.by_object.get(&(op, a)).or_else(|| self.by_op.get(&op)).copied().unwrap_or(0)
+    }
+    fn location(&mut self, _unit: u64) -> [[f32; 4]; 4] {
+        // the identity (facing +y)
+        [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
+    }
+    fn set_transformation(&mut self, _unit: u64, m: &GeTransformation) {
+        self.turned.push(*m);
+    }
+    fn ground_target(&mut self, _goal: u64) -> [f32; 3] {
+        [2.5, -0.5, 0.0]
     }
     fn fill_condition(
         &mut self,
@@ -140,7 +136,7 @@ fn heal_location_faces_yaw_zero() {
 fn can_reach_tile_floors_the_ground_target() {
     let mut m = Mock::default();
     reads(&mut m, EE_COMBAT_GOAL_ATTACK_GROUND).read_code(EE_COMBAT_READ_CAN_REACH_TILE);
-    assert_eq!(m.log[1], (EE_UNITS_CG_CAN_REACH_TILE, 0, 2, -1));
+    assert_eq!(m.log[0], (EE_UNITS_CG_CAN_REACH_TILE, 0, 2, -1));
 }
 
 #[test]

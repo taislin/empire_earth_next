@@ -1079,7 +1079,8 @@ pub mod game {
                 EE_UNITS_CU_FANATICISM_PERIOD | EE_UNITS_CU_FANATICISM_PARAM => {
                     let fields = host(EE_UNITS_CU_FANATICISM_FIELDS, 0) as usize;
                     let e =
-                        *crate::world::view::Record::<ee_data::tables::EeDataGraphicEffectFields>::at_offset(fields, 0)
+                        // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
+                        *unsafe { crate::world::view::Record::<ee_data::tables::EeDataGraphicEffectFields>::at_offset(fields, 0) }
                             .get();
                     if op == EE_UNITS_CU_FANATICISM_PERIOD {
                         return e.mIntParam1 as i64;
@@ -1103,10 +1104,12 @@ pub mod game {
                 }
                 _ => {}
             }
-            if let Some(v) = crate::units::cu_fwd_view::cu_fwd(op, unit, a, b, c, f) {
+            // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
+            if let Some(v) = unsafe { crate::units::cu_fwd_view::cu_fwd(op, unit, a, b, c, f) } {
                 return v;
             }
-            if let Some(v) = crate::units::cu_view::cu_view(op, unit, a, b, c, f) {
+            // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
+            if let Some(v) = unsafe { crate::units::cu_view::cu_view(op, unit, a, b, c, f) } {
                 return v;
             }
             (crate::host::game().ee_units_cu_host)(op, unit, a, b, c, Some(f))

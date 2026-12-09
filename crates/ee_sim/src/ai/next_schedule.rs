@@ -88,9 +88,6 @@ pub fn ee_ai_update() {
 }
 
 /// The save's part (EEPWorldHelper: `EE_UNITS_WORLD_AI_SCHEDULE`): the next player and time -> the player count.
-///
-/// # Safety
-/// `next_player` and `next_time` are writable.
 pub fn ee_ai_schedule_get(next_player: &mut i64, next_time: &mut i64) -> i64 {
     let s = schedule();
     *next_player = s.next_player as i64;

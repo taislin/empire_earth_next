@@ -11,7 +11,7 @@
 use std::ffi::c_void;
 
 use ee_base::math::types::{Ge3DLine, Ge3DPoint, GeTransformation};
-use ee_sim::world::{UnitView, WorldRead};
+use ee_sim::world::UnitView;
 
 use crate::gfx::effect_manager::EeGfxEffectEntry;
 use crate::gfx::effect_obj::{self as obj, world, EffectPtr};
@@ -79,28 +79,18 @@ struct ComplexReads {
 }
 
 fn read(unit: u64) -> Reads {
-    let (unit_id, complex_physical) = effect_reads::with_units(|units| {
-        let id = effect_reads::resolve_unit_id_in(units, unit);
-        let cx_phys = id
-            .and_then(|id| units.get(id))
-            .and_then(|u| u.unit.mComplexUnit)
-            .and_then(|cx_id| effect_reads::physical_in(units, cx_id));
-        (id, cx_phys)
-    });
-    // SAFETY: an entry's unit is live; the world is held by the effects' callers
-    {
-        let t = WorldRead::begin();
-        let u = match unit_id {
-            Some(id) => UnitView::of_id(&t, id),
-            None => UnitView::of(&t, unit),
-        }
-        .expect("an entry's unit");
-        let class = &u.class().expect("a unit's class").unit_class().fields;
+    ee_sim::world::game_hooks::with_world(|world| {
+        let u = UnitView::from_world_handle(world, unit).expect("an entry's unit");
+        let class = &u.class_in(world).expect("a unit's class").unit_class().fields;
         let over_walls = u.stats().is_some_and(|s| s.upgrade().fields.mCanFireOverWalls);
-        let complex = u.complex_unit().map(|c| {
+        let complex = u.complex_unit_in(world).map(|c| {
             let cf = c.complex_fields();
+            let physical = c
+                .unit_id()
+                .and_then(|cx_id| effect_reads::physical_in(world.units(), cx_id))
+                .unwrap_or_else(|| effect_reads::physical(&c));
             ComplexReads {
-                physical: complex_physical.unwrap_or_else(|| effect_reads::physical(&c)),
+                physical,
                 animation: effect_reads::animation(&c),
                 weapon_tag_point: cf.mWeaponTagPoint,
                 moving: cf.mVelocity != 0.0,
@@ -114,10 +104,10 @@ fn read(unit: u64) -> Reads {
             unit_type: class.mUnitType as u64,
             shoots_high: class.mShootsHigh,
             over_walls,
-            color: u.player().map_or([0.0; 3], |p| p.color()),
+            color: u.player_in(world).map_or([0.0; 3], |p| p.color()),
             complex,
         }
-    }
+    })
 }
 
 fn graphic(unit: u64) -> Gobj {

@@ -79,11 +79,9 @@ regex as `tools/port/unsafe_census.py`, so totals match `extern_c_fn` 1-to-1).
 | File | Function | Note |
 | --- | --- | --- |
 | `ee_game/src/screens/ae_direct.rs` | `run` | former C++ screen / UI callback seam (slated for iced Phase 3) |
-| `ee_game/src/screens/area_effect_running.rs` | `buf_io` | former C++ screen / UI callback seam (slated for iced Phase 3) |
 | `ee_game/src/screens/civ_direct2.rs` | `cb_answer_write` | former C++ screen / UI callback seam (slated for iced Phase 3) |
 | `ee_game/src/screens/civ_direct2.rs` | `cb_answer_delete` | former C++ screen / UI callback seam (slated for iced Phase 3) |
 | `ee_game/src/screens/civ_direct2.rs` | `cb_answer_accept` | former C++ screen / UI callback seam (slated for iced Phase 3) |
-| `ee_game/src/screens/civ_whole_ffi.rs` | `aes_io_call` | former C++ screen / UI callback seam (slated for iced Phase 3) |
 | `ee_game/src/screens/editor_selt_direct.rs` | `main` | `PlatThreadMain` callback (wrapped by Rust `PlatThreadCreate`) |
 | `ee_game/src/screens/editor_setlb_direct.rs` | `terrain_line_make` | former C++ screen / UI callback seam (slated for iced Phase 3) |
 | `ee_game/src/screens/editor_setlb_direct.rs` | `terrain_line_clone` | former C++ screen / UI callback seam (slated for iced Phase 3) |

@@ -33,6 +33,21 @@ pub struct Target<'a> {
     pub logical: (u32, u32),
 }
 
+impl Target<'_> {
+    /// The physical pixels per logical one. GX computes `render_scale` from the height
+    /// (`modes::render_scale(mode_height)`), so `physical.1 / logical.1` is the exact factor (`physical.0` can be
+    /// truncated by < 1 px when `logical.0 * scale` is not whole, e.g. 1024 * 4/3 = 1365.33 -> 1365).
+    pub fn scale(&self) -> f32 {
+        if self.logical.1 > 0 {
+            self.physical.1 as f32 / self.logical.1 as f32
+        } else if self.logical.0 > 0 {
+            self.physical.0 as f32 / self.logical.0 as f32
+        } else {
+            1.0
+        }
+    }
+}
+
 /// What is under the bottom layer when it is drawn.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Backdrop {
@@ -330,26 +345,15 @@ impl<M, K: Copy + PartialEq> Overlay<M, K> {
             }
         }
         let logical = Size::new(target.logical.0 as f32, target.logical.1 as f32);
-        // GX computes `render_scale` from height (`modes::render_scale(mode_height)`), so `physical.1 / logical.1`
-        // is the exact scale factor (whereas `physical.0` can be truncated by < 1px when `logical.0 * scale` is
-        // non-integer, e.g. 1024 * 4/3 = 1365.33 -> 1365, which would otherwise drift Y by up to 0.25px).
-        let scale = if target.logical.1 > 0 {
-            target.physical.1 as f32 / target.logical.1 as f32
-        } else if target.logical.0 > 0 {
-            target.physical.0 as f32 / target.logical.0 as f32
-        } else {
-            1.0
-        };
-        let layers = crate::with_render_scale(scale, || layers(logical));
+        let scale = target.scale();
+        let layers = layers(logical);
         self.held.retain(|(k, _, _)| layers.iter().any(|l| l.key == *k));
         let viewport =
             iced_graphics::Viewport::with_physical_size(Size::new(target.physical.0, target.physical.1), scale);
-        crate::with_render_scale(scale, || {
-            self.session.run(&mut gpu.renderer, logical, pointer, layers, clipboard, |renderer, index| {
-                // the bottom layer over the backdrop, each later one over what is drawn
-                let clear = if index == 0 { backdrop.clear_color() } else { None };
-                renderer.present(clear, target.format, target.view, &viewport);
-            })
+        self.session.run(&mut gpu.renderer, logical, pointer, layers, clipboard, |renderer, index| {
+            // the bottom layer over the backdrop, each later one over what is drawn
+            let clear = if index == 0 { backdrop.clear_color() } else { None };
+            renderer.present(clear, target.format, target.view, &viewport);
         })
     }
 }

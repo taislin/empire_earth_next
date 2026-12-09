@@ -494,13 +494,13 @@ pub fn engine_ids() -> Vec<String> {
 /// A unit class's value in a sample: the cost of the player's tech node of the class's technology, every resource.
 pub fn unit_value(player: u64, technology: i32, unit_type: u32) -> i32 {
     let tree = crate::tech_tree::objects::player_tree(player as usize);
-    let node = if tree != 0 { crate::tech_tree::objects::get(tree, technology) } else { 0 };
+    let node = if tree != 0 { crate::tech_tree::objects::get(tree, technology) } else { None };
     let mut value: i32 = 0;
-    if node != 0 && !crate::tech_tree::objects::node_data(node).is_null() {
+    if let Some(node) = node.filter(|&n| crate::tech_tree::objects::has_data(n)) {
         for r in 2..=6 {
             // kResourceFood .. kResourceIron
             value = value.wrapping_add(crate::tech_tree::objects::ee_gamecpp_tech_obj_cost(
-                node as *mut std::ffi::c_void,
+                node,
                 r as i32,
                 unit_type as i32,
                 1.0,

@@ -785,18 +785,20 @@ pub fn prefixed_at(file: &[u8], name: &[u8], prefix: &[u8]) -> Vec<u8> {
 
 /// `ListEffectSound`: a play-sound or dialogue effect's sound (.wav or .mp3, optionally prefixed) into the list
 /// unless archived or listed; false with its name as the error when the sound is missing.
-fn list_effect_sound(effect: P, files: P, error: &mut Vec<u8>, prefixed: bool) -> bool {
+fn list_effect_sound(effect: ee_sim::ids::ScenarioElementId, files: P, error: &mut Vec<u8>, prefixed: bool) -> bool {
     use ee_sim::scenario::ids::{
         EE_SCENARIO_SM_EFFECT_MEDIA, EE_SCENARIO_SM_MEDIA_ACTION_PLAY_SOUND, EE_SCENARIO_SM_MEDIA_ACTION_SEND_DIALOGUE,
     };
-    let e: &ee_sim::scenario::elements::EESMEffect = crate::gamecpp::records::at_head_mut(effect, 0);
-    let action = e.mFields.mMediaAction as i32;
-    if e.mFields.mType as i32 != EE_SCENARIO_SM_EFFECT_MEDIA
+    let Some((ty, action, sound)) = ee_sim::scenario::store::with_effect(effect, |e| {
+        (e.mFields.mType as i32, e.mFields.mMediaAction as i32, e.mFileName.bytes_vec())
+    }) else {
+        return true;
+    };
+    if ty != EE_SCENARIO_SM_EFFECT_MEDIA
         || (action != EE_SCENARIO_SM_MEDIA_ACTION_PLAY_SOUND && action != EE_SCENARIO_SM_MEDIA_ACTION_SEND_DIALOGUE)
     {
         return true;
     }
-    let sound = e.mFileName.bytes().to_vec();
     if sound.is_empty() {
         return true;
     }
@@ -833,7 +835,6 @@ fn list_effect_sounds(file: &[u8], files: P, error: P, prefixed: bool) -> bool {
                 ee_sim::scenario::lists::EE_SCENARIO_LIST_EFFECTS,
             );
             for effect in effects {
-                let effect = effect as P;
                 if !list_effect_sound(effect, files, &mut missing, prefixed) {
                     result = false;
                     wide_append(error, &missing);

@@ -19,17 +19,14 @@ use crate::dx7::rastobj::{
 };
 use crate::ge::cppobj;
 use crate::ge::modobj::{
-    ee_ge_mod_compute_bounding_volumes, ee_ge_mod_dereference, ee_ge_mod_get, ee_ge_mod_prepare_transforms,
-    ee_ge_mod_ptr, ee_ge_mod_set_current_frame, ee_ge_mod_set_graphics_scale, ee_ge_mod_set_texture,
-    ee_ge_mod_set_transform, EeGeModPtr, EeGeModVal, EeGeModXf, EeGeModel,
+    ee_ge_mod_compute_bounding_volumes, ee_ge_mod_dereference, ee_ge_mod_get, ee_ge_mod_ptr, ee_ge_mod_set_texture,
+    EeGeModPtr, EeGeModVal, EeGeModel,
 };
 use crate::ge::rastobj::{
     ee_ge_rast_color, ee_ge_rast_get, ee_ge_rast_screen, ee_ge_rast_screen_set, EeGeRastColor, EeGeRastScreen,
     EeGeRastState, EeGeRastVal, EeGeRasterizer,
 };
-use crate::ge::smallobj::{
-    ee_ge_mat_color, ee_ge_mat_get, ee_ge_mat_set, ee_ge_mat_set_opacity, ee_ge_mat_set_texture, EeGeMat, EeGeMatField,
-};
+use crate::ge::smallobj::{ee_ge_mat_get, ee_ge_mat_set, ee_ge_mat_set_texture, EeGeMat, EeGeMatField};
 use crate::ge::texobj_tex::{
     ee_ge_tex_dereference, ee_ge_tex_frame_texture, ee_ge_tex_get, ee_ge_tex_set_frame, ee_ge_tex_set_stage,
     EeGeTexStageField, EeGeTexVal, EeGeTexture,
@@ -39,6 +36,7 @@ use crate::gfx::beam::{self, EeGfxBeamVertex};
 use crate::gfx::effects::{EeGfxColor, EeGfxTexCoord};
 use crate::gfx::raster::{EeGfxFogAttributes, EeGfxModel};
 use crate::gfx::tags::{CppModels, EeGfxGraphicTags};
+use crate::renderer::model_store::ModelDrawState;
 
 fn model(m: EeGfxModel) -> *mut EeGeModel {
     // SAFETY: a live GEModel (the drawers')
@@ -83,9 +81,11 @@ fn internal0(m: EeGfxModel) -> GeTransformation {
     unsafe { *ptr(m, EeGeModPtr::InternalTransforms).cast::<GeTransformation>() }
 }
 
-fn set_transform(m: EeGfxModel, which: EeGeModXf, frame: u32, t: &GeTransformation) {
-    // SAFETY: a live model
-    unsafe { ee_ge_mod_set_transform(model(m), which, frame, t) }
+/// `f` on the draw state a setter on `m` writes (its root's, at `m`'s sub-model path: R4.5b step 1, the draws'
+/// per-frame state as a `ModelDrawState` instead of the model's own fields).
+fn edit_draw<R>(m: EeGfxModel, f: impl FnOnce(&mut ModelDrawState, &[u32]) -> R) -> R {
+    // SAFETY: a live model and its parents (the drawers')
+    unsafe { EeGeModel::with_root_draw(model(m), f) }
 }
 
 /// The vertex array's size (`GetSize()`).
@@ -118,48 +118,35 @@ pub(crate) fn set_vertex_point(m: EeGfxModel, index: u32, p: &Ge3DPoint) {
 }
 
 pub(crate) fn opacity(m: EeGfxModel, opacity: f32) {
-    // SAFETY: a live model
-    unsafe { (*model(m)).set_opacity(opacity) }
+    edit_draw(m, |d, path| d.set_opacity(path, opacity));
 }
 
 pub(crate) fn transform(m: EeGfxModel, t: &GeTransformation) {
-    set_transform(m, EeGeModXf::Post, 0, t);
+    edit_draw(m, |d, path| d.set_post(path, t.m));
 }
 
 pub(crate) fn pre_transform(m: EeGfxModel, t: &GeTransformation) {
-    set_transform(m, EeGeModXf::Pre, 0, t);
+    edit_draw(m, |d, path| d.set_pre(path, t.m));
 }
 
 /// The post-model transformation `t` scaled by (x, y, z) (`GETransformation::Scale`).
 pub(crate) fn transform_scaled(m: EeGfxModel, t: &GeTransformation, x: f32, y: f32, z: f32) {
     let mut scaled = *t;
     scaled.scale(x, y, z);
-    set_transform(m, EeGeModXf::Post, 0, &scaled);
+    edit_draw(m, |d, path| d.set_post(path, scaled.m));
 }
 
 pub(crate) fn scale(m: EeGfxModel, scale: f32) {
-    // SAFETY: a live model
-    unsafe { ee_ge_mod_set_graphics_scale(model(m), scale) }
-}
-
-pub(crate) fn prepare(m: EeGfxModel) {
-    // SAFETY: a live model
-    unsafe { ee_ge_mod_prepare_transforms(model(m)) }
+    edit_draw(m, |d, path| d.set_scale(path, scale));
 }
 
 pub(crate) fn frame(m: EeGfxModel, frame: u32) {
-    // SAFETY: a live model
-    unsafe { ee_ge_mod_set_current_frame(model(m), frame as u32) }
+    edit_draw(m, |d, path| d.set_frame(path, frame));
 }
 
 /// `SetGraphicsNextFrame(next)`, then `SetFractionalFramePosition(fraction)`.
 pub(crate) fn tween(m: EeGfxModel, next: u32, fraction: f32) {
-    // SAFETY: a live model
-    unsafe {
-        let model = &mut *model(m);
-        model.set_next_frame(next);
-        model.set_fractional(fraction);
-    }
+    edit_draw(m, |d, path| d.set_tween(path, next, fraction));
 }
 
 pub(crate) fn bounds(m: EeGfxModel) {
@@ -200,16 +187,14 @@ pub(crate) fn own_texture(m: EeGfxModel, t: EeGfxModel, screen: u32) {
     unsafe { ee_ge_mod_set_texture(model(m), t, screen as u32) }
 }
 
-/// `GetMaterial(0)->SetColor(color)`.
+/// `GetMaterial(0)->SetColor(color)` (in the draw state: R4.5b step 2).
 pub(crate) fn color(m: EeGfxModel, c: EeGfxColor) {
-    // SAFETY: the material's colour (three floats)
-    unsafe { *ee_ge_mat_color(material(m, 0)).cast::<[f32; 3]>() = [c.red, c.green, c.blue] }
+    edit_draw(m, |d, path| d.set_material_color(path, 0, [c.red, c.green, c.blue]));
 }
 
-/// `GetMaterial(0)->SetOpacity(opacity)`.
+/// `GetMaterial(0)->SetOpacity(opacity)` (in the draw state).
 pub(crate) fn material_opacity(m: EeGfxModel, opacity: f32) {
-    // SAFETY: a live material
-    unsafe { ee_ge_mat_set_opacity(&mut *material(m, 0), opacity) }
+    edit_draw(m, |d, path| d.set_material_opacity(path, 0, opacity));
 }
 
 /// Material 0's ranges: polygons from 0 (LOD 0), vertices from 0.
@@ -300,8 +285,8 @@ pub(crate) fn shift_v(m: EeGfxModel, delta: f32) {
     scroll(m, 1, delta, None);
 }
 
-/// The tracer beam's vertices and its sub-models' internal ys before the stretch.
-static KEPT_BEAM: Mutex<(Vec<EeGfxBeamVertex>, Vec<f32>)> = Mutex::new((Vec::new(), Vec::new()));
+/// The tracer beam's vertices before the stretch.
+static KEPT_BEAM: Mutex<Vec<EeGfxBeamVertex>> = Mutex::new(Vec::new());
 
 fn set_beam_vertices(a: *mut EeGeVertexArray, values: &[EeGfxBeamVertex]) {
     for (i, v) in values.iter().enumerate() {
@@ -310,59 +295,67 @@ fn set_beam_vertices(a: *mut EeGeVertexArray, values: &[EeGfxBeamVertex]) {
     }
 }
 
+/// The draw-state paths of `m`'s sub-models (`m`'s own path, then each sub-model's index).
+fn sub_paths(m: EeGfxModel) -> Vec<Vec<u32>> {
+    let own = edit_draw(m, |_, path| path.to_vec());
+    (0..val(m, EeGeModVal::SubModelCount) as u32)
+        .map(|j| {
+            let mut path = own.clone();
+            path.push(j);
+            path
+        })
+        .collect()
+}
+
 /// EEE3DTracerBeam::DrawPass6's stretch (0xfca9b): vertex array 0 kept and stretched (beam.rs), the sub-models'
-/// internal ys kept and stretched, the bounding volumes.
+/// frame-0 internal ys stretched in the draw state (the model's own transforms untouched), the bounding volumes.
 pub(crate) fn stretch(m: EeGfxModel, length: f32, width: f32, scroll: f32) {
     let a = vertices(m);
     let mut kept = KEPT_BEAM.lock().unwrap();
     // SAFETY: a live array
     let n = ee_ge_va_size(unsafe { &*a }, false);
-    kept.0 = (0..n)
+    *kept = (0..n)
         .map(|i| {
             let [x, y, z] = get(a, EeGeVaField::Point, i);
             let [u, v] = get(a, EeGeVaField::Uv, i);
             EeGfxBeamVertex { point: Ge3DPoint { x, y, z }, coord: EeGfxTexCoord { u, v } }
         })
         .collect();
-    let mut stretched = kept.0.clone();
+    let mut stretched = kept.clone();
     beam::stretch(&mut stretched, length, width, scroll);
     set_beam_vertices(a, &stretched);
-    kept.1.clear();
-    for j in 0..val(m, EeGeModVal::SubModelCount) as u32 {
-        let sub = sub_model(m, j);
-        let mut t = internal0(sub);
-        kept.1.push(t.y());
-        t.m[1][3] = beam::stretch_y(t.y(), length);
-        set_transform(sub, EeGeModXf::Internal, 0, &t);
-    }
     drop(kept);
+    for (j, path) in sub_paths(m).into_iter().enumerate() {
+        let mut t = internal0(sub_model(m, j as u32));
+        t.m[1][3] = beam::stretch_y(t.y(), length);
+        edit_draw(m, |d, _| d.set_internal_frame0(&path, Some(t.m)));
+    }
     bounds(m);
 }
 
-/// The stretch put back: the vertices, the sub-models' internal ys.
+/// The stretch put back: the vertices, the sub-models' internal transforms.
 pub(crate) fn unstretch(m: EeGfxModel) {
     let kept = KEPT_BEAM.lock().unwrap();
-    set_beam_vertices(vertices(m), &kept.0);
-    for j in 0..val(m, EeGeModVal::SubModelCount) as u32 {
-        let sub = sub_model(m, j);
-        let mut t = internal0(sub);
-        t.m[1][3] = kept.1[j as usize];
-        set_transform(sub, EeGeModXf::Internal, 0, &t);
+    set_beam_vertices(vertices(m), &kept);
+    drop(kept);
+    for path in sub_paths(m) {
+        edit_draw(m, |d, _| d.set_internal_frame0(&path, None));
     }
 }
 
 /// A gate side's sub-model 0 placed against its internal offset (EEROUnits::DrawUnitModel): its post-model
-/// transformation's position minus the internal one's times `scale`; the transformation set.
+/// transformation's position minus the internal one's times `scale`; the transformation set (in the draw state).
 pub(crate) fn sub_model_offset(m: EeGfxModel, scale: f32) -> GeTransformation {
     let sub = sub_model(m, 0);
-    // SAFETY: the sub-model's post transformation
-    let mut t = unsafe { *ptr(sub, EeGeModPtr::PostTransform).cast::<GeTransformation>() };
+    let path = sub_paths(m).swap_remove(0);
+    // (a model's post-model transformation is the identity until a draw sets one)
+    let mut t = edit_draw(m, |d, _| d.post(&path)).map_or(GeTransformation::IDENTITY, |m| GeTransformation { m });
     let i = internal0(sub);
     // (the C++'s `* -1.0f`: a negation, bit for bit)
     t.m[0][3] = -(i.x() * scale);
     t.m[1][3] = -(i.y() * scale);
     t.m[2][3] = -(i.z() * scale);
-    set_transform(sub, EeGeModXf::Post, 0, &t);
+    edit_draw(m, |d, _| d.set_post(&path, t.m));
     t
 }
 

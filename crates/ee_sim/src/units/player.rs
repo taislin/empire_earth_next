@@ -225,7 +225,8 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
         self.fields_mut(|fl| f(fl))
     }
     fn queued(&mut self) -> &mut EeUnitsQueued {
-        &mut crate::world::unit_arrays::mut_at::<EeUnitsPlayerFields>(self.fields as usize).mQueued
+        // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+        &mut unsafe { crate::world::unit_arrays::mut_at::<EeUnitsPlayerFields>(self.fields as usize) }.mQueued
     }
 
     pub(crate) fn node(&mut self, tech: i32) -> i64 {
@@ -360,10 +361,13 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
         }
         if result {
             let last = usize::try_from(n.required_statistic).map_or(0, |s| {
-                crate::world::view::Record::<crate::units::player_stats::EeUnitsPlayerStats>::at_offset(
-                    self.stats as usize,
-                    0,
-                )
+                // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
+                unsafe {
+                    crate::world::view::Record::<crate::units::player_stats::EeUnitsPlayerStats>::at_offset(
+                        self.stats as usize,
+                        0,
+                    )
+                }
                 .get()
                 .last(s)
             });
@@ -830,7 +834,8 @@ pub(crate) fn with_player_mut<R>(player: u64, f: impl FnOnce(&mut crate::world::
     if player == 0 {
         return None;
     }
-    Some(f(crate::world::unit_arrays::mut_at::<crate::world::player::Player>(player as usize)))
+    // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+    Some(f(unsafe { crate::world::unit_arrays::mut_at::<crate::world::player::Player>(player as usize) }))
 }
 
 /// `EEPlayerRefs(player)`: the player, the registered host, its records and its statistics' series (None before a
@@ -873,7 +878,7 @@ impl PlayerHost for FnHost {
         let (player, f, stats) = (self.player, self.f, self.stats);
         let direct = |op: i32, io: &mut EeUnitsPlayerIo| -> Option<i64> {
             // SAFETY: the C++ passes a live player and the operations' live objects, holding the world
-            if let Some(v) = crate::units::player_views::answer(player as u64, op, io) {
+            if let Some(v) = unsafe { crate::units::player_views::answer(player as u64, op, io) } {
                 return Some(v);
             }
             if let Some(v) = crate::units::player_upgrades::player(op, player as u64, io) {

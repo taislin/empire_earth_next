@@ -107,10 +107,9 @@ pub fn ee_combat_damage_table_rows() -> u32 {
     with(|t| t.rows() as u32, 0)
 }
 
-/// Row `row` of table `table` (`EE_COMBAT_DAMAGE_*`): `DAMAGE_COLUMNS` floats, valid until the next load or clear;
-/// NULL out of range.
-pub fn ee_combat_damage_table_row(table: u32, row: u32) -> *const f32 {
-    with(|t| t.row(table, row as usize).map_or(std::ptr::null(), |r| r.as_ptr()), std::ptr::null())
+/// Row `row` of table `table` (`EE_COMBAT_DAMAGE_*`): `DAMAGE_COLUMNS` floats, `None` out of range.
+pub fn damage_table_row(table: u32, row: u32) -> Option<[f32; DAMAGE_COLUMNS]> {
+    with(|t| t.row(table, row as usize).copied(), None)
 }
 
 /// `gDamageTable[row][column]` (the base table): 0 out of range or before a load.
@@ -157,12 +156,10 @@ mod tests {
         let n = load_damage_table(&rows, 0.01, 0.5, 2.0);
         assert_eq!(n, 3);
         assert_eq!(ee_combat_damage_table_rows(), 3);
-        let p = ee_combat_damage_table_row(EE_COMBAT_DAMAGE_SCALED2, 1);
-        assert!(!p.is_null());
-        let v = *crate::world::view::Record::<f32>::at_offset(p.wrapping_add(5) as usize, 0).get();
-        assert_eq!(v, 2.0 * (rows[1][5] as f32 * 0.01));
+        let row = damage_table_row(EE_COMBAT_DAMAGE_SCALED2, 1).expect("row in range");
+        assert_eq!(row[5], 2.0 * (rows[1][5] as f32 * 0.01));
         assert_eq!(ee_combat_damage_factor(2, 7), rows[2][7] as f32 * 0.01);
-        assert!(ee_combat_damage_table_row(0, 3).is_null());
+        assert!(damage_table_row(0, 3).is_none());
         ee_combat_damage_table_clear();
         assert_eq!(ee_combat_damage_table_rows(), 0);
         assert_eq!(ee_combat_damage_factor(2, 7), 0.0);

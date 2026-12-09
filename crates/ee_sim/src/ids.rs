@@ -246,6 +246,22 @@ define_generational_id! {
     AreaId;
     /// Generational key for an area/visual effect in the world's effect arena.
     EffectId;
+    /// Generational key for a tech tree (`EETechTree`) in the world's tech store.
+    TechTreeId;
+    /// Generational key for a tech tree node or epoch in the world's tech store.
+    TechNodeId;
+    /// Generational key for a tech tree node's data in the world's tech store.
+    TechDataId;
+    /// Generational key for a scenario element (`EESMTrigger`, `EESMCondition`, `EESMArea`, `EESMObject`, `EESMEffect`).
+    ScenarioElementId;
+    /// Generational key for a trigger's condition wrapper (`EeScenarioTConditionWrapper`).
+    ScenarioCondEntryId;
+    /// Generational key for a trigger's effect wrapper (`EeScenarioTEffectWrapper`).
+    ScenarioEffEntryId;
+    /// Generational key for a scenario dialog message (`EESMDialogMessage`).
+    ScenarioMessageId;
+    /// Generational key for a scenario manager (`ScenarioManager`) in `ScenarioStore`.
+    ScenarioManagerId;
 }
 
 macro_rules! define_opaque_handle {

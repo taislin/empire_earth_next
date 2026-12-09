@@ -3,7 +3,6 @@
 //! dropped messages, `ApplyPendingEffects`, `Prepare`'s and the destructor's media unload, `ReplaceUnit`; over the
 //! round host's operations (`EE_SCENARIO_ROUND_*`, each one C++ statement in `RoundOp`), in the C++'s order.
 
-use crate::scenario::fields::EeScenarioTriggerFields;
 use crate::scenario::ftol;
 use crate::scenario::round::*;
 
@@ -89,10 +88,6 @@ pub const EE_SCENARIO_ROUND_OBJECT_REPLACE: u32 = 75;
 /// The cinematic's end delay past its length (ms).
 const CINEMATIC_DELAY: i32 = 3000;
 
-fn trigger_fields<H: Round>(h: &mut H, t: i64) -> *mut EeScenarioTriggerFields {
-    core::ptr::with_exposed_provenance_mut(h.op(EE_SCENARIO_ROUND_TRIGGER_FIELDS, t, 0, 0.0) as usize)
-}
-
 /// `EESMDropMessages`: the dialog messages of a cinematic (`cinematic`) or the others dropped, the last first.
 fn drop_messages<H: Round>(h: &mut H, cinematic: bool) {
     let mut j = h.op(EE_SCENARIO_ROUND_MESSAGE_COUNT, 0, 0, 0.0) as i32 - 1;
@@ -117,12 +112,15 @@ pub fn end_cinematic<H: Round>(h: &mut H) {
     h.queue(|q| q.end_cinematic(shift));
     let triggers = h.op(EE_SCENARIO_ROUND_TRIGGER_COUNT, 0, 0, 0.0) as u32;
     for t in 0..triggers {
-        let f = crate::scenario::elements::of_handle::<crate::scenario::fields::EeScenarioTriggerFields>(
-            trigger_fields(h, t as i64) as usize,
-        );
-        if !f.mIsInCinematic && f.mConditionDuration > 0 {
-            f.mConditionStartTime =
-                f.mConditionStartTime.wrapping_add(ftol(elapsed) as u32).wrapping_add(CINEMATIC_DELAY as u32);
+        let raw = h.op(EE_SCENARIO_ROUND_TRIGGER_FIELDS, t as i64, 0, 0.0) as u64;
+        if let Some(tid) = crate::ids::ScenarioElementId::from_raw(raw) {
+            crate::scenario::store::with_trigger_mut(tid, |tr| {
+                let f = &mut tr.mFields;
+                if !f.mIsInCinematic && f.mConditionDuration > 0 {
+                    f.mConditionStartTime =
+                        f.mConditionStartTime.wrapping_add(ftol(elapsed) as u32).wrapping_add(CINEMATIC_DELAY as u32);
+                }
+            });
         }
     }
     h.op(EE_SCENARIO_ROUND_POST_HIDE, 0, 0, 0.0);

@@ -220,5 +220,6 @@ pub mod mouse_ffi;
 // imports the C++ scrolling label's members, timers and lines (UITLScrolling.cpp), absent from a test binary
 // imports the C++ text measuring (UITextLabel.cpp)
 
+pub use controls_table::font_scales_to_window;
 pub use layout::{Edge, Layout};
 pub use rect::{float_to_long, UiPoint, UiRect};

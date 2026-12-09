@@ -111,14 +111,87 @@ def region_diff(a, b, box, tolerance):
     return dict(box=[x0, y0, x1, y1], differing=diff, total=total, share=diff / total if total else 0.0, max_delta=worst)
 
 
-# Named per-shot region assertions: {shot: [(label, (x0, y0, x1, y1), max_share), ...]}.
-# `stone-volcano-later` crater: catches Effects-pass UV-scroll / static-entry regressions
-# (e.g. pale-grey crater fill) whose differing area is too small for whole-frame thresholds.
+def glow_mask(img, band=(0.05, 0.80), min_red=90, min_excess=30):
+    """The largest 8-connected patch of glowing red pixels (R >= min_red and R - max(G, B) >= min_excess) inside the
+    frame's vertical band (fractions of the height: the HUD's top bar and bottom panel kept out) -> its pixels
+    [(x, y), ...] (empty when none). Found from the picture itself, so the region follows the scene at any capture
+    size or aspect."""
+    w, h, rows = img
+    y0, y1 = int(h * band[0]), int(h * band[1])
+    glow = set()
+    for y in range(y0, y1):
+        row = rows[y]
+        for x in range(w):
+            r, g, b = row[3 * x], row[3 * x + 1], row[3 * x + 2]
+            if r >= min_red and r - max(g, b) >= min_excess:
+                glow.add((x, y))
+    best = []
+    while glow:
+        stack = [glow.pop()]
+        patch = []
+        while stack:
+            x, y = stack.pop()
+            patch.append((x, y))
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    n = (x + dx, y + dy)
+                    if n in glow:
+                        glow.remove(n)
+                        stack.append(n)
+        if len(patch) > len(best):
+            best = patch
+    return best
+
+
+def glow_diff(a, b, tolerance, min_area):
+    """The volcano crater's glow, located in A (the reference: glow_mask) and compared in B: the share of the patch's
+    pixels B draws off by more than `tolerance` in any channel. A patch smaller than `min_area` (a share of A's frame)
+    means the reference shows no crater glow: reported as not found (a failure, so the check never passes vacuously)."""
+    wa, ha, ra = a
+    wb, hb, rb = b
+    patch = glow_mask(a)
+    if (wa, ha) != (wb, hb) or len(patch) < min_area * wa * ha:
+        return dict(found=False, pixels=len(patch), size=[wa, ha], size_b=[wb, hb], differing=0, share=1.0,
+                    box=None, max_delta=0)
+    diff, worst = 0, 0
+    for x, y in patch:
+        i = 3 * x
+        pa, pb = ra[y], rb[y]
+        d = max(abs(pa[i] - pb[i]), abs(pa[i + 1] - pb[i + 1]), abs(pa[i + 2] - pb[i + 2]))
+        worst = max(worst, d)
+        diff += d > tolerance
+    xs, ys = [p[0] for p in patch], [p[1] for p in patch]
+    return dict(found=True, pixels=len(patch), size=[wa, ha], differing=diff, share=diff / len(patch),
+                box=[min(xs), min(ys), max(xs) + 1, max(ys) + 1], max_delta=worst)
+
+
+# Named per-shot region assertions: {shot: [(label, max_share, min_area), ...]}, each region located from the
+# reference picture (glow_mask), so they hold at any capture size (the Windows harness captures 1382x866, Linux
+# 1280x1024). `stone-volcano-later` crater: the lava glow (an additive red sprite in the crater, clipped by its rim)
+# that Effects-pass regressions lose (the pale grey crater of 0acc2ec91..b4df9ea1a and of 36b992b3f..d94d72fd4 on
+# Windows), whose area is too small for whole-frame thresholds.
 REGION_CHECKS = {
     'stone-volcano-later': [
-        ('crater', (385, 200, 505, 282), 0.005),
+        ('crater', 0.05, 0.001),
     ],
 }
+
+
+def region_failures_of(name, img_a, img_b, tolerance, stats):
+    """Runs the shot's REGION_CHECKS into stats['regions'] -> (printed notes, failure lines)."""
+    notes, failures = [], []
+    for label, max_share, min_area in REGION_CHECKS.get(name, ()):
+        rstat = glow_diff(img_a, img_b, tolerance, min_area)
+        rstat['max_share'] = max_share
+        rstat['passed'] = rstat['found'] and rstat['share'] <= max_share
+        stats.setdefault('regions', {})[label] = rstat
+        status = 'PASS' if rstat['passed'] else 'FAIL'
+        found = '' if rstat['found'] else ' not found in A'
+        notes.append(f'  {label} {rstat["share"]:.4%} ({status}{found}, max {max_share:.2%})')
+        if not rstat['passed']:
+            failures.append(f'{name} region {label} {rstat["box"]} ({rstat["pixels"]} px{found}): '
+                            f'{rstat["share"]:.4%} > {max_share:.2%} (max delta {rstat["max_delta"]})')
+    return notes, failures
 
 
 def compare_runs(run_a, run_b, out, tolerance):
@@ -144,19 +217,8 @@ def compare_runs(run_a, run_b, out, tolerance):
         mm = row_a.get('minimap') or row_b.get('minimap')
         if mm and 'box' in mm:
             stats['minimap'] = region_diff(img_a, img_b, mm['box'], tolerance)
-        region_notes = []
-        for label, rbox, max_share in REGION_CHECKS.get(name, ()):
-            rstat = region_diff(img_a, img_b, rbox, tolerance)
-            rstat['max_share'] = max_share
-            rstat['passed'] = rstat['share'] <= max_share
-            stats.setdefault('regions', {})[label] = rstat
-            status = 'PASS' if rstat['passed'] else 'FAIL'
-            region_notes.append(f'  {label} {rstat["share"]:.4%} ({status}, max {max_share:.2%})')
-            if not rstat['passed']:
-                region_failures.append(
-                    f'{name} region {label} {rstat["box"]}: {rstat["share"]:.4%} > {max_share:.2%} '
-                    f'(max delta {rstat["max_delta"]})'
-                )
+        region_notes, failures = region_failures_of(name, img_a, img_b, tolerance, stats)
+        region_failures += failures
         report['shots'][name] = stats
         box = ', '.join(map(str, stats['box'])) if stats['box'] else '-'
         steady = f'{"yes" if stats["steady_a"] else "NO"}/{"yes" if stats["steady_b"] else "NO"}'

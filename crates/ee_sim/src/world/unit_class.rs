@@ -174,20 +174,28 @@ impl UnitClass {
         std::ptr::with_exposed_provenance_mut(self.ai_script_name_rec)
     }
 
-    fn assign_ustring(slot: *mut EeUString, raw: &[u8]) -> String {
+    fn assign_owned_ustring(&mut self, is_name: bool, raw: &[u8]) {
         let len = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
-        crate::world::unit_arrays::mut_at::<EeUString>(slot as usize).assign_bytes(&raw[..len]);
-        String::from_utf8_lossy(&raw[..len]).into_owned()
+        let ptr = if is_name { self.name_ustring() } else { self.ai_script_name_ustring() };
+        // SAFETY: `self.name_rec` and `self.ai_script_name_rec` are allocated by `ee_ustring_new()` in
+        // `UnitClass::new()` and exclusively owned by `self` until `Drop`.
+        unsafe { &mut *ptr }.assign_bytes(&raw[..len]);
+        let text = String::from_utf8_lossy(&raw[..len]).into_owned();
+        if is_name {
+            self.name_text = text;
+        } else {
+            self.ai_script_name_text = text;
+        }
     }
 
     /// Sets `mName` and `name_text` from a NUL-terminated or fixed-length byte buffer.
     pub fn set_name_bytes(&mut self, raw: &[u8]) {
-        self.name_text = Self::assign_ustring(self.name_ustring(), raw);
+        self.assign_owned_ustring(true, raw);
     }
 
     /// Sets `mAIScriptName` and `ai_script_name_text` from a NUL-terminated or fixed-length byte buffer.
     pub fn set_ai_script_name_bytes(&mut self, raw: &[u8]) {
-        self.ai_script_name_text = Self::assign_ustring(self.ai_script_name_ustring(), raw);
+        self.assign_owned_ustring(false, raw);
     }
 
     /// Length of `mAIScriptName`.
@@ -280,6 +288,8 @@ impl Drop for UnitClass {
 #[derive(Default, Debug)]
 pub struct UnitClassTable {
     slots: Vec<Option<Box<UnitClass>>>,
+    /// O(1) reverse map from stable `Box<UnitClass>` handle (`u64`) to its registered [`ClassId`].
+    handle_to_id: std::collections::HashMap<u64, ClassId>,
     /// Newly allocated classes awaiting `register` during `CreateUnitClasses` (boxed for address stability).
     #[allow(clippy::vec_box)]
     pending: Vec<Box<UnitClass>>,
@@ -317,6 +327,7 @@ impl UnitClassTable {
         }
         if handle == 0 {
             if let Some(mut old) = self.slots[idx].take() {
+                self.handle_to_id.remove(&old.as_handle());
                 old.release_effects_and_links();
             }
             self.sync_mirror_slot(idx, 0);
@@ -327,8 +338,10 @@ impl UnitClassTable {
             cls.id = id;
             let addr = cls.as_handle() as usize;
             if let Some(mut old) = self.slots[idx].replace(cls) {
+                self.handle_to_id.remove(&old.as_handle());
                 old.release_effects_and_links();
             }
+            self.handle_to_id.insert(addr as u64, id);
             self.sync_mirror_slot(idx, addr);
         } else {
             // External/test handle not allocated via `alloc_pending`: update mirror only.
@@ -344,7 +357,10 @@ impl UnitClassTable {
         }
         cls.id = id;
         let handle = cls.as_handle();
-        self.slots[idx] = Some(cls);
+        if let Some(old) = self.slots[idx].replace(cls) {
+            self.handle_to_id.remove(&old.as_handle());
+        }
+        self.handle_to_id.insert(handle, id);
         self.sync_mirror();
         handle
     }
@@ -369,12 +385,10 @@ impl UnitClassTable {
         self.slots.get_mut(id.index()).and_then(|s| s.as_deref_mut())
     }
 
-    /// Looks up a class by its stable handle (`u64`).
+    /// Looks up a class by its stable handle (`u64`) in O(1).
     pub fn by_handle(&self, handle: u64) -> Option<&UnitClass> {
-        if handle == 0 {
-            return None;
-        }
-        self.slots.iter().filter_map(|s| s.as_deref()).find(|c| c.as_handle() == handle)
+        let id = self.id_of_handle(handle)?;
+        self.get(id)
     }
 
     /// Mutably looks up a class (registered or pending) by its stable handle (`u64`).
@@ -382,15 +396,18 @@ impl UnitClassTable {
         if handle == 0 {
             return None;
         }
-        if let Some(c) = self.slots.iter_mut().filter_map(|s| s.as_deref_mut()).find(|c| c.as_handle() == handle) {
-            return Some(c);
+        if let Some(id) = self.id_of_handle(handle) {
+            return self.get_mut(id);
         }
         self.pending.iter_mut().map(Box::as_mut).find(|c| c.as_handle() == handle)
     }
 
-    /// Looks up the [`ClassId`] of a registered class by its stable handle (`u64`).
+    /// Looks up the [`ClassId`] of a registered class by its stable handle (`u64`) in O(1).
     pub fn id_of_handle(&self, handle: u64) -> Option<ClassId> {
-        self.by_handle(handle).map(UnitClass::id)
+        if handle == 0 {
+            return None;
+        }
+        self.handle_to_id.get(&handle).copied()
     }
 
     /// Iterates over every occupied `(ClassId, &UnitClass)` slot in index order.
@@ -423,6 +440,7 @@ impl UnitClassTable {
             }
         }
         self.slots.clear();
+        self.handle_to_id.clear();
         for mut cls in self.pending.drain(..) {
             cls.release_effects_and_links();
         }

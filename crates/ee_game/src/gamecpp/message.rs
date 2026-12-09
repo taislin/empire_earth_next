@@ -468,10 +468,9 @@ impl ee_sim::tech::civ_file::CivFileHost for CivRequest {
                 r.value = (Ffi.civf_custom_civs() || Ffi.civf_scenario_game() || Ffi.civf_in_scenario_editor()) as i64
             }
             EE_TECH_CIVF_OP_STATE => {
-                r.text = wstr::obj(self.name).string();
+                r.text = wstr::bytes(self.name);
                 r.characters = wstr::len(self.name) as u32;
-                r.upgrades = self.upgrades.as_ptr();
-                r.count = self.upgrades.len();
+                r.upgrades = self.upgrades.clone();
             }
             EE_TECH_CIVF_OP_CAN_AFFORD_ALL => {
                 let civilization = ee_sim::units::player_objects::civilization_of(self.player as u64) as *mut c_void;
@@ -1250,7 +1249,7 @@ pub fn msg_disband(pl: P, u: P, factor: f32) {
     let class = ucf(unit_class(u));
     let (technology, unit_type) = (class.mTechnology, class.mUnitType);
     let tech = crate::tech_tree::objects::get(crate::tech_tree::objects::player_tree(pl), technology as i32);
-    md::refund_technology(pl, tech, unit_type as i32, factor);
+    md::refund_technology(pl, crate::tech_tree::objects::handle_of(tech), unit_type as i32, factor);
     let effect = crate::gamecpp::gameops_direct::gfx_effect_get(0, &[EFFECT_DISBAND], &[]) as usize;
     crate::gamecpp::gameops_direct::eff_unit(u, &[pa(effect), 0, 1, 0, 0], &[]);
     crate::gamecpp::gameops_direct::un_kill(u, &[0, 0, 0], &[]);
@@ -1261,7 +1260,10 @@ pub fn msg_delete_refund(u: P) {
     // u->GetPlayer()->GetTechTree()->Get(u->GetUnitClass()->GetTechnology())
     let owner = crate::gamecpp::gameops_direct::un_player(u, &[], &[]) as usize;
     let tree = crate::tech_tree::objects::player_tree(owner);
-    let tech = crate::tech_tree::objects::get(tree, ucf(unit_class(u)).mTechnology as i32);
+    let tech = crate::tech_tree::objects::handle_of(crate::tech_tree::objects::get(
+        tree,
+        ucf(unit_class(u)).mTechnology as i32,
+    ));
     if tech != 0 {
         // RefundTechnology(tech, 0x20, gWorldTable.GetFloatValue(kWorldDeleteRefundFactor))
         let factor = ee_data::tables::ee_data_world_entry(

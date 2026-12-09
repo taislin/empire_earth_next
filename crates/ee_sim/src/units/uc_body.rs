@@ -393,7 +393,8 @@ pub(crate) mod game {
     pub(crate) fn uc_host(stmt: i32, objs: [u64; 3], args: [i64; 2], f: &mut [f32; 4]) -> i64 {
         let [class, unit, a] = objs;
         let [b, c] = args;
-        match crate::units::uc_host_fwd::uc(stmt, class, unit, a, b, c, f) {
+        // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
+        match unsafe { crate::units::uc_host_fwd::uc(stmt, class, unit, a, b, c, f) } {
             Some(v) => v,
             None => (crate::host::game().ee_units_uc_host)(stmt, class, unit, a, b, c, Some(f)),
         }

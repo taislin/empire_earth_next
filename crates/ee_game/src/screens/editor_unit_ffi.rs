@@ -22,10 +22,8 @@ unsafe fn record(op: u32, p: [usize; 3], i: &[i32; 4], f: &mut [f32; 4]) -> Opti
     use ee_sim::world::view::{ClassView, WorldRead};
     // SAFETY: (every read) the live object's record, as the C++ statements read it
     unsafe {
-        let node = || {
-            &*((*ee_sim::tech::tree_objects::node(p[1] as usize)).mData
-                as *const ee_sim::tech::nodes::EeTechNodeDataFields)
-        };
+        // the node p1's data (a copy)
+        let node = || crate::tech_tree::objects::nd(crate::tech_tree::objects::live(p[1]));
         const GATE: u32 = ee_sim::unit_ids::EEUnitCategory::kUnitCategoryGate as u32;
         // `gUnitClassTable[k]` (None for an empty slot)
         let table = |k: i32| {
@@ -48,7 +46,7 @@ unsafe fn record(op: u32, p: [usize; 3], i: &[i32; 4], f: &mut [f32; 4]) -> Opti
             EE_SCREENS_SEUNX_PLAYER_ID => (*pl_rts(p[1])).mPlayerID as i32,
             // the node p1's unit class (the trees are Rust's)
             EE_SCREENS_SEUNX_NODE_UNIT_CLASS => {
-                crate::tech_tree::objects::ee_gamecpp_tech_obj_unit_class(p[1] as *mut c_void, 0) as i32
+                crate::tech_tree::objects::unit_class(crate::tech_tree::objects::live(p[1]), 0)
             }
             EE_SCREENS_SEUNX_CLASS_IS_GATE => ((*uc_fields(p[1])).mCategory == GATE) as i32,
             EE_SCREENS_SEUNX_UNIT_IS_GATE => ((*uc_fields(class_of(p[1]))).mCategory == GATE) as i32,
@@ -205,7 +203,7 @@ impl SeplHost for Host {
                         // player p1's GetTechTree()->Get(i0) into the out slot (the tree is Rust's)
                         if op == crate::screens::editor_seunx::EE_SCREENS_SEUNX_TREE_NODE {
                             use crate::tech_tree::objects::{get, player_tree};
-                            *(p[0] as *mut usize) = get(player_tree(p[1]), i[0] as i32);
+                            *(p[0] as *mut usize) = crate::tech_tree::objects::handle_of(get(player_tree(p[1]), i[0]));
                             return 0;
                         }
                         0

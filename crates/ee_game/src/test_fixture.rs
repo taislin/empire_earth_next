@@ -1155,11 +1155,10 @@ pub fn sim_direct(op: EeSimDriverSim, p: usize, a: &[i64; 6], _f: &[f32; 4]) -> 
                     return Some(0);
                 }
                 let list = &rec::cx(p).mAffectingAreaEffects;
-                if (a[0] as usize) >= list.mCount || list.mItems.is_null() {
+                let Some(&item) = list.items().get(a[0] as usize) else {
                     return Some(0);
-                }
-                // SAFETY: bounds checked above
-                let ae = { *list.mItems.add(a[0] as usize) } as *const ee_sim::world::heads::AreaEffectHead;
+                };
+                let ae = item as *const ee_sim::world::heads::AreaEffectHead;
                 if ae.is_null() {
                     return Some(0);
                 }
@@ -1209,14 +1208,14 @@ pub fn sim_direct(op: EeSimDriverSim, p: usize, a: &[i64; 6], _f: &[f32; 4]) -> 
                 if p == 0 {
                     0
                 } else {
-                    rec::cx(p).mAreaEffects.mCount as i64
+                    rec::cx(p).mAreaEffects.len() as i64
                 }
             }
             O::DmCxAffectingCount => {
                 if p == 0 {
                     0
                 } else {
-                    rec::cx(p).mAffectingAreaEffects.mCount as i64
+                    rec::cx(p).mAffectingAreaEffects.len() as i64
                 }
             }
             O::DmCalClass => {
@@ -1280,9 +1279,12 @@ pub fn sim_direct(op: EeSimDriverSim, p: usize, a: &[i64; 6], _f: &[f32; 4]) -> 
             O::DialogShowing => {
                 let sm = rec::g_fields().mScenarioManager as usize;
                 i64::from(
-                    gc::globals::get!(gScenarioSimDialogs) && sm != 0 && {
-                        (*(sm as *const ee_sim::scenario::manager::EeScenarioManagerFields)).mIsShowingDialog
-                    },
+                    gc::globals::get!(gScenarioSimDialogs)
+                        && ee_sim::ids::ScenarioManagerId::from_raw(sm as u64)
+                            .and_then(|mid| {
+                                ee_sim::scenario::store::with_manager(mid, |mgr| mgr.fields.mIsShowingDialog)
+                            })
+                            .unwrap_or(false),
                 )
             }
             O::DmCxWpCount => {
@@ -1383,11 +1385,10 @@ pub fn sim_direct_float(op: EeSimDriverSim, p: usize, a: &[i64; 6]) -> Option<f6
                     return Some(0.0);
                 }
                 let list = &rec::cx(p).mAreaEffects;
-                if (a[0] as usize) >= list.mCount || list.mItems.is_null() {
+                let Some(&item) = list.items().get(a[0] as usize) else {
                     return Some(0.0);
-                }
-                // SAFETY: bounds checked above
-                let ae = { *list.mItems.add(a[0] as usize) } as *const ee_sim::world::heads::AreaEffectHead;
+                };
+                let ae = item as *const ee_sim::world::heads::AreaEffectHead;
                 if ae.is_null() {
                     0.0
                 } else {
@@ -1400,11 +1401,10 @@ pub fn sim_direct_float(op: EeSimDriverSim, p: usize, a: &[i64; 6]) -> Option<f6
                     return Some(0.0);
                 }
                 let list = &rec::cx(p).mAreaEffects;
-                if (a[0] as usize) >= list.mCount || list.mItems.is_null() {
+                let Some(&item) = list.items().get(a[0] as usize) else {
                     return Some(0.0);
-                }
-                // SAFETY: bounds checked above
-                let ae = { *list.mItems.add(a[0] as usize) } as *const ee_sim::world::heads::AreaEffectHead;
+                };
+                let ae = item as *const ee_sim::world::heads::AreaEffectHead;
                 if ae.is_null() {
                     0.0
                 } else {
@@ -2670,14 +2670,13 @@ pub fn sed_direct_text(op: EeSimDriverSed, p: usize, a: i64, s: Option<&str>) ->
                     (*ee_sim::units::player_objects::names_of(p as u64)).mCivilizationFile.bytes_vec()
                 }
             }
-            O::SmMediaSection => {
-                if p == 0 {
-                    return Some(Vec::new());
-                }
-                let media = ee_sim::scenario::entry::manager_media(ptr(p));
-                // SAFETY: media is &SM->mMediaStrings
-                (*media.cast::<ee_sim::scenario::elements::EESMMediaStrings>()).section(a as usize).bytes().to_vec()
-            }
+            O::SmMediaSection => ee_sim::ids::ScenarioManagerId::from_raw(p as u64)
+                .and_then(|mid| {
+                    ee_sim::scenario::store::with_manager_mut(mid, |mgr| {
+                        mgr.media_strings.section(a as usize).bytes_vec()
+                    })
+                })
+                .unwrap_or_default(),
             // SAFETY: p is a live UWideString*
             O::WideText => {
                 if p == 0 {

@@ -549,8 +549,7 @@ fn simulator_password_and_add_friend_and_probes() {
     let af = screen(WonDialog::AddFriend(af_dlg));
     let mut ui = sim(&af);
     ui.find("Enter username...").expect("title");
-    ui.find("Username:").expect("the label");
-    ui.click("Add").expect("Add button");
+    ui.click("OK").expect("OK button");
     ui.click("Cancel").expect("Cancel button");
     assert_eq!(ui.into_messages().collect::<Vec<_>>(), vec![Message::AddFriendOk, Message::AddFriendCancel]);
     assert!(probe_keys(&af).contains(&"won_add_friend_input"));
@@ -784,10 +783,29 @@ fn pixels_800x600_golden_hashes() {
         let mut ui = sim(&s);
         check_golden(&mut ui, "won_dialog_lobby_options")
     };
+    let lobby_options_chat = {
+        let mut s = screen(WonDialog::LobbyOptions(sample_lobby_options()));
+        s.update(Message::OptionsSelectTab(OptionsTab::Chat));
+        let mut ui = sim(&s);
+        check_golden(&mut ui, "won_dialog_lobby_options_chat")
+    };
+    let lobby_options_friends = {
+        let mut s = screen(WonDialog::LobbyOptions(sample_lobby_options()));
+        s.update(Message::OptionsSelectTab(OptionsTab::Friends));
+        let mut ui = sim(&s);
+        check_golden(&mut ui, "won_dialog_lobby_options_friends")
+    };
     let lobby_file = {
         let s = screen(WonDialog::LobbyFile(sample_lobby_file()));
         let mut ui = sim(&s);
         check_golden(&mut ui, "won_dialog_lobby_file")
+    };
+    let add_friend = {
+        let mut dlg = AddFriendDialog::new();
+        dlg.username_input = "Augustus".into();
+        let s = screen(WonDialog::AddFriend(dlg));
+        let mut ui = sim(&s);
+        check_golden(&mut ui, "won_dialog_add_friend")
     };
 
     assert_ne!(direct_connect, connect_wait);
@@ -796,6 +814,45 @@ fn pixels_800x600_golden_hashes() {
     assert_ne!(connect_wait, lobby_options);
     assert_ne!(connect_wait, lobby_file);
     assert_ne!(lobby_options, lobby_file);
+    assert_ne!(lobby_options, lobby_options_chat);
+    assert_ne!(lobby_options, lobby_options_friends);
+    assert_ne!(lobby_options_chat, lobby_options_friends);
+    assert_ne!(add_friend, direct_connect);
+    assert_ne!(add_friend, lobby_file);
+}
+
+/// The lobby's message boxes and prompts the live LAN gate shows (the wrong password's message, the dissolve
+/// question) and their siblings: each its own golden, each unlike the others.
+#[test]
+fn pixels_message_boxes_and_prompts_golden_hashes() {
+    theme::load_test_fonts();
+    let shots = [
+        (
+            "won_dialog_error",
+            WonDialog::Error(ErrorScreen::new("Join Game Error", "The password you entered is not correct.", false)),
+        ),
+        (
+            "won_dialog_confirm",
+            WonDialog::Confirm(ConfirmDialog::yes_no("Leave Game", "Do you want to dissolve this game?")),
+        ),
+        ("won_dialog_status", WonDialog::Status(StatusDialog::new("Joining Game", "Connecting to the game...", true))),
+        ("won_dialog_password", WonDialog::Password(PasswordDialog::new("This game requires a password."))),
+        ("won_dialog_lan_name", WonDialog::LanName(LanNameDialog::new("lanhost"))),
+        ("won_dialog_lan_port", WonDialog::LanPort(LanPortDialog::new(8585, 33334))),
+    ];
+    let hashes: Vec<String> = shots
+        .into_iter()
+        .map(|(name, dialog)| {
+            let s = screen(dialog);
+            let mut ui = sim(&s);
+            check_golden(&mut ui, name)
+        })
+        .collect();
+    for (i, a) in hashes.iter().enumerate() {
+        for b in &hashes[i + 1..] {
+            assert_ne!(a, b, "two dialogs drew the same pixels");
+        }
+    }
 }
 
 #[test]

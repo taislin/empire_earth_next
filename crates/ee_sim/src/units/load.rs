@@ -960,7 +960,7 @@ pub fn body(op: i32, kind: u8, goal: u64, a: u64, b: u64, io: &mut EeUnitsGoalIo
                 Vec::new()
             } else {
                 // SAFETY: the C++'s list of `io.list_len` handles, live for the call
-                crate::world::unit_arrays::slice_at(io.list as usize, io.list_len).to_vec()
+                unsafe { crate::world::unit_arrays::slice_at(io.list as usize, io.list_len) }.to_vec()
             };
             create(goal, kind, a, &units, host);
         }

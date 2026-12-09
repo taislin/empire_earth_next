@@ -776,6 +776,21 @@ fn dialog_input(logic: isize, k: usize, member: isize) -> Option<isize> {
     Some(input_text(input))
 }
 
+/// Sets `L->mDialog[k]->InputText(member)` to `text` (`false` outside the game or if the control has no Rust box).
+pub(crate) fn set_dialog_input(target: crate::lanview::DialogInputTarget, text: &str) -> bool {
+    let Some(input) = dlg_call(
+        logic_dialog(target.logic, target.slot),
+        crate::lobbydlg::EeWonLobbyDlgCall::Slot,
+        target.member,
+        0,
+        0,
+    ) else {
+        return false;
+    };
+    let units: Vec<u32> = text.chars().map(u32::from).collect();
+    ee_won_gui::inputobj::game_set_text(input, &units)
+}
+
 /// The game's lobby dialog `d`'s Rust object (`None` outside the game, unregistered or not a lobby dialog).
 pub(crate) fn dialog_rust(d: isize) -> Option<crate::lobbydlg::LobbyDlgRef> {
     if LOGIC_DIALOGS_AT.load(std::sync::atomic::Ordering::Acquire) == 0 || d == 0 || !is_game() {

@@ -38,11 +38,14 @@ pub fn saved_games_verdict(status: i64) -> &'static str {
     }
 }
 
+/// A line of the conversion log, flushed at once (`fputs` then `fflush`): a conversion that crashes the game keeps the
+/// lines naming the file it was on.
 fn puts(log: P, text: &[u8]) {
-    let fp = super::records::at_head_mut::<EeFsSpec>(log, 0).stream;
-    if !fp.is_null() {
+    let fp = super::records::at_head_mut::<EeFsSpec>(log, 0).stream as P;
+    if fp != 0 {
         let bytes: Vec<u8> = text.iter().copied().filter(|&b| b != 0).collect();
-        super::fwrite_bytes(fp as P, &bytes);
+        super::fwrite_bytes(fp, &bytes);
+        super::fflush_stream(fp);
     }
 }
 
@@ -157,5 +160,23 @@ mod tests {
         assert!(!saved_games_wanted(b"UPDATED my game.ees"));
         assert_eq!(saved_games_verdict(0), "success!\n");
         assert_eq!(saved_games_verdict(-3), "failed!\n");
+    }
+
+    #[test]
+    fn a_log_line_is_on_disk_before_the_log_closes() {
+        // wave 8 (5bed16fcf) replaced fputs + fflush with an unflushed fwrite: the lines stayed in the stream's buffer
+        let dir = std::env::temp_dir().join(format!("ee_saved_games_log_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut spec = ee_base::fs::spec::TempSpec::new();
+        let mut directory = dir.to_string_lossy().into_owned().into_bytes();
+        directory.push(std::path::MAIN_SEPARATOR as u8);
+        spec.0.directory.assign_bytes(&directory);
+        spec.0.file.assign_bytes(b"conversion.log");
+        assert_eq!(spec.0.fopen(c"wb"), 0);
+        puts(core::ptr::from_mut(&mut spec.0) as P, b"Beginning conversion of file a\0b.ees\n");
+        let on_disk = std::fs::read(dir.join("conversion.log")).unwrap();
+        spec.0.close();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(on_disk, b"Beginning conversion of file ab.ees\n");
     }
 }

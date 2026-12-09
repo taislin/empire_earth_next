@@ -8,7 +8,8 @@ use iced_core::{Border, Color, Length, Size};
 use iced_widget::{container, text_input, Space, Stack};
 
 use super::theme::{self, DESIGN};
-use super::toolkit_text::{Align, ControlFont, FontCache, FontScale, TextLayout};
+use super::toolkit_text::{Align, FontCache, TextLayout};
+use super::ui_db::{ScreenFonts, UiDb};
 use crate::screens::chat::{
     ChatHost, EE_SCREENS_CH_ESCAPE, EE_SCREENS_CH_SEND, EE_SCREENS_CH_SEND_TYPE_ALL, EE_SCREENS_CH_SEND_TYPE_ALLIES,
     EE_SCREENS_CH_SEND_TYPE_CUSTOM, EE_SCREENS_CH_SEND_TYPE_ENEMIES, EE_SCREENS_GAME_CH_OBSERVER,
@@ -156,18 +157,24 @@ impl Snapshot {
 pub struct Assets {
     panel: PanelSkin,
     radio: ToggleSkin,
+    /// The controls' fonts (their `dbuicontrols` records).
+    fonts: ScreenFonts,
 }
 
 impl Assets {
     #[cfg(test)]
     pub(crate) fn synthetic() -> Assets {
-        Assets { panel: theme::synthetic_panel_skin(), radio: theme::synthetic_control_skins().radio }
+        Assets {
+            panel: theme::synthetic_panel_skin(),
+            radio: theme::synthetic_control_skins().radio,
+            fonts: fonts(&UiDb::repo()).expect("form 18's fonts"),
+        }
     }
 
-    pub fn load() -> Result<Assets, String> {
+    pub fn load(db: &UiDb) -> Result<Assets, String> {
         let panel = theme::load_panel_skin()?;
         let radio = theme::load_control_skins()?.radio;
-        Ok(Assets { panel, radio })
+        Ok(Assets { panel, radio, fonts: fonts(db)? })
     }
 }
 
@@ -179,10 +186,16 @@ pub struct ChatInputDialog {
     fonts: FontCache,
 }
 
-/// The dialog's fonts (`dbuicontrols.csv` form 18, scaled to the control): the title `tahoma_16_bold`, the radio
-/// buttons `tahoma_14`.
-const TITLE_FONT: ControlFont = ControlFont::tahoma(16, true, FontScale::Control);
-const RADIO_FONT: ControlFont = ControlFont::tahoma(14, false, FontScale::Control);
+/// The dialog's text controls (`dbuicontrols` form 18): the title (`chat_title`) and the four recipient radio
+/// buttons.
+const CTL_TITLE: u32 = 0;
+
+/// The fonts of the dialog's text controls, from their `dbuicontrols` records.
+fn fonts(db: &UiDb) -> Result<ScreenFonts, String> {
+    let mut controls = vec![CTL_TITLE];
+    controls.extend(Recipient::ALL.map(|r| r.control()));
+    db.screen_fonts(&[(FORM_CHAT_INPUT, &controls)])
+}
 
 /// A placed text as an element (nothing when there is no text).
 fn placed<'a, R: UiRenderer + 'static>(text: Option<ee_iced::PlacedText>) -> Element<'a, Message, R> {
@@ -203,6 +216,12 @@ pub(crate) fn edit_rect(size: Size) -> iced_core::Rectangle {
 }
 
 impl ChatInputDialog {
+    /// The scale the screen is drawn at (the frame's physical pixels per logical one): its text's drop shadow
+    /// depends on it.
+    pub fn set_render_scale(&mut self, scale: f32) {
+        self.fonts.set_render_scale(scale);
+    }
+
     pub fn new(assets: Assets, snapshot: Snapshot) -> Self {
         ChatInputDialog { assets, snapshot, fonts: FontCache::default() }
     }
@@ -252,8 +271,18 @@ impl ChatInputDialog {
 
         // Title label (`chat_title`, control 0: `tahoma_16_bold`, right-aligned)
         let tr = theme::scale_frac_rect(RECT_TITLE, size);
-        let tk = TextLayout { fonts: &self.fonts, window_height: size.height, designed_height: 600.0 };
-        let title = placed(tk.label(&self.snapshot.title, tr, TITLE_FONT, 0.0, Align::Right, false, Color::WHITE));
+        let fonts = &self.assets.fonts;
+        let designed_height = fonts.designed_height(FORM_CHAT_INPUT);
+        let tk = TextLayout { fonts: &self.fonts, window_height: size.height, designed_height };
+        let title = placed(tk.label(
+            &self.snapshot.title,
+            tr,
+            fonts.of(FORM_CHAT_INPUT, CTL_TITLE),
+            0.0,
+            Align::Right,
+            false,
+            Color::WHITE,
+        ));
         layers.push(theme::place(title, tr.x, tr.y, Length::Fixed(tr.width), Length::Fixed(tr.height)));
 
         // Chat edit box (`chat_text_edit_box`, control 1: solid black fill with silver border)
@@ -295,7 +324,8 @@ impl ChatInputDialog {
                 let rr = theme::scale_frac_rect(RECT_RADIOS[recipient.index()], size);
                 let checked = self.snapshot.recipient == recipient;
                 let label = self.snapshot.radio_labels[recipient.index()].clone();
-                let placed_label = tk.toggle(&label, rr, RADIO_FONT, 0.0, false, Color::WHITE);
+                let placed_label =
+                    tk.toggle(&label, rr, fonts.of(FORM_CHAT_INPUT, recipient.control()), 0.0, false, Color::WHITE);
                 let toggle = SkinnedToggle::new(radio_skin.clone(), recipient.key(), label, checked)
                     .placed_label(placed_label)
                     .on_press(Message::SelectRecipient(recipient));

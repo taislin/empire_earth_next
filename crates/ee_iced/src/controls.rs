@@ -94,6 +94,12 @@ impl SkinnedPanel {
         }
     }
 
+    /// Overrides the panel's interior fill colour (default is translucent black at `opacity`).
+    pub fn with_fill(mut self, color: Color) -> Self {
+        self.fill = color;
+        self
+    }
+
     /// Clips the panel fill, edges, and corners to `bounds` using the toolkit's `screens::frame` cropping rules
     /// (e.g. when a form's `EEGenericBack` extends past its `dbuiforms.csv` rectangle).
     pub fn clip_to(mut self, bounds: Rectangle) -> Self {
@@ -587,6 +593,7 @@ pub struct FlatButton<'a, M> {
     key: &'static str,
     label: String,
     placed: Option<PlacedText>,
+    border_width: f32,
     focused: bool,
     on_press: Option<M>,
     on_hover: Option<Box<dyn Fn(bool) -> M + 'a>>,
@@ -594,7 +601,22 @@ pub struct FlatButton<'a, M> {
 
 impl<'a, M: Clone> FlatButton<'a, M> {
     pub fn new(skin: FlatButtonSkin, key: &'static str, label: impl Into<String>) -> Self {
-        FlatButton { skin, key, label: label.into(), placed: None, focused: false, on_press: None, on_hover: None }
+        FlatButton {
+            skin,
+            key,
+            label: label.into(),
+            placed: None,
+            border_width: 2.0,
+            focused: false,
+            on_press: None,
+            on_hover: None,
+        }
+    }
+
+    /// Sets the bevel border thickness in pixels (default 2.0; e.g. 1.0 for `EEUIFError` buttons).
+    pub fn border_width(mut self, width: f32) -> Self {
+        self.border_width = width;
+        self
     }
 
     /// The label laid out by the caller (glyphs relative to the button's top left; the toolkit's button text), drawn
@@ -733,7 +755,7 @@ impl<M: Clone, R: crate::UiRenderer> Widget<M, iced_core::Theme, R> for FlatButt
                 Background::Color(Color::TRANSPARENT),
             );
         } else {
-            draw_bevel_border(renderer, b, 2.0, !pressed);
+            draw_bevel_border(renderer, b, self.border_width, !pressed);
         }
         let color = if (state.hovered || self.focused) && self.on_press.is_some() {
             self.skin.focus_color

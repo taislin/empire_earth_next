@@ -24,7 +24,8 @@ use iced_widget::{button, column, container, image, row, scrollable, text, Space
 
 use super::scenario_editor::{self, EditorChromeAssets, ToolbarAction};
 use super::theme;
-use super::toolkit_text::{Align, ControlFont, FontCache, FontScale, TextLayout};
+use super::toolkit_text::{Align, ControlFont, FontCache, TextLayout};
+use crate::gamecpp::startup::{FONT_ARIAL18, FONT_U531930, FONT_U531934, FONT_U531938};
 use crate::screens::editor_groups::{TAB_INSTRUCTIONS, TAB_MAP, TAB_PLAYERS, TAB_TRIGGERS, TAB_UNITS};
 use crate::screens::editor_players::{
     EE_SCREENS_SEPL_IDS_ALL_PLAYERS, EE_SCREENS_SEPL_IDS_DISABLE_TECHNOLOGIES, EE_SCREENS_SEPL_IDS_DISPLAY_EPOCHS,
@@ -315,6 +316,12 @@ pub trait EditorSubscreensHost {
     fn is_visible(&mut self, _control: u32) -> bool {
         false
     }
+    fn slider_value(&mut self, _control: u32) -> Option<i32> {
+        None
+    }
+    fn players_page(&mut self) -> usize {
+        0
+    }
     fn active_tab_index(&mut self) -> usize;
     fn diplomacy_stance(&mut self, _a: usize, _b: usize) -> Option<DiplomaticStance> {
         None
@@ -327,7 +334,7 @@ pub trait EditorSubscreensHost {
     }
 }
 
-/// Live data for one visible player row on Players Page 1 (`editor_players.rs`).
+/// Live data for one visible player row across Players Page 1, Page 2, and AI Settings (`editor_players.rs`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlayerRowSnapshot {
     pub title: String,
@@ -335,6 +342,58 @@ pub struct PlayerRowSnapshot {
     pub resources: [String; 5],
     pub start_epoch: String,
     pub end_epoch: String,
+    // Page 2 (`editor_players.rs:979-993`)
+    pub name: String,
+    pub civilization: String,
+    pub cpu_only_visible: bool,
+    pub cpu_only: bool,
+    pub shared_los_visible: bool,
+    pub shared_los: bool,
+    pub engine_visible: bool,
+    pub engine: String,
+    // AI Settings (`editor_players.rs:994-1003`)
+    pub ai_visible: bool,
+    pub ai_flags: [bool; 8],
+    pub ai_citizen_pct: i32,
+    pub ai_citizen_text: String,
+}
+
+/// Live data for the Players > Options & Diplomacy page (`editor_players.rs:735-846`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GameOptionsPageSnapshot {
+    pub diplomacy_title: String,
+    pub options_title: String,
+    pub player_count: usize,
+    pub player_names: Vec<String>,
+    pub unit_limit_label: String,
+    pub unit_limit_value: i32,
+    pub unit_limit_text: String,
+    pub per_player_label: String,
+    pub per_player_text: String,
+    pub wonders_label: String,
+    pub wonders_value: i32,
+    pub wonders_text: String,
+    pub check_labels: [String; 5],
+    pub check_values: [bool; 5],
+}
+
+/// Live data for the Instructions full-view tab (`editor_instructions.rs`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InstructionsFullSnapshot {
+    pub map_label: String,
+    pub map_file: String,
+    pub movie_label: String,
+    pub movie_file: String,
+    pub sound_label: String,
+    pub sound_file: String,
+    pub instructions_label: String,
+    pub instructions_text: String,
+    pub hints_label: String,
+    pub hints_text: String,
+    pub history_label: String,
+    pub history_text: String,
+    pub localization_label: String,
+    pub localization_text: String,
 }
 
 /// Immutable snapshot of Scenario Editor sub-dialog state.
@@ -360,7 +419,16 @@ pub struct Snapshot {
     pub all_players_resources: [String; 5],
     pub all_players_start_epoch: String,
     pub all_players_end_epoch: String,
+    pub all_players_civ: String,
+    pub all_players_ai_flags: [bool; 8],
+    pub all_players_ai_pct: i32,
+    pub all_players_ai_text: String,
+    pub page2_player_label: String,
+    pub page2_civ_label: String,
+    pub page2_los_labels: [String; 4],
+    pub ai_headers: [String; 9],
     pub player_rows: Vec<PlayerRowSnapshot>,
+    pub game_options_page: GameOptionsPageSnapshot,
     pub players: Vec<PaletteItem>,
     pub selected_player: u32,
     pub player_general_props: Vec<PropertyRow>,
@@ -380,6 +448,7 @@ pub struct Snapshot {
     // Instructions
     pub instr_import_label: String,
     pub instr_export_label: String,
+    pub instr_full: InstructionsFullSnapshot,
     pub instruction_media_props: Vec<PropertyRow>,
     pub instruction_text_props: Vec<PropertyRow>,
     // Groups (unit list `CTL_UNIT_LIST`)
@@ -446,7 +515,22 @@ fn read_number_edit(host: &mut impl EditorSubscreensHost, control: u32) -> i32 {
 impl Snapshot {
     /// Reads the live Scenario Editor sub-dialogs state from `host`. Empty live lists stay empty (no demo/placeholder data).
     pub fn read(host: &mut impl EditorSubscreensHost) -> Self {
-        let active_subscreen = SubscreenKind::from_form_tab_index(host.active_tab_index());
+        let mut active_subscreen = SubscreenKind::from_form_tab_index(host.active_tab_index());
+        let live_players_page = host.players_page();
+        let players_page = if active_subscreen == SubscreenKind::Players {
+            match live_players_page {
+                1 => PlayersPage::Diplomacy,
+                2 => PlayersPage::Ai,
+                3 => {
+                    active_subscreen = SubscreenKind::Tech;
+                    PlayersPage::General
+                }
+                4 => PlayersPage::GameOptions,
+                _ => PlayersPage::General,
+            }
+        } else {
+            PlayersPage::General
+        };
         let status_text = host.label_text(CTL_LOAD_TEXT);
         let help_text = host.label_text(CTL_HELP_LABEL);
 
@@ -515,21 +599,165 @@ impl Snapshot {
         let all_players_start_epoch = selected_list_text(host, CTL_PLAYERS_ALL_START_EPOCH);
         let all_players_end_epoch = selected_list_text(host, CTL_PLAYERS_ALL_END_EPOCH);
 
+        let opt_ctl_or_str = |host: &mut dyn EditorSubscreensHost, ctl: u32, id: u32, fallback: &str| -> String {
+            let live = host.label_text(ctl);
+            if !live.is_empty() {
+                return live;
+            }
+            let s = host.string(id);
+            if s.is_empty() {
+                fallback.to_string()
+            } else {
+                s
+            }
+        };
+
+        let all_players_civ = selected_list_text(host, 407);
+        let all_players_ai_flags = core::array::from_fn(|k| host.is_checked(408 + k as u32));
+        let all_players_ai_pct = host.slider_value(416).unwrap_or(0).clamp(0, 100);
+        let all_players_ai_text = {
+            let s = host.label_text(417);
+            if s.is_empty() {
+                all_players_ai_pct.to_string()
+            } else {
+                s
+            }
+        };
+        let page2_player_label = opt_ctl_or_str(host, 0x13f, EE_SCREENS_SEPL_IDS_SE_PLAYER, "Player");
+        let page2_civ_label = opt_ctl_or_str(host, 0x13e, 20524, "Civilization");
+        let page2_los_labels = [
+            opt_ctl_or_str(host, 0x16c, 30455, "CPU"),
+            opt_ctl_or_str(host, 0x16d, 30456, "Only"),
+            opt_ctl_or_str(host, 0x16e, 30457, "Shared"),
+            opt_ctl_or_str(host, 0x16f, 30458, "LOS"),
+        ];
+        const AI_FALLBACKS: [&str; 9] = [
+            "Active",
+            "Cheat",
+            "Attack",
+            "Defend",
+            "Build/Repair",
+            "Explore",
+            "Ignore",
+            "Gather",
+            "Citizen Percentage",
+        ];
+        let ai_headers =
+            core::array::from_fn(|k| opt_ctl_or_str(host, 0x171 + k as u32, 20556 + k as u32, AI_FALLBACKS[k]));
+
         let human_str = tr(host, EE_SCREENS_SEPL_IDS_SE_HUMAN);
         let player_str = tr(host, EE_SCREENS_SEPL_IDS_SE_PLAYER);
         let mut player_rows = Vec::new();
         for p in 0..16u32 {
             let base = CTL_PLAYERS_ROW_BASE + p * CTL_PLAYERS_ROW_STRIDE;
-            if !host.is_visible(base + 1) {
+            if !host.is_visible(base + 1) && !host.is_visible(base + 9) && !host.is_visible(base + 10) {
                 continue;
             }
             let title = if p == 0 { human_str.clone() } else { format!("{player_str} {}", p + 1) };
             let resources = core::array::from_fn(|c| host.label_text(base + 1 + c as u32));
             let end_epoch = selected_list_text(host, base + 6);
             let start_epoch = selected_list_text(host, base + 7);
+            let civilization = selected_list_text(host, base + 8);
+            let name = host.label_text(base + 9);
             let color_rgb = host.player_color_rgb(p as usize);
-            player_rows.push(PlayerRowSnapshot { title, color_rgb, resources, start_epoch, end_epoch });
+            let cpu_only_visible = host.is_visible(base + 11);
+            let cpu_only = host.is_checked(base + 11);
+            let shared_los_visible = host.is_visible(base + 12);
+            let shared_los = host.is_checked(base + 12);
+            let engine_visible = host.is_visible(base + 13);
+            let engine = selected_list_text(host, base + 13);
+            let ai_visible = host.is_visible(base + 14);
+            let ai_flags = core::array::from_fn(|k| host.is_checked(base + 14 + k as u32));
+            let ai_citizen_pct = host.slider_value(base + 22).unwrap_or(0).clamp(0, 100);
+            let ai_citizen_text = {
+                let s = host.label_text(base + 23);
+                if s.is_empty() {
+                    ai_citizen_pct.to_string()
+                } else {
+                    s
+                }
+            };
+            player_rows.push(PlayerRowSnapshot {
+                title,
+                color_rgb,
+                resources,
+                start_epoch,
+                end_epoch,
+                name,
+                civilization,
+                cpu_only_visible,
+                cpu_only,
+                shared_los_visible,
+                shared_los,
+                engine_visible,
+                engine,
+                ai_visible,
+                ai_flags,
+                ai_citizen_pct,
+                ai_citizen_text,
+            });
         }
+
+        // Game Options & Mutual Diplomacy page (`editor_players.rs:735-846`)
+        let visible_cols = (0..15u32).filter(|&c| host.is_visible(1200 + c)).count();
+        let opt_player_count = if visible_cols > 0 { visible_cols + 1 } else { player_rows.len().max(2) };
+        let mut opt_player_names = Vec::with_capacity(opt_player_count.saturating_sub(1));
+        for i in 0..opt_player_count.saturating_sub(1).min(15) {
+            // `editor_players.rs:756-762`: col_labels = 1200..1214, then for i in 0..15: row_label = 1215+2*i, player_name = 1216+2*i
+            let lbl = host.label_text(1216 + (i as u32) * 2);
+            opt_player_names.push(if lbl.is_empty() && i == 0 { human_str.clone() } else { lbl });
+        }
+        let unit_limit_value = host.slider_value(0x160).unwrap_or(500);
+        let unit_limit_text = {
+            let s = host.label_text(0x16a);
+            if s.is_empty() {
+                unit_limit_value.to_string()
+            } else {
+                s
+            }
+        };
+        let per_player_text = {
+            let s = host.label_text(0x162);
+            if s.is_empty() {
+                (unit_limit_value / opt_player_count.max(1) as i32).to_string()
+            } else {
+                s
+            }
+        };
+        let wonders_value = host.slider_value(0x164).unwrap_or(3).clamp(0, 6);
+        let wonders_text = {
+            let s = host.label_text(0x165);
+            if s.is_empty() {
+                wonders_value.to_string()
+            } else {
+                s
+            }
+        };
+        const OPT_CHECK_IDS: [(u32, u32, &str); 5] = [
+            (0x166, 30451, "Victory Allowed"),
+            (0x167, 30452, "Teams Locked"),
+            (0x168, 30453, "Cheat Codes"),
+            (0x169, 30454, "Unit Improvements"),
+            (0x17c, 30493, "Use Carbon Resource"),
+        ];
+        let game_options_page = GameOptionsPageSnapshot {
+            diplomacy_title: opt_ctl_or_str(host, 0x17a, 30480, "Mutual Diplomacy Settings"),
+            options_title: opt_ctl_or_str(host, 0x17b, 30237, "Game Options"),
+            player_count: opt_player_count,
+            player_names: opt_player_names,
+            unit_limit_label: opt_ctl_or_str(host, 0x15f, 30448, "Game Unit Limit"),
+            unit_limit_value,
+            unit_limit_text,
+            per_player_label: opt_ctl_or_str(host, 0x161, 30449, "Per Player"),
+            per_player_text,
+            wonders_label: opt_ctl_or_str(host, 0x163, 30450, "Wonders For Victory"),
+            wonders_value,
+            wonders_text,
+            check_labels: core::array::from_fn(|k| {
+                opt_ctl_or_str(host, OPT_CHECK_IDS[k].0, OPT_CHECK_IDS[k].1, OPT_CHECK_IDS[k].2)
+            }),
+            check_values: core::array::from_fn(|k| host.is_checked(OPT_CHECK_IDS[k].0)),
+        };
 
         let cpu_str = tr(host, IDS_CPU);
         let players: Vec<PaletteItem> = host
@@ -623,6 +851,22 @@ impl Snapshot {
 
         let instr_import_label = ctl_or_str(host, CTL_INSTR_IMPORT, IDS_INSTR_IMPORT);
         let instr_export_label = ctl_or_str(host, CTL_INSTR_EXPORT, IDS_INSTR_EXPORT);
+        let instr_full = InstructionsFullSnapshot {
+            map_label: ctl_or_str(host, CTL_INSTR_MAP_LABEL, IDS_INSTR_MAP),
+            map_file: selected_list_text(host, CTL_INSTR_MAP_FILES),
+            movie_label: ctl_or_str(host, CTL_INSTR_MOVIE_LABEL, IDS_INSTR_MOVIE),
+            movie_file: selected_list_text(host, CTL_INSTR_MOVIE_FILES),
+            sound_label: ctl_or_str(host, CTL_INSTR_SOUND_LABEL, IDS_INSTR_SOUND),
+            sound_file: selected_list_text(host, CTL_INSTR_SOUND_FILES),
+            instructions_label: ctl_or_str(host, CTL_INSTR_TEXT_LABEL, IDS_INSTR_TEXT),
+            instructions_text: host.label_text(CTL_INSTR_TEXT),
+            hints_label: tr(host, IDS_INSTR_HINTS),
+            hints_text: host.label_text(CTL_INSTR_HINTS),
+            history_label: opt_ctl_or_str(host, 0, 20555, "History"),
+            history_text: String::new(),
+            localization_label: ctl_or_str(host, CTL_INSTR_LOCALIZATION_LABEL, IDS_INSTR_LOCALIZATION),
+            localization_text: host.label_text(CTL_INSTR_LOCALIZATION),
+        };
         let instruction_media_props = vec![
             read_combo_row(host, (1, CTL_INSTR_MAP_LABEL, IDS_INSTR_MAP, CTL_INSTR_MAP_FILES)),
             read_combo_row(host, (2, CTL_INSTR_MOVIE_LABEL, IDS_INSTR_MOVIE, CTL_INSTR_MOVIE_FILES)),
@@ -692,7 +936,7 @@ impl Snapshot {
             map_mode_labels,
             create_map_label,
             map_props,
-            players_page: PlayersPage::General,
+            players_page,
             players_tab_labels,
             max_players_label,
             all_players_label,
@@ -705,7 +949,16 @@ impl Snapshot {
             all_players_resources,
             all_players_start_epoch,
             all_players_end_epoch,
+            all_players_civ,
+            all_players_ai_flags,
+            all_players_ai_pct,
+            all_players_ai_text,
+            page2_player_label,
+            page2_civ_label,
+            page2_los_labels,
+            ai_headers,
             player_rows,
+            game_options_page,
             players,
             selected_player,
             player_general_props: Vec::new(),
@@ -722,6 +975,7 @@ impl Snapshot {
             area_props,
             instr_import_label,
             instr_export_label,
+            instr_full,
             instruction_media_props,
             instruction_text_props,
             groups_tree,
@@ -849,6 +1103,12 @@ pub struct EditorSubscreensScreen {
 }
 
 impl EditorSubscreensScreen {
+    /// The scale the screen is drawn at (the frame's physical pixels per logical one): its text's drop shadow
+    /// depends on it.
+    pub fn set_render_scale(&mut self, scale: f32) {
+        self.fonts.set_render_scale(scale);
+    }
+
     pub fn new(assets: Assets, snapshot: Snapshot) -> Self {
         Self { assets, snapshot, fonts: FontCache::default(), player_category: None, player_filter: String::new() }
     }
@@ -866,6 +1126,9 @@ impl EditorSubscreensScreen {
         match message {
             Message::SelectSubscreen(kind) => {
                 self.snapshot.active_subscreen = kind;
+                if kind == SubscreenKind::Tech {
+                    return vec![Action::TriggerControl(CTL_PLAYERS_TABS[3])];
+                }
                 let mut actions = Vec::new();
                 if let Some(tab) = kind.form_tab_index() {
                     actions.push(Action::TriggerControl(CTL_TAB_BASE + tab));
@@ -894,8 +1157,15 @@ impl EditorSubscreensScreen {
                 Vec::new()
             }
             Message::SelectPlayersPage(page) => {
+                self.snapshot.active_subscreen = SubscreenKind::Players;
                 self.snapshot.players_page = page;
-                Vec::new()
+                let tab_idx = match page {
+                    PlayersPage::General => 0,
+                    PlayersPage::Diplomacy => 1,
+                    PlayersPage::Ai => 2,
+                    PlayersPage::GameOptions => 4,
+                };
+                vec![Action::TriggerControl(CTL_PLAYERS_TABS[tab_idx])]
             }
             Message::SelectPlayer(id) => {
                 self.snapshot.selected_player = id;
@@ -1051,12 +1321,13 @@ impl EditorSubscreensScreen {
             self.push_players_full_view::<R>(&mut layers, sx, sy);
         } else if self.snapshot.active_subscreen == SubscreenKind::Tech {
             self.push_tech_full_view::<R>(&mut layers, sx, sy);
+        } else if self.snapshot.active_subscreen == SubscreenKind::Instructions {
+            self.push_instructions_full_view::<R>(&mut layers, sx, sy);
         } else {
             let body: Element<'_, Message, R> = match self.snapshot.active_subscreen {
                 SubscreenKind::Map => self.view_map(),
-                SubscreenKind::Players | SubscreenKind::Tech => unreachable!(),
+                SubscreenKind::Players | SubscreenKind::Tech | SubscreenKind::Instructions => unreachable!(),
                 SubscreenKind::Areas => self.view_areas(),
-                SubscreenKind::Instructions => self.view_instructions(),
                 SubscreenKind::Groups => self.view_groups(sx, sy),
             };
             let content_rect = Rectangle { x: 16.0 * sx, y: 16.0 * sy, width: 992.0 * sx, height: 700.0 * sy };
@@ -1100,8 +1371,8 @@ impl EditorSubscreensScreen {
             window_height: sy * theme::DESIGN.height,
             designed_height: theme::DESIGN.height,
         };
-        // `editor_sefmx.rs`: Players tab uses `gSeplScreenFont = gU531938` (Arial 14).
-        let large_font = ControlFont::tahoma(14, false, FontScale::Table);
+        // `editor_sefmx.rs`: the Players tab's `gSeplScreenFont = gU531938` (the game's Arial 14)
+        let large_font = ControlFont::global(FONT_U531938);
 
         let dark_hdr = |caption: &'a str, w: f32, h: f32| -> Element<'a, Message, R> {
             let rect = Rectangle { x: 0.0, y: 0.0, width: w * sx, height: h * sy };
@@ -1241,7 +1512,13 @@ impl EditorSubscreensScreen {
             theme::bevel_frame(ProbeWrap::new(key, caption.to_string(), b).into(), 3.0, sunken)
         };
 
-        // Top 5 sub-tab buttons (`editor_players.rs:678-688`: x = 0, 150, 300, 450, 600; w = 150, h = 25, 3px bevel)
+        // Top 5 sub-tab buttons (`editor_players.rs:678-688`: x = 0, 151, 302, 453, 604; w = 150, h = 25, 3px bevel)
+        let active_tab_idx = match self.snapshot.players_page {
+            PlayersPage::General => 0,
+            PlayersPage::Diplomacy => 1,
+            PlayersPage::Ai => 2,
+            PlayersPage::GameOptions => 4,
+        };
         let sub_tabs = [
             (PlayersPage::General, "esub_players_general"),
             (PlayersPage::Diplomacy, "esub_players_diplomacy"),
@@ -1257,12 +1534,235 @@ impl EditorSubscreensScreen {
                 0.0,
                 150.0,
                 25.0,
-                bevel_btn(key, self.snapshot.players_tab_labels[i].as_str(), 150.0, 25.0, i == 0, Some(msg)),
+                bevel_btn(
+                    key,
+                    self.snapshot.players_tab_labels[i].as_str(),
+                    150.0,
+                    25.0,
+                    i == active_tab_idx,
+                    Some(msg),
+                ),
             ));
         }
 
-        // Left column (`editor_players.rs:634, 662-671`, `editor_sepl.rs:533-535`:
-        // Max Players x=5,y=25,w=125,h=16; combo y=47,w=124,h=19; All Players y=74,h=16; Set All Players y=91,w=100,h=25)
+        // the editor's global fonts (`editor_players.rs` `EE_SCREENS_SEPL_FONT_*`): `gU531930`, `gU531934`,
+        // `gFontArial18`
+        let small_font = ControlFont::global(FONT_U531930);
+        let med_font = ControlFont::global(FONT_U531934);
+        let title_font = ControlFont::global(FONT_ARIAL18);
+        let dark_bg_50 = Color::from_rgba(0.0, 0.0, 0.0, 0.50);
+
+        let horiz_slider = |w: f32, val: i32, min_v: i32, max_v: i32| -> Element<'a, Message, R> {
+            let track = container(Space::new().width(Length::Fill).height(Length::Fill))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(dark_bg)),
+                    border: Border::default(),
+                    ..container::Style::default()
+                });
+            let track_bevel = theme::bevel_frame(track.into(), 2.0, true);
+            let span = (max_v - min_v).max(1) as f32;
+            let frac = ((val - min_v) as f32 / span).clamp(0.0, 1.0);
+            let thumb_x = (frac * (w - 20.0)).round() * sx;
+            Stack::with_children(vec![
+                track_bevel,
+                theme::place(
+                    image::Image::new(self.assets.chrome.scroll_thumb.clone())
+                        .width(Length::Fixed(20.0 * sx))
+                        .height(Length::Fixed(20.0 * sy))
+                        .content_fit(ContentFit::Fill),
+                    thumb_x,
+                    0.0,
+                    Length::Fixed(20.0 * sx),
+                    Length::Fixed(20.0 * sy),
+                ),
+            ])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+        };
+
+        let checkbox_icon = |checked: bool| -> Element<'a, Message, R> {
+            let icon = if checked {
+                &self.assets.chrome.controls.checkbox.checked
+            } else {
+                &self.assets.chrome.controls.checkbox.unchecked
+            };
+            image::Image::new(icon.clone())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .content_fit(ContentFit::Fill)
+                .into()
+        };
+
+        if self.snapshot.players_page == PlayersPage::GameOptions {
+            // Game Options & Mutual Diplomacy Settings (`editor_players.rs:735-846`)
+            let opt = &self.snapshot.game_options_page;
+            let title_hdr = |caption: &'a str, w: f32| -> Element<'a, Message, R> {
+                let rect = Rectangle { x: 0.0, y: 0.0, width: w * sx, height: 25.0 * sy };
+                let inner: Element<'a, Message, R> = if let Some(placed) =
+                    text_layout.label(caption, rect, title_font, 0.0, Align::Center, false, gold)
+                {
+                    placed.width(Length::Fill).height(Length::Fill).into()
+                } else {
+                    text(caption).font(font).size((15.0 * sy).clamp(11.0, 20.0)).color(gold).into()
+                };
+                container(inner)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(alignment::Horizontal::Center)
+                    .align_y(alignment::Vertical::Center)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(dark_bg)),
+                        border: Border::default(),
+                        ..container::Style::default()
+                    })
+                    .into()
+            };
+            layers.push(place(
+                7.0,
+                50.0,
+                555.0,
+                25.0,
+                ProbeWrap::new(
+                    "esub_players_options_body",
+                    opt.diplomacy_title.as_str(),
+                    title_hdr(opt.diplomacy_title.as_str(), 555.0),
+                )
+                .into(),
+            ));
+            layers.push(place(600.0, 50.0, 175.0, 25.0, title_hdr(opt.options_title.as_str(), 175.0)));
+
+            // Diplomacy grid headers: columns 2..=player_count, rows 1..player_count
+            let count = opt.player_count.clamp(2, 16);
+            for c in 0..(count - 1) {
+                let x = (c + 1) as f32 * 25.0 + 274.0;
+                let num_s = format!("{}", c + 2);
+                let rect = Rectangle { x: 0.0, y: 0.0, width: 22.0 * sx, height: 22.0 * sy };
+                let inner: Element<'a, Message, R> = if let Some(placed) =
+                    text_layout.label(num_s.as_str(), rect, large_font, 0.0, Align::Center, false, gold)
+                {
+                    placed.width(Length::Fill).height(Length::Fill).into()
+                } else {
+                    text(num_s).font(font).size(text_sz).color(gold).into()
+                };
+                layers.push(place(
+                    x,
+                    100.0,
+                    22.0,
+                    22.0,
+                    container(inner)
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .align_x(alignment::Horizontal::Center)
+                        .align_y(alignment::Vertical::Center)
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(dark_bg)),
+                            border: Border::default(),
+                            ..container::Style::default()
+                        })
+                        .into(),
+                ));
+            }
+            for i in 0..(count - 1) {
+                let y = i as f32 * 25.0 + 125.0;
+                let num_s = format!("{}", i + 1);
+                let rect = Rectangle { x: 0.0, y: 0.0, width: 22.0 * sx, height: 22.0 * sy };
+                let inner: Element<'a, Message, R> = if let Some(placed) =
+                    text_layout.label(num_s.as_str(), rect, large_font, 0.0, Align::Center, false, gold)
+                {
+                    placed.width(Length::Fill).height(Length::Fill).into()
+                } else {
+                    text(num_s).font(font).size(text_sz).color(gold).into()
+                };
+                layers.push(place(
+                    249.0,
+                    y,
+                    22.0,
+                    22.0,
+                    container(inner)
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .align_x(alignment::Horizontal::Center)
+                        .align_y(alignment::Vertical::Center)
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(dark_bg)),
+                            border: Border::default(),
+                            ..container::Style::default()
+                        })
+                        .into(),
+                ));
+                let pname = opt.player_names.get(i).map(String::as_str).unwrap_or("");
+                layers.push(place(7.0, y, 124.0, 22.0, dark_label(pname, 124.0, 22.0)));
+            }
+
+            // Right column: Game Options (`editor_players.rs:790-845`: `gU531934` = Tahoma 12)
+            let med_label = |caption: &'a str, w: f32, h: f32| -> Element<'a, Message, R> {
+                let rect = Rectangle { x: 0.0, y: 0.0, width: w * sx, height: h * sy };
+                let inner: Element<'a, Message, R> =
+                    if let Some(placed) = text_layout.label(caption, rect, med_font, 0.0, Align::Left, false, gold) {
+                        placed.width(Length::Fill).height(Length::Fill).into()
+                    } else {
+                        text(caption).font(font).size(text_sz).color(gold).into()
+                    };
+                container(inner)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(dark_bg)),
+                        border: Border::default(),
+                        ..container::Style::default()
+                    })
+                    .into()
+            };
+            layers.push(place(600.0, 100.0, 175.0, 12.0, med_label(opt.unit_limit_label.as_str(), 175.0, 12.0)));
+            layers.push(place(600.0, 113.0, 125.0, 20.0, horiz_slider(125.0, opt.unit_limit_value, 100, 1200)));
+            layers.push(place(726.0, 113.0, 50.0, 12.0, med_label(opt.unit_limit_text.as_str(), 50.0, 12.0)));
+            layers.push(place(600.0, 134.0, 125.0, 12.0, med_label(opt.per_player_label.as_str(), 125.0, 12.0)));
+            layers.push(place(726.0, 134.0, 50.0, 12.0, med_label(opt.per_player_text.as_str(), 50.0, 12.0)));
+            layers.push(place(600.0, 151.0, 175.0, 12.0, med_label(opt.wonders_label.as_str(), 175.0, 12.0)));
+            layers.push(place(600.0, 164.0, 125.0, 20.0, horiz_slider(125.0, opt.wonders_value, 0, 6)));
+            layers.push(place(726.0, 164.0, 50.0, 12.0, med_label(opt.wonders_text.as_str(), 50.0, 12.0)));
+
+            // 5 option checkboxes (`0x166..0x169, 0x17c`: x=600, y=189 + k*25, w=175, h=20)
+            for k in 0..5 {
+                let y = 189.0 + k as f32 * 25.0;
+                let caption = opt.check_labels[k].as_str();
+                let rect = Rectangle { x: 0.0, y: 0.0, width: 175.0 * sx, height: 20.0 * sy };
+                let bg_row = container(
+                    row![
+                        container(checkbox_icon(opt.check_values[k]))
+                            .width(Length::Fixed(20.0 * sx))
+                            .height(Length::Fixed(20.0 * sy)),
+                        Space::new().width(Length::Fill).height(Length::Fill),
+                    ]
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(dark_bg)),
+                    border: Border::default(),
+                    ..container::Style::default()
+                });
+                let el: Element<'a, Message, R> = if let Some(placed) =
+                    text_layout.toggle(caption, rect, med_font, 0.0, false, gold)
+                {
+                    Stack::with_children(vec![bg_row.into(), placed.width(Length::Fill).height(Length::Fill).into()])
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .into()
+                } else {
+                    bg_row.into()
+                };
+                layers.push(place(600.0, y, 175.0, 20.0, el));
+            }
+            return;
+        }
+
+        // Left column shared by Page 1, Page 2, and AI Settings (`editor_players.rs:634, 662-671`)
         layers.push(place(5.0, 25.0, 125.0, 16.0, dark_hdr(self.snapshot.max_players_label.as_str(), 125.0, 16.0)));
         layers.push(place(5.0, 47.0, 124.0, 19.0, dark_combo(self.snapshot.max_players_text.as_str(), 124.0)));
         layers.push(place(5.0, 74.0, 100.0, 16.0, dark_hdr(self.snapshot.all_players_label.as_str(), 100.0, 16.0)));
@@ -1274,33 +1774,193 @@ impl EditorSubscreensScreen {
             bevel_btn("esub_players_set_all", self.snapshot.set_all_players_label.as_str(), 100.0, 25.0, false, None),
         ));
 
-        // Resources header & 5 columns (`editor_players.rs:633, 637`: x=145, w=290; cols x=145+c*55, w=55, y=50)
-        layers.push(place(145.0, 25.0, 290.0, 16.0, dark_hdr(self.snapshot.resources_label.as_str(), 290.0, 16.0)));
-        for c in 0..5 {
-            layers.push(place(
-                145.0 + c as f32 * 55.0,
-                50.0,
-                55.0,
-                16.0,
-                dark_hdr(self.snapshot.resource_col_labels[c].as_str(), 55.0, 16.0),
-            ));
-            layers.push(place(
-                145.0 + c as f32 * 55.0,
-                74.0,
-                55.0,
-                24.0,
-                dark_cell(self.snapshot.all_players_resources[c].as_str(), 55.0, 24.0),
-            ));
+        match self.snapshot.players_page {
+            PlayersPage::General => {
+                // Resources header & 5 columns (`editor_players.rs:633, 637`: x=145, w=290; cols x=145+c*55, w=55, y=50)
+                layers.push(place(
+                    145.0,
+                    25.0,
+                    290.0,
+                    16.0,
+                    dark_hdr(self.snapshot.resources_label.as_str(), 290.0, 16.0),
+                ));
+                for c in 0..5 {
+                    layers.push(place(
+                        145.0 + c as f32 * 55.0,
+                        50.0,
+                        55.0,
+                        16.0,
+                        dark_hdr(self.snapshot.resource_col_labels[c].as_str(), 55.0, 16.0),
+                    ));
+                    layers.push(place(
+                        145.0 + c as f32 * 55.0,
+                        74.0,
+                        55.0,
+                        24.0,
+                        dark_cell(self.snapshot.all_players_resources[c].as_str(), 55.0, 24.0),
+                    ));
+                }
+
+                // Start Epoch / End Epoch headers & All Players combos
+                layers.push(place(
+                    440.0,
+                    50.0,
+                    175.0,
+                    16.0,
+                    dark_hdr(self.snapshot.start_epoch_label.as_str(), 175.0, 16.0),
+                ));
+                layers.push(place(
+                    620.0,
+                    50.0,
+                    175.0,
+                    16.0,
+                    dark_hdr(self.snapshot.end_epoch_label.as_str(), 175.0, 16.0),
+                ));
+                layers.push(place(
+                    440.0,
+                    74.0,
+                    174.0,
+                    19.0,
+                    dark_combo(self.snapshot.all_players_start_epoch.as_str(), 174.0),
+                ));
+                layers.push(place(
+                    620.0,
+                    74.0,
+                    174.0,
+                    19.0,
+                    dark_combo(self.snapshot.all_players_end_epoch.as_str(), 174.0),
+                ));
+            }
+            PlayersPage::Diplomacy => {
+                // Page 2 headers (`editor_players.rs:643-648`): Player, Civilization, CPU/Only, Shared/LOS
+                layers.push(place(
+                    145.0,
+                    50.0,
+                    175.0,
+                    16.0,
+                    ProbeWrap::new(
+                        "esub_players_page2_body",
+                        self.snapshot.page2_player_label.as_str(),
+                        dark_hdr(self.snapshot.page2_player_label.as_str(), 175.0, 16.0),
+                    )
+                    .into(),
+                ));
+                layers.push(place(
+                    325.0,
+                    50.0,
+                    175.0,
+                    16.0,
+                    dark_hdr(self.snapshot.page2_civ_label.as_str(), 175.0, 16.0),
+                ));
+                for (k, (x, y)) in [(505.0, 25.0), (505.0, 50.0), (560.0, 25.0), (560.0, 50.0)].into_iter().enumerate()
+                {
+                    layers.push(place(
+                        x,
+                        y,
+                        48.0,
+                        16.0,
+                        dark_hdr(self.snapshot.page2_los_labels[k].as_str(), 48.0, 16.0),
+                    ));
+                }
+                // Row 0 (`All Players`) civilization combo
+                layers.push(place(325.0, 74.0, 174.0, 19.0, dark_combo(self.snapshot.all_players_civ.as_str(), 174.0)));
+            }
+            PlayersPage::Ai => {
+                // AI Settings headers (`editor_players.rs:650-661`)
+                for k in 0..9 {
+                    let (x, y, w) = if k == 8 {
+                        (570.0, 50.0, 175.0)
+                    } else {
+                        (158.0 + 50.0 * k as f32, if k % 2 == 0 { 50.0 } else { 25.0 }, 75.0)
+                    };
+                    let hdr_el: Element<'a, Message, R> = if k == 4 {
+                        // Build/Repair uses `gU531930` (Tahoma 10)
+                        let rect = Rectangle { x: 0.0, y: 0.0, width: w * sx, height: 16.0 * sy };
+                        let inner: Element<'a, Message, R> = if let Some(placed) = text_layout.label(
+                            self.snapshot.ai_headers[k].as_str(),
+                            rect,
+                            small_font,
+                            0.0,
+                            Align::Center,
+                            false,
+                            gold,
+                        ) {
+                            placed.width(Length::Fill).height(Length::Fill).into()
+                        } else {
+                            text(self.snapshot.ai_headers[k].as_str()).font(font).size(text_sz).color(gold).into()
+                        };
+                        container(inner)
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .align_x(alignment::Horizontal::Center)
+                            .align_y(alignment::Vertical::Center)
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(dark_bg)),
+                                border: Border::default(),
+                                ..container::Style::default()
+                            })
+                            .into()
+                    } else {
+                        dark_hdr(self.snapshot.ai_headers[k].as_str(), w, 16.0)
+                    };
+                    let wrapped = if k == 0 {
+                        ProbeWrap::new("esub_players_ai_body", self.snapshot.ai_headers[0].as_str(), hdr_el).into()
+                    } else {
+                        hdr_el
+                    };
+                    layers.push(place(x, y, w, 16.0, wrapped));
+                }
+                // Row 0 (`All Players`): 8 checkboxes + slider + value label
+                for k in 0..8 {
+                    layers.push(place(
+                        182.0 + 50.0 * k as f32,
+                        74.0,
+                        20.0,
+                        20.0,
+                        checkbox_icon(self.snapshot.all_players_ai_flags[k]),
+                    ));
+                }
+                layers.push(place(
+                    570.0,
+                    74.0,
+                    116.0,
+                    20.0,
+                    horiz_slider(116.0, self.snapshot.all_players_ai_pct, 0, 100),
+                ));
+                let pct_rect = Rectangle { x: 0.0, y: 0.0, width: 50.0 * sx, height: 20.0 * sy };
+                let pct_inner: Element<'a, Message, R> = if let Some(placed) = text_layout.label(
+                    self.snapshot.all_players_ai_text.as_str(),
+                    pct_rect,
+                    large_font,
+                    0.0,
+                    Align::Left,
+                    false,
+                    gold,
+                ) {
+                    placed.width(Length::Fill).height(Length::Fill).into()
+                } else {
+                    text(self.snapshot.all_players_ai_text.as_str()).font(font).size(text_sz).color(gold).into()
+                };
+                layers.push(place(
+                    691.0,
+                    74.0,
+                    50.0,
+                    20.0,
+                    container(pct_inner)
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(dark_bg_50)),
+                            border: Border::default(),
+                            ..container::Style::default()
+                        })
+                        .into(),
+                ));
+            }
+            PlayersPage::GameOptions => unreachable!(),
         }
 
-        // Start Epoch / End Epoch headers & All Players combos (`editor_players.rs:640-641, 883-884`: x=440 & 620)
-        layers.push(place(440.0, 50.0, 175.0, 16.0, dark_hdr(self.snapshot.start_epoch_label.as_str(), 175.0, 16.0)));
-        layers.push(place(620.0, 50.0, 175.0, 16.0, dark_hdr(self.snapshot.end_epoch_label.as_str(), 175.0, 16.0)));
-        layers.push(place(440.0, 74.0, 174.0, 19.0, dark_combo(self.snapshot.all_players_start_epoch.as_str(), 174.0)));
-        layers.push(place(620.0, 74.0, 174.0, 19.0, dark_combo(self.snapshot.all_players_end_epoch.as_str(), 174.0)));
-
-        // Live visible player rows (`editor_players.rs:675, 859, 895`, `editor_sepl.rs:539`:
-        // y = 130 + r * 26, title label x=5,w=100,h=24 (no bevel); color swatch x=110,w=25,h=25 (3px raised bevel))
+        // Live visible player rows (`editor_players.rs:675, 859, 895`, `y = 130 + r * 26`)
         for (r, row_data) in self.snapshot.player_rows.iter().enumerate() {
             let y = 130.0 + r as f32 * 26.0;
             layers.push(place(5.0, y, 100.0, 24.0, dark_label(row_data.title.as_str(), 100.0, 24.0)));
@@ -1316,11 +1976,73 @@ impl EditorSubscreensScreen {
                 })
                 .into();
             layers.push(place(110.0, y, 25.0, 25.0, theme::bevel_frame(swatch_inner, 3.0, false)));
-            for (c, val) in row_data.resources.iter().enumerate() {
-                layers.push(place(145.0 + c as f32 * 55.0, y, 55.0, 24.0, dark_cell(val.as_str(), 55.0, 24.0)));
+
+            match self.snapshot.players_page {
+                PlayersPage::General => {
+                    for (c, val) in row_data.resources.iter().enumerate() {
+                        layers.push(place(145.0 + c as f32 * 55.0, y, 55.0, 24.0, dark_cell(val.as_str(), 55.0, 24.0)));
+                    }
+                    layers.push(place(440.0, y, 174.0, 19.0, dark_combo(row_data.start_epoch.as_str(), 174.0)));
+                    layers.push(place(620.0, y, 174.0, 19.0, dark_combo(row_data.end_epoch.as_str(), 174.0)));
+                }
+                PlayersPage::Diplomacy => {
+                    layers.push(place(145.0, y, 175.0, 20.0, dark_cell(row_data.name.as_str(), 175.0, 20.0)));
+                    layers.push(place(325.0, y, 174.0, 19.0, dark_combo(row_data.civilization.as_str(), 174.0)));
+                    if row_data.cpu_only_visible {
+                        layers.push(place(519.0, y, 20.0, 20.0, checkbox_icon(row_data.cpu_only)));
+                    }
+                    if row_data.shared_los_visible {
+                        layers.push(place(574.0, y, 20.0, 20.0, checkbox_icon(row_data.shared_los)));
+                    }
+                    if row_data.engine_visible {
+                        layers.push(place(605.0, y, 174.0, 19.0, dark_combo(row_data.engine.as_str(), 174.0)));
+                    }
+                }
+                PlayersPage::Ai => {
+                    if row_data.ai_visible {
+                        for k in 0..8 {
+                            layers.push(place(
+                                182.0 + 50.0 * k as f32,
+                                y,
+                                20.0,
+                                20.0,
+                                checkbox_icon(row_data.ai_flags[k]),
+                            ));
+                        }
+                        layers.push(place(570.0, y, 116.0, 20.0, horiz_slider(116.0, row_data.ai_citizen_pct, 0, 100)));
+                        let pct_rect = Rectangle { x: 0.0, y: 0.0, width: 50.0 * sx, height: 20.0 * sy };
+                        let pct_inner: Element<'a, Message, R> = if let Some(placed) = text_layout.label(
+                            row_data.ai_citizen_text.as_str(),
+                            pct_rect,
+                            large_font,
+                            0.0,
+                            Align::Left,
+                            false,
+                            gold,
+                        ) {
+                            placed.width(Length::Fill).height(Length::Fill).into()
+                        } else {
+                            text(row_data.ai_citizen_text.as_str()).font(font).size(text_sz).color(gold).into()
+                        };
+                        layers.push(place(
+                            691.0,
+                            y,
+                            50.0,
+                            20.0,
+                            container(pct_inner)
+                                .width(Length::Fill)
+                                .height(Length::Fill)
+                                .style(move |_| container::Style {
+                                    background: Some(Background::Color(dark_bg_50)),
+                                    border: Border::default(),
+                                    ..container::Style::default()
+                                })
+                                .into(),
+                        ));
+                    }
+                }
+                PlayersPage::GameOptions => unreachable!(),
             }
-            layers.push(place(440.0, y, 174.0, 19.0, dark_combo(row_data.start_epoch.as_str(), 174.0)));
-            layers.push(place(620.0, y, 174.0, 19.0, dark_combo(row_data.end_epoch.as_str(), 174.0)));
         }
     }
 
@@ -1474,59 +2196,173 @@ impl EditorSubscreensScreen {
         row![left, right].spacing(10.0).width(Length::Fill).height(Length::Fill).into()
     }
 
-    fn view_instructions<R: UiRenderer + 'static>(&self) -> Element<'_, Message, R> {
-        let media = PropertyGrid::new(
-            self.editor_skin(),
-            "esub_instr_media",
-            &self.snapshot.instruction_media_props,
-            Message::InstructionMediaChanged,
-        )
-        .height(Length::Fixed(130.0))
-        .view::<R>();
+    /// Renders the Instructions full-view tab (`screens/editor_instructions.rs:146-210`).
+    fn push_instructions_full_view<'a, R: UiRenderer + 'static>(
+        &'a self,
+        layers: &mut Vec<Element<'a, Message, R>>,
+        sx: f32,
+        sy: f32,
+    ) {
+        let place = |x: f32, y: f32, w: f32, h: f32, el: Element<'a, Message, R>| -> Element<'a, Message, R> {
+            place_rect(Rectangle { x: x * sx, y: y * sy, width: w * sx, height: h * sy }, el)
+        };
+        let font = theme::sans(iced_core::font::Weight::Normal);
+        let text_sz = (11.5 * sy).clamp(9.0, 16.0);
+        let arrow = &self.assets.chrome.scroll_down_normal;
+        let gold = Color::from_rgb8(255, 248, 32);
+        let dark_bg = Color::from_rgba(0.0, 0.0, 0.0, 0.40);
+        let text_layout = TextLayout {
+            fonts: &self.fonts,
+            window_height: sy * theme::DESIGN.height,
+            designed_height: theme::DESIGN.height,
+        };
+        let large_font = ControlFont::global(FONT_U531938);
 
-        let texts = PropertyGrid::new(
-            self.editor_skin(),
-            "esub_instr_texts",
-            &self.snapshot.instruction_text_props,
-            Message::InstructionTextChanged,
-        )
-        .height(Length::Fill)
-        .view::<R>();
+        let dark_hdr = |caption: &'a str, w: f32, h: f32| -> Element<'a, Message, R> {
+            let rect = Rectangle { x: 0.0, y: 0.0, width: w * sx, height: h * sy };
+            let inner: Element<'a, Message, R> =
+                if let Some(placed) = text_layout.label(caption, rect, large_font, 0.0, Align::Center, false, gold) {
+                    placed.width(Length::Fill).height(Length::Fill).into()
+                } else {
+                    text(caption).font(font).size(text_sz).color(gold).into()
+                };
+            container(inner)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(alignment::Horizontal::Center)
+                .align_y(alignment::Vertical::Center)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(dark_bg)),
+                    border: Border::default(),
+                    ..container::Style::default()
+                })
+                .into()
+        };
 
-        let actions = row![
-            flat_btn::<R>(
-                self.flat_skin(false),
-                "esub_instr_import",
-                self.snapshot.instr_import_label.as_str(),
-                Message::ImportText,
-                Length::Fixed(120.0),
-                Length::Fixed(28.0),
-            ),
-            flat_btn::<R>(
-                self.flat_skin(false),
-                "esub_instr_export",
-                self.snapshot.instr_export_label.as_str(),
-                Message::ExportText,
-                Length::Fixed(120.0),
-                Length::Fixed(28.0),
-            ),
-            flat_btn::<R>(
-                self.flat_skin(false),
-                "esub_instr_find",
-                "///",
-                Message::FindText,
-                Length::Fixed(64.0),
-                Length::Fixed(28.0),
-            ),
-            Space::new().width(Length::Fill),
-        ]
-        .spacing(8.0);
+        let dark_combo = |value: &'a str, w: f32| -> Element<'a, Message, R> {
+            let box_w = (w * sx - 19.0 * sx - 4.0).max(1.0);
+            let box_h = (19.0 * sy - 4.0).max(1.0);
+            let rect = Rectangle { x: 0.0, y: 0.0, width: box_w, height: box_h };
+            let inner_text: Element<'a, Message, R> =
+                if let Some(placed) = text_layout.label(value, rect, large_font, 0.0, Align::Left, false, gold) {
+                    placed.width(Length::Fill).height(Length::Fill).into()
+                } else {
+                    text(value).font(font).size(text_sz).color(gold).into()
+                };
+            let box_inner = container(inner_text)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(dark_bg)),
+                    border: Border::default(),
+                    ..container::Style::default()
+                })
+                .into();
+            row![
+                theme::bevel_frame(box_inner, 2.0, true),
+                image::Image::new(arrow.clone())
+                    .width(Length::Fixed(19.0 * sx))
+                    .height(Length::Fixed(19.0 * sy))
+                    .content_fit(ContentFit::Fill),
+            ]
+            .spacing(0.0)
+            .align_y(alignment::Vertical::Center)
+            .into()
+        };
 
-        column![media, texts, actions].spacing(8.0).width(Length::Fill).height(Length::Fill).into()
+        let dark_box = |value: &'a str, w: f32, h: f32| -> Element<'a, Message, R> {
+            let inner_w = (w * sx - 4.0).max(1.0);
+            let inner_h = (h * sy - 4.0).max(1.0);
+            let inner_text: Element<'a, Message, R> = if value.is_empty() {
+                Space::new().width(Length::Fill).height(Length::Fill).into()
+            } else {
+                let rect = Rectangle { x: 0.0, y: 0.0, width: inner_w, height: inner_h };
+                if let Some(placed) = text_layout.label(value, rect, large_font, 0.0, Align::Left, false, gold) {
+                    placed.width(Length::Fill).height(Length::Fill).into()
+                } else {
+                    text(value).font(font).size(text_sz).color(gold).into()
+                }
+            };
+            let inner = container(inner_text)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(dark_bg)),
+                    border: Border::default(),
+                    ..container::Style::default()
+                })
+                .into();
+            theme::bevel_frame(inner, 2.0, true)
+        };
+
+        let instr_btn = |key: &'static str, caption: &'a str, msg: Message| -> Element<'a, Message, R> {
+            let rect =
+                Rectangle { x: 0.0, y: 0.0, width: (150.0 * sx - 4.0).max(1.0), height: (20.0 * sy - 4.0).max(1.0) };
+            let inner: Element<'a, Message, R> =
+                if let Some(placed) = text_layout.button(caption, rect, large_font, 0.0, gold) {
+                    placed.width(Length::Fill).height(Length::Fill).into()
+                } else {
+                    container(text(caption).font(font).size(text_sz).color(gold))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .align_x(alignment::Horizontal::Center)
+                        .align_y(alignment::Vertical::Center)
+                        .into()
+                };
+            let b = button(inner)
+                .padding(0)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_, _| button::Style {
+                    background: Some(Background::Color(dark_bg)),
+                    text_color: gold,
+                    border: Border::default(),
+                    ..button::Style::default()
+                })
+                .on_press(msg);
+            theme::bevel_frame(ProbeWrap::new(key, caption.to_string(), b).into(), 2.0, false)
+        };
+
+        let f = &self.snapshot.instr_full;
+        // 3 file labels & file combos (`editor_instructions.rs:147-149, 165-183`)
+        layers.push(place(20.0, 2.0, 150.0, 16.0, dark_hdr(f.map_label.as_str(), 150.0, 16.0)));
+        layers.push(place(437.0, 2.0, 150.0, 16.0, dark_hdr(f.movie_label.as_str(), 150.0, 16.0)));
+        layers.push(place(854.0, 2.0, 150.0, 16.0, dark_hdr(f.sound_label.as_str(), 150.0, 16.0)));
+        layers.push(place(20.0, 22.0, 150.0, 19.0, dark_combo(f.map_file.as_str(), 150.0)));
+        layers.push(place(437.0, 22.0, 150.0, 19.0, dark_combo(f.movie_file.as_str(), 150.0)));
+        layers.push(place(854.0, 22.0, 150.0, 19.0, dark_combo(f.sound_file.as_str(), 150.0)));
+
+        // Scenario Instructions, Hints, History (`editor_instructions.rs:150-164`; edit boxes reserve 19px on right for scrollbar -> 965px)
+        layers.push(place(20.0, 62.0, 984.0, 16.0, dark_hdr(f.instructions_label.as_str(), 984.0, 16.0)));
+        layers.push(place(20.0, 80.0, 965.0, 120.0, dark_box(f.instructions_text.as_str(), 965.0, 120.0)));
+        layers.push(place(20.0, 202.0, 984.0, 16.0, dark_hdr(f.hints_label.as_str(), 984.0, 16.0)));
+        layers.push(place(20.0, 220.0, 965.0, 120.0, dark_box(f.hints_text.as_str(), 965.0, 120.0)));
+        layers.push(place(20.0, 342.0, 984.0, 16.0, dark_hdr(f.history_label.as_str(), 984.0, 16.0)));
+        layers.push(place(20.0, 360.0, 965.0, 120.0, dark_box(f.history_text.as_str(), 965.0, 120.0)));
+
+        // Import & Export buttons (`editor_instructions.rs:185-200`)
+        layers.push(place(
+            20.0,
+            494.0,
+            150.0,
+            20.0,
+            instr_btn("esub_instr_import", self.snapshot.instr_import_label.as_str(), Message::ImportText),
+        ));
+        layers.push(place(
+            20.0,
+            516.0,
+            150.0,
+            20.0,
+            instr_btn("esub_instr_export", self.snapshot.instr_export_label.as_str(), Message::ExportText),
+        ));
+
+        // Localization Text File Name label & edit box (`editor_instructions.rs:201-208`)
+        layers.push(place(200.0, 494.0, 400.0, 20.0, dark_hdr(f.localization_label.as_str(), 400.0, 20.0)));
+        layers.push(place(200.0, 516.0, 400.0, 20.0, dark_box(f.localization_text.as_str(), 400.0, 20.0)));
     }
 
     /// Renders the Groups / Units list (`CTL_UNIT_LIST`, `0x3f1`) using the toolkit's `EE_SCREENS_SEPL_FONT_530`
-    /// (`ControlFont::tahoma(12, false, FontScale::Table)`), yellow foreground on `YELLOW_BG` (`0.40`), blue
+    /// (`gU531930`, the game's Arial 10), yellow foreground on `YELLOW_BG` (`0.40`), blue
     /// selection highlight, and sunken 2px bevel frame (`screens/editor_unit.rs:351-359`).
     fn view_groups<R: UiRenderer + 'static>(&self, sx: f32, sy: f32) -> Element<'_, Message, R> {
         let font = theme::sans(iced_core::font::Weight::Normal);
@@ -1539,7 +2375,8 @@ impl EditorSubscreensScreen {
             window_height: sy * theme::DESIGN.height,
             designed_height: theme::DESIGN.height,
         };
-        let unit_font = ControlFont::tahoma(12, false, FontScale::Table);
+        // `editor_unit.rs`: the unit list's `EE_SCREENS_SEPL_FONT_530` (`gU531930`, the game's Arial 10)
+        let unit_font = ControlFont::global(FONT_U531930);
         let row_h = (18.0 * sy).max(14.0);
         let row_rect = Rectangle { x: 0.0, y: 0.0, width: (980.0 * sx).max(1.0), height: row_h };
 
@@ -1624,8 +2461,8 @@ impl EditorSubscreensScreen {
             window_height: sy * theme::DESIGN.height,
             designed_height: theme::DESIGN.height,
         };
-        // `editor_players.rs:691-733` + `editor_sefmx.rs`: Tech page uses `gSeplScreenFont = gU531938` (Tahoma 14).
-        let large_font = ControlFont::tahoma(14, false, FontScale::Table);
+        // `editor_players.rs:691-733` + `editor_sefmx.rs`: the Tech page's `gSeplScreenFont = gU531938` (Arial 14)
+        let large_font = ControlFont::global(FONT_U531938);
 
         let make_hdr = |label: &'a str, w: f32, h: f32, centered: bool| -> Element<'a, Message, R> {
             let rect = Rectangle { x: 0.0, y: 0.0, width: w * sx, height: h * sy };
@@ -1650,32 +2487,119 @@ impl EditorSubscreensScreen {
             c.into()
         };
 
-        // Player label (`0x145`, x=5, y=50, w=140) & Unit Types label (`0x146`, x=5, y=200, w=140)
+        // Top 5 Players sub-tab buttons (`editor_players.rs:678-688`, tab 3 "Tech Tree" sunken)
+        let sub_tabs = [
+            (PlayersPage::General, "esub_players_general"),
+            (PlayersPage::Diplomacy, "esub_players_diplomacy"),
+            (PlayersPage::Ai, "esub_players_ai"),
+            (PlayersPage::General, "esub_tab_tech"),
+            (PlayersPage::GameOptions, "esub_players_options"),
+        ];
+        for (i, (page, key)) in sub_tabs.into_iter().enumerate() {
+            let msg =
+                if i == 3 { Message::SelectSubscreen(SubscreenKind::Tech) } else { Message::SelectPlayersPage(page) };
+            let caption = self.snapshot.players_tab_labels[i].as_str();
+            let inner_rect =
+                Rectangle { x: 0.0, y: 0.0, width: (150.0 * sx - 6.0).max(1.0), height: (25.0 * sy - 6.0).max(1.0) };
+            let label_el: Element<'a, Message, R> =
+                if let Some(placed) = text_layout.button(caption, inner_rect, large_font, 0.0, Color::WHITE) {
+                    placed.width(Length::Fill).height(Length::Fill).into()
+                } else {
+                    container(text(caption).font(font).size(text_sz).color(Color::WHITE))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .align_x(alignment::Horizontal::Center)
+                        .align_y(alignment::Vertical::Center)
+                        .into()
+                };
+            let b = button(label_el)
+                .padding(0)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(|_, status| {
+                    let bg = match status {
+                        button::Status::Pressed => Color::from_rgba(0.12, 0.12, 0.12, 0.95),
+                        _ => Color::BLACK,
+                    };
+                    button::Style {
+                        background: Some(Background::Color(bg)),
+                        text_color: Color::WHITE,
+                        border: Border::default(),
+                        ..button::Style::default()
+                    }
+                })
+                .on_press(msg);
+            layers.push(place(
+                i as f32 * 150.0,
+                0.0,
+                150.0,
+                25.0,
+                theme::bevel_frame(ProbeWrap::new(key, caption.to_string(), b).into(), 3.0, i == 3),
+            ));
+        }
+
+        // Player label (`0x145`, x=5, y=50, w=140) & Player combo (`0x149`, x=5, y=74, 140x19)
         layers.push(place(
             5.0,
             50.0,
             140.0,
-            18.0,
+            16.0,
             ProbeWrap::new(
                 "esub_tech_player_label",
                 self.snapshot.tech_player_label.as_str(),
-                make_hdr(self.snapshot.tech_player_label.as_str(), 140.0, 18.0, false),
+                make_hdr(self.snapshot.tech_player_label.as_str(), 140.0, 16.0, false),
             )
+            .into(),
+        ));
+        let active_player_name =
+            self.snapshot.players.get(self.snapshot.selected_player as usize).map(|p| p.label.as_str()).unwrap_or("");
+        let p_rect = Rectangle {
+            x: 0.0,
+            y: 0.0,
+            width: (140.0 * sx - 20.0 * sx - 4.0).max(1.0),
+            height: (19.0 * sy - 4.0).max(1.0),
+        };
+        let p_lbl: Element<'a, Message, R> = if let Some(placed) =
+            text_layout.label(active_player_name, p_rect, large_font, 0.0, Align::Left, false, gold)
+        {
+            placed.width(Length::Fill).height(Length::Fill).into()
+        } else {
+            text(active_player_name).font(font).size(text_sz).color(gold).into()
+        };
+        let p_inner = container(p_lbl).width(Length::Fill).height(Length::Fill).style(move |_| container::Style {
+            background: Some(Background::Color(dark_bg)),
+            border: Border::default(),
+            ..container::Style::default()
+        });
+        layers.push(place(
+            5.0,
+            74.0,
+            140.0,
+            19.0,
+            row![
+                theme::bevel_frame(p_inner.into(), 2.0, true),
+                image::Image::new(self.assets.chrome.controls.combo.arrow.clone())
+                    .width(Length::Fixed(20.0 * sx))
+                    .height(Length::Fixed(19.0 * sy))
+                    .content_fit(ContentFit::Fill),
+            ]
+            .spacing(0.0)
+            .align_y(alignment::Vertical::Center)
             .into(),
         ));
         layers.push(place(
             5.0,
             200.0,
             140.0,
-            18.0,
-            make_hdr(self.snapshot.tech_unit_types_label.as_str(), 140.0, 18.0, false),
+            16.0,
+            make_hdr(self.snapshot.tech_unit_types_label.as_str(), 140.0, 16.0, false),
         ));
 
-        // 4 unit-type radio buttons (`0x14a..=0x14d`, x=5, y=220 + i*26, 140x24; `EE_SCREENS_SEPL_UNIT_TYPE`)
+        // 4 unit-type radio buttons (`0x14a..=0x14d`, x=5, y=220 + i*25, 140x24; `EE_SCREENS_SEPL_UNIT_TYPE`)
         let type_keys = ["esub_tech_type_0", "esub_tech_type_1", "esub_tech_type_2", "esub_tech_type_3"];
         let radio_label_rect = Rectangle { x: 0.0, y: 0.0, width: (120.0 * sx).max(1.0), height: 24.0 * sy };
         for (i, key) in type_keys.into_iter().enumerate() {
-            let y = 220.0 + i as f32 * 26.0;
+            let y = 220.0 + i as f32 * 25.0;
             let active = self.snapshot.tech_active_type == i;
             let radio_icon = if active {
                 &self.assets.chrome.controls.radio.checked
@@ -1691,10 +2615,15 @@ impl EditorSubscreensScreen {
                 text(caption).font(font).size(text_sz).color(gold).into()
             };
             let radio_row = row![
-                image::Image::new(radio_icon.clone())
-                    .width(Length::Fixed(16.0 * sx))
-                    .height(Length::Fixed(16.0 * sy))
-                    .content_fit(ContentFit::Fill),
+                container(
+                    image::Image::new(radio_icon.clone())
+                        .width(Length::Fixed(20.0 * sx))
+                        .height(Length::Fixed(20.0 * sy))
+                        .content_fit(ContentFit::Fill),
+                )
+                .padding(iced_core::Padding { top: 1.0 * sy, right: 0.0, bottom: 0.0, left: 0.0 })
+                .height(Length::Fill)
+                .align_y(alignment::Vertical::Top),
                 container(lbl_el).width(Length::Fill).height(Length::Fill).align_y(alignment::Vertical::Center).style(
                     move |_| container::Style {
                         background: Some(Background::Color(dark_bg)),
@@ -1703,7 +2632,7 @@ impl EditorSubscreensScreen {
                     },
                 ),
             ]
-            .spacing(3.0 * sx)
+            .spacing(0.0)
             .align_y(alignment::Vertical::Center);
             let radio_btn = button(radio_row)
                 .padding(0)
@@ -1741,17 +2670,17 @@ impl EditorSubscreensScreen {
         };
         let chk_row = row![
             image::Image::new(chk_icon.clone())
-                .width(Length::Fixed(16.0 * sx))
-                .height(Length::Fixed(16.0 * sy))
+                .width(Length::Fixed(20.0 * sx))
+                .height(Length::Fixed(20.0 * sy))
                 .content_fit(ContentFit::Fill),
             chk_lbl,
         ]
-        .spacing(4.0 * sx)
+        .spacing(0.0)
         .align_y(alignment::Vertical::Center);
         let chk_btn = button(chk_row)
             .width(Length::Fill)
             .height(Length::Fill)
-            .padding([0.0, 2.0 * sx])
+            .padding(0)
             .style(move |_, _| button::Style {
                 background: Some(Background::Color(dark_bg)),
                 text_color: gold,
@@ -1768,24 +2697,25 @@ impl EditorSubscreensScreen {
                 .into(),
         ));
 
-        // Enable / Disable Technologies headers (`0x147` at x=245, `0x148` at x=545; y=50, 250x20)
+        // Enable / Disable Technologies headers (`0x147` at x=245, `0x148` at x=545; y=50, 250x16)
         layers.push(place(
             245.0,
             50.0,
             250.0,
-            20.0,
-            make_hdr(self.snapshot.tech_enable_label.as_str(), 250.0, 20.0, true),
+            16.0,
+            make_hdr(self.snapshot.tech_enable_label.as_str(), 250.0, 16.0, true),
         ));
         layers.push(place(
             545.0,
             50.0,
             250.0,
-            20.0,
-            make_hdr(self.snapshot.tech_disable_label.as_str(), 250.0, 20.0, true),
+            16.0,
+            make_hdr(self.snapshot.tech_disable_label.as_str(), 250.0, 16.0, true),
         ));
 
-        let row_h = (19.0 * sy).max(14.0);
-        let list_row_rect = Rectangle { x: 0.0, y: 0.0, width: (242.0 * sx).max(1.0), height: row_h };
+        let row_h = (17.0 * sy).max(12.0);
+        let tech_list_font = self.fonts.get(super::toolkit_text::Face::Sans, 14, false);
+        let hidden_sb = scrollable::Direction::Vertical(scrollable::Scrollbar::hidden());
         let tech_list_box = |title: &'a str,
                              items: &'a [String],
                              selected: Option<usize>,
@@ -1794,40 +2724,40 @@ impl EditorSubscreensScreen {
          -> Element<'a, Message, R> {
             let mut rows = column![].spacing(0.0).width(Length::Fill);
             for (idx, item) in items.iter().enumerate() {
-                let is_sel = selected == Some(idx);
-                let item_lbl: Element<'a, Message, R> = if let Some(placed) =
-                    text_layout.label(item.as_str(), list_row_rect, large_font, 0.0, Align::Left, false, gold)
-                {
-                    placed.width(Length::Fill).height(Length::Fixed(row_h)).into()
+                let is_sel = selected == Some(idx) && idx > 0;
+                let item_lbl: Element<'a, Message, R> = if let Some(ref tf) = tech_list_font {
+                    let mut glyphs = Vec::new();
+                    let top = ((row_h - tf.line_height() as f32) * 0.5).floor().max(0.0);
+                    let baseline = top + tf.ascent() as f32;
+                    tf.place(item.as_str(), 0.0, baseline, &mut glyphs);
+                    tf.text(glyphs, gold).width(Length::Fill).height(Length::Fixed(row_h)).into()
                 } else {
                     container(text(item.as_str()).font(font).size(text_sz).color(gold))
                         .width(Length::Fill)
                         .height(Length::Fixed(row_h))
                         .align_y(alignment::Vertical::Center)
-                        .padding([0.0, 4.0 * sx])
+                        .padding([0.0, 2.0 * sx])
                         .into()
                 };
                 let row_btn =
-                    button(item_lbl).width(Length::Fill).padding([0.0, 4.0 * sx]).on_press(on_select(idx)).style(
-                        move |_, status| {
-                            let bg = if is_sel {
-                                sel_blue
-                            } else if matches!(status, button::Status::Hovered) {
-                                Color::from_rgba(0.0, 0.0, 0.75, 0.45)
-                            } else {
-                                Color::TRANSPARENT
-                            };
-                            button::Style {
-                                background: Some(Background::Color(bg)),
-                                text_color: gold,
-                                border: Border::default(),
-                                ..button::Style::default()
-                            }
-                        },
-                    );
+                    button(item_lbl).width(Length::Fill).padding(0).on_press(on_select(idx)).style(move |_, status| {
+                        let bg = if is_sel {
+                            sel_blue
+                        } else if matches!(status, button::Status::Hovered) {
+                            Color::from_rgba(0.0, 0.0, 0.75, 0.45)
+                        } else {
+                            Color::TRANSPARENT
+                        };
+                        button::Style {
+                            background: Some(Background::Color(bg)),
+                            text_color: gold,
+                            border: Border::default(),
+                            ..button::Style::default()
+                        }
+                    });
                 rows = rows.push(row_btn);
             }
-            let inner = container(scrollable(rows).height(Length::Fill))
+            let inner = container(scrollable(rows).direction(hidden_sb).height(Length::Fill))
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .style(move |_| container::Style {
@@ -1835,7 +2765,31 @@ impl EditorSubscreensScreen {
                     border: Border::default(),
                     ..container::Style::default()
                 });
-            let list_box = theme::bevel_frame(inner.into(), 2.0, true);
+            let list_bevel = theme::bevel_frame(inner.into(), 3.0, true);
+            let sb_track = theme::bevel_frame(Space::new().width(Length::Fill).height(Length::Fill).into(), 3.0, true);
+            let sb = column![
+                image::Image::new(self.assets.chrome.scroll_up_normal.clone())
+                    .width(Length::Fixed(20.0))
+                    .height(Length::Fixed(20.0))
+                    .content_fit(ContentFit::Fill),
+                image::Image::new(self.assets.chrome.scroll_thumb.clone())
+                    .width(Length::Fixed(20.0))
+                    .height(Length::Fixed(20.0))
+                    .content_fit(ContentFit::Fill),
+                container(sb_track).width(Length::Fixed(21.0)).height(Length::Fill),
+                image::Image::new(self.assets.chrome.scroll_down.clone())
+                    .width(Length::Fixed(20.0))
+                    .height(Length::Fixed(20.0))
+                    .content_fit(ContentFit::Fill),
+            ]
+            .width(Length::Fixed(21.0))
+            .height(Length::Fill);
+            let list_box = Stack::with_children(vec![
+                list_bevel,
+                theme::place(sb, 250.0 * sx - 21.0, 3.0, Length::Fixed(21.0), Length::Fixed(443.0 * sy)),
+            ])
+            .width(Length::Fill)
+            .height(Length::Fill);
             ProbeWrap::new(probe_key, title.to_string(), list_box).into()
         };
 

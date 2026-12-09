@@ -1,8 +1,8 @@
 //! `GETerrainMesh::UpdateVisibleTerrain` (`GETerrainMesh.cpp`) as a plan: which tile rows the camera sees, the
 //! terrain and water polygons with their vertices, alphas, texture coordinates and material, the materials as texture
-//! handles in the order the C++ built its lists, the map-edge skirts and the space-map cliffs. The terrain mesh object
-//! (`tmobj.rs`) keeps the render-vertex arrays, the material lists, the textures' references and the polygon arrays:
-//! it maps the plan's material indices to its lists and its vertex references to pointers.
+//! handles in the order the C++ built its lists, the map-edge skirts and the space-map cliffs. The terrain's render state
+//! (`terrain_state.rs`) keeps the plan, the material lists and the textures' references; the terrain and water
+//! passes draw the plan's polygons.
 //!
 //! The graphics thread calls this once a frame; it is not simulation code, but the C++'s `f32` order, its `long` and
 //! `unsigned long` arithmetic (`c_long`, `c_ulong`) and its quirks are kept: a tile layer's texture is chosen by the
@@ -14,9 +14,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::ge::terrain_volume::tile_rows_in_volume_rows;
 use crate::ge::texture::texture_set_slot;
 use crate::ge::viewport::GeViewport;
+use crate::renderer::terrain_volume::tile_rows_in_volume_rows;
 use ee_base::math::types::{Ge3DLine, Ge3DPlane, Ge3DPoint, GeVector};
 use ee_sim::terrain::view::{floor, GeTerrainView};
 use ee_sim::terrain::GeTmTile;

@@ -74,13 +74,6 @@ impl EeGamecppStormRect {
     }
 }
 
-/// `EECPASGFlags`: the route request's flags (every one set: the C++'s memset to 1).
-#[repr(C)]
-struct EeGamecppStormFlags {
-    player: i32,
-    flags: [bool; 17],
-}
-
 // ---- the storm
 
 /// A storm of the environment manager (was the C++ class EEEMStorm, sizeof 0x74: its name, which nothing read, went
@@ -356,14 +349,14 @@ fn cancel_request(s: P) {
 fn storm_request_route(s: P) {
     cancel_request(s);
     let planner = new_storm_planner(is_rain(fields(s).mType));
-    let mut flags = EeGamecppStormFlags { player: 0, flags: [true; 17] };
+    let flags = ee_sim::astar::request::EePathAsgFlags { player: 0, flags: [true; 17] };
     let from = sm(s).start;
     let to = sm(s).goal;
     *request(s) = ee_sim::astar::pm::call(ee_sim::astar::pm::PathCall::RequestPath {
         player: 0,
         from: (from[0], from[1]),
         to: (to[0], to[1]),
-        flags: &mut flags as *mut EeGamecppStormFlags as usize as u64,
+        flags,
         kind: 1,
         revs: 500,
         modifier: handle(&planner) as usize as u64,

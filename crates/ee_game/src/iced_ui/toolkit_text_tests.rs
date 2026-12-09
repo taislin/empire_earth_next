@@ -215,25 +215,25 @@ fn shadowed_control_font_applies_toolkit_shadow_to_placed_text() {
 }
 
 #[test]
-fn dbuifont_spec_reads_size_bold_and_shadow_from_csv() {
+fn control_fonts_read_size_bold_and_shadow_from_the_db_tables() {
+    let db = super::super::ui_db::UiDb::repo();
+    let font = |id: &str| {
+        let spec = db.font(id).unwrap_or_else(|| panic!("{id}"));
+        ControlFont { face: spec.face, px: spec.px, bold: spec.bold, scale: FontScale::Table, shadow: spec.shadow }
+    };
     // `tahoma_30_bold_shadow` has `mBold = 0, mStyle10 = 1` in `data/db/dbuifonts.csv`.
-    let t30 = ControlFont::from_dbuifont("tahoma_30_bold_shadow", FontScale::Table);
-    assert_eq!(t30, ControlFont { face: Face::Sans, px: 30, bold: false, scale: FontScale::Table, shadow: true });
-
+    assert_eq!(
+        font("tahoma_30_bold_shadow"),
+        ControlFont { face: Face::Sans, px: 30, bold: false, scale: FontScale::Table, shadow: true }
+    );
     // `tahoma_12_shadow` has `mBold = 1, mStyle10 = 1`.
-    let t12s = ControlFont::from_dbuifont("tahoma_12_shadow", FontScale::Table);
-    assert_eq!(t12s, ControlFont { face: Face::Sans, px: 12, bold: true, scale: FontScale::Table, shadow: true });
-
+    assert_eq!(font("tahoma_12_shadow"), ControlFont::tahoma(12, true, FontScale::Table).with_shadow());
     // `tahoma_16_bold_shadow` has `mBold = 1, mStyle10 = 1`.
-    let t16 = ControlFont::from_dbuifont("tahoma_16_bold_shadow", FontScale::Table);
-    assert_eq!(t16, ControlFont { face: Face::Sans, px: 16, bold: true, scale: FontScale::Table, shadow: true });
-
+    assert_eq!(font("tahoma_16_bold_shadow"), ControlFont::tahoma(16, true, FontScale::Table).with_shadow());
     // `times_new_roman36_bold` has `mStringID = 2` (Serif), `mBold = 1`, `mStyle10 = 0`.
-    let tnr = ControlFont::from_dbuifont("times_new_roman36_bold", FontScale::Table);
-    assert_eq!(tnr, ControlFont { face: Face::Serif, px: 36, bold: true, scale: FontScale::Table, shadow: false });
-
-    assert!(dbuifont_spec("no_font").is_none());
-    assert!(dbuifont_spec("nonexistent_font").is_none());
+    assert_eq!(font("times_new_roman36_bold"), ControlFont::times(36, true, FontScale::Table));
+    assert!(db.font("no_font").is_none());
+    assert!(db.font("nonexistent_font").is_none());
 }
 
 #[test]
@@ -247,16 +247,29 @@ fn shadow_offset_matches_draw2d_round_scale_at_fractional_dpi() {
     // At 2.0x DPI, round(2.0) = 2 physical px -> 1.0 logical px.
     assert_eq!(shadow_offset(2.0), iced_core::Vector::new(1.0, 1.0));
 
-    // `TextLayout` picks up the live `ee_iced::render_scale()`.
+    // `TextLayout` takes the scale the screen's fonts were given for the frame (no ambient state)
     theme::load_test_fonts();
-    let cache = FontCache::default();
+    let mut cache = FontCache::default();
+    cache.set_render_scale(1.5);
     let tk = TextLayout { fonts: &cache, window_height: 768.0, designed_height: 768.0 };
     let rect = Rectangle { x: 0.0, y: 0.0, width: 200.0, height: 32.0 };
-    let font = ControlFont::from_dbuifont("tahoma_16_bold_shadow", FontScale::Table);
-    let placed = ee_iced::with_render_scale(1.5, || {
-        tk.label("Scenarios", rect, font, 0.0, Align::Center, false, Color::WHITE).expect("shadowed")
-    });
+    let font = ControlFont::tahoma(16, true, FontScale::Table).with_shadow();
+    let placed = tk.label("Scenarios", rect, font, 0.0, Align::Center, false, Color::WHITE).expect("shadowed");
     let (_, off) = placed.shadow_spec().expect("shadow present");
     assert!((off.x - (2.0 / 1.5)).abs() < 1e-6);
     assert!((off.y - (2.0 / 1.5)).abs() < 1e-6);
+}
+
+#[test]
+fn cjk_text_takes_a_full_em_per_character() {
+    // the built-in faces have no Hangul or ideographs: the CJK fallback font draws each a full em wide, and the
+    // toolkit layout must place the pen there, not at the built-in face's `?`
+    theme::load_test_fonts();
+    let font = ToolkitFont::new(Face::Sans, 16, false).expect("the built-in sans");
+    assert!(is_cjk_wide('한') && is_cjk_wide('中') && is_cjk_wide('。') && !is_cjk_wide('A') && !is_cjk_wide('é'));
+    assert_eq!(font.measure("한국어"), 48);
+    assert_eq!(font.measure("A中"), font.measure("A") + 16);
+    let mut glyphs = Vec::new();
+    font.place("中文", 10.0, 0.0, &mut glyphs);
+    assert_eq!(glyphs.iter().map(|g| g.x).collect::<Vec<_>>(), vec![10.0, 26.0]);
 }

@@ -13,7 +13,7 @@ use ee_base::math::types::GeTransformation;
 use ee_sim::ids::UnitId;
 use ee_sim::world::player_fields::EePlayerHead;
 use ee_sim::world::unit::Unit;
-use ee_sim::world::{UnitView, WorldRead};
+use ee_sim::world::UnitView;
 
 use crate::gfx::effects::EeGfxColor;
 use crate::gfx::fill::{
@@ -650,10 +650,10 @@ impl FillHost for Host<'_> {
         let last = self.g.classes.iter().rposition(|c| c.kind == kind).unwrap();
         self.g.stats[player as usize * 24 + last].model + 1
     }
-    fn unit(&mut self, id: i32) -> u64 {
+    fn unit(&mut self, _world: &ee_sim::World, id: i32) -> u64 {
         u32::try_from(id).ok().and_then(|id| self.w.by_id.get(&id)).map_or(0, |&i| self.w.unit_handles[i])
     }
-    fn waypoint(&mut self, carrier: u64, _x: i32, _y: i32) -> EeGfxFillPoint {
+    fn waypoint(&mut self, _world: &ee_sim::World, carrier: u64, _x: i32, _y: i32) -> EeGfxFillPoint {
         match self.unit_of(carrier).complex.as_ref().unwrap().waypoint {
             Some(p) => EeGfxFillPoint { found: true, point: p },
             None => EeGfxFillPoint::default(),
@@ -829,108 +829,108 @@ fn the_unit_and_object_fields_replay_the_cpp_bit_for_bit() {
         let classes = class_handles_of(&w);
         let frame = frame_of(f, &w);
         ee_sim::world::game_hooks::with_world_mut(|sw| std::mem::swap(sw, &mut w.sim_world));
-        // SAFETY: the fake world lives through the frame
-        let t = { WorldRead::begin() };
-        for (i, line) in f.entries.iter().enumerate() {
-            let want = parse_entry(line, &classes);
-            let filled = !f.skip && want.source_unit >= 0 && want.head.unit_id as i64 == want.source_unit;
-            if filled {
-                let ki = w.by_id[&(want.source_unit as u32)];
-                let unit = UnitView::of_id(&t, w.unit_ids[ki]).unwrap();
-                let mut head = pool[i].as_ref().map_or_else(zero_head, |e| {
-                    let mut h = e.head;
-                    // the class pointer of the earlier frame's world: the same class
-                    h.info = e.head.info;
-                    h
-                });
-                if let Some(prev) = &pool[i] {
-                    let class = classes.iter().position(|&c| c as u64 == prev.head.info);
-                    head.info = class.map_or(0, |c| classes[c] as u64);
+        ee_sim::world::game_hooks::with_world(|sw| {
+            for (i, line) in f.entries.iter().enumerate() {
+                let want = parse_entry(line, &classes);
+                let filled = !f.skip && want.source_unit >= 0 && want.head.unit_id as i64 == want.source_unit;
+                if filled {
+                    let ki = w.by_id[&(want.source_unit as u32)];
+                    let unit = UnitView::from_world_id(sw, w.unit_ids[ki]).unwrap();
+                    let mut head = pool[i].as_ref().map_or_else(zero_head, |e| {
+                        let mut h = e.head;
+                        // the class pointer of the earlier frame's world: the same class
+                        h.info = e.head.info;
+                        h
+                    });
+                    if let Some(prev) = &pool[i] {
+                        let class = classes.iter().position(|&c| c as u64 == prev.head.info);
+                        head.info = class.map_or(0, |c| classes[c] as u64);
+                    }
+                    head.source = want.head.source;
+                    head.opacity = want.head.opacity;
+                    // set after the fill (FillRenderLists' robotic farm pass)
+                    head.second_full_opacity = want.head.second_full_opacity;
+                    let bars = pool[i].as_ref().map_or(vec![0.0], |e| {
+                        let mut b = e.bars.clone();
+                        b.resize(1, 0.0);
+                        b
+                    });
+                    let mut host = Host { g: &g, f, w: &w, out: Out { bars, ..Out::default() } };
+                    // SAFETY: the head is a local; the fake world lives through the frame
+                    unsafe { fill_unit_fields(sw, unit, &mut head, &frame, &mut host) };
+                    assert_eq!(head_words(&head), head_words(&want.head), "frame {k} unit entry {i}: {line:?}");
+                    assert_eq!(
+                        host.out.bars.iter().map(|b| b.to_bits()).collect::<Vec<_>>(),
+                        want.bars.iter().map(|b| b.to_bits()).collect::<Vec<_>>(),
+                        "frame {k} unit {i}'s bars"
+                    );
+                    assert_eq!(host.out.name, want.name, "frame {k} unit {i}'s name");
+                    assert_eq!(host.out.selected, f.selected_units.contains(&i), "frame {k} unit {i} selected");
+                    assert_eq!(host.out.pointed, f.selected_unit == i as i64, "frame {k} unit {i} pointed at");
+                    assert_eq!(host.out.label.is_some(), f.debug_unit == i as i64, "frame {k} unit {i} labelled");
+                    if let Some(text) = &host.out.label {
+                        assert_eq!(text, &f.debug_text);
+                    }
+                    let c = f.units[ki].complex.as_ref();
+                    if host.out.parts.is_some() {
+                        assert_eq!(&want.turrets, &c.unwrap().turrets, "frame {k} unit {i}'s turrets");
+                    }
+                    units_checked += 1;
                 }
-                head.source = want.head.source;
-                head.opacity = want.head.opacity;
-                // set after the fill (FillRenderLists' robotic farm pass)
-                head.second_full_opacity = want.head.second_full_opacity;
-                let bars = pool[i].as_ref().map_or(vec![0.0], |e| {
-                    let mut b = e.bars.clone();
-                    b.resize(1, 0.0);
-                    b
-                });
-                let mut host = Host { g: &g, f, w: &w, out: Out { bars, ..Out::default() } };
-                // SAFETY: the head is a local; the fake world lives through the frame
-                unsafe { fill_unit_fields(&t, unit, &mut head, &frame, &mut host) };
-                assert_eq!(head_words(&head), head_words(&want.head), "frame {k} unit entry {i}: {line:?}");
-                assert_eq!(
-                    host.out.bars.iter().map(|b| b.to_bits()).collect::<Vec<_>>(),
-                    want.bars.iter().map(|b| b.to_bits()).collect::<Vec<_>>(),
-                    "frame {k} unit {i}'s bars"
-                );
-                assert_eq!(host.out.name, want.name, "frame {k} unit {i}'s name");
-                assert_eq!(host.out.selected, f.selected_units.contains(&i), "frame {k} unit {i} selected");
-                assert_eq!(host.out.pointed, f.selected_unit == i as i64, "frame {k} unit {i} pointed at");
-                assert_eq!(host.out.label.is_some(), f.debug_unit == i as i64, "frame {k} unit {i} labelled");
-                if let Some(text) = &host.out.label {
-                    assert_eq!(text, &f.debug_text);
-                }
-                let c = f.units[ki].complex.as_ref();
-                if host.out.parts.is_some() {
-                    assert_eq!(&want.turrets, &c.unwrap().turrets, "frame {k} unit {i}'s turrets");
-                }
-                units_checked += 1;
+                pool[i] = Some(want);
             }
-            pool[i] = Some(want);
-        }
-        for (i, line) in f.objects.iter().enumerate() {
-            let source: i64 = num(&line[1], "u");
-            let fogged = line[16] == "1";
-            if !f.skip && source >= 0 && !fogged {
-                let ki = w.by_id[&(source as u32)];
-                let unit = UnitView::of_id(&t, w.unit_ids[ki]).unwrap();
-                let mut out = EeGfxFillObject {
-                    location: [0.0; 3],
-                    object: num::<u64>(&line[5], "o") + 1,
-                    model_scale: 0.0,
-                    selection_size: 0.0,
-                    scale: 0.0,
-                    f1c: 0.0,
-                    health: 0.0,
-                    opacity: hex(&line[11]),
-                    fraction: 0.0,
-                    model_index: 0,
-                    current_frame: 0,
-                    next_frame: 0,
-                    is_fogged: true,
-                    gap: [0; 3],
-                };
-                // the slot's earlier selection size (written only for a selected object)
-                out.selection_size = objects[i].as_ref().map_or(0.0, |p| hex(&p[7]));
-                let mut transformation = GeTransformation::default();
-                let mut host = Host { g: &g, f, w: &w, out: Out::default() };
-                let selected = fill_object_fields(&t, unit, &mut out, &frame, &mut transformation, &mut host);
-                let got = format!(
-                    "{:08x} {:08x} {:08x} o{} {:08x} {:08x} {:08x} {:08x} {:08x} {:08x} {:08x} {} {} {} {}",
-                    out.location[0].to_bits(),
-                    out.location[1].to_bits(),
-                    out.location[2].to_bits(),
-                    out.object - 1,
-                    out.model_scale.to_bits(),
-                    out.selection_size.to_bits(),
-                    out.scale.to_bits(),
-                    out.f1c.to_bits(),
-                    out.health.to_bits(),
-                    out.opacity.to_bits(),
-                    out.fraction.to_bits(),
-                    out.model_index,
-                    out.current_frame,
-                    out.next_frame,
-                    out.is_fogged as i32
-                );
-                assert_eq!(got, line[2..].join(" "), "frame {k} object {i}");
-                assert_eq!(selected, f.selected_objects.contains(&i), "frame {k} object {i} selected");
-                objects_checked += 1;
+            for (i, line) in f.objects.iter().enumerate() {
+                let source: i64 = num(&line[1], "u");
+                let fogged = line[16] == "1";
+                if !f.skip && source >= 0 && !fogged {
+                    let ki = w.by_id[&(source as u32)];
+                    let unit = UnitView::from_world_id(sw, w.unit_ids[ki]).unwrap();
+                    let mut out = EeGfxFillObject {
+                        location: [0.0; 3],
+                        object: num::<u64>(&line[5], "o") + 1,
+                        model_scale: 0.0,
+                        selection_size: 0.0,
+                        scale: 0.0,
+                        f1c: 0.0,
+                        health: 0.0,
+                        opacity: hex(&line[11]),
+                        fraction: 0.0,
+                        model_index: 0,
+                        current_frame: 0,
+                        next_frame: 0,
+                        is_fogged: true,
+                        gap: [0; 3],
+                    };
+                    // the slot's earlier selection size (written only for a selected object)
+                    out.selection_size = objects[i].as_ref().map_or(0.0, |p| hex(&p[7]));
+                    let mut transformation = GeTransformation::default();
+                    let mut host = Host { g: &g, f, w: &w, out: Out::default() };
+                    let selected = fill_object_fields(sw, unit, &mut out, &frame, &mut transformation, &mut host);
+                    let got = format!(
+                        "{:08x} {:08x} {:08x} o{} {:08x} {:08x} {:08x} {:08x} {:08x} {:08x} {:08x} {} {} {} {}",
+                        out.location[0].to_bits(),
+                        out.location[1].to_bits(),
+                        out.location[2].to_bits(),
+                        out.object - 1,
+                        out.model_scale.to_bits(),
+                        out.selection_size.to_bits(),
+                        out.scale.to_bits(),
+                        out.f1c.to_bits(),
+                        out.health.to_bits(),
+                        out.opacity.to_bits(),
+                        out.fraction.to_bits(),
+                        out.model_index,
+                        out.current_frame,
+                        out.next_frame,
+                        out.is_fogged as i32
+                    );
+                    assert_eq!(got, line[2..].join(" "), "frame {k} object {i}");
+                    assert_eq!(selected, f.selected_objects.contains(&i), "frame {k} object {i} selected");
+                    objects_checked += 1;
+                }
+                objects[i] = Some(line.clone());
             }
-            objects[i] = Some(line.clone());
-        }
+        });
         ee_sim::world::game_hooks::with_world_mut(|sw| std::mem::swap(sw, &mut w.sim_world));
     }
     assert!(units_checked > 200 && objects_checked > 40, "{units_checked} units, {objects_checked} objects");
@@ -953,55 +953,45 @@ fn the_effect_readers_and_the_drawn_facts_read_the_golden_world() {
         for (i, k) in f.units.iter().enumerate() {
             let class = &g.classes[k.class];
             let stats = &g.stats[k.stats];
-            // SAFETY: the fake world lives through the test
-            {
-                let t = WorldRead::begin();
-                let u = UnitView::of_id(&t, w.unit_ids[i]);
-                let p = PlayerView::of(&t, current);
+            ee_sim::world::game_hooks::with_world(|sw| {
+                let u = UnitView::from_world_id(sw, w.unit_ids[i]);
+                let p = PlayerView::from_world_handle(sw, current);
                 assert_eq!(effect_views::unit_scale(u).to_bits(), stats.scale.to_bits());
-                assert_eq!(effect_views::selection_size(u).to_bits(), class.selection.to_bits());
+                assert_eq!(effect_views::selection_size(sw, u).to_bits(), class.selection.to_bits());
                 assert_eq!(effect_views::max_hit_points(u), stats.max as i32);
-                assert_eq!(effect_views::unit_class_scale(u).to_bits(), class.scale.to_bits());
-                assert_eq!(effect_views::has_complex(u), k.complex.is_some());
-                let tile = effect_views::unit_tile(u);
+                assert_eq!(effect_views::unit_class_scale(sw, u).to_bits(), class.scale.to_bits());
+                assert_eq!(effect_views::has_complex(sw, u), k.complex.is_some());
+                let tile = effect_views::unit_tile(sw, u);
                 assert_eq!((tile.size, tile.x, tile.y), (class.tile as f32, k.tile.0 as f32, k.tile.1 as f32));
                 let owner = &g.players[k.player];
                 let enemy = k.player != f.current && g.players[f.current].enemies[k.player] != 0 && k.player != 0;
-                assert_eq!(effect_views::confirm_enemy(u, p), enemy);
+                assert_eq!(effect_views::confirm_enemy(sw, u, p), enemy);
                 if let Some(c) = &k.complex {
-                    assert_eq!(effect_views::unit_location(u).m, c.transform);
-                    let color = effect_views::player_color(u);
+                    assert_eq!(effect_views::unit_location(sw, u).m, c.transform);
+                    let color = effect_views::player_color(sw, u);
                     assert_eq!([color.red, color.green, color.blue], owner.color);
-                    assert_eq!(effect_views::icons_owner(u, p), k.player == f.current && c.built);
-                    let vent = effect_views::vent_unit(u);
+                    assert_eq!(effect_views::icons_owner(sw, u, p), k.player == f.current && c.built);
+                    let vent = effect_views::vent_unit(sw, u);
                     assert_eq!((vent.dead, vent.max_hit_points), (c.command == 6003, stats.max as f32));
-                    let farm = effect_views::farm_unit(u);
+                    let farm = effect_views::farm_unit(sw, u);
                     assert_eq!(
                         (farm.tile_x, farm.tile_y, farm.tile_size, farm.built),
                         (k.tile.0 as i32, k.tile.1 as i32, class.tile as i32, c.built)
                     );
-                    assert_eq!(effect_views::market_unbuilt(u), class.kind == 0x321 && !c.built && !c.foundation);
+                    assert_eq!(effect_views::market_unbuilt(sw, u), class.kind == 0x321 && !c.built && !c.foundation);
                 }
                 // the drawn facts of a unit on its tile
-                let (tile_handle, words) = ee_sim::world::game_hooks::with_world(|sw| {
-                    let raw_tile = sw.units().get(w.unit_ids[i]).unwrap().rts.mTile;
-                    let th = raw_tile.and_then(|pos| sw.map()?.tile_at_pos(pos)).map(|t| t.as_handle());
-                    let words = sw
-                        .map()
-                        .unwrap()
-                        .tile(k.tile.0 as i64, k.tile.1 as i64)
-                        .unwrap()
-                        .visibility_word(0)
-                        .unwrap_or(0);
-                    (th, words)
-                });
+                let raw_tile = sw.units().get(w.unit_ids[i]).unwrap().rts.mTile;
+                let tile_handle = raw_tile.and_then(|pos| sw.map()?.tile_at_pos(pos)).map(|t| t.as_handle());
+                let words =
+                    sw.map().unwrap().tile(k.tile.0 as i64, k.tile.1 as i64).unwrap().visibility_word(0).unwrap_or(0);
                 let Some(tile_handle) = tile_handle else {
-                    continue;
+                    return;
                 };
                 let unit = u.unwrap();
-                let tile = TileView::of(&t, tile_handle).unwrap();
+                let tile = TileView::from_world_handle(sw, tile_handle).unwrap();
                 let player = p.unwrap();
-                let facts = unit_drawn_facts(unit, tile, player, f.free, 7, 9);
+                let facts = unit_drawn_facts(sw, unit, tile, player, f.free, 7, 9);
                 assert_eq!(facts.seen, (words >> ((f.current & 1) << 4) & 0xff) > 1);
                 assert_eq!(
                     (facts.food, facts.has_complex, facts.category, facts.owner_id, facts.unit_type, facts.tile_size),
@@ -1019,7 +1009,7 @@ fn the_effect_readers_and_the_drawn_facts_read_the_golden_world() {
                     (k.player == f.current, k.id as i32, 7, 9)
                 );
                 assert_eq!(facts.path_marker, class.kind == 0x104 || class.kind == 0xdf);
-            }
+            });
             checked += 1;
         }
         ee_sim::world::game_hooks::with_world_mut(|sw| std::mem::swap(sw, &mut w.sim_world));

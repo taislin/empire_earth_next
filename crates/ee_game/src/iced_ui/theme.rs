@@ -86,14 +86,9 @@ impl Default for ThemeConfig {
             help_text_color: [0, 0, 0, 255],
             control_border_color: [170, 185, 190, 255],
             primary_font: "Liberation Sans".to_owned(),
-            cjk_fallback_fonts: vec![
-                "Data/Fonts/NotoSansCJK-Regular.ttc".to_owned(),
-                "Data/Fonts/NotoSansKR-Regular.ttf".to_owned(),
-                "Data/Fonts/NotoSansSC-Regular.ttf".to_owned(),
-                "Data/Fonts/NotoSansTC-Regular.ttf".to_owned(),
-                "Data/Fonts/cjk.ttc".to_owned(),
-                "Data/Fonts/cjk.ttf".to_owned(),
-            ],
+            // Noto Sans CJK (SIL Open Font License), the region subsets the media release ships in Data/Fonts
+            // (tools/fetch_posix.py fonts-cjk -> tools/open_data.py -> tools/fetch_data.py)
+            cjk_fallback_fonts: CJK_FONT_FILES.iter().map(|f| format!("{CJK_FONT_DIR}/{f}")).collect(),
         }
     }
 }
@@ -360,13 +355,68 @@ impl CjkLocale {
     }
 }
 
-/// Discovers open-license CJK fallback font files from `root` (`config.cjk_fallback_fonts` only; host OS font
-/// directories such as `C:\Windows\Fonts`, `/System/Library/Fonts`, and `/usr/share/fonts` are never read).
-pub fn discover_cjk_fonts(root: &Path, config: &ThemeConfig, _locale: Option<CjkLocale>) -> Vec<PathBuf> {
+/// Where the CJK fallback fonts are, below the data root.
+pub const CJK_FONT_DIR: &str = "Data/Fonts";
+/// The CJK fallback fonts (Noto Sans CJK 2.004's region subsets, Regular and Bold).
+pub const CJK_FONT_FILES: [&str; 6] = [
+    "NotoSansKR-Regular.otf",
+    "NotoSansKR-Bold.otf",
+    "NotoSansSC-Regular.otf",
+    "NotoSansSC-Bold.otf",
+    "NotoSansTC-Regular.otf",
+    "NotoSansTC-Bold.otf",
+];
+
+impl CjkLocale {
+    /// The region subset of Noto Sans CJK that covers the locale's text (`KR`, `SC`, `TC`).
+    pub fn region(self) -> &'static str {
+        match self {
+            CjkLocale::Korean => "KR",
+            CjkLocale::SimplifiedChinese => "SC",
+            CjkLocale::TraditionalChinese => "TC",
+        }
+    }
+
+    /// The translation's name in an error message.
+    pub fn name(self) -> &'static str {
+        match self {
+            CjkLocale::Korean => "Korean",
+            CjkLocale::SimplifiedChinese => "Simplified Chinese",
+            CjkLocale::TraditionalChinese => "Traditional Chinese",
+        }
+    }
+}
+
+/// The configured CJK fallback font files for `locale` (`config.cjk_fallback_fonts`, relative to `root`): the ones
+/// whose name carries the locale's region (`NotoSansKR-...` for Korean) when any does, else all of them.
+fn cjk_font_candidates(root: &Path, config: &ThemeConfig, locale: Option<CjkLocale>) -> Vec<PathBuf> {
+    let all: Vec<PathBuf> = config
+        .cjk_fallback_fonts
+        .iter()
+        .map(|rel| {
+            let p = Path::new(rel);
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                root.join(p)
+            }
+        })
+        .collect();
+    let region = |p: &PathBuf, r: &str| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.contains(r));
+    match locale {
+        Some(l) if all.iter().any(|p| region(p, l.region())) => {
+            all.into_iter().filter(|p| region(p, l.region())).collect()
+        }
+        _ => all,
+    }
+}
+
+/// Discovers the open-license CJK fallback font files for `locale` that are in `root` (`config.cjk_fallback_fonts`
+/// only; host OS font directories such as `C:\Windows\Fonts`, `/System/Library/Fonts`, and `/usr/share/fonts` are
+/// never read).
+pub fn discover_cjk_fonts(root: &Path, config: &ThemeConfig, locale: Option<CjkLocale>) -> Vec<PathBuf> {
     let mut found = Vec::new();
-    for rel in &config.cjk_fallback_fonts {
-        let p = Path::new(rel);
-        let candidate = if p.is_absolute() { p.to_path_buf() } else { root.join(p) };
+    for candidate in cjk_font_candidates(root, config, locale) {
         if candidate.is_file() && !found.contains(&candidate) {
             found.push(candidate);
         }
@@ -374,24 +424,34 @@ pub fn discover_cjk_fonts(root: &Path, config: &ThemeConfig, _locale: Option<Cjk
     found
 }
 
-/// Loads up to `max_fonts` discovered open-license CJK fallback fonts from `root` into iced's text system
-/// (`cosmic-text` fontdb) and returns the loaded [`ee_iced::HostFallbackFont`] handles directly to the caller
-/// (no process-global registry; no host OS font paths).
+/// Loads the CJK fallback fonts for `locale` from `root` into iced's text system (`cosmic-text` fontdb) and returns
+/// the loaded [`ee_iced::HostFallbackFont`] handles to the caller (no process-global registry; no host OS font
+/// paths). A CJK translation without its fonts is an error naming the files (the translation's text would draw
+/// as boxes), as is a font file that cannot be read or holds no face.
 pub fn load_cjk_fallback_fonts(
     root: &Path,
     config: &ThemeConfig,
-    locale: Option<CjkLocale>,
-    max_fonts: usize,
-) -> Vec<ee_iced::HostFallbackFont> {
-    let mut loaded = Vec::new();
-    for path in discover_cjk_fonts(root, config, locale).into_iter().take(max_fonts) {
-        if let Ok(bytes) = std::fs::read(&path) {
-            if let Some(entry) = ee_iced::load_host_fallback_font(path.display().to_string(), bytes) {
-                loaded.push(entry);
-            }
-        }
+    locale: CjkLocale,
+) -> Result<Vec<ee_iced::HostFallbackFont>, String> {
+    let found = discover_cjk_fonts(root, config, locale.into());
+    if found.is_empty() {
+        let tried: Vec<String> =
+            cjk_font_candidates(root, config, Some(locale)).iter().map(|p| p.display().to_string()).collect();
+        return Err(format!(
+            "the {} translation needs a CJK font and none is there ({}): the media release ships them \
+             (python -I tools/fetch_data.py)",
+            locale.name(),
+            tried.join(", ")
+        ));
     }
-    loaded
+    let mut loaded = Vec::new();
+    for path in found {
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let entry = ee_iced::load_host_fallback_font(path.display().to_string(), bytes)
+            .ok_or_else(|| format!("{}: no font face in the file", path.display()))?;
+        loaded.push(entry);
+    }
+    Ok(loaded)
 }
 
 /// The game's built-in faces (Liberation Sans and Serif, regular and bold: built into the binary, no file).
@@ -400,21 +460,21 @@ fn builtin_faces() -> impl Iterator<Item = &'static [u8]> {
 }
 
 /// Loads only the game's built-in Liberation Sans and Serif faces (dropping host system fonts unconditionally),
-/// plus discovered CJK host fallback fonts when `locale` is `Some(_)`, returning any loaded host fallback handles
-/// directly to the caller (empty for `None`).
-pub fn load_runtime_fonts_for_locale(locale: Option<CjkLocale>) -> Vec<ee_iced::HostFallbackFont> {
+/// plus the CJK fallback fonts from the data root when `locale` is `Some(_)`, returning the loaded host fallback
+/// handles to the caller (empty for `None`); a CJK locale without its fonts is an error (see
+/// [`load_cjk_fallback_fonts`]).
+pub fn load_runtime_fonts_for_locale(locale: Option<CjkLocale>) -> Result<Vec<ee_iced::HostFallbackFont>, String> {
     ee_iced::forget_system_fonts();
     builtin_faces().for_each(ee_iced::load_font);
-    if locale.is_some() {
-        load_cjk_fallback_fonts(Path::new("."), active_theme(), locale, 2)
-    } else {
-        Vec::new()
+    match locale {
+        Some(locale) => load_cjk_fallback_fonts(Path::new("."), active_theme(), locale),
+        None => Ok(Vec::new()),
     }
 }
 
 /// Loads only the game's built-in Liberation Sans and Serif faces (dropping host system fonts unconditionally),
-/// plus discovered CJK fallback fonts when the active locale is CJK, returning any loaded host fallback handles.
-pub fn load_runtime_fonts() -> Vec<ee_iced::HostFallbackFont> {
+/// plus the CJK fallback fonts when the active locale is CJK (see [`load_runtime_fonts_for_locale`]).
+pub fn load_runtime_fonts() -> Result<Vec<ee_iced::HostFallbackFont>, String> {
     let locale = {
         let strings = ee_base::util::strings::ee_util_resource_strings_language() as u32;
         let os = ee_base::util::system::ee_util_os_language() as u32;
@@ -1120,15 +1180,37 @@ mod tests {
         assert_eq!(CjkLocale::from_win32_lang_id(0x0404), Some(CjkLocale::TraditionalChinese));
         assert_eq!(CjkLocale::from_win32_lang_id(0x0409), None);
 
-        // Discovery loads ONLY open-license Data/Fonts candidates under `root`, never host OS font paths.
+        // Discovery loads ONLY open-license Data/Fonts candidates under `root`, never host OS font paths, and only
+        // the locale's region subset
         let root = temp_dir("cjk");
         assert!(discover_cjk_fonts(&root, &ThemeConfig::default(), Some(CjkLocale::Korean)).is_empty());
-        let font_file = root.join("Data/Fonts/NotoSansKR-Regular.ttf");
+        let font_file = root.join("Data/Fonts/NotoSansKR-Regular.otf");
         std::fs::create_dir_all(font_file.parent().unwrap()).unwrap();
-        std::fs::write(&font_file, b"fake-ttf").unwrap();
+        std::fs::write(&font_file, b"fake-otf").unwrap();
+        std::fs::write(root.join("Data/Fonts/NotoSansSC-Regular.otf"), b"fake-otf").unwrap();
         let found = discover_cjk_fonts(&root, &ThemeConfig::default(), Some(CjkLocale::Korean));
         assert_eq!(found, vec![font_file]);
+        assert_eq!(CjkLocale::TraditionalChinese.region(), "TC");
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_cjk_locale_without_its_font_is_a_visible_error() {
+        // a Korean or Chinese player without the CJK fonts would read boxes: the load fails and names the files
+        let root = temp_dir("cjk-missing");
+        for locale in [CjkLocale::Korean, CjkLocale::SimplifiedChinese, CjkLocale::TraditionalChinese] {
+            let err = load_cjk_fallback_fonts(&root, &ThemeConfig::default(), locale).unwrap_err();
+            assert!(err.contains(locale.name()), "{err}");
+            assert!(err.contains(&format!("NotoSans{}-Regular.otf", locale.region())), "{err}");
+            assert!(err.contains("fetch_data.py"), "{err}");
+        }
+        // a file that is not a font is an error too, not a silent skip
+        let bad = root.join("Data/Fonts/NotoSansKR-Regular.otf");
+        std::fs::create_dir_all(bad.parent().unwrap()).unwrap();
+        std::fs::write(&bad, b"not a font").unwrap();
+        let err = load_cjk_fallback_fonts(&root, &ThemeConfig::default(), CjkLocale::Korean).unwrap_err();
+        assert!(err.contains("no font face"), "{err}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

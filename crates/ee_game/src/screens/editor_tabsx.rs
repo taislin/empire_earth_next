@@ -1103,19 +1103,19 @@ pub fn sex(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 {
     };
     match op {
         EE_SCREENS_SEX_DEBUG_IDS | EE_SCREENS_SEX_SET_DEBUG_IDS => {
-            let m = ee_sim::scenario::entry::manager_fields();
-            if m.is_null() {
+            use ee_sim::scenario::entry::{element_record, EE_SCENARIO_EN_MANAGER};
+            let Some(mid) = ee_sim::ids::ScenarioManagerId::from_raw(element_record(EE_SCENARIO_EN_MANAGER, 0)) else {
                 return 0;
-            }
-            // SAFETY: the live scenario manager's record, no call out while it is read
-            unsafe {
+            };
+            ee_sim::scenario::store::with_manager_mut(mid, |mgr| {
                 if op == EE_SCREENS_SEX_SET_DEBUG_IDS {
-                    (*m).mShowDebugIDs = i[0] != 0;
+                    mgr.fields.mShowDebugIDs = i[0] != 0;
                     0
                 } else {
-                    (*m).mShowDebugIDs as i32
+                    mgr.fields.mShowDebugIDs as i32
                 }
-            }
+            })
+            .unwrap_or(0)
         }
         EE_SCREENS_SEX_PLACE_FILL => {
             let (label, combo) = (by_id(0x96d), by_id(0x999));

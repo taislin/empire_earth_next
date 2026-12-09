@@ -4,10 +4,10 @@ use crate::combat::goal_attack::{
     EE_COMBAT_G_READ_U32, EE_COMBAT_G_REFERENCE, EE_COMBAT_G_WRITE_BOOL, EE_COMBAT_G_WRITE_U32,
 };
 use crate::combat::goal_dispatch::{
-    body, EE_COMBAT_GOAL_NEW_HEAL, EE_COMBAT_G_CAPTURE, EE_COMBAT_G_CLASS_NAME, EE_COMBAT_G_EVALUATE,
-    EE_COMBAT_G_MAX_HIT_POINTS, EE_COMBAT_G_STEP, HOST_HIT_POINTS, HOST_NEW_GOAL, HOST_UNIT_ID, HOST_UNIT_TILE,
-    OP_CHECKSUM, OP_CLONE, OP_DEBUG_LINE, OP_DEBUG_TEXT, OP_DESTINATION, OP_DESTROY, OP_DUMP, OP_EVALUATE, OP_LOCATION,
-    OP_MAX_PATH_ATTEMPTS, OP_REPAIR, OP_REPLACE, OP_SAVE, OP_START, OP_START_ACTION, OP_STEP, OP_SUITS, OP_WORK,
+    body, EE_COMBAT_GOAL_NEW_HEAL, EE_COMBAT_G_CAPTURE, EE_COMBAT_G_EVALUATE, EE_COMBAT_G_MAX_HIT_POINTS,
+    EE_COMBAT_G_STEP, HOST_HIT_POINTS, HOST_NEW_GOAL, HOST_UNIT_ID, HOST_UNIT_TILE, OP_CHECKSUM, OP_CLONE,
+    OP_DEBUG_LINE, OP_DEBUG_TEXT, OP_DESTINATION, OP_DESTROY, OP_DUMP, OP_EVALUATE, OP_LOCATION, OP_MAX_PATH_ATTEMPTS,
+    OP_REPAIR, OP_REPLACE, OP_SAVE, OP_START, OP_START_ACTION, OP_STEP, OP_SUITS, OP_WORK,
 };
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -95,7 +95,6 @@ impl GoalHost for World {
                 0
             }
             EE_COMBAT_G_MAX_HIT_POINTS => 200,
-            EE_COMBAT_G_CLASS_NAME => c"Medic".as_ptr() as i64,
             HOST_NEW_GOAL => 0x5_0000 + unit as i64,
             EE_COMBAT_G_WRITE_BOOL | EE_COMBAT_G_WRITE_U32 => {
                 self.file.push((code, a0));
@@ -113,6 +112,9 @@ impl GoalHost for World {
             }
             _ => 0,
         }
+    }
+    fn class_name(&mut self, _unit: u64) -> String {
+        "Medic".to_owned()
     }
 }
 

@@ -4,7 +4,7 @@
 //! functions here. [`rast`] asks the host once for the current rasterizer's two objects and the screen
 //! (`gRasterizer`, `gScreenIndex`); each method is the member's one statement. Only a game with a window draws (the
 //! tour). The textures' stage setters and `Reference` likewise (`tex_*`), and the
-//! terrain mesh's reads (`mesh_*`).
+//! terrain render state's reads.
 
 use std::ffi::c_void;
 
@@ -18,9 +18,9 @@ use ee_render::ge::rastobj::{
 };
 pub(crate) use ee_render::ge::texobj_tex::EeGeTexStageField as TexStage;
 use ee_render::ge::texobj_tex::{ee_ge_tex_set_stage, ee_ge_tex_set_stage_bias, EeGeTexture};
-use ee_render::ge::tmobj::{ee_ge_tm_get, ee_ge_tm_visible_row_parts, EeGeTerrainMesh, EeGeTmVal};
 use ee_render::gestate::{GEBlendFactor, GECompareFunction, GECullMode, GEZBufferMode};
 use ee_render::geval::viewport::GeViewport;
+use ee_render::renderer::terrain_state::TerrainRender;
 use ee_sim::terrain::TerrainField;
 
 /// `kZBufferDisabled`.
@@ -102,29 +102,13 @@ enum RastCmd<'a> {
     Deactivate(Rast),
     VideoMemory(Rast, &'a mut u32),
     SetScreenId(Rast, u32),
-    LightTerrain(
-        Rast,
-        *const EeGeTerrainMesh,
-        &'a TerrainField,
-        &'a mut Option<ee_render::renderer::terrain::TerrainLights>,
-    ),
-    TransformToCamera(
-        Rast,
-        *const EeGeTerrainMesh,
-        &'a TerrainField,
-        *const GeViewport,
-        f32,
-        bool,
-        bool,
-        &'a mut (ee_render::renderer::terrain::Ripple, f32),
-    ),
+    LightTerrain(Rast, &'a TerrainRender, &'a mut Option<ee_render::renderer::terrain::TerrainLights>),
+    TransformToCamera(Rast, &'a TerrainRender, f32, bool, &'a mut (ee_render::renderer::terrain::Ripple, f32)),
     AmbientColor(Rast, &'a mut [f32; 3]),
     AmbientIntensity(Rast, &'a mut f32),
     DrawBitmap(Rast, usize),
     TexStage(usize, TexStage, u32),
     TexMipBias(usize, f32),
-    MeshGet(*const EeGeTerrainMesh, EeGeTmVal),
-    MeshVisibleRow(*const EeGeTerrainMesh, u32, &'a mut [i32; 3]),
 }
 
 fn exec(cmd: RastCmd<'_>) -> isize {
@@ -156,13 +140,13 @@ fn exec(cmd: RastCmd<'_>) -> isize {
                 ee_ge_rast_set(r.ge, EeGeRastVal::ScreenId, id as isize);
                 0
             }
-            RastCmd::LightTerrain(r, mesh, terrain, out) => {
-                *out = ee_dx7r_light_terrain(r.dx7, r.screen, mesh.cast_mut(), terrain);
+            RastCmd::LightTerrain(r, render, out) => {
+                *out = ee_dx7r_light_terrain(r.dx7, r.screen, render.visible_rows().len());
                 0
             }
-            RastCmd::TransformToCamera(r, mesh, terrain, vp, scale, water_only, ortho, out) => {
-                *out =
-                    ee_dx7r_transform_to_camera(r.dx7, mesh.cast_mut(), terrain, vp.cast(), scale, water_only, ortho);
+            RastCmd::TransformToCamera(r, render, scale, water_only, out) => {
+                let (rows, water) = (render.visible_rows().len(), render.visible_water_percentage());
+                *out = ee_dx7r_transform_to_camera(r.dx7, rows, water, scale, water_only);
                 0
             }
             RastCmd::AmbientColor(r, out) => {
@@ -183,12 +167,6 @@ fn exec(cmd: RastCmd<'_>) -> isize {
             }
             RastCmd::TexMipBias(tex, bias) => {
                 ee_ge_tex_set_stage_bias(cppobj::counted::<EeGeTexture>(tex), bias);
-                0
-            }
-            RastCmd::MeshGet(mesh, val) => ee_ge_tm_get(mesh, val) as isize,
-            RastCmd::MeshVisibleRow(mesh, row, out) => {
-                let [y, first, last] = out;
-                ee_ge_tm_visible_row_parts(mesh, row, y, first, last);
                 0
             }
         }
@@ -389,27 +367,20 @@ impl Rast {
     }
     /// `Light(mesh)`: the visible terrain's vertices lit.
     /// The lights gathered (None with no visible tile row): the new renderer's terrain lights its points with them.
-    pub(crate) fn light_terrain(
-        self,
-        mesh: *const EeGeTerrainMesh,
-        terrain: &TerrainField,
-    ) -> Option<ee_render::renderer::terrain::TerrainLights> {
+    pub(crate) fn light_terrain(self, render: &TerrainRender) -> Option<ee_render::renderer::terrain::TerrainLights> {
         let mut out = None;
-        exec(RastCmd::LightTerrain(self, mesh, terrain, &mut out));
+        exec(RastCmd::LightTerrain(self, render, &mut out));
         out
     }
     /// `TransformToCamera(mesh, viewport, scale, water_only, orthographic)`.
     pub(crate) fn transform_to_camera(
         self,
-        mesh: *const EeGeTerrainMesh,
-        terrain: &TerrainField,
-        viewport: *const GeViewport,
+        render: &TerrainRender,
         scale: f32,
         water_only: bool,
-        orthographic: bool,
     ) -> (ee_render::renderer::terrain::Ripple, f32) {
         let mut out = (ee_render::renderer::terrain::Ripple::default(), 0.0);
-        exec(RastCmd::TransformToCamera(self, mesh, terrain, viewport, scale, water_only, orthographic, &mut out));
+        exec(RastCmd::TransformToCamera(self, render, scale, water_only, &mut out));
         out
     }
     /// `SetViewport(viewport)`.
@@ -523,17 +494,31 @@ pub(crate) fn tex_reference(texture: usize) {
     super::reference_counted(texture);
 }
 
-// ---- the terrain mesh (GETerrainMesh's inline members over its Rust object)
+// ---- the terrain's render state (GETerrainMesh's drawing half: the map's render slot)
 
-/// A map's terrain mesh (`map->mTerrainMesh`'s Rust object).
-pub(crate) fn mesh_of(map: usize) -> *const EeGeTerrainMesh {
-    // SAFETY: a live map's record; its GETerrainMesh (no vtable) is the one pointer to its Rust object
-    *super::records::at_head_mut::<*const EeGeTerrainMesh>(crate::rts::map::map(map).terrain_mesh_handle(), 0)
+/// A new map's terrain render state, into its render slot (GE counts the textures' references).
+pub(crate) fn attach_render_terrain(map: &mut ee_sim::world::Map) {
+    map.render.set(TerrainRender::new(ee_render::ge::game_hosts::GE_TEXTURE_REFS));
 }
 
-/// The world's terrain mesh (`gWorld.mMap->mTerrainMesh`).
-pub(crate) fn world_mesh() -> *const EeGeTerrainMesh {
-    mesh_of(super::map::world_map())
+/// A map's terrain render state (`map->mTerrainMesh`'s drawing half).
+pub(crate) fn render_terrain_of<'a>(map: usize) -> &'a TerrainRender {
+    crate::rts::map::map(map).render.get().expect("a map's terrain render state")
+}
+
+/// A map's terrain render state, to change (the map's set-up, the graphics thread's frame).
+pub(crate) fn render_terrain_of_mut<'a>(map: usize) -> &'a mut TerrainRender {
+    crate::rts::map::map_mut(map).render.get_mut().expect("a map's terrain render state")
+}
+
+/// The world's map's terrain render state.
+pub(crate) fn world_render_terrain() -> &'static TerrainRender {
+    render_terrain_of(super::map::world_map())
+}
+
+/// The world's map's terrain render state, to change.
+pub(crate) fn world_render_terrain_mut<'a>() -> &'a mut TerrainRender {
+    render_terrain_of_mut(super::map::world_map())
 }
 
 /// A map's terrain (`map->mTerrainMesh`'s height field: the map's own).
@@ -551,27 +536,6 @@ pub(crate) fn terrain_of_mut<'a>(map: usize) -> &'a mut TerrainField {
 /// The world's map's terrain (`gWorld.mMap->mTerrainMesh`).
 pub(crate) fn world_terrain() -> &'static TerrainField {
     terrain_of(super::map::world_map())
-}
-
-pub(crate) fn mesh_get(mesh: *const EeGeTerrainMesh, val: EeGeTmVal) -> usize {
-    exec(RastCmd::MeshGet(mesh, val)) as usize
-}
-
-/// `GetNumVisibleTileRows()`.
-pub(crate) fn mesh_visible_rows(mesh: *const EeGeTerrainMesh) -> usize {
-    mesh_get(mesh, EeGeTmVal::VisibleTileRows)
-}
-
-/// `GetVisibleTileRow(row)`: its y, first and last x.
-pub(crate) fn mesh_visible_row(mesh: *const EeGeTerrainMesh, row: usize) -> [i32; 3] {
-    let mut out: [i32; 3] = [0; 3];
-    exec(RastCmd::MeshVisibleRow(mesh, row as u32, &mut out));
-    out
-}
-
-/// `NumSpaceCliffTextures()`.
-pub(crate) fn mesh_cliff_textures(mesh: *const EeGeTerrainMesh) -> usize {
-    mesh_get(mesh, EeGeTmVal::SpaceCliffTextureCount)
 }
 
 /// The bytes of a C++ `UString` (none for NULL).

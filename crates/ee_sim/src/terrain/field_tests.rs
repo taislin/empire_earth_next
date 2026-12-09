@@ -1,5 +1,5 @@
-//! `field.rs`'s rules, each pinned (the renderer's `tmobj_golden.rs` replays the whole of the original class over
-//! the field and the renderer's mesh together).
+//! `field.rs`'s rules, each pinned (the renderer's former `tmobj_golden.rs` replayed the whole of the original
+//! class over the field and the renderer's mesh together).
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;

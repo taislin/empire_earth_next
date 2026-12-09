@@ -55,6 +55,7 @@ fn sample_texts(victory: bool) -> Texts {
         military: [48, 12, 9, 2, 3, 60],
         economy: [4500, 3200, 2100, 1400, 1800, 13000, 11200],
         epoch_reached: 6,
+        epoch_times: vec![Some(0), Some(180_000)],
         society: [2, 3, 45, 500, 200, 18],
         misc: [84, 310, 1420, 92],
         series_values: [100; 31],
@@ -68,6 +69,7 @@ fn sample_texts(victory: bool) -> Texts {
         military: [32, 25, 4, 7, 1, 40],
         economy: [5100, 2900, 2600, 1100, 1500, 13200, 10800],
         epoch_reached: 5,
+        epoch_times: vec![Some(0), None],
         society: [1, 2, 38, 100, 400, 14],
         misc: [71, 240, 1180, 76],
         series_values: [75; 31],
@@ -81,6 +83,7 @@ fn sample_texts(victory: bool) -> Texts {
         next_graph_label: "Next Graph".into(),
         checkbox_help: "Toggle player series".into(),
         over_time: "Over Time".into(),
+        game_time_axis: "Game Time (minutes:seconds)".into(),
         na_label: "N/A".into(),
         tab_labels: [
             "Summary".into(),
@@ -119,7 +122,21 @@ fn sample_texts(victory: bool) -> Texts {
             "Research".into(),
         ],
         misc_cols: ["Map Explored".into(), "Hot Keys".into(), "Clicks".into(), "Speed".into()],
-        series_names: (1..=30).map(|i| format!("Metric {i}")).collect(),
+        epoch_labels: vec!["I".into(), "II".into()],
+        timeline_graphs: vec![
+            TimelineGraph {
+                title: "Total Population Over Time".into(),
+                series: vec![vec![(0, 5), (60_000, 12)], vec![(0, 5), (60_000, 9)]],
+            },
+            TimelineGraph {
+                title: "Military Units Over Time".into(),
+                series: vec![vec![(0, 0), (60_000, 4)], vec![(0, 0), (60_000, 2)]],
+            },
+            TimelineGraph {
+                title: "Citizens Over Time".into(),
+                series: vec![vec![(0, 5), (60_000, 8)], vec![(0, 5), (60_000, 7)]],
+            },
+        ],
         players: vec![p1, p2],
     }
 }
@@ -155,9 +172,9 @@ fn tab_exit_next_graph_and_checkbox_events_match_toolkit_control_events() {
 }
 
 #[test]
-fn next_graph_wraps_around_thirty_series() {
+fn next_graph_wraps_around_three_graphs() {
     let mut s = screen(true);
-    for _ in 0..30 {
+    for _ in 0..TIMELINE_GRAPH_COUNT {
         s.update(Message::NextGraph);
     }
     assert_eq!(s.graph_index(), 0);
@@ -309,6 +326,36 @@ fn pixels_victory_timeline_military_and_defeat() {
         check(&mut ui, "post_game_defeat_economy")
     };
     assert_ne!(summary, defeat_econ);
+
+    s.update(Message::SelectTab(Tab::Epoch));
+    let epoch = {
+        let mut ui = simulator(&s);
+        check(&mut ui, "post_game_epoch")
+    };
+    s.update(Message::SelectTab(Tab::Society));
+    let society = {
+        let mut ui = simulator(&s);
+        check(&mut ui, "post_game_society")
+    };
+    s.update(Message::SelectTab(Tab::Misc));
+    let misc = {
+        let mut ui = simulator(&s);
+        check(&mut ui, "post_game_misc")
+    };
+    let all = [
+        ("summary", &summary),
+        ("timeline", &timeline),
+        ("military", &military),
+        ("economy", &defeat_econ),
+        ("epoch", &epoch),
+        ("society", &society),
+        ("misc", &misc),
+    ];
+    for i in 0..all.len() {
+        for j in (i + 1)..all.len() {
+            assert_ne!(all[i].1, all[j].1, "{} and {} should differ", all[i].0, all[j].0);
+        }
+    }
 }
 
 #[test]

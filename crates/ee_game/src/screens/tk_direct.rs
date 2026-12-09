@@ -1050,7 +1050,7 @@ pub(crate) fn mf_info_set_text(rec: usize) {
     let m = unsafe { (*(rec as *const FormCallHead)).o.mMessage as *const Message };
     let c = direct::control(rec_form(rec), crate::screens::ui_ids::EEMainGameControl::kMainGameDialogMessage as u32);
     // SAFETY: the live message's text
-    label_set_wide(c, unsafe { &(*m).mText });
+    label_set_wide(c, &unsafe { (*m).mText.as_obj() });
 }
 pub(crate) fn chat_entry_text_from_dialog(entry: usize, dialog: usize) {
     // SAFETY: the live message

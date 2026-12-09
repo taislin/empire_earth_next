@@ -68,21 +68,24 @@ fn fnv_text(t: &str) -> u64 {
 #[test]
 fn a_condition_record_holds_its_numbers_texts_clock_and_seeds() {
     let mut w = Table::default();
-    let c = Box::new(EeScenarioConditionFields {
-        mType: 3,
-        mTechnology: -2,
-        mID: 9,
-        mUsesHour: true,
-        mIsTriggerOn: true,
-        ..Default::default()
+    let cid = crate::scenario::store::new_element(crate::scenario::lists::EE_SCENARIO_LIST_CONDITIONS).unwrap();
+    crate::scenario::store::with_condition_mut(cid, |c| {
+        c.mFields = EeScenarioConditionFields {
+            mType: 3,
+            mTechnology: -2,
+            mID: 9,
+            mUsesHour: true,
+            mIsTriggerOn: true,
+            ..Default::default()
+        };
     });
-    let cp = &*c as *const _ as u64;
-    w.set(EE_SCENARIO_CAP_CONDITION_FIELDS, 0x100, 0, cp as i64);
+    w.set(EE_SCENARIO_CAP_CONDITION_FIELDS, 0x100, 0, cid.to_raw() as i64);
     w.text(EE_SCENARIO_CAP_CONDITION_CHAT, 0x100, "hello");
-    let m = Box::new(EeScenarioManagerFields { mTime: 1.5, ..Default::default() });
-    w.set(EE_SCENARIO_CAP_MANAGER, 0, 0, 0x200);
-    w.set(EE_SCENARIO_CAP_MANAGER_FIELDS, 0x200, 0, &*m as *const _ as i64);
-    w.text(EE_SCENARIO_CAP_LAST_CHAT, 0x200, "Hello there");
+    let mid = crate::scenario::store::new_manager();
+    crate::scenario::store::with_manager_mut(mid, |m| m.fields.mTime = 1.5);
+    w.set(EE_SCENARIO_CAP_MANAGER, 0, 0, mid.to_raw() as i64);
+    w.set(EE_SCENARIO_CAP_MANAGER_FIELDS, mid.to_raw(), 0, mid.to_raw() as i64);
+    w.text(EE_SCENARIO_CAP_LAST_CHAT, mid.to_raw(), "Hello there");
     w.set(EE_SCENARIO_CAP_SEED, 0, 0, 77);
     take();
     condition(&mut w, 0x100, true, 5);
@@ -98,15 +101,19 @@ fn a_condition_record_holds_its_numbers_texts_clock_and_seeds() {
     assert_eq!(u64::from_le_bytes(d[76..84].try_into().unwrap()), fnv_text("Hello there"));
     assert_eq!(f32::from_le_bytes(d[84..88].try_into().unwrap()), 1.5);
     assert_eq!(&v[22..], &[5, 77, 1]);
+    crate::scenario::store::remove_manager(mid);
+    crate::scenario::store::remove_element(cid);
 }
 
 #[test]
 fn a_condition_without_a_manager_has_empty_texts_and_clock() {
     let mut w = Table::default();
-    let c = Box::new(EeScenarioConditionFields::default());
-    w.set(EE_SCENARIO_CAP_CONDITION_FIELDS, 1, 0, &*c as *const _ as i64);
+    let cid = crate::scenario::store::new_element(crate::scenario::lists::EE_SCENARIO_LIST_CONDITIONS).unwrap();
+    crate::scenario::store::with_condition_mut(cid, |c| c.mFields = EeScenarioConditionFields::default());
+    w.set(EE_SCENARIO_CAP_CONDITION_FIELDS, 1, 0, cid.to_raw() as i64);
     take();
     condition(&mut w, 1, false, 0);
+    crate::scenario::store::remove_element(cid);
     let r = take();
     let d = &r[0].data;
     assert_eq!(u64::from_le_bytes(d[68..76].try_into().unwrap()), FNV_BASIS); // a null chat text
@@ -117,8 +124,11 @@ fn a_condition_without_a_manager_has_empty_texts_and_clock() {
 #[test]
 fn an_object_evaluate_keeps_the_choices_and_areas_inside_it_out() {
     let mut w = Table::default();
-    let o = Box::new(EeScenarioObjectFields { mOwner: 4, mIsDynamic: true, ..Default::default() });
-    w.set(EE_SCENARIO_CAP_OBJECT_FIELDS, 0x10, 0, &*o as *const _ as i64);
+    let oid = crate::scenario::store::new_element(crate::scenario::lists::EE_SCENARIO_LIST_OBJECTS).unwrap();
+    crate::scenario::store::with_object_mut(oid, |o| {
+        o.mFields = EeScenarioObjectFields { mOwner: 4, mIsDynamic: true, ..Default::default() };
+    });
+    w.set(EE_SCENARIO_CAP_OBJECT_FIELDS, 0x10, 0, oid.to_raw() as i64);
     w.set(EE_SCENARIO_CAP_OBJECT_UNITS, 0x10, 0, 2);
     w.set(EE_SCENARIO_CAP_OBJECT_UNIT, 0x10, 0, 7);
     w.set(EE_SCENARIO_CAP_OBJECT_UNIT, 0x10, 1, 8);
@@ -173,8 +183,11 @@ fn a_saved_list_hashes_its_elements_saves_and_stops_at_the_first_error() {
 #[test]
 fn an_effect_world_restores_the_last_sum_and_walks_the_units() {
     let mut w = Table::default();
-    let e = Box::new(EeScenarioEffectFields { mID: 6, ..Default::default() });
-    w.set(EE_SCENARIO_CAP_EFFECT_FIELDS, 0x50, 0, &*e as *const _ as i64);
+    let eid = crate::scenario::store::new_element(crate::scenario::lists::EE_SCENARIO_LIST_EFFECTS).unwrap();
+    crate::scenario::store::with_effect_mut(eid, |e| {
+        e.mFields = EeScenarioEffectFields { mID: 6, ..Default::default() };
+    });
+    w.set(EE_SCENARIO_CAP_EFFECT_FIELDS, 0x50, 0, eid.to_raw() as i64);
     w.set(EE_SCENARIO_CAP_MANAGER, 0, 0, 0x200);
     w.set(EE_SCENARIO_CAP_LAST_SUM, 0, 0, 1234);
     w.set(EE_SCENARIO_CAP_FIRST_UNIT, 0, 0, 0x60);
@@ -200,14 +213,14 @@ fn an_effect_world_restores_the_last_sum_and_walks_the_units() {
 #[test]
 fn every_120th_round_records_the_saves_too() {
     let mut w = Table::default();
-    let m = Box::new(EeScenarioManagerFields::default());
-    w.set(EE_SCENARIO_CAP_MANAGER_FIELDS, 0x200, 0, &*m as *const _ as i64);
-    let q = Box::new(EeScenarioTimedQueue::default());
-    w.set(EE_SCENARIO_CAP_TIMED, 0x200, 0, &*q as *const _ as i64);
+    let mid = crate::scenario::store::new_manager();
+    w.set(EE_SCENARIO_CAP_MANAGER_FIELDS, mid.to_raw(), 0, mid.to_raw() as i64);
+    w.set(EE_SCENARIO_CAP_TIMED, mid.to_raw(), 0, mid.to_raw() as i64);
     take();
     ROUNDS.store(118, std::sync::atomic::Ordering::Relaxed);
-    update(&mut w, 0x200, true, 0);
-    update(&mut w, 0x200, true, 0);
+    update(&mut w, mid.to_raw(), true, 0);
+    update(&mut w, mid.to_raw(), true, 0);
+    crate::scenario::store::remove_manager(mid);
     let tags: Vec<u32> = take().iter().map(|r| r.tag).collect();
     let (up, sv) = (u32::from_le_bytes(*b"SMUP"), u32::from_le_bytes(*b"SMSV"));
     assert_eq!(tags, vec![up, sv, up]);

@@ -6,14 +6,306 @@ use crate::app::capture;
 use crate::combat::geometry::EeCombatWeaponIn;
 use crate::combat::*;
 
-/// The raw bytes of a plain-data slice (all 4-byte fields, no padding).
-fn slice_bytes<T>(values: &[T]) -> &[u8] {
-    let len = std::mem::size_of_val(values);
-    crate::world::unit_arrays::slice_at(values.as_ptr() as usize, len)
+/// Safe little-endian byte serialization for capture records (no raw-memory reinterpretation).
+pub trait CaptureBytes {
+    fn write_capture_bytes(&self, out: &mut Vec<u8>);
 }
 
-pub(crate) fn bytes_of<T>(value: &T) -> &[u8] {
-    slice_bytes(std::slice::from_ref(value))
+impl CaptureBytes for f32 {
+    fn write_capture_bytes(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.to_bits().to_le_bytes());
+    }
+}
+
+impl CaptureBytes for i32 {
+    fn write_capture_bytes(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.to_le_bytes());
+    }
+}
+
+impl CaptureBytes for u32 {
+    fn write_capture_bytes(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.to_le_bytes());
+    }
+}
+
+impl CaptureBytes for bool {
+    fn write_capture_bytes(&self, out: &mut Vec<u8>) {
+        out.push(u8::from(*self));
+    }
+}
+
+impl<T: CaptureBytes, const N: usize> CaptureBytes for [T; N] {
+    fn write_capture_bytes(&self, out: &mut Vec<u8>) {
+        for item in self {
+            item.write_capture_bytes(out);
+        }
+    }
+}
+
+impl CaptureBytes for crate::cp::fields::EeCpFields {
+    fn write_capture_bytes(&self, out: &mut Vec<u8>) {
+        macro_rules! put {
+            ($($f:ident),+ $(,)?) => {
+                $(self.$f.write_capture_bytes(out);)+
+            };
+        }
+        put!(
+            mLBD4,
+            mDifficulty,
+            mFavoriteLandType,
+            mFavoriteSeaType,
+            mFavoriteAirType,
+            mFavoriteSpaceType,
+            mUnitCostMedium,
+            mComputerAggression,
+            mCarrierChance,
+            mCarrierPopPercentage,
+            mAttackFrequencyPerEpoch,
+            mSpecializedUnitPercentage,
+            mRPSSelectionNonIslands,
+            mRPSSelectionIslands,
+            mSpecializedUnitChance,
+            mTownGuardPercentage,
+            mCitizenPercentage,
+            mDMEarlyAttackScale,
+            mEpochCatchUpEasy,
+            mEpochCatchUpHard,
+            mEpochCatchUpDeathmatch,
+            mGuardContinentPercentage,
+            mGuardChokepointAirPercentage,
+            mGuardChokepointPercentage,
+            mGuardHighGroundPercentage,
+            mFC38,
+            mFC3C,
+            mFC40,
+            mFC44,
+            mFC48,
+            mFC4C,
+            mFC50,
+            mFC54,
+            mFC58,
+            mGuardTownPercentage,
+            mGuardTownLandPercentage,
+            mGuardWaterwayPercentage,
+            mHeroChance,
+            mHeroPopPercentage,
+            mDefensiveUnitCap,
+            mSiegeWeaponPercentage,
+            mMaxAttackResponseRange,
+            mMilitaryPopPercentage,
+            mAidThreatThreshold,
+            mPriestPopPercentage,
+            mPriestChance,
+            mProphetPopPercentage,
+            mProphetChance,
+            mEnableInterval,
+            mWorkerCountWeight,
+            mMilitaryCountWeight,
+            mNavalUnitWeight,
+            mAirUnitWeight,
+            mTowerSpacing,
+            mDMAttackFrequencyModifierEasy,
+            mDMAttackFrequencyModifierMedium,
+            mDMAttackFrequencyModifierHard,
+            mDMInitialAttackModifierEasy,
+            mDMInitialAttackModifierMedium,
+            mDMInitialAttackModifierHard,
+            mLCC4,
+            mLCC8,
+            mLCCC,
+            mLCD0,
+            mLCD4,
+            mSeed,
+            mShipsToMaintainDMEasy,
+            mShipsToMaintainDMMedium,
+            mShipsToMaintainDMHard,
+            mShipsToMaintainEasy,
+            mShipsToMaintainMedium,
+            mShipsToMaintainHard,
+            mShipMaintenanceTimer,
+            mAssistAlliesDelayEasy,
+            mAssistAlliesDelayMedium,
+            mAssistAlliesDelayHard,
+            mPopulationCap,
+            mCarrierMaxPerGroup,
+            mNumAirExplorers,
+            mAttackEnemyChance,
+            mAttackToClaimResourceChance,
+            mAttackForRevengeChance,
+            mAttackGroupSizeMax,
+            mAttackGroupSizeMin,
+            mAttackFrequencyModifierEasy,
+            mAttackFrequencyModifierHard,
+            mAttackFrequencyCeiling,
+            mAttackFrequencyFloor,
+            mAttackFrequencyMax,
+            mAttackFrequencyMin,
+            mInitialAttackDelayPerEpoch,
+            mAttackDelayModifierEasy,
+            mAttackDelayModifierHard,
+            mLD48,
+            mLD4C,
+            mLD50,
+            mLD54,
+            mAttackDelayCeiling,
+            mAttackDelayFloor,
+            mInitialAttackDelayMax,
+            mInitialAttackDelayMin,
+            mAttackGroupModifierEasy,
+            mAttackGroupModifierMedium,
+            mAttackGroupModifierHard,
+            mBonzaiAttackLevel,
+            mLD78,
+            mLD7C,
+            mUnitCostReductionEasy,
+            mUnitCostReductionHard,
+            mDefenseGroupSizeMax,
+            mDefenseGroupSizeMin,
+            mEpochFrequencyMax,
+            mEpochFrequencyMin,
+            mEpochFrequencyModifierEasy,
+            mEpochFrequencyModifierHard,
+            mEpochCatchUpMin,
+            mEpochCatchUpMax,
+            mExpansionTimerEasy,
+            mExpansionTimerMedium,
+            mExpansionTimerHard,
+            mHeroMaxPerGroup,
+            mNumImprovedAttributes,
+            mNumImprovedUnitTypes,
+            mReplenishDelayMax,
+            mReplenishDelayMin,
+            mNumLandExplorers,
+            mNumChokePointsToGuard,
+            mAntiAirMax,
+            mAirportMax,
+            mArcheryRangeMax,
+            mBarracksMax,
+            mDockMax,
+            mGranaryMax,
+            mHospitalMax,
+            mCyberFactoryMax,
+            mCyberLabMax,
+            mNavalYardMax,
+            mSiegeFactoryMax,
+            mSpaceDockMax,
+            mStableMax,
+            mTankFactoryMax,
+            mTempleMax,
+            mTowerMax,
+            mUniversityMax,
+            mMinMilitaryBuildingsEasy,
+            mMinMilitaryBuildingsEasyDM,
+            mMinMilitaryBuildingsMedium,
+            mMinMilitaryBuildingsMediumDM,
+            mMinMilitaryBuildingsHard,
+            mMinMilitaryBuildingsHardDM,
+            mPopLimitAdjustmentEasy,
+            mPopLimitAdjustmentMedium,
+            mPopLimitAdjustmentHard,
+            mPriestMaxPerGroup,
+            mProphetMaxPerGroup,
+            mResearchFrequency,
+            mResearchFrequencyModifierEasy,
+            mResearchFrequencyModifierHard,
+            mDropOffDistance,
+            mExtraResources,
+            mNumSeaExplorers,
+            mTownCenterUpgradeTimer,
+            mMaxEnabledManagers,
+            mManagerAttackWait,
+            mManagerEpochAdvanceWait,
+            mEnableStockProduction,
+            mEnableStockResource,
+            mEnableStockCivilization,
+            mEnableStockExploration,
+            mEnableStockDefense,
+            mEnableStockBuild,
+            mLE80,
+            mEnableStockResearch,
+            mEnableStockCombat,
+            mUnitsPerAntiAirBuilding,
+            mUnitsPerAirport,
+            mUnitsPerArcheryRange,
+            mUnitsPerBarracks,
+            mUnitsPerDock,
+            mUnitsPerGranary,
+            mUnitsPerHospital,
+            mUnitsPerCyberFactory,
+            mUnitsPerCyberLab,
+            mUnitsPerNavalYard,
+            mUnitsPerSiegeFactory,
+            mUnitsPerSpaceDock,
+            mUnitsPerStable,
+            mUnitsPerTankFactory,
+            mUnitsPerTemple,
+            mUnitsPerTower,
+            mUnitsPerUniversity,
+            mCapitolUpgradeTimer,
+            mMaxFlameThrowers,
+            mTownGuardUpdateEasy,
+            mTownGuardUpdateMedium,
+            mTownGuardUpdateHard,
+            mDMTownGuardUpdateEasy,
+            mDMTownGuardUpdateMedium,
+            mDMTownGuardUpdateHard,
+            mDefensiveUnitUpdateEasy,
+            mDefensiveUnitUpdateMedium,
+            mDefensiveUnitUpdateHard,
+            mDMDefensiveUnitUpdateEasy,
+            mDMDefensiveUnitUpdateMedium,
+            mDMDefensiveUnitUpdateHard,
+            mIslandExpansionTimerEasy,
+            mIslandExpansionTimerMedium,
+            mIslandExpansionTimerHard,
+            mLF14,
+            mLF18,
+            mLF1C,
+            mLF20,
+            mLF24,
+            mNextAttackTime,
+            mNextEnableTime,
+            mLastDamagedTime,
+            mNextPopulationTime,
+            mNextExpansionTime,
+            mDMEarlyAttackTime,
+            mNextIslandExpansionTime,
+            mCanAttack,
+            mIsStarted,
+            mIsEnableTimeSet,
+            mCitizenDamaged,
+            mBuildingDamaged,
+            mActive,
+            mUsesFishing,
+            mIsCheating,
+            mCanBuild,
+            mCanExplore,
+            mBF4E,
+            mCanGather,
+            mCanDefend,
+            mIsCitizenPercentageSet,
+            mIgnoreOthers,
+            mReplaceOnLoad,
+            mRegroupPending,
+            mAttackStarted,
+        );
+    }
+}
+
+/// The little-endian bytes of a plain-data slice.
+fn slice_bytes<T: CaptureBytes>(values: &[T]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(std::mem::size_of_val(values));
+    for v in values {
+        v.write_capture_bytes(&mut out);
+    }
+    out
+}
+
+pub(crate) fn bytes_of<T: CaptureBytes>(value: &T) -> Vec<u8> {
+    let mut out = Vec::with_capacity(std::mem::size_of_val(value));
+    value.write_capture_bytes(&mut out);
+    out
 }
 
 /// A record's payload: the input's bytes, the chain's (may be empty), the output's.
@@ -25,12 +317,12 @@ pub fn payload(input: &[u8], chain: &[u8], output: &[u8]) -> Vec<u8> {
     p
 }
 
-fn record<I, O>(name: &[u8; 4], input: &I, output: &O) {
+fn record<I: CaptureBytes, O: CaptureBytes>(name: &[u8; 4], input: &I, output: &O) {
     if !capture::ee_app_capture_active() {
         return;
     }
     let (i, o) = (bytes_of(input), bytes_of(output));
-    capture::commit(u32::from_le_bytes(*name), &payload(i, &[], o));
+    capture::commit(u32::from_le_bytes(*name), &payload(&i, &[], &o));
 }
 
 /// `EECombatCapture(tag, input, output)`: one record of two plain values, when the capture is on.
@@ -63,7 +355,7 @@ pub fn effect_weapon_point(site: i32, input: &EeCombatWeaponIn, chain: &[[f32; 1
         return;
     }
     let (i, c, o) = (bytes_of(input), slice_bytes(chain_slice), slice_bytes(out));
-    capture::commit(u32::from_le_bytes(*b"CBEW"), &payload(&site.to_le_bytes(), &payload(i, c, &[]), o));
+    capture::commit(u32::from_le_bytes(*b"CBEW"), &payload(&site.to_le_bytes(), &payload(&i, &c, &[]), &o));
 }
 
 /// EEToHitTable::GetAttackFactor, with its CBAF record.
@@ -133,9 +425,6 @@ pub fn ee_combat_conversion_captured(input: &EeCombatConversionIn) -> EeCombatCo
 /// `EEToHitTable::GetAttackFactor` (0xdbe44; was EETerrainTable.cpp's): the factor of an attack kind against a unit
 /// class (its family row of the damage table), 0 when the class cannot be attacked or a player is missing; scaled by
 /// the game's difficulty rule (gameoptions.yaml) when exactly one side is human (player 0 aside). With its CBAF record.
-///
-/// # Safety
-/// `class` a live `EEUnitClass*`; the world readable (the physics or the UI thread under the world's lock).
 #[allow(clippy::unnecessary_cast)] // (c_long: 32 bits on Windows, 64 on LP64)
 pub fn ee_combat_attack_factor_of(kind: i32, class: u64, player: u32, target: u32) -> f32 {
     let mut input = EeCombatAttackFactorIn::default();
@@ -185,6 +474,9 @@ mod tests {
         assert!(slice_bytes::<u32>(&[]).is_empty());
         let v = 0x0403_0201u32;
         assert_eq!(bytes_of(&v), &[1, 2, 3, 4]);
+        let cp = crate::cp::fields::EeCpFields::default();
+        let expected = std::mem::offset_of!(crate::cp::fields::EeCpFields, mAttackStarted) + 1;
+        assert_eq!(bytes_of(&cp).len(), expected);
     }
 
     #[test]

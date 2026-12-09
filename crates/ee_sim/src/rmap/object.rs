@@ -468,10 +468,13 @@ impl GameHost for PassHost<'_> {
         let table = h(O::Terrain, 0, &[texture as i64]) as usize;
         (table != 0).then(|| EeRmapGameTerrainInfo {
             unit_count: h(O::TerrainUnitCount, table, &[]) as u32,
-            ambient_chance: crate::world::view::Record::<EeDataTerrainFields>::at_offset(
-                table + offset_of!(TerrainTableHead, fields),
-                0,
-            )
+            // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
+            ambient_chance: unsafe {
+                crate::world::view::Record::<EeDataTerrainFields>::at_offset(
+                    table + offset_of!(TerrainTableHead, fields),
+                    0,
+                )
+            }
             .get()
             .mAmbientUnitChance as i32,
         })
@@ -720,10 +723,13 @@ impl RandomMap {
         self.sc.tile_count = h(O::MapTileCount, c, &[]) as u32;
         self.clump_circles.clear();
         self.sc.player_count = (h(O::PlayerCount, c, &[]) as i32).wrapping_sub(1);
-        self.sc.start_epoch = crate::world::view::Record::<EeAppOptionsFields>::at_offset(
-            world.options + offset_of!(GameOptionsHead, fields),
-            0,
-        )
+        // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
+        self.sc.start_epoch = unsafe {
+            crate::world::view::Record::<EeAppOptionsFields>::at_offset(
+                world.options + offset_of!(GameOptionsHead, fields),
+                0,
+            )
+        }
         .get()
         .mEpochStart;
         // the scripts' size class: that of the smallest map size (gameoptions.yaml) at least this high

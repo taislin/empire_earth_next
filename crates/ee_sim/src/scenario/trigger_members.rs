@@ -59,8 +59,52 @@ pub const EE_SCENARIO_TRM_GET: u32 = 6;
 /// `kSMTriggerOperatorEnd`
 const OPERATOR_END: i64 = 0;
 
-/// One statement: `x(op, trigger, i, v)`.
-pub type TrX<'a> = dyn FnMut(u32, i64, i64, i64) -> i64 + 'a;
+/// Host trait for trigger member statements (`op`) and typed access to a trigger's [`EeScenarioTriggerFields`].
+pub trait TrHost {
+    fn op(&mut self, op: u32, t: i64, i: i64, v: i64) -> i64;
+    fn with_fields<R>(&mut self, t: i64, f: impl FnOnce(&mut EeScenarioTriggerFields) -> R) -> R;
+}
+
+/// The live game trigger host over [`crate::scenario::store::ScenarioStore`].
+pub struct GameTrHost;
+
+impl TrHost for GameTrHost {
+    fn op(&mut self, op: u32, t: i64, i: i64, v: i64) -> i64 {
+        if let Some(r) = record(op, t, i, v) {
+            return r;
+        }
+        #[cfg(not(test))]
+        {
+            use crate::ids::{ScenarioElementId, ScenarioManagerId};
+            use crate::scenario::entry::{element_record, EE_SCENARIO_EN_MANAGER};
+            match op {
+                // `gWorld.mScenarioManager->AddTimedEffect(i, v, mIsInCinematic)`
+                EE_SCENARIO_TR_ADD_TIMED => {
+                    let m = element_record(EE_SCENARIO_EN_MANAGER, 0);
+                    let tid = ScenarioElementId::from_raw(t as u64).expect("live trigger id");
+                    let cinematic =
+                        crate::scenario::store::with_trigger(tid, |tr| tr.mFields.mIsInCinematic).unwrap_or(false);
+                    if let Some(mid) = ScenarioManagerId::from_raw(m) {
+                        crate::scenario::store::with_manager_mut(mid, |mgr| {
+                            mgr.timed.add(i as i32, v as u32, cinematic);
+                        });
+                    }
+                    0
+                }
+                // the world's flag (world_views.rs)
+                _ => crate::scenario::world_views::in_cinematic() as i64,
+            }
+        }
+        #[cfg(test)]
+        {
+            unreachable!("the trigger's world statements ({op})")
+        }
+    }
+    fn with_fields<R>(&mut self, t: i64, f: impl FnOnce(&mut EeScenarioTriggerFields) -> R) -> R {
+        let id = crate::ids::ScenarioElementId::from_raw(t as u64).expect("live trigger id");
+        crate::scenario::store::with_trigger_mut(id, |tr| f(&mut tr.mFields)).expect("live trigger")
+    }
+}
 
 /// List k's statement base (0 the conditions, 1 the effects).
 pub fn list(k: i64) -> u32 {
@@ -71,15 +115,11 @@ pub fn list(k: i64) -> u32 {
     }
 }
 
-fn with_fields<R>(x: &mut TrX, t: i64, f: impl FnOnce(&mut EeScenarioTriggerFields) -> R) -> R {
-    f(crate::scenario::elements::of_handle(x(EE_SCENARIO_TR_FIELDS, t, 0, 0) as usize))
-}
-
 /// `EESMTrigger::EESMTrigger`: empty texts, on, no condition duration, one entry of each kind (all 0), id 0.
-pub fn construct(x: &mut TrX, t: i64) {
-    x(EE_SCENARIO_TR_NAME_EMPTY, t, 0, 0);
-    x(EE_SCENARIO_TR_TEXT_EMPTY, t, 0, 0);
-    with_fields(x, t, |f| {
+pub fn construct<X: TrHost + ?Sized>(x: &mut X, t: i64) {
+    x.op(EE_SCENARIO_TR_NAME_EMPTY, t, 0, 0);
+    x.op(EE_SCENARIO_TR_TEXT_EMPTY, t, 0, 0);
+    x.with_fields(t, |f| {
         f.mIsOn = true;
         f.mHasFired = false;
         f.mIsInCinematic = false;
@@ -88,34 +128,34 @@ pub fn construct(x: &mut TrX, t: i64) {
         f.mConditionStartTime = 0;
     });
     for k in 0..2 {
-        x(list(k) + EE_SCENARIO_TR_PUSH_NEW, t, 0, 0);
+        x.op(list(k) + EE_SCENARIO_TR_PUSH_NEW, t, 0, 0);
         set_entry(x, t, k, 0, 0, 0);
         set_operator(x, t, k, 0, 0);
     }
-    with_fields(x, t, |f| f.mID = 0);
+    x.with_fields(t, |f| f.mID = 0);
 }
 
 /// `EESMTrigger::~EESMTrigger`: every wrapper deleted, the last first.
-pub fn destroy(x: &mut TrX, t: i64) {
+pub fn destroy<X: TrHost + ?Sized>(x: &mut X, t: i64) {
     for k in 0..2 {
         let b = list(k);
-        while x(b + EE_SCENARIO_TR_COUNT, t, 0, 0) > 0 {
-            if x(b + EE_SCENARIO_TR_BACK_EXISTS, t, 0, 0) != 0 {
-                x(b + EE_SCENARIO_TR_DELETE_BACK, t, 0, 0);
+        while x.op(b + EE_SCENARIO_TR_COUNT, t, 0, 0) > 0 {
+            if x.op(b + EE_SCENARIO_TR_BACK_EXISTS, t, 0, 0) != 0 {
+                x.op(b + EE_SCENARIO_TR_DELETE_BACK, t, 0, 0);
             }
-            x(b + EE_SCENARIO_TR_POP, t, 0, 0);
+            x.op(b + EE_SCENARIO_TR_POP, t, 0, 0);
         }
     }
 }
 
 /// `EESMTrigger::Copy`: the texts, the entries, and the numbers but the condition start time.
-pub fn copy(x: &mut TrX, t: i64, from: i64) {
-    x(EE_SCENARIO_TR_COPY_NAME, t, from, 0);
-    x(EE_SCENARIO_TR_COPY_TEXT, t, from, 0);
+pub fn copy<X: TrHost + ?Sized>(x: &mut X, t: i64, from: i64) {
+    x.op(EE_SCENARIO_TR_COPY_NAME, t, from, 0);
+    x.op(EE_SCENARIO_TR_COPY_TEXT, t, from, 0);
     copy_entries(x, t, 0, from);
     copy_entries(x, t, 1, from);
-    let s = with_fields(x, from, |g| *g);
-    with_fields(x, t, |f| {
+    let s = x.with_fields(from, |g| *g);
+    x.with_fields(t, |f| {
         f.mIsOn = s.mIsOn;
         f.mHasFired = s.mHasFired;
         f.mIsLooping = s.mIsLooping;
@@ -126,55 +166,55 @@ pub fn copy(x: &mut TrX, t: i64, from: i64) {
 }
 
 /// `DeleteCondition` / `DeleteEffect`: the wrapper freed and erased; the new last one ends the chain.
-pub fn delete_entry(x: &mut TrX, t: i64, k: i64, i: i64) {
+pub fn delete_entry<X: TrHost + ?Sized>(x: &mut X, t: i64, k: i64, i: i64) {
     let b = list(k);
-    x(b + EE_SCENARIO_TR_DELETE_AT, t, i, 0);
-    x(b + EE_SCENARIO_TR_ERASE, t, i, 0);
-    if i as u32 as u64 == x(b + EE_SCENARIO_TR_COUNT, t, 0, 0) as u64 {
-        x(b + EE_SCENARIO_TR_SET_OPERATOR, t, i - 1, OPERATOR_END);
+    x.op(b + EE_SCENARIO_TR_DELETE_AT, t, i, 0);
+    x.op(b + EE_SCENARIO_TR_ERASE, t, i, 0);
+    if i as u32 as u64 == x.op(b + EE_SCENARIO_TR_COUNT, t, 0, 0) as u64 {
+        x.op(b + EE_SCENARIO_TR_SET_OPERATOR, t, i - 1, OPERATOR_END);
     }
 }
 
 /// `SetCondition(i, not, condition)` / `SetEffect(i, delay, effect)`.
-pub fn set_entry(x: &mut TrX, t: i64, k: i64, i: i64, first: i64, second: i64) {
+pub fn set_entry<X: TrHost + ?Sized>(x: &mut X, t: i64, k: i64, i: i64, first: i64, second: i64) {
     let b = list(k);
-    x(b + EE_SCENARIO_TR_SET_FIRST, t, i, first);
-    x(b + EE_SCENARIO_TR_SET_SECOND, t, i, second);
+    x.op(b + EE_SCENARIO_TR_SET_FIRST, t, i, first);
+    x.op(b + EE_SCENARIO_TR_SET_SECOND, t, i, second);
 }
 
 /// `SetConditionOperator` / `SetEffectOperator`: a new wrapper after the last when it gets an operator.
-pub fn set_operator(x: &mut TrX, t: i64, k: i64, i: i64, op: i64) {
+pub fn set_operator<X: TrHost + ?Sized>(x: &mut X, t: i64, k: i64, i: i64, op: i64) {
     let b = list(k);
     // (the index an unsigned long, the size a size_t minus one)
-    let last = (x(b + EE_SCENARIO_TR_COUNT, t, 0, 0) as u64).wrapping_sub(1);
+    let last = (x.op(b + EE_SCENARIO_TR_COUNT, t, 0, 0) as u64).wrapping_sub(1);
     if i as u32 as u64 == last && op as i32 != 0 {
-        x(b + EE_SCENARIO_TR_PUSH_NEW, t, 0, 0);
+        x.op(b + EE_SCENARIO_TR_PUSH_NEW, t, 0, 0);
     }
-    x(b + EE_SCENARIO_TR_SET_OPERATOR, t, i, op);
+    x.op(b + EE_SCENARIO_TR_SET_OPERATOR, t, i, op);
 }
 
 /// `CopyConditions` / `CopyEffects` of trigger `from`'s list: down to one entry, then each entry and operator.
-pub fn copy_entries(x: &mut TrX, t: i64, k: i64, from: i64) {
+pub fn copy_entries<X: TrHost + ?Sized>(x: &mut X, t: i64, k: i64, from: i64) {
     let b = list(k);
-    while x(b + EE_SCENARIO_TR_COUNT, t, 0, 0) > 1 {
+    while x.op(b + EE_SCENARIO_TR_COUNT, t, 0, 0) > 1 {
         delete_entry(x, t, k, 1);
     }
     let mut i = 0;
-    while (i as u64) < x(b + EE_SCENARIO_TR_COUNT, from, 0, 0) as u64 {
-        let first = x(b + EE_SCENARIO_TR_FIRST, from, i, 0);
-        let second = x(b + EE_SCENARIO_TR_SECOND, from, i, 0);
+    while (i as u64) < x.op(b + EE_SCENARIO_TR_COUNT, from, 0, 0) as u64 {
+        let first = x.op(b + EE_SCENARIO_TR_FIRST, from, i, 0);
+        let second = x.op(b + EE_SCENARIO_TR_SECOND, from, i, 0);
         set_entry(x, t, k, i, first, second);
-        let op = x(b + EE_SCENARIO_TR_OPERATOR, from, i, 0);
+        let op = x.op(b + EE_SCENARIO_TR_OPERATOR, from, i, 0);
         set_operator(x, t, k, i, op);
         i += 1;
     }
 }
 
 /// `GetCondition` / `GetEffect`: the wrapper, or null past the end.
-pub fn get_entry(x: &mut TrX, t: i64, k: i64, i: i64) -> i64 {
+pub fn get_entry<X: TrHost + ?Sized>(x: &mut X, t: i64, k: i64, i: i64) -> i64 {
     let b = list(k);
-    if (i as u32 as u64) < x(b + EE_SCENARIO_TR_COUNT, t, 0, 0) as u64 {
-        x(b + EE_SCENARIO_TR_AT, t, i, 0)
+    if (i as u32 as u64) < x.op(b + EE_SCENARIO_TR_COUNT, t, 0, 0) as u64 {
+        x.op(b + EE_SCENARIO_TR_AT, t, i, 0)
     } else {
         0
     }
@@ -182,8 +222,8 @@ pub fn get_entry(x: &mut TrX, t: i64, k: i64, i: i64) -> i64 {
 
 /// `EvaluateUncaptured`: the trigger's state and entries through trigger.rs `evaluate`; the new state stored, the
 /// timed effects added.
-pub fn evaluate<H: Host>(host: &mut H, x: &mut TrX, t: i64, time: f32) {
-    let n = with_fields(x, t, |f| *f);
+pub fn evaluate<H: Host, X: TrHost + ?Sized>(host: &mut H, x: &mut X, t: i64, time: f32) {
+    let n = x.with_fields(t, |f| *f);
     let mut state = EeScenarioTriggerState {
         is_on: n.mIsOn,
         has_fired: n.mHasFired,
@@ -192,35 +232,36 @@ pub fn evaluate<H: Host>(host: &mut H, x: &mut TrX, t: i64, time: f32) {
         condition_duration: n.mConditionDuration as u32,
         condition_start_time: n.mConditionStartTime as u32,
     };
-    let conditions: Vec<EeScenarioConditionEntry> = (0..x(EE_SCENARIO_TR_CONDITIONS + EE_SCENARIO_TR_COUNT, t, 0, 0))
-        .map(|i| EeScenarioConditionEntry {
-            condition: x(EE_SCENARIO_TR_CONDITIONS + EE_SCENARIO_TR_SECOND, t, i, 0) as u32,
-            op: x(EE_SCENARIO_TR_CONDITIONS + EE_SCENARIO_TR_OPERATOR, t, i, 0) as i32,
-            is_not: x(EE_SCENARIO_TR_CONDITIONS + EE_SCENARIO_TR_FIRST, t, i, 0) != 0,
-        })
-        .collect();
-    let effects: Vec<EeScenarioEffectEntry> = (0..x(EE_SCENARIO_TR_EFFECTS + EE_SCENARIO_TR_COUNT, t, 0, 0))
+    let conditions: Vec<EeScenarioConditionEntry> =
+        (0..x.op(EE_SCENARIO_TR_CONDITIONS + EE_SCENARIO_TR_COUNT, t, 0, 0))
+            .map(|i| EeScenarioConditionEntry {
+                condition: x.op(EE_SCENARIO_TR_CONDITIONS + EE_SCENARIO_TR_SECOND, t, i, 0) as u32,
+                op: x.op(EE_SCENARIO_TR_CONDITIONS + EE_SCENARIO_TR_OPERATOR, t, i, 0) as i32,
+                is_not: x.op(EE_SCENARIO_TR_CONDITIONS + EE_SCENARIO_TR_FIRST, t, i, 0) != 0,
+            })
+            .collect();
+    let effects: Vec<EeScenarioEffectEntry> = (0..x.op(EE_SCENARIO_TR_EFFECTS + EE_SCENARIO_TR_COUNT, t, 0, 0))
         .map(|i| EeScenarioEffectEntry {
-            op: x(EE_SCENARIO_TR_EFFECTS + EE_SCENARIO_TR_OPERATOR, t, i, 0) as i32,
-            delay: x(EE_SCENARIO_TR_EFFECTS + EE_SCENARIO_TR_FIRST, t, i, 0) as u32,
-            effect: x(EE_SCENARIO_TR_EFFECTS + EE_SCENARIO_TR_SECOND, t, i, 0) as u32,
+            op: x.op(EE_SCENARIO_TR_EFFECTS + EE_SCENARIO_TR_OPERATOR, t, i, 0) as i32,
+            delay: x.op(EE_SCENARIO_TR_EFFECTS + EE_SCENARIO_TR_FIRST, t, i, 0) as u32,
+            effect: x.op(EE_SCENARIO_TR_EFFECTS + EE_SCENARIO_TR_SECOND, t, i, 0) as u32,
         })
         .collect();
-    let cinematic = x(EE_SCENARIO_TR_WORLD_CINEMATIC, t, 0, 0) != 0;
+    let cinematic = x.op(EE_SCENARIO_TR_WORLD_CINEMATIC, t, 0, 0) != 0;
     let mut timed = Vec::new();
     trigger::evaluate(host, &mut state, cinematic, &conditions, &effects, time, &mut timed);
-    with_fields(x, t, |f| {
+    x.with_fields(t, |f| {
         f.mIsOn = state.is_on;
         f.mHasFired = state.has_fired;
         f.mConditionStartTime = state.condition_start_time as _;
     });
     for e in timed {
-        x(EE_SCENARIO_TR_ADD_TIMED, t, e.effect as i64, e.time as i64);
+        x.op(EE_SCENARIO_TR_ADD_TIMED, t, e.effect as i64, e.time as i64);
     }
 }
 
 /// One member by `member` (`EE_SCENARIO_TRM_*`) over the statements `x`.
-pub fn member(x: &mut TrX, t: i64, member: u32, k: i64, i: i64, a: i64, b: i64) -> i64 {
+pub fn member<X: TrHost + ?Sized>(x: &mut X, t: i64, member: u32, k: i64, i: i64, a: i64, b: i64) -> i64 {
     match member {
         EE_SCENARIO_TRM_CONSTRUCT => construct(x, t),
         EE_SCENARIO_TRM_DESTROY => destroy(x, t),
@@ -235,11 +276,11 @@ pub fn member(x: &mut TrX, t: i64, member: u32, k: i64, i: i64, a: i64, b: i64) 
 }
 
 /// An entry's member statement (`EE_SCENARIO_TR_FIRST` .. `_SET_OPERATOR` of the conditions' or effects' list) on the
-/// entry's record (fields.rs `EeScenarioTConditionWrapper`, `EeScenarioTEffectWrapper`) found by `at(list + TR_AT)`;
-/// None for another statement. A condition's first is `mIsNot`, its second `mValue`; an effect's `mDelay` and
-/// `mEffectIndex`.
+/// entry's record in [`crate::scenario::store::ScenarioStore`] found by `at(list + TR_AT)`; None for another
+/// statement. A condition's first is `mIsNot`, its second `mValue`; an effect's `mDelay` and `mEffectIndex`.
 fn entry_field(op: u32, v: i64, at: &mut dyn FnMut(u32) -> i64) -> Option<i64> {
-    use crate::scenario::fields::{EeScenarioTConditionWrapper as C, EeScenarioTEffectWrapper as E};
+    use crate::ids::{ScenarioCondEntryId, ScenarioEffEntryId};
+    use crate::scenario::store;
     let (base, member) = if (EE_SCENARIO_TR_EFFECTS..EE_SCENARIO_TR_NAME_EMPTY).contains(&op) {
         (EE_SCENARIO_TR_EFFECTS, op - EE_SCENARIO_TR_EFFECTS)
     } else if op < EE_SCENARIO_TR_EFFECTS {
@@ -250,10 +291,10 @@ fn entry_field(op: u32, v: i64, at: &mut dyn FnMut(u32) -> i64) -> Option<i64> {
     if !(EE_SCENARIO_TR_SET_FIRST..=EE_SCENARIO_TR_OPERATOR).contains(&member) {
         return None;
     }
-    let w = at(base + EE_SCENARIO_TR_AT) as usize;
-    Some(if base == EE_SCENARIO_TR_CONDITIONS {
-        let c = crate::scenario::elements::of_handle::<C>(w);
-        match member {
+    let w = at(base + EE_SCENARIO_TR_AT) as u64;
+    if base == EE_SCENARIO_TR_CONDITIONS {
+        let id = ScenarioCondEntryId::from_raw(w)?;
+        store::with_cond_entry_mut(id, |c| match member {
             EE_SCENARIO_TR_SET_FIRST => {
                 c.mIsNot = v != 0;
                 c.mIsNot as i64
@@ -269,10 +310,10 @@ fn entry_field(op: u32, v: i64, at: &mut dyn FnMut(u32) -> i64) -> Option<i64> {
             EE_SCENARIO_TR_FIRST => c.mIsNot as i64,
             EE_SCENARIO_TR_SECOND => c.mValue as i64,
             _ => c.mOperator as i64,
-        }
+        })
     } else {
-        let e = crate::scenario::elements::of_handle::<E>(w);
-        match member {
+        let id = ScenarioEffEntryId::from_raw(w)?;
+        store::with_eff_entry_mut(id, |e| match member {
             EE_SCENARIO_TR_SET_FIRST => {
                 e.mDelay = v as u32;
                 e.mDelay as i64
@@ -288,108 +329,127 @@ fn entry_field(op: u32, v: i64, at: &mut dyn FnMut(u32) -> i64) -> Option<i64> {
             EE_SCENARIO_TR_FIRST => e.mDelay as i64,
             EE_SCENARIO_TR_SECOND => e.mEffectIndex as i64,
             _ => e.mOperator as i64,
-        }
-    })
+        })
+    }
 }
 
-/// A statement on the trigger record `t` (elements.rs `EESMTrigger`), entry `i`, value `v`; None for the world's
-/// (`EE_SCENARIO_TR_ADD_TIMED`, `EE_SCENARIO_TR_WORLD_CINEMATIC`).
+/// A statement on the trigger record `t` in [`crate::scenario::store::ScenarioStore`], entry `i`, value `v`; None for
+/// the world's (`EE_SCENARIO_TR_ADD_TIMED`, `EE_SCENARIO_TR_WORLD_CINEMATIC`).
 fn record(op: u32, t: i64, i: i64, v: i64) -> Option<i64> {
-    use crate::scenario::elements::EESMTrigger;
-    use crate::scenario::fields::{EeScenarioTConditionWrapper, EeScenarioTEffectWrapper};
-    use crate::world::unit_arrays::RawArray;
-    let tr = crate::scenario::elements::of_handle::<EESMTrigger>(t as usize);
+    use crate::ids::ScenarioElementId;
+    use crate::scenario::store;
+    if matches!(op, EE_SCENARIO_TR_ADD_TIMED | EE_SCENARIO_TR_WORLD_CINEMATIC) {
+        return None;
+    }
+    let tid = ScenarioElementId::from_raw(t as u64).expect("live trigger id");
     if let Some(r) = entry_field(op, v, &mut |at| {
-        if at == EE_SCENARIO_TR_CONDITIONS + EE_SCENARIO_TR_AT {
-            tr.mConditions.as_slice()[i as usize] as usize as i64
-        } else {
-            tr.mEffects.as_slice()[i as usize] as usize as i64
-        }
+        store::with_trigger(tid, |tr| {
+            if at == EE_SCENARIO_TR_CONDITIONS + EE_SCENARIO_TR_AT {
+                tr.mConditions.items[i as usize].to_raw() as i64
+            } else {
+                tr.mEffects.items[i as usize].to_raw() as i64
+            }
+        })
+        .expect("live trigger")
     }) {
         return Some(r);
     }
-    /// One list's statement (its boxed entries).
-    fn on<L: RawArray<T = *mut W>, W: Default>(l: &mut L, n: u32, i: usize) -> i64 {
-        match n {
-            EE_SCENARIO_TR_COUNT => return l.len() as i64,
-            EE_SCENARIO_TR_PUSH_NEW => l.push(Box::into_raw(Box::<W>::default())),
-            EE_SCENARIO_TR_BACK_EXISTS => return !l.as_slice()[l.len() - 1].is_null() as i64,
-            EE_SCENARIO_TR_DELETE_BACK | EE_SCENARIO_TR_DELETE_AT => {
-                let idx = if n == EE_SCENARIO_TR_DELETE_BACK { l.len() - 1 } else { i };
-                // SAFETY: the list's own boxed entry, freed once (the pop or erase follows)
-                drop(unsafe { Box::from_raw(l.as_slice()[idx]) });
-            }
-            EE_SCENARIO_TR_POP => drop(l.with(|v| v.pop())),
-            EE_SCENARIO_TR_ERASE => drop(l.with(|v| v.remove(i))),
-            _ => return l.as_slice()[i] as usize as i64,
-        }
-        0
-    }
-    let other = || crate::scenario::elements::of_handle::<EESMTrigger>(i as usize);
     Some(match op {
-        EE_SCENARIO_TR_FIELDS => core::ptr::from_mut(&mut tr.mFields) as usize as i64,
         EE_SCENARIO_TR_NAME_EMPTY => {
-            tr.mName.assign_str("");
+            store::with_trigger_mut(tid, |tr| tr.mName.assign_str(""));
             0
         }
         EE_SCENARIO_TR_TEXT_EMPTY => {
-            tr.mText.assign_str("");
+            store::with_trigger_mut(tid, |tr| tr.mText.assign_str(""));
             0
         }
         EE_SCENARIO_TR_COPY_NAME => {
-            tr.mName.assign(&other().mName);
+            let from = ScenarioElementId::from_raw(i as u64).expect("live trigger id");
+            store::with_two_elements(tid, from, |dst, src| {
+                dst.as_trigger_mut().unwrap().mName.assign(&src.as_trigger().unwrap().mName);
+            });
             0
         }
         EE_SCENARIO_TR_COPY_TEXT => {
-            tr.mText.assign(&other().mText);
+            let from = ScenarioElementId::from_raw(i as u64).expect("live trigger id");
+            store::with_two_elements(tid, from, |dst, src| {
+                dst.as_trigger_mut().unwrap().mText.assign(&src.as_trigger().unwrap().mText);
+            });
             0
         }
-        EE_SCENARIO_TR_ADD_TIMED | EE_SCENARIO_TR_WORLD_CINEMATIC => return None,
         _ if op < EE_SCENARIO_TR_EFFECTS => {
-            on::<_, EeScenarioTConditionWrapper>(&mut tr.mConditions, op - EE_SCENARIO_TR_CONDITIONS, i as usize)
+            let n = op - EE_SCENARIO_TR_CONDITIONS;
+            let iu = i as usize;
+            store::with_mut(|s| match n {
+                EE_SCENARIO_TR_COUNT => s.element(tid).unwrap().as_trigger().unwrap().mConditions.items.len() as i64,
+                EE_SCENARIO_TR_PUSH_NEW => {
+                    let id = s.new_cond_entry();
+                    s.element_mut(tid).unwrap().as_trigger_mut().unwrap().mConditions.items.push(id);
+                    0
+                }
+                EE_SCENARIO_TR_BACK_EXISTS => {
+                    (!s.element(tid).unwrap().as_trigger().unwrap().mConditions.items.is_empty()) as i64
+                }
+                EE_SCENARIO_TR_DELETE_BACK | EE_SCENARIO_TR_DELETE_AT => {
+                    let tr = s.element(tid).unwrap().as_trigger().unwrap();
+                    let idx = if n == EE_SCENARIO_TR_DELETE_BACK { tr.mConditions.items.len() - 1 } else { iu };
+                    let id = tr.mConditions.items[idx];
+                    let _ = s.remove_cond_entry(id);
+                    0
+                }
+                EE_SCENARIO_TR_POP => {
+                    let _ = s.element_mut(tid).unwrap().as_trigger_mut().unwrap().mConditions.items.pop();
+                    0
+                }
+                EE_SCENARIO_TR_ERASE => {
+                    let _ = s.element_mut(tid).unwrap().as_trigger_mut().unwrap().mConditions.items.remove(iu);
+                    0
+                }
+                _ => s.element(tid).unwrap().as_trigger().unwrap().mConditions.items[iu].to_raw() as i64,
+            })
         }
-        _ => on::<_, EeScenarioTEffectWrapper>(&mut tr.mEffects, op - EE_SCENARIO_TR_EFFECTS, i as usize),
+        _ => {
+            let n = op - EE_SCENARIO_TR_EFFECTS;
+            let iu = i as usize;
+            store::with_mut(|s| match n {
+                EE_SCENARIO_TR_COUNT => s.element(tid).unwrap().as_trigger().unwrap().mEffects.items.len() as i64,
+                EE_SCENARIO_TR_PUSH_NEW => {
+                    let id = s.new_eff_entry();
+                    s.element_mut(tid).unwrap().as_trigger_mut().unwrap().mEffects.items.push(id);
+                    0
+                }
+                EE_SCENARIO_TR_BACK_EXISTS => {
+                    (!s.element(tid).unwrap().as_trigger().unwrap().mEffects.items.is_empty()) as i64
+                }
+                EE_SCENARIO_TR_DELETE_BACK | EE_SCENARIO_TR_DELETE_AT => {
+                    let tr = s.element(tid).unwrap().as_trigger().unwrap();
+                    let idx = if n == EE_SCENARIO_TR_DELETE_BACK { tr.mEffects.items.len() - 1 } else { iu };
+                    let id = tr.mEffects.items[idx];
+                    let _ = s.remove_eff_entry(id);
+                    0
+                }
+                EE_SCENARIO_TR_POP => {
+                    let _ = s.element_mut(tid).unwrap().as_trigger_mut().unwrap().mEffects.items.pop();
+                    0
+                }
+                EE_SCENARIO_TR_ERASE => {
+                    let _ = s.element_mut(tid).unwrap().as_trigger_mut().unwrap().mEffects.items.remove(iu);
+                    0
+                }
+                _ => s.element(tid).unwrap().as_trigger().unwrap().mEffects.items[iu].to_raw() as i64,
+            })
+        }
     })
-}
-
-/// The statements on the trigger records (elements.rs) and the world.
-pub fn game(op: u32, t: i64, i: i64, v: i64) -> i64 {
-    if let Some(r) = record(op, t, i, v) {
-        return r;
-    }
-    #[cfg(not(test))]
-    {
-        use crate::scenario::elements::EESMTrigger;
-        use crate::scenario::entry::{element_record, EE_SCENARIO_EN_MANAGER, EE_SCENARIO_EN_MANAGER_TIMED};
-        match op {
-            // `gWorld.mScenarioManager->AddTimedEffect(i, v, mIsInCinematic)`
-            EE_SCENARIO_TR_ADD_TIMED => {
-                let m = element_record(EE_SCENARIO_EN_MANAGER, 0);
-                let queue = crate::scenario::elements::of_handle::<crate::scenario::manager::EeScenarioTimedQueue>(
-                    element_record(EE_SCENARIO_EN_MANAGER_TIMED, m) as usize,
-                );
-                let cinematic = crate::scenario::elements::of_handle::<EESMTrigger>(t as usize).mFields.mIsInCinematic;
-                queue.add(i as i32, v as u32, cinematic);
-                0
-            }
-            // the world's flag (world_views.rs)
-            _ => crate::scenario::world_views::in_cinematic() as i64,
-        }
-    }
-    #[cfg(test)]
-    {
-        unreachable!("the trigger's world statements ({op})")
-    }
 }
 
 /// `EESMTrigger`'s member `member` (`EE_SCENARIO_TRM_*`) on `trigger`; k the list (0 conditions, 1 effects).
 pub fn ee_scenario_trigger_member(trigger: *mut c_void, member: u32, k: i64, i: i64, a: i64, b: i64) -> i64 {
-    self::member(&mut game, trigger as usize as i64, member, k, i, a, b)
+    self::member(&mut GameTrHost, trigger as usize as i64, member, k, i, a, b)
 }
 
 /// `EESMTrigger::EvaluateUncaptured` on `trigger` with the conditions' host `host`.
-pub fn ee_scenario_trigger_evaluate_member(host: &mut EeScenarioHost, trigger: *mut c_void, time: f32) {
-    evaluate(host, &mut game, trigger as usize as i64, time);
+pub fn ee_scenario_trigger_evaluate_member(host: &mut EeScenarioHost<'_>, trigger: *mut c_void, time: f32) {
+    evaluate(host, &mut GameTrHost, trigger as usize as i64, time);
 }
 
 #[cfg(test)]
@@ -399,13 +459,13 @@ mod tests;
 #[cfg(test)]
 mod entry_field_tests {
     use super::*;
-    use crate::scenario::fields::{EeScenarioTConditionWrapper, EeScenarioTEffectWrapper};
+    use crate::scenario::store;
 
     #[test]
     fn an_entry_s_members_on_its_record() {
-        let mut c = EeScenarioTConditionWrapper::default();
-        let mut e = EeScenarioTEffectWrapper::default();
-        let (ca, ea) = (core::ptr::from_mut(&mut c) as usize as i64, core::ptr::from_mut(&mut e) as usize as i64);
+        let c = store::new_cond_entry();
+        let e = store::new_eff_entry();
+        let (ca, ea) = (c.to_raw() as i64, e.to_raw() as i64);
         let mut at = |op: u32| if op == EE_SCENARIO_TR_CONDITIONS + EE_SCENARIO_TR_AT { ca } else { ea };
         assert_eq!(entry_field(EE_SCENARIO_TR_CONDITIONS + EE_SCENARIO_TR_SET_FIRST, 5, &mut at), Some(1));
         assert_eq!(entry_field(EE_SCENARIO_TR_CONDITIONS + EE_SCENARIO_TR_SET_SECOND, 9, &mut at), Some(9));
@@ -415,6 +475,8 @@ mod entry_field_tests {
         assert_eq!(entry_field(EE_SCENARIO_TR_CONDITIONS + EE_SCENARIO_TR_SECOND, 0, &mut at), Some(9));
         assert_eq!(entry_field(EE_SCENARIO_TR_EFFECTS + EE_SCENARIO_TR_COUNT, 0, &mut at), None);
         assert_eq!(entry_field(EE_SCENARIO_TR_FIELDS, 0, &mut at), None);
-        assert!(c.mIsNot && e.mOperator == -2);
+        assert!(store::cond_entry(c).unwrap().mIsNot && store::eff_entry(e).unwrap().mOperator == -2);
+        store::remove_cond_entry(c);
+        store::remove_eff_entry(e);
     }
 }

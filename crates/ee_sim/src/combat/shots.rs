@@ -222,14 +222,15 @@ pub const EE_COMBAT_SHOT_X_GOAL_STATE: i32 = 3625;
 pub const EE_COMBAT_SHOT_X_GOAL_LOCATION: i32 = 3626;
 /// goal `a`'s `GetB1C()`
 pub const EE_COMBAT_SHOT_X_GOAL_B1C: i32 = 3627;
-/// `*(GETransformation*)a = unit->mPhysicalModel.GetLocation()`
-pub const EE_COMBAT_SHOT_X_LOCATION_MATRIX: i32 = 3628;
-/// `unit->SetTransformation(the transformation at a, true)`
-pub const EE_COMBAT_SHOT_X_SET_TRANSFORMATION: i32 = 3629;
-
 /// One statement of the composed operations (`EEShotOp64`).
 pub trait ShotStatements {
     fn x(&mut self, op: i32, a: u64, b: i64, f: &mut [f32; 4]) -> i64;
+    /// `unit->mPhysicalModel.GetLocation().mMatrix`
+    fn location_matrix(&mut self) -> [[f32; 4]; 4] {
+        [[0.0; 4]; 4]
+    }
+    /// `unit->SetTransformation(*m, true)`
+    fn set_transformation(&mut self, _m: &[[f32; 4]; 4]) {}
 }
 
 fn xa<H: ShotStatements + ?Sized>(h: &mut H, op: i32, a: u64) -> u64 {
@@ -321,10 +322,9 @@ pub fn compose<H: ShotStatements + ?Sized>(h: &mut H, op: i32) -> Option<i32> {
             Some(0)
         }
         EE_COMBAT_SHOT_WATER_PLANE => {
-            let mut m = [[0.0f32; 4]; 4];
-            xa(h, EE_COMBAT_SHOT_X_LOCATION_MATRIX, std::ptr::addr_of_mut!(m) as u64);
+            let mut m = h.location_matrix();
             m[2][3] = 0.0;
-            xa(h, EE_COMBAT_SHOT_X_SET_TRANSFORMATION, std::ptr::addr_of_mut!(m) as u64);
+            h.set_transformation(&m);
             Some(0)
         }
         _ => None,
@@ -703,6 +703,12 @@ impl ShotStatements for ShotHostImpl {
             return answer;
         }
         crate::units::uc_host_fwd::shot64(op, self.unit, self.class, a, b, f).unwrap_or(0)
+    }
+    fn location_matrix(&mut self) -> [[f32; 4]; 4] {
+        crate::combat::cg_view::cg_location(self.unit)
+    }
+    fn set_transformation(&mut self, m: &[[f32; 4]; 4]) {
+        crate::combat::cg_view::cg_set_transformation(self.unit, &ee_base::math::types::GeTransformation { m: *m });
     }
 }
 

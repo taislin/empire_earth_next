@@ -27,9 +27,7 @@ use crate::ge::smallobj::{
 use crate::ge::texobj_tex::{
     ee_ge_tex_corner, ee_ge_tex_frame_uv_size, ee_ge_tex_get, ee_ge_tex_stage, EeGeTexVal, EeGeTexture,
 };
-use crate::ge::tmobj::{ee_ge_tm_get, ee_ge_tm_get_f, EeGeTerrainMesh, EeGeTmVal};
 use core::fmt::Write as _;
-use ee_sim::terrain::TerrainField;
 
 /// cbindgen:ignore
 mod cpp {
@@ -210,14 +208,13 @@ pub unsafe fn ee_dx7r_draw_rhombus(rast: *mut EeDx7Rasterizer, screen: u32, rhom
 }
 
 /// Gathers the computed ambient colour and active directional lights for the wgpu terrain pass (None with no
-/// visible tile row).
+/// visible tile row: `visible_rows` is the terrain's count).
 pub unsafe fn ee_dx7r_light_terrain(
     rast: *mut EeDx7Rasterizer,
     screen: u32,
-    mesh: *mut EeGeTerrainMesh,
-    _terrain: &TerrainField,
+    visible_rows: usize,
 ) -> Option<crate::renderer::terrain::TerrainLights> {
-    if ee_ge_tm_get(mesh, EeGeTmVal::VisibleTileRows) == 0 {
+    if visible_rows == 0 {
         return None;
     }
     let c = *crate::ge::rastobj::ee_ge_rast_color((&*rast).base(), true);
@@ -228,21 +225,17 @@ pub unsafe fn ee_dx7r_light_terrain(
 }
 
 /// Advances the water ripple clock (`sWaterTime`) and returns the ripple parameters and updated clock for the wgpu
-/// terrain/water passes.
+/// terrain/water passes (`visible_rows` and `water_pct`: the terrain's visible row count and water share).
 pub unsafe fn ee_dx7r_transform_to_camera(
     rast: *mut EeDx7Rasterizer,
-    mesh: *mut EeGeTerrainMesh,
-    _terrain: &TerrainField,
-    _viewport: *const c_void,
+    visible_rows: usize,
+    water_pct: f32,
     scale: f32,
     water_only: bool,
-    _orthographic: bool,
 ) -> (crate::renderer::terrain::Ripple, f32) {
     let mut r = [0.0f32; 3];
     ee_ge_rast_ripple((&*rast).base(), &mut r, false);
     let ripple = crate::renderer::terrain::Ripple { time_rate: r[0], water_height: r[1], terrain_height: r[2] };
-    let visible_rows = ee_ge_tm_get(mesh, EeGeTmVal::VisibleTileRows);
-    let water_pct = ee_ge_tm_get_f(mesh, EeGeTmVal::VisibleWaterPercentage);
     EeDx7Rasterizer::with_water_time(|water_time| {
         if visible_rows != 0 && !((ripple.time_rate == 0.0 || water_pct == 0.0) && water_only) {
             *water_time += scale * ripple.time_rate;

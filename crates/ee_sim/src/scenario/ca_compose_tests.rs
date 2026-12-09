@@ -1,4 +1,5 @@
 use super::*;
+use crate::scenario::fields::EeScenarioEffectFields;
 
 /// A fake world: player handle 10, upgrade 20, class 30, units 100.. (unit 101 of another class, 102 not complex),
 /// herds 200..; records the statements in order.
@@ -54,10 +55,22 @@ impl World {
                 EE_SCENARIO_WK_CLASS => 30,
                 EE_SCENARIO_WK_CLASS_FIELDS => &mut w.class as *mut _ as usize as i64,
                 EE_SCENARIO_WK_PLAYER_ID => 3,
-                EE_SCENARIO_WK_EFFECT_NEW => 40,
-                EE_SCENARIO_WK_EFFECT_FIELDS => &mut w.effect as *mut _ as usize as i64,
+                EE_SCENARIO_WK_EFFECT_NEW => {
+                    let id =
+                        crate::scenario::store::new_element(crate::scenario::lists::EE_SCENARIO_LIST_EFFECTS).unwrap();
+                    crate::scenario::store::with_effect_mut(id, |ef| ef.mFields = w.effect);
+                    id.to_raw() as i64
+                }
+                EE_SCENARIO_WK_EFFECT_FIELDS => v[0],
                 EE_SCENARIO_WK_EFFECT_ADD => {
-                    w.added = Some(w.effect);
+                    let id = crate::ids::ScenarioElementId::from_raw(v[0] as u64).unwrap();
+                    w.added = crate::scenario::store::with_effect(id, |ef| ef.mFields);
+                    0
+                }
+                EE_SCENARIO_WK_EFFECT_FREE => {
+                    if let Some(id) = crate::ids::ScenarioElementId::from_raw(v[0] as u64) {
+                        crate::scenario::store::remove_element(id);
+                    }
                     0
                 }
                 EE_SCENARIO_WK_FIRST_UNIT => 100,

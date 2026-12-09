@@ -7,15 +7,26 @@
 #![allow(clippy::unnecessary_cast)] // c_long is i32 on Windows, i64 on LP64
 #![cfg_attr(test, allow(dead_code))] // the hooks are the game hosts' (not(test))
 
+use crate::ids::TechNodeId;
 use crate::tech::nodes::{EeTechNodeDataFields, EeTechNodeOp, EeTechTreeOp};
 use crate::tech::tree_objects as to;
 use crate::tech_tree_ids::EETechTreeTechID as T;
 use crate::units::rec::with_unit;
 
+/// The node a host statement names by its handle (None for 0).
+fn nd(handle: u64) -> Option<TechNodeId> {
+    to::from_handle(handle as i64)
+}
+
+/// A node's handle for the statement's answer (0: none).
+fn h(n: Option<TechNodeId>) -> i64 {
+    to::handle(n)
+}
+
 /// `node->GetBuildTime()`.
-fn build_time(n: usize) -> i64 {
+fn build_time(n: Option<TechNodeId>) -> i64 {
     #[cfg(not(test))]
-    return (crate::host::game().ee_gamecpp_tech_obj_build_time)(std::ptr::with_exposed_provenance_mut(n)) as i64;
+    return (crate::host::game().ee_gamecpp_tech_obj_build_time)(n.expect("a live tech node")) as i64;
     #[cfg(test)]
     {
         let _ = n;
@@ -23,14 +34,19 @@ fn build_time(n: usize) -> i64 {
     }
 }
 
-/// A node's record.
-fn node<'a>(n: usize) -> &'a mut crate::tech::nodes::EeTechNodeFields {
-    crate::scenario::elements::of_handle::<crate::tech::nodes::EeTechNodeFields>(n)
+/// Changes a node's record (the statements pass a live node).
+fn update<R>(n: Option<TechNodeId>, f: impl FnOnce(&mut crate::tech::nodes::EeTechNodeFields) -> R) -> R {
+    to::with_node_mut(n.expect("a live tech node"), f)
 }
 
-/// `node->Contains(unit_type)`.
-fn contains(n: usize, unit_type: i64) -> bool {
-    data(n).contains_class(unit_type as i32)
+/// A node's record (a copy; the statements pass a live node).
+fn fields(n: Option<TechNodeId>) -> crate::tech::nodes::EeTechNodeFields {
+    to::with_node(n.expect("a live tech node"), |f| *f)
+}
+
+/// `node->Contains(unit_type)` (false without node or data).
+fn contains(n: Option<TechNodeId>, unit_type: i64) -> bool {
+    n.and_then(|n| to::with_node_data(n, |d| d.contains_class(unit_type as i32))).unwrap_or(false)
 }
 
 /// A unit's `mPlayer`.
@@ -71,36 +87,28 @@ fn tree(player: usize) -> usize {
     to::player_tree(player)
 }
 
-/// `tree->Get(id)`.
-fn get(t: usize, id: i64) -> usize {
-    to::tree_get(t, id as i32) as usize
-}
-
 /// `player->mTechnologies->Get(id)`.
-fn node_of(player: usize, id: i64) -> usize {
-    get(tree(player), id)
+fn node_of(player: usize, id: i64) -> Option<TechNodeId> {
+    to::tree_get(tree(player), id as i32)
 }
 
-/// `node->mData`.
-fn data(n: usize) -> EeTechNodeDataFields {
-    crate::units::rec::with_node(n as u64, |node| node.data().map(|d| *d.get())).flatten().unwrap_or_default()
+/// `node->mData` (zeroed without node or data).
+fn data(n: Option<TechNodeId>) -> EeTechNodeDataFields {
+    n.and_then(crate::tech::store::data_fields).unwrap_or_default()
 }
 
-/// `node->mData->mPrerequisite1`.
-pub(crate) fn node_prerequisite1(n: usize) -> i32 {
-    data(n).mPrerequisite1
+/// `node->mData->mPrerequisite1` (of a host statement's node handle).
+pub(crate) fn node_prerequisite1(n: u64) -> i32 {
+    data(nd(n)).mPrerequisite1
 }
 
-/// `node->GetIsAvailable()`.
-fn available(n: usize) -> bool {
-    // SAFETY: a live node of a live tree
-    {
-        to::walk_node(n, EeTechNodeOp::IsAvailable, 0, false, 0) != 0
-    }
+/// `node->GetIsAvailable()` (the statements pass a live node).
+fn available(n: Option<TechNodeId>) -> bool {
+    to::walk_node(n.expect("a live tech node"), EeTechNodeOp::IsAvailable, 0, false, 0) != 0
 }
 
 /// `node->mData->mUnitClass`.
-fn node_class(n: usize) -> i64 {
+fn node_class(n: Option<TechNodeId>) -> i64 {
     data(n).mUnitClass as i64
 }
 
@@ -129,15 +137,15 @@ pub(crate) fn cu(op: i32, unit: u64, a: u64, b: i64) -> Option<i64> {
     use crate::units::cu_misc::EE_UNITS_CU_UNLOAD_TECHNOLOGY_MEDIA;
     use crate::units::cu_world::EE_UNITS_CU_CITIZEN_TECH_HAS_TYPE;
     Some(match op {
-        EE_UNITS_CU_TECH_NODE | EE_UNITS_CU_PLAYER_NODE => node_of(unit_player(unit)?, b) as i64,
-        EE_UNITS_CU_CLASS_TECH_NODE => node_of(a as usize, class_technology(unit_class(unit)?)?) as i64,
-        EE_UNITS_CU_CURRENT_NODE => node_of(unit_player(unit)?, current_research(unit)?) as i64,
+        EE_UNITS_CU_TECH_NODE | EE_UNITS_CU_PLAYER_NODE => h(node_of(unit_player(unit)?, b)),
+        EE_UNITS_CU_CLASS_TECH_NODE => h(node_of(a as usize, class_technology(unit_class(unit)?)?)),
+        EE_UNITS_CU_CURRENT_NODE => h(node_of(unit_player(unit)?, current_research(unit)?)),
         EE_UNITS_CU_UNLOAD_TECHNOLOGY_MEDIA => {
             let player = unit_player(unit)?;
             let n = node_of(player, current_research(unit)?);
             #[cfg(not(test))]
             (crate::host::game().ee_gamecpp_tech_obj_media)(
-                std::ptr::with_exposed_provenance_mut(n),
+                n.expect("a live tech node"),
                 std::ptr::with_exposed_provenance_mut(player),
                 false,
             );
@@ -149,16 +157,16 @@ pub(crate) fn cu(op: i32, unit: u64, a: u64, b: i64) -> Option<i64> {
             let n = node_of(unit_player(unit)?, T::kTechCitizen as i64);
             i64::from(contains(n, class_unit_type(unit_class(unit)?)?))
         }
-        EE_UNITS_CU_NODE_AVAILABLE => i64::from(available(a as usize)),
-        EE_UNITS_CU_NODE_MAKES_UNIT => i64::from(data(a as usize).mMakesUnit),
-        EE_UNITS_CU_NODE_UNIT_CLASS | EE_UNITS_CU_NODE_CLASS_INDEX => node_class(a as usize),
-        EE_UNITS_CU_NODE_BUILD_TIME => build_time(a as usize),
+        EE_UNITS_CU_NODE_AVAILABLE => i64::from(available(nd(a))),
+        EE_UNITS_CU_NODE_MAKES_UNIT => i64::from(data(nd(a)).mMakesUnit),
+        EE_UNITS_CU_NODE_UNIT_CLASS | EE_UNITS_CU_NODE_CLASS_INDEX => node_class(nd(a)),
+        EE_UNITS_CU_NODE_BUILD_TIME => build_time(nd(a)),
         EE_UNITS_CU_SET_NODE_ALLOWED => {
-            node(a as usize).mIsAllowed = b != 0;
+            update(nd(a), |f| f.mIsAllowed = b != 0);
             0
         }
-        EE_UNITS_CU_NODE_ALLOWED => i64::from(node(a as usize).mIsAllowed),
-        EE_UNITS_CU_NODE_KIND => data(a as usize).mKind as i64,
+        EE_UNITS_CU_NODE_ALLOWED => i64::from(fields(nd(a)).mIsAllowed),
+        EE_UNITS_CU_NODE_KIND => data(nd(a)).mKind as i64,
         // unit a's GetPlayer()->GetUpgrade(its class's unit type) (player_upgrades.rs)
         crate::units::cu_life::EE_UNITS_CU_UNIT_UPGRADE => {
             let ty = class_unit_type(unit_class(a)?)?;
@@ -197,9 +205,9 @@ pub(crate) fn uc(op: i32, unit: u64, a: u64) -> Option<i64> {
             0
         }
         EE_UNITS_UC_TECH_TREE => tree(a as usize) as i64,
-        EE_UNITS_UC_NODE_EPOCH => node(a as usize).mEpoch as i64,
-        EE_UNITS_UC_NODE_KIND => data(a as usize).mKind as i64,
-        EE_UNITS_UC_NODE_CALAMITY => data(a as usize).mCalamity as i64,
+        EE_UNITS_UC_NODE_EPOCH => fields(nd(a)).mEpoch as i64,
+        EE_UNITS_UC_NODE_KIND => data(nd(a)).mKind as i64,
+        EE_UNITS_UC_NODE_CALAMITY => data(nd(a)).mCalamity as i64,
         _ => return None,
     })
 }
@@ -219,9 +227,9 @@ pub(crate) fn ucp(op: i32, unit: u64, a: u64, b: i64) -> Option<i64> {
             research(tree(unit_player(unit)?), b, unit as usize);
             0
         }
-        EE_UNITS_UCP_RESEARCH_NODE => node_of(unit_player(unit)?, current_research(unit)?) as i64,
-        EE_UNITS_UCP_NODE_MAKES_UNIT => i64::from(data(a as usize).mMakesUnit),
-        EE_UNITS_UCP_NODE_KIND => data(a as usize).mKind as i64,
+        EE_UNITS_UCP_RESEARCH_NODE => h(node_of(unit_player(unit)?, current_research(unit)?)),
+        EE_UNITS_UCP_NODE_MAKES_UNIT => i64::from(data(nd(a)).mMakesUnit),
+        EE_UNITS_UCP_NODE_KIND => data(nd(a)).mKind as i64,
         _ => return uc(op, unit, a),
     })
 }
@@ -249,7 +257,7 @@ pub(crate) fn uca(op: i32, unit: u64, a: u64, b: i64, c: i64) -> Option<i64> {
     Some(match op {
         EE_UNITS_UCA_FIGHTER_USABLE => {
             let n = node_of(to::world_player(b), *UCA_FIGHTERS.get(c as usize)?);
-            i64::from(available(n) && node(n).mIsAllowed)
+            i64::from(available(n) && fields(n).mIsAllowed)
         }
         EE_UNITS_UCA_FIGHTER_CLASS => node_class(node_of(to::world_player(b), *UCA_FIGHTERS.get(c as usize)?)),
         _ => return uc(op, unit, a),
@@ -262,16 +270,16 @@ pub(crate) fn dop(op: i32, unit: u64, a: u64, b: i64) -> Option<i64> {
         EE_UNITS_DOP_NODE_CLASS_MISSING, EE_UNITS_DOP_NODE_DISALLOW, EE_UNITS_DOP_NODE_KIND, EE_UNITS_DOP_TECH_NODE,
     };
     Some(match op {
-        EE_UNITS_DOP_TECH_NODE => node_of(unit_player(unit)?, b) as i64,
+        EE_UNITS_DOP_TECH_NODE => h(node_of(unit_player(unit)?, b)),
         EE_UNITS_DOP_NODE_CLASS_MISSING => {
-            let c = node_class(a as usize);
+            let c = node_class(nd(a));
             i64::from(c < 0 || class_table(c)? == 0)
         }
         EE_UNITS_DOP_NODE_DISALLOW => {
-            node(a as usize).mIsAllowed = false;
+            update(nd(a), |f| f.mIsAllowed = false);
             0
         }
-        EE_UNITS_DOP_NODE_KIND => data(a as usize).mKind as i64,
+        EE_UNITS_DOP_NODE_KIND => data(nd(a)).mKind as i64,
         _ => return None,
     })
 }
@@ -280,7 +288,7 @@ pub(crate) fn dop(op: i32, unit: u64, a: u64, b: i64) -> Option<i64> {
 #[cfg(not(test))]
 pub(crate) fn ag(op: i32, a: u64, b: u64) -> Option<i64> {
     (op == crate::units::ag_host::EE_UNITS_AG_NODE_HAS_TYPE)
-        .then(|| Some(i64::from(contains(a as usize, class_unit_type(unit_class(b)?)?))))?
+        .then(|| Some(i64::from(contains(nd(a), class_unit_type(unit_class(b)?)?))))?
 }
 
 /// The ghost host's statement `op` (EEGhostUnit.cpp `ee_units_ghost_host`).
@@ -297,11 +305,11 @@ pub(crate) fn uh(op: i32, a: u64, b: u64, c: i64) -> Option<i64> {
     };
     Some(match op {
         EE_UNITS_UH_TECH_CLASS => class_table(node_class(node_of(a as usize, c)))? as i64,
-        EE_UNITS_UH_TREE_NODE => node_of(a as usize, c) as i64,
-        EE_UNITS_UH_TECH_NODE => node_of(a as usize, c as i32 as i64) as i64,
-        EE_UNITS_UH_NODE_KIND => data(b as usize).mKind as i64,
+        EE_UNITS_UH_TREE_NODE => h(node_of(a as usize, c)),
+        EE_UNITS_UH_TECH_NODE => h(node_of(a as usize, c as i32 as i64)),
+        EE_UNITS_UH_NODE_KIND => data(nd(b)).mKind as i64,
         EE_UNITS_UH_NODE_HERO => {
-            let c = node_class(b as usize);
+            let c = node_class(nd(b));
             let hero = c > 0 && {
                 let class = class_table(c)?;
                 class != 0 && class_ai_kind(class)? == crate::unit_ids::EEUnitAIKind::kAIKindHero as u64
@@ -321,18 +329,18 @@ pub(crate) fn goal(op: i32, a: u64, b: u64, i0: i64) -> Option<i64> {
         EE_UNITS_GOAL_HOST_X_RESEARCH_CLASS, EE_UNITS_GOAL_HOST_X_TECH_TREE_GET,
     };
     Some(match op {
-        EE_UNITS_GOAL_HOST_X_PLAYER_TECH | EE_UNITS_GOAL_HOST_X_TECH_TREE_GET => node_of(unit_player(a)?, i0) as i64,
+        EE_UNITS_GOAL_HOST_X_PLAYER_TECH | EE_UNITS_GOAL_HOST_X_TECH_TREE_GET => h(node_of(unit_player(a)?, i0)),
         EE_UNITS_GOAL_HOST_X_PLAYER_HAS_TECH => i64::from(tree(a as usize) != 0),
         EE_UNITS_GOAL_HOST_X_RESEARCH_CLASS => {
             research(tree(a as usize), class_technology(unit_class(b)?)?, 0);
             0
         }
         EE_UNITS_GOAL_HOST_X_PLAYER_TECH_AVAILABLE => i64::from(available(node_of(a as usize, i0))),
-        EE_UNITS_GOAL_HOST_X_NODE_CALAMITY => data(a as usize).mCalamity as i64,
-        EE_UNITS_GOAL_HOST_X_NODE_AVAILABLE => i64::from(available(a as usize)),
-        EE_UNITS_GOAL_HOST_X_NODE_ID => data(a as usize).mID as i64,
-        EE_UNITS_GOAL_HOST_X_NODE_KIND => data(a as usize).mKind as i64,
-        EE_UNITS_GOAL_HOST_X_NODE_BUILD_TIME => build_time(a as usize),
+        EE_UNITS_GOAL_HOST_X_NODE_CALAMITY => data(nd(a)).mCalamity as i64,
+        EE_UNITS_GOAL_HOST_X_NODE_AVAILABLE => i64::from(available(nd(a))),
+        EE_UNITS_GOAL_HOST_X_NODE_ID => data(nd(a)).mID as i64,
+        EE_UNITS_GOAL_HOST_X_NODE_KIND => data(nd(a)).mKind as i64,
+        EE_UNITS_GOAL_HOST_X_NODE_BUILD_TIME => build_time(nd(a)),
         _ => return None,
     })
 }
@@ -346,7 +354,7 @@ pub(crate) fn sr(op: i32, unit: u64, a: u64) -> Option<i64> {
         _ => return None,
     };
     let technology = class_technology(unit_class(a)?)?;
-    Some(node_of(unit_player(owner)?, technology) as i64)
+    Some(h(node_of(unit_player(owner)?, technology)))
 }
 
 /// The unit utilities' host's statement `op` (EEFOFindNewTargetNearOldTarget.cpp `ee_units_ub_host`).
@@ -354,8 +362,8 @@ pub(crate) fn ub(op: i32, a: u64, c: i64) -> Option<i64> {
     use crate::units::uu_body::{EE_UNITS_UB_TECHNOLOGY, EE_UNITS_UB_TECH_AVAILABLE, EE_UNITS_UB_UNIT_TECHNOLOGY};
     Some(match op {
         EE_UNITS_UB_TECH_AVAILABLE => i64::from(available(node_of(a as usize, c))),
-        EE_UNITS_UB_TECHNOLOGY => node_of(a as usize, c) as i64,
-        EE_UNITS_UB_UNIT_TECHNOLOGY => node_of(unit_player(a)?, c) as i64,
+        EE_UNITS_UB_TECHNOLOGY => h(node_of(a as usize, c)),
+        EE_UNITS_UB_UNIT_TECHNOLOGY => h(node_of(unit_player(a)?, c)),
         // player a's mUnitClassUpgrades[c]->mModel (player_upgrades.rs; the upgrade's links record)
         crate::units::uu_body::EE_UNITS_UB_UPGRADE_MODEL => {
             let upgrade = crate::units::player_upgrades::at(a, c as usize);

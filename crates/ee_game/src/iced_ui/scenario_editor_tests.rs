@@ -19,6 +19,7 @@ struct FakeEditorHost {
     lists: BTreeMap<u32, Vec<String>>,
     selections: BTreeMap<u32, usize>,
     checked: BTreeSet<u32>,
+    visible: BTreeSet<u32>,
     terrain_entries: Vec<(String, String)>,
     terrain_color_ramps: Vec<Vec<[f32; 3]>>,
     active_tab: usize,
@@ -80,6 +81,7 @@ impl FakeEditorHost {
         h.selections.insert(CTL_TERRAIN_COLOR_LIST, 0);
         h.lists.insert(CTL_UNIT_LIST, vec!["Citizen".into(), "Clubman".into()]);
         h.lists.insert(CTL_TRIGGER_ENTRY_LIST, vec!["Victory Condition".into(), "Reinforcements".into()]);
+        h.visible.insert(CTL_HIDE_UI_CHECKBOX);
         h
     }
 }
@@ -102,15 +104,19 @@ impl ScenarioEditorHost for FakeEditorHost {
     }
 
     fn is_checked(&mut self, control: u32) -> bool {
+        // the Hide UI box is checked while the panels show
+        if control == CTL_HIDE_UI_CHECKBOX {
+            return !self.ui_hidden;
+        }
         self.checked.contains(&control)
+    }
+
+    fn is_visible(&mut self, control: u32) -> bool {
+        self.visible.contains(&control)
     }
 
     fn active_tab_index(&mut self) -> usize {
         self.active_tab
-    }
-
-    fn ui_hidden(&mut self) -> bool {
-        self.ui_hidden
     }
 
     fn terrain_entries(&mut self) -> Vec<(String, String)> {
@@ -599,4 +605,14 @@ fn hide_ui_checkbox_dispatches_roundtrips_and_matches_toolkit_checked_state() {
     host.ui_hidden = false;
     screen.refresh_snapshot(Snapshot::read(&mut host));
     assert!(!screen.snapshot().ui_hidden);
+}
+
+#[test]
+fn both_editor_screens_read_hide_ui_from_the_box_alike() {
+    // (visible, checked) -> hidden: a hidden box hides nothing, an unchecked shown box hides the panels
+    for (visible, checked, hidden) in
+        [(true, true, false), (true, false, true), (false, false, false), (false, true, false)]
+    {
+        assert_eq!(ui_hidden(visible, checked), hidden, "visible {visible} checked {checked}");
+    }
 }

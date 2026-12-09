@@ -1248,25 +1248,20 @@ impl<H: SeplHost + ?Sized> ScenarioRecords for Records<'_, H> {
         op(self.0, EE_SCREENS_SEFM_OP_SM_COUNT, [0; 3], [list, 0, 0, 0], [0.0; 4]).max(0) as usize
     }
     fn trigger(&mut self, index: usize) -> Option<EeScenarioTriggerFields> {
-        let p = self.record(EE_SCREENS_SEFM_LIST_TRIGGERS, index) as *const EeScenarioTriggerFields;
-        // SAFETY: the host gives the record's numbers (the C++ record's base) or NULL; read while the UI thread
-        // runs the save
-        (!p.is_null()).then(|| unsafe { *p })
+        let id = ee_sim::ids::ScenarioElementId::from_raw(self.record(EE_SCREENS_SEFM_LIST_TRIGGERS, index) as u64)?;
+        ee_sim::scenario::store::with_trigger(id, |t| t.mFields)
     }
     fn condition(&mut self, index: usize) -> Option<EeScenarioConditionFields> {
-        let p = self.record(EE_SCREENS_SEFM_LIST_CONDITIONS, index) as *const EeScenarioConditionFields;
-        // SAFETY: as `trigger`
-        (!p.is_null()).then(|| unsafe { *p })
+        let id = ee_sim::ids::ScenarioElementId::from_raw(self.record(EE_SCREENS_SEFM_LIST_CONDITIONS, index) as u64)?;
+        ee_sim::scenario::store::with_condition(id, |c| c.mFields)
     }
     fn effect(&mut self, index: usize) -> Option<EeScenarioEffectFields> {
-        let p = self.record(EE_SCREENS_SEFM_LIST_EFFECTS, index) as *const EeScenarioEffectFields;
-        // SAFETY: as `trigger`
-        (!p.is_null()).then(|| unsafe { *p })
+        let id = ee_sim::ids::ScenarioElementId::from_raw(self.record(EE_SCREENS_SEFM_LIST_EFFECTS, index) as u64)?;
+        ee_sim::scenario::store::with_effect(id, |e| e.mFields)
     }
     fn object(&mut self, index: usize) -> Option<EeScenarioObjectFields> {
-        let p = self.record(EE_SCREENS_SEFM_LIST_OBJECTS, index) as *const EeScenarioObjectFields;
-        // SAFETY: as `trigger`
-        (!p.is_null()).then(|| unsafe { *p })
+        let id = ee_sim::ids::ScenarioElementId::from_raw(self.record(EE_SCREENS_SEFM_LIST_OBJECTS, index) as u64)?;
+        ee_sim::scenario::store::with_object(id, |o| o.mFields)
     }
     fn text(&mut self, list: i32, index: usize, which: i32) -> Vec<u8> {
         let mut out = vec![0u8; 256];

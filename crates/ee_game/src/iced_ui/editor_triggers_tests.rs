@@ -106,6 +106,11 @@ impl FakeTriggersHost {
         ] {
             h.strings.insert(id, text.into());
         }
+        // the effect palette's chip, placeholder and no-match line: the game's own table
+        for id in [IDS_ALL, IDS_FILTER, IDS_NONE] {
+            let text = ee_base::util::strings::resource_string(id as u16).expect("palette string in Language.rc");
+            h.strings.insert(id, text.into());
+        }
         h
     }
 
@@ -564,15 +569,17 @@ fn upper_3d_viewport_is_transparent_in_hit_rects() {
 
     screen.update(Message::ToggleHideUi);
     let hidden = screen.hit_rects(SIZE);
-    assert_eq!(hidden.len(), 1);
+    // `editor_events.rs:575`: unchecking Hide UI expands the 3D viewport to 0..606, hiding the upper trigger
+    // workbench (447..606) while keeping the bottom panel (606..768) and minimap visible.
+    assert_eq!(hidden.len(), 2);
     assert!(is_point_over_triggers_ui(Point::new(859.0, 728.0), &hidden));
     assert!(!is_point_over_triggers_ui(Point::new(SIZE.width * 0.95, SIZE.height * 0.02), &hidden));
-    assert!(!is_point_over_triggers_ui(Point::new(SIZE.width * 0.5, SIZE.height * 0.70), &hidden));
+    assert!(!is_point_over_triggers_ui(Point::new(SIZE.width * 0.5, 520.0), &hidden));
     let mut renderer = Cpu::new(Font::with_name("Fira Sans"), Pixels(16.0));
     let probed = ee_iced::probe::probe(screen.view::<Cpu>(SIZE), SIZE, &mut renderer);
-    assert_eq!(probed.len(), 1);
-    assert_eq!(probed[0].key, "et_chk_hide_ui");
-    assert_eq!(probed[0].label, "Hide UI");
+    let chk = probed.iter().find(|p| p.key == "et_chk_hide_ui").expect("hidden mode draws et_chk_hide_ui");
+    assert_eq!(chk.label, "Hide UI");
+    assert!(!probed.iter().any(|p| p.key == "et_entry_tree"), "upper trigger workbench must be hidden");
 }
 
 // =====================================================================================================================
@@ -769,21 +776,69 @@ fn hide_ui_checkbox_dispatches_roundtrips_and_matches_toolkit_checked_state() {
     screen.refresh_snapshot(Snapshot::read(&mut host));
     assert!(screen.snapshot().ui_hidden, "refresh_snapshot must keep ui_hidden=true once host unchecks box");
 
-    // 3. Hidden mode: unchecked (red) sprite at (849, 718, 20x20), clicking emits ToggleHideUi.
+    // 3. Hidden mode: unchecked (red) sprite at (849, 718, 20x20), upper trigger workbench hidden, clicking emits ToggleHideUi.
     let probed_hid = ee_iced::probe::probe(screen.view::<Cpu>(SIZE), SIZE, &mut renderer);
-    assert_eq!(probed_hid.len(), 1);
-    assert_eq!(probed_hid[0].key, "et_chk_hide_ui");
+    let chk_hid = probed_hid.iter().find(|p| p.key == "et_chk_hide_ui").expect("hidden mode draws et_chk_hide_ui");
+    assert!(!probed_hid.iter().any(|p| p.key == "et_entry_tree"));
     let px_hid = render_rgba(&screen);
     assert!(px_hid[idx] > 180 && px_hid[idx + 1] < 50, "hidden Hide UI should render unchecked (red) sprite");
 
     let mut ui_hid: Simulator<'_, Message, Theme, Cpu> =
         Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
-    ui_hid.point_at(probed_hid[0].bounds.center());
-    ui_hid.simulate(ee_iced::events::click_at(probed_hid[0].bounds.center()));
+    ui_hid.point_at(chk_hid.bounds.center());
+    ui_hid.simulate(ee_iced::events::click_at(chk_hid.bounds.center()));
     assert_eq!(ui_hid.into_messages().collect::<Vec<_>>(), vec![Message::ToggleHideUi]);
 
     assert_eq!(screen.update(Message::ToggleHideUi), vec![Action::TriggerControl(CTL_HIDE_UI_CHECKBOX)]);
     host.checked.insert(CTL_HIDE_UI_CHECKBOX);
     screen.refresh_snapshot(Snapshot::read(&mut host));
     assert!(!screen.snapshot().ui_hidden);
+}
+
+#[test]
+fn effect_palette_all_chip_resets_the_category_and_reads_the_string_table() {
+    theme::load_test_fonts();
+    let mut host = FakeTriggersHost::sample();
+    host.active_sub = Some(2);
+    let snap = Snapshot::read(&mut host);
+    assert_eq!(snap.palette_all_label, "All");
+    assert_eq!(snap.palette_filter_placeholder, "Filter...");
+    assert_eq!(snap.palette_empty_label, "<NONE>");
+    let mut screen = EditorTriggersScreen::new(synthetic_assets(), snap);
+
+    // choosing an effect type narrows the palette to that type's category
+    let _ = screen.update(Message::SelectEffectType(EffectType::Object));
+    assert!(screen.action_category.is_some());
+
+    // the "All" chip is drawn and clears the category
+    let mut ui = Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    let _ = ui.click("All").expect("the palette's All chip");
+    let msgs: Vec<Message> = ui.into_messages().collect();
+    assert_eq!(msgs, vec![Message::ActionCategory(None)]);
+    for m in msgs {
+        assert!(screen.update(m).is_empty());
+    }
+    assert_eq!(screen.action_category, None);
+
+    // a filter that matches nothing shows the table's <NONE>
+    let _ = screen.update(Message::ActionFilter("zzzz-no-such-action".into()));
+    let mut ui = Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    ui.find("<NONE>").expect("the palette's no-match line");
+}
+
+#[test]
+fn hide_ui_reads_the_box_as_the_scenario_editor_does() {
+    // shown and checked: panels shown; shown and unchecked: hidden; a hidden box (a sub-screen's Leave): shown
+    for (visible, checked) in [(true, true), (true, false), (false, false), (false, true)] {
+        let mut host = FakeTriggersHost::with_strings();
+        if visible {
+            host.visible.insert(CTL_HIDE_UI_CHECKBOX);
+        }
+        if checked {
+            host.checked.insert(CTL_HIDE_UI_CHECKBOX);
+        }
+        let snap = Snapshot::read(&mut host);
+        assert_eq!(snap.ui_hidden, scenario_editor::ui_hidden(visible, checked), "visible {visible} checked {checked}");
+        assert_eq!(snap.ui_hidden, visible && !checked);
+    }
 }

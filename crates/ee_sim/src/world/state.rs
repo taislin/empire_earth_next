@@ -52,6 +52,10 @@ pub struct World {
     units: Units,
     /// Sim-owned collision geometry registry indexed by generational [`crate::geom::collision::CollisionModelId`].
     collision: CollisionStore,
+
+    // ---- the tech trees' nodes, epochs and node data (Arena<TechNodeId, _>, Arena<TechDataId, _>) ----
+    /// Outlives a game ([`World::clear`] keeps it): the database's tree is loaded once.
+    tech: crate::tech::store::TechStore,
     /// Number of simulation ticks processed through this `World` (WP0 placeholder state).
     tick_count: u64,
 }
@@ -70,6 +74,7 @@ impl Default for World {
             patrol_groups: PatrolGroups::new(),
             units: Units::new(),
             collision: CollisionStore::new(),
+            tech: crate::tech::store::TechStore::default(),
             tick_count: 0,
         }
     }
@@ -100,6 +105,16 @@ impl World {
         // Persistent `EeGeModel`s outlive a single game; `CollisionStore` entries are freed individually
         // via `CollisionStore::remove` in `EeGeModel::destroy` rather than cleared here.
         self.tick_count = 0;
+    }
+
+    /// The tech trees' nodes, epochs and node data.
+    pub fn tech(&self) -> &crate::tech::store::TechStore {
+        &self.tech
+    }
+
+    /// The tech trees' nodes, epochs and node data, mutably.
+    pub fn tech_mut(&mut self) -> &mut crate::tech::store::TechStore {
+        &mut self.tech
     }
 
     /// Shared access to the world-owned [`CollisionStore`].

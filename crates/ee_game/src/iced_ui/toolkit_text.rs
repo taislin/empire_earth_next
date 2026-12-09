@@ -21,57 +21,6 @@ pub enum Face {
     Serif,
 }
 
-/// One font record parsed from `data/db/dbuifonts.csv` (`mStringID`, `mSize`, `mBold`, `mStyle10`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DbUiFontSpec {
-    pub face: Face,
-    pub px: u32,
-    pub bold: bool,
-    pub shadow: bool,
-}
-
-/// Looks up a font record by `id` in `data/db/dbuifonts.csv` (case-insensitive, trimmed).
-pub fn dbuifont_spec(name: &str) -> Option<DbUiFontSpec> {
-    use std::collections::HashMap;
-    use std::sync::OnceLock;
-
-    static TABLE: OnceLock<HashMap<String, DbUiFontSpec>> = OnceLock::new();
-    let table = TABLE.get_or_init(|| {
-        let csv = ee_data::text::parse_csv(include_bytes!("../../../../data/db/dbuifonts.csv"))
-            .expect("data/db/dbuifonts.csv must parse");
-        let col = |name: &str| {
-            csv.header
-                .iter()
-                .position(|h| h.trim_ascii() == name.as_bytes())
-                .unwrap_or_else(|| panic!("dbuifonts.csv missing column {name}"))
-        };
-        let i_id = col("id");
-        let i_str = col("mStringID");
-        let i_size = col("mSize");
-        let i_bold = col("mBold");
-        let i_shadow = col("mStyle10");
-        let mut map = HashMap::with_capacity(csv.rows.len());
-        for row in &csv.rows {
-            let cell =
-                |idx: usize| String::from_utf8_lossy(row.get(idx).map(|b| b.as_ref()).unwrap_or(&[])).trim().to_owned();
-            let id = cell(i_id).to_ascii_lowercase();
-            let px: u32 = cell(i_size).parse().unwrap_or(0);
-            if id.is_empty() || px == 0 {
-                continue;
-            }
-            let face = match cell(i_str).parse::<u32>().unwrap_or(4) {
-                2 => Face::Serif,
-                _ => Face::Sans,
-            };
-            let bold = cell(i_bold).parse::<u32>().unwrap_or(0) != 0;
-            let shadow = cell(i_shadow).parse::<u32>().unwrap_or(0) != 0;
-            map.insert(id, DbUiFontSpec { face, px, bold, shadow });
-        }
-        map
-    });
-    table.get(&name.trim().to_ascii_lowercase()).copied()
-}
-
 /// One toolkit font at a pixel size (`GEFont(name, size)`: the em `size` pixels tall).
 pub struct ToolkitFont {
     plat: Box<PlatFont>,
@@ -109,7 +58,18 @@ impl ToolkitFont {
 
     /// The width of `text` (the sum of its whole-pixel advances).
     pub fn measure(&self, text: &str) -> i32 {
-        self.plat.measure(text.as_bytes())
+        text.chars().map(|ch| self.advance(ch)).sum()
+    }
+
+    /// A character's whole-pixel advance: the toolkit font's, or a full em for the CJK text the built-in faces lack
+    /// (the CJK fallback font draws it a full em wide; the built-in face would answer its `?`).
+    pub fn advance(&self, ch: char) -> i32 {
+        if is_cjk_wide(ch) {
+            self.size as i32
+        } else {
+            let mut buf = [0u8; 4];
+            self.plat.measure(ch.encode_utf8(&mut buf).as_bytes())
+        }
     }
 
     /// `text` broken into the lines a multi-line label `width` pixels wide shows (`UITextLabel::SetText`).
@@ -119,7 +79,7 @@ impl ToolkitFont {
         let mut lines = Vec::new();
         ee_ui::wrap::split_lines(
             &ee_ui::text::Platform,
-            &mut |word: &[u8]| self.plat.measure(word) as f32,
+            &mut |word: &[u8]| self.measure(&String::from_utf8_lossy(word)) as f32,
             &source,
             width,
             &mut |line: &[u8]| lines.push(String::from_utf8_lossy(line).into_owned()),
@@ -130,10 +90,9 @@ impl ToolkitFont {
     /// The glyphs of `line` with the pen starting at `x` on `baseline`.
     pub fn place(&self, line: &str, x: f32, baseline: f32, out: &mut Vec<PlacedGlyph>) {
         let mut pen = x;
-        let mut buf = [0u8; 4];
         for ch in line.chars() {
             out.push(PlacedGlyph { ch, x: pen, baseline });
-            pen += self.plat.measure(ch.encode_utf8(&mut buf).as_bytes()) as f32;
+            pen += self.advance(ch) as f32;
         }
     }
 
@@ -141,6 +100,24 @@ impl ToolkitFont {
     pub fn text(&self, glyphs: Vec<PlacedGlyph>, color: Color) -> PlacedText {
         PlacedText::new(glyphs, self.font, self.size, self.metrics, color)
     }
+}
+
+/// A character of the Korean and Chinese text (Hangul, the CJK ideographs, kana, CJK punctuation and the full-width
+/// forms): the built-in Liberation faces have none of them; the CJK fallback font draws them a full em wide.
+pub fn is_cjk_wide(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x1100..=0x11FF
+            | 0x2E80..=0x303F
+            | 0x3040..=0x9FFF
+            | 0xA960..=0xA97F
+            | 0xAC00..=0xD7AF
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x20000..=0x3FFFF
+    )
 }
 
 /// A multi-line text label's glyphs (`UITextLabel` with lines: word-wrapped to its text rectangle, each line a line
@@ -299,7 +276,8 @@ pub enum FontScale {
     Window,
 }
 
-/// A control's font: its `dbuifonts.csv` record (face, size, bold, `mStyle10` drop shadow) and how `SetupFont` sizes it.
+/// A control's font: its `dbuifonts` record (face, size, bold, `mStyle10` drop shadow) and how `SetupFont` sizes it
+/// ([`super::ui_db::UiDb::control_font`] reads it from the control's `dbuicontrols` record).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ControlFont {
     pub face: Face,
@@ -320,11 +298,13 @@ impl ControlFont {
         ControlFont { face: Face::Serif, px, bold, scale, shadow: false }
     }
 
-    /// Builds a [`ControlFont`] directly from `data/db/dbuifonts.csv` (`mStringID`, `mSize`, `mBold`, `mStyle10`).
-    /// Panics if `name` is not present in `dbuifonts.csv`.
-    pub fn from_dbuifont(name: &str, scale: FontScale) -> ControlFont {
-        let spec = dbuifont_spec(name).unwrap_or_else(|| panic!("unknown dbuifonts.csv entry: {name:?}"));
-        ControlFont { face: spec.face, px: spec.px, bold: spec.bold, scale, shadow: spec.shadow }
+    /// One of the game's global fonts (`gamecpp::startup::FONTS`: Empire Earth.cpp's `kFonts`), the fonts the
+    /// scenario editor's screens draw with (they have no `dbuicontrols` records), at its own size.
+    pub fn global(k: usize) -> ControlFont {
+        let (family, bold, size) = crate::gamecpp::startup::global_font(k);
+        // Times New Roman is the built-in serif; Arial, Courier New and Tahoma the built-in sans
+        let face = if family == 1 { Face::Serif } else { Face::Sans };
+        ControlFont { face, px: size as u32, bold, scale: FontScale::Table, shadow: false }
     }
 
     /// Marks the font as shadowed (`dbuifonts.csv` `mStyle10 = 1`, `GEFontStyle::kFontStyleShadow = 0x10`).
@@ -372,13 +352,33 @@ pub fn window_scaled_px(table_font: &ToolkitFont, window_height: f32, designed_h
 }
 
 /// A screen's toolkit fonts, made once per face, size and style (a font renders its glyph table when made).
-#[derive(Default)]
-pub struct FontCache(std::cell::RefCell<Vec<(FontKey, std::rc::Rc<ToolkitFont>)>>);
+pub struct FontCache {
+    fonts: std::cell::RefCell<Vec<(FontKey, std::rc::Rc<ToolkitFont>)>>,
+    /// The physical pixels per logical one the screen is drawn at (the frame's target, [`ee_iced::Target::scale`]):
+    /// the drop shadow's offset depends on it.
+    render_scale: f32,
+}
+
+impl Default for FontCache {
+    fn default() -> FontCache {
+        FontCache { fonts: Default::default(), render_scale: 1.0 }
+    }
+}
 
 /// A [`FontCache`] entry's face, pixel size and boldness.
 type FontKey = (Face, u32, bool);
 
 impl FontCache {
+    /// The scale the screen is drawn at (set by the runtime before each frame).
+    pub fn set_render_scale(&mut self, scale: f32) {
+        self.render_scale = scale;
+    }
+
+    /// The scale the screen is drawn at.
+    pub fn render_scale(&self) -> f32 {
+        self.render_scale
+    }
+
     /// The font of a control `rect` (inclusive pixels) with `border` on a form designed `designed_height` high in a
     /// window `window_height` high, sized as `SetupFont` sizes it.
     pub fn control(
@@ -389,25 +389,39 @@ impl FontCache {
         window_height: f32,
         designed_height: f32,
     ) -> Option<std::rc::Rc<ToolkitFont>> {
-        let px = match font.scale {
+        let px = self.control_px(font, rect, border, window_height, designed_height)?;
+        self.get(font.face, px, font.bold)
+    }
+
+    /// The pixel size `SetupFont` gives `font` for a control `rect` (inclusive pixels) with `border` on a form
+    /// designed `designed_height` high in a window `window_height` high; `None` when the faces are not registered
+    /// (a window-scaled size needs the table font's line height).
+    pub fn control_px(
+        &self,
+        font: ControlFont,
+        rect: Rectangle,
+        border: f32,
+        window_height: f32,
+        designed_height: f32,
+    ) -> Option<u32> {
+        Some(match font.scale {
             FontScale::Table => font.px,
             FontScale::Control => closest_px((rect.height - 1.0 - 2.0 * border).floor() as i64),
             FontScale::Window => {
                 let table = self.get(font.face, font.px, font.bold)?;
                 window_scaled_px(&table, window_height, designed_height)
             }
-        };
-        self.get(font.face, px, font.bold)
+        })
     }
 
     /// The font `face` at `px` (bold or not), made on first use; `None` when the faces are not registered.
     pub fn get(&self, face: Face, px: u32, bold: bool) -> Option<std::rc::Rc<ToolkitFont>> {
         let key = (face, px, bold);
-        if let Some((_, f)) = self.0.borrow().iter().find(|(k, _)| *k == key) {
+        if let Some((_, f)) = self.fonts.borrow().iter().find(|(k, _)| *k == key) {
             return Some(f.clone());
         }
         let font = std::rc::Rc::new(ToolkitFont::new(face, px, bold)?);
-        self.0.borrow_mut().push((key, font.clone()));
+        self.fonts.borrow_mut().push((key, font.clone()));
         Some(font)
     }
 }
@@ -422,14 +436,14 @@ pub struct TextLayout<'a> {
 }
 
 impl TextLayout<'_> {
-    fn font(&self, font: ControlFont, rect: Rectangle, border: f32) -> Option<std::rc::Rc<ToolkitFont>> {
+    pub(crate) fn font(&self, font: ControlFont, rect: Rectangle, border: f32) -> Option<std::rc::Rc<ToolkitFont>> {
         self.fonts.control(font, rect, border, self.window_height, self.designed_height)
     }
 
     fn finish(&self, f: &ToolkitFont, font: ControlFont, glyphs: Vec<PlacedGlyph>, color: Color) -> PlacedText {
         let placed = f.text(glyphs, color);
         if font.shadow {
-            placed.shadow(shadow_color(color), shadow_offset(ee_iced::render_scale()))
+            placed.shadow(shadow_color(color), shadow_offset(self.fonts.render_scale()))
         } else {
             placed
         }

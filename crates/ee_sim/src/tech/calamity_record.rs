@@ -13,8 +13,6 @@
 // the record keeps the C++ member names; c_long/c_ulong are 32 bits on Windows: the casts are needed elsewhere
 #![allow(non_snake_case, clippy::unnecessary_cast)]
 
-use std::ffi::c_void;
-
 /// An active calamity's plain members (`EECalamity` derives from it).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeCalamityFields {
@@ -187,38 +185,54 @@ pub const EE_CALAMITY_IO_TILE_Y: u32 = 16;
 /// `mEffectHandle.mValue` read or written (a `uint32_t` through `FSFile`'s own overload).
 pub const EE_CALAMITY_IO_EFFECT_HANDLE: u32 = 17;
 
-/// The C++'s file and calamity: `op` on `value` (the op's type), the `FSFile` result (0 is `kErrorOK`).
+/// The C++'s file and calamity: typed reads/writes and calamity-specific parts; returns the `FSFile` result
+/// (0 is `kErrorOK`).
 pub trait CalamityIo {
-    fn io(&mut self, op: u32, value: *mut c_void) -> i32;
+    fn read_ulong(&mut self, out: &mut u32) -> i32;
+    fn read_long(&mut self, out: &mut i32) -> i32;
+    fn read_f32(&mut self, out: &mut f32) -> i32;
+    fn read_bool(&mut self, out: &mut bool) -> i32;
+    fn write_ulong(&mut self, value: u32) -> i32;
+    fn write_long(&mut self, value: i32) -> i32;
+    fn write_f32(&mut self, value: f32) -> i32;
+    fn write_bool(&mut self, value: bool) -> i32;
+    fn part(&mut self, _op: u32) -> i32 {
+        9
+    }
+    fn target_id(&mut self) -> u32 {
+        u32::MAX
+    }
+    fn caster_id(&mut self) -> u32 {
+        u32::MAX
+    }
 }
 
 pub(crate) fn read_ulong<H: CalamityIo>(h: &mut H, field: &mut u32) -> i32 {
-    h.io(EE_CALAMITY_IO_READ_ULONG, core::ptr::from_mut(field).cast())
+    h.read_ulong(field)
 }
 pub(crate) fn read_long<H: CalamityIo>(h: &mut H, field: &mut i32) -> i32 {
-    h.io(EE_CALAMITY_IO_READ_LONG, core::ptr::from_mut(field).cast())
+    h.read_long(field)
 }
 pub(crate) fn read_f32<H: CalamityIo>(h: &mut H, field: &mut f32) -> i32 {
-    h.io(EE_CALAMITY_IO_READ_FLOAT, core::ptr::from_mut(field).cast())
+    h.read_f32(field)
 }
 pub(crate) fn read_bool<H: CalamityIo>(h: &mut H, field: &mut bool) -> i32 {
-    // the byte crosses as 0 or 1 (the C++ reads into a `bool`)
-    h.io(EE_CALAMITY_IO_READ_BOOL, core::ptr::from_mut(field).cast())
+    h.read_bool(field)
 }
 fn part<H: CalamityIo>(h: &mut H, op: u32) -> i32 {
-    h.io(op, std::ptr::null_mut())
+    h.part(op)
 }
-pub(crate) fn write_ulong<H: CalamityIo>(h: &mut H, mut value: u32) -> i32 {
-    h.io(EE_CALAMITY_IO_WRITE_ULONG, core::ptr::from_mut(&mut value).cast())
+pub(crate) fn write_ulong<H: CalamityIo>(h: &mut H, value: u32) -> i32 {
+    h.write_ulong(value)
 }
-pub(crate) fn write_long<H: CalamityIo>(h: &mut H, mut value: i32) -> i32 {
-    h.io(EE_CALAMITY_IO_WRITE_LONG, core::ptr::from_mut(&mut value).cast())
+pub(crate) fn write_long<H: CalamityIo>(h: &mut H, value: i32) -> i32 {
+    h.write_long(value)
 }
-pub(crate) fn write_f32<H: CalamityIo>(h: &mut H, mut value: f32) -> i32 {
-    h.io(EE_CALAMITY_IO_WRITE_FLOAT, core::ptr::from_mut(&mut value).cast())
+pub(crate) fn write_f32<H: CalamityIo>(h: &mut H, value: f32) -> i32 {
+    h.write_f32(value)
 }
-pub(crate) fn write_bool<H: CalamityIo>(h: &mut H, mut value: bool) -> i32 {
-    h.io(EE_CALAMITY_IO_WRITE_BOOL, core::ptr::from_mut(&mut value).cast())
+pub(crate) fn write_bool<H: CalamityIo>(h: &mut H, value: bool) -> i32 {
+    h.write_bool(value)
 }
 
 /// One step of `Load`: each runs while the steps before it read without an error.
@@ -282,7 +296,6 @@ pub fn load<H: CalamityIo>(h: &mut H, f: &mut EeCalamityFields) -> i32 {
 /// the first error and returns it.
 pub fn save<H: CalamityIo>(h: &mut H, f: &EeCalamityFields) -> i32 {
     let mut result = 0;
-    let mut id: u32 = 0;
     for op in [
         EE_CALAMITY_IO_RECTANGLE,
         EE_CALAMITY_IO_TARGET_LOCATION,
@@ -294,7 +307,7 @@ pub fn save<H: CalamityIo>(h: &mut H, f: &EeCalamityFields) -> i32 {
             return result;
         }
     }
-    h.io(EE_CALAMITY_IO_TARGET_ID, core::ptr::from_mut(&mut id).cast());
+    let id = h.target_id();
     let steps: [&dyn Fn(&mut H) -> i32; 21] = [
         &|h| write_ulong(h, id),
         &|h| part(h, EE_CALAMITY_IO_CLASS),
@@ -306,8 +319,7 @@ pub fn save<H: CalamityIo>(h: &mut H, f: &EeCalamityFields) -> i32 {
         &|h| write_long(h, f.mIntPlaceHolder2),
         &|h| write_f32(h, f.mTimeAlive),
         &|h| {
-            let mut caster: u32 = 0;
-            h.io(EE_CALAMITY_IO_CASTER_ID, core::ptr::from_mut(&mut caster).cast());
+            let caster = h.caster_id();
             write_ulong(h, caster)
         },
         &|h| write_ulong(h, f.mPlayerNumber),
@@ -329,35 +341,6 @@ pub fn save<H: CalamityIo>(h: &mut H, f: &EeCalamityFields) -> i32 {
         }
     }
     result
-}
-
-/// The C++'s I/O callback: `call(ctx, op, value)`.
-#[derive(Clone, Copy)]
-pub struct EeCalamityIoFfi {
-    pub ctx: *mut c_void,
-    pub call: Option<unsafe extern "C" fn(ctx: *mut c_void, op: u32, value: *mut c_void) -> i32>,
-}
-
-pub(crate) struct FfiIo(pub(crate) EeCalamityIoFfi);
-
-impl CalamityIo for FfiIo {
-    fn io(&mut self, op: u32, value: *mut c_void) -> i32 {
-        match self.0.call {
-            // SAFETY: the callback's contract: `value` points at the op's type or is null for a part
-            Some(call) => unsafe { call(self.0.ctx, op, value) },
-            None => 1,
-        }
-    }
-}
-
-/// [`load`] over `io`; the first error.
-pub fn load_ffi(fields: &mut EeCalamityFields, io: EeCalamityIoFfi) -> i32 {
-    load(&mut FfiIo(io), fields)
-}
-
-/// [`save`] over `io`; the first error.
-pub fn save_ffi(fields: &EeCalamityFields, io: EeCalamityIoFfi) -> i32 {
-    save(&mut FfiIo(io), fields)
 }
 
 #[cfg(test)]

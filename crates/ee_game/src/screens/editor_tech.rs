@@ -20,10 +20,9 @@ use ee_sim::cp::fields::EeCpFields;
 use ee_sim::tech::nodes::{EeTechTreeFields, EeTechTreeOp};
 use ee_sim::world::player_fields::{objects_of, rts_of, saved_of};
 
-/// `player->GetTechTree()`'s record.
-fn tree<'a>(player: usize) -> &'a EeTechTreeFields {
-    // SAFETY: a live player's tree (the C++ statement dereferenced it)
-    unsafe { &*to::tree_fields(to::player_tree(player as _)) }
+/// Runs `f` on `player->GetTechTree()`'s record.
+fn with_player_tree<R>(player: usize, f: impl FnOnce(&EeTechTreeFields) -> R) -> R {
+    to::with_tree(to::player_tree(player as _), f)
 }
 
 /// Player i0's computer player's record (`gWorld.mPlayers[i0]->mComputerPlayer`, which the statement's caller holds).
@@ -50,11 +49,11 @@ fn ai_flag(c: &mut EeCpFields, k: u32) -> Option<&mut bool> {
 
 /// The players' statement `op` of `ee_screenscpp_sepx` (player `i0`).
 pub(crate) fn sepx(op: u32, i: &[i32; 4], f: &mut [f32; 4]) -> Option<i32> {
-    let t = || tree(to::world_player(i64::from(i[0])) as usize);
+    let player = || to::world_player(i64::from(i[0])) as usize;
     Some(match op {
-        EE_SCREENS_SEPX_CURRENT_EPOCH => t().mCurrentEpoch as i32,
-        EE_SCREENS_SEPX_END_EPOCH => t().mEndEpoch as i32,
-        EE_SCREENS_SEPX_START_EPOCH => t().mStartEpoch as i32,
+        EE_SCREENS_SEPX_CURRENT_EPOCH => with_player_tree(player(), |t| t.mCurrentEpoch as i32),
+        EE_SCREENS_SEPX_END_EPOCH => with_player_tree(player(), |t| t.mEndEpoch as i32),
+        EE_SCREENS_SEPX_START_EPOCH => with_player_tree(player(), |t| t.mStartEpoch as i32),
         EE_SCREENS_SEPX_LOS => {
             let p = saved_of(to::world_player(i64::from(i[0])) as u64);
             // SAFETY: the world's live player i0 (the C++ statement dereferenced it)
@@ -89,7 +88,7 @@ pub(crate) fn sepl(op: u32, i: &[i32; 4]) -> Option<i32> {
 /// The actions' statement `op` of `ee_screenscpp_seax` (`p` the player).
 pub(crate) fn seax(op: u32, p: usize) -> Option<isize> {
     Some(match op {
-        EE_SCREENS_SEAX_PLAYER_START_EPOCH => tree(p).mStartEpoch as i32 as isize,
+        EE_SCREENS_SEAX_PLAYER_START_EPOCH => with_player_tree(p, |t| t.mStartEpoch as i32 as isize),
         // SAFETY: the live player p (the C++ statement dereferenced it)
         EE_SCREENS_SEAX_PLAYER_OBSERVER => isize::from(unsafe { (*rts_of(p as u64)).mObserverMode }),
         // unit p's player's id

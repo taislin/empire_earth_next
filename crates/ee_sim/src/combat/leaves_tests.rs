@@ -59,15 +59,6 @@ impl QueryHost for World {
 impl WorldHost for World {
     fn op(&mut self, code: i32, object: EeCombatHandle, other: EeCombatHandle, args: &mut EeCombatWorldArgs) -> u64 {
         self.log.push((code, object, other, *args));
-        if code == EE_COMBAT_W_CAPTURE {
-            // the record's bytes as the C++ writes them: the input's, then the output's
-            let mut bytes = Vec::new();
-            for (at, size) in [(args[1], args[2]), (args[3], args[4])] {
-                // SAFETY: the operation's contract: the addresses are live records of these sizes
-                bytes.extend_from_slice(unsafe { std::slice::from_raw_parts(at as usize as *const u8, size as usize) });
-            }
-            self.captures.push((args[0] as u32, bytes));
-        }
         if let Some(p) = self.points.get(&code) {
             for (slot, v) in args.iter_mut().zip(p) {
                 *slot = i64::from(v.to_bits());
@@ -79,6 +70,15 @@ impl WorldHost for World {
             }
         }
         self.answers.get(&code).copied().unwrap_or(0)
+    }
+    fn capture_bytes(&mut self, tag: u32, first: &[u8], second: &[u8]) {
+        let mut a = [0i64; 12];
+        a[0] = i64::from(tag);
+        self.log.push((EE_COMBAT_W_CAPTURE, 0, 0, a));
+        let mut bytes = Vec::with_capacity(first.len() + second.len());
+        bytes.extend_from_slice(first);
+        bytes.extend_from_slice(second);
+        self.captures.push((tag, bytes));
     }
 }
 
@@ -409,8 +409,7 @@ fn drop_record(w: &World) -> (EeCombatDropIn, [f32; 3], i32) {
     assert_eq!(*tag, u32::from_le_bytes(*b"CBDP"));
     let n = std::mem::size_of::<EeCombatDropIn>();
     assert_eq!(bytes.len(), n + 16);
-    // SAFETY: the record's first bytes are the input record
-    let input = unsafe { std::ptr::read_unaligned(bytes.as_ptr() as *const EeCombatDropIn) };
+    let input: EeCombatDropIn = crate::combat::capture::Plain::read_le(&mut &bytes[..n]);
     let f = |at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
     (input, [f(n), f(n + 4), f(n + 8)], i32::from_le_bytes(bytes[n + 12..n + 16].try_into().unwrap()))
 }

@@ -461,10 +461,10 @@ mod imp {
                 }
                 AppCmd::TechApplySaved(p) => {
                     ee_sim::tech::nodes::ee_tech_walk_tree(
-                        ptr(p),
+                        ee_sim::tech::nodes::TechCtx(p),
                         crate::tech_tree::host::ee_gamecpp_tech_host,
                         ee_sim::tech::nodes::EeTechTreeOp::ApplySavedState,
-                        ptr(p),
+                        crate::tech_tree::objects::live_tree(p),
                         i32::from(rec::g_fields().mLoadingSavedGame),
                         1,
                         core::ptr::null_mut(),
@@ -539,23 +539,15 @@ mod imp {
                 AppCmd::StDeleteScenario(p) | AppCmd::WDeleteScenario(p) => {
                     let target =
                         if matches!(cmd, AppCmd::WDeleteScenario(_)) { rec::world(p).mScenarioManager as P } else { p };
-                    if target != 0 {
-                        let mut obj = super::super::take_boxed::<ScenarioManagerObj>(target);
+                    if let Some(id) = ee_sim::ids::ScenarioManagerId::from_raw(target as u64) {
                         sys::ee_scenario_en_round(
-                            core::ptr::from_mut(&mut *obj).cast(),
+                            id.to_raw() as usize as *mut c_void,
                             ee_sim::scenario::entry::EE_SCENARIO_MN_DESTROY,
                             core::ptr::null(),
                             0,
                             0,
                         );
-                        ee_sim::scenario::manager::ee_scenario_lists_free(obj.fields.mLists.cast());
-                        obj.messages.free();
-                        obj.data.free();
-                        obj.data.mExportFileName.free();
-                        obj.data.mLastChatText.free();
-                        for s in &mut obj.media_strings {
-                            s.free();
-                        }
+                        ee_sim::scenario::store::remove_manager(id);
                     }
                     0
                 }
@@ -823,29 +815,11 @@ mod imp {
         exec(AppCmd::NewGraphics);
     }
 
-    #[repr(C)]
-    pub(crate) struct ScenarioManagerObj {
-        fields: ee_sim::scenario::manager::EeScenarioManagerFields,
-        k008: crate::app::camera::EeAppCameraKey,
-        data: ee_sim::scenario::elements::EeScenarioManagerData,
-        messages: ee_sim::scenario::elements::EeScenarioMessages,
-        media_strings: [EeUWideStringObj; 7],
-    }
-
-    pub(crate) fn scenario_manager_new() -> *mut ScenarioManagerObj {
-        let mut obj: ScenarioManagerObj = super::super::mem_zeroed();
-        obj.k008.mT00 = ee_base::math::types::GeTransformation::IDENTITY;
-        obj.k008.mT40 = ee_base::math::types::GeTransformation::IDENTITY;
-        obj.data.mExportFileName = EeUWideStringObj::new();
-        obj.data.mLastChatText = EeUWideStringObj::new();
-        for s in &mut obj.media_strings {
-            *s = EeUWideStringObj::new();
-        }
-        obj.fields.mTimedEffects = ee_sim::scenario::ffi::ee_scenario_timed_new().cast();
-        obj.fields.mLists = ee_sim::scenario::manager::ee_scenario_lists_new().cast();
-        let ptr = Box::into_raw(Box::new(obj));
-        sys::ee_scenario_en_manager(ptr.cast(), ee_sim::scenario::entry::EE_SCENARIO_MN_RESET);
-        ptr
+    pub(crate) fn scenario_manager_new() -> *mut c_void {
+        let id = ee_sim::scenario::store::new_manager();
+        let handle = id.to_raw() as usize as *mut c_void;
+        sys::ee_scenario_en_manager(handle, ee_sim::scenario::entry::EE_SCENARIO_MN_RESET);
+        handle
     }
 
     /// Rust-owned `std::vector<T>`-layout buffer (`{ begin, end, cap_end }`), compatible with `{ begin, end }` readers.
@@ -931,16 +905,18 @@ mod imp {
                 let pl = rec::g_player(a as usize);
                 let tech = super::super::pobj(pl).mTechnologies;
                 let citizen = if tech.is_null() {
-                    core::ptr::null_mut()
+                    None
                 } else {
-                    crate::tech_tree::objects::ee_gamecpp_tech_obj_get(
-                        tech.cast(),
+                    crate::tech_tree::objects::get(
+                        tech.raw(),
                         ee_sim::tech_tree_ids::EETechTreeTechID::kTechCitizen as i32,
                     )
                 };
-                if citizen.is_null() {
+                if citizen.is_none() {
                     1
                 } else if let Some(refs) = ee_sim::units::player::refs_of(pl as u64) {
+                    // the player's virtual takes its object as a pointer-sized argument: the node's handle
+                    let citizen = crate::tech_tree::objects::handle_of(citizen) as *mut c_void;
                     i64::from(
                         sys::ee_units_player_virtual(
                             &refs,

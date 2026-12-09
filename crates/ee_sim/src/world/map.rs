@@ -233,6 +233,39 @@ impl Tile {
     }
 }
 
+/// The state a renderer keeps per map (the simulation never reads it): one value of the renderer's own type, set
+/// when the map is made and dropped with it.
+#[derive(Default)]
+pub struct MapRenderSlot(Option<Box<dyn std::any::Any + Send>>);
+
+impl MapRenderSlot {
+    /// The slot's value, replacing any.
+    pub fn set<T: std::any::Any + Send>(&mut self, value: T) {
+        self.0 = Some(Box::new(value));
+    }
+
+    /// The value, if one of type `T` is set.
+    pub fn get<T: std::any::Any>(&self) -> Option<&T> {
+        self.0.as_ref().and_then(|v| v.downcast_ref())
+    }
+
+    /// The value to change, if one of type `T` is set.
+    pub fn get_mut<T: std::any::Any>(&mut self) -> Option<&mut T> {
+        self.0.as_mut().and_then(|v| v.downcast_mut())
+    }
+
+    /// The value dropped.
+    pub fn clear(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl std::fmt::Debug for MapRenderSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() { "MapRenderSlot(set)" } else { "MapRenderSlot(empty)" })
+    }
+}
+
 /// Owned game map (`EEMap` + `RTSMap`) stored inside [`World`](crate::world::World).
 #[derive(Debug)]
 pub struct Map {
@@ -250,11 +283,11 @@ pub struct Map {
     unit_regions: usize,
     /// Effect spatial regions handle (`*mut c_void` stored as `usize`; 0 = null).
     effect_regions: usize,
-    /// The map's terrain (`mTerrainMesh`'s height field, tiles and colours; its drawing half is the renderer's mesh,
-    /// `terrain_mesh`).
+    /// The map's terrain (`mTerrainMesh`'s height field, tiles and colours; its drawing half is the renderer's,
+    /// `render`).
     pub terrain: crate::terrain::TerrainField,
-    /// The renderer's terrain mesh handle (`*mut EeCxxTerrainMesh` stored as `usize`; 0 = null).
-    terrain_mesh: usize,
+    /// The renderer's per-map state (its terrain's: textures, colours, the visible frame), opaque to the simulation.
+    pub render: MapRenderSlot,
     /// Coloured tile rectangles (`mColoredRectangles`).
     pub colored_rectangles: Vec<EeMapColoredRectangle>,
     /// Coloured rectangles critical section handle (`*mut EeCxxCriticalSection` stored as `usize`; 0 = null).
@@ -284,7 +317,7 @@ impl Map {
             unit_regions: 0,
             effect_regions: 0,
             terrain: crate::terrain::TerrainField::default(),
-            terrain_mesh: 0,
+            render: MapRenderSlot::default(),
             colored_rectangles: Vec::new(),
             colored_rectangles_lock: 0,
             tile_runs: Vec::new(),
@@ -481,16 +514,6 @@ impl Map {
     #[inline]
     pub fn set_effect_regions_handle(&mut self, handle: usize) {
         self.effect_regions = handle;
-    }
-
-    #[inline]
-    pub fn terrain_mesh_handle(&self) -> usize {
-        self.terrain_mesh
-    }
-
-    #[inline]
-    pub fn set_terrain_mesh_handle(&mut self, handle: usize) {
-        self.terrain_mesh = handle;
     }
 
     #[inline]

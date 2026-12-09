@@ -53,9 +53,6 @@ pub fn area_create_safe(h: u64, points: &[EePoint]) {
 }
 
 /// `EEAIArea::AreaCreate(tiles)`: the tile set made of them, the hull and bounds rebuilt (`UpdateHull`).
-///
-/// # Safety
-/// `h` a live area.
 pub fn area_create(h: u64, points: &[EePoint]) {
     area_create_safe(h, points);
 }
@@ -164,32 +161,24 @@ pub(crate) fn answer(op: i32, io: &mut EeAStarCmIo) -> Option<i64> {
             let t = token();
             tile(&t, x as i64, y as i64).map_or(-1, |tl| tl.terrain_type())
         }
-        crate::astar::cm_repair::EE_ASTAR_CM_AREA_CREATE => {
-            if crate::astar::objects::with_area(io.h[0], |ar, _| ar.area_type) == Some(AREA_HERD) {
-                // the herd's own (ee_sim::cp town_game.rs; was EEAIContinentSave.cpp's case)
-                #[cfg(not(test))]
-                {
-                    let (area, tiles) = (
-                        core::ptr::with_exposed_provenance_mut::<std::ffi::c_void>(io.h[0] as usize),
-                        core::ptr::with_exposed_provenance(io.h[1] as usize),
-                    );
-                    crate::cp::town_game::area_create(area, tiles, io.i[0] as usize);
-                    return Some(0);
-                }
-                #[cfg(test)]
-                return None;
-            }
-            let points: Vec<EePoint> =
-                crate::world::unit_arrays::slice_at::<EeHullPoint>(io.h[1] as usize, io.i[0] as usize)
-                    .iter()
-                    .map(|q| EePoint { x: q.x as i32, y: q.y as i32 })
-                    .collect();
-            area_create(io.h[0], &points);
-            0
-        }
         crate::astar::cm_build::EE_ASTAR_CM_RESOURCE_WEIGHT => resource_weight(x, y),
         _ => return None,
     })
+}
+
+/// Typed entry for `EEAIArea::Create(tiles)` called from `cm_repair::create`.
+pub(crate) fn area_create_tiles(h: u64, tiles: &[EeHullPoint]) {
+    if crate::astar::objects::with_area(h, |ar, _| ar.area_type) == Some(AREA_HERD) {
+        #[cfg(not(test))]
+        {
+            let herd_pts: Vec<crate::cp::herd::EeHerdPoint> =
+                tiles.iter().map(|q| crate::cp::herd::EeHerdPoint { mX: q.x as i32, mY: q.y as i32 }).collect();
+            crate::cp::herd_game::herd_create(h, &herd_pts);
+            return;
+        }
+    }
+    let points: Vec<EePoint> = tiles.iter().map(|q| EePoint { x: q.x as i32, y: q.y as i32 }).collect();
+    area_create(h, &points);
 }
 
 #[cfg(test)]

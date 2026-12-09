@@ -58,10 +58,10 @@ pub(crate) fn upx_time(_call: usize, _a: i64, _b: i64) -> i64 {
     ee_base::time::ee_time_get() as i64
 }
 pub(crate) fn pt_node_build_time(node: usize) -> i64 {
-    crate::tech_tree::objects::ee_gamecpp_tech_obj_build_time(node as *mut c_void) as i64
+    crate::tech_tree::objects::ee_gamecpp_tech_obj_build_time(crate::tech_tree::objects::live(node)) as i64
 }
 pub(crate) fn sbt_node_hot_key(node: usize) -> usize {
-    crate::tech_tree::host::ee_gamecpp_tech_node_hot_key(node as *mut c_void) as usize
+    crate::tech_tree::host::ee_gamecpp_tech_node_hot_key(crate::tech_tree::objects::live(node)) as usize
 }
 /// `ee_gamecpp_order_at_cursor(&GE2DPoint(x, y), NULL)`.
 pub(crate) fn md_order_at_none(x: f32, y: f32) {

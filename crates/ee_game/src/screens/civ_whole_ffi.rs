@@ -24,6 +24,13 @@ struct CivFileHost(crate::screens::civ_file_calls::CivFileContext);
 impl ee_sim::tech::civ_file::CivFileHost for CivFileHost {
     fn call(&mut self, op: u32, a: i64) -> ee_sim::tech::civ_file::EeTechCivFileReply {
         let mut reply = ee_sim::tech::civ_file::EeTechCivFileReply::default();
+        if op == ee_sim::tech::civ_file::EE_TECH_CIVF_OP_STATE {
+            let name_ptr = &self.0.name as *const _ as usize;
+            reply.text = crate::gamecpp::wstr::bytes(name_ptr);
+            reply.characters = crate::gamecpp::wstr::len(name_ptr) as u32;
+            reply.upgrades = self.0.upgrades.clone();
+            return reply;
+        }
         let ctx = &mut self.0 as *mut crate::screens::civ_file_calls::CivFileContext as usize;
         let call = ee_sim::tech::civ_file::EeTechCivFileCall { op, a };
         crate::screens::civ_file_calls::host(&mut crate::screens::game_cpp::Ffi, ctx, &call, &mut reply);
@@ -92,25 +99,34 @@ pub fn ee_screens_aem_find(
         as *mut c_void
 }
 
-/// The area effects' running state's I/O ops (ee_sim calamity_record.rs `EE_CALAMITY_IO_*`'s numbers) on the
-/// `FSFile` `ctx`: the overloads the C++ called (was EEAEManager.cpp's `EEAEIoCall`); 1 for another op.
-unsafe extern "C" fn aes_io_call(ctx: *mut c_void, op: u32, value: *mut c_void) -> i32 {
-    use ee_sim::tech::calamity_record::*;
-    let f = crate::gamecpp::persistent::Pf(ctx as usize);
-    // SAFETY: the record's op hands a value of the op's type
-    (unsafe {
-        match op {
-            EE_CALAMITY_IO_READ_ULONG => f.read_ulong(value as *mut u32),
-            EE_CALAMITY_IO_READ_LONG => f.read_long(value as *mut i32),
-            EE_CALAMITY_IO_READ_FLOAT => f.read_f32(value as *mut f32),
-            EE_CALAMITY_IO_READ_BOOL => f.read_bool(value as *mut bool),
-            EE_CALAMITY_IO_WRITE_ULONG => f.write_ulong(*(value as *const u32)),
-            EE_CALAMITY_IO_WRITE_LONG => f.write_long(*(value as *const i32)),
-            EE_CALAMITY_IO_WRITE_FLOAT => f.write_f32(*(value as *const f32)),
-            EE_CALAMITY_IO_WRITE_BOOL => f.write_bool(*(value as *const bool)),
-            _ => 1,
-        }
-    }) as i32
+/// The area effects' running state's I/O over an `FSFile` (was EEAEManager.cpp's `EEAEIoCall`).
+struct AesFileIo(crate::gamecpp::persistent::Pf);
+
+impl ee_sim::tech::calamity_record::CalamityIo for AesFileIo {
+    fn read_ulong(&mut self, out: &mut u32) -> i32 {
+        self.0.read_ulong(out) as i32
+    }
+    fn read_long(&mut self, out: &mut i32) -> i32 {
+        self.0.read_long(out) as i32
+    }
+    fn read_f32(&mut self, out: &mut f32) -> i32 {
+        self.0.read_f32(out) as i32
+    }
+    fn read_bool(&mut self, out: &mut bool) -> i32 {
+        self.0.read_bool(out) as i32
+    }
+    fn write_ulong(&mut self, value: u32) -> i32 {
+        self.0.write_ulong(value) as i32
+    }
+    fn write_long(&mut self, value: i32) -> i32 {
+        self.0.write_long(value) as i32
+    }
+    fn write_f32(&mut self, value: f32) -> i32 {
+        self.0.write_f32(value) as i32
+    }
+    fn write_bool(&mut self, value: bool) -> i32 {
+        self.0.write_bool(value) as i32
+    }
 }
 
 /// `EEAEManager::Load(file)` on the manager -> its result (`area_effect_running.rs`).
@@ -121,14 +137,14 @@ pub fn ee_screens_aes_load_templates(manager: *mut c_void, file: *mut c_void) ->
 
 /// `EEAESaveRunningState`: written to the `FSFile` `file`.
 pub fn ee_screens_aes_save(file: *mut c_void) {
-    let io = ee_sim::tech::calamity_record::EeCalamityIoFfi { ctx: file, call: Some(aes_io_call) };
-    crate::screens::area_effect_running::save(&mut crate::screens::game_cpp::Ffi, io)
+    let mut io = AesFileIo(crate::gamecpp::persistent::Pf(file as usize));
+    crate::screens::area_effect_running::save(&mut crate::screens::game_cpp::Ffi, &mut io)
 }
 
 /// `EEAELoadRunningState`: read from the `FSFile` `file` -> the read's result.
 pub fn ee_screens_aes_load(file: *mut c_void) -> i32 {
-    let io = ee_sim::tech::calamity_record::EeCalamityIoFfi { ctx: file, call: Some(aes_io_call) };
-    crate::screens::area_effect_running::load(&mut crate::screens::game_cpp::Ffi, io)
+    let mut io = AesFileIo(crate::gamecpp::persistent::Pf(file as usize));
+    crate::screens::area_effect_running::load(&mut crate::screens::game_cpp::Ffi, &mut io)
 }
 
 /// `EEUnitAreaEffectList::ApplyModifiers(kind, value, out, unit)` on the list (`value` and `out` the caller's longs).

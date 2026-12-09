@@ -309,6 +309,113 @@ pub fn internet_retry_init() -> bool {
         .is_some()
 }
 
+/// TEST ONLY: completes WON online initialization without contacting remote Sierra servers (enables `LoginCtrl`).
+#[cfg(feature = "test_profile")]
+pub fn internet_simulate_init_complete() -> bool {
+    if !is_open() {
+        return false;
+    }
+    crate::gameprv::clear_init_failed();
+    crate::lobbyprv::logic_call(
+        crate::lobbyprv::Logic::Init,
+        crate::logics::EeWonLogicCall::InitSimulateComplete,
+        0,
+        0,
+        0,
+    )
+    .is_some()
+}
+
+/// Whether `LoginScreen`'s right panel is currently showing `CreateAccountCtrl`.
+pub fn internet_on_create_account() -> bool {
+    is_open() && crate::gameprv::login_screen_on_create_account()
+}
+
+/// TEST ONLY: switches `LoginScreen`'s right panel (`0` = MOTD, `1` = Create Account, `2` = Lost Password, `3` = Lost Username).
+#[cfg(feature = "test_profile")]
+pub fn internet_show_login_page(page: i32) {
+    if is_open() {
+        crate::gameprv::ee_won_lobby_show_login_page(page);
+    }
+}
+
+/// TEST ONLY: switches `LobbyContainer` to `InternetScreen` (Lobby & Rooms tab).
+#[cfg(feature = "test_profile")]
+pub fn internet_show_internet_screen() {
+    if is_open() {
+        crate::gameprv::ee_won_lobby_show_internet_screen();
+        crate::gameprv::ee_won_lobby_show_lobby_tab();
+    }
+}
+
+/// TEST ONLY: switches `LobbyContainer` to `LoginScreen`.
+#[cfg(feature = "test_profile")]
+pub fn internet_show_login_screen() {
+    if is_open() {
+        crate::gameprv::ee_won_lobby_show_login_screen();
+    }
+}
+
+/// Switches `LobbyContainer` to `LanScreen`.
+pub fn show_lan_screen() {
+    if is_open() {
+        crate::gameprv::ee_won_lobby_show_lan_screen();
+    }
+}
+
+/// Switches `LoginScreen`'s right panel to Create Account (`LobbyShowCreateAccount` / page 1).
+pub fn open_create_account() {
+    if is_open() {
+        crate::gameprv::ee_won_lobby_show_login_page(1);
+    }
+}
+
+/// Opens the modal Terms of Use dialog (`AccountLogic::ShowTOU`).
+pub fn open_tou() {
+    if is_open() {
+        crate::lobbyprv::logic_call(
+            crate::lobbyprv::Logic::Account,
+            crate::logics::EeWonLogicCall::AcctShowTOU,
+            0,
+            0,
+            0,
+        );
+    }
+}
+
+/// Opens the modal Credits dialog (`AccountLogic::ShowCredits`).
+pub fn open_credits() {
+    if is_open() {
+        crate::lobbyprv::logic_call(
+            crate::lobbyprv::Logic::Account,
+            crate::logics::EeWonLogicCall::AcctCredits,
+            0,
+            0,
+            0,
+        );
+    }
+}
+
+/// TEST ONLY: opens the modal Terms of Use dialog (`AccountLogic::ShowTOU`).
+#[cfg(feature = "test_profile")]
+pub fn internet_show_tou() {
+    open_tou();
+}
+
+/// TEST ONLY: opens the modal Credits dialog (`AccountLogic::ShowCredits`).
+#[cfg(feature = "test_profile")]
+pub fn internet_show_credits() {
+    open_credits();
+}
+
+/// TEST ONLY: opens the modal Add Friend dialog (`RoutingLogic` `ID_AddFriend`).
+#[cfg(feature = "test_profile")]
+pub fn internet_show_add_friend() {
+    if is_open() {
+        crate::lobbyprv::route_call(crate::routelogic::EeWonRouteLogicCall::Control, 2, 0);
+    }
+}
+
 /// Whether this player is a moderator in the current Internet routing room.
 pub fn internet_is_moderator() -> bool {
     if !is_open() {
@@ -372,6 +479,12 @@ pub fn internet_refresh_games() {
 /// This player is in a game (hosting or joined): the staging logic has a game.
 pub fn in_game() -> bool {
     my_game() != 0
+}
+
+/// This player is in the game's staging room, as the lobby shows it: the lobby switches to its staging screen when
+/// the game is entered (hosted, or the join completed), not while a join still asks for its password or connects.
+pub fn in_staging() -> bool {
+    is_open() && crate::lobbyprv::staging().is_some_and(|s| s.in_staging())
 }
 
 fn my_game() -> isize {
@@ -886,7 +999,7 @@ pub fn help_action(action: HelpAction) {
     }
 }
 
-/// Which kind of modal dialog `lobbyops.rs` is currently running on the UI thread.
+/// Which kind of modal dialog `lobbyops.rs` / `logicshell.rs` is currently running on the UI thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LobbyDialogKind {
     /// `Op::MessageBox | Op::MessageBoxRows` (OK-only message/error box).
@@ -895,6 +1008,18 @@ pub enum LobbyDialogKind {
     YesNo,
     /// `Op::RunOpWithStatusMode | Op::RunOpWithStatusRows` (async operation status wait).
     StatusWait { cancelable: bool },
+    /// `TOUDialog` (`AccountLogic::ShowTOU`).
+    TermsOfUse,
+    /// `CreditsDialog` (`AccountLogic::ShowCredits`).
+    Credits,
+    /// `AddFriendDialog` (`RoutingLogic`).
+    AddFriend,
+    /// `PasswordDialog` (`RoutingLogic` / `LanLogic`).
+    Password,
+    /// `LANNameDialog` (`LanLogic` control 1: Options -> Add).
+    LanName,
+    /// `LANPortDialog` (`LanLogic` control 2: Options -> Change).
+    LanPort,
 }
 
 /// Description of the lobby's active modal dialog, readable by an external UI (`iced_ui::won_dialogs`).
@@ -905,8 +1030,22 @@ pub struct LobbyDialog {
     pub details: String,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DialogInputTarget {
+    pub logic: isize,
+    pub slot: usize,
+    pub member: isize,
+}
+
+#[derive(Clone, Debug)]
+struct DialogEntry {
+    dialog: LobbyDialog,
+    input: Option<DialogInputTarget>,
+}
+
 thread_local! {
-    static DIALOG_STACK: std::cell::RefCell<Vec<LobbyDialog>> = const { std::cell::RefCell::new(Vec::new()) };
+    static DIALOG_STACK: std::cell::RefCell<Vec<DialogEntry>> = const { std::cell::RefCell::new(Vec::new()) };
+    static LAST_SUBMITTED_DIALOG_TEXT: std::cell::RefCell<Option<(LobbyDialogKind, String)>> = const { std::cell::RefCell::new(None) };
 }
 
 /// RAII guard that removes its [`LobbyDialog`] entry when the modal loop returns.
@@ -925,13 +1064,36 @@ impl Drop for DialogGuard {
 /// Pushes the active modal dialog for the duration of a `lobbyops.rs` dialog call.
 pub(crate) fn push_dialog(kind: LobbyDialogKind, title_ptr: isize, details_ptr: isize) -> DialogGuard {
     let dialog = LobbyDialog { kind, title: text(title_ptr), details: text(details_ptr) };
-    DIALOG_STACK.with(|s| s.borrow_mut().push(dialog));
+    DIALOG_STACK.with(|s| s.borrow_mut().push(DialogEntry { dialog, input: None }));
+    DialogGuard { _private: () }
+}
+
+/// Pushes the active modal dialog along with the `InputBox` slot that receives text
+/// submitted from an external UI (`submit_add_friend` / `submit_password`).
+pub(crate) fn push_dialog_with_input(
+    kind: LobbyDialogKind,
+    title_ptr: isize,
+    details_ptr: isize,
+    target: DialogInputTarget,
+) -> DialogGuard {
+    let dialog = LobbyDialog { kind, title: text(title_ptr), details: text(details_ptr) };
+    DIALOG_STACK.with(|s| s.borrow_mut().push(DialogEntry { dialog, input: Some(target) }));
+    DialogGuard { _private: () }
+}
+
+/// Pushes the active modal dialog for the duration of a `lobbyops.rs` dialog call, its title and details the lobby's
+/// resource strings `title_row` and `details_row` (`resource::string_slot`'s rows: the slot is a `GUIString`, not its
+/// data, so the texts are read by row).
+pub(crate) fn push_dialog_rows(kind: LobbyDialogKind, title_row: usize, details_row: usize) -> DialogGuard {
+    let read = |row: usize| crate::resource::text(row).into_iter().filter_map(char::from_u32).collect::<String>();
+    let dialog = LobbyDialog { kind, title: read(title_row), details: read(details_row) };
+    DIALOG_STACK.with(|s| s.borrow_mut().push(DialogEntry { dialog, input: None }));
     DialogGuard { _private: () }
 }
 
 /// The lobby's active modal dialog (UI thread; `None` when no `lobbyops.rs` dialog is running).
 pub fn active_dialog() -> Option<LobbyDialog> {
-    DIALOG_STACK.with(|s| s.borrow().last().cloned())
+    DIALOG_STACK.with(|s| s.borrow().last().map(|e| e.dialog.clone()))
 }
 
 /// Number of currently nested `lobbyops.rs` modal dialogs on the UI thread (`0` when none).
@@ -948,6 +1110,57 @@ pub fn end_dialog(accepted: bool) {
         let result = if accepted { DIALOG_OK } else { DIALOG_CANCEL };
         wm.call(ee_won_gui::wmobj::EeWonWmCall::EndDialog, result, 0, 0, 0);
     }
+}
+
+fn submit_dialog_text(expected: LobbyDialogKind, value: &str) -> bool {
+    let entry = DIALOG_STACK.with(|s| s.borrow().last().cloned());
+    let Some(entry) = entry else {
+        return false;
+    };
+    if entry.dialog.kind != expected {
+        return false;
+    }
+    if let Some(target) = entry.input {
+        let _ = crate::lobbytext::set_dialog_input(target, value);
+    }
+    LAST_SUBMITTED_DIALOG_TEXT.with(|s| *s.borrow_mut() = Some((expected, value.to_owned())));
+    end_dialog(true);
+    true
+}
+
+/// Submits the entered friend name to the active `AddFriendDialog` and ends the modal loop with `DIALOG_OK`.
+/// Returns `false` if no `AddFriendDialog` is active.
+pub fn submit_add_friend(name: &str) -> bool {
+    submit_dialog_text(LobbyDialogKind::AddFriend, name)
+}
+
+/// Submits the entered LAN player name to the active `LANNameDialog` (its input, then `DIALOG_OK`: the lobby saves
+/// it as its own OK does). Returns `false` if no `LANNameDialog` is active.
+pub fn submit_lan_name(name: &str) -> bool {
+    submit_dialog_text(LobbyDialogKind::LanName, name)
+}
+
+/// Submits the entered LAN broadcast port to the active `LANPortDialog` (its input, then `DIALOG_OK`). Returns
+/// `false` if no `LANPortDialog` is active.
+pub fn submit_lan_port(port: u16) -> bool {
+    submit_dialog_text(LobbyDialogKind::LanPort, &port.to_string())
+}
+
+/// The LAN port dialog's ports: the LAN broadcast port it edits and the game's port it must differ from.
+pub fn lan_port_dialog_ports() -> (u16, u16) {
+    let game = crate::lobbyprv::ee_won_lobbyprv_get(crate::lobbyprv::EeWonLobbyPrvField::LobbyPort) as u16;
+    (lobby_options().lan_broadcast_port, game)
+}
+
+/// Submits the entered password to the active `PasswordDialog` and ends the modal loop with `DIALOG_OK`.
+/// Returns `false` if no `PasswordDialog` is active.
+pub fn submit_password(password: &str) -> bool {
+    submit_dialog_text(LobbyDialogKind::Password, password)
+}
+
+#[cfg(test)]
+fn take_last_submitted_dialog_text() -> Option<(LobbyDialogKind, String)> {
+    LAST_SUBMITTED_DIALOG_TEXT.with(|s| s.borrow_mut().take())
 }
 
 #[cfg(test)]
@@ -1046,5 +1259,66 @@ mod tests {
             );
         }
         assert_eq!(active_dialog(), None);
+    }
+
+    #[test]
+    fn submit_lan_name_and_port_require_their_own_active_dialog() {
+        let _ = take_last_submitted_dialog_text();
+        assert!(!submit_lan_name("lanhost"));
+        assert!(!submit_lan_port(8600));
+        {
+            let _g = push_dialog_with_input(
+                LobbyDialogKind::LanName,
+                0,
+                0,
+                DialogInputTarget { logic: 0, slot: 1, member: 0 },
+            );
+            assert!(!submit_lan_port(8600));
+            assert!(submit_lan_name("lanhost"));
+            assert_eq!(take_last_submitted_dialog_text(), Some((LobbyDialogKind::LanName, "lanhost".into())));
+        }
+        {
+            let _g = push_dialog_with_input(
+                LobbyDialogKind::LanPort,
+                0,
+                0,
+                DialogInputTarget { logic: 0, slot: 2, member: 0 },
+            );
+            assert!(!submit_lan_name("wrong-dialog"));
+            assert!(submit_lan_port(8600));
+            assert_eq!(take_last_submitted_dialog_text(), Some((LobbyDialogKind::LanPort, "8600".into())));
+        }
+    }
+
+    #[test]
+    fn submit_add_friend_and_password_require_matching_active_dialog() {
+        let _ = take_last_submitted_dialog_text();
+        assert!(!submit_add_friend("Alice"));
+        assert!(!submit_password("secret"));
+        assert_eq!(take_last_submitted_dialog_text(), None);
+
+        {
+            let _g = push_dialog_with_input(
+                LobbyDialogKind::AddFriend,
+                0,
+                0,
+                DialogInputTarget { logic: 0, slot: 0, member: 0 },
+            );
+            assert!(!submit_password("wrong-dialog"));
+            assert!(submit_add_friend("Alice"));
+            assert_eq!(take_last_submitted_dialog_text(), Some((LobbyDialogKind::AddFriend, "Alice".into())));
+        }
+
+        {
+            let _g = push_dialog_with_input(
+                LobbyDialogKind::Password,
+                0,
+                0,
+                DialogInputTarget { logic: 0, slot: 5, member: 0 },
+            );
+            assert!(!submit_add_friend("wrong-dialog"));
+            assert!(submit_password("hunter2"));
+            assert_eq!(take_last_submitted_dialog_text(), Some((LobbyDialogKind::Password, "hunter2".into())));
+        }
     }
 }

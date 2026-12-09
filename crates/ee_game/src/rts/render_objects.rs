@@ -89,12 +89,8 @@ pub fn pass(kind: u8, which: u32) {
         (UNITS, 2) => ro_units::ee_gamecpp_ru_draw(false),
         (UNITS, 3) => ro_units::ee_gamecpp_ru_frame_done(),
         (WATER, 0) => {
-            // SAFETY: the world map's live mesh (the graphics thread's frame)
-            unsafe {
-                ee_render::ge::tmobj::EeGeTerrainMesh::update_water_animation(
-                    crate::gamecpp::rast::world_mesh() as *mut _
-                )
-            }
+            // the world map's terrain (the graphics thread's frame), at the clock's time (`TMGetTime`)
+            crate::gamecpp::rast::world_render_terrain_mut().update_water_animation(ee_base::time::ee_time_get())
         }
         (WATER, 2) => ro_views::ee_gamecpp_wa_render_scene(),
         (USER_INTERFACE, 0) => ro_views::ee_gamecpp_gu_frame_starting(ro),

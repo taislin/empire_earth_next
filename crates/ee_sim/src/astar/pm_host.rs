@@ -426,12 +426,21 @@ fn unit_path_op(op: i32, io: &mut EePathIo, raw: &mut dyn FnMut(i32, &mut EePath
     use crate::units::waypoints;
     let h = io.h[0];
     match op {
-        EE_PATH_UNIT_WAYPOINTS => Some(waypoints::list(h).len() as i64),
+        EE_PATH_UNIT_WAYPOINTS => {
+            let len = crate::world::game_hooks::with_world(|w| {
+                w.units().get_by_handle(h).and_then(|u| u.waypoints.as_deref()).map_or(0, |l| l.len())
+            });
+            Some(len as i64)
+        }
         EE_PATH_UNIT_WAYPOINT_POINTS => {
-            let l = waypoints::list(h);
-            io.payload = crate::astar::pm::PathPayload::Points(
-                l.locations().iter().map(|p| EePathPoint { x: p[0], y: p[1], z: p[2] }).collect(),
-            );
+            let pts = crate::world::game_hooks::with_world(|w| {
+                w.units()
+                    .get_by_handle(h)
+                    .and_then(|u| u.waypoints.as_deref())
+                    .map(|l| l.locations().iter().map(|p| EePathPoint { x: p[0], y: p[1], z: p[2] }).collect())
+                    .unwrap_or_default()
+            });
+            io.payload = crate::astar::pm::PathPayload::Points(pts);
             Some(0)
         }
         EE_PATH_UNIT_DROP_PATH => {

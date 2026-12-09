@@ -38,7 +38,8 @@ fn dop_plain(op: i32, a: u64, b: i64) -> Option<i64> {
     use crate::units::dm_dop::*;
     use crate::units::obj_fields::EeUnitsDopFields;
     use crate::units::rec;
-    let d = || crate::world::unit_arrays::mut_at::<EeUnitsDopFields>(EeUnitsDopFields::of(a) as usize);
+    // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+    let d = || unsafe { crate::world::unit_arrays::mut_at::<EeUnitsDopFields>(EeUnitsDopFields::of(a) as usize) };
     let unit = || d().mUnit as usize as u64;
     Some(match op {
         EE_UNITS_DM_DOPPELGANGER_PLAYER => d().mPlayer as usize as i64,
@@ -46,9 +47,12 @@ fn dop_plain(op: i32, a: u64, b: i64) -> Option<i64> {
         // `GetTile()` (no class overrides it)
         EE_UNITS_DM_DOPPELGANGER_TILE => d().mTile as usize as i64,
         EE_UNITS_DM_COMPLEX_TILE => {
-            let r = crate::world::unit_arrays::ref_at::<crate::units::obj_fields::EeUnitsComplexDopFields>(
-                crate::units::obj_fields::EeUnitsComplexDopFields::of(a) as usize,
-            );
+            // SAFETY: a live record (host contract, unverified: census-laundering.md)
+            let r = unsafe {
+                crate::world::unit_arrays::ref_at::<crate::units::obj_fields::EeUnitsComplexDopFields>(
+                    crate::units::obj_fields::EeUnitsComplexDopFields::of(a) as usize,
+                )
+            };
             (if b == 0 { r.mTileX } else { r.mTileY }) as i64
         }
         EE_UNITS_DM_DG_SET_UNIT => {
@@ -64,17 +68,21 @@ fn dop_plain(op: i32, a: u64, b: i64) -> Option<i64> {
             0
         }
         EE_UNITS_DM_DOPPELGANGER_TILE_SIZE => {
-            crate::world::unit_arrays::ref_at::<crate::world::unit_class_fields::EeUnitsUnitClassFields>(rec::class(
-                unit(),
-            )
-                as usize)
+            // SAFETY: a live record (host contract, unverified: census-laundering.md)
+            unsafe {
+                crate::world::unit_arrays::ref_at::<crate::world::unit_class_fields::EeUnitsUnitClassFields>(
+                    rec::class(unit()) as usize,
+                )
+            }
             .mTileSize as i64
         }
         EE_UNITS_DM_DOPPELGANGER_UNIT_TYPE => {
-            crate::world::unit_arrays::ref_at::<crate::world::unit_class_fields::EeUnitsUnitClassFields>(rec::class(
-                unit(),
-            )
-                as usize)
+            // SAFETY: a live record (host contract, unverified: census-laundering.md)
+            unsafe {
+                crate::world::unit_arrays::ref_at::<crate::world::unit_class_fields::EeUnitsUnitClassFields>(
+                    rec::class(unit()) as usize,
+                )
+            }
             .mUnitType as i64
         }
         EE_UNITS_DM_DOPPELGANGER_FACING => {

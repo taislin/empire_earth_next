@@ -26,7 +26,6 @@ use ee_net::net::ffi_comms::EeNetCommsField;
 use ee_sim::app::unit_sets::{ee_unit_sets_contains, ee_unit_sets_get, unit_types};
 use ee_sim::tech::area_effect::{EeAreaEffectFields, EeAreaEffectTemplateFields, EeCxxAreaEffectTemplate};
 use ee_sim::tech::civ::ee_tech_civ_power_record;
-use ee_sim::tech::nodes::EeTechNodeFields;
 use ee_sim::tech_consts::EECivPowerID;
 use ee_sim::units::player_lists;
 use ee_sim::world::player_fields::EeUnitsPlayerSaved;
@@ -834,22 +833,15 @@ pub(crate) fn civh_class_fields(k: usize) -> usize {
     }
 }
 
-/// The tech node `node`'s record (at its head's offset 0).
-fn node_fields(node: usize) -> *mut EeTechNodeFields {
-    crate::tech_tree::objects::node_fields(node as crate::gamecpp::P)
-}
-
-/// `node->mIsResearched`.
+/// `node->mIsResearched` (false for none).
 pub(crate) fn civh_node_researched(node: usize) -> bool {
-    // SAFETY: a live node's member
-    node != 0 && unsafe { bool_byte(core::ptr::addr_of!((*node_fields(node)).mIsResearched)) }
+    crate::tech_tree::objects::node_of_handle(node).is_some_and(|n| crate::tech_tree::objects::nf(n).mIsResearched)
 }
 
-/// `node->mIsAllowed = value`.
+/// `node->mIsAllowed = value` (nothing for none).
 pub(crate) fn civh_node_set_allowed(node: usize, value: bool) {
-    if node != 0 {
-        // SAFETY: a live node's member
-        unsafe { (*node_fields(node)).mIsAllowed = value };
+    if let Some(n) = crate::tech_tree::objects::node_of_handle(node) {
+        crate::tech_tree::objects::set_allowed(n, value);
     }
 }
 
@@ -969,7 +961,7 @@ pub(crate) fn civc_type_at(index: usize) -> i64 {
 pub(crate) fn aeh_node_kind(node: usize) -> i64 {
     let t = token();
     // SAFETY: live tech node data under WorldRead
-    NodeView::of(&t, node as u64).and_then(|n| n.data()).map_or(0, |d| unsafe { (*d.ptr()).mKind } as i64)
+    NodeView::of(&t, node as u64).and_then(|n| n.data()).map_or(0, |d| d.mKind as i64)
 }
 
 // ---- the builder list box's own members (civ_list_state.rs)
@@ -1155,9 +1147,9 @@ pub(crate) fn civh_research(player: i32, kind: i64) {
     ee_sim::tech::tree_objects::walk_tree(player_tree(player), EeTechTreeOp::Research, kind as i32 as i32, 0, 0);
 }
 
-/// `tree->Get(id)`.
+/// `tree->Get(id)` (its handle; 0: none).
 fn tree_get(tree: usize, id: i64) -> usize {
-    ee_sim::tech::tree_objects::tree_get(tree, id as i32) as usize
+    crate::tech_tree::objects::handle_of(ee_sim::tech::tree_objects::tree_get(tree, id as i32))
 }
 
 /// `gWorld.mPlayers[player]->GetTechTree()->Get(kind)`.
@@ -1168,12 +1160,13 @@ pub(crate) fn civh_node(player: i32, kind: i64) -> usize {
 /// `node->ResearchNode(NULL)`.
 pub(crate) fn civh_node_research(node: usize) {
     use ee_sim::tech::nodes::EeTechNodeOp;
-    ee_sim::tech::tree_objects::walk_node(node, EeTechNodeOp::Research, 0, false, 0);
+    ee_sim::tech::tree_objects::walk_node(crate::tech_tree::objects::live(node), EeTechNodeOp::Research, 0, false, 0);
 }
 
 /// `node->SetObsolete(true, false)`.
 pub(crate) fn civh_node_set_obsolete(node: usize) {
     use ee_sim::tech::nodes::EeTechNodeOp;
+    let node = crate::tech_tree::objects::live(node);
     ee_sim::tech::tree_objects::walk_node(node, EeTechNodeOp::SetObsolete, 1, false, 0);
 }
 

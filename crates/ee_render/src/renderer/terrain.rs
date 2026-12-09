@@ -7,7 +7,7 @@
 //! - **The fog of war is a texture** ([`WindowUpload`]): each visible point's visibility (and the water's ripple
 //!   offset of an underwater point), sampled by the terrain shader at the polygon's corners. The classic shaded the
 //!   fog per vertex (Gouraud): the shader reads the texture at the corner, not per pixel, so the picture is the same.
-//! - **The polygons** are the visible plan's (`ge/terrain_visible.rs`, the classic's own plan of the frame): each
+//! - **The polygons** are the visible plan's (`renderer/terrain_visible.rs`, the classic's own plan of the frame): each
 //!   tile's texture layers with their corner alphas and texture coordinates, the map edge's skirts and (space maps)
 //!   the cliffs, drawn material by material in the classic material map's order ([`TerrainDraw::draws`]).
 //!
@@ -17,13 +17,13 @@
 use std::collections::HashMap;
 
 use super::textures::TextureId;
-use crate::ge::terrain_visible::VisiblePlan;
+use crate::renderer::terrain_visible::VisiblePlan;
 
 /// A chunk's side in points.
 pub const CHUNK: u32 = 64;
 
 /// The polygons the classic arrays hold at most (`GETerrainMesh::mTerrainPolygons`): a frame past them stops there.
-pub const POLYGON_CAPACITY: usize = crate::ge::terrain_visible::TERRAIN_POLYGON_CAPACITY;
+pub const POLYGON_CAPACITY: usize = crate::renderer::terrain_visible::TERRAIN_POLYGON_CAPACITY;
 
 /// One directional light of the terrain: its colour and the direction towards it (the device light's negated).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -611,7 +611,7 @@ pub fn plan_window(plan: &VisiblePlan, size: (u32, u32)) -> Option<PointRect> {
     if plan.rows.is_empty() {
         return None;
     }
-    let side = crate::ge::tmobj::EE_GE_TM_SIDE as u32;
+    let side = crate::renderer::terrain_state::VISIBLE_SIDE as u32;
     let (x, y) = (plan.bottom_left_x, plan.bottom_left_y);
     if x >= size.0 || y >= size.1 {
         return None;

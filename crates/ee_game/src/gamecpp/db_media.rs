@@ -29,11 +29,10 @@ use ee_data::tables::{
 use ee_render::ge::bmpobj::{
     ee_ge_bmp_quad, ee_ge_bmp_set_texture, ee_ge_bmp_set_xy_scale, EeGeBitmap, EeGeBmpQuadCall,
 };
-use ee_render::ge::cppobj::{counted, plain, surface_logical_size};
+use ee_render::ge::cppobj::{counted, surface_logical_size};
 use ee_render::ge::texobj::{ee_ge_texman_load, ee_ge_texman_reload, EeGeTextureDescription, EeGeTextureManager};
 use ee_render::ge::texobj_tex::{ee_ge_tex_get, ee_ge_tex_set_frame, EeGeTexVal, EeGeTexture};
-use ee_render::ge::texset::{ee_ge_tset_set, EeGeTextureSet};
-use ee_render::ge::tmobj::{ee_ge_tm_texture_set, EeGeTerrainMesh};
+use ee_render::renderer::terrain_state::{TerrainRender, TerrainTextureSet, TextureSetId};
 
 use super::db_text::{file_close, file_open_read, file_read};
 use super::persistent::Pf;
@@ -270,8 +269,6 @@ enum DbGeCmd<'a> {
     SurfaceSize(P, bool),
     LoadTexture(*const c_char, &'a EeGeTextureDescription),
     ReloadTexture(*const c_char, &'a EeGeTextureDescription),
-    SetTexture(P, u32, u32, P),
-    TerrainTextureSet(*const EeGeTerrainMesh, u32),
     ButtonBitmap(P, P, u32, &'a EeDataButtonTexture, f32, f32, bool, &'a GeRectangle),
 }
 
@@ -294,11 +291,6 @@ fn exec_ge(cmd: DbGeCmd<'_>) -> isize {
             DbGeCmd::SurfaceSize(surface, height) => surface_logical_size(surface, height) as isize,
             DbGeCmd::LoadTexture(name, desc) => ee_ge_texman_load(texture_manager(), name, desc) as isize,
             DbGeCmd::ReloadTexture(name, desc) => ee_ge_texman_reload(texture_manager(), name, desc) as isize,
-            DbGeCmd::SetTexture(set, x, y, texture) => {
-                ee_ge_tset_set(plain::<EeGeTextureSet>(set), x, y, texture as *mut c_void);
-                0
-            }
-            DbGeCmd::TerrainTextureSet(mesh, id) => ee_ge_tm_texture_set(mesh, id) as isize,
             DbGeCmd::ButtonBitmap(bitmap, texture, screen, size, cell_u, cell_v, face, r) => {
                 let bmp = counted::<EeGeBitmap>(bitmap);
                 ee_ge_bmp_set_texture(bmp, texture as *mut c_void, screen);
@@ -653,13 +645,14 @@ pub fn ee_gamecpp_db_terrain_dump(file: *mut c_void) {
     }
 }
 
-/// `set->SetTexture(x, y, texture)` on a `GETextureSet*`.
-fn set_texture(set: P, x: i32, y: i32, texture: P) {
-    exec_ge(DbGeCmd::SetTexture(set, x as u32, y as u32, texture));
+/// `set->SetTexture(x, y, texture)`.
+fn set_texture(set: &mut TerrainTextureSet, x: i32, y: i32, texture: P) {
+    // SAFETY: a terrain's loaded texture (a live, reference-counted GE texture) or none
+    unsafe { set.set(x as u32, y as u32, texture) };
 }
 
 /// Sets the terrain's textures (columns mirrored) into a texture set.
-fn attach(t: P, set: P) {
+fn attach(t: P, set: &mut TerrainTextureSet) {
     let f = *terrain_fields(t);
     let array = textures(t);
     for y in 0..f.mRows {
@@ -671,32 +664,32 @@ fn attach(t: P, set: P) {
 }
 
 /// EETerrainTable::Load(GETerrainMesh&) (`load`) and Unload(GETerrainMesh&): the first reference loads the textures
-/// and attaches them to the mesh's texture set; the last detaches and releases them. `mesh` is the map's
-/// `GETerrainMesh*` (no vtable: its one member is the pointer to its Rust object).
-pub fn ee_gamecpp_db_terrain_mesh(terrain: *mut c_void, mesh: *mut c_void, load: bool) {
+/// and attaches them to the map's terrain's texture set (`render`'s); the last detaches and releases them.
+pub fn ee_gamecpp_db_terrain_mesh(terrain: *mut c_void, render: &mut TerrainRender, load: bool) {
     let t = terrain as P;
-    // SAFETY: the caller's live GETerrainMesh
-    let mesh = *super::records::at_head_mut::<*const EeGeTerrainMesh>(mesh as usize, 0);
     let lock = media_lock();
     let usage = &terrain_obj(t).usage;
-    let texture_set = || exec_ge(DbGeCmd::TerrainTextureSet(mesh, terrain_obj(t).members.mTextureSetID as u32)) as P;
+    let id = TextureSetId(terrain_obj(t).members.mTextureSetID as u32);
     if load {
         let mut load_step = || {
             ee_gamecpp_db_terrain_textures(t as *mut c_void);
             0
         };
         let mut after = || {
-            attach(t, texture_set());
+            if let Some(set) = render.texture_set_mut(id) {
+                attach(t, set);
+            }
             0
         };
         media::acquire(usage, &lock, &step(&mut load_step), &step(&mut after), false);
     } else {
         let mut unload = || {
-            let set = texture_set();
             let f = *terrain_fields(t);
-            for y in 0..f.mRows {
-                for x in 0..f.mColumns {
-                    set_texture(set, x, y, 0);
+            if let Some(set) = render.texture_set_mut(id) {
+                for y in 0..f.mRows {
+                    for x in 0..f.mColumns {
+                        set_texture(set, x, y, 0);
+                    }
                 }
             }
             let count = grid_count(t);
@@ -714,13 +707,13 @@ pub fn ee_gamecpp_db_terrain_mesh(terrain: *mut c_void, mesh: *mut c_void, load:
 }
 
 /// EETerrainTable::AttachTextures: the loaded textures (columns mirrored) into a texture set, once any load is done.
-pub fn ee_gamecpp_db_terrain_attach(terrain: *mut c_void, texture_set: *mut c_void) {
+pub fn ee_gamecpp_db_terrain_attach(terrain: *mut c_void, texture_set: &mut TerrainTextureSet) {
     let t = terrain as P;
     let lock = media_lock();
     let usage = &terrain_obj(t).usage;
     let mut attach_step = || {
         if use_count(usage) > 0 {
-            attach(t, texture_set as P);
+            attach(t, texture_set);
         }
         0
     };

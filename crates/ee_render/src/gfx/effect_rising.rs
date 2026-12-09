@@ -543,10 +543,10 @@ impl Effect3DHost for &EeGfxEffect3DHost {
         (self.unit_model_media)(self.context)
     }
     fn unit_scale(&mut self) -> f32 {
-        self.ask().with_views(|u, _| effect_views::unit_scale(u))
+        self.ask().with_views(|_, u, _| effect_views::unit_scale(u))
     }
     fn unit_location(&mut self) -> GeTransformation {
-        self.ask().with_views(|u, _| effect_views::unit_location(u))
+        self.ask().with_views(|w, u, _| effect_views::unit_location(w, u))
     }
     fn unit_model_radius(&mut self) -> f32 {
         self.ask().unit_model_radius()
@@ -582,7 +582,7 @@ impl Effect3DHost for &EeGfxEffect3DHost {
         self.ask().texture_at(index)
     }
     fn unit_tile(&mut self) -> EeGfxUnitTile {
-        self.ask().with_views(|u, _| effect_views::unit_tile(u))
+        self.ask().with_views(|w, u, _| effect_views::unit_tile(w, u))
     }
     fn terrain_z(&mut self, x: f32, y: f32) -> f32 {
         (self.terrain_z)(self.context, x, y)
@@ -608,13 +608,13 @@ impl Effect3DHost for &EeGfxEffect3DHost {
         self.ask().gate_open()
     }
     fn player_color(&mut self) -> EeGfxColor {
-        self.ask().with_views(|u, _| effect_views::player_color(u))
+        self.ask().with_views(|w, u, _| effect_views::player_color(w, u))
     }
     fn vent_lists(&mut self) {
         // each answer looks the lists up again (the same lists while the call lasts)
     }
     fn vent_unit(&mut self) -> EeGfxVentUnit {
-        self.ask().with_views(|u, _| effect_views::vent_unit(u))
+        self.ask().with_views(|w, u, _| effect_views::vent_unit(w, u))
     }
     fn vent_count(&mut self) -> u32 {
         self.ask().vent_count()
@@ -629,7 +629,7 @@ impl Effect3DHost for &EeGfxEffect3DHost {
         self.ask().frames(index)
     }
     fn unit_class_scale(&mut self) -> f32 {
-        self.ask().with_views(|u, _| effect_views::unit_class_scale(u))
+        self.ask().with_views(|w, u, _| effect_views::unit_class_scale(w, u))
     }
     fn reload_media(&mut self) -> i32 {
         (self.reload_media)(self.context)
@@ -638,7 +638,7 @@ impl Effect3DHost for &EeGfxEffect3DHost {
         self.ask().unit_raised_position()
     }
     fn market_unbuilt(&mut self) -> bool {
-        self.ask().with_views(|u, _| effect_views::market_unbuilt(u))
+        self.ask().with_views(|w, u, _| effect_views::market_unbuilt(w, u))
     }
     fn queue_screen(&mut self, index: u32) {
         (self.queue_screen)(self.context, index)
@@ -665,7 +665,7 @@ impl Effect3DHost for &EeGfxEffect3DHost {
         self.ask().volcano_model()
     }
     fn farm_unit(&mut self) -> EeGfxFarmUnit {
-        self.ask().with_views(|u, _| effect_views::farm_unit(u))
+        self.ask().with_views(|w, u, _| effect_views::farm_unit(w, u))
     }
     fn farm_terrain(&mut self) -> EeGfxFarmTerrain {
         (self.farm_terrain)(self.context)

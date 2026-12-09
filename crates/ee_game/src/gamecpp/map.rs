@@ -15,8 +15,8 @@ use std::ffi::c_void;
 use ee_base::math::ffi::ee_ge_um_arccos;
 use ee_base::math::types::{Ge2DPoint, Ge3DLine, Ge3DPoint, GeTransformation, GeVector};
 use ee_base::math::um;
-use ee_render::ge::tmobj::{ee_ge_tm_register_texture_set_out, EeGeTerrainMesh, EeGeTmVal};
 use ee_render::gfx::effect_obj::{ee_gfx_effect_regions_free, ee_gfx_effect_regions_new};
+use ee_render::renderer::terrain_state::{TerrainRender, TerrainTextureSet, TextureSetId};
 use ee_sim::app::map::{self as app_map, tile_count, EeAppMapDims, MapHost, Terrain};
 use ee_sim::combat::regions::{ee_combat_regions_free, ee_combat_regions_new};
 use ee_sim::terrain::TerrainField;
@@ -67,8 +67,6 @@ enum MapCmd<'a> {
     CreateMap(P, i32, i32, u32, bool),
     FreeEffectRegions(*mut ee_render::gfx::effect_obj::EeGfxEffectRegions),
     CaptureSlope(u32, &'a GeTransformation, f32),
-    RegisterTextureSet(*mut EeGeTerrainMesh, *mut c_void, &'a mut u32),
-    WaterAndColors(*mut EeGeTerrainMesh, &'a mut ee_sim::terrain::TerrainField, u32, u32, u32, f32, &'a [[f32; 3]]),
     SightRecord(u32, u32, u64, u64, i32, i32, i32, u32, *const f32, u64, &'a ee_sim::terrain::TerrainField),
 }
 
@@ -81,15 +79,6 @@ fn exec_map(cmd: MapCmd<'_>) {
             MapCmd::CreateMap(m, w, h, players, tiles) => crate::rts::map::create_map(m, w, h, players, tiles),
             MapCmd::FreeEffectRegions(ptr) => ee_gfx_effect_regions_free(ptr),
             MapCmd::CaptureSlope(kind, t, r) => ee_app_capture_slope(kind, t, r),
-            MapCmd::RegisterTextureSet(mesh, textures, id) => {
-                let _ = ee_ge_tm_register_texture_set_out(mesh, textures, id);
-            }
-            MapCmd::WaterAndColors(mesh, terrain, water_set, color_set, period, level, colors) => {
-                ee_render::ge::tmobj::EeGeTerrainMesh::set_global_water_state(
-                    mesh, terrain, water_set, color_set, period, level,
-                );
-                (*mesh).set_color_table(colors);
-            }
             MapCmd::SightRecord(shape, kind, player, tile, index, tx, ty, value, args, m, terrain) => {
                 ee_app_sight_record(shape, kind, player, tile, index, tx, ty, value, args, m, terrain);
             }
@@ -300,21 +289,6 @@ fn free_effect_regions(m: P) {
     exec_map(MapCmd::FreeEffectRegions(ptr));
 }
 
-/// The map's terrain mesh's Rust object (`mTerrainMesh->GetRust()`).
-fn mesh(m: P) -> *mut EeGeTerrainMesh {
-    super::rast::mesh_of(m) as *mut EeGeTerrainMesh
-}
-
-#[derive(Clone, Copy)]
-struct MeshRef(*mut EeGeTerrainMesh);
-
-impl MeshRef {
-    fn get(self, val: EeGeTmVal) -> u32 {
-        // SAFETY: live terrain mesh
-        super::rast::mesh_get(self.0, val) as u32
-    }
-}
-
 /// `mTerrainMesh->GetTextureSetID(x, y)`.
 fn texture_set_id(m: P, x: u32, y: u32) -> u32 {
     u32::from(super::rast::terrain_of(m).tile(x, y).texture_set_id)
@@ -322,8 +296,8 @@ fn texture_set_id(m: P, x: u32, y: u32) -> u32 {
 
 /// `EETerrainTable::Get(id)->Load(*mTerrainMesh)` (`Unload` when not `load`).
 pub(crate) fn terrain_mesh(m: P, id: i64, load: bool) {
-    let tm = map_mut(m).terrain_mesh_handle() as *mut c_void;
-    super::db_media::ee_gamecpp_db_terrain_mesh(db_media::terrain_get(id as i32) as *mut c_void, tm, load);
+    let render = super::rast::render_terrain_of_mut(m);
+    super::db_media::ee_gamecpp_db_terrain_mesh(db_media::terrain_get(id as i32) as *mut c_void, render, load);
 }
 
 /// The unit and effect region tables made again for the map's size.
@@ -393,8 +367,7 @@ pub fn map_destroy(m: P) {
     free_effect_regions(m);
     #[cfg(not(test))]
     map_delete_tiles(m);
-    // SAFETY: the map's mesh
-    let water = MeshRef(mesh(m)).get(EeGeTmVal::GlobalWaterSetId);
+    let water = super::rast::render_terrain_of(m).global_water_set().0;
     terrain_mesh(m, water as i64, false);
     let n = (rts(m).mSize.wrapping_add(1)) as u32;
     for x in 0..n {
@@ -589,8 +562,7 @@ pub fn map_initialize(m: P) {
     map_obj.fields.mChecksumCursor = 0;
     map_register_terrain_sets(m);
     fields(m).mMapCharacteristics = 0;
-    // SAFETY: the map's mesh
-    let water = MeshRef(mesh(m)).get(EeGeTmVal::GlobalWaterSetId);
+    let water = super::rast::render_terrain_of(m).global_water_set().0;
     terrain_mesh(m, water as i64, true);
 }
 
@@ -654,25 +626,23 @@ pub fn map_dump(m: P, file: P) {
 fn map_register_terrain_sets(m: P) {
     let mut colors: Vec<[f32; 3]> = Vec::new();
     let mut set: Vec<u32> = Vec::new();
-    let mut water_set: u32 = 0;
-    let mut id: u32 = 0;
+    let mut water_set = TextureSetId(0);
     let terrains = db_media::terrains_len();
+    let render = super::rast::render_terrain_of_mut(m);
     for i in 0..terrains {
         let terrain = db_media::terrain_get(i as i32);
-        let textures = if terrain != 0 {
+        let textures = (terrain != 0).then(|| {
             let tf = crate::gamecpp::records::terrain(terrain);
-            ee_render::ge::game_hosts::tset_make(tf.mColumns as u32, tf.mRows as u32, tf.mTextureTileCoverage as u32)
-        } else {
-            std::ptr::null_mut()
-        };
-        // SAFETY: the map's mesh and the new texture set (or null)
-        exec_map(MapCmd::RegisterTextureSet(mesh(m), textures, &mut id));
-        if terrain != 0 {
+            let refs = ee_render::ge::game_hosts::GE_TEXTURE_REFS;
+            TerrainTextureSet::new(tf.mColumns as u32, tf.mRows as u32, tf.mTextureTileCoverage as u32, refs)
+        });
+        let id = render.register_texture_set(textures);
+        if let Some(set) = render.texture_set_mut(id) {
             if crate::gamecpp::records::terrain(terrain).mIsWater {
                 water_set = id;
             }
-            db_media::ee_gamecpp_db_terrain_attach(terrain as *mut c_void, textures);
-            db_media::terrain_set_texture_set_id(terrain, id as i32);
+            db_media::ee_gamecpp_db_terrain_attach(terrain as *mut c_void, set);
+            db_media::terrain_set_texture_set_id(terrain, id.0 as i32);
         }
     }
     let types = ee_data::tables::ee_data_list_count(ee_data::tables::EeDataList::TerrainTypes) as u32;
@@ -691,7 +661,7 @@ fn map_register_terrain_sets(m: P) {
             set.push(k);
             k = k.wrapping_add(1);
         }
-        id = super::rast::terrain_of_mut(m).register_color_set(&set).0;
+        let id = super::rast::terrain_of_mut(m).register_color_set(&set).0;
         super::records::terrain_type(kind).mColorSetID = id as i32;
     }
     let count = db_media::terrain_color_count();
@@ -700,21 +670,15 @@ fn map_register_terrain_sets(m: P) {
             colors.push(db_media::terrain_color_at(c));
         }
     }
-    let water = db_media::terrain_get(water_set as i32);
+    let water = db_media::terrain_get(water_set.0 as i32);
     let color_type = crate::gamecpp::records::terrain(water).mColorType;
     let color_set = terrain_type_color_set(color_type);
     let period = crate::gamecpp::records::terrain(water).mWaterAnimationPeriod as i64;
     let level = -(rts(m).mF1955F4 * (crate::gamecpp::records::terrain(water).mWaterDepth as f64 as f32));
-    // SAFETY: the map's mesh and the colours
-    exec_map(MapCmd::WaterAndColors(
-        mesh(m),
-        super::rast::terrain_of_mut(m),
-        water_set,
-        color_set as u32,
-        period as u32,
-        level,
-        &colors,
-    ));
+    let map = map_mut(m);
+    let render: &mut TerrainRender = map.render.get_mut().expect("a map's terrain render state");
+    render.set_global_water_state(&mut map.terrain, water_set, color_set as u32, period as u32, level);
+    render.set_color_table(&colors);
 }
 
 // ---- the save's compound operations (EEMapSaveOperation)

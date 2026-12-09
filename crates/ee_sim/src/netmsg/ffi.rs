@@ -1,29 +1,74 @@
-//! The C ABI the game messages' `ExportSize`/`ExportMessage`/`ImportMessage` call (`EEMessage.cpp`).
+//! The game's and the engine's messages' `ExportSize`/`ExportMessage`/`ImportMessage` (`EEMessage.cpp`,
+//! `NEMessage.cpp`) over typed members (the sim-records lane; were raw slots).
 //!
-//! A message hands its members as slots in wire order: the header's four (reserved, type, target slot, originating
-//! slot), then one per member of its class (`classes::CLASSES`). A fixed slot is the member's address and `sizeof`
-//! (checked against the layout: a wrong binding stops the game with the member's name). On export a string slot is
-//! its bytes and their count, a record slot its records (`data`, `size` = one record's size, `count`), a blob slot
-//! its bytes; on import the fixed members are written, and a string's, records' or blob's `offset`/`count` say
-//! where the C++ finds it (the blob is also copied into `data` when `size` holds it). The players' inputs slot (the
-//! engine ticks' last member) is `data` = an array of `count` slots, one per input of the list (its bytes and their
-//! count; for a size alone the bytes may be NULL); on import its `offset` is the count byte's and `count` the count,
-//! and the C++ builds the inputs with `ee_netmsg_inputs_import`. Class ids: the game classes (`classes`), then the
-//! engine classes (`engine`). No Rust reference outlives a call; the C++ keeps the objects.
+//! A message to export is its header in wire order (reserved, type, target slot, originating slot) and one
+//! [`Member`] per member of its class (`classes::CLASSES`) in wire order: a fixed member's bytes (checked against
+//! the class: a wrong binding stops the game with the member's name), a string's bytes, records with one record's
+//! size, a blob's bytes, the players' inputs (each one's size and, to export, its bytes). An import answers the
+//! header and an [`Incoming`] per member the class's import reads: a fixed member's wire bytes, and where a string,
+//! records, a blob or the inputs are in the received bytes; the game builds the inputs with [`inputs_import`]. Class
+//! ids: the game classes (`classes`), then the engine classes (`engine`).
 
 use crate::netmsg::classes::{CLASSES, CLASS_COUNT, TYPES};
-use crate::netmsg::codec::{self, Error, Input, Source, Span, Value};
+use crate::netmsg::codec::{self, Span, Value};
+pub use crate::netmsg::codec::{Input, Source};
 use crate::netmsg::engine::{EE_NETMSG_ENGINE_BASE, ENGINE_CLASSES, ENGINE_TYPES};
 use crate::netmsg::schema::{Kind, MsgClass, HEADER_SIZE};
 use crate::netmsg::units;
 
-/// One member of a message (see the module comment).
-#[derive(Clone, Copy, Debug)]
-pub struct EeNetMsgSlot {
-    pub data: *mut u8,
-    pub size: u32,
-    pub count: u32,
-    pub offset: u32,
+/// One member of a message on export, in wire order after the header (see the module comment).
+#[derive(Clone, Debug)]
+pub enum Member<'a> {
+    /// a fixed member's bytes (its wire kind's size)
+    Fixed(&'a [u8]),
+    /// a string's bytes, without a terminator
+    Str(&'a [u8]),
+    /// records: one record's size, then all of them
+    Records { size: u32, bytes: &'a [u8] },
+    /// a blob's bytes
+    Blob(&'a [u8]),
+    /// the players' inputs: each one's size and (for an export) its bytes
+    Inputs(Vec<Input<'a>>),
+}
+
+/// A message to export: its header in wire order (reserved, type, target slot, originating slot) and its members.
+#[derive(Clone, Debug, Default)]
+pub struct Outgoing<'a> {
+    pub header: [u8; HEADER_SIZE],
+    pub members: Vec<Member<'a>>,
+}
+
+/// A member as the import found it: a fixed member's wire bytes (the caller copies them into its member), or where
+/// a variable member is in the received bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Incoming<'a> {
+    Fixed(&'a [u8]),
+    /// the string's u32 at `offset`, `len` its value (the bytes + 2)
+    Str {
+        offset: usize,
+        len: usize,
+    },
+    Records {
+        offset: usize,
+        count: usize,
+    },
+    /// the blob's bytes (from `offset`)
+    Blob {
+        offset: usize,
+        bytes: &'a [u8],
+    },
+    /// the inputs' count byte at `offset`, and the count
+    Inputs {
+        offset: usize,
+        count: usize,
+    },
+}
+
+/// A received message: its header in wire order and the members the class's import reads.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Imported<'a> {
+    pub header: [u8; HEADER_SIZE],
+    pub members: Vec<Incoming<'a>>,
 }
 
 fn class(id: u32) -> &'static MsgClass {
@@ -38,68 +83,34 @@ fn class(id: u32) -> &'static MsgClass {
     }
 }
 
-/// A players' inputs slot's list (if the class has one). Safety: `data` points to `count` slots, each with `size`
-/// bytes at its `data` (or a NULL `data` when `with_bytes` is false).
-unsafe fn input_list<'a>(c: &MsgClass, slots: &[EeNetMsgSlot], with_bytes: bool) -> Vec<Input<'a>> {
-    let Some(i) = c.fields.iter().position(|f| f.kind == Kind::Inputs) else {
-        return Vec::new();
-    };
-    let slot = &slots[HEADER_SIZE + i];
-    if slot.count == 0 {
-        return Vec::new();
+/// The members as the codec's values, each checked against the class's member.
+fn values<'a>(c: &MsgClass, members: &'a [Member<'a>]) -> Vec<Value<'a>> {
+    if members.len() != c.fields.len() {
+        panic!("ee_netmsg: {} takes {} members, the game passed {}", c.name, c.fields.len(), members.len());
     }
-    let parts = std::slice::from_raw_parts(slot.data.cast::<EeNetMsgSlot>(), slot.count as usize);
-    parts
-        .iter()
-        .map(|p| Input {
-            size: p.size as usize,
-            bytes: if with_bytes && !p.data.is_null() {
-                Some(std::slice::from_raw_parts(p.data.cast_const(), p.size as usize))
-            } else {
-                None
-            },
-        })
-        .collect()
-}
-
-/// The slots as values (`inputs`: the inputs slot's list, from `class_inputs`). Safety: every slot's `data` holds
-/// what the slot says (see the module comment).
-unsafe fn values<'a>(c: &MsgClass, slots: &'a [EeNetMsgSlot], inputs: &'a [Input<'a>]) -> Vec<Value<'a>> {
-    let bytes = |s: &EeNetMsgSlot, n: usize| -> &'a [u8] {
-        if n == 0 {
-            &[]
-        } else {
-            std::slice::from_raw_parts(s.data.cast_const(), n)
-        }
-    };
     c.fields
         .iter()
-        .zip(&slots[HEADER_SIZE..])
-        .map(|(f, s)| match f.kind {
-            Kind::WStr => Value::Str(bytes(s, s.size as usize)),
-            Kind::Records8(n) | Kind::Records32(n) => {
-                if s.size != n {
-                    panic!("ee_netmsg: {}::{} has {}-byte records, the C++ {}", c.name, f.name, n, s.size);
+        .zip(members)
+        .map(|(f, m)| match (f.kind, m) {
+            (Kind::WStr, Member::Str(b)) => Value::Str(b),
+            (Kind::Records8(n) | Kind::Records32(n), Member::Records { size, bytes }) => {
+                if *size != n {
+                    panic!("ee_netmsg: {}::{} has {}-byte records, the game {}", c.name, f.name, n, size);
                 }
-                Value::Records { count: s.count as usize, bytes: bytes(s, s.count as usize * n as usize) }
+                Value::Records { count: bytes.len() / n as usize, bytes }
             }
-            Kind::Blob => Value::Blob(bytes(s, s.size as usize)),
-            Kind::Inputs => Value::Inputs(inputs),
-            k => {
+            (Kind::Blob, Member::Blob(b)) => Value::Blob(b),
+            (Kind::Inputs, Member::Inputs(inputs)) => Value::Inputs(inputs),
+            (k, Member::Fixed(b)) if k.fixed_size().is_some() => {
                 let n = k.fixed_size().unwrap();
-                if s.size as usize != n {
-                    panic!("ee_netmsg: {}::{} is {} bytes on the wire, the C++ member {}", c.name, f.name, n, s.size);
+                if b.len() != n {
+                    panic!("ee_netmsg: {}::{} is {} bytes on the wire, the game member {}", c.name, f.name, n, b.len());
                 }
-                Value::Fixed(bytes(s, n))
+                Value::Fixed(b)
             }
+            (k, m) => panic!("ee_netmsg: {}::{} is a {:?} member, the game passed {:?}", c.name, f.name, k, m),
         })
         .collect()
-}
-
-fn check_arity(c: &MsgClass, n: usize) {
-    if n != HEADER_SIZE + c.fields.len() {
-        panic!("ee_netmsg: {} takes {} slots, the C++ passed {}", c.name, HEADER_SIZE + c.fields.len(), n);
-    }
 }
 
 /// `ExportSize` of a class whose members are all fixed (its constant); 0 for a class with variable members.
@@ -107,96 +118,60 @@ pub fn ee_netmsg_fixed_size(class_id: u32) -> u32 {
     class(class_id).fixed_size().map_or(0, |n| n as u32)
 }
 
-/// `ExportSize`: the wire size of the message these slots describe.
-///
-/// # Safety
-/// `slots` points to `count` slots filled as the module comment says.
-pub unsafe fn ee_netmsg_export_size(class_id: u32, slots: *const EeNetMsgSlot, count: usize) -> u32 {
+/// `ExportSize`: the wire size of the message.
+pub fn export_size(class_id: u32, m: &Outgoing<'_>) -> u32 {
     let c = class(class_id);
-    check_arity(c, count);
-    let slots = std::slice::from_raw_parts(slots, count);
-    let inputs = input_list(c, slots, false);
-    match codec::encoded_size(c, &values(c, slots, &inputs)) {
+    match codec::encoded_size(c, &values(c, &m.members)) {
         Ok(n) => n as u32,
         Err(e) => panic!("ee_netmsg: {}: {:?}", c.name, e),
     }
 }
 
-/// `ExportMessage`: writes the message into `out` (`out_size` bytes, from `ee_netmsg_export_size`); returns the bytes
-/// written.
-///
-/// # Safety
-/// `slots` as for `ee_netmsg_export_size`; `out` holds `out_size` bytes.
-pub unsafe fn ee_netmsg_export(
-    class_id: u32,
-    slots: *const EeNetMsgSlot,
-    count: usize,
-    out: *mut u8,
-    out_size: usize,
-) -> u32 {
+/// `ExportMessage`: writes the message into `out` (from [`export_size`]); returns the bytes written.
+pub fn export(class_id: u32, m: &Outgoing<'_>, out: &mut [u8]) -> u32 {
     let c = class(class_id);
-    check_arity(c, count);
-    let slots = std::slice::from_raw_parts(slots, count);
-    let mut header = [0u8; HEADER_SIZE];
-    for (h, s) in header.iter_mut().zip(slots) {
-        if s.size != 1 {
-            panic!("ee_netmsg: {}: a header slot of {} bytes", c.name, s.size);
-        }
-        *h = *s.data;
-    }
-    let out = std::slice::from_raw_parts_mut(out, out_size);
-    let inputs = input_list(c, slots, true);
-    match codec::encode(c, header, &values(c, slots, &inputs), out) {
+    match codec::encode(c, m.header, &values(c, &m.members), out) {
         Ok(n) => n as u32,
         Err(e) => panic!("ee_netmsg: {}: {:?}", c.name, e),
     }
 }
 
-/// The received buffer, trusted as the original's imports trusted it (they take no length).
-struct Received(*const u8);
-
-impl Source for Received {
-    fn bytes(&self, offset: usize, len: usize, _member: &'static str) -> Result<&[u8], Error> {
-        Ok(crate::world::unit_arrays::slice_at(self.0.wrapping_add(offset) as usize, len))
-    }
-}
-
-/// `ImportMessage`: reads the header and the members the class's import reads from `data`.
-///
-/// # Safety
-/// `data` holds a whole message of this class; `slots` points to `count` slots whose fixed members are writable.
-pub unsafe fn ee_netmsg_import(class_id: u32, data: *const u8, slots: *mut EeNetMsgSlot, count: usize) {
+/// `ImportMessage`: the header and the members the class's import reads from `data` (a received message: the
+/// original's imports take no length, so `data` may be the received buffer's unbounded view).
+pub fn import<'a, S: Source + ?Sized>(class_id: u32, data: &'a S) -> Imported<'a> {
     let c = class(class_id);
-    check_arity(c, count);
-    let slots = std::slice::from_raw_parts_mut(slots, count);
     let mut spans: Vec<Span> = Vec::with_capacity(c.fields.len());
-    let header = match codec::decode(c, &Received(data), &mut spans) {
+    let header = match codec::decode(c, data, &mut spans) {
         Ok(h) => h,
         Err(e) => panic!("ee_netmsg: {}: {:?}", c.name, e),
     };
-    for (s, h) in slots.iter_mut().zip(header) {
-        *s.data = h;
-    }
-    for ((f, s), span) in c.fields.iter().zip(&mut slots[HEADER_SIZE..]).zip(&spans) {
-        s.offset = span.offset as u32;
-        match f.kind {
-            Kind::WStr => s.count = span.len as u32,
-            Kind::Records8(_) | Kind::Records32(_) | Kind::Inputs => s.count = span.count as u32,
-            Kind::Blob => {
-                s.count = span.len as u32;
-                if span.len <= s.size as usize && span.len > 0 {
-                    std::ptr::copy_nonoverlapping(data.add(span.offset), s.data, span.len);
-                }
-            }
-            k => {
-                let n = k.fixed_size().unwrap();
-                if s.size as usize != n {
-                    panic!("ee_netmsg: {}::{} is {} bytes on the wire, the C++ member {}", c.name, f.name, n, s.size);
-                }
-                std::ptr::copy_nonoverlapping(data.add(span.offset), s.data, n);
-            }
-        }
-    }
+    let wire = |span: &Span, name| match data.bytes(span.offset, span.len, name) {
+        Ok(b) => b,
+        Err(e) => panic!("ee_netmsg: {}: {:?}", c.name, e),
+    };
+    let members = c
+        .fields
+        .iter()
+        .zip(&spans)
+        .map(|(f, span)| match f.kind {
+            Kind::WStr => Incoming::Str { offset: span.offset, len: span.len },
+            Kind::Records8(_) | Kind::Records32(_) => Incoming::Records { offset: span.offset, count: span.count },
+            Kind::Inputs => Incoming::Inputs { offset: span.offset, count: span.count },
+            Kind::Blob => Incoming::Blob { offset: span.offset, bytes: wire(span, f.name) },
+            _ => Incoming::Fixed(wire(span, f.name)),
+        })
+        .collect();
+    Imported { header, members }
+}
+
+/// `NEMPlayerInput::ImportMessage`'s walk: `count` inputs from the count byte on, `build` making each in turn at its
+/// offset from the count byte and answering its size (0: none made; `codec::walk_inputs`); returns the offset after
+/// the last input built.
+pub fn inputs_import(count: u8, mut build: impl FnMut(usize) -> u32) -> u32 {
+    codec::walk_inputs(count, |at| match build(at) {
+        0 => None,
+        n => Some(n as usize),
+    }) as u32
 }
 
 /// `ee_netmsg_field_kind`: no such member.
@@ -256,18 +231,6 @@ pub fn ee_netmsg_message_kind(message_type: u8) -> u8 {
     }
 }
 
-/// `NEMPlayerInput::ImportMessage`: reads the count byte at `data` and has `build` make each input in turn
-/// (`codec::walk_inputs`); returns the offset after the last input built.
-///
-/// # Safety
-/// `data` holds a received inputs list; `build` is safe to call with a pointer into it.
-pub unsafe fn ee_netmsg_inputs_import(data: *const u8, mut build: impl FnMut(*const u8) -> u32) -> u32 {
-    codec::walk_inputs(*data, |at| match build(data.add(at)) {
-        0 => None,
-        n => Some(n as usize),
-    }) as u32
-}
-
 /// `CompressUnits`: packs `ids` for `owner` into `out` (256 bytes); returns the byte count.
 pub fn ee_netmsg_compress_units(ids: &[u32], owner: u32, out: &mut [u8; 256]) -> u8 {
     units::compress(ids, owner, out)
@@ -288,82 +251,45 @@ mod tests {
     use super::*;
     use crate::netmsg::classes;
 
-    fn slot<T>(v: &mut T) -> EeNetMsgSlot {
-        EeNetMsgSlot {
-            data: std::ptr::from_mut(v).cast::<u8>(),
-            size: std::mem::size_of::<T>() as u32,
-            count: 0,
-            offset: 0,
-        }
-    }
-
-    fn round_trip_slots(c: u32, slots: &[EeNetMsgSlot], back: &mut [EeNetMsgSlot]) -> Vec<u8> {
-        // SAFETY: callers pass live local slot arrays matching class `c`
-        unsafe {
-            let n = ee_netmsg_export_size(c, slots.as_ptr(), slots.len()) as usize;
-            let mut out = vec![0u8; n];
-            assert_eq!(ee_netmsg_export(c, slots.as_ptr(), slots.len(), out.as_mut_ptr(), n) as usize, n);
-            ee_netmsg_import(c, out.as_ptr(), back.as_mut_ptr(), back.len());
-            out
-        }
+    fn round_trip(c: u32, m: &Outgoing<'_>) -> Vec<u8> {
+        let n = export_size(c, m) as usize;
+        let mut out = vec![0u8; n];
+        assert_eq!(export(c, m, &mut out) as usize, n);
+        out
     }
 
     #[test]
-    fn attack_unit_round_trips_through_the_slots() {
+    fn attack_unit_round_trips() {
         // EEMAttackUnit: selection id, target, queued, convert: 11 bytes
         let c = classes::EE_NETMSG_ATTACK_UNIT;
         assert_eq!(ee_netmsg_fixed_size(c), 11);
-        let (mut r, mut t, mut f, mut o) = (0u8, 0x4cu8, 0xffu8, 1u8);
-        let (mut sel, mut target, mut queued, mut convert) = (9u8, -7i32, 1u8, 0u8);
-        let slots = [
-            slot(&mut r),
-            slot(&mut t),
-            slot(&mut f),
-            slot(&mut o),
-            slot(&mut sel),
-            slot(&mut target),
-            slot(&mut queued),
-            slot(&mut convert),
-        ];
-        let (mut r2, mut t2, mut f2, mut o2) = (5u8, 5u8, 5u8, 5u8);
-        let (mut sel2, mut target2, mut queued2, mut convert2) = (0u8, 0i32, 0u8, 9u8);
-        let mut slots2 = [
-            slot(&mut r2),
-            slot(&mut t2),
-            slot(&mut f2),
-            slot(&mut o2),
-            slot(&mut sel2),
-            slot(&mut target2),
-            slot(&mut queued2),
-            slot(&mut convert2),
-        ];
-        let out = round_trip_slots(c, &slots, &mut slots2);
+        let target = (-7i32).to_le_bytes();
+        let m = Outgoing {
+            header: [0, 0x4c, 0xff, 1],
+            members: vec![Member::Fixed(&[9]), Member::Fixed(&target), Member::Fixed(&[1]), Member::Fixed(&[0])],
+        };
+        let out = round_trip(c, &m);
         assert_eq!(out, [0, 0x4c, 0xff, 1, 9, 0xf9, 0xff, 0xff, 0xff, 1, 0]);
-        assert_eq!((r2, t2, f2, o2, sel2, target2, queued2, convert2), (0, 0x4c, 0xff, 1, 9, -7, 1, 0));
+        let back = import(c, out.as_slice());
+        assert_eq!(back.header, [0, 0x4c, 0xff, 1]);
+        assert_eq!(
+            back.members,
+            [Incoming::Fixed(&[9]), Incoming::Fixed(&target), Incoming::Fixed(&[1]), Incoming::Fixed(&[0])]
+        );
     }
 
     #[test]
     fn a_string_import_reports_where_the_string_is() {
         let c = classes::EE_NETMSG_CHAT;
         assert_eq!(ee_netmsg_fixed_size(c), 0);
-        let (mut r, mut t, mut f, mut o, mut sel, mut player) = (0u8, 0x93u8, 0u8, 0u8, 1u8, 2u8);
-        let text = b"hi".to_vec();
-        let slots = [
-            slot(&mut r),
-            slot(&mut t),
-            slot(&mut f),
-            slot(&mut o),
-            slot(&mut sel),
-            slot(&mut player),
-            EeNetMsgSlot { data: text.as_ptr().cast_mut(), size: 2, count: 0, offset: 0 },
-        ];
-        let mut back = slots;
-        let (mut sel2, mut player2) = (0u8, 0u8);
-        back[4] = slot(&mut sel2);
-        back[5] = slot(&mut player2);
-        let out = round_trip_slots(c, &slots, &mut back);
+        let m = Outgoing {
+            header: [0, 0x93, 0, 0],
+            members: vec![Member::Fixed(&[1]), Member::Fixed(&[2]), Member::Str(b"hi")],
+        };
+        let out = round_trip(c, &m);
         assert_eq!(out.len(), 6 + 2 + 6);
-        assert_eq!((sel2, player2, back[6].offset, back[6].count), (1, 2, 6, 4));
+        let back = import(c, out.as_slice());
+        assert_eq!(back.members, [Incoming::Fixed(&[1]), Incoming::Fixed(&[2]), Incoming::Str { offset: 6, len: 4 }]);
         assert_eq!(&out[10..12], b"hi");
     }
 
@@ -380,61 +306,53 @@ mod tests {
     }
 
     #[test]
-    fn a_tick_with_inputs_round_trips_through_the_slots() {
+    fn a_tick_with_inputs_round_trips() {
         use crate::netmsg::engine::EE_NETMSG_NE_COMMUNICATIONS_TICK as TICK;
-        let mut h = [0u8, 0x26, 0xff, 3];
-        let hs = h.as_mut_ptr();
-        let header = |i: usize| EeNetMsgSlot { data: hs.wrapping_add(i), size: 1, count: 0, offset: 0 };
-        let (mut ct, mut perform, mut rate, mut sum, mut dump) = (0x1234u32, 2u8, 8u8, 1u8, 0u8);
+        let ct = 0x1234u32.to_le_bytes();
         let a = [0u8, 0x3a, 1, 2];
         let b = [0u8, 0x41, 1, 2, 5];
-        let parts = [
-            EeNetMsgSlot { data: a.as_ptr().cast_mut(), size: 4, count: 0, offset: 0 },
-            EeNetMsgSlot { data: b.as_ptr().cast_mut(), size: 5, count: 0, offset: 0 },
-        ];
-        let slots = [
-            header(0),
-            header(1),
-            header(2),
-            header(3),
-            slot(&mut ct),
-            slot(&mut perform),
-            slot(&mut rate),
-            slot(&mut sum),
-            slot(&mut dump),
-            EeNetMsgSlot { data: parts.as_ptr().cast::<u8>().cast_mut(), size: 0, count: 2, offset: 0 },
-        ];
-        let mut back = slots;
-        let (mut ct2, mut perform2, mut rate2, mut sum2, mut dump2) = (0u32, 0u8, 0u8, 0u8, 9u8);
-        back[4] = slot(&mut ct2);
-        back[5] = slot(&mut perform2);
-        back[6] = slot(&mut rate2);
-        back[7] = slot(&mut sum2);
-        back[8] = slot(&mut dump2);
-
-        let mut seen: Vec<u8> = Vec::new();
-        // SAFETY: local buffers and callback live for the round trip
-        let (out, end) = unsafe {
-            let n = ee_netmsg_export_size(TICK, slots.as_ptr(), slots.len()) as usize;
-            assert_eq!(n, 12 + 1 + 9);
-            let mut out = vec![0u8; n];
-            assert_eq!(ee_netmsg_export(TICK, slots.as_ptr(), slots.len(), out.as_mut_ptr(), n) as usize, n);
-            ee_netmsg_import(TICK, out.as_ptr(), back.as_mut_ptr(), back.len());
-            let end = ee_netmsg_inputs_import(out.as_ptr().add(12), |data| {
-                let kind = *data.add(1);
-                seen.push(kind);
-                match kind {
-                    0x3a => 4,
-                    0x41 => 5,
-                    _ => 0,
-                }
-            });
-            (out, end)
+        let inputs = vec![Input { size: 4, bytes: Some(&a) }, Input { size: 5, bytes: Some(&b) }];
+        let m = Outgoing {
+            header: [0, 0x26, 0xff, 3],
+            members: vec![
+                Member::Fixed(&ct),
+                Member::Fixed(&[2]),
+                Member::Fixed(&[8]),
+                Member::Fixed(&[1]),
+                Member::Fixed(&[0]),
+                Member::Inputs(inputs),
+            ],
         };
+        // sized alone, the inputs need no bytes
+        let sized = Outgoing {
+            members: vec![
+                Member::Fixed(&ct),
+                Member::Fixed(&[2]),
+                Member::Fixed(&[8]),
+                Member::Fixed(&[1]),
+                Member::Fixed(&[0]),
+                Member::Inputs(vec![Input { size: 4, bytes: None }, Input { size: 5, bytes: None }]),
+            ],
+            ..m.clone()
+        };
+        assert_eq!(export_size(TICK, &sized), 12 + 1 + 9);
+        let out = round_trip(TICK, &m);
         assert_eq!(&out[..13], &[0, 0x26, 0xff, 3, 0x34, 0x12, 0, 0, 2, 8, 1, 0, 2]);
         assert_eq!(&out[13..], &[0, 0x3a, 1, 2, 0, 0x41, 1, 2, 5]);
-        assert_eq!((ct2, perform2, rate2, sum2, dump2), (0x1234, 2, 8, 1, 0));
-        assert_eq!((back[9].offset, back[9].count), (12, 2));
+        let back = import(TICK, out.as_slice());
+        assert_eq!(back.header, [0, 0x26, 0xff, 3]);
+        assert_eq!(back.members[0], Incoming::Fixed(&ct));
+        assert_eq!(back.members[5], Incoming::Inputs { offset: 12, count: 2 });
+        let mut seen: Vec<u8> = Vec::new();
+        let end = inputs_import(out[12], |at| {
+            let kind = out[12 + at + 1];
+            seen.push(kind);
+            match kind {
+                0x3a => 4,
+                0x41 => 5,
+                _ => 0,
+            }
+        });
         assert_eq!((end, seen.as_slice()), (10, &[0x3a, 0x41][..]));
     }
 
@@ -497,13 +415,10 @@ mod tests {
     #[test]
     #[should_panic(expected = "is 4 bytes on the wire")]
     fn a_wrong_member_size_stops() {
-        // (through `values`: a panic cannot unwind out of the extern "C" functions)
-        let c = &CLASSES[classes::EE_NETMSG_ATTACK_UNIT as usize];
-        let (mut h, mut sel, mut target, mut q, mut v) = ([0u8; 4], 0u8, 0u16, 0u8, 0u8);
-        let hs = h.as_mut_ptr();
-        let header = |i: usize| EeNetMsgSlot { data: hs.wrapping_add(i), size: 1, count: 0, offset: 0 };
-        let slots =
-            [header(0), header(1), header(2), header(3), slot(&mut sel), slot(&mut target), slot(&mut q), slot(&mut v)];
-        unsafe { values(c, &slots, &[]) };
+        let m = Outgoing {
+            header: [0, 0x4c, 0, 0],
+            members: vec![Member::Fixed(&[0]), Member::Fixed(&[0, 0]), Member::Fixed(&[0]), Member::Fixed(&[0])],
+        };
+        export_size(classes::EE_NETMSG_ATTACK_UNIT, &m);
     }
 }

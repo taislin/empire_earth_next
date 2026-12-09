@@ -71,8 +71,6 @@ pub const EE_COMBAT_G_CAPTURE: i32 = 1053;
 pub const EE_COMBAT_G_PATH_ATTEMPTS: i32 = 1054;
 /// the save version `io.i[0]`.`io.i[1]`: 1 the live state (`EESaveHasLiveState`), 2 the goal ghosts
 pub const EE_COMBAT_G_SAVE_FLAGS: i32 = 1055;
-/// the unit's class's name (a `const char*`, 0 without a class)
-pub const EE_COMBAT_G_CLASS_NAME: i32 = 1056;
 /// the unit's `mStats->mMaxHitPoints`
 pub const EE_COMBAT_G_MAX_HIT_POINTS: i32 = 1057;
 /// the unit's `mActiveGroup != NULL`
@@ -117,11 +115,7 @@ impl<H: GoalHost + ?Sized> TextHost<'_, H> {
         self.host.op(HOST_UNIT_ID, unit, &mut [0; 8]) as u32
     }
     fn name(&mut self, unit: u64) -> String {
-        let p = self.host.op(EE_COMBAT_G_CLASS_NAME, unit, &mut [0; 8]) as usize;
-        if p == 0 {
-            return String::new();
-        }
-        String::from_utf8_lossy(&crate::world::unit_arrays::cstr_bytes_at(p)).into_owned()
+        self.host.class_name(unit)
     }
     fn tile(&mut self, unit: u64) -> (i32, i32) {
         let mut a = [0i64; 8];

@@ -1059,7 +1059,8 @@ pub mod game {
             }
             let data =
                 self.uc(EE_UNITS_UC_CHAIN_DATA, class, unit, 0, 0, 0, &mut [0.0; 4]) as usize as *const [f32; 16];
-            crate::world::unit_arrays::slice_at(data as usize, count as usize).to_vec()
+            // SAFETY: a live record (host contract, unverified: census-laundering.md)
+            unsafe { crate::world::unit_arrays::slice_at(data as usize, count as usize) }.to_vec()
         }
     }
 

@@ -310,9 +310,6 @@ impl EeAStarModifier {
     }
 
     /// The tile modifier's `GetCost` (slot +0x04).
-    ///
-    /// # Safety
-    /// A tile modifier attached to a live goal.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn cost(&self, fx: i32, fy: i32, x: i32, y: i32, px: i32, py: i32) -> i32 {
         match self.kind {
@@ -331,9 +328,6 @@ impl EeAStarModifier {
     }
 
     /// The tile modifier's `CanEnter` (slot +0x08; `tile` the search map's tile, 0 off it).
-    ///
-    /// # Safety
-    /// As [`Self::cost`].
     pub(crate) fn can_enter(&self, tile: u64, x: i32, y: i32, _at_goal: bool) -> bool {
         match self.kind {
             Kind::PlainSea | Kind::PlainSpace => {
@@ -363,9 +357,6 @@ impl EeAStarModifier {
 
     /// The bounded modifier's `CheckNode` (slot +0x0c; its result unused): the attackable modifier moves the
     /// destination and the goal tile onto a node within range of the destination.
-    ///
-    /// # Safety
-    /// A bounded modifier attached to a live goal.
     pub(crate) fn check_node(&self, node: Option<(i32, i32)>) -> bool {
         match self.kind {
             Kind::Attackable { range_squared, .. } => {

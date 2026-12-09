@@ -217,61 +217,49 @@ pub struct EeAreaEffectCount {
 /// A list of referenced area effects (a unit's own and affecting lists, the manager's active list; the original's
 /// `UReferenceContainer<EEAreaEffect*>`): a Rust `Vec`'s parts, owned by ee_game's area_effect_store.rs. C++ reads
 /// `mItems[i]` and `mCount`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A list of area effects (a unit's own, its affecting, the manager's active list).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EeAreaEffectList {
-    pub mItems: *mut *mut EeCxxAreaEffect,
-    pub mCount: usize,
-    pub mCapacity: usize,
+    pub items: Vec<*mut EeCxxAreaEffect>,
 }
 
-/// The manager's templates by index (referenced; an empty slot is null): a Rust `Vec`'s parts, as
-/// [`EeAreaEffectList`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The manager's templates by index (referenced; an empty slot is null).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EeAreaEffectTemplateList {
-    pub mItems: *mut *mut EeCxxAreaEffectTemplate,
-    pub mCount: usize,
-    pub mCapacity: usize,
+    pub items: Vec<*mut EeCxxAreaEffectTemplate>,
 }
 
-impl Default for EeAreaEffectList {
-    fn default() -> Self {
-        EeAreaEffectList { mItems: core::ptr::null_mut(), mCount: 0, mCapacity: 0 }
-    }
-}
-
-impl Default for EeAreaEffectTemplateList {
-    fn default() -> Self {
-        EeAreaEffectTemplateList { mItems: core::ptr::null_mut(), mCount: 0, mCapacity: 0 }
-    }
-}
-
-/// A Rust-owned array of pointers in a record (a `Vec`'s parts).
 macro_rules! pointer_array {
     ($t:ty, $item:ty) => {
-        impl crate::world::unit_arrays::RawArray for $t {
-            type T = *mut $item;
-            fn parts(&mut self) -> (&mut *mut Self::T, &mut usize, &mut usize) {
-                (&mut self.mItems, &mut self.mCount, &mut self.mCapacity)
-            }
-            fn data(&self) -> (*mut Self::T, usize) {
-                (self.mItems, self.mCount)
-            }
-        }
-
         impl $t {
-            /// The items (a copy of the pointers).
+            /// The items.
             pub fn items(&self) -> &[*mut $item] {
-                crate::world::unit_arrays::RawArray::as_slice(self)
+                &self.items
             }
 
-            /// `f` on the array as a `Vec` (the record reads empty meanwhile), then the parts written back.
-            pub fn with_vec<R>(&mut self, f: impl FnOnce(&mut Vec<*mut $item>) -> R) -> R {
-                crate::world::unit_arrays::RawArray::with(self, f)
+            /// Number of items in the list.
+            pub fn len(&self) -> usize {
+                self.items.len()
             }
 
-            /// The array freed (its items must already be released).
-            pub fn free(&mut self) {
-                self.with_vec(|v| *v = Vec::new());
+            /// Whether the list is empty.
+            pub fn is_empty(&self) -> bool {
+                self.items.is_empty()
+            }
+
+            /// Appends an item to the list.
+            pub fn push(&mut self, item: *mut $item) {
+                self.items.push(item);
+            }
+
+            /// Removes and returns the item at `index`.
+            pub fn remove(&mut self, index: usize) -> *mut $item {
+                self.items.remove(index)
+            }
+
+            /// Clears the list and releases its backing buffer (items must already be released).
+            pub fn clear(&mut self) {
+                self.items = Vec::new();
             }
         }
 
@@ -304,7 +292,7 @@ impl Default for EeAreaEffectTemplateLinks {
 }
 
 /// `EEAEManager`'s members (the game's `gAEManager`): the templates by index and the active effects.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EeAreaEffectManagerFields {
     pub mTemplates: EeAreaEffectTemplateList,
     pub mEffects: EeAreaEffectList,
@@ -313,14 +301,18 @@ pub struct EeAreaEffectManagerFields {
 /// Runs `f` on a live `EEAreaEffect` handle's fields and its template's `mMaxLevel`.
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn with_effect_mut<R>(effect: u64, f: impl FnOnce(&mut EeAreaEffectFields, i32) -> R) -> R {
-    let fields = crate::world::unit_arrays::mut_at::<EeAreaEffectFields>(
-        effect as usize + std::mem::offset_of!(crate::world::heads::AreaEffectHead, fields),
-    );
+    // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+    let fields = unsafe {
+        crate::world::unit_arrays::mut_at::<EeAreaEffectFields>(
+            effect as usize + std::mem::offset_of!(crate::world::heads::AreaEffectHead, fields),
+        )
+    };
     let max_level = if fields.mTemplate.is_null() {
         0
     } else {
         let tf = fields.mTemplate as usize + std::mem::offset_of!(crate::world::heads::AreaEffectTemplateHead, fields);
-        crate::world::unit_arrays::ref_at::<EeAreaEffectTemplateFields>(tf).mMaxLevel
+        // SAFETY: a live record (host contract, unverified: census-laundering.md)
+        unsafe { crate::world::unit_arrays::ref_at::<EeAreaEffectTemplateFields>(tf) }.mMaxLevel
     };
     f(fields, max_level)
 }

@@ -473,7 +473,7 @@ fn active_push(m: P, c: P) {
 /// `new EECalamityClass`: every number 0, no effect, sound or functor (the class is its record).
 fn class_new() -> P {
     // SAFETY: an all-zero record is the C++ constructor's (`EeCalamityClassFields()`: numbers, bools, NULLs)
-    Box::into_raw(Box::new(super::mem_zeroed::<EeCalamityClassFields>())) as P
+    Box::into_raw(Box::new(unsafe { super::mem_zeroed::<EeCalamityClassFields>() })) as P
 }
 
 /// `delete class` (none when NULL): the class's own releases (its media list's destroy steps), the object freed.

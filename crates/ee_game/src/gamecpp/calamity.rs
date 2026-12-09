@@ -853,8 +853,9 @@ fn bomb_disable(kl: P, c: P) {
         *effect_handle(c) = handle;
     }
     set_disabled(cx, true, 0x1c);
-    let node = crate::gamecpp::gameops_direct::un_tech_node(cx, &[], &[]) as usize;
-    if node != 0 && crate::tech_tree::objects::data_kind(node) == 4 {
+    let node =
+        crate::tech_tree::objects::node_of_handle(crate::gamecpp::gameops_direct::un_tech_node(cx, &[], &[]) as usize);
+    if node.is_some_and(|n| crate::tech_tree::objects::data_kind(n) == 4) {
         if let Some(refs) = ee_sim::units::player::refs_of(unit_player(cx) as u64) {
             ee_sim::units::player_units::ee_units_player_units(&refs, 8, cx as *mut core::ffi::c_void, false, false);
         }
@@ -1083,6 +1084,7 @@ fn class_step(r: &Run, call: &EeCalamityCall, out: &mut EeCalamityReply) -> bool
             k::CAL_C_TECH_CONSCRIPTION_SPELL as i32,
         );
         let unit_type = ucf(unit_class(caster_unit)).mUnitType as i64;
+        let tech = crate::tech_tree::objects::handle_of(tech);
         out.ok = crate::gamecpp::gameops_direct::pl_can_afford(player, &[pa(tech), unit_type, 1], &[]) != 0;
     } else if is(kind::CAL_K_CONSCRIPTION, 2) {
         let target_cx = complex(target_unit);
@@ -1092,6 +1094,7 @@ fn class_step(r: &Run, call: &EeCalamityCall, out: &mut EeCalamityReply) -> bool
             k::CAL_C_TECH_CONSCRIPTION_SPELL as i32,
         );
         let unit_type = ucf(unit_class(caster_unit)).mUnitType as i64;
+        let tech = crate::tech_tree::objects::handle_of(tech);
         crate::gamecpp::gameops_direct::pl_pay(player, &[pa(tech), unit_type], &[1.0]);
         crate::gamecpp::gameops_direct::cx_play_effect(target_cx, &[0x138d], &[]);
         crate::gamecpp::gameops_direct::play_unit_effect(target_cx, &[0x138d], &[]);
@@ -1106,7 +1109,8 @@ fn class_step(r: &Run, call: &EeCalamityCall, out: &mut EeCalamityReply) -> bool
         set_disabled(complex(target_unit), false, 0);
         crate::gamecpp::gameops_direct::uc_action_changed(unit_class(target_unit), &[pa(complex(target_unit))], &[]);
         let node = crate::gamecpp::gameops_direct::un_tech_node(target_unit, &[], &[]) as usize;
-        out.value = if node != 0 { crate::tech_tree::objects::data_kind(node) as i32 } else { -1 };
+        out.value = crate::tech_tree::objects::node_of_handle(node)
+            .map_or(-1, |n| crate::tech_tree::objects::data_kind(n) as i32);
     } else if is(kind::CAL_K_LOGIC_BOMB, 3) {
         crate::gamecpp::gameops_direct::pl_add_wonder(unit_player(target_unit), &[pa(complex(target_unit)), 0], &[]);
     } else if is(kind::CAL_K_DROP_OBJECT, 1) {

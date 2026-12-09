@@ -12,35 +12,92 @@ struct MockIo {
     caster_id: u32,
 }
 
-impl CalamityIo for MockIo {
-    fn io(&mut self, op: u32, value: *mut c_void) -> i32 {
+impl MockIo {
+    fn record(&mut self, op: u32) -> i32 {
         self.ops.push(op);
         if self.fail_at == Some(self.ops.len() - 1) {
-            return 9;
+            9
+        } else {
+            0
         }
-        // SAFETY: the op's type, as load/save pass it
-        unsafe {
-            match op {
-                EE_CALAMITY_IO_READ_ULONG => *(value as *mut u32) = self.next(op) as u32,
-                EE_CALAMITY_IO_READ_LONG => *(value as *mut i32) = self.next(op) as i32 as i32,
-                EE_CALAMITY_IO_READ_FLOAT => *(value as *mut f32) = f32::from_bits(self.next(op)),
-                EE_CALAMITY_IO_READ_BOOL => *(value as *mut bool) = self.next(op) != 0,
-                EE_CALAMITY_IO_WRITE_ULONG => self.words.push((op, *(value as *mut u32) as u32)),
-                EE_CALAMITY_IO_WRITE_LONG => self.words.push((op, *(value as *mut i32) as u32)),
-                EE_CALAMITY_IO_WRITE_FLOAT => self.words.push((op, (*(value as *mut f32)).to_bits())),
-                EE_CALAMITY_IO_WRITE_BOOL => self.words.push((op, *(value as *mut bool) as u32)),
-                EE_CALAMITY_IO_TARGET_ID => *(value as *mut u32) = self.target_id,
-                EE_CALAMITY_IO_CASTER_ID => *(value as *mut u32) = self.caster_id,
-                _ => {
-                    if self.loading {
-                        self.next(op);
-                    } else {
-                        self.words.push((op, 0));
-                    }
-                }
+    }
+}
+
+impl CalamityIo for MockIo {
+    fn read_ulong(&mut self, out: &mut u32) -> i32 {
+        let r = self.record(EE_CALAMITY_IO_READ_ULONG);
+        if r == 0 {
+            *out = self.next(EE_CALAMITY_IO_READ_ULONG);
+        }
+        r
+    }
+    fn read_long(&mut self, out: &mut i32) -> i32 {
+        let r = self.record(EE_CALAMITY_IO_READ_LONG);
+        if r == 0 {
+            *out = self.next(EE_CALAMITY_IO_READ_LONG) as i32;
+        }
+        r
+    }
+    fn read_f32(&mut self, out: &mut f32) -> i32 {
+        let r = self.record(EE_CALAMITY_IO_READ_FLOAT);
+        if r == 0 {
+            *out = f32::from_bits(self.next(EE_CALAMITY_IO_READ_FLOAT));
+        }
+        r
+    }
+    fn read_bool(&mut self, out: &mut bool) -> i32 {
+        let r = self.record(EE_CALAMITY_IO_READ_BOOL);
+        if r == 0 {
+            *out = self.next(EE_CALAMITY_IO_READ_BOOL) != 0;
+        }
+        r
+    }
+    fn write_ulong(&mut self, value: u32) -> i32 {
+        let r = self.record(EE_CALAMITY_IO_WRITE_ULONG);
+        if r == 0 {
+            self.words.push((EE_CALAMITY_IO_WRITE_ULONG, value));
+        }
+        r
+    }
+    fn write_long(&mut self, value: i32) -> i32 {
+        let r = self.record(EE_CALAMITY_IO_WRITE_LONG);
+        if r == 0 {
+            self.words.push((EE_CALAMITY_IO_WRITE_LONG, value as u32));
+        }
+        r
+    }
+    fn write_f32(&mut self, value: f32) -> i32 {
+        let r = self.record(EE_CALAMITY_IO_WRITE_FLOAT);
+        if r == 0 {
+            self.words.push((EE_CALAMITY_IO_WRITE_FLOAT, value.to_bits()));
+        }
+        r
+    }
+    fn write_bool(&mut self, value: bool) -> i32 {
+        let r = self.record(EE_CALAMITY_IO_WRITE_BOOL);
+        if r == 0 {
+            self.words.push((EE_CALAMITY_IO_WRITE_BOOL, value as u32));
+        }
+        r
+    }
+    fn part(&mut self, op: u32) -> i32 {
+        let r = self.record(op);
+        if r == 0 {
+            if self.loading {
+                self.next(op);
+            } else {
+                self.words.push((op, 0));
             }
         }
-        0
+        r
+    }
+    fn target_id(&mut self) -> u32 {
+        self.record(EE_CALAMITY_IO_TARGET_ID);
+        self.target_id
+    }
+    fn caster_id(&mut self) -> u32 {
+        self.record(EE_CALAMITY_IO_CASTER_ID);
+        self.caster_id
     }
 }
 

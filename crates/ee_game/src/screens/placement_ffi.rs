@@ -12,14 +12,8 @@ use crate::screens::mouse_modes::{EeScreensBuildGateFields, EeScreensBuildWallFi
 #[cfg(not(test))]
 fn pl_wall_media(player: i32, technology: i32, load: bool) {
     let p = crate::gamecpp::records::g_player(player as usize);
-    // SAFETY: live player and technology node
-    let unit_class = unsafe {
-        (*crate::tech_tree::objects::node_data(crate::tech_tree::objects::get(
-            crate::tech_tree::objects::player_tree(p),
-            technology,
-        )))
-        .mUnitClass as i64
-    };
+    let tree = crate::tech_tree::objects::player_tree(p);
+    let unit_class = crate::tech_tree::objects::tree_data(tree, technology).mUnitClass as i64;
     if load {
         crate::preload::set_unit_class_media(p, unit_class);
     } else {

@@ -129,7 +129,8 @@ pub mod game {
         }
         fn read_bytes(&mut self, data: *mut u8, len: u32, read: &mut u32) -> i32 {
             // (the `char*` overload, as the C++ called)
-            let out = crate::world::unit_arrays::slice_at_mut::<u8>(data as usize, len as usize);
+            // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+            let out = unsafe { crate::world::unit_arrays::slice_at_mut::<u8>(data as usize, len as usize) };
             let (r, n) = self.file().read_text(out);
             *read = n;
             r
@@ -150,7 +151,8 @@ pub mod game {
             self.file().write_u16(v)
         }
         fn write_bytes(&mut self, data: *const u8, len: u32, written: &mut u32) -> i32 {
-            let bytes = crate::world::unit_arrays::slice_at::<u8>(data as usize, len as usize);
+            // SAFETY: a live record (host contract, unverified: census-laundering.md)
+            let bytes = unsafe { crate::world::unit_arrays::slice_at::<u8>(data as usize, len as usize) };
             let (r, n) = self.file().write_text(bytes);
             *written = n;
             r

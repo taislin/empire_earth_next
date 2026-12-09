@@ -2935,6 +2935,15 @@ pub fn ee_data_list_get(list: EeDataList, index: usize) -> *mut c_void {
     }
 }
 
+/// Safe typed read of a unit behavior entry from [`EeDataList::UnitBehaviors`].
+pub fn unit_behavior(index: usize) -> Option<EeDataUnitBehaviorFields> {
+    let t = tables();
+    match t[EeDataList::UnitBehaviors as usize].get(index)?.as_deref()? {
+        Entry::UnitBehavior(f) => Some(*f),
+        _ => None,
+    }
+}
+
 /// The list's length.
 pub fn ee_data_list_count(list: EeDataList) -> usize {
     tables()[list as usize].len()

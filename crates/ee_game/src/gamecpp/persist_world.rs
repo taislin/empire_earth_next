@@ -887,7 +887,7 @@ fn save_tech_allowed(file: Pf) -> i64 {
         let mut off: Vec<i32> = Vec::new();
         for &id in &ids {
             let node = crate::tech_tree::objects::get(tree, id as i32);
-            if node != 0 && !crate::tech_tree::objects::allowed(node) {
+            if node.is_some_and(|n| !crate::tech_tree::objects::allowed(n)) {
                 off.push(id);
             }
         }
@@ -911,8 +911,7 @@ fn apply_tech_allowed(lists: &[Vec<i32>]) {
             continue;
         }
         for &id in &ids {
-            let node = crate::tech_tree::objects::get(tree, id as i32);
-            if node != 0 {
+            if let Some(node) = crate::tech_tree::objects::get(tree, id as i32) {
                 crate::tech_tree::objects::set_allowed(node, off.binary_search(&id).is_err());
             }
         }

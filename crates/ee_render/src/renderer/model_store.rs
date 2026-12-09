@@ -255,6 +255,33 @@ pub struct MaterialDrawOverride {
     pub alpha_mode: Option<StageOp>,
 }
 
+impl MaterialDrawOverride {
+    /// This override's fields, the unset ones taken from `base`.
+    pub fn over(&self, base: &MaterialDrawOverride) -> MaterialDrawOverride {
+        MaterialDrawOverride {
+            texture: self.texture.or(base.texture),
+            diffuse: self.diffuse.or(base.diffuse),
+            opacity: self.opacity.or(base.opacity),
+            specular: self.specular.or(base.specular),
+            specular_power: self.specular_power.or(base.specular_power),
+            mip_map_bias: self.mip_map_bias.or(base.mip_map_bias),
+            address_mode: self.address_mode.or(base.address_mode),
+            color_mode: self.color_mode.or(base.color_mode),
+            alpha_mode: self.alpha_mode.or(base.alpha_mode),
+        }
+    }
+}
+
+/// `overrides` laid over `base` material by material (`overrides` past `base`'s end added as they are).
+pub fn lay_materials(base: &mut Vec<MaterialDrawOverride>, overrides: &[MaterialDrawOverride]) {
+    for (i, o) in overrides.iter().enumerate() {
+        match base.get_mut(i) {
+            Some(b) => *b = o.over(b),
+            None => base.push(*o),
+        }
+    }
+}
+
 /// Computes a node's local graphics transform matching `GEModel::PrepareTransforms`:
 /// `post * scale3x3(internal * pre, scale)` (keeping translation unscaled before `post`).
 pub fn compose_graphics_transform(
@@ -292,7 +319,12 @@ pub struct NodeOverride {
     pub post_transform: Option<[[f32; 4]; 4]>,
     /// Optional explicit local graphics transform (overrides [`compose_graphics_transform`] when set).
     pub transform: Option<[[f32; 4]; 4]>,
+    /// Optional replacement of frame 0's internal transform (the tracer beam's sub-models stretched along the beam,
+    /// `EEE3DTracerBeam::DrawPass6`); other frames keep [`LoadedNode::internal_transform`].
+    pub internal_frame0: Option<[[f32; 4]; 4]>,
     pub scale: Option<f32>,
+    /// Opacity, frames and fraction set on this node: they reach its own sub-models as the root's reach every node
+    /// (`SetOpacity`, `SetGraphicsCurrentFrame`, ... recurse through the sub-models).
     pub opacity: Option<f32>,
     pub current_frame: Option<u32>,
     pub next_frame: Option<u32>,
@@ -344,6 +376,133 @@ impl Default for ModelDrawState {
             materials: Vec::new(),
             node_overrides: Vec::new(),
         }
+    }
+}
+
+/// `t` unless it is the identity (`None`: the walk composes without it, as the draws always did).
+fn unless_identity(t: [[f32; 4]; 4]) -> Option<[[f32; 4]; 4]> {
+    (t != super::gltf_mesh::IDENTITY_TRANSFORM).then_some(t)
+}
+
+/// The per-frame setters of a model's draw (the raster table's `model_transform`, `model_frame`, ...), each on the
+/// node at `path` (`[]`: the root). They keep the original's semantics: a value set stays until it is set again, and
+/// the opacity, frames and fraction set on a node reach its sub-models (dropping what was set on one of them before).
+impl ModelDrawState {
+    /// The node override at `path` (made when missing). `path` is not empty.
+    pub fn node_mut(&mut self, path: &[u32]) -> &mut NodeOverride {
+        debug_assert!(!path.is_empty());
+        let at = match self.node_overrides.iter().position(|o| o.path == path) {
+            Some(at) => at,
+            None => {
+                self.node_overrides.push(NodeOverride { path: path.to_vec(), ..NodeOverride::default() });
+                self.node_overrides.len() - 1
+            }
+        };
+        &mut self.node_overrides[at]
+    }
+
+    /// The node override at `path`, when one was made.
+    pub fn node(&self, path: &[u32]) -> Option<&NodeOverride> {
+        self.node_overrides.iter().find(|o| o.path == path)
+    }
+
+    /// The overrides below `path` (not `path`'s own).
+    fn below<'a>(&'a mut self, path: &'a [u32]) -> impl Iterator<Item = &'a mut NodeOverride> + 'a {
+        self.node_overrides.iter_mut().filter(move |o| o.path.len() > path.len() && o.path.starts_with(path))
+    }
+
+    /// `SetGraphicsPostModelTransform`.
+    pub fn set_post(&mut self, path: &[u32], t: [[f32; 4]; 4]) {
+        if path.is_empty() {
+            self.world_transform = unless_identity(t);
+        } else {
+            self.node_mut(path).post_transform = unless_identity(t);
+        }
+    }
+
+    /// The post-model transform set at `path` (`None`: none set, or the identity).
+    pub fn post(&self, path: &[u32]) -> Option<[[f32; 4]; 4]> {
+        if path.is_empty() {
+            self.world_transform
+        } else {
+            self.node(path).and_then(|o| o.post_transform)
+        }
+    }
+
+    /// `SetGraphicsPreModelTransform`.
+    pub fn set_pre(&mut self, path: &[u32], t: [[f32; 4]; 4]) {
+        if path.is_empty() {
+            self.pre_transform = unless_identity(t);
+        } else {
+            self.node_mut(path).pre_transform = unless_identity(t);
+        }
+    }
+
+    /// `SetGraphicsScale` (a sub-model's own; the root's reaches its sub-models through its transform).
+    pub fn set_scale(&mut self, path: &[u32], scale: f32) {
+        if path.is_empty() {
+            self.scale = scale;
+        } else {
+            self.node_mut(path).scale = (scale != 1.0).then_some(scale);
+        }
+    }
+
+    /// `SetOpacity` (on the sub-models too).
+    pub fn set_opacity(&mut self, path: &[u32], opacity: f32) {
+        self.below(path).for_each(|o| o.opacity = None);
+        if path.is_empty() {
+            self.opacity = opacity;
+        } else {
+            self.node_mut(path).opacity = Some(opacity);
+        }
+    }
+
+    /// `SetGraphicsCurrentFrame` (on the sub-models too).
+    pub fn set_frame(&mut self, path: &[u32], frame: u32) {
+        self.below(path).for_each(|o| o.current_frame = None);
+        if path.is_empty() {
+            self.current_frame = frame;
+        } else {
+            self.node_mut(path).current_frame = Some(frame);
+        }
+    }
+
+    /// `SetGraphicsNextFrame`, then `SetFractionalFramePosition` (both on the sub-models too).
+    pub fn set_tween(&mut self, path: &[u32], next: u32, fraction: f32) {
+        self.below(path).for_each(|o| (o.next_frame, o.fraction) = (None, None));
+        if path.is_empty() {
+            (self.next_frame, self.fraction) = (next, fraction);
+        } else {
+            let o = self.node_mut(path);
+            (o.next_frame, o.fraction) = (Some(next), Some(fraction));
+        }
+    }
+
+    /// Material `index`'s override at `path` (made, with every material before it, when missing).
+    pub fn material_mut(&mut self, path: &[u32], index: usize) -> &mut MaterialDrawOverride {
+        let materials = if path.is_empty() { &mut self.materials } else { &mut self.node_mut(path).materials };
+        if materials.len() <= index {
+            materials.resize(index + 1, MaterialDrawOverride::default());
+        }
+        &mut materials[index]
+    }
+
+    /// `GetMaterial(index)->SetColor(color)`.
+    pub fn set_material_color(&mut self, path: &[u32], index: usize, color: [f32; 3]) {
+        self.material_mut(path, index).diffuse = Some(color);
+    }
+
+    /// `GetMaterial(index)->SetOpacity(opacity)`.
+    pub fn set_material_opacity(&mut self, path: &[u32], index: usize, opacity: f32) {
+        self.material_mut(path, index).opacity = Some(opacity);
+    }
+
+    /// Frame 0's internal transform of the sub-model at `path` (not empty) replaced (`Some`) or given back (`None`).
+    pub fn set_internal_frame0(&mut self, path: &[u32], t: Option<[[f32; 4]; 4]>) {
+        if t.is_none() && self.node(path).is_none() {
+            return;
+        }
+        self.node_mut(path).internal_frame0 = t;
     }
 }
 
@@ -509,6 +668,18 @@ impl ModelStore {
     }
 }
 
+/// What a node passes down to its sub-models: its world transform and scale, and the opacity, frames and fraction
+/// they take unless they have their own.
+#[derive(Clone, Copy)]
+struct Inherited<'a> {
+    transform: &'a [[f32; 4]; 4],
+    scale: f32,
+    opacity: f32,
+    current_frame: u32,
+    next_frame: u32,
+    fraction: f32,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn walk_node(
     node: &LoadedNode,
@@ -516,49 +687,55 @@ fn walk_node(
     path: &mut Vec<u32>,
     view: &ModelView,
     detail: f32,
-    parent: Option<(&[[f32; 4]; 4], f32)>,
+    parent: Option<Inherited<'_>>,
     state: &ModelState,
     state_slot: &mut Option<u32>,
     meshes: &MeshTable,
     dest: &mut ModelDraws,
 ) {
-    let (local, node_scale, node_opacity, current_frame, next_frame, raw_fraction, mat_overrides) = if parent.is_none()
-    {
-        let cf = draw.current_frame;
-        let local = draw.root_transform.unwrap_or_else(|| {
-            compose_graphics_transform(
-                &node.internal_transform(cf),
-                draw.pre_transform.as_ref(),
-                draw.world_transform.as_ref(),
-                draw.scale,
-            )
-        });
-        (local, draw.scale, draw.opacity, cf, draw.next_frame, draw.fraction, draw.materials.as_slice())
-    } else {
-        let ov = if draw.node_overrides.is_empty() {
-            None
-        } else {
-            draw.node_overrides.iter().find(|o| o.path.as_slice() == path.as_slice())
-        };
-        let cf = ov.and_then(|o| o.current_frame).unwrap_or(draw.current_frame);
-        let nf = ov.and_then(|o| o.next_frame).unwrap_or(draw.next_frame);
-        let frac = ov.and_then(|o| o.fraction).unwrap_or(draw.fraction);
-        let op = ov.and_then(|o| o.opacity).unwrap_or(draw.opacity);
-        let sc = ov.and_then(|o| o.scale).unwrap_or(1.0);
-        let local = ov.and_then(|o| o.transform).unwrap_or_else(|| {
-            compose_graphics_transform(
-                &node.internal_transform(cf),
-                ov.and_then(|o| o.pre_transform.as_ref()),
-                ov.and_then(|o| o.post_transform.as_ref()),
-                sc,
-            )
-        });
-        let mats = ov.map(|o| o.materials.as_slice()).unwrap_or(&[]);
-        (local, sc, op, cf, nf, frac, mats)
+    let (local, node_scale, node_opacity, current_frame, next_frame, raw_fraction, mat_overrides) = match parent {
+        None => {
+            let cf = draw.current_frame;
+            let local = draw.root_transform.unwrap_or_else(|| {
+                compose_graphics_transform(
+                    &node.internal_transform(cf),
+                    draw.pre_transform.as_ref(),
+                    draw.world_transform.as_ref(),
+                    draw.scale,
+                )
+            });
+            (local, draw.scale, draw.opacity, cf, draw.next_frame, draw.fraction, draw.materials.as_slice())
+        }
+        Some(up) => {
+            let ov = if draw.node_overrides.is_empty() {
+                None
+            } else {
+                draw.node_overrides.iter().find(|o| o.path.as_slice() == path.as_slice())
+            };
+            let cf = ov.and_then(|o| o.current_frame).unwrap_or(up.current_frame);
+            let nf = ov.and_then(|o| o.next_frame).unwrap_or(up.next_frame);
+            let frac = ov.and_then(|o| o.fraction).unwrap_or(up.fraction);
+            let op = ov.and_then(|o| o.opacity).unwrap_or(up.opacity);
+            let sc = ov.and_then(|o| o.scale).unwrap_or(1.0);
+            let local = ov.and_then(|o| o.transform).unwrap_or_else(|| {
+                let internal = match ov.and_then(|o| o.internal_frame0) {
+                    Some(t) if cf == 0 => t,
+                    _ => node.internal_transform(cf),
+                };
+                compose_graphics_transform(
+                    &internal,
+                    ov.and_then(|o| o.pre_transform.as_ref()),
+                    ov.and_then(|o| o.post_transform.as_ref()),
+                    sc,
+                )
+            });
+            let mats = ov.map(|o| o.materials.as_slice()).unwrap_or(&[]);
+            (local, sc, op, cf, nf, frac, mats)
+        }
     };
     let (transform, scale) = match parent {
         None => (local, node_scale),
-        Some((p, parent_scale)) => (multiply(p, &local), node_scale * parent_scale),
+        Some(up) => (multiply(up.transform, &local), node_scale * up.scale),
     };
     if view.node_visible(node, current_frame, scale, &transform) {
         let lod = if parent.is_none() {
@@ -623,7 +800,15 @@ fn walk_node(
         if !draw.node_overrides.is_empty() {
             path.push(j as u32);
         }
-        walk_node(sub, draw, path, view, detail, Some((&transform, scale)), state, state_slot, meshes, dest);
+        let down = Inherited {
+            transform: &transform,
+            scale,
+            opacity: node_opacity,
+            current_frame,
+            next_frame,
+            fraction: raw_fraction,
+        };
+        walk_node(sub, draw, path, view, detail, Some(down), state, state_slot, meshes, dest);
         if !draw.node_overrides.is_empty() {
             path.pop();
         }

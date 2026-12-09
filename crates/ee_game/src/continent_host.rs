@@ -12,7 +12,8 @@ use ee_sim::astar::cm_restore::{
     EE_ASTAR_CM_BUILD_MAP, EE_ASTAR_CM_CLEAR_MAP, EE_ASTAR_CM_DEBUG_OUT, EE_ASTAR_CM_REGISTER,
 };
 use ee_sim::astar::cm_world::{
-    EE_ASTAR_CM_PHYSICS_RANDOM, EE_ASTAR_CM_RANDOM_RANGE, EE_ASTAR_CM_REGROW_UNIT, EE_ASTAR_CM_SET_REGROWING,
+    EE_ASTAR_CM_PHYSICS_RANDOM, EE_ASTAR_CM_PHYSICS_RANDOM_DRAW, EE_ASTAR_CM_RANDOM_RANGE, EE_ASTAR_CM_REGROW_UNIT,
+    EE_ASTAR_CM_SET_REGROWING,
 };
 use ee_sim::world::{ClassView, UnitView, WorldView};
 
@@ -89,6 +90,13 @@ pub fn host(op: i32, io: &mut EeAStarCmIo) -> i64 {
         EE_ASTAR_CM_RANDOM_RANGE => return physics_random_range(io.i[0] as i32, io.i[1] as i32) as i64,
         EE_ASTAR_CM_PHYSICS_RANDOM => {
             return (physics() + core::mem::offset_of!(crate::physics::EePhysicsObject, random)) as i64;
+        }
+        EE_ASTAR_CM_PHYSICS_RANDOM_DRAW => {
+            let rng: &mut ee_base::random::EeURandom = crate::gamecpp::records::at_head_mut(
+                physics() + core::mem::offset_of!(crate::physics::EePhysicsObject, random),
+                0,
+            );
+            return i64::from(rng.generate().to_bits());
         }
         EE_ASTAR_CM_REGROW_UNIT => {
             // gUnitClassTable[kUnitTypeResEagle]->CreateUnit(x, y, 0, false, NULL)->mComplexUnit

@@ -252,10 +252,13 @@ impl<'a, H: EvHost + ?Sized> Ev<'a, H> {
     }
     fn effect(&mut self, k: u64) -> EeScenarioEvEffect {
         let base = self.x(EE_SCENARIO_EV_EFFECTS_DATA, 0) as usize;
-        *crate::world::view::Record::<EeScenarioEvEffect>::at_offset(
-            base,
-            k * std::mem::size_of::<EeScenarioEvEffect>() as u64,
-        )
+        // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
+        *unsafe {
+            crate::world::view::Record::<EeScenarioEvEffect>::at_offset(
+                base,
+                k * std::mem::size_of::<EeScenarioEvEffect>() as u64,
+            )
+        }
         .get()
     }
     fn player_or(&mut self, player: i64, index: i32) -> i64 {
@@ -269,7 +272,8 @@ impl<'a, H: EvHost + ?Sized> Ev<'a, H> {
         self.x(EE_SCENARIO_EV_PLAYER_ID, player) as u32
     }
     fn with_rec<T, R>(&mut self, entry: u32, h: i64, f: impl FnOnce(&mut T) -> R) -> R {
-        f(crate::scenario::elements::of_handle::<T>(self.x(entry, h) as usize))
+        // SAFETY: live record from event host entry
+        f(unsafe { crate::world::unit_arrays::mut_at::<T>(self.x(entry, h) as usize) })
     }
     fn class(&mut self, index: i64) -> i64 {
         self.x(EE_SCENARIO_EV_CLASS, index)
@@ -331,10 +335,13 @@ impl<'a, H: EvHost + ?Sized> Ev<'a, H> {
                 if effects != 0 {
                     let n = self.x(EE_SCENARIO_EV_EVENT_NUM, e) as u32;
                     for i in 0..n {
-                        let k = *crate::world::view::Record::<i32>::at_offset(
-                            effects,
-                            (i as usize * std::mem::size_of::<i32>()) as u64,
-                        )
+                        // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
+                        let k = *unsafe {
+                            crate::world::view::Record::<i32>::at_offset(
+                                effects,
+                                (i as usize * std::mem::size_of::<i32>()) as u64,
+                            )
+                        }
                         .get();
                         result = self.run_effect(k as u32, player_index, id, player, unit);
                     }
@@ -792,7 +799,8 @@ impl<'a, H: EvHost + ?Sized> Ev<'a, H> {
         result: i32,
     ) -> i32 {
         let with_u = |f: &mut dyn FnMut(&mut EeUnitsUnitClassUpgradeFields)| {
-            f(crate::scenario::elements::of_handle::<EeUnitsUnitClassUpgradeFields>(uf as usize));
+            // SAFETY: live unit class upgrade fields
+            f(unsafe { crate::world::unit_arrays::mut_at::<EeUnitsUnitClassUpgradeFields>(uf as usize) });
         };
         match op {
             EeTechAttributeOp::Attack => with_u(&mut |u| {
@@ -922,8 +930,9 @@ impl<'a, H: EvHost + ?Sized> Ev<'a, H> {
     ) -> i32 {
         let p = self.player_or(player, index);
         if class != 0 {
-            crate::scenario::elements::of_handle::<EeUnitsUnitClassUpgradeFields>(uf as usize).mAreaEffectTemplates
-                [0] = e.mAreaEffect as i32;
+            // SAFETY: live unit class upgrade fields
+            unsafe { crate::world::unit_arrays::mut_at::<EeUnitsUnitClassUpgradeFields>(uf as usize) }
+                .mAreaEffectTemplates[0] = e.mAreaEffect as i32;
             if !self.loading() {
                 let class_type = self.class_fields(class).mUnitType;
                 for u in self.units(p) {
@@ -1129,7 +1138,8 @@ impl EvTable {
             | EE_SCENARIO_EV_READ_COUNT
             | EE_SCENARIO_EV_EVENT_ALLOC
             | EE_SCENARIO_EV_EVENT_NO_EFFECTS => {
-                let ev_ref = |h: i64| crate::scenario::elements::of_handle::<EeScenarioEvent>(h as usize);
+                // SAFETY: live event record from event host
+                let ev_ref = |h: i64| unsafe { crate::world::unit_arrays::mut_at::<EeScenarioEvent>(h as usize) };
                 match op {
                     EE_SCENARIO_EV_EVENT_EFFECTS => ev_ref(a[0]).mEffects as usize as i64,
                     EE_SCENARIO_EV_EVENT_NUM => ev_ref(a[0]).mNumEffects as i64,
@@ -1249,12 +1259,14 @@ impl EvHost for EeScenarioEvGame {
                         (t.effects.as_mut_ptr() as usize as i64, bytes)
                     });
                     let args = [a[0], ptr, bytes, 0];
-                    return crate::scenario::event_native::event(op, &args).unwrap_or(0);
+                    // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
+                    return unsafe { crate::scenario::event_native::event(op, &args) }.unwrap_or(0);
                 }
                 // the world's reads (world_views.rs), then the other statements (event_native.rs; an operation
                 // neither names answers 0, as EEEvent.cpp's host did)
                 crate::scenario::world_views::event(op, &a)
-                    .or_else(|| crate::scenario::event_native::event(op, &a))
+                    // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
+                    .or_else(|| unsafe { crate::scenario::event_native::event(op, &a) })
                     .unwrap_or(0)
             })
         }

@@ -9,7 +9,7 @@
 // `c_ulong` and `c_long` are 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use crate::world::view::{MapView, PlayerView, UnitView, WorldRead, WorldView, EE_WORLD_PLAYER_SLOTS};
+use crate::world::view::{MapView, PlayerView, UnitView, WorldView, EE_WORLD_PLAYER_SLOTS};
 
 /// The check's counts and digest.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -40,7 +40,7 @@ impl Fold {
 
 const NONE: u32 = 0xffff_ffff;
 
-fn unit(f: &mut Fold, u: &UnitView) {
+fn unit(f: &mut Fold, world: Option<&crate::World>, u: &UnitView) {
     f.word(u.id());
     let (x, y) = u.tile_xy();
     f.word(x as u32);
@@ -49,10 +49,17 @@ fn unit(f: &mut Fold, u: &UnitView) {
     f.flag(u.queued_for_delete());
     f.flag(u.node_freed());
     f.word(u32::from(u.kind()));
-    let tile = u.tile();
+    let tile = match world {
+        Some(sw) => u.tile_in(sw),
+        None => u.tile(),
+    };
     f.flag(tile.is_some());
     f.word(tile.map_or(0, |t| t.terrain_type() as u32));
-    f.word(u.player().map_or(NONE, |p| p.id()));
+    let owner = match world {
+        Some(sw) => u.player_in(sw),
+        None => u.player(),
+    };
+    f.word(owner.map_or(NONE, |p| p.id()));
     if !u.is_unit() {
         return;
     }
@@ -60,7 +67,11 @@ fn unit(f: &mut Fold, u: &UnitView) {
     f.word(u.hit_points() as u32);
     f.word(u.resource_amount() as u32);
     f.word(u32::from(u.hidden_flags()));
-    match u.class() {
+    let cls = match world {
+        Some(sw) => u.class_in(sw),
+        None => u.class(),
+    };
+    match cls {
         Some(c) => {
             f.word(c.category() as u32);
             f.word(c.unit_type() as u32);
@@ -77,7 +88,10 @@ fn unit(f: &mut Fold, u: &UnitView) {
         }
         None => f.word(NONE),
     }
-    let complex = u.complex_unit_handle();
+    let complex = match world {
+        Some(sw) => u.complex_unit_handle_in(sw),
+        None => u.complex_unit_handle(),
+    };
     f.word(if complex == 0 {
         0
     } else if complex == u.handle() {
@@ -97,26 +111,42 @@ fn unit(f: &mut Fold, u: &UnitView) {
     f.word(u32::from(u.experience()));
     f.word(u.formation_slot() as u32);
     f.word(u.power() as u32);
-    for v in u.location() {
+    let loc = match world {
+        Some(sw) => u.location_in(sw),
+        None => u.location(),
+    };
+    for v in loc {
         f.float(v);
     }
     f.word(u.command_type());
-    match u.goal() {
+    let g = match world {
+        Some(sw) => u.goal_in(sw),
+        None => u.goal(),
+    };
+    match g {
         Some((kind, id)) => {
             f.word(u32::from(kind));
             f.word(id);
         }
         None => f.word(NONE),
     }
-    f.word(u.active_goal().map_or(NONE, |(kind, _)| u32::from(kind)));
+    let ag = match world {
+        Some(sw) => u.active_goal_in(sw),
+        None => u.active_goal(),
+    };
+    f.word(ag.map_or(NONE, |(kind, _)| u32::from(kind)));
     let cargo = u.cargo_len();
     f.word(cargo as u32);
     for i in 0..cargo {
-        f.word(u.cargo(i).map_or(0, |c| c.id()));
+        let c = match world {
+            Some(sw) => u.cargo_in(sw, i),
+            None => u.cargo(i),
+        };
+        f.word(c.map_or(0, |c| c.id()));
     }
 }
 
-fn player(f: &mut Fold, p: &PlayerView) -> u32 {
+fn player(f: &mut Fold, world: Option<&crate::World>, p: &PlayerView) -> u32 {
     let pl = p.player();
     f.word(p.id());
     f.word(pl.rts.mNextUniqueID as u32);
@@ -143,15 +173,25 @@ fn player(f: &mut Fold, p: &PlayerView) -> u32 {
     f.word(pl.fields.mHeroLimit as u32);
     f.word(pl.fields.mNumHeroes as u32);
     let mut units = 0u32;
-    for u in p.units() {
-        unit(f, &u);
-        units += 1;
+    match world {
+        Some(sw) => {
+            for u in p.units_in(sw) {
+                unit(f, Some(sw), &u);
+                units += 1;
+            }
+        }
+        None => {
+            for u in p.units() {
+                unit(f, None, &u);
+                units += 1;
+            }
+        }
     }
     f.word(units);
     units
 }
 
-fn map(f: &mut Fold, m: &MapView) -> u32 {
+fn map(f: &mut Fold, world: Option<&crate::World>, m: &MapView) -> u32 {
     let size = m.size();
     let mp = m.as_map();
     f.word(size as u32);
@@ -178,9 +218,19 @@ fn map(f: &mut Fold, m: &MapView) -> u32 {
                 }
             }
             let mut count = 0u32;
-            for u in t.units() {
-                f.word(u.map_or(0, |u| u.id()));
-                count += 1;
+            match world {
+                Some(sw) => {
+                    for u in t.units_in(sw) {
+                        f.word(u.map_or(0, |u| u.id()));
+                        count += 1;
+                    }
+                }
+                None => {
+                    for u in t.units() {
+                        f.word(u.map_or(0, |u| u.id()));
+                        count += 1;
+                    }
+                }
             }
             f.word(count);
         }
@@ -188,27 +238,37 @@ fn map(f: &mut Fold, m: &MapView) -> u32 {
     tiles
 }
 
-/// The VWCK digest of the world `w`, through the views.
-pub fn digest(w: &WorldView) -> EeWorldViewDigest {
+fn digest_opt(world: Option<&crate::World>, w: &WorldView) -> EeWorldViewDigest {
     let mut f = Fold(0xcbf2_9ce4_8422_2325);
     let mut out = EeWorldViewDigest::default();
     f.word(w.num_players() as u32);
     f.word(w.current_player_index() as u32);
     for i in 0..EE_WORLD_PLAYER_SLOTS {
-        let p = w.player(i);
+        let p = match world {
+            Some(sw) => w.player_in(sw, i),
+            None => w.player(i),
+        };
         f.flag(p.is_some());
         if let Some(p) = p {
             out.players += 1;
-            out.units += player(&mut f, &p);
+            out.units += player(&mut f, world, &p);
         }
     }
-    let m = w.map();
+    let m = match world {
+        Some(sw) => MapView::from_world(sw),
+        None => w.map(),
+    };
     f.flag(m.is_some());
     if let Some(m) = m {
-        out.tiles = map(&mut f, &m);
+        out.tiles = map(&mut f, world, &m);
     }
     out.digest = f.0;
     out
+}
+
+/// The VWCK digest of the world `w`, through the views.
+pub fn digest(w: &WorldView) -> EeWorldViewDigest {
+    digest_opt(None, w)
 }
 
 /// The record's tag ("VWCK").
@@ -216,18 +276,13 @@ const EE_WORLD_VIEW_CHECK_TAG: u32 = 0x4b43_5756;
 
 /// TEST ONLY: the VWCK record of this tick (`ticks`: the physics' ticks done), a no-op unless the capture runs and
 /// keeps VWCK: the tick, the players', units' and tiles' counts, the digest's low and high words.
-///
-/// # Safety
-/// `world` is the live world (`&gWorld`); the caller holds it (the physics thread at its tick).
-pub fn ee_world_view_check(world: u64, ticks: u32) {
+pub fn ee_world_view_check(_world: u64, ticks: u32) {
     if !crate::app::capture_record::active() || !crate::app::capture_record::keeps(EE_WORLD_VIEW_CHECK_TAG) {
         return;
     }
-    // SAFETY: called on the simulation thread with live world handle
-    let d = {
-        let token = WorldRead::begin();
-        WorldView::of(&token, world).map_or_else(EeWorldViewDigest::default, |w| digest(&w))
-    };
+    let d = crate::world::game_hooks::with_world(|sim_world| {
+        WorldView::from_world(sim_world).map_or_else(EeWorldViewDigest::default, |w| digest_opt(Some(sim_world), &w))
+    });
     let mut rec = crate::app::capture_record::Record::new(EE_WORLD_VIEW_CHECK_TAG);
     for v in [ticks, d.players, d.units, d.tiles, d.digest as u32, (d.digest >> 32) as u32] {
         rec.u32(v);

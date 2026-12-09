@@ -205,7 +205,8 @@ pub struct AtcRef(pub *mut EeUnitsAtc);
 
 impl AtcRef {
     pub(crate) fn with<R>(self, f: impl FnOnce(&mut EeUnitsAtc) -> R) -> R {
-        f(crate::world::unit_arrays::mut_at(self.0 as usize))
+        // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+        f(unsafe { crate::world::unit_arrays::mut_at(self.0 as usize) })
     }
     fn slot_count(self) -> usize {
         self.with(|a| a.slots.len())

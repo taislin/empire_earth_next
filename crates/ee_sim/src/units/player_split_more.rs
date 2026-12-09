@@ -304,7 +304,8 @@ pub(crate) fn split(op: i32, io: &mut EeUnitsPlayerIo, f: Call) -> Option<i64> {
             }
             // the old groups (addresses as int64_t: 64-bit pointers)
             let old: Vec<i64> = if a[2] > 0 && a[1] != 0 {
-                crate::world::unit_arrays::slice_at(a[1] as usize, a[2] as usize).to_vec()
+                // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                unsafe { crate::world::unit_arrays::slice_at(a[1] as usize, a[2] as usize) }.to_vec()
             } else {
                 Vec::new()
             };

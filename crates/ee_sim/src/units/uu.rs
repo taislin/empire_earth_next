@@ -148,7 +148,8 @@ macro_rules! class_flag {
 
 impl UuClassView {
     fn fields(&self) -> &EeUnitsUnitClassFields {
-        crate::world::view::Record::<EeUnitsUnitClassFields>::at_offset(self.0 as usize, 0).get()
+        // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
+        unsafe { crate::world::view::Record::<EeUnitsUnitClassFields>::at_offset(self.0 as usize, 0) }.get()
     }
     class_field!(unit_type, mUnitType, u32);
     class_field!(category, mCategory, u32);
@@ -196,7 +197,8 @@ impl UuView {
         UuClassView(self.0.class_fields, self.0.class_obj)
     }
     fn rts(&self) -> &EeUnitsRtsUnitFields {
-        crate::world::view::Record::<EeUnitsRtsUnitFields>::at_offset(self.0.rts as usize, 0).get()
+        // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
+        unsafe { crate::world::view::Record::<EeUnitsRtsUnitFields>::at_offset(self.0.rts as usize, 0) }.get()
     }
     pub fn id(&self) -> u32 {
         self.rts().mUnitID as u32
@@ -211,7 +213,8 @@ impl UuView {
         self.rts().mIsValid
     }
     fn unit_fields(&self) -> &EeUnitsUnitFields {
-        crate::world::view::Record::<EeUnitsUnitFields>::at_offset(self.0.unit as usize, 0).get()
+        // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
+        unsafe { crate::world::view::Record::<EeUnitsUnitFields>::at_offset(self.0.unit as usize, 0) }.get()
     }
     pub fn hit_points(&self) -> i32 {
         self.unit_fields().mHitPoints as i32
@@ -227,7 +230,8 @@ impl UuView {
     }
     /// the complex unit's fields (the caller checked `has_complex`)
     fn cx(&self) -> &EeUnitsComplexUnitFields {
-        crate::world::view::Record::<EeUnitsComplexUnitFields>::at_offset(self.0.cx as usize, 0).get()
+        // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
+        unsafe { crate::world::view::Record::<EeUnitsComplexUnitFields>::at_offset(self.0.cx as usize, 0) }.get()
     }
     pub fn garrison_count(&self) -> i32 {
         if self.has_complex() {

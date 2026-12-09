@@ -486,14 +486,11 @@ pub mod game {
                     }
                     // the store of the kept handle (cu_view.rs)
                     EE_UNITS_CK_KEEP_CLOAK => {
-                        return crate::units::cu_view::ck_view(
-                            op,
-                            a,
-                            i64::from(CK_HANDLE.load(Ordering::Relaxed)),
-                            d,
-                            f,
-                        )
-                        .unwrap_or(0)
+                        // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
+                        return unsafe {
+                            crate::units::cu_view::ck_view(op, a, i64::from(CK_HANDLE.load(Ordering::Relaxed)), d, f)
+                        }
+                        .unwrap_or(0);
                     }
                     EE_UNITS_CK_DESTROY_EFFECT => {
                         CK_HANDLE.store(c as u32, Ordering::Relaxed);
@@ -519,7 +516,8 @@ pub mod game {
                     }
                     _ => {}
                 }
-                if let Some(v) = crate::units::cu_view::ck_view(op, a, c, d, f) {
+                // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
+                if let Some(v) = unsafe { crate::units::cu_view::ck_view(op, a, c, d, f) } {
                     return v;
                 }
                 if let Some(v) = crate::units::host_fwd::sight(op, a, 0, c, d, &mut [0.0; 3]) {

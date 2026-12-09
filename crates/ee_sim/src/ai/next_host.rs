@@ -62,8 +62,7 @@ fn player_op(me: CpHandle, op: i32, a: u64, v: &[i64]) -> i64 {
             player: 0,
             player_id: 0,
             fields: std::ptr::null_mut(),
-            town: std::ptr::null_mut(),
-            placement: std::ptr::null_mut(),
+            placement: None,
             capture: 0,
         }
     } else {

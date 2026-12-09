@@ -207,12 +207,12 @@ fn a_screen_set_holds_each_screen_once_and_the_civ_builder_as_one() {
     }
     let others = ALL_SCREENS.iter().filter(|&&s| set.contains(s)).count();
     assert_eq!(others, 5);
-    // every layer its own bit: 32 screens, the builder's four forms one layer
+    // every layer its own bit: 34 screens, the builder's four forms one layer
     let bits: BTreeSet<u64> = ALL_SCREENS.iter().map(|&s| ScreenSet::bit(s)).collect();
-    assert_eq!(bits.len(), 29);
+    assert_eq!(bits.len(), 31);
 }
 
-fn font_test_lock() -> std::sync::MutexGuard<'static, ()> {
+pub(super) fn font_test_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
     LOCK.get_or_init(|| std::sync::Mutex::new(())).lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -250,7 +250,7 @@ fn runtime_font_init_forgets_system_fonts_unconditionally() {
     use iced_core::{font::Weight, Font};
 
     let _guard = font_test_lock();
-    let host_fonts = theme::load_runtime_fonts_for_locale(None);
+    let host_fonts = theme::load_runtime_fonts_for_locale(None).expect("no CJK locale");
     assert!(host_fonts.is_empty(), "non-CJK runtime init must load zero host fallback faces");
     let faces = ee_iced::font_faces_excluding(&host_fonts);
     assert!(faces.iter().all(|(_, from_bytes)| *from_bytes), "runtime init must not keep host fonts: {faces:?}");
@@ -263,7 +263,7 @@ fn runtime_font_init_forgets_system_fonts_unconditionally() {
 #[test]
 fn cjk_host_fallback_fonts_are_explicitly_recorded_and_distinguishable_from_builtins() {
     let _guard = font_test_lock();
-    assert!(theme::load_runtime_fonts_for_locale(None).is_empty());
+    assert!(theme::load_runtime_fonts_for_locale(None).expect("no CJK locale").is_empty());
 
     let tmp_dir = std::env::temp_dir().join(format!("ee_cjk_host_font_test_{}", std::process::id()));
     let _ = std::fs::create_dir_all(&tmp_dir);
@@ -271,7 +271,8 @@ fn cjk_host_fallback_fonts_are_explicitly_recorded_and_distinguishable_from_buil
     std::fs::write(&font_path, ee_base::plat_ui::font::builtin_sans()[0]).expect("write temp font");
 
     let cfg = theme::ThemeConfig { cjk_fallback_fonts: vec!["host_cjk_sample.ttf".to_string()], ..Default::default() };
-    let tracked = theme::load_cjk_fallback_fonts(&tmp_dir, &cfg, Some(theme::CjkLocale::SimplifiedChinese), 1);
+    let tracked =
+        theme::load_cjk_fallback_fonts(&tmp_dir, &cfg, theme::CjkLocale::SimplifiedChinese).expect("the sample font");
     assert_eq!(tracked.len(), 1);
     assert!(tracked[0].path.ends_with("host_cjk_sample.ttf"), "unexpected path: {:?}", tracked[0].path);
     assert!(!tracked[0].families.is_empty());
@@ -344,6 +345,11 @@ fn the_hud_and_the_editors_pass_clicks_through() {
     }
     assert_eq!(ScreenId::CivSave.layer(), ScreenId::CivBuilder.layer());
     assert_ne!(ScreenId::LoadSave.layer(), ScreenId::ScenarioPicker.layer());
+    assert_ne!(ScreenId::InGameLoad.layer(), ScreenId::LoadSave.layer());
+    assert_eq!(ScreenId::from_form(FORM_IN_GAME_LOAD), Some(ScreenId::InGameLoad));
+    assert_eq!(ScreenId::InGameLoad.toolkit_form(), Some(FORM_IN_GAME_LOAD));
+    assert_eq!(ScreenId::from_form(FORM_MODAL_DIALOG), Some(ScreenId::ModalDialog));
+    assert_eq!(ScreenId::ModalDialog.toolkit_form(), Some(FORM_MODAL_DIALOG));
 }
 
 #[test]
@@ -446,9 +452,6 @@ fn probed_editor_state_reports_rendered_tab_and_trigger_sub_independently_of_too
         }
         fn active_tab_index(&mut self) -> usize {
             0
-        }
-        fn ui_hidden(&mut self) -> bool {
-            false
         }
     }
     impl editor_subscreens::EditorSubscreensHost for StubEditorHost {
@@ -560,7 +563,7 @@ fn render_time_font_audit_rejects_unknown_families_and_passes_real_screens() {
     type AuditR = FontAuditRenderer<iced_tiny_skia::Renderer>;
 
     let _guard = font_test_lock();
-    theme::load_runtime_fonts_for_locale(None);
+    theme::load_runtime_fonts_for_locale(None).expect("no CJK locale");
 
     let size = Size::new(1024.0, 768.0);
     let make_inner = || iced_tiny_skia::Renderer::new(theme::sans(iced_core::font::Weight::Normal), Pixels(14.0));
@@ -601,9 +604,6 @@ fn render_time_font_audit_rejects_unknown_families_and_passes_real_screens() {
         }
         fn active_tab_index(&mut self) -> usize {
             2
-        }
-        fn ui_hidden(&mut self) -> bool {
-            false
         }
     }
     impl editor_subscreens::EditorSubscreensHost for StubHost {
@@ -714,9 +714,6 @@ fn every_iced_screen_string_id_resolves_in_real_string_table() {
         }
         fn active_tab_index(&mut self) -> usize {
             self.active_tab
-        }
-        fn ui_hidden(&mut self) -> bool {
-            false
         }
     }
 
@@ -1250,6 +1247,7 @@ fn every_iced_screen_string_id_resolves_in_real_string_table() {
     let _ = settings::Texts::read(&mut host, true);
     let _ = save_game::Snapshot::read(&mut host);
     let _ = file_picker::Snapshot::read(&mut host, file_picker::FilePickerKind::LoadGame);
+    let _ = file_picker::Snapshot::read(&mut host, file_picker::FilePickerKind::InGameLoad);
     let _ = file_picker::Snapshot::read(&mut host, file_picker::FilePickerKind::Scenario);
     let _ = splash::Snapshot::read(&mut host);
 
@@ -1283,7 +1281,7 @@ fn every_iced_screen_string_id_resolves_in_real_string_table() {
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let iced_dir = manifest_dir.join("src/iced_ui");
     const NON_SCREEN_FILES: &[&str] =
-        &["mod.rs", "runtime.rs", "mailbox.rs", "theme.rs", "toolkit_text.rs", "golden.rs"];
+        &["mod.rs", "runtime.rs", "mailbox.rs", "theme.rs", "toolkit_text.rs", "ui_db.rs", "golden.rs"];
     let mut static_ids = BTreeSet::new();
     let mut screen_files = 0usize;
     let mut entries: Vec<_> = std::fs::read_dir(&iced_dir).expect("read src/iced_ui").filter_map(Result::ok).collect();
@@ -1354,7 +1352,7 @@ fn every_iced_screen_string_id_resolves_in_real_string_table() {
             }
         }
     }
-    assert_eq!(screen_files, 28, "expected all 28 screen modules (covering all 29 iced screens)");
+    assert_eq!(screen_files, 29, "expected all 29 screen modules (covering all 31 iced screens)");
     for &id in &static_ids {
         host.resolve(id);
     }
@@ -1503,6 +1501,7 @@ fn find_hardcoded_ui_literals(src: &str) -> Vec<(usize, String)> {
         start: usize,
         end: usize,
         read_str: &dyn Fn(usize) -> Option<(String, usize)>,
+        bound: &std::collections::HashMap<String, String>,
         out: &mut Vec<(usize, String)>,
     ) {
         let bytes = clean.as_bytes();
@@ -1541,6 +1540,17 @@ fn find_hardcoded_ui_literals(src: &str) -> Vec<(usize, String)> {
                 return;
             }
         }
+        // A name bound to a literal (`const SAVE: &str = "Save"`, `let caption = "Save"`, an array of them), passed
+        // as is, borrowed, indexed or converted (`SAVE`, `&caption`, `LABELS[i]`, `SAVE.into()`).
+        let name_start = i + usize::from(bytes[i] == b'&');
+        let name_end =
+            (name_start..end).find(|&k| !(bytes[k].is_ascii_alphanumeric() || bytes[k] == b'_')).unwrap_or(end);
+        if name_end > name_start {
+            if let Some(lit) = bound.get(&clean[name_start..name_end]) {
+                out.push((i, lit.clone()));
+                return;
+            }
+        }
         // `if <cond> { <branch> } else { <branch> }` — inspect each `{ ... }` branch.
         if rest.starts_with("if ") || rest.starts_with("if(") {
             let mut j = i;
@@ -1570,7 +1580,7 @@ fn find_hardcoded_ui_literals(src: &str) -> Vec<(usize, String)> {
                         j += 1;
                     }
                     let b_end = j.saturating_sub(1);
-                    collect_caption_literals(clean, b_start, b_end, read_str, out);
+                    collect_caption_literals(clean, b_start, b_end, read_str, bound, out);
                     continue;
                 }
                 j += 1;
@@ -1593,7 +1603,61 @@ fn find_hardcoded_ui_literals(src: &str) -> Vec<(usize, String)> {
         ("SkinnedCheckbox::new", 2),
         ("PaletteItem::new", 1),
         ("PaletteItem::new", 2),
+        ("placeholder", 0),
+        ("all_label", 0),
+        ("filter_placeholder", 0),
+        ("empty_label", 0),
+        ("SkinnedToggle::new", 2),
     ];
+
+    // Names bound to wordy literals: `const`/`static`/`let` with a string literal or an array of them.
+    let mut bound = std::collections::HashMap::new();
+    let mut k = 0;
+    while k < bytes.len() {
+        let kw = ["const ", "static ", "let mut ", "let "].into_iter().find(|kw| clean[k..].starts_with(kw));
+        if let Some(kw) = kw.filter(|_| k == 0 || !is_ident(bytes[k - 1])) {
+            let n0 = k + kw.len();
+            let n1 = (n0..bytes.len()).find(|&j| !is_ident(bytes[j])).unwrap_or(bytes.len());
+            // the binding's `=` on the same statement (a type may come first)
+            // (a `;` inside the type's brackets, `[&str; 3]`, does not end it)
+            let mut depth = 0i32;
+            let mut eq = None;
+            for j in n1..bytes.len() {
+                match bytes[j] {
+                    b'[' | b'(' | b'<' => depth += 1,
+                    b']' | b')' | b'>' => depth -= 1,
+                    b'=' if depth == 0 && bytes.get(j + 1) != Some(&b'=') => {
+                        eq = Some(j);
+                        break;
+                    }
+                    b';' | b'{' if depth == 0 => break,
+                    _ => {}
+                }
+            }
+            if let (true, Some(eq)) = (n1 > n0, eq) {
+                let v = skip_ws(eq + 1);
+                let mut lits = Vec::new();
+                if bytes.get(v) == Some(&b'"') {
+                    lits.extend(read_str(v).map(|(lit, _)| lit));
+                } else if bytes.get(v) == Some(&b'[') {
+                    let mut j = skip_ws(v + 1);
+                    while let Some((lit, next)) = read_str(j) {
+                        lits.push(lit);
+                        j = skip_ws(next);
+                        if bytes.get(j) == Some(&b',') {
+                            j = skip_ws(j + 1);
+                        }
+                    }
+                }
+                if let Some(lit) = lits.into_iter().find(|l| has_words(l)) {
+                    bound.insert(clean[n0..n1].to_string(), lit);
+                }
+            }
+            k = n1.max(k + 1);
+            continue;
+        }
+        k += 1;
+    }
 
     let mut findings = Vec::new();
     let mut i = 0;
@@ -1618,7 +1682,7 @@ fn find_hardcoded_ui_literals(src: &str) -> Vec<(usize, String)> {
                     if ok {
                         if let Some((arg_end, _)) = scan_arg(pos) {
                             let mut lits = Vec::new();
-                            collect_caption_literals(&clean, pos, arg_end, &read_str, &mut lits);
+                            collect_caption_literals(&clean, pos, arg_end, &read_str, &bound, &mut lits);
                             for (lit_pos, lit) in lits {
                                 if has_words(&lit) {
                                     let line_no = clean[..lit_pos].bytes().filter(|&b| b == b'\n').count() + 1;
@@ -1651,14 +1715,27 @@ fn all_iced_screen_sources_have_no_hardcoded_user_facing_literals() {
         let ok1 = text(">>");
         let ok2 = FlatButton::new(skin, "btn_save", label_var);
         let ok3 = text(format!("{}: {}", k, v));
+        const SAVE_CAPTION: &str = "Save Game";
+        const SORT_LABELS: [&str; 3] = ["Up", "Down", "Sort"];
+        let caption = "Load Game";
+        let h = SkinnedButton::new(skin, "btn_s", SAVE_CAPTION);
+        let i = text(SORT_LABELS[n]);
+        let j = text(&caption);
+        let k = text_input("Filter...", &q).placeholder(PLACEHOLDER_TEXT);
+        static PLACEHOLDER_TEXT: &str = "Type here";
+        let l = PaletteList::new(skin, "p", items).all_label(caption.into());
+        let m = SkinnedToggle::new(skin, "chk", "Reveal Map", on);
+        const ARROW: &str = ">>";
+        let ok4 = text(ARROW);
+        let ok5 = text(name);
     "#;
     let self_hits = find_hardcoded_ui_literals(sample_bad);
-    assert_eq!(self_hits.len(), 7, "scanner self-test expected 7 hits, got {self_hits:?}");
+    assert_eq!(self_hits.len(), 14, "scanner self-test expected 14 hits, got {self_hits:?}");
 
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let iced_dir = manifest_dir.join("src/iced_ui");
     const NON_SCREEN_FILES: &[&str] =
-        &["mod.rs", "runtime.rs", "mailbox.rs", "theme.rs", "toolkit_text.rs", "golden.rs"];
+        &["mod.rs", "runtime.rs", "mailbox.rs", "theme.rs", "toolkit_text.rs", "ui_db.rs", "golden.rs"];
 
     let mut files_to_scan: Vec<(String, std::path::PathBuf)> = Vec::new();
     // 1. Top-level iced_ui screen modules
@@ -1687,10 +1764,30 @@ fn all_iced_screen_sources_have_no_hardcoded_user_facing_literals() {
             files_to_scan.push((format!("{sub}/{name}"), path));
         }
     }
-    // 3. Shared editor widgets in crates/ee_iced/src/editor.rs
-    let ee_iced_editor = manifest_dir.join("../ee_iced/src/editor.rs");
-    assert!(ee_iced_editor.is_file(), "missing {}", ee_iced_editor.display());
-    files_to_scan.push(("ee_iced/src/editor.rs".to_string(), ee_iced_editor));
+    // 3. Every widget source of ee_iced (controls, hud_widgets, skin, editor, placed text, the overlay, ...)
+    let ee_iced_src = manifest_dir.join("../ee_iced/src");
+    let mut dirs = vec![ee_iced_src.clone()];
+    let mut widget_files = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).expect("read ee_iced/src").filter_map(Result::ok) {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs")
+                && !path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with("_tests.rs"))
+            {
+                widget_files.push(path);
+            }
+        }
+    }
+    widget_files.sort();
+    for name in ["controls.rs", "hud_widgets.rs", "skin.rs", "editor.rs"] {
+        assert!(widget_files.iter().any(|p| p.ends_with(name)), "ee_iced/src/{name} not scanned");
+    }
+    for path in widget_files {
+        let rel = path.strip_prefix(&ee_iced_src).expect("under ee_iced/src").to_string_lossy().replace('\\', "/");
+        files_to_scan.push((format!("ee_iced/src/{rel}"), path));
+    }
 
     let mut violations = Vec::new();
     for (label, path) in &files_to_scan {
@@ -1701,11 +1798,11 @@ fn all_iced_screen_sources_have_no_hardcoded_user_facing_literals() {
     }
 
     let scanned = files_to_scan.len();
-    assert!(scanned >= 38, "expected to scan >= 38 iced_ui + won/bridge/editor files, scanned {scanned}");
+    assert!(scanned >= 50, "expected to scan >= 50 iced_ui + won/bridge + ee_iced widget files, scanned {scanned}");
     assert!(
         violations.is_empty(),
         "found hardcoded user-facing literals in iced UI sources (route through string table IDs instead):\n{}",
         violations.join("\n")
     );
-    eprintln!("OK: audited {scanned} iced UI source files (screens + won/ + bridge/ + ee_iced/editor.rs) with 0 hardcoded user-facing literals");
+    eprintln!("OK: audited {scanned} iced UI source files (screens + won/ + bridge/ + ee_iced widgets) with 0 hardcoded user-facing literals");
 }

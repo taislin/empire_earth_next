@@ -26,9 +26,13 @@
 //! the allocator's user data, as a raw pointer: no Rust reference to it lives across a Lua call.
 #![allow(clippy::missing_safety_doc)] // each function's contract is its doc's "Safety:"
 
-use std::ffi::{c_char, c_void, CStr};
+use std::cell::{Ref, RefCell, RefMut};
+use std::collections::BTreeMap;
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::mem::MaybeUninit;
-use std::ptr;
+use std::ptr::{self, NonNull};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::ai::lua_api::*;
 
@@ -92,13 +96,20 @@ pub struct Config {
     pub open_context: *mut c_void,
 }
 
-/// One state. Reached through raw pointers only (the allocator's user data while Lua runs).
+/// Allocator accounting passed as Lua's `lua_Alloc` userdata (pinned in `Box<AllocState>`).
+struct AllocState {
+    bytes: AtomicUsize,
+    peak: AtomicUsize,
+    limit: usize,
+    failed: AtomicBool,
+}
+
+/// One state, owned by [`LuaHost`] via `Rc<RefCell<Host>>` and indexed by `NonNull<lua_State>`
+/// in the thread-local [`HOSTS`] table for Lua callbacks.
 struct Host {
     config: Config,
     l: *mut lua_State,
     rng: u64,
-    bytes: usize,
-    peak: usize,
     used: i64,
     over_budget: bool,
     personality: i32,
@@ -106,25 +117,39 @@ struct Host {
     /// the personality's module name, NUL-terminated (empty: none)
     module: Vec<u8>,
     status: Status,
-    error: Vec<u8>,
     no_file: bool,
     syntax: bool,
-    alloc_failed: bool,
+    active_job: Option<JobOwned>,
+    job_found: bool,
+    sort_scratch: Vec<i64>,
+}
+
+thread_local! {
+    static HOSTS: RefCell<BTreeMap<NonNull<lua_State>, Rc<RefCell<Host>>>> = const { RefCell::new(BTreeMap::new()) };
 }
 
 /// Owning handle to a sandboxed Lua 5.5 state (`EECPLuaState`).
 pub struct LuaHost {
-    raw: *mut Host,
+    host: Rc<RefCell<Host>>,
+    alloc: Box<AllocState>,
+    error: Vec<u8>,
 }
 
 impl Drop for LuaHost {
     fn drop(&mut self) {
-        // SAFETY: `self.raw` was allocated by `Box::into_raw` in `LuaHost::new` and is owned solely by `self`.
-        unsafe {
-            if !(*self.raw).l.is_null() {
-                lua_close((*self.raw).l);
+        let l = {
+            let mut h = self.host.borrow_mut();
+            std::mem::replace(&mut h.l, ptr::null_mut())
+        };
+        if let Some(nn) = NonNull::new(l) {
+            HOSTS.with(|m| {
+                m.borrow_mut().remove(&nn);
+            });
+            // SAFETY: `l` was created by `lua_newstate` in `LuaHost::new` and is closed once here,
+            // while `self.alloc` is still alive until after `drop` finishes.
+            unsafe {
+                lua_close(l);
             }
-            drop(Box::from_raw(self.raw));
         }
     }
 }
@@ -159,12 +184,38 @@ impl<'a> Job<'a> {
     }
 }
 
+struct JobOwned {
+    kind: JobKind,
+    text: CString,
+    source: Vec<u8>,
+    chunk: CString,
+    value: Option<Value>,
+    reset: bool,
+    optional: bool,
+}
+
+impl JobOwned {
+    fn from_job(j: &Job<'_>) -> Self {
+        Self {
+            kind: j.kind,
+            text: j.text.to_owned(),
+            source: j.source.to_vec(),
+            chunk: j.chunk.to_owned(),
+            value: j.value.cloned(),
+            reset: j.reset,
+            optional: j.optional,
+        }
+    }
+}
+
 const LOADED_KEY: &CStr = c"ee.ai.loaded"; // registry: module name -> its value (false while loading)
 
 /// Short-lived access to `l`'s `Host` (never held across a Lua call).
 fn with_host<R>(l: LuaCtx<'_>, f: impl FnOnce(&mut Host) -> R) -> R {
-    let h = l.alloc_userdata().cast::<Host>();
-    f(crate::world::unit_arrays::mut_at(h as usize))
+    let nn = NonNull::new(l.raw()).expect("live lua_State");
+    let host = HOSTS.with(|m| m.borrow().get(&nn).cloned()).expect("registered LuaHost");
+    let mut guard = host.borrow_mut();
+    f(&mut guard)
 }
 
 // ---- the tree -> Lua (inside a protected call: may raise a memory error)
@@ -547,27 +598,10 @@ fn lua_setmetatable_fn(ctx: LuaCtx<'_>) -> i32 {
     1
 }
 
-/// A key being sorted, in a Lua userdata (the C++'s `SortEntry`, the same size: the state allocates the same).
-#[derive(Clone, Copy)]
-struct SortEntry {
-    is_string: i32,
-    int: i64,
-    string: *const u8,
-    length: usize,
-    index: i64,
-}
-
-fn sort_order(a: &SortEntry, b: &SortEntry) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-    if a.is_string != b.is_string {
-        return if a.is_string == 0 { Ordering::Less } else { Ordering::Greater };
-    }
-    if a.is_string == 0 {
-        return a.int.cmp(&b.int);
-    }
-    let x = crate::world::unit_arrays::slice_at::<u8>(a.string as usize, a.length);
-    let y = crate::world::unit_arrays::slice_at::<u8>(b.string as usize, b.length);
-    x.cmp(y)
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum SortKey {
+    Int(i64),
+    Str(Vec<u8>),
 }
 
 /// Pushes an array of t's keys in the total order: integers ascending, then strings by bytes.
@@ -592,35 +626,36 @@ fn push_sorted_keys(l: LuaCtx<'_>, table: i32) {
         l.raw_seti(keys, n);
     }
     let count = n as usize;
-    // SAFETY: Lua allocates `count * size_of::<SortEntry>()` bytes of aligned userdata kept live on the stack.
-    unsafe {
-        let e = lua_newuserdatauv(l.raw(), count * std::mem::size_of::<SortEntry>(), 0).cast::<SortEntry>();
+    // Reserve the same userdata size the C++ SortEntry array (40 bytes/entry) allocated so Lua's
+    // allocator byte count and GC pacing stay identical to the C++ oracle.
+    // SAFETY: `l.raw()` is a live Lua state; the returned userdata stays on the Lua stack until `set_top(keys)`.
+    let _ = unsafe { lua_newuserdatauv(l.raw(), count * 40, 0) };
+    // Collect and sort in a scope that finishes before any raising Lua API call (`create_table`/`raw_seti`),
+    // storing only the sorted indices in `Host::sort_scratch` so `longjmp` cannot leak a Rust Vec.
+    {
+        let mut entries: Vec<(SortKey, i64)> = Vec::with_capacity(count);
         for i in 0..count {
-            l.raw_geti(keys, i as i64 + 1);
-            let is_string = l.type_of(-1) == LUA_TSTRING;
-            let (string, length) = if is_string {
-                let s = l.to_bytes(-1).unwrap_or(&[]);
-                (s.as_ptr(), s.len())
+            let idx = i as i64 + 1;
+            l.raw_geti(keys, idx);
+            let key = if l.type_of(-1) == LUA_TSTRING {
+                SortKey::Str(l.to_bytes(-1).unwrap_or(&[]).to_vec())
             } else {
-                (ptr::null(), 0)
+                SortKey::Int(l.to_integer(-1))
             };
-            e.add(i).write(SortEntry {
-                is_string: i32::from(is_string),
-                int: if is_string { 0 } else { l.to_integer(-1) },
-                string,
-                length,
-                index: i as i64 + 1,
-            });
             l.pop(1);
+            entries.push((key, idx));
         }
-        if count > 0 {
-            std::slice::from_raw_parts_mut(e, count).sort_by(sort_order);
-        }
-        l.create_table(n as i32, 0);
-        for i in 0..count {
-            l.raw_geti(keys, (*e.add(i)).index);
-            l.raw_seti(-2, i as i64 + 1);
-        }
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        with_host(l, |h| {
+            h.sort_scratch.clear();
+            h.sort_scratch.extend(entries.iter().map(|&(_, idx)| idx));
+        });
+    }
+    l.create_table(n as i32, 0);
+    for i in 0..count {
+        let idx = with_host(l, |h| h.sort_scratch[i]);
+        l.raw_geti(keys, idx);
+        l.raw_seti(-2, i as i64 + 1);
     }
     l.replace(keys); // the sorted array in the keys' place
     l.set_top(keys);
@@ -846,25 +881,27 @@ pub(crate) fn charge(l: LuaCtx<'_>, amount: i64) {
 }
 
 unsafe extern "C" fn lua_allocate(ud: *mut c_void, block: *mut c_void, old: usize, new: usize) -> *mut c_void {
-    let h = ud.cast::<Host>();
+    let a = &*ud.cast::<AllocState>();
     let old = if block.is_null() { 0 } else { old }; // then it is the object's type
+    let cur = a.bytes.load(Ordering::Relaxed);
     if new == 0 {
         libc::free(block);
-        (*h).bytes = (*h).bytes.wrapping_sub(old);
+        a.bytes.store(cur.wrapping_sub(old), Ordering::Relaxed);
         return ptr::null_mut();
     }
-    if new > old && (*h).bytes.wrapping_sub(old).wrapping_add(new) > (*h).config.memory_limit {
-        (*h).alloc_failed = true;
+    let next = cur.wrapping_sub(old).wrapping_add(new);
+    if new > old && next > a.limit {
+        a.failed.store(true, Ordering::Relaxed);
         return ptr::null_mut(); // Lua collects and tries once more, then raises "not enough memory"
     }
     let b = libc::realloc(block, new);
     if b.is_null() {
-        (*h).alloc_failed = true;
+        a.failed.store(true, Ordering::Relaxed);
         return ptr::null_mut();
     }
-    (*h).bytes = (*h).bytes.wrapping_sub(old).wrapping_add(new);
-    if (*h).bytes > (*h).peak {
-        (*h).peak = (*h).bytes;
+    a.bytes.store(next, Ordering::Relaxed);
+    if next > a.peak.load(Ordering::Relaxed) {
+        a.peak.store(next, Ordering::Relaxed);
     }
     b
 }
@@ -946,32 +983,47 @@ fn setup(l: LuaCtx<'_>) {
     with_host(l, |h| h.memory = mem_ref);
 }
 
+fn copy_job_text<'a>(ctx: LuaCtx<'_>, buf: &'a mut [u8; 256]) -> &'a CStr {
+    let n = with_host(ctx, |h| {
+        let bytes = h.active_job.as_ref().unwrap().text.as_bytes();
+        let n = bytes.len().min(buf.len() - 1);
+        buf[..n].copy_from_slice(&bytes[..n]);
+        buf[n] = 0;
+        n
+    });
+    CStr::from_bytes_with_nul(&buf[..=n]).unwrap_or(c"")
+}
+
 fn run_job(ctx: LuaCtx<'_>) -> i32 {
-    let j = ctx.to_userdata(1).cast::<Job<'_>>();
-    let job = *crate::world::view::Record::<Job<'_>>::at_offset(j as usize, 0).get();
+    let (kind, reset, optional) = with_host(ctx, |h| {
+        let j = h.active_job.as_ref().expect("active LuaHost job");
+        (j.kind, j.reset, j.optional)
+    });
     ctx.set_top(0);
-    match job.kind {
+    match kind {
         JobKind::Setup => {
             setup(ctx);
             0
         }
         JobKind::Require => {
-            if job.reset {
+            if reset {
                 ctx.new_table();
                 ctx.set_field(LUA_REGISTRYINDEX, LOADED_KEY);
             }
+            let mut name_buf = [0u8; 256];
+            let name = copy_job_text(ctx, &mut name_buf);
             ctx.push_cfunction(host_cb::<CB_REQUIRE>);
-            ctx.push_cstr(job.text);
+            ctx.push_cstr(name);
             ctx.call(1, 1);
             if !ctx.is_table(1) {
                 return ctx.error_cstr2(
                     c"personality '%s': the script returns a %s, not a table",
-                    job.text,
+                    name,
                     ctx.type_name(ctx.type_of(1)),
                 );
             }
             if ctx.get_field(1, c"step") != LUA_TFUNCTION {
-                return ctx.error_cstr(c"personality '%s': no step function", job.text);
+                return ctx.error_cstr(c"personality '%s': no step function", name);
             }
             ctx.pop(1);
             let old = with_host(ctx, |h| h.personality);
@@ -982,24 +1034,33 @@ fn run_job(ctx: LuaCtx<'_>) -> i32 {
         }
         JobKind::Entry => {
             let (personality, memory) = with_host(ctx, |h| (h.personality, h.memory));
+            let mut name_buf = [0u8; 256];
+            let name = copy_job_text(ctx, &mut name_buf);
             ctx.raw_geti(LUA_REGISTRYINDEX, personality as i64);
-            if ctx.get_field(1, job.text) != LUA_TFUNCTION {
-                if job.optional {
+            if ctx.get_field(1, name) != LUA_TFUNCTION {
+                if optional {
                     return 0;
                 }
-                return ctx.error_cstr(c"the personality has no %s function", job.text);
+                return ctx.error_cstr(c"the personality has no %s function", name);
             }
-            crate::world::unit_arrays::mut_at::<Job>(j as usize).found = true;
-            match job.value {
-                None => ctx.push_nil(),
-                Some(v) => push_value(ctx, v, 0),
+            with_host(ctx, |h| h.job_found = true);
+            let has_value = with_host(ctx, |h| h.active_job.as_ref().unwrap().value.is_some());
+            if !has_value {
+                ctx.push_nil();
+            } else {
+                let v = with_host(ctx, |h| h.active_job.as_mut().unwrap().value.take().unwrap());
+                push_value(ctx, &v, 0);
+                drop(v);
             }
             ctx.raw_geti(LUA_REGISTRYINDEX, memory as i64);
             ctx.call(2, 1);
             1
         }
         JobKind::Run => {
-            let status = ctx.load_buffer_text(job.source, job.chunk);
+            let status = with_host(ctx, |h| {
+                let j = h.active_job.as_ref().unwrap();
+                ctx.load_buffer_text(&j.source, &j.chunk)
+            });
             if status != LUA_OK {
                 with_host(ctx, |h| h.syntax = status == LUA_ERRSYNTAX);
                 ctx.error();
@@ -1008,7 +1069,9 @@ fn run_job(ctx: LuaCtx<'_>) -> i32 {
             1
         }
         JobKind::Restore => {
-            push_value(ctx, job.value.expect("restore value"), 0);
+            let v = with_host(ctx, |h| h.active_job.as_mut().unwrap().value.take().expect("restore value"));
+            push_value(ctx, &v, 0);
+            drop(v);
             let old = with_host(ctx, |h| h.memory);
             ctx.unref_registry(old);
             let new = ctx.ref_registry();
@@ -1046,42 +1109,56 @@ impl LuaHost {
     /// Makes a state (`EECPLuaState::EECPLuaState`): check [`is_open`].
     pub fn new(config: Config) -> LuaHost {
         let rng = config.seed;
-        let raw = Box::into_raw(Box::new(Host {
+        let limit = config.memory_limit;
+        let host_rc = Rc::new(RefCell::new(Host {
             config,
             l: ptr::null_mut(),
             rng,
-            bytes: 0,
-            peak: 0,
             used: 0,
             over_budget: false,
             personality: LUA_NOREF,
             memory: LUA_NOREF,
             module: Vec::new(),
             status: Status::Ok,
-            error: Vec::new(),
             no_file: false,
             syntax: false,
-            alloc_failed: false,
+            active_job: None,
+            job_found: false,
+            sort_scratch: Vec::new(),
         }));
-        let mut host = LuaHost { raw };
-        // SAFETY: `raw` is heap-allocated and pinned for the lifetime of `host`; Lua receives `raw` as allocator ud.
+        let alloc = Box::new(AllocState {
+            bytes: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
+            limit,
+            failed: AtomicBool::new(false),
+        });
+        let mut host = LuaHost { host: host_rc, alloc, error: Vec::new() };
+        let alloc_ptr = ptr::from_ref(host.alloc.as_ref()).cast_mut().cast();
+        // SAFETY: `host.alloc` is heap-allocated and outlives the Lua state; Lua receives it as allocator ud.
+        let l = unsafe { lua_newstate(lua_allocate, alloc_ptr, HASH_SEED) };
+        let Some(nn) = NonNull::new(l) else {
+            host.fail(Status::NoState, b"lua_newstate failed (memory limit too small?)".to_vec());
+            return host;
+        };
+        host.host.borrow_mut().l = l;
+        HOSTS.with(|m| {
+            m.borrow_mut().insert(nn, Rc::clone(&host.host));
+        });
+        // SAFETY: `l` is a live Lua state created above.
         unsafe {
-            (*host.raw).l = lua_newstate(lua_allocate, host.raw.cast(), HASH_SEED);
-            if (*host.raw).l.is_null() {
-                host.fail(Status::NoState, b"lua_newstate failed (memory limit too small?)".to_vec());
-                return host;
-            }
-            lua_atpanic((*host.raw).l, host_cb::<CB_PANIC>);
+            lua_atpanic(l, host_cb::<CB_PANIC>);
         }
         let mut j = Job::new(JobKind::Setup);
         if !host.call(&mut j, None, b"setup") {
-            // SAFETY: `host.raw` is owned by `host` and no Lua call is active.
-            let e = unsafe {
-                let e = std::mem::take(&mut (*host.raw).error);
-                lua_close((*host.raw).l);
-                (*host.raw).l = ptr::null_mut();
-                e
-            };
+            let e = std::mem::take(&mut host.error);
+            host.host.borrow_mut().l = ptr::null_mut();
+            HOSTS.with(|m| {
+                m.borrow_mut().remove(&nn);
+            });
+            // SAFETY: `l` is owned by `host`, removed from `HOSTS`, and no Lua call is active.
+            unsafe {
+                lua_close(l);
+            }
             host.fail(Status::NoState, e);
         }
         host
@@ -1089,20 +1166,19 @@ impl LuaHost {
 
     /// Shared access to the inner `Host` while no Lua call is active.
     #[inline(always)]
-    fn host(&self) -> &Host {
-        crate::world::view::Record::<Host>::at_offset(self.raw as usize, 0).get()
+    fn host(&self) -> Ref<'_, Host> {
+        self.host.borrow()
     }
 
     /// Exclusive access to the inner `Host` while no Lua call is active (never held across a Lua API call).
     #[inline(always)]
-    fn host_mut(&mut self) -> &mut Host {
-        crate::world::unit_arrays::mut_at(self.raw as usize)
+    fn host_mut(&mut self) -> RefMut<'_, Host> {
+        self.host.borrow_mut()
     }
 
     fn fail(&mut self, status: Status, error: Vec<u8>) -> bool {
-        let h = self.host_mut();
-        h.status = status;
-        h.error = error;
+        self.host.borrow_mut().status = status;
+        self.error = error;
         false
     }
 
@@ -1112,35 +1188,39 @@ impl LuaHost {
 
     /// Runs a job in lua_pcall with the budget; with `result`, converts the job's result into it.
     fn call(&mut self, job: &mut Job<'_>, result: Option<&mut Value>, what: &[u8]) -> bool {
+        self.error.clear();
         let ctx = {
-            let h = self.host_mut();
+            let mut h = self.host_mut();
             h.status = Status::Ok;
-            h.error.clear();
-            LuaCtx::from_raw(h.l)
-        };
-        let base = ctx.get_top();
-        ctx.push_cfunction(host_cb::<CB_MESSAGE>);
-        ctx.push_cfunction(host_cb::<CB_RUN_JOB>);
-        ctx.push_lightuserdata(std::ptr::from_mut(job).cast());
-        {
-            let h = self.host_mut();
+            h.active_job = Some(JobOwned::from_job(job));
+            h.job_found = false;
             h.used = 0;
             h.over_budget = false;
             h.no_file = false;
             h.syntax = false;
-            h.alloc_failed = false;
-        }
+            LuaCtx::from_raw(h.l)
+        };
+        self.alloc.failed.store(false, Ordering::Relaxed);
+        let base = ctx.get_top();
+        ctx.push_cfunction(host_cb::<CB_MESSAGE>);
+        ctx.push_cfunction(host_cb::<CB_RUN_JOB>);
         ctx.set_hook(Some(lua_hook), LUA_MASKCOUNT, HOOK_STEP as i32);
-        let status = ctx.pcall(1, 1, base + 1);
+        let status = ctx.pcall(0, 1, base + 1);
         ctx.set_hook(None, 0, 0);
+        {
+            let mut h = self.host_mut();
+            job.found = h.job_found;
+            h.active_job = None;
+        }
         let mut ok = true;
         if status != LUA_OK {
             let msg = ctx.to_cstr(-1).map_or(&b"error"[..], CStr::to_bytes);
             let message = joined(what, msg);
             // a memory error re-raised by require arrives as a runtime error with Lua's memory message
+            let alloc_failed = self.alloc.failed.load(Ordering::Relaxed);
             let s = {
                 let h = self.host();
-                let memory = status == LUA_ERRMEM || (h.alloc_failed && contains(&message, b"not enough memory"));
+                let memory = status == LUA_ERRMEM || (alloc_failed && contains(&message, b"not enough memory"));
                 if h.over_budget {
                     Status::Budget
                 } else if memory {
@@ -1172,16 +1252,16 @@ impl LuaHost {
         self.host().status
     }
     pub fn error(&self) -> &[u8] {
-        &self.host().error
+        &self.error
     }
     pub fn used(&self) -> i64 {
         self.host().used
     }
     pub fn memory_used(&self) -> usize {
-        self.host().bytes
+        self.alloc.bytes.load(Ordering::Relaxed)
     }
     pub fn memory_peak(&self) -> usize {
-        self.host().peak
+        self.alloc.peak.load(Ordering::Relaxed)
     }
     pub fn rng_state(&self) -> u64 {
         self.host().rng
@@ -1197,9 +1277,10 @@ impl LuaHost {
             return self.no_state();
         }
         let text = {
-            let h = self.host_mut();
+            let mut h = self.host_mut();
             if reload {
                 if h.module.is_empty() {
+                    drop(h);
                     return self.fail(Status::NotLoaded, b"no personality loaded".to_vec());
                 }
             } else {
@@ -1230,7 +1311,7 @@ impl LuaHost {
             return self.no_state();
         }
         let (personality, mut what, saved, check_mem) = {
-            let h = self.host_mut();
+            let mut h = self.host_mut();
             let p = h.personality;
             let what = module_bytes(&h.module).to_vec();
             let saved = h.config.budget;
@@ -1287,10 +1368,10 @@ impl LuaHost {
             self.no_state();
             return None;
         }
+        self.error.clear();
         let memory = {
-            let h = self.host_mut();
+            let mut h = self.host_mut();
             h.status = Status::Ok;
-            h.error.clear();
             h.memory
         };
         let ctx = self.ctx();
@@ -1316,9 +1397,8 @@ impl LuaHost {
             let ok = c.check(-1);
             ctx.set_top(base);
             if ok {
-                let h = self.host_mut();
-                h.status = Status::Ok;
-                h.error.clear();
+                self.error.clear();
+                self.host_mut().status = Status::Ok;
                 return true;
             }
         }
@@ -1666,7 +1746,6 @@ mod tests {
         assert_eq!(std::mem::size_of::<luaL_Buffer>(), 4 * 8 + 1024);
         assert_eq!(LUA_MASKCOUNT, 8);
         assert_eq!((LUA_NOREF, LUA_REFNIL), (-2, -1));
-        assert_eq!(std::mem::size_of::<SortEntry>(), 40);
         assert_eq!(std::mem::size_of::<lua_Integer>(), 8);
     }
 }

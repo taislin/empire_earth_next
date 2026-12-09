@@ -48,7 +48,7 @@ fn waypoint_count(unit: u64) -> usize {
 /// # Safety
 /// As the host's: `a` the goal's live complex unit, `b` its target, `io` the operation's values (`text` the four
 /// tiles of the unload tiles' statements).
-pub(crate) fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> Option<i64> {
+pub(crate) unsafe fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> Option<i64> {
     {
         use crate::world::unit_arrays::{mut_at, ref_at};
         Some(match op {
@@ -99,7 +99,8 @@ pub(crate) fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> Optio
             crate::units::rust_goal::EE_UNITS_GOAL_HOST_CAN_CAST_AT => i64::from(
                 (crate::host::game().ee_gamecpp_calamity_class_can_cast)(
                     [a, b, 0],
-                    ref_at::<[f32; 3]>(io.i[7] as usize),
+                    // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                    unsafe { ref_at::<[f32; 3]>(io.i[7] as usize) },
                     [io.i[0] as u32, io.i[1] as u32],
                     true,
                 ) == 0,
@@ -129,16 +130,20 @@ pub(crate) fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> Optio
             }
             crate::units::goal_split::EE_UNITS_GOAL_HOST_X_SCALED_COST => {
                 let player = rec::unit_player_handle(a);
-                let cost = (crate::host::game().ee_gamecpp_tech_obj_cost)(p(b), io.i[0] as u32 as i32, 0x20, 1.0);
+                let node = crate::tech::tree_objects::from_handle(b as i64).expect("a live tech node");
+                let cost = (crate::host::game().ee_gamecpp_tech_obj_cost)(node, io.i[0] as u32 as i32, 0x20, 1.0);
                 crate::units::host_fwd::with_player(player, |pl| {
                     pl.computer.as_deref().map_or(cost, |cp| cp.fields.scale_cost(cost))
                 })
                 .unwrap_or(cost) as i64
             }
             crate::units::goal_split::EE_UNITS_GOAL_HOST_X_CP_ACTIVE_GROUP => {
-                ref_at::<crate::units::player_objects::EeUnitsPlayerObjects>(
-                    crate::units::player_objects::objects_of(a) as usize,
-                )
+                // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                unsafe {
+                    ref_at::<crate::units::player_objects::EeUnitsPlayerObjects>(
+                        crate::units::player_objects::objects_of(a) as usize,
+                    )
+                }
                 .mActiveGroup
                 .raw() as i64
             }
@@ -154,8 +159,9 @@ pub(crate) fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> Optio
                 crate::units::host_fwd::preload_post(
                     0x409,
                     rec::unit_player_handle(a),
-                    ref_at::<crate::world::unit_class_fields::EeUnitsUnitClassFields>(rec::class(a) as usize).mUnitType
-                        as i32,
+                    // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                    unsafe { ref_at::<crate::world::unit_class_fields::EeUnitsUnitClassFields>(rec::class(a) as usize) }
+                        .mUnitType as i32,
                 );
                 0
             }
@@ -211,7 +217,8 @@ pub(crate) fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> Optio
             }
             // `FindUnloadTiles(unit, &tiles[0], &tiles[1], &tiles[2], &tiles[3])` (the tiles at `text`)
             EE_UNITS_GOAL_HOST_X_TRANSPORT_UNLOAD_TILES | EE_UNITS_GOAL_HOST_X_AIRPLANE_UNLOAD_TILES => {
-                let t = mut_at::<[[i32; 2]; 4]>(io.text as usize);
+                // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+                let t = unsafe { mut_at::<[[i32; 2]; 4]>(io.text as usize) };
                 let [dest, ref mut out_unload, ref mut out_first, ref mut out_tile] = *t;
                 crate::units::ucn_noted::ee_units_ucn_unload_tiles(
                     class_of(a),
@@ -233,12 +240,17 @@ pub(crate) fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> Optio
             }
             goal_split::EE_UNITS_GOAL_HOST_X_FIND_PLAIN => game_hooks::world_unit(a as u32 as u32) as i64,
             goal_split::EE_UNITS_GOAL_HOST_X_CALAMITY_TARGET_KIND => {
-                let class_enum = ref_at::<EeCalamityClassFields>(a as usize).mClassEnum as i32;
+                // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                let class_enum = unsafe { ref_at::<EeCalamityClassFields>(a as usize) }.mClassEnum as i32;
                 crate::tech::calamity_class::ee_calamity_class_target_kind(class_enum) as i32 as i64
             }
-            goal_split::EE_UNITS_GOAL_HOST_X_CALAMITY_COST => ref_at::<EeCalamityClassFields>(a as usize).mCost as i64,
+            // SAFETY: a live record (host contract, unverified: census-laundering.md)
+            goal_split::EE_UNITS_GOAL_HOST_X_CALAMITY_COST => {
+                unsafe { ref_at::<EeCalamityClassFields>(a as usize) }.mCost as i64
+            }
             goal_split::EE_UNITS_GOAL_HOST_X_CALAMITY_RANGE => {
-                ref_at::<EeCalamityClassFields>(a as usize).mRange as i64
+                // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                unsafe { ref_at::<EeCalamityClassFields>(a as usize) }.mRange as i64
             }
             goal_split::EE_UNITS_GOAL_HOST_X_IN_CONTACT_RANGE => {
                 i64::from(crate::combat::cg_query::cgq_in_contact_range(a, b, io.f[0]))
@@ -274,7 +286,8 @@ pub(crate) fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> Optio
             }
             // `FindUnloadNear(unit, unit->GetCargo(0), &tiles[0], &tiles[1], &tiles[2])` (the tiles at `text`)
             goal_split::EE_UNITS_GOAL_HOST_X_CAN_UNLOAD_NEAR => {
-                let t = ref_at::<[[i32; 2]; 3]>(io.text as usize);
+                // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                let t = unsafe { ref_at::<[[i32; 2]; 3]>(io.text as usize) };
                 let cargo = rec::with_unit(a, |u| u.complex.mCargo[0]).map_or(0, rec::unit_handle);
                 let ok = crate::units::ucn_noted::ee_units_ucn_can_unload_near(class_of(a), a, cargo, t[0], t[1], t[2]);
                 i64::from(ok)
@@ -322,8 +335,11 @@ pub(crate) fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> Optio
             }
             goal_split::EE_UNITS_GOAL_HOST_X_LOAD_CLASS_MEDIA => {
                 let w = crate::units::player_rest::EE_UNITS_PLAYER_REST_MEDIA_CHECK;
-                let kind = ref_at::<crate::world::unit_class_fields::EeUnitsUnitClassFields>(rec::class(b) as usize)
-                    .mUnitType as u64;
+                // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                let kind = unsafe {
+                    ref_at::<crate::world::unit_class_fields::EeUnitsUnitClassFields>(rec::class(b) as usize)
+                }
+                .mUnitType as u64;
                 crate::units::player_rest::game::ee_units_player_rest(p(cu_fwd_view::owner(a)), w, kind, 0, 0);
                 0
             }
@@ -337,8 +353,11 @@ pub(crate) fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> Optio
                 crate::units::player_body::game::ee_units_player_body(p(cu_fwd_view::owner(a)), w, a, 0, 0, 0.0)
             }
             rust_goal::EE_UNITS_GOAL_HOST_CAN_PRODUCE => {
-                let tech = ref_at::<crate::world::unit_class_fields::EeUnitsUnitClassFields>(rec::class(b) as usize)
-                    .mTechnology;
+                // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                let tech = unsafe {
+                    ref_at::<crate::world::unit_class_fields::EeUnitsUnitClassFields>(rec::class(b) as usize)
+                }
+                .mTechnology;
                 let owner = p(cu_fwd_view::owner(a));
                 let ok =
                     crate::units::player_kind::ee_units_player_can_produce(owner, tech, 0x20, 1, true, 3, null_mut());
@@ -395,9 +414,12 @@ pub(crate) fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> Optio
             }
             // `EEReplaceUnit(a, a->mPlayer->mPlayerID, class b)`
             goal_split::EE_UNITS_GOAL_HOST_X_REPLACE_UNIT => {
-                let id = ref_at::<crate::world::player_fields::EeUnitsRtsPlayerFields>(
-                    crate::world::player_fields::rts_of(cu_fwd_view::owner(a)) as usize,
-                )
+                // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                let id = unsafe {
+                    ref_at::<crate::world::player_fields::EeUnitsRtsPlayerFields>(crate::world::player_fields::rts_of(
+                        cu_fwd_view::owner(a),
+                    ) as usize)
+                }
                 .mPlayerID as i64;
                 crate::units::uu_body::game::ee_units_ub_body(
                     crate::units::uu_body::EE_UNITS_UB_DO_REPLACE_UNIT,
@@ -460,8 +482,11 @@ pub(crate) fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> Optio
             }
             gm::EE_UNITS_GOAL_HOST_X_RESOURCE_OF_KIND => {
                 let units = GOAL_UNITS.with_borrow(Vec::clone);
-                let category = ref_at::<crate::world::unit_class_fields::EeUnitsUnitClassFields>(rec::class(a) as usize)
-                    .mCategory as u32;
+                // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                let category = unsafe {
+                    ref_at::<crate::world::unit_class_fields::EeUnitsUnitClassFields>(rec::class(a) as usize)
+                }
+                .mCategory as u32;
                 let (wanted, range, kind, farms) =
                     (io.i[3] as u64, io.i[0] as i32 as i32, io.i[1] as u32, io.i[2] != 0);
                 with_units_vector(&units, |v| {
@@ -491,10 +516,14 @@ pub(crate) fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> Optio
             gm::EE_UNITS_GOAL_HOST_X_TILE_Y => GOAL_TILES.with_borrow(|t| t[io.i[0] as usize][1]) as i64,
             goal_split::EE_UNITS_GOAL_HOST_X_FIND_RENDEZVOUS => {
                 let units = GOAL_COMPLEXES.with_borrow(Vec::clone);
-                let [ref mut out_transport, ref mut out_unit] = *mut_at::<[[i32; 2]; 2]>(io.text as usize);
+                // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+                let [ref mut out_transport, ref mut out_unit] = *unsafe { mut_at::<[[i32; 2]; 2]>(io.text as usize) };
                 let class = class_of(a);
-                let cat = ref_at::<crate::world::unit_class_fields::EeUnitsUnitClassFields>(rec::class(a) as usize)
-                    .mCategory as u32;
+                // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                let cat = unsafe {
+                    ref_at::<crate::world::unit_class_fields::EeUnitsUnitClassFields>(rec::class(a) as usize)
+                }
+                .mCategory as u32;
                 let class = if kinds::class_kinds_of(cat) & kinds::EE_CLASS_KIND_TRANSPORT != 0 { class } else { 0 };
                 crate::units::ucn_noted::ee_units_ucn_rendezvous_tiles(class, &units, a, out_transport, out_unit);
                 0
@@ -520,16 +549,20 @@ pub(crate) fn goal_fwd(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> Optio
             }
             // area `a`'s `GetHullBounds()`' sides (its record is its first base); `GetContinentAt(a)` as an area
             goal_split::EE_UNITS_GOAL_HOST_X_AREA_TOP => {
-                ref_at::<crate::astar::area::EeAStarAreaRecord>(a as usize).hull_bounds.top as i64
+                // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                unsafe { ref_at::<crate::astar::area::EeAStarAreaRecord>(a as usize) }.hull_bounds.top as i64
             }
             goal_split::EE_UNITS_GOAL_HOST_X_AREA_BOTTOM => {
-                ref_at::<crate::astar::area::EeAStarAreaRecord>(a as usize).hull_bounds.bottom as i64
+                // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                unsafe { ref_at::<crate::astar::area::EeAStarAreaRecord>(a as usize) }.hull_bounds.bottom as i64
             }
             goal_split::EE_UNITS_GOAL_HOST_X_AREA_LEFT => {
-                ref_at::<crate::astar::area::EeAStarAreaRecord>(a as usize).hull_bounds.left as i64
+                // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                unsafe { ref_at::<crate::astar::area::EeAStarAreaRecord>(a as usize) }.hull_bounds.left as i64
             }
             goal_split::EE_UNITS_GOAL_HOST_X_AREA_RIGHT => {
-                ref_at::<crate::astar::area::EeAStarAreaRecord>(a as usize).hull_bounds.right as i64
+                // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                unsafe { ref_at::<crate::astar::area::EeAStarAreaRecord>(a as usize) }.hull_bounds.right as i64
             }
             goal_split::EE_UNITS_GOAL_HOST_X_CONTINENT_AT => crate::units::host_fwd::cm().unit_continent_at(a) as i64,
             goal_split::EE_UNITS_GOAL_HOST_X_TILE_VISIBLE => {

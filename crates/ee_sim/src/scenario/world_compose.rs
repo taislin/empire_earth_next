@@ -863,10 +863,13 @@ pub fn compose(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: [i64; 6]) 
             w(EE_SCENARIO_WX_TILES_CLEAR, &[]);
             let base = a[0] as usize;
             for i in 0..a[1].max(0) as usize {
-                let [x, y] = *crate::world::view::Record::<[i32; 2]>::at_offset(
-                    base,
-                    (i * std::mem::size_of::<[i32; 2]>()) as u64,
-                )
+                // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
+                let [x, y] = *unsafe {
+                    crate::world::view::Record::<[i32; 2]>::at_offset(
+                        base,
+                        (i * std::mem::size_of::<[i32; 2]>()) as u64,
+                    )
+                }
                 .get();
                 w(EE_SCENARIO_WX_TILES_PUSH, &[x as i64, y as i64]);
             }

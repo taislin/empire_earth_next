@@ -19,86 +19,90 @@ struct World {
     cinematic: bool,
 }
 
-impl World {
-    fn run<R>(&mut self, f: impl FnOnce(&mut TrX) -> R) -> R {
-        let me = self as *mut World;
-        let mut x = |op: u32, t: i64, i: i64, v: i64| -> i64 {
-            // SAFETY: the test's own world, alive through the call
-            let w = unsafe { &mut *me };
-            w.ops.push(op);
-            let ti = (t - 1) as usize;
-            if op >= EE_SCENARIO_TR_NAME_EMPTY {
-                return match op {
-                    EE_SCENARIO_TR_NAME_EMPTY => {
-                        w.t[ti].name.clear();
-                        0
-                    }
-                    EE_SCENARIO_TR_TEXT_EMPTY => {
-                        w.t[ti].text.clear();
-                        0
-                    }
-                    EE_SCENARIO_TR_COPY_NAME => {
-                        w.t[ti].name = w.t[(i - 1) as usize].name.clone();
-                        0
-                    }
-                    EE_SCENARIO_TR_COPY_TEXT => {
-                        w.t[ti].text = w.t[(i - 1) as usize].text.clone();
-                        0
-                    }
-                    EE_SCENARIO_TR_FIELDS => &mut w.t[ti].f as *mut _ as usize as i64,
-                    EE_SCENARIO_TR_ADD_TIMED => {
-                        let c = w.t[ti].f.mIsInCinematic;
-                        w.timed.push((i, v, c));
-                        0
-                    }
-                    EE_SCENARIO_TR_WORLD_CINEMATIC => w.cinematic as i64,
-                    _ => panic!("op {op}"),
-                };
-            }
-            let k = (op >= EE_SCENARIO_TR_EFFECTS) as usize;
-            let n = op - if k == 1 { EE_SCENARIO_TR_EFFECTS } else { EE_SCENARIO_TR_CONDITIONS };
-            let tr = &mut w.t[ti];
-            let l = &mut tr.lists[k];
-            let iu = i as usize;
-            match n {
-                EE_SCENARIO_TR_COUNT => l.len() as i64,
-                EE_SCENARIO_TR_PUSH_NEW => {
-                    l.push([0, 0, 0]);
+impl TrHost for World {
+    fn op(&mut self, op: u32, t: i64, i: i64, v: i64) -> i64 {
+        self.ops.push(op);
+        let ti = (t - 1) as usize;
+        if op >= EE_SCENARIO_TR_NAME_EMPTY {
+            return match op {
+                EE_SCENARIO_TR_NAME_EMPTY => {
+                    self.t[ti].name.clear();
                     0
                 }
-                EE_SCENARIO_TR_BACK_EXISTS => 1,
-                EE_SCENARIO_TR_DELETE_BACK | EE_SCENARIO_TR_DELETE_AT => {
-                    tr.deleted += 1;
+                EE_SCENARIO_TR_TEXT_EMPTY => {
+                    self.t[ti].text.clear();
                     0
                 }
-                EE_SCENARIO_TR_POP => {
-                    l.pop();
+                EE_SCENARIO_TR_COPY_NAME => {
+                    self.t[ti].name = self.t[(i - 1) as usize].name.clone();
                     0
                 }
-                EE_SCENARIO_TR_ERASE => {
-                    l.remove(iu);
+                EE_SCENARIO_TR_COPY_TEXT => {
+                    self.t[ti].text = self.t[(i - 1) as usize].text.clone();
                     0
                 }
-                EE_SCENARIO_TR_SET_FIRST => {
-                    l[iu][0] = if k == 0 { (v != 0) as i64 } else { v };
+                EE_SCENARIO_TR_ADD_TIMED => {
+                    let c = self.t[ti].f.mIsInCinematic;
+                    self.timed.push((i, v, c));
                     0
                 }
-                EE_SCENARIO_TR_SET_SECOND => {
-                    l[iu][1] = v;
-                    0
-                }
-                EE_SCENARIO_TR_SET_OPERATOR => {
-                    l[iu][2] = v;
-                    0
-                }
-                EE_SCENARIO_TR_FIRST => l[iu][0],
-                EE_SCENARIO_TR_SECOND => l[iu][1],
-                EE_SCENARIO_TR_OPERATOR => l[iu][2],
-                EE_SCENARIO_TR_AT => 1000 * (k as i64 + 1) + i,
+                EE_SCENARIO_TR_WORLD_CINEMATIC => self.cinematic as i64,
                 _ => panic!("op {op}"),
+            };
+        }
+        let k = (op >= EE_SCENARIO_TR_EFFECTS) as usize;
+        let n = op - if k == 1 { EE_SCENARIO_TR_EFFECTS } else { EE_SCENARIO_TR_CONDITIONS };
+        let tr = &mut self.t[ti];
+        let l = &mut tr.lists[k];
+        let iu = i as usize;
+        match n {
+            EE_SCENARIO_TR_COUNT => l.len() as i64,
+            EE_SCENARIO_TR_PUSH_NEW => {
+                l.push([0, 0, 0]);
+                0
             }
-        };
-        f(&mut x)
+            EE_SCENARIO_TR_BACK_EXISTS => 1,
+            EE_SCENARIO_TR_DELETE_BACK | EE_SCENARIO_TR_DELETE_AT => {
+                tr.deleted += 1;
+                0
+            }
+            EE_SCENARIO_TR_POP => {
+                l.pop();
+                0
+            }
+            EE_SCENARIO_TR_ERASE => {
+                l.remove(iu);
+                0
+            }
+            EE_SCENARIO_TR_SET_FIRST => {
+                l[iu][0] = if k == 0 { (v != 0) as i64 } else { v };
+                0
+            }
+            EE_SCENARIO_TR_SET_SECOND => {
+                l[iu][1] = v;
+                0
+            }
+            EE_SCENARIO_TR_SET_OPERATOR => {
+                l[iu][2] = v;
+                0
+            }
+            EE_SCENARIO_TR_FIRST => l[iu][0],
+            EE_SCENARIO_TR_SECOND => l[iu][1],
+            EE_SCENARIO_TR_OPERATOR => l[iu][2],
+            EE_SCENARIO_TR_AT => 1000 * (k as i64 + 1) + i,
+            _ => panic!("op {op}"),
+        }
+    }
+
+    fn with_fields<R>(&mut self, t: i64, f: impl FnOnce(&mut EeScenarioTriggerFields) -> R) -> R {
+        self.ops.push(EE_SCENARIO_TR_FIELDS);
+        f(&mut self.t[(t - 1) as usize].f)
+    }
+}
+
+impl World {
+    fn run<R>(&mut self, f: impl FnOnce(&mut World) -> R) -> R {
+        f(self)
     }
 }
 

@@ -1459,11 +1459,12 @@ pub fn ticks_done() -> Option<u64> {
 /// `Tick`: one physics tick (the game clock, the civilization and resource timers, the weather, the paths, the area
 /// effects, the units, the effects, the calamities, the AI, the scenario and the game over), then the timing averages
 /// and, on a server, the autosave clock.
-/// `gWorld.mScenarioManager`'s record (`EeScenarioManagerFields`: its cast, entry.rs).
-fn scenario<'a>() -> &'a mut ee_sim::scenario::manager::EeScenarioManagerFields {
-    use ee_sim::scenario::entry::{element_record, EE_SCENARIO_EN_MANAGER_FIELDS};
-    let m = crate::gamecpp::records::g_fields().mScenarioManager as u64;
-    crate::gamecpp::records::at_head_mut(element_record(EE_SCENARIO_EN_MANAGER_FIELDS, m) as usize, 0)
+/// Run `f` on `gWorld.mScenarioManager`'s fields in `ScenarioStore`.
+fn with_scenario<R>(f: impl FnOnce(&mut ee_sim::scenario::manager::EeScenarioManagerFields) -> R) -> R {
+    let mid =
+        ee_sim::ids::ScenarioManagerId::from_raw(crate::gamecpp::records::g_fields().mScenarioManager as usize as u64)
+            .expect("live scenario manager");
+    ee_sim::scenario::store::with_manager_mut(mid, |mgr| f(&mut mgr.fields)).expect("live scenario manager")
 }
 
 /// The world's live effect manager (its Rust object is the first member).
@@ -1538,15 +1539,16 @@ fn tick(p: P) {
     ee_sim::ai::next_game::schedule::ee_ai_update();
     let mut result = 0;
     if (view(|w| w.in_cinematic()) as i64) == 0 {
-        result = scenario().mGameResult as i64;
+        result = with_scenario(|s| s.mGameResult) as i64;
     }
     scenario_manager_op(ee_sim::scenario::entry::EE_SCENARIO_MN_UPDATE);
-    let mut new_result = if (view(|w| w.in_cinematic()) as i64) != 0 { 0 } else { scenario().mGameResult as i64 };
+    let mut new_result =
+        if (view(|w| w.in_cinematic()) as i64) != 0 { 0 } else { with_scenario(|s| s.mGameResult) as i64 };
     if new_result == 0 {
         if (view(|w| w.in_cinematic()) as i64) == 0 {
             new_result = ee_sim::units::game_over_host::ee_units_check_game_over(world() as u64) as i32 as i64;
             if new_result != 0 {
-                scenario().mGameResult = new_result as i32;
+                with_scenario(|s| s.mGameResult = new_result as i32);
                 end_game(p, new_result == 1);
             }
         }
@@ -1588,7 +1590,7 @@ fn tick(p: P) {
     );
     if !(get!(r, mAutoSaveClock) as u32 > settings().mAutoSaveInMilliseconds)
         || (view(|w| w.in_cinematic()) as i64) != 0
-        || scenario().mIsShowingDialog
+        || with_scenario(|s| s.mIsShowingDialog)
     {
         return;
     }

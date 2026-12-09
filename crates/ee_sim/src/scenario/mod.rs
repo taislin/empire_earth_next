@@ -81,6 +81,7 @@ pub mod run_state;
 pub mod save;
 pub mod sm_capture;
 pub mod sm_capture_game;
+pub mod store;
 pub mod stream;
 pub mod task;
 pub mod tech_native;

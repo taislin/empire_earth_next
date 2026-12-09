@@ -71,10 +71,14 @@ pub(crate) fn ghost_view(op: i32, ghost: u64, a: u64, b: i64, c: i64) -> Option<
     let oc = || ClassView::of(&t, a);
     let g = || {
         fields(ghost)
-            .map(|p| crate::world::unit_arrays::mut_at::<crate::units::obj_fields::EeUnitsGhostFields>(p as usize))
+            // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+            .map(|p| unsafe {
+                crate::world::unit_arrays::mut_at::<crate::units::obj_fields::EeUnitsGhostFields>(p as usize)
+            })
     };
     let gc = || ClassView::of(&t, g()?.mUnitClass as usize as u64);
-    let read_bool = |b: &bool| *crate::world::unit_arrays::ref_at::<u8>(std::ptr::from_ref(b) as usize) != 0;
+    // SAFETY: a live record (host contract, unverified: census-laundering.md)
+    let read_bool = |b: &bool| *unsafe { crate::world::unit_arrays::ref_at::<u8>(std::ptr::from_ref(b) as usize) } != 0;
     Some(match op {
         EE_UNITS_GHOST_UNIT_TYPE => gc()?.unit_type() as i32 as i64,
         // units round 15 (fork D): the dock and facing bodies over the ghost's tile
@@ -103,18 +107,23 @@ pub(crate) fn ghost_view(op: i32, ghost: u64, a: u64, b: i64, c: i64) -> Option<
             }
         }
         EE_UNITS_GHOST_TILES_SIZE => {
-            let w = crate::world::unit_arrays::slice_at::<usize>(a as usize, 2);
+            // SAFETY: a live record (host contract, unverified: census-laundering.md)
+            let w = unsafe { crate::world::unit_arrays::slice_at::<usize>(a as usize, 2) };
             ((w[1] - w[0]) / (2 * std::mem::size_of::<i32>())) as i64
         }
         EE_UNITS_GHOST_TILES_AT => {
-            let base = *crate::world::unit_arrays::ref_at::<usize>(a as usize);
+            // SAFETY: a live record (host contract, unverified: census-laundering.md)
+            let base = *unsafe { crate::world::unit_arrays::ref_at::<usize>(a as usize) };
             let idx = b as usize;
-            crate::world::unit_arrays::slice_at::<[i32; 2]>(base, idx + 1)[idx][usize::from(c != 0)] as i64
+            // SAFETY: a live record (host contract, unverified: census-laundering.md)
+            (unsafe { crate::world::unit_arrays::slice_at::<[i32; 2]>(base, idx + 1) })[idx][usize::from(c != 0)] as i64
         }
         EE_UNITS_GHOST_CORNER_AT => {
-            let base = *crate::world::unit_arrays::ref_at::<usize>(a as usize);
+            // SAFETY: a live record (host contract, unverified: census-laundering.md)
+            let base = *unsafe { crate::world::unit_arrays::ref_at::<usize>(a as usize) };
             let idx = b as usize;
-            crate::world::unit_arrays::slice_at::<i32>(base, idx + 1)[idx] as i64
+            // SAFETY: a live record (host contract, unverified: census-laundering.md)
+            (unsafe { crate::world::unit_arrays::slice_at::<i32>(base, idx + 1) })[idx] as i64
         }
         EE_UNITS_GHOST_CATEGORY => gc()?.category() as i64,
         EE_UNITS_GHOST_TILE_SIZE => gc()?.tile_size(),

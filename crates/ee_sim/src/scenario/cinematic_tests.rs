@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use super::*;
+use crate::scenario::fields::EeScenarioTriggerFields;
 use crate::scenario::manager::{EeScenarioManagerFields, EeScenarioTimedQueue};
 
 #[derive(Default)]
@@ -10,15 +11,23 @@ struct Log {
     f: EeScenarioManagerFields,
     q: EeScenarioTimedQueue,
     answers: HashMap<(u32, i64), i64>,
-    triggers: Vec<EeScenarioTriggerFields>,
+    triggers: Vec<crate::ids::ScenarioElementId>,
     ops: Vec<(u32, i64, i64)>,
+}
+
+impl Drop for Log {
+    fn drop(&mut self) {
+        for id in self.triggers.drain(..) {
+            crate::scenario::store::remove_element(id);
+        }
+    }
 }
 
 impl Round for Log {
     fn op(&mut self, op: u32, a: i64, b: i64, _time: f32) -> i64 {
         self.ops.push((op, a, b));
         if op == EE_SCENARIO_ROUND_TRIGGER_FIELDS {
-            return &mut self.triggers[a as usize] as *mut _ as usize as i64;
+            return self.triggers[a as usize].to_raw() as i64;
         }
         if op == EE_SCENARIO_ROUND_TRIGGER_COUNT {
             return self.triggers.len() as i64;
@@ -60,21 +69,29 @@ fn the_end_delays_the_other_triggers_and_restores_the_camera() {
     l.f.mSavedCameraMode = 2;
     l.f.mSavedZoom = 0.5;
     l.answers.insert((EE_SCENARIO_ROUND_IN_CINEMATIC, 0), 1);
+    let mk = |f: EeScenarioTriggerFields| {
+        let id = crate::scenario::store::new_element(crate::scenario::lists::EE_SCENARIO_LIST_TRIGGERS).unwrap();
+        crate::scenario::store::with_trigger_mut(id, |t| t.mFields = f);
+        id
+    };
     l.triggers = vec![
-        EeScenarioTriggerFields { mConditionDuration: 5, mConditionStartTime: 100, ..Default::default() },
-        EeScenarioTriggerFields {
+        mk(EeScenarioTriggerFields { mConditionDuration: 5, mConditionStartTime: 100, ..Default::default() }),
+        mk(EeScenarioTriggerFields {
             mConditionDuration: 5,
             mConditionStartTime: 100,
             mIsInCinematic: true,
             ..Default::default()
-        },
-        EeScenarioTriggerFields { mConditionDuration: 0, mConditionStartTime: 100, ..Default::default() },
+        }),
+        mk(EeScenarioTriggerFields { mConditionDuration: 0, mConditionStartTime: 100, ..Default::default() }),
     ];
     l.q.add(0, 9_000, false);
     l.q.add(1, 9_000, true);
     end_cinematic(&mut l);
     assert_eq!(
-        l.triggers.iter().map(|t| t.mConditionStartTime).collect::<Vec<_>>(),
+        l.triggers
+            .iter()
+            .map(|&id| crate::scenario::store::with_trigger(id, |t| t.mFields.mConditionStartTime).unwrap())
+            .collect::<Vec<_>>(),
         vec![100 + 8_500 + 3_000, 100, 100]
     );
     assert!(l.f.mIsEndingCinematic);

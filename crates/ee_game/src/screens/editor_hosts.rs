@@ -10,7 +10,7 @@ use core::ffi::c_void;
 
 use ee_base::math::types::{Ge2DPoint, Ge3DLine, Ge3DPoint, GeRectangle};
 use ee_base::ustring::EeUWideStringObj;
-use ee_sim::scenario::entry::{ee_scenario_en_list, EeScenarioNames, EE_SCENARIO_LS_NAMES};
+use ee_sim::scenario::entry::{ee_scenario_en_list_names, EeScenarioNames};
 use ee_sim::scenario::lists::*;
 use ee_ui::buttonobj::EeUiButtonCall;
 use ee_ui::comboobj::EeUiComboCall;
@@ -88,12 +88,9 @@ thread_local! {
 const SETS_NAMES: usize = 2;
 
 /// The scenario manager's name list `which` (`GetNames`) appended to the list at `out`.
-///
-/// # Safety
-/// `out` is a live [`EeScenarioNames`].
 fn names_into(which: u32, out: usize) {
     let m = crate::screens::editor_trigx_ffi::scenario_manager();
-    ee_scenario_en_list(m, EE_SCENARIO_LS_NAMES, which, 0, 0, out as *mut c_void);
+    ee_scenario_en_list_names(m, which, crate::gamecpp::records::at_head_mut::<EeScenarioNames>(out, 0));
 }
 
 /// The kept list `k`, borrowed for `f`.
@@ -104,7 +101,8 @@ fn with_names<R>(k: usize, f: impl FnOnce(&mut EeScenarioNames) -> R) -> R {
 /// The kept list `k` filled from the scenario manager's names `which`.
 fn names_get(k: usize, which: u32) {
     let mut v = with_names(k, core::mem::take);
-    names_into(which, &mut v as *mut EeScenarioNames as usize);
+    let m = crate::screens::editor_trigx_ffi::scenario_manager();
+    ee_scenario_en_list_names(m, which, &mut v);
     with_names(k, |n| *n = v);
 }
 
@@ -236,10 +234,12 @@ pub(crate) fn searx(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) 
                 return (calls::sefm_get(editor(), EE_SCREENS_SEFM_UI_HIDDEN) != 0) as i32;
             }
             EE_SCREENS_SEARX_GET_SELECTION => {
-                let area = ee_sim::scenario::elements::of_handle::<ee_sim::scenario::elements::EESMArea>(p[0]);
-                let mut s: u32 = area.mFields.mSelectMode as u32;
-                direct::combo_current_selection(p[1] as Cpp, &mut s);
-                area.mFields.mSelectMode = s as _;
+                if let Some(id) = ee_sim::ids::ScenarioElementId::from_raw(p[0] as u64) {
+                    let mut s: u32 =
+                        ee_sim::scenario::store::with_area(id, |a| a.mFields.mSelectMode as u32).unwrap_or(0);
+                    direct::combo_current_selection(p[1] as Cpp, &mut s);
+                    ee_sim::scenario::store::with_area_mut(id, |a| a.mFields.mSelectMode = s as _);
+                }
             }
             EE_SCREENS_SEAR_OP_IN_VIEW => {
                 let (x, y) = if i[0] != 0 { (Ffi.mouse_x(), Ffi.mouse_y()) } else { (f[0], f[1]) };

@@ -253,9 +253,12 @@ pub(crate) fn answer(ctx: *mut c_void, op: u32, a: &[i64]) -> Option<i64> {
                 return Some(0);
             }
             EE_SCENARIO_WY_SECTION_CLEAR => {
-                let m = g_fields().mScenarioManager as *mut super::scenario_host::EeScenarioManagerLayout;
-                let sec = (*m).mMediaStrings.section(a[0] as usize);
-                sec.assign_str("");
+                if let Some(mid) = ee_sim::ids::ScenarioManagerId::from_raw(g_fields().mScenarioManager as usize as u64)
+                {
+                    ee_sim::scenario::store::with_manager_mut(mid, |mgr| {
+                        mgr.media_strings.section(a[0] as usize).assign_str("");
+                    });
+                }
             }
             EE_SCENARIO_WY_SOUND_OBJECT => {
                 return Some(crate::preload_media::sound_get(a[0] as u32) as usize as i64);

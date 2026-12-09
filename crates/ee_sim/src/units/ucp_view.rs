@@ -75,7 +75,7 @@ pub(crate) fn people_view(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]
         EE_UNITS_UCP_WORK_TIMER_INT => i64::from(u()?.complex_fields().mWorkTimer as i32),
         // the tech node a's record's `mMakesUnit`, `mKind`
         EE_UNITS_UCP_NODE_MAKES_UNIT | EE_UNITS_UCP_NODE_KIND => {
-            let data = crate::units::rec::node_view(x.t, x.a)?.data()?.get();
+            let data = crate::units::rec::node_view(x.t, x.a)?.data()?;
             if op == EE_UNITS_UCP_NODE_MAKES_UNIT {
                 i64::from(data.mMakesUnit)
             } else {

@@ -85,9 +85,6 @@ pub fn melee_screen(hit_points: i32, range: f32, distance: impl FnOnce() -> f32)
 /// candidate (`hit_points`) is alive and nearer to the screen's unit than `range` (`EEGetHitDistanceSquared` of the
 /// unit and the candidate, measured from the unit); TEST ONLY: the CBFS capture record (the record, then the answer
 /// as an `int32_t`, as `EECombatCapture` wrote it).
-///
-/// # Safety
-/// `unit` and `candidate` are live complex units.
 #[cfg(not(test))]
 pub fn ee_units_melee_screen(unit: u64, candidate: u64, hit_points: i32, range: f32) -> bool {
     let (record, accepted) = melee_screen(hit_points, range, || {

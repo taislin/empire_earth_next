@@ -8,7 +8,8 @@ use iced_core::{Border, Color, Length, Rectangle, Size};
 use iced_widget::{button, column, container, image, scrollable, Space, Stack};
 
 use super::theme::{self, DESIGN};
-use super::toolkit_text::{self, Align, ControlFont, Face, FontCache, FontScale, TextLayout};
+use super::toolkit_text::{self, Align, FontCache, TextLayout};
+use super::ui_db::{ScreenFonts, UiDb};
 use crate::screens::custom_campaign::{
     EE_SCREENS_OP_FORM_LIST_COUNT, EE_SCREENS_OP_FORM_LIST_SELECTION, EE_SCREENS_TEXT_FORM_LIST_DATA,
 };
@@ -44,7 +45,7 @@ const RECT_SCENARIO_LIST: [f32; 4] = [0.05083089, 0.18122555, 0.44183773, 0.5071
 const RECT_INTRO_LABEL: [f32; 4] = [0.5591398, 0.12907432, 0.9501466, 0.15514994];
 const RECT_INTRO_TEXT: [f32; 4] = [0.5591398, 0.18122555, 0.9501466, 0.5071708];
 const RECT_DIFFICULTY_LABEL: [f32; 4] = [0.12903225, 0.5202086, 0.37341154, 0.5462842];
-pub(crate) const RECT_DIFFICULTY_COMBO: [f32; 4] = [0.12903225, 0.547588, 0.37341154, 0.5736];
+pub(crate) const RECT_DIFFICULTY_COMBO: [f32; 4] = [0.12903225, 0.547588, 0.37341154, 0.5723];
 pub(crate) const RECT_BTN_START: [f32; 4] = [0.05083089, 0.88265973, 0.44183773, 0.9908735];
 pub(crate) const RECT_BTN_BACK: [f32; 4] = [0.5591398, 0.88265973, 0.9501466, 0.9908735];
 
@@ -188,6 +189,8 @@ pub struct Assets {
     background: iced_core::image::Handle,
     button: ButtonSkin,
     combo: ComboSkin,
+    /// The controls' fonts (their `dbuicontrols` records).
+    fonts: ScreenFonts,
 }
 
 impl Assets {
@@ -203,15 +206,16 @@ impl Assets {
             background: theme::synthetic_background(70),
             button: theme::synthetic_gold_button_skin(),
             combo: theme::synthetic_control_skins().combo,
+            fonts: fonts(&UiDb::repo()).expect("form 33's fonts"),
         }
     }
 
-    pub fn load() -> Result<Assets, String> {
+    pub fn load(db: &UiDb) -> Result<Assets, String> {
         let background = theme::tiled_background("bkg_boats_planes", 4, 3)?;
         let button_tex = theme::texture("eegenericbutton")?;
         let button = theme::gold_button_skin(&button_tex);
         let combo = theme::load_control_skins()?.combo;
-        Ok(Assets { background, button, combo })
+        Ok(Assets { background, button, combo, fonts: fonts(db)? })
     }
 }
 
@@ -222,20 +226,31 @@ pub struct CampaignScenarioScreen {
     fonts: FontCache,
 }
 
-/// Fonts (`dbuicontrols.csv` form 33, `mScaleToControl = 0`, designed at 1024 x 768).
-fn title_font() -> ControlFont {
-    ControlFont::from_dbuifont("times_new_roman36_bold", FontScale::Table)
+/// The controls that draw text (`dbuicontrols` form 33): the white title, the three section labels and the
+/// progress line, the scenario list, the intro text and the difficulty combo.
+const CTL_TITLE: u32 = 0;
+const CTL_SELECT_LABEL: u32 = 1;
+const CTL_INTRO_LABEL: u32 = 3;
+const CTL_INTRO_TEXT: u32 = 4;
+const CTL_DIFFICULTY_LABEL: u32 = 5;
+const CTL_PROGRESS_LABEL: u32 = 10;
+
+/// The fonts of the form's text controls, from their `dbuicontrols` records.
+fn fonts(db: &UiDb) -> Result<ScreenFonts, String> {
+    db.screen_fonts(&[(
+        FORM_CAMPAIGN_SCENARIO,
+        &[
+            CTL_TITLE,
+            CTL_SELECT_LABEL,
+            CTL_SCENARIO_LIST,
+            CTL_INTRO_LABEL,
+            CTL_INTRO_TEXT,
+            CTL_DIFFICULTY_LABEL,
+            CTL_DIFFICULTY_COMBO,
+            CTL_PROGRESS_LABEL,
+        ],
+    )])
 }
-fn section_font() -> ControlFont {
-    ControlFont::from_dbuifont("tahoma_16_bold_shadow", FontScale::Table)
-}
-fn progress_font() -> ControlFont {
-    ControlFont::from_dbuifont("tahoma_12_bold_shadow", FontScale::Table)
-}
-fn body_font() -> ControlFont {
-    ControlFont::from_dbuifont("tahoma_14", FontScale::Table)
-}
-const BOX_PX: u32 = 14;
 const BOX_BORDER: f32 = 2.0;
 
 fn placed<'a, R: UiRenderer + 'static>(text: Option<ee_iced::PlacedText>) -> Element<'a, Message, R> {
@@ -272,6 +287,12 @@ pub(crate) fn difficulty_combo_rect(size: Size) -> iced_core::Rectangle {
 }
 
 impl CampaignScenarioScreen {
+    /// The scale the screen is drawn at (the frame's physical pixels per logical one): its text's drop shadow
+    /// depends on it.
+    pub fn set_render_scale(&mut self, scale: f32) {
+        self.fonts.set_render_scale(scale);
+    }
+
     /// The screen's pictures to upload before its first frame ([`Assets::preload_images`] plus any dynamic backdrop).
     pub fn preload_images(&self) -> Vec<iced_core::image::Handle> {
         let mut images = self.assets.preload_images();
@@ -331,7 +352,16 @@ impl CampaignScenarioScreen {
     /// Probed widgets in toolkit control order: scenario_list (2), difficulty (6), start (7), back (8).
     pub fn view<R: UiRenderer + 'static>(&self, size: Size) -> Element<'_, Message, R> {
         let sy = size.height / DESIGN.height;
-        let tk = TextLayout { fonts: &self.fonts, window_height: size.height, designed_height: DESIGN.height };
+        let fonts = &self.assets.fonts;
+        let font = |index: u32| fonts.of(FORM_CAMPAIGN_SCENARIO, index);
+        let tk = TextLayout {
+            fonts: &self.fonts,
+            window_height: size.height,
+            designed_height: fonts.designed_height(FORM_CAMPAIGN_SCENARIO),
+        };
+        let box_font = |index: u32, rect: Rectangle| {
+            self.fonts.control(font(index), rect, BOX_BORDER, tk.window_height, tk.designed_height)
+        };
         let mut layers: Vec<Element<'_, Message, R>> = Vec::new();
 
         // Dynamic campaign backdrop (`-2`) when loaded, else tiled full-screen background (`bkg_boats_planes`)
@@ -346,13 +376,20 @@ impl CampaignScenarioScreen {
 
         // Title (`cs_campaign_title_label_white`, control 0: `times_new_roman36_bold`)
         let tr = theme::scale_frac_rect(RECT_TITLE, size);
-        let title = placed(tk.label(&self.snapshot.title, tr, title_font(), 0.0, Align::Center, false, TITLE_COLOR));
+        let title = placed(tk.label(&self.snapshot.title, tr, font(CTL_TITLE), 0.0, Align::Center, false, TITLE_COLOR));
         layers.push(theme::place(title, tr.x, tr.y, Length::Fixed(tr.width), Length::Fixed(tr.height)));
 
         // Select scenario label (`cs_select_scenario_label`, control 1)
         let slr = theme::scale_frac_rect(RECT_SELECT_LABEL, size);
-        let select_hdr =
-            placed(tk.label(&self.snapshot.select_label, slr, section_font(), 0.0, Align::Center, false, Color::WHITE));
+        let select_hdr = placed(tk.label(
+            &self.snapshot.select_label,
+            slr,
+            font(CTL_SELECT_LABEL),
+            0.0,
+            Align::Center,
+            false,
+            Color::WHITE,
+        ));
         layers.push(theme::place(select_hdr, slr.x, slr.y, Length::Fixed(slr.width), Length::Fixed(slr.height)));
 
         // Optional campaign progress line (`cs_campaign_progress_label`, control 10 / ID 3118: `tahoma_12_bold_shadow`)
@@ -361,7 +398,7 @@ impl CampaignScenarioScreen {
             let prog = placed(tk.label(
                 &self.snapshot.progress_label,
                 pr,
-                progress_font(),
+                font(CTL_PROGRESS_LABEL),
                 0.0,
                 Align::Center,
                 false,
@@ -372,7 +409,7 @@ impl CampaignScenarioScreen {
 
         // Scenario list (`cs_select_scenario_list_box`, control 2: `op=0.5`, `bdr=2`, `tahoma_14`)
         let lr = theme::scale_frac_rect(RECT_SCENARIO_LIST, size);
-        let box_font = self.fonts.get(Face::Sans, BOX_PX, false);
+        let list_font = box_font(CTL_SCENARIO_LIST, lr);
         let rows: Vec<Element<'_, Message, R>> = self
             .snapshot
             .scenarios
@@ -380,7 +417,7 @@ impl CampaignScenarioScreen {
             .enumerate()
             .map(|(i, name)| {
                 let selected = self.snapshot.selected_scenario == Some(i);
-                let (row_text, row_h): (Element<'_, Message, R>, f32) = match &box_font {
+                let (row_text, row_h): (Element<'_, Message, R>, f32) = match &list_font {
                     Some(font) => {
                         let mut glyphs = Vec::new();
                         font.place(name, 0.0, font.ascent() as f32, &mut glyphs);
@@ -436,8 +473,15 @@ impl CampaignScenarioScreen {
 
         // Scenario intro label (`cs_scenario_intro_label`, control 3)
         let ilr = theme::scale_frac_rect(RECT_INTRO_LABEL, size);
-        let intro_hdr =
-            placed(tk.label(&self.snapshot.intro_label, ilr, section_font(), 0.0, Align::Center, false, Color::WHITE));
+        let intro_hdr = placed(tk.label(
+            &self.snapshot.intro_label,
+            ilr,
+            font(CTL_INTRO_LABEL),
+            0.0,
+            Align::Center,
+            false,
+            Color::WHITE,
+        ));
         layers.push(theme::place(intro_hdr, ilr.x, ilr.y, Length::Fixed(ilr.width), Length::Fixed(ilr.height)));
 
         // Scenario intro multi-line box (`cs_scen_intro_text_multi_line_label`, control 4: `op=0.5`, `bdr=2`, `tahoma_14`)
@@ -454,7 +498,7 @@ impl CampaignScenarioScreen {
         // `multi_line_label(..., 0.0, true)` wraps to `rect.width - 1 - 2 - 21 = rect.width - 24`, so
         // passing `ir.width - BOX_BORDER + 1.0` gives the exact `EeUiLabel::new` wrap width (`ir.width - 25`).
         let intro_inner = intro_inner_rect(ir);
-        let intro_text: Element<'_, Message, R> = match &box_font {
+        let intro_text: Element<'_, Message, R> = match &box_font(CTL_INTRO_TEXT, ir) {
             Some(font) => {
                 let (glyphs, height) = toolkit_text::multi_line_label(font, intro_body, intro_inner, 0.0, true);
                 font.text(glyphs, Color::WHITE).width(Length::Fill).height(Length::Fixed(height)).into()
@@ -487,7 +531,7 @@ impl CampaignScenarioScreen {
         let diff_hdr = placed(tk.label(
             &self.snapshot.difficulty_label,
             dlr,
-            section_font(),
+            font(CTL_DIFFICULTY_LABEL),
             0.0,
             Align::Center,
             false,
@@ -508,10 +552,10 @@ impl CampaignScenarioScreen {
             self.snapshot.difficulty,
             Message::SelectDifficulty,
         )
-        .placed_label(tk.combo(selected_diff, dr, body_font(), BOX_BORDER, Color::WHITE));
+        .placed_label(tk.combo(selected_diff, dr, font(CTL_DIFFICULTY_COMBO), BOX_BORDER, Color::WHITE));
         layers.push(theme::place(combo, dr.x, dr.y, Length::Fixed(dr.width), Length::Fixed(dr.height)));
 
-        // Start Game button (`cs_start_game_button`, control 7)
+        // Start Game button (`cs_start_game_button`, control 7: `tahoma_22_bold`, `mScaleToControl = 0`)
         let mut btn_skin = self.assets.button.clone();
         btn_skin.text_size = 22.0 * sy;
         let sr = theme::scale_frac_rect(RECT_BTN_START, size);

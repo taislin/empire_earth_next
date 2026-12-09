@@ -399,7 +399,12 @@ pub(crate) mod game {
     impl DopHost for Game {
         fn dop(&mut self, op: i32, dop: u64, a: u64, b: i64, c: i64) -> i64 {
             let record = || {
-                crate::world::unit_arrays::mut_at::<EeUnitsComplexDopFields>(EeUnitsComplexDopFields::of(dop) as usize)
+                // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+                unsafe {
+                    crate::world::unit_arrays::mut_at::<EeUnitsComplexDopFields>(
+                        EeUnitsComplexDopFields::of(dop) as usize
+                    )
+                }
             };
             let file = || CppFile(a as usize as *mut c_void);
             match op {
@@ -410,9 +415,12 @@ pub(crate) mod game {
                 }
                 EE_UNITS_DOP_COPY_FIELD => {
                     // the other complex doppelganger's record (`dynamic_cast<EEComplexDoppelganger*>(a)`)
-                    let other = crate::world::unit_arrays::ref_at::<EeUnitsComplexDopFields>(
-                        EeUnitsComplexDopFields::of(a) as usize,
-                    );
+                    // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                    let other = unsafe {
+                        crate::world::unit_arrays::ref_at::<EeUnitsComplexDopFields>(
+                            EeUnitsComplexDopFields::of(a) as usize
+                        )
+                    };
                     copy_field(record(), other, b);
                     0
                 }

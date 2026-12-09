@@ -212,13 +212,14 @@ pub mod game {
                         as u64;
                 return crate::astar::world_view::registered().random_continent(5, random) as i64;
             }
-            EE_CP_HERD_UNIT_WAYPOINTS => return crate::units::waypoints::list(a).len() as i64,
+            EE_CP_HERD_UNIT_WAYPOINTS => {
+                return with_unit(a, |u| u.waypoints.as_deref().map_or(0, |l| l.len())).unwrap_or(0) as i64;
+            }
             EE_CP_HERD_UNIT_MODEL => {
                 // mStats->mModel (the upgrade's links record; an EEGraphicObject is its EEMedia)
-                let stats = with_unit(a, |u| crate::ids::StatsHandle::opt_raw(u.unit.mStats)).unwrap_or(0);
-                return crate::world::view::Record::<crate::world::UnitClassUpgrade>::at_offset(stats, 0)
-                    .get()
-                    .model_handle() as i64;
+                return crate::cp::cp_world_read(|t| {
+                    crate::world::UnitView::of(t, a).and_then(|u| u.stats()).map_or(0, |s| s.upgrade().model_handle())
+                }) as i64;
             }
             EE_CP_HERD_FORM_NEW => return crate::units::group_host::GameGroups.formation_new(6) as i64,
             EE_CP_HERD_FORM_DEREF => crate::units::group_host::GameGroups.formation_dereference(b),
@@ -272,10 +273,7 @@ pub mod game {
                 );
             }
             EE_CP_HERD_GOAL_AT => {
-                let q = crate::units::goals::unit_queues(a)[0];
-                return crate::world::view::Record::<crate::units::goals::EeUnitsGoalQueue>::at_offset(q as usize, 0)
-                    .get()
-                    .goals[v[0] as usize] as i64;
+                return crate::units::goals::with_queue(a, 0, |q| q.goals[v[0] as usize]).unwrap_or(0) as i64;
             }
             EE_CP_HERD_GOAL_IS_LOCATION => {
                 return i64::from(
@@ -340,10 +338,7 @@ pub mod game {
             EE_CP_HERD_DELETE_GOAL => crate::units::goal_obj::goal_delete(b),
             EE_CP_HERD_ANIMAL_CLASS => return (crate::host::game().ee_cp_animal_host)(EE_CP_ANIMAL_CLASS, a) as i64,
             EE_CP_HERD_NEWBORN_GROWTH => {
-                let f = (crate::host::game().ee_cp_animal_host)(EE_CP_ANIMAL_FIELDS, a) as usize;
-                io.f[0] = crate::world::view::Record::<ee_data::tables::EeDataAnimalFields>::at_offset(f, 0)
-                    .get()
-                    .mNewbornGrowth;
+                io.f[0] = (crate::host::game().ee_cp_animal_fields)(a).mNewbornGrowth;
             }
             EE_CP_HERD_CREATE_UNIT => {
                 // CreateUnit(v0, v1, v2, false, NULL)
@@ -400,7 +395,10 @@ pub mod game {
                 .unwrap_or(0);
             }
             EE_CP_HERD_WAYPOINT => {
-                let w = crate::units::waypoints::list(a).get(v[0] as usize).map_or([0.0; 3], |w| w.location);
+                let w = with_unit(a, |u| {
+                    u.waypoints.as_deref().and_then(|l| l.get(v[0] as usize)).map_or([0.0; 3], |w| w.location)
+                })
+                .unwrap_or([0.0; 3]);
                 io.f[..3].copy_from_slice(&w);
             }
             EE_CP_HERD_POSITION => {

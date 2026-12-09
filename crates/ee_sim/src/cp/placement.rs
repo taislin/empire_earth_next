@@ -1711,11 +1711,29 @@ pub fn placement_digest(p: &EeCpPlacement) -> [u32; 8] {
 
 /// `EECPPlacement` (ee/EECPPlacement.h, a view of this record; the original's build manager, of which only the town
 /// centre tile, the player and the Rust placement are left): made by `Init`, freed by the destructor.
+#[derive(Debug)]
 pub struct EeCpPlacementObj {
     /// `mTownCenterTile` (-10000, -10000: none)
-    pub town: [i32; 2],
+    pub town: [std::sync::atomic::AtomicI32; 2],
     /// `mPlayer` (the `EEComputerPlayer*`)
     pub player: u64,
     /// `mRust`: the site tiles and the classes seen (place_game.rs)
-    pub rust: Box<EeCpPlacement>,
+    pub rust: std::sync::Mutex<EeCpPlacement>,
+}
+
+impl EeCpPlacementObj {
+    pub fn new(player: u64) -> Self {
+        Self {
+            town: [std::sync::atomic::AtomicI32::new(CP_NO_TILE), std::sync::atomic::AtomicI32::new(CP_NO_TILE)],
+            player,
+            rust: std::sync::Mutex::new(EeCpPlacement::default()),
+        }
+    }
+
+    pub fn town_tile(&self) -> [i32; 2] {
+        [
+            self.town[0].load(std::sync::atomic::Ordering::Relaxed),
+            self.town[1].load(std::sync::atomic::Ordering::Relaxed),
+        ]
+    }
 }

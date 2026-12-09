@@ -531,8 +531,8 @@ fn airport_end_and_wonder_rings() {
 /// `EeCpPlacementObj` holds the town tile, player handle, and owned Rust placement state.
 #[test]
 fn placement_object_layout() {
-    use super::placement::{EeCpPlacement, EeCpPlacementObj};
-    let obj = EeCpPlacementObj { town: [CP_NO_TILE, CP_NO_TILE], player: 42, rust: Box::new(EeCpPlacement::default()) };
-    assert_eq!(obj.town, [CP_NO_TILE, CP_NO_TILE]);
+    use super::placement::EeCpPlacementObj;
+    let obj = EeCpPlacementObj::new(42);
+    assert_eq!(obj.town_tile(), [CP_NO_TILE, CP_NO_TILE]);
     assert_eq!(obj.player, 42);
 }

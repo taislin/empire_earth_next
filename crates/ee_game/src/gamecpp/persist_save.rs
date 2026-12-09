@@ -112,6 +112,7 @@ fn fill_header(name: P, header: P, list: &[P]) {
     use ee_base::ustring as us;
     let f = super::records::ref_mut(super::persist_parts::hdr(header));
     let players = super::message::num_players();
+    #[cfg(not(test))]
     let scenario = super::records::g_fields().mScenarioManager as P;
     f.mName.assign(super::records::at_head_mut::<us::EeUStringObj>(name, 0));
     f.mDescription.assign_str("No game description provided.");
@@ -137,19 +138,15 @@ fn fill_header(name: P, header: P, list: &[P]) {
     let tags = super::persist_parts::hdr_tags(header);
     tags.clear();
     tags.extend(list.iter().map(|&item| super::persistent::tag_of(item)));
-    if scenario != 0 {
+    #[cfg(not(test))]
+    if let Some(mid) = ee_sim::ids::ScenarioManagerId::from_raw(scenario as u64) {
         // `header->mMediaStrings = gWorld.mScenarioManager->mMediaStrings` (the seven strings)
-        #[cfg(not(test))]
-        {
-            let from = super::slice_from_raw(
-                ee_sim::scenario::entry::manager_media(scenario as *mut c_void) as *const us::EeUWideStringObj,
-                7,
-            );
-            let to = super::slice_from_raw_mut(super::persist_parts::hdr_media(header) as *mut us::EeUWideStringObj, 7);
-            for (dst, src) in to.iter_mut().zip(from.iter()) {
-                dst.assign(src);
+        let to = super::slice_from_raw_mut(super::persist_parts::hdr_media(header) as *mut us::EeUWideStringObj, 7);
+        ee_sim::scenario::store::with_manager(mid, |mgr| {
+            for (dst, src) in to.iter_mut().zip(mgr.media_strings.as_array().iter()) {
+                dst.assign(&src.as_obj());
             }
-        }
+        });
     }
     super::options::ee_gamecpp_options_assign(
         super::persist_parts::hdr_options(header) as *mut c_void,

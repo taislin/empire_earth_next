@@ -34,9 +34,9 @@ pub struct EeTownFields {
     pub mNearWater: bool,
     pub mNearMapEdge: bool,
     /// +0x68 the owner (the constructor's)
-    pub mPlayer: *mut crate::units::obj_fields::EeCxxPlayer,
+    pub mPlayer: crate::units::player_objects::HumanPlayerHandle,
     /// +0x6c the town's patrol group (AddUnit makes one and registers it with mPlayer; Reset releases it)
-    pub mPatrolGroup: *mut crate::units::patrol_group::EeUnitsPatrolGroup,
+    pub mPatrolGroup: Option<crate::ids::PatrolGroupId>,
 }
 
 impl Default for EeTownFields {
@@ -55,8 +55,8 @@ impl Default for EeTownFields {
             mReach: 0,
             mNearWater: false,
             mNearMapEdge: false,
-            mPlayer: std::ptr::null_mut(),
-            mPatrolGroup: std::ptr::null_mut(),
+            mPlayer: crate::units::player_objects::HumanPlayerHandle::NONE,
+            mPatrolGroup: None,
         }
     }
 }

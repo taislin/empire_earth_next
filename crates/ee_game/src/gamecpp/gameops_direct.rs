@@ -878,7 +878,8 @@ mod imp {
             {
                 let tree = crate::tech_tree::objects::player_tree(rec::unit_player(p));
                 let class = rec::unit_class(p);
-                crate::tech_tree::objects::get(tree, rec::uc(class).mTechnology as i32) as i64
+                let node = crate::tech_tree::objects::get(tree, rec::uc(class).mTechnology as i32);
+                crate::tech_tree::objects::handle_of(node) as i64
             }
         }
     }

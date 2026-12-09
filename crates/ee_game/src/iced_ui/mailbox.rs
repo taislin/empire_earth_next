@@ -7,9 +7,9 @@ use iced_core::{Event, Point, Rectangle};
 
 use super::{
     campaign, campaign_editor, campaign_scenario, chat_input, chat_log, civ_builder, civ_choice, custom_campaign,
-    diplomacy, editor_subscreens, editor_triggers, file_picker, game_tools, hud, lan_lobby, main_menu, pause_menu,
-    post_game, random_map, save_game, scenario_editor, scenario_intro, settings, single_player, splash, theme,
-    won_dialogs, won_internet, won_staging, ScreenId, ScreenSet,
+    diplomacy, editor_subscreens, editor_triggers, file_picker, game_tools, hud, lan_lobby, main_menu, modal_dialog,
+    pause_menu, post_game, random_map, save_game, scenario_editor, scenario_intro, settings, single_player, splash,
+    theme, won_dialogs, won_internet, won_staging, ScreenId, ScreenSet,
 };
 
 #[cfg_attr(test, allow(dead_code))]
@@ -42,6 +42,7 @@ pub(super) enum OpenedTexts {
     WonInternet(Box<won_internet::Snapshot>),
     WonDialogs(Box<won_dialogs::Snapshot>),
     WonStaging(Box<won_staging::Snapshot>),
+    ModalDialog(modal_dialog::Snapshot),
 }
 
 impl OpenedTexts {
@@ -54,6 +55,7 @@ impl OpenedTexts {
             OpenedTexts::RandomMap(_) => ScreenId::RandomMap,
             OpenedTexts::Campaign(_) => ScreenId::Campaign,
             OpenedTexts::FilePicker(file_picker::FilePickerKind::LoadGame, _) => ScreenId::LoadSave,
+            OpenedTexts::FilePicker(file_picker::FilePickerKind::InGameLoad, _) => ScreenId::InGameLoad,
             OpenedTexts::FilePicker(file_picker::FilePickerKind::Scenario, _) => ScreenId::ScenarioPicker,
             OpenedTexts::PauseMenu(_) => ScreenId::PauseMenu,
             OpenedTexts::ChatLog(_) => ScreenId::ChatLog,
@@ -77,6 +79,7 @@ impl OpenedTexts {
             OpenedTexts::WonInternet(_) => ScreenId::WonInternet,
             OpenedTexts::WonDialogs(_) => ScreenId::WonDialogs,
             OpenedTexts::WonStaging(_) => ScreenId::WonStaging,
+            OpenedTexts::ModalDialog(_) => ScreenId::ModalDialog,
         }
     }
 }
@@ -112,6 +115,7 @@ pub(super) enum ScreenMessage {
     WonInternet(won_internet::Message),
     WonDialogs(won_dialogs::Message),
     WonStaging(won_staging::Message),
+    ModalDialog(modal_dialog::Message),
 }
 
 /// Actions sent from the graphics thread back to the UI thread.
@@ -139,6 +143,7 @@ pub(super) enum ScreenAction {
         event: u32,
     },
     SaveLoadEvent(u32),
+    TriggerFormControl(u32),
     ListSelect {
         form: u32,
         control: u32,
@@ -163,6 +168,7 @@ pub(super) enum ScreenAction {
     WonInternet(won_internet::Action),
     WonDialogs(won_dialogs::Action),
     WonStaging(won_staging::Action),
+    ModalDialog(modal_dialog::Action),
     /// Plays an explicit UI sound effect on the UI thread (non-blocking for the graphics thread).
     #[allow(dead_code)]
     PlaySound(&'static str),
@@ -181,6 +187,7 @@ impl ScreenAction {
                 | ScreenAction::Settings(settings::Action::Event(_))
                 | ScreenAction::LobbyEvent { .. }
                 | ScreenAction::SaveLoadEvent(_)
+                | ScreenAction::TriggerFormControl(_)
                 | ScreenAction::PauseMenuEvent(_)
                 | ScreenAction::ChatEvent(_)
                 | ScreenAction::PostGameEvent(_)
@@ -226,6 +233,7 @@ impl ScreenAction {
                         | won_staging::Action::KickPlayer { .. }
                         | won_staging::Action::BrowseGameFile(_)
                 )
+                | ScreenAction::ModalDialog(modal_dialog::Action::TriggerButton(_))
         )
     }
 }
@@ -388,6 +396,10 @@ pub(super) struct Mailbox {
     pub(super) updated_won_staging: Option<Box<won_staging::Snapshot>>,
     #[cfg_attr(test, allow(dead_code))]
     pub(super) last_won_staging: Option<won_staging::Snapshot>,
+    /// to the generic modal dialog: live refreshes
+    pub(super) updated_modal_dialog: Option<modal_dialog::Snapshot>,
+    #[cfg_attr(test, allow(dead_code))]
+    pub(super) last_modal_dialog: Option<modal_dialog::Snapshot>,
     /// from the graphics thread: the screens whose pictures did not load (the toolkit draws them again)
     pub(super) failed: ScreenSet,
     /// from the screen: actions for the UI thread
@@ -495,6 +507,10 @@ impl Mailbox {
             OpenedTexts::WonStaging(s) => {
                 self.last_won_staging = Some(won_staging::Snapshot::clone(s));
                 self.updated_won_staging = None;
+            }
+            OpenedTexts::ModalDialog(s) => {
+                self.last_modal_dialog = Some(s.clone());
+                self.updated_modal_dialog = None;
             }
             OpenedTexts::MainMenu(_)
             | OpenedTexts::SinglePlayer(_)

@@ -243,8 +243,8 @@ const MOVE_SPACE: u8 = 8;
 const BLOCKED: [&CStr; 6] = [c"", c"unexplored", c"enemy_near", c"danger", c"area", c"tower"];
 
 fn exec(g: &Game<'_>, mode: i32, id: i32, values: &[V]) {
-    let mut m = message(id, mode, values);
-    host_out(EE_AI_UNITS_HOST_EXEC, g.me_ptr, 0, std::ptr::from_mut(&mut m).cast());
+    let m = message(id, mode, values);
+    case_ops::exec(g.me_ptr.as_ptr(), &m);
 }
 
 fn class_ok<'t>(g: &Game<'t>, t: i32) -> Option<ClassView<'t>> {
@@ -267,8 +267,8 @@ fn node_flag(g: &Game<'_>, op: i32, n: &NodeView<'_>) -> bool {
     host(op, g.me_ptr, n.handle() as i64, 0, 0) != 0
 }
 
-fn node_data<'t>(n: &NodeView<'t>) -> Option<&'t crate::tech::nodes::EeTechNodeDataFields> {
-    Some(n.data()?.get())
+fn node_data(n: &NodeView<'_>) -> Option<crate::tech::nodes::EeTechNodeDataFields> {
+    n.data()
 }
 
 fn data_costs(n: &NodeView<'_>) -> [i32; 7] {
@@ -277,8 +277,9 @@ fn data_costs(n: &NodeView<'_>) -> [i32; 7] {
 
 /// The name of a tech into a buffer (the binding pushes it before the buffer goes)
 fn tech_name(id: i32, buf: &mut [u8; 1024]) -> &CStr {
-    let n = host_out(EE_AI_UNITS_HOST_TECH_NAME, CpHandle::NULL, id as i64, buf.as_mut_ptr().cast());
-    let len = n.clamp(0, 1023) as usize;
+    let name = crate::ai::names_db::tech_name(i64::from(id));
+    let len = name.len().min(1023);
+    buf[..len].copy_from_slice(&name[..len]);
     buf[len] = 0;
     CStr::from_bytes_until_nul(&buf[..=len]).unwrap_or(c"")
 }
@@ -503,7 +504,7 @@ pub(super) fn lua_techs(l: LuaCtx<'_>) -> i32 {
     opt_int(l, 1, c"id", &mut only);
     let name = units_lua::opt_string(l, 1, c"name");
     if let Some(name) = name {
-        only = host(EE_AI_UNITS_HOST_TECH_BY_NAME, me_ptr, name.as_ptr() as i64, 0, 0) as i32;
+        only = crate::ai::names_db::tech_by_name(name.to_bytes()) as i32;
     }
     if name.is_some() && only < 0 {
         l.create_table(0, 0);
@@ -638,16 +639,7 @@ pub(super) fn lua_improve_cost(l: LuaCtx<'_>) -> i32 {
         };
     }
     let mut c = EeAiUnitsImproveCost::default();
-    if unit_type < 0
-        || what < 0
-        || host_out_ab(
-            EE_AI_UNITS_HOST_IMPROVE_COST,
-            me_ptr,
-            unit_type as i64,
-            what as i64,
-            std::ptr::from_mut(&mut c).cast(),
-        ) == 0
-    {
+    if unit_type < 0 || what < 0 || !case_ops::improve_cost(me_ptr.as_ptr(), unit_type, what, &mut c) {
         return 0;
     }
     l.create_table(0, 7);
@@ -669,7 +661,7 @@ pub(super) fn lua_tuning(l: LuaCtx<'_>) -> i32 {
     let Some(g) = Game::new(&t, me_ptr) else { return 0 };
     let Some(cp) = g.me.player().computer().map(|c| &c.fields) else { return 0 };
     let mut tu = EeAiUnitsTuning::default();
-    host_out(EE_AI_UNITS_HOST_TUNING, me_ptr, 0, std::ptr::from_mut(&mut tu).cast());
+    host_ops::tuning(me_ptr.as_ptr(), &mut tu);
     l.create_table(0, 16);
     set_int(l, c"difficulty", cp.mDifficulty as i32);
     set_bool(l, c"deathmatch", tu.deathmatch);
@@ -1562,16 +1554,20 @@ fn area_at(x: i32, y: i32) -> u64 {
 
 fn area_info(a: u64) -> EeAiUnitsArea {
     let mut r = EeAiUnitsArea::default();
-    host_out(EE_AI_UNITS_HOST_AREA_INFO, CpHandle::NULL, a as i64, std::ptr::from_mut(&mut r).cast());
+    if let Some((id, category)) = crate::astar::objects::with_continent(a, |c| (c.id, c.category)) {
+        r.id = id as i32;
+        r.category = category as i32;
+    }
+    r.tiles = crate::astar::objects::with_area(a, |_, tiles| tiles.set.size()).unwrap_or(0);
     r
 }
 
-/// The host fills `s.tiles` (the op with `a` and the list's ends) -> the count it has (-1: none).
-fn fill_tiles(op: i32, me: CpHandle, s: StateRef, a: i64, ends: [[i32; 2]; 2]) -> i64 {
+/// Fills `s.tiles` via `fill` with the list's ends -> the count it has (-1: none).
+fn fill_tiles(s: StateRef, ends: [[i32; 2]; 2], fill: impl FnOnce(&mut EeAiUnitsTiles) -> i64) -> i64 {
     let v = &mut s.get_mut().tiles;
     v.clear();
     let mut t = EeAiUnitsTiles { xy: std::mem::take(v), from: ends[0], to: ends[1] };
-    let n = host_out(op, me, a, std::ptr::from_mut(&mut t).cast());
+    let n = fill(&mut t);
     if n < 0 {
         t.xy.clear();
     }
@@ -1624,7 +1620,7 @@ pub(super) fn lua_water_sites(l: LuaCtx<'_>) -> i32 {
     let max = max.clamp(1, 512);
     charge(l, s, COST_CALL);
     let ends = [[x, y], [0, 0]];
-    let shore = fill_tiles(EE_AI_UNITS_HOST_WATER_SHORE, me_ptr, s, 0, ends);
+    let shore = fill_tiles(s, ends, host_ops::water_shore);
     if shore < 0 {
         return 1;
     }
@@ -1727,7 +1723,7 @@ fn area_pick(l: LuaCtx<'_>, kind: i32) -> i32 {
     }
     let mut p =
         EeAiUnitsAreaPick { kind, land, x, y, r, pick: l.to_integer(4), seed: l.to_integer(5), ..Default::default() };
-    host_out(EE_AI_UNITS_HOST_AREA_PICK, me_ptr, 0, std::ptr::from_mut(&mut p).cast());
+    host_ops::area_pick(&mut p);
     charge(l, s, p.total as i64 * COST_SCAN * 4);
     if p.found == 0 || !p.ok {
         return 0;
@@ -1772,7 +1768,7 @@ pub(super) fn lua_area_point(l: LuaCtx<'_>) -> i32 {
     }
     let mut a = EeAiUnitsArea::default();
     let seed = l.to_integer(2);
-    if host_out_ab(EE_AI_UNITS_HOST_AREA_POINT, me_ptr, area, seed, std::ptr::from_mut(&mut a).cast()) == 0 {
+    if host_ops::area_point(area as u64, seed, &mut a) == 0 {
         return 0;
     }
     l.push_integer(a.x as i64);
@@ -1872,7 +1868,7 @@ pub(super) fn lua_wall_line(l: LuaCtx<'_>) -> i32 {
         return 1;
     }
     let ends = [[int_at(l, 1), int_at(l, 2)], [int_at(l, 3), int_at(l, 4)]];
-    let n = fill_tiles(EE_AI_UNITS_HOST_WALL_LINE, me_ptr, s, 0, ends);
+    let n = fill_tiles(s, ends, host_ops::wall_line);
     charge(l, s, COST_CALL + n * COST_FIELD * 2);
     push_tiles(l, s.get());
     1
@@ -1890,9 +1886,10 @@ pub(super) fn lua_wall_stretches(l: LuaCtx<'_>) -> i32 {
         return 2;
     }
     let ends = [[int_at(l, 1), int_at(l, 2)], [int_at(l, 3), int_at(l, 4)]];
-    let n = fill_tiles(EE_AI_UNITS_HOST_WALL_LINE, me_ptr, s, 0, ends);
+    let n = fill_tiles(s, ends, host_ops::wall_line);
     charge(l, s, COST_CALL + n * 25 * COST_SCAN);
-    let blocked = read_tiles(EE_AI_UNITS_HOST_WALL_BLOCKED, me_ptr, &s.get().tiles, 0) != 0;
+    let wall_tiles = EeAiUnitsTiles { xy: s.get().tiles.clone(), from: [0; 2], to: [0; 2] };
+    let blocked = host_ops::wall_blocked(me_ptr.as_ptr(), &wall_tiles);
     l.push_boolean(blocked);
     l.create_table(0, 0);
     if blocked {

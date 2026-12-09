@@ -79,7 +79,8 @@ pub(crate) fn game_lobby_op(op: Op, a: *mut c_void, b: *mut c_void, c: isize, d:
             } else {
                 crate::lanview::LobbyDialogKind::MessageBox
             };
-            let _dialog = crate::lanview::push_dialog(kind, title, details);
+            let _dialog =
+                crate::lanview::push_dialog_rows(kind, (rows & 0xffff) as usize, ((rows >> 16) & 0xffff) as usize);
             if op == Op::YesNo {
                 return dlg_call(DC::ShowOkCancel, title, details, 1).map(|r| r as i32 as isize);
             }
@@ -87,19 +88,19 @@ pub(crate) fn game_lobby_op(op: Op, a: *mut c_void, b: *mut c_void, c: isize, d:
         }
         Op::RunOpWithStatusMode => {
             let (title_row, details_row) = (c & 0xffff, (c >> 16) & 0xffff);
-            let _dialog = crate::lanview::push_dialog(
+            let _dialog = crate::lanview::push_dialog_rows(
                 crate::lanview::LobbyDialogKind::StatusWait { cancelable: true },
-                string_slot(title_row as usize),
-                string_slot(details_row as usize),
+                title_row as usize,
+                details_row as usize,
             );
             return run_with_status(a as isize, title_row, details_row, d, 500);
         }
         Op::RunOpWithStatusRows => {
             let (title_row, details_row) = (c & 0xffff, (c >> 16) & 0xffff);
-            let _dialog = crate::lanview::push_dialog(
+            let _dialog = crate::lanview::push_dialog_rows(
                 crate::lanview::LobbyDialogKind::StatusWait { cancelable: true },
-                string_slot(title_row as usize),
-                string_slot(details_row as usize),
+                title_row as usize,
+                details_row as usize,
             );
             return run_with_status(a as isize, title_row, details_row, 1, 0);
         }

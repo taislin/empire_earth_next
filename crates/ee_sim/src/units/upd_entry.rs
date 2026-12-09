@@ -92,7 +92,8 @@ mod game {
     }
     fn act(ctx: &mut EeUnitsUpdateContext, code: i32, a: i64, b: i64) -> i64 {
         crate::units::upd_calls::upd_call(ctx, code, a, b)
-            .or_else(|| crate::units::uai_fwd_view::upd_act_fwd(ctx, code, a, b))
+            // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
+            .or_else(|| unsafe { crate::units::uai_fwd_view::upd_act_fwd(ctx, code, a, b) })
             .unwrap_or(0)
     }
 

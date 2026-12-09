@@ -126,7 +126,6 @@ fn rule_float(n: &ee_data::rules::RuleNumber) -> f32 {
 
 /// `EEWorldOp`'s statements left after the views' (world.rs, cg_world.rs and cg_view.rs ask theirs first).
 fn op(ctx: Option<&RefCell<QueryContext>>, code: i32, object: u64, other: u64, a: &mut EeCombatWorldArgs) -> u64 {
-    use crate::world::unit_arrays::{mut_at, ref_at};
     let bits = |v: f32| u64::from(v.to_bits());
     let ctx = ctx.expect("query context");
     match code {
@@ -213,14 +212,13 @@ fn op(ctx: Option<&RefCell<QueryContext>>, code: i32, object: u64, other: u64, a
             0
         }
         EE_COMBAT_W_PATH_START_AT => {
-            // `GetPathStart(a[0], a[1])`: the point and the length out, each if asked
-            if let Some((point, length)) = crate::units::waypoints::list(object).path_start() {
-                if a[0] != 0 {
-                    *mut_at::<[f32; 3]>(a[0] as usize) = point;
-                }
-                if a[1] != 0 {
-                    *mut_at::<f32>(a[1] as usize) = length;
-                }
+            // `GetPathStart`: point bits into `a[0..3]`
+            if let Some((point, _length)) =
+                read_unit(object, |u| u.waypoints.as_deref().and_then(|w| w.path_start())).flatten()
+            {
+                a[0] = i64::from(point[0].to_bits());
+                a[1] = i64::from(point[1].to_bits());
+                a[2] = i64::from(point[2].to_bits());
             }
             0
         }
@@ -236,13 +234,11 @@ fn op(ctx: Option<&RefCell<QueryContext>>, code: i32, object: u64, other: u64, a
         EE_COMBAT_W_GOAL_LOCATION_AT => {
             use crate::units::rust_goal::EE_UNITS_GOAL_LOCATION;
             let goal = unit(object, |u| Some(u.active_goal_handle())).unwrap_or(0);
-            crate::units::goal_calls::ee_units_goal_point(
-                EE_UNITS_GOAL_LOCATION,
-                ptr_of(goal),
-                0,
-                mut_at::<[f32; 3]>(a[0] as usize),
-                true,
-            );
+            let mut p = [0.0f32; 3];
+            crate::units::goal_calls::ee_units_goal_point(EE_UNITS_GOAL_LOCATION, ptr_of(goal), 0, &mut p, true);
+            a[0] = i64::from(p[0].to_bits());
+            a[1] = i64::from(p[1].to_bits());
+            a[2] = i64::from(p[2].to_bits());
             0
         }
         // units round 22 (were the C++ host's)
@@ -267,7 +263,10 @@ fn op(ctx: Option<&RefCell<QueryContext>>, code: i32, object: u64, other: u64, a
             u64::from(tile.is_some_and(|k| k.visibility(player) > 1))
         }
         EE_COMBAT_W_HC_UPGRADE => {
-            let unit_type = ref_at::<crate::world::UnitClass>(a[0] as usize).fields.mUnitType as usize;
+            let Some(unit_type) = crate::combat::world_views::read_class(a[0] as u64, |c| c.fields.mUnitType as usize)
+            else {
+                return 0;
+            };
             let player = crate::units::rec::unit_player_handle(object);
             crate::units::player_upgrades::at(player, unit_type)
         }
@@ -277,7 +276,10 @@ fn op(ctx: Option<&RefCell<QueryContext>>, code: i32, object: u64, other: u64, a
         }
         EE_COMBAT_W_DM_DEFAULT_POINT => {
             let model = crate::units::host_fwd::unit_model(object);
-            *mut_at::<[f32; 3]>(a[0] as usize) = (crate::host::game().ee_units_gobj_point)(model, false);
+            let p = (crate::host::game().ee_units_gobj_point)(model, false);
+            a[0] = i64::from(p[0].to_bits());
+            a[1] = i64::from(p[1].to_bits());
+            a[2] = i64::from(p[2].to_bits());
             0
         }
         _ => 0,
@@ -301,11 +303,8 @@ fn weapon_of(k: &ClassView<'_>) -> i32 {
 
 /// upgrade `stats`'s `GetAttack()`
 fn upgrade_attack(stats: u64) -> f32 {
-    // SAFETY: the live upgrade (the world held)
-    {
-        let t = WorldRead::begin();
-        StatsView::of(&t, stats).map_or(0.0, |s| s.upgrade().fields.mAttack)
-    }
+    let t = WorldRead::begin();
+    StatsView::of(&t, stats).map_or(0.0, |s| s.upgrade().fields.mAttack)
 }
 
 /// `mHelpGoal->GetStartAction()`
@@ -326,9 +325,10 @@ pub(crate) fn with_context(unit: u64, goal: u64, class: u64, body: &mut dyn FnMu
         scale: f32,
     ) -> i32 {
         let me = ctx.map_or(0, |c| c.borrow().unit);
-        let a = crate::world::view::Record::<crate::world::unit::Unit>::at_offset(me as usize, 0).get();
-        let b = crate::world::view::Record::<crate::world::unit::Unit>::at_offset(candidate as usize, 0).get();
         i32::from(crate::world::game_hooks::with_world(|w| {
+            let (Some(a), Some(b)) = (w.units().get_by_handle(me), w.units().get_by_handle(candidate)) else {
+                return false;
+            };
             crate::geom::collision::units_scaled_walk(w.collision(), a, b, line, lod, scale)
         }))
     }

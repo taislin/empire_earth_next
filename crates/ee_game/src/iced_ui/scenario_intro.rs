@@ -4,11 +4,16 @@
 //! Movie/Audio, Start Game, Back). All button presses dispatch through `screens::scenario_screens`.
 
 use ee_iced::{Element, PanelSkin, ProbeWrap, SkinnedPanel, UiRenderer};
-use iced_core::{Color, ContentFit, Length, Size};
-use iced_widget::{container, image, mouse_area, scrollable, text, Space, Stack};
+use iced_core::layout::{self, Layout};
+use iced_core::widget::{tree, Tree};
+use iced_core::{
+    image as core_image, mouse, renderer, Background, Color, ContentFit, Event, Length, Rectangle, Shell, Size, Widget,
+};
+use iced_widget::{container, image, mouse_area, text, Space, Stack};
 
 use super::theme::{self, DESIGN};
-use super::toolkit_text::{self, Face};
+use super::toolkit_text;
+use super::ui_db::{ScreenFonts, UiDb};
 use crate::screens::scenario_screens::{
     ScenarioHost, EE_SCREENS_GAME_SI_FLAGS, EE_SCREENS_GAME_SI_OPEN_MAP, EE_SCREENS_GAME_SI_OPEN_SOUND,
     EE_SCREENS_SI_BACK, EE_SCREENS_SI_BRIEFING, EE_SCREENS_SI_FLAG_IN_GAME, EE_SCREENS_SI_HINTS, EE_SCREENS_SI_HISTORY,
@@ -44,11 +49,14 @@ const RECT_UPPER_PANEL: [f32; 4] = [0.0, 0.0, 1.0, 0.79632723];
 const RECT_LOWER_PANEL: [f32; 4] = [0.0, 0.79799664, 1.0, 1.0];
 const RECT_HELP_PANEL: [f32; 4] = [0.37421778, 0.7462437, 0.62578225, 0.79632723];
 
-/// The title's and the body's fonts (`dbuifonts.csv` `tahoma_24`, `tahoma_16_bold`) and the form's designed height
-/// (`dbuiforms.csv`: 800 x 600), which the body's font scales by.
-const TITLE_PX: u32 = 24;
-const BODY_TABLE_PX: u32 = 16;
-const FORM_DESIGNED_HEIGHT: f32 = 600.0;
+/// The page's title (`si_title`) and body (`si_text_label`): their fonts are their `dbuicontrols` records'.
+const CTL_BODY: u32 = 7;
+const CTL_TITLE: u32 = 8;
+
+/// The fonts of the title and the body, from their `dbuicontrols` records.
+fn fonts(db: &UiDb) -> Result<ScreenFonts, String> {
+    db.screen_fonts(&[(FORM_SCENARIO_INTRO, &[CTL_BODY, CTL_TITLE])])
+}
 
 /// Content rectangles (`dbuicontrols.csv`).
 const RECT_TITLE: [f32; 4] = [0.018773466, 0.011686143, 0.94242805, 0.061769616];
@@ -122,6 +130,8 @@ pub enum Message {
     Press(usize),
     /// Pointer hovered (`true`) or left (`false`) button index (0..7).
     Hover(usize, bool),
+    /// Scroll offset (top visible line index) changed for the body text.
+    ScrollSet(usize),
 }
 
 /// Snapshot of localized labels, scenario texts, and button visibility (read on the UI thread).
@@ -170,12 +180,17 @@ impl Snapshot {
     }
 }
 
-/// Graphics assets (`bkg_cyber_ninja` 4 x 3 tiles, `EEGenericBack` panel skin, and 7 icon sprites).
+/// Graphics assets (`bkg_cyber_ninja` 4 x 3 tiles, `EEGenericBack` panel skin, 7 icon sprites, and scrollbar sprites).
 #[derive(Clone)]
 pub struct Assets {
     background: iced_core::image::Handle,
     panel: PanelSkin,
     button_icons: [iced_core::image::Handle; 7],
+    scroll_up: iced_core::image::Handle,
+    scroll_down: iced_core::image::Handle,
+    scroll_thumb: iced_core::image::Handle,
+    /// The controls' fonts (their `dbuicontrols` records).
+    fonts: ScreenFonts,
 }
 
 impl Assets {
@@ -192,10 +207,14 @@ impl Assets {
             background: theme::synthetic_background(80),
             panel: theme::synthetic_panel_skin(),
             button_icons: [icon(40), icon(60), icon(80), icon(100), icon(120), icon(140), icon(160)],
+            scroll_up: icon(150),
+            scroll_down: icon(140),
+            scroll_thumb: icon(180),
+            fonts: fonts(&UiDb::repo()).expect("form 19's fonts"),
         }
     }
 
-    pub fn load() -> Result<Assets, String> {
+    pub fn load(db: &UiDb) -> Result<Assets, String> {
         let background = theme::tiled_background("bkg_cyber_ninja", 4, 3)?;
         let panel = theme::load_panel_skin()?;
         let cut = |tex: &ee_iced::Rgba, top_half: bool| {
@@ -217,7 +236,19 @@ impl Assets {
             cut(&mov_tex, false),   // 5: start
             cut(&cancel_tex, true), // 6: back
         ];
-        Ok(Assets { background, panel, button_icons })
+        let controls = theme::texture(&theme::active_theme().ui_controls_texture)?;
+        let cs = if controls.width >= 128 && controls.width.is_multiple_of(128) { controls.width / 128 } else { 1 };
+        let cell = |x0: u32, x1: u32, y0: u32, y1: u32| controls.cut(x0 * cs..x1 * cs, y0 * cs..y1 * cs).handle();
+        Ok(Assets {
+            background,
+            panel,
+            button_icons,
+            // `ee_ui::managerobj::CUTS`: SbUpNormal, SbDownNormal, DragBar
+            scroll_up: cell(40, 60, 20, 40),
+            scroll_down: cell(100, 120, 20, 40),
+            scroll_thumb: cell(80, 100, 40, 60),
+            fonts: fonts(db)?,
+        })
     }
 }
 
@@ -227,6 +258,7 @@ pub struct ScenarioIntroDialog {
     snapshot: Snapshot,
     page: Page,
     hovered: Option<usize>,
+    scroll_offset: usize,
     fonts: toolkit_text::FontCache,
 }
 
@@ -236,6 +268,12 @@ pub(crate) fn button_rect(index: usize, size: Size) -> iced_core::Rectangle {
 }
 
 impl ScenarioIntroDialog {
+    /// The scale the screen is drawn at (the frame's physical pixels per logical one): its text's drop shadow
+    /// depends on it.
+    pub fn set_render_scale(&mut self, scale: f32) {
+        self.fonts.set_render_scale(scale);
+    }
+
     /// The screen's pictures to upload before its first frame ([`Assets::preload_images`] plus any dynamic backdrop).
     pub fn preload_images(&self) -> Vec<iced_core::image::Handle> {
         let mut images = self.assets.preload_images();
@@ -246,7 +284,14 @@ impl ScenarioIntroDialog {
     }
 
     pub fn new(assets: Assets, snapshot: Snapshot) -> Self {
-        ScenarioIntroDialog { assets, snapshot, page: Page::Briefing, hovered: None, fonts: Default::default() }
+        ScenarioIntroDialog {
+            assets,
+            snapshot,
+            page: Page::Briefing,
+            hovered: None,
+            scroll_offset: 0,
+            fonts: Default::default(),
+        }
     }
 
     /// Replaces the snapshot when form 19 (re)opens.
@@ -254,6 +299,7 @@ impl ScenarioIntroDialog {
         self.snapshot = snapshot;
         self.page = Page::Briefing;
         self.hovered = None;
+        self.scroll_offset = 0;
     }
 
     pub fn page(&self) -> Page {
@@ -303,11 +349,18 @@ impl ScenarioIntroDialog {
                     return None;
                 }
                 if let Some(p) = def.page {
+                    if self.page != p {
+                        self.scroll_offset = 0;
+                    }
                     self.page = p;
                 } else if index == 4 {
                     // Movie / briefing audio returns to briefing page after triggering.
+                    if self.page != Page::Briefing {
+                        self.scroll_offset = 0;
+                    }
                     self.page = Page::Briefing;
                 }
+                self.hovered = None;
                 Some(def.event)
             }
             Message::Hover(index, true) => {
@@ -318,6 +371,10 @@ impl ScenarioIntroDialog {
                 if self.hovered == Some(index) {
                     self.hovered = None;
                 }
+                None
+            }
+            Message::ScrollSet(offset) => {
+                self.scroll_offset = offset;
                 None
             }
         }
@@ -368,27 +425,70 @@ impl ScenarioIntroDialog {
 
         // Active page title (`si_title`, control 8: `tahoma_24`, the table's size, centred, white)
         let title_str = self.active_title();
-        if let (false, Some(font)) = (title_str.is_empty(), self.fonts.get(Face::Sans, TITLE_PX, false)) {
-            let tr = theme::scale_frac_rect(RECT_TITLE, size);
+        let fonts = &self.assets.fonts;
+        let designed_height = fonts.designed_height(FORM_SCENARIO_INTRO);
+        let tr = theme::scale_frac_rect(RECT_TITLE, size);
+        let title_font =
+            self.fonts.control(fonts.of(FORM_SCENARIO_INTRO, CTL_TITLE), tr, 0.0, size.height, designed_height);
+        if let (false, Some(font)) = (title_str.is_empty(), title_font) {
             let title = font.text(toolkit_text::centered_label(&font, title_str, tr), Color::WHITE);
             layers.push(theme::place(title, tr.x, tr.y, Length::Fixed(tr.width), Length::Fixed(tr.height)));
         }
 
         // Scrollable briefing / history / hints body (`si_text_label`, control 7: `tahoma_16_bold` scaled to the
-        // window as a multi-line label, white, transparent): the toolkit's lines and glyph positions. Its lines are
-        // split narrower by the scroll bar's strip even when they fit (measured at 1024 x 768: no line passes x 969)
+        // window as a multi-line label, white, transparent).
+        // Matches `ee_ui::label_fit::location_rects` + `ee_ui::labelobj::rows`:
+        // - `s.left = r.right - 20 + 1` (`s.width() = 19`), `t.left = r.left + 1`, `t.right = (r.right - 1) - 19 - 1`,
+        //   so `wrap_w = (br.width - 1.0) - 22.0` (scrollbar strip reserved even when lines fit).
+        // - `visible_lines = floor((br.height - 1.0) / line_height).max(1)` (toolkit never draws partial bottom lines).
+        // - When `lines.len() > visible_lines`, a toolkit `UIScrollBar` is rendered on the right strip.
         let body_str = self.active_body();
-        let body_font = self.fonts.get(Face::Sans, BODY_TABLE_PX, true).and_then(|table| {
-            let px = toolkit_text::window_scaled_px(&table, size.height, FORM_DESIGNED_HEIGHT);
-            self.fonts.get(Face::Sans, px, true)
-        });
+        let br = theme::scale_frac_rect(RECT_TEXT, size);
+        let body_font =
+            self.fonts.control(fonts.of(FORM_SCENARIO_INTRO, CTL_BODY), br, 0.0, size.height, designed_height);
         if let (false, Some(font)) = (body_str.is_empty(), body_font) {
-            let br = theme::scale_frac_rect(RECT_TEXT, size);
-            let (glyphs, height) = toolkit_text::multi_line_label(&font, body_str, br, 0.0, true);
-            let body = scrollable(font.text(glyphs, Color::WHITE).width(Length::Fill).height(Length::Fixed(height)))
-                .width(Length::Fill)
-                .height(Length::Fill);
-            layers.push(theme::place(body, br.x, br.y, Length::Fixed(br.width), Length::Fixed(br.height)));
+            let line_h = font.line_height().max(1) as f32;
+            let wrap_w = (br.width - 1.0 - 22.0).max(1.0);
+            let lines = font.wrap(body_str, wrap_w);
+            let visible_lines = ((br.height - 1.0) / line_h).floor().max(1.0) as usize;
+            let max_scroll = lines.len().saturating_sub(visible_lines);
+            let start = self.scroll_offset.min(max_scroll);
+            let end = (start + visible_lines).min(lines.len());
+            let mut glyphs = Vec::new();
+            for (i, line) in lines[start..end].iter().enumerate() {
+                let baseline = 1.0 + i as f32 * line_h + font.ascent() as f32;
+                font.place(line, 1.0, baseline, &mut glyphs);
+            }
+            let text_w = if max_scroll > 0 { (br.width - SCROLL_BAR_WIDTH).max(1.0) } else { br.width };
+            let body_text = font.text(glyphs, Color::WHITE).width(Length::Fill).height(Length::Fill);
+            layers.push(theme::place(body_text, br.x, br.y, Length::Fixed(text_w), Length::Fixed(br.height)));
+
+            if max_scroll > 0 {
+                // Wheel capture across the whole text area + toolkit UIScrollBar on the right strip.
+                layers.push(theme::place(
+                    Element::new(TextWheelArea { scroll_offset: start, max_scroll, line_height: line_h }),
+                    br.x,
+                    br.y,
+                    Length::Fixed(text_w),
+                    Length::Fixed(br.height),
+                ));
+                let sb_x = br.x + br.width - SCROLL_BAR_WIDTH;
+                layers.push(theme::place(
+                    Element::new(ToolkitScrollbar {
+                        up_icon: self.assets.scroll_up.clone(),
+                        down_icon: self.assets.scroll_down.clone(),
+                        thumb_icon: self.assets.scroll_thumb.clone(),
+                        total_rows: lines.len(),
+                        visible_rows: visible_lines,
+                        scroll_offset: start,
+                        row_height: line_h,
+                    }),
+                    sb_x,
+                    br.y,
+                    Length::Fixed(SCROLL_BAR_TRACK_WIDTH),
+                    Length::Fixed(br.height),
+                ));
+            }
         }
 
         // Hover help box (`si_screen_help_text_border` + `si_help_text`, control 9)
@@ -464,6 +564,291 @@ pub(crate) fn decode_backdrop_bytes(bytes: &[u8]) -> Option<theme::MapBackdrop> 
         pixels.extend_from_slice(&[r, g, b, 255]);
     }
     Some(theme::MapBackdrop { handle: ee_iced::Rgba { width: w, height: h, pixels }.handle(), width: w, height: h })
+}
+
+/// Toolkit `UIScrollBar` metrics (`ee_ui::label_fit::SCROLL_BAR_WIDTH`).
+const SCROLL_BAR_WIDTH: f32 = 20.0;
+/// Toolkit `UIScrollBar` inclusive track fill width (`left..=right` -> 21 px for a 20 px control).
+const SCROLL_BAR_TRACK_WIDTH: f32 = 21.0;
+const SCROLL_BUTTON_SIZE: f32 = 20.0;
+const SCROLL_TRACK_BG: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.5);
+
+fn wheel_delta_rows(delta: mouse::ScrollDelta, row_height: f32) -> isize {
+    match delta {
+        mouse::ScrollDelta::Lines { y, .. } => {
+            if y > 0.0 {
+                -(y.ceil() as isize).max(1)
+            } else if y < 0.0 {
+                ((-y).ceil() as isize).max(1)
+            } else {
+                0
+            }
+        }
+        mouse::ScrollDelta::Pixels { y, .. } => {
+            let rows = (-y / row_height.max(1.0)).round() as isize;
+            if rows == 0 && y.abs() > 0.0 {
+                if y > 0.0 {
+                    -1
+                } else {
+                    1
+                }
+            } else {
+                rows
+            }
+        }
+    }
+}
+
+/// Transparent mouse-wheel capture overlay over the multi-line text body.
+struct TextWheelArea {
+    scroll_offset: usize,
+    max_scroll: usize,
+    line_height: f32,
+}
+
+impl<R: UiRenderer> Widget<Message, iced_core::Theme, R> for TextWheelArea {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn layout(&mut self, _tree: &mut Tree, _renderer: &R, limits: &layout::Limits) -> layout::Node {
+        layout::Node::new(limits.resolve(Length::Fill, Length::Fill, Size::ZERO))
+    }
+
+    fn update(
+        &mut self,
+        _tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _renderer: &R,
+        _clipboard: &mut dyn iced_core::Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _viewport: &Rectangle,
+    ) {
+        if let Event::Mouse(mouse::Event::WheelScrolled { delta }) = event {
+            if cursor.is_over(layout.bounds()) {
+                let d = wheel_delta_rows(*delta, self.line_height);
+                if d != 0 {
+                    let next = (self.scroll_offset as isize + d).clamp(0, self.max_scroll as isize) as usize;
+                    if next != self.scroll_offset {
+                        shell.publish(Message::ScrollSet(next));
+                    }
+                    shell.capture_event();
+                }
+            }
+        }
+    }
+
+    fn draw(
+        &self,
+        _tree: &Tree,
+        _renderer: &mut R,
+        _theme: &iced_core::Theme,
+        _style: &renderer::Style,
+        _layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+    ) {
+    }
+}
+
+#[derive(Default)]
+struct ScrollbarState {
+    dragging: bool,
+    drag_offset: f32,
+}
+
+/// Interactive vertical toolkit `UIScrollBar` for overflowing multi-line briefing/history/hints text.
+struct ToolkitScrollbar {
+    up_icon: core_image::Handle,
+    down_icon: core_image::Handle,
+    thumb_icon: core_image::Handle,
+    total_rows: usize,
+    visible_rows: usize,
+    scroll_offset: usize,
+    row_height: f32,
+}
+
+impl ToolkitScrollbar {
+    fn max_scroll(&self) -> usize {
+        self.total_rows.saturating_sub(self.visible_rows)
+    }
+
+    fn page_step(&self) -> usize {
+        self.visible_rows.saturating_sub(1).max(1)
+    }
+
+    fn thumb_metrics(&self, bounds_h: f32) -> (f32, f32, f32, f32) {
+        let btn_h = SCROLL_BUTTON_SIZE.min(bounds_h * 0.5);
+        let track_h = (bounds_h - 2.0 * btn_h).max(0.0);
+        let thumb_h = SCROLL_BUTTON_SIZE.min(track_h);
+        let travel = (track_h - thumb_h).max(0.0);
+        let max_s = self.max_scroll();
+        let thumb_y = if max_s == 0 || travel <= 0.0 {
+            0.0
+        } else {
+            (self.scroll_offset.min(max_s) as f32 / max_s as f32) * travel
+        };
+        (btn_h, track_h, thumb_h, thumb_y)
+    }
+}
+
+impl<R: UiRenderer> Widget<Message, iced_core::Theme, R> for ToolkitScrollbar {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<ScrollbarState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(ScrollbarState::default())
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fixed(SCROLL_BAR_TRACK_WIDTH), Length::Fill)
+    }
+
+    fn layout(&mut self, _tree: &mut Tree, _renderer: &R, limits: &layout::Limits) -> layout::Node {
+        layout::Node::new(limits.resolve(Length::Fixed(SCROLL_BAR_TRACK_WIDTH), Length::Fill, Size::ZERO))
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _renderer: &R,
+        _clipboard: &mut dyn iced_core::Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _viewport: &Rectangle,
+    ) {
+        let state = tree.state.downcast_mut::<ScrollbarState>();
+        let bounds = layout.bounds();
+        let (btn_h, track_h, thumb_h, thumb_y) = self.thumb_metrics(bounds.height);
+        let max_s = self.max_scroll();
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                if let Some(pos) = cursor.position_in(bounds) {
+                    if pos.y < btn_h {
+                        let next = self.scroll_offset.saturating_sub(1);
+                        if next != self.scroll_offset {
+                            shell.publish(Message::ScrollSet(next));
+                        }
+                    } else if pos.y >= bounds.height - btn_h {
+                        let next = (self.scroll_offset + 1).min(max_s);
+                        if next != self.scroll_offset {
+                            shell.publish(Message::ScrollSet(next));
+                        }
+                    } else {
+                        let rel_y = pos.y - btn_h;
+                        if rel_y >= thumb_y && rel_y < thumb_y + thumb_h {
+                            state.dragging = true;
+                            state.drag_offset = rel_y - thumb_y;
+                        } else {
+                            let step = self.page_step();
+                            let next = if rel_y < thumb_y {
+                                self.scroll_offset.saturating_sub(step)
+                            } else {
+                                (self.scroll_offset + step).min(max_s)
+                            };
+                            if next != self.scroll_offset {
+                                shell.publish(Message::ScrollSet(next));
+                            }
+                        }
+                    }
+                    shell.capture_event();
+                }
+            }
+            Event::Mouse(mouse::Event::CursorMoved { .. }) if state.dragging => {
+                if let Some(pos) = cursor.position() {
+                    let travel = (track_h - thumb_h).max(0.0);
+                    let next = if travel <= 0.0 || max_s == 0 {
+                        0
+                    } else {
+                        let rel = ((pos.y - bounds.y) - btn_h - state.drag_offset).clamp(0.0, travel);
+                        ((rel / travel) * max_s as f32).round() as usize
+                    };
+                    if next != self.scroll_offset {
+                        shell.publish(Message::ScrollSet(next));
+                    }
+                }
+                shell.capture_event();
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.dragging => {
+                state.dragging = false;
+                shell.capture_event();
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
+                let d = wheel_delta_rows(*delta, self.row_height);
+                if d != 0 {
+                    let next = (self.scroll_offset as isize + d).clamp(0, max_s as isize) as usize;
+                    if next != self.scroll_offset {
+                        shell.publish(Message::ScrollSet(next));
+                    }
+                    shell.capture_event();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+        _renderer: &R,
+    ) -> mouse::Interaction {
+        let state = tree.state.downcast_ref::<ScrollbarState>();
+        if state.dragging {
+            mouse::Interaction::Grabbing
+        } else if cursor.is_over(layout.bounds()) {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::None
+        }
+    }
+
+    fn draw(
+        &self,
+        _tree: &Tree,
+        renderer: &mut R,
+        _theme: &iced_core::Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let Some(clip) = bounds.intersection(viewport) else {
+            return;
+        };
+        let (btn_h, track_h, thumb_h, thumb_y) = self.thumb_metrics(bounds.height);
+        let icon_w = SCROLL_BAR_WIDTH.min(bounds.width);
+
+        if track_h > 0.0 {
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds: Rectangle { x: bounds.x, y: bounds.y + btn_h, width: bounds.width, height: track_h },
+                    ..renderer::Quad::default()
+                },
+                Background::Color(SCROLL_TRACK_BG),
+            );
+        }
+
+        let up_rect = Rectangle { x: bounds.x, y: bounds.y, width: icon_w, height: btn_h };
+        renderer.draw_image(core_image::Image::new(self.up_icon.clone()), up_rect, clip);
+
+        let down_rect = Rectangle { x: bounds.x, y: bounds.y + bounds.height - btn_h, width: icon_w, height: btn_h };
+        renderer.draw_image(core_image::Image::new(self.down_icon.clone()), down_rect, clip);
+
+        if thumb_h > 0.0 {
+            let thumb_rect =
+                Rectangle { x: bounds.x, y: bounds.y + btn_h + thumb_y.round(), width: icon_w, height: thumb_h };
+            renderer.draw_image(core_image::Image::new(self.thumb_icon.clone()), thumb_rect, clip);
+        }
+    }
 }
 
 #[cfg(test)]

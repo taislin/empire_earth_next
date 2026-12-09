@@ -157,7 +157,7 @@ impl UpdateHost for ViewUpdateHost<'_> {
             // `EEUpdateClass(ctx)->mPhysicsModel->Step(unit)` (pm.rs), noted first as the C++ act host noted it
             crate::units::notes::host_op(code, EE_UNITS_ACT_RELEASE_HEAL_EFFECT, a, b);
             // SAFETY: the update's live class and unit
-            crate::units::pm::step_of_class(self.host.class, self.unit);
+            unsafe { crate::units::pm::step_of_class(self.host.class, self.unit) };
             return 0;
         }
         #[cfg(not(test))]
@@ -198,7 +198,8 @@ impl crate::units::upd_split::UpdSplitHost for RawUpdateHost<'_> {
         let mut c = self.0.ctx.get();
         // the record reads and stores and the one-call members first (cu_view.rs)
         #[cfg(not(test))]
-        if let Some(v) = crate::units::cu_view::upd_act_view(&mut c, code, a, b) {
+        // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
+        if let Some(v) = unsafe { crate::units::cu_view::upd_act_view(&mut c, code, a, b) } {
             self.0.ctx.set(c);
             return v;
         }

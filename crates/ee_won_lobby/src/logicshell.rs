@@ -924,15 +924,23 @@ pub(crate) fn route_op(
         // the routing logic's dialogs (`DialogDo` a: 1 add friend, 2 admin action, 3 bad user, 4 create room, 5
         // password, 6 room)
         R::DialogDo => {
-            let slot = match a {
-                1 => ROUTING_ADD_FRIEND,
-                2 => ROUTING_ADMIN_ACTION,
-                3 => ROUTING_BAD_USER,
-                4 => ROUTING_CREATE_ROOM,
-                5 => ROUTING_PASSWORD,
-                6 => ROUTING_ROOM,
+            let (slot, kind) = match a {
+                1 => (ROUTING_ADD_FRIEND, Some(crate::lanview::LobbyDialogKind::AddFriend)),
+                2 => (ROUTING_ADMIN_ACTION, None),
+                3 => (ROUTING_BAD_USER, None),
+                4 => (ROUTING_CREATE_ROOM, None),
+                5 => (ROUTING_PASSWORD, Some(crate::lanview::LobbyDialogKind::Password)),
+                6 => (ROUTING_ROOM, None),
                 _ => return Some(0),
             };
+            let _guard = kind.map(|k| {
+                crate::lanview::push_dialog_with_input(
+                    k,
+                    0,
+                    0,
+                    crate::lanview::DialogInputTarget { logic: logic as isize, slot: slot as usize, member: 0 },
+                )
+            });
             return dlg_do(logic, slot);
         }
         R::DialogReset => {
@@ -1087,8 +1095,14 @@ pub(crate) fn logic_op(
             let call = unsafe { std::mem::transmute::<u32, crate::lobbydlg::EeWonLobbyDlgCall>(a as u32) };
             return dlg_lcall(logic, slot, call, 0, 0).map(|_| 0);
         }
-        O::CreditsDo => return dlg_do(logic, ACCOUNT_CREDITS),
-        O::TouDo => return dlg_do(logic, ACCOUNT_TOU),
+        O::CreditsDo => {
+            let _guard = crate::lanview::push_dialog(crate::lanview::LobbyDialogKind::Credits, 0, 0);
+            return dlg_do(logic, ACCOUNT_CREDITS);
+        }
+        O::TouDo => {
+            let _guard = crate::lanview::push_dialog(crate::lanview::LobbyDialogKind::TermsOfUse, 0, 0);
+            return dlg_do(logic, ACCOUNT_TOU);
+        }
         O::AdapterReset => {
             return dlg_lcall(logic, INIT_ADAPTER, crate::lobbydlg::EeWonLobbyDlgCall::Reset, 0, 0).map(|_| 0)
         }
@@ -1366,10 +1380,34 @@ pub(crate) fn lobby_op(
         }
         L::LanPortSetPort => dlg_lcall(logic, LAN_PORT, LD::SetPort, c as i32 as u16 as isize, 0).map(|_| 0),
         L::LanPortReset => dlg_lcall(logic, LAN_PORT, LD::Reset, 0, 0).map(|_| 0),
-        L::LanPortDo => dlg_do(logic, LAN_PORT),
+        L::LanPortDo => {
+            let _guard = crate::lanview::push_dialog_with_input(
+                crate::lanview::LobbyDialogKind::LanPort,
+                0,
+                0,
+                crate::lanview::DialogInputTarget { logic: logic as isize, slot: LAN_PORT as usize, member: 0 },
+            );
+            dlg_do(logic, LAN_PORT)
+        }
         L::LanPortDialogPort => dlg_lcall(logic, LAN_PORT, LD::GetPort, 0, 0).map(|r| r as u16 as isize),
-        L::LanNameDialogRun => dlg_reset_do(logic, LAN_NAME, 0),
-        L::LanPasswordDialog => dlg_reset_do(logic, LAN_PASSWORD, 0),
+        L::LanNameDialogRun => {
+            let _guard = crate::lanview::push_dialog_with_input(
+                crate::lanview::LobbyDialogKind::LanName,
+                0,
+                0,
+                crate::lanview::DialogInputTarget { logic: logic as isize, slot: LAN_NAME as usize, member: 0 },
+            );
+            dlg_reset_do(logic, LAN_NAME, 0)
+        }
+        L::LanPasswordDialog => {
+            let _guard = crate::lanview::push_dialog_with_input(
+                crate::lanview::LobbyDialogKind::Password,
+                0,
+                0,
+                crate::lanview::DialogInputTarget { logic: logic as isize, slot: LAN_PASSWORD as usize, member: 0 },
+            );
+            dlg_reset_do(logic, LAN_PASSWORD, 0)
+        }
         L::LanDirectReset => dlg_lcall(logic, LAN_DIRECT_CONNECT, LD::Reset, 0, 0).map(|_| 0),
         L::LanDirectDo => dlg_do(logic, LAN_DIRECT_CONNECT),
         // the staging logic's create game dialog

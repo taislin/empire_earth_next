@@ -231,6 +231,109 @@ family.
     its labels are larger or wider than the lobby GUI's: next, the same layout on the lobby's own fonts.
   - The Internet lobby screens now pass (host/joiner-lobby-open 1.75%: 1.71 text, 0.04 non-text).
 
+### 5b. The gate, coverage and function round (`iced5-gate`, 2026-12-09)
+
+- **Region limits** (`tools/iced_compare.py` REGION_LIMITS): the conditions / effects "detail pane" is the right-hand
+  detail workbench again (x 328..1016, y 454..602 at 1024 x 768: the area those milestones are about; fe00da8b7 had
+  moved it to a lower strip and raised the limits to 10% / 8%). `tools/iced_region_calibrate.py` records the platform
+  and commit it measured; `docs/progress/iced-region-calibration.json` is its unedited output from a Windows gate
+  run, each limit just above the measured right view (table in REGION_LIMITS' comment). WRONG_VIEW_PEERS lives in
+  iced_compare and is checked in every run (check_content_assertions 5: each peer's iced capture must fail the
+  milestone's limits); `test_wrong_view_fails_every_region_limit` runs over the gate's real captures
+  (`gates.sh --iced` runs it with EE_ICED_REQUIRE_CAPTURES=1; skipped without captures elsewhere).
+- **Coverage from the code** (`tools/iced_view_coverage.py`): the views are the variants of the iced screens' view
+  enums (ScreenId, EditorTab, SubscreenKind, PlayersPage, TriggerSubScreen, the post-game / settings / intro pages,
+  the civ builder's dialogs, the lobby's views, tabs and dialogs, the staging room's bottom tabs), the settings'
+  in-game variant and the HUD's selection states; each must be named by an inventory view ("code") with a milestone
+  or a reason it cannot be reached ("deferred", "next coverage wave", a Simulator test are refused). New iced
+  milestone here: settings-in-game (the others came with iced-coverage-complete).
+- **The HUD states**: the fixture reports what is selected ("selinfo <id> type <t> building <0|1> queue <n>",
+  boxsel.rs) and clicks a unit by class where the game's picker finds it (`pickselect <form> <type> 0`, orders.rs);
+  hud-building asserts the capitol (type 0x29, a building) and hud-training-queue that its queue grew (C x 5). Each
+  state has its own golden (hud_one_unit, hud_several_units, hud_building, hud_training_queue).
+- **Function**: team lines through the lobby's ChatCtrl.NormalChat / TeamChat templates ("(Team)" from the
+  resource file, in the LAN game room; the staging room's team panel is upstream's iced-coverage-complete, which
+  follows the lobby's live tab); a wire test from `send_chat_line(team)` to the teammate's object; the effect
+  palette's "All" chip, filter placeholder and "<NONE>" are back (string table); one Hide UI rule for both editor
+  screens; the lobby screens preload their pictures (joiner-lan-screen 72.25% -> 1.15%).
+- Merged with iced-coverage-complete (2114a9bca): its milestones, its players pages and its staging team panel
+  replaced this round's own versions of them; kept from here: the HUD states' lag-aware steps and assertions, the
+  tour's iced settle, settings-in-game, the Hide UI round trip check, the code-derived coverage, the region work.
+- **Found, not done** (the WON lobby's iced LAN screen): its LAN / Direct Connect / Options / Help root tabs are
+  drawn but do nothing, and the screen does not follow the lobby's own tab (lan_game.py clicks the lobby's hidden
+  controls): host-direct-connect, host-lobby-options and host-lobby-help compare the toolkit's tab page with the
+  iced LAN list (4.28% / 31.08% / 47.17%). The iced Direct Connect, Options (General / Chat / Friends) and Help pages
+  are to be built (the WonDialogs screen has Direct Connect and Lobby Options dialogs; Help has no iced view).
+
+#### 5b. Fonts from data, the frame's scale, the CJK fonts (`iced5-fonts`, 2026-12-09)
+
+- **The UI tables at run time.** `iced_ui/ui_db.rs` (`UiDb`) compiles the game's `Data/db` `dbuiforms`, `dbuifonts`
+  and `dbuicontrols` with `ee_data`'s text compiler (the toolkit's own compile), once per iced runtime (no static,
+  no `include_bytes!`): an edit to `Data/db/dbuifonts.csv` reaches iced at the next start. Each screen resolves its
+  text controls' fonts from their records (form + `mFormIndex`) when its assets load (`ScreenFonts`), sized as
+  `SetupFont` sizes them (table / control / window, `ee_ui::font_scales_to_window`), with the form's designed
+  height from `dbuiforms`. Controls the port adds past the database (`AddControlLike`: the settings' port controls,
+  the lobby's engine column) take their template's record. The HUD's size buckets are gone (`FontCache::control_px`).
+- **No `ControlFont::tahoma(...)` literal is left** in the screens. The scenario editor's screens have no records:
+  they draw with the game's global fonts from `gamecpp::startup`'s table (`ControlFont::global`: `gU531930` Arial 10,
+  `gU531938` Arial 14; the unit list was 12 px, the toolkit's is 10).
+- **The WON lobby's fonts** live only in the translations' `_LobbyResource.cfg` `Font:` lines: taken out once into
+  `iced_ui/won/fonts.rs` (`LOBBY_FONTS`, a test keeps it equal to the files; never parsed at run time), the row
+  chosen by the strings' language. The staging room: text `DefaultFont` (13 px), headings `BoldFont`, buttons and
+  option tabs `MediumFont` (15 px bold in English).
+- **No ambient render scale.** `ee_iced`'s `CURRENT_RENDER_SCALE` thread_local is gone: `Target::scale()`, handed by
+  the runtime to each screen's `FontCache` before the frame; `shadow_offset_logical(scale)`.
+- **CJK.** Source: Noto Sans CJK 2.004 region subsets (KR, SC, TC; Regular and Bold; SIL OFL), fetched pinned by
+  `tools/fetch_posix.py fonts-cjk` into `toolchain/fonts-cjk`, copied by `tools/open_data.py` into a tree's
+  `Data/Fonts` (build, sync; `pack` requires them), so the **media release** ships them and `tools/fetch_data.py`
+  puts them in `data/Fonts` (the next `open-media-*` release, published at the merge to `main`, carries them). A
+  CJK locale without its font is an error in the game log (`iced: ERROR: the Korean translation needs a CJK font
+  ...`). The toolkit layout gives a CJK character a full em. The font audit draws every screen with the ko, zh-CN
+  and zh-TW string tables and lobby texts and checks the CJK font draws every CJK character (20 screens show
+  translated text). Chinese lines without spaces are not broken by the toolkit's word wrap (as in the toolkit).
+- Measured (Windows, 1024 x 768, tolerance 8; the toolkit run A against the iced run B of the same build):
+  campaign editor 1.66% (PASS; Linux report 3.54%), custom campaign 1.82% (PASS; 4.11%), campaign scenario 2.39%
+  (5.39%), civ builder 3.51% and civ save 3.42% (unchanged before/after on Windows: their fonts scale to the control,
+  so the record changed no size), WON staging host 2.57%, ready 2.85%, joiner 2.61% (were 2.70 / 2.97 / 2.75);
+  `gates.sh --iced` tour 8/8 PASS. The iced exercise's run A or B often stops before the in-game milestones on
+  Windows (`box iced-select` did not settle, `form 12 lists no iced widget` within the 3 s settle, `timeout waiting
+  for the scenario editor`), and scenario intro's run A showed an empty briefing ("Unknown"): those milestones
+  could not be compared. The WON gate's new `host-lan-screen` (72%) draws no LAN background in iced (no preload) —
+  not a font matter.
+
+
+#### 5c. The excluded views (`iced6-views`, 2026-12-09)
+
+- **Forced and opened states, the same in both runs.** The fixture's `dialog <form> <kind>` (fixture/force.rs, TEST
+  ONLY) shows the game's message box of each kind through gUIManager's own call: `modal-message`,
+  `modal-yes-no-cancel`, `modal-password`, `modal-cancel` (over the main menu, closed by their own buttons).
+  `random-map-combo-open` opens Map Size (the iced box, else a click on the toolkit's) and closes it. The won
+  exercise (`lan_game.py --password-join`) hosts a protected game: `joiner-lan-password` (the lobby's PasswordDialog
+  or the iced LAN prompt), `joiner-dialog-error` (a wrong password: the lobby's MessageBox, drawn by the lobby or
+  iced WonDialogs), `host-dialog-confirm` (Leave: the dissolve question, answered No).
+- **Identity, not "modal == 1".** Each new milestone's row names the view the run shows (`view`), from the toolkit's
+  own state (`modal_dialog mode <m>`, `comboopen <i>`, `lobbydialog <kind>`) and, when iced draws, the iced widgets
+  that view draws; `iced_compare.EXPECTED_VIEWS` requires the expected view on both runs. The views join
+  DISTINCT_MILESTONE_GROUPS.
+- **Fixed on the way:** the lobby's message box / status texts reached iced as garbage (a GUIString slot read as its
+  data: `push_dialog_rows`); the iced lobby message boxes and the LAN password prompt now stand over the lobby's
+  screen in the lobby's own (measured) layout; the iced lobby chose the staging room from the start of a join
+  (`lanview::in_staging`).
+- **Wired:** the lobby's LAN name and port dialogs (Options -> Add / Change) push LobbyDialogKind::LanName /
+  LanPort with their input, so iced WonDialogs stands in for them and its OK submits into the lobby's own input
+  (`submit_lan_name` / `submit_lan_port`); milestones `host-dialog-lan-name`, `host-dialog-lan-port`; both prompts
+  redrawn in the lobby's measured layout.
+- **Found in upstream's d2a70052a:** the fixture ran `pump_begin` on its own thread after each click; while iced
+  covers the WON lobby that read the lobby's dialog stack (a UI-thread local) as empty, dropped the covering stack
+  and cleared the click (an iced lobby dialog's Cancel never ran). The fixture now leaves the lobby's screens to the
+  lobby's own wait filter.
+- **Still excluded, not wired into the game:** the iced ConnectWait, LobbyFile and ChooseNetworkAdapter dialogs: the
+  lobby runs its own dialogs for them (no lanview dialog kind is pushed, live.rs maps none), so iced never draws them
+  in the game. Wiring each needs its kind pushed at the lobby's call and its action carried into the lobby's dialog,
+  as for the LAN name and port.
+- `tools/iced_view_coverage.py --check` now refuses transient / host-dependent / happy-path / open-item reasons, a
+  milestone shared by two views and a stale `iced-views.md`.
+
 ### 6. Then: default on, and Phase 3
 
 A screen's switch defaults on only after it passes the gate, its tests, a tour and a macOS menu run. Phase 3 then
@@ -252,3 +355,7 @@ work, the LAN gate with the iced switches on.
 - A rebuild during a compare run mixes builds: copy the exe aside.
 - iced_wgpu uploads large images on a worker thread and draws nothing until done: preload backgrounds.
 - The toolkit redraws menus only when something changed: ask for a redraw when iced screens open or close.
+- An input given while the simulation is halted (`halt`) is a message for the local server's latest communications
+  tick ("comm ... last"), which runs on in real time: it executes hundreds of PTs past the halted tick (about 32 PTs
+  a second halted). A milestone after an input halts at a fixed tick well past that (fixture_game.py hold_at checks
+  it from the telemetry); a halt set just ahead of an input (the first HUD-state milestones) never let it land.

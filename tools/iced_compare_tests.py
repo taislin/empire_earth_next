@@ -1,6 +1,7 @@
 """Unit tests for tools/iced_compare.py (parity gate thresholds, overrides, gameplay state matching)."""
 
 import json
+import os
 import pathlib
 import struct
 import sys
@@ -320,7 +321,10 @@ class IcedCompareGateTests(unittest.TestCase):
             for idx, name in enumerate(expected):
                 if name == omitted:
                     continue
-                txt = f'form {20 + idx} controls 5\nstack 12 {20 + idx}\n'
+                exp_form = iced_compare.EXPECTED_TOUR_FORM[name]
+                txt = f'form {exp_form} controls 5\nstack 12 {exp_form}\n'
+                if exp_form == iced_compare.GAME_FORM:
+                    txt += 'game ms 1000 ticks 30 over 0 players 2 map 1 local 0\nselection 0 -\n'
                 ev_a, ev_b = make_pair(base, name, diff_pixels=0, total_w=10, total_h=10, txt_a=txt, txt_b=txt)
                 # Give each milestone a distinct pixel so settings tabs are not flagged as hollow
                 write_bmp24(ev_a / f'{name}.bmp', 10, 10, lambda x, y, c=idx * 25: (c % 250, 40, 60))
@@ -443,6 +447,34 @@ class IcedCompareGateTests(unittest.TestCase):
             self.assertIn('trigger sub-tab mismatch',
                           rep_ed['milestones']['editor-triggers-conditions']['state_mismatch_reason'])
 
+    def test_expected_view_must_be_shown_on_both_runs(self):
+        """A forced or opened view (EXPECTED_VIEWS) passes only when both runs' rows name it: a missing view, the
+        other view, or an iced screen drawing other widgets fails even at 0% pixel difference."""
+        def summary(ev, view):
+            row = dict(milestone='modal-yes-no-cancel', form=4294967294)
+            if view is not None:
+                row['view'] = view
+            (ev / 'summary.json').write_text(json.dumps(dict(milestones=[row])), encoding='utf-8')
+
+        with tempfile.TemporaryDirectory() as td:
+            base = pathlib.Path(td)
+            cases = (('modal_dialog:yes_no_cancel', 'modal_dialog:yes_no_cancel', True),
+                     ('modal_dialog:yes_no_cancel', 'modal_dialog:question', False),
+                     ('modal_dialog:yes_no_cancel', 'modal_dialog:yes_no_cancel:iced=ok', False),
+                     ('modal_dialog:yes_no_cancel', None, False))
+            for k, (view_a, view_b, passes) in enumerate(cases):
+                ev_a, ev_b = make_pair(base / f'v{k}', 'modal-yes-no-cancel', diff_pixels=0)
+                summary(ev_a, view_a)
+                summary(ev_b, view_b)
+                rep = iced_compare.compare_runs(ev_a, ev_b, base / f'out{k}', expected_size=(10, 10),
+                                                expected_milestones=('modal-yes-no-cancel',))
+                self.assertEqual(rep['passed'], passes, (view_a, view_b, rep['failures']))
+                if not passes:
+                    self.assertIn('view mismatch', rep['milestones']['modal-yes-no-cancel']['state_mismatch_reason'])
+        for name, view in iced_compare.EXPECTED_VIEWS.items():
+            self.assertTrue(any(name in names for names in iced_compare.EXPECTED_MILESTONES.values()), name)
+            self.assertTrue(view)
+
     def test_hollow_editor_and_trigger_milestones_fail_content_check(self):
         with tempfile.TemporaryDirectory() as td:
             base = pathlib.Path(td)
@@ -538,6 +570,69 @@ class IcedCompareGateTests(unittest.TestCase):
             self.assertTrue(rep3['passed'], rep3['failures'])
             self.assertTrue(rep3['milestones']['editor-triggers-conditions']['state_match'])
 
+    def test_iced_probe_players_page_and_ui_hidden_checks(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = pathlib.Path(td)
+
+            # 1. Players sub-page mismatch on iced probe must FAIL even at 0% pixel diff
+            txt_pp_a = 'form 4294967295 controls 5\nstack 12 9 4294967295\neditor tab 5 trigger_sub -1 players_page 2 ui_hidden 0\n'
+            txt_pp_b_bad = txt_pp_a + 'iced_editor_tab 5 iced_trigger_sub -1 iced_players_page 0 iced_ui_hidden 0\n'
+            ev_a, ev_b = make_pair(base / 'pp_bad', 'editor-players-ai', diff_pixels=0,
+                                   txt_a=txt_pp_a, txt_b=txt_pp_b_bad)
+            rep = iced_compare.compare_runs(ev_a, ev_b, base / 'out_pp_bad', expected_size=(10, 10),
+                                            expected_milestones=('editor-players-ai',))
+            self.assertFalse(rep['passed'])
+            self.assertIn('iced probe players sub-page mismatch',
+                          rep['milestones']['editor-players-ai']['state_mismatch_reason'])
+
+            # 2. Matching players sub-page on both A and B -> PASS
+            txt_pp_b_ok = txt_pp_a + 'iced_editor_tab 5 iced_trigger_sub -1 iced_players_page 2 iced_ui_hidden 0\n'
+            ev_a2, ev_b2 = make_pair(base / 'pp_ok', 'editor-players-ai', diff_pixels=0,
+                                     txt_a=txt_pp_a, txt_b=txt_pp_b_ok)
+            rep2 = iced_compare.compare_runs(ev_a2, ev_b2, base / 'out_pp_ok', expected_size=(10, 10),
+                                             expected_milestones=('editor-players-ai',))
+            self.assertTrue(rep2['passed'], rep2['failures'])
+
+            # 3. Hide UI mismatch on iced probe must FAIL
+            txt_hu_a = 'form 4294967295 controls 5\nstack 12 9 4294967295\neditor tab 4 trigger_sub -1 players_page -1 ui_hidden 1\n'
+            txt_hu_b_bad = txt_hu_a + 'iced_editor_tab 4 iced_trigger_sub -1 iced_players_page -1 iced_ui_hidden 0\n'
+            ev_a3, ev_b3 = make_pair(base / 'hu_bad', 'editor-hidden-ui', diff_pixels=0,
+                                     txt_a=txt_hu_a, txt_b=txt_hu_b_bad)
+            rep3 = iced_compare.compare_runs(ev_a3, ev_b3, base / 'out_hu_bad', expected_size=(10, 10),
+                                             expected_milestones=('editor-hidden-ui',))
+            self.assertFalse(rep3['passed'])
+            self.assertIn('iced probe ui_hidden mismatch',
+                          rep3['milestones']['editor-hidden-ui']['state_mismatch_reason'])
+
+            # 4. Matching Hide UI on both A and B -> PASS
+            txt_hu_b_ok = txt_hu_a + 'iced_editor_tab 4 iced_trigger_sub -1 iced_players_page -1 iced_ui_hidden 1\n'
+            ev_a4, ev_b4 = make_pair(base / 'hu_ok', 'editor-hidden-ui', diff_pixels=0,
+                                     txt_a=txt_hu_a, txt_b=txt_hu_b_ok)
+            rep4 = iced_compare.compare_runs(ev_a4, ev_b4, base / 'out_hu_ok', expected_size=(10, 10),
+                                             expected_milestones=('editor-hidden-ui',))
+            self.assertTrue(rep4['passed'], rep4['failures'])
+
+            # 5. Both A and B missing players_page must FAIL (strict check, no silent pass)
+            txt_pp_missing = 'form 4294967295 controls 5\nstack 12 9 4294967295\neditor tab 5 trigger_sub -1\n'
+            txt_pp_missing_b = txt_pp_missing + 'iced_editor_tab 5 iced_trigger_sub -1 iced_players_page 2 iced_ui_hidden 0\n'
+            ev_a5, ev_b5 = make_pair(base / 'pp_both_missing', 'editor-players-ai', diff_pixels=0,
+                                     txt_a=txt_pp_missing, txt_b=txt_pp_missing_b)
+            rep5 = iced_compare.compare_runs(ev_a5, ev_b5, base / 'out_pp_both_missing', expected_size=(10, 10),
+                                             expected_milestones=('editor-players-ai',))
+            self.assertFalse(rep5['passed'])
+            self.assertIn('players sub-page mismatch',
+                          rep5['milestones']['editor-players-ai']['state_mismatch_reason'])
+
+            # 6. Missing iced_players_page probe on B must FAIL
+            txt_pp_b_no_probe = txt_pp_a + 'iced_editor_tab 5 iced_trigger_sub -1\n'
+            ev_a6, ev_b6 = make_pair(base / 'pp_no_iced_probe', 'editor-players-ai', diff_pixels=0,
+                                     txt_a=txt_pp_a, txt_b=txt_pp_b_no_probe)
+            rep6 = iced_compare.compare_runs(ev_a6, ev_b6, base / 'out_pp_no_iced_probe', expected_size=(10, 10),
+                                             expected_milestones=('editor-players-ai',))
+            self.assertFalse(rep6['passed'])
+            self.assertIn('iced probe players sub-page mismatch',
+                          rep6['milestones']['editor-players-ai']['state_mismatch_reason'])
+
     def test_per_region_diff_limits_catch_wrong_region_under_global_threshold(self):
         with tempfile.TemporaryDirectory() as td:
             base = pathlib.Path(td)
@@ -546,15 +641,15 @@ class IcedCompareGateTests(unittest.TestCase):
             ev_a.mkdir()
             ev_b.mkdir()
 
-            # 1. Trigger conditions detail pane (x=0..74, y=78..91 -> 74x13 = 962 px = 9.6% of screen):
-            #    Make 18.9% of the detail pane differ (1.82% full-screen, PASSES 2.0% global limit)
-            #    but EXCEEDS the 10.0% per-region detail pane limit -> FAIL!
+            # 1. Trigger conditions detail pane (x=32..99, y=59..78 -> 67x19 = 1273 px of the screen):
+            #    Make 180 px of it differ (14% of the pane, 1.8% full-screen: PASSES the 2.0% global limit)
+            #    but EXCEEDS the per-region detail pane limit -> FAIL!
             txt_a = 'form 4294967295 controls 5\nstack 12 9 4294967295\neditor tab 4 trigger_sub 1\n'
             txt_b = txt_a + 'iced_editor_tab 4 iced_trigger_sub 1\n'
             write_bmp24(ev_a / 'editor-triggers-conditions.bmp', w, h, lambda x, y: (30, 40, 50))
             write_bmp24(
                 ev_b / 'editor-triggers-conditions.bmp', w, h,
-                lambda x, y: (220, 40, 50) if (0 <= x < 14 and 78 <= y < 91) else (30, 40, 50),
+                lambda x, y: (220, 40, 50) if (32 <= x < 42 and 60 <= y < 78) else (30, 40, 50),
             )
             (ev_a / 'editor-triggers-conditions.txt').write_text(txt_a, encoding='latin-1')
             (ev_b / 'editor-triggers-conditions.txt').write_text(txt_b, encoding='latin-1')
@@ -618,197 +713,57 @@ class IcedCompareGateTests(unittest.TestCase):
                           rep_ter_fail['milestones']['editor-terrain-tab']['content_mismatch_reason'])
 
     def test_wrong_view_fails_every_region_limit(self):
-        """Swapping any calibrated milestone with a distinct wrong-view peer capture must fail every REGION_LIMITS entry.
+        """Real captures: each REGION_LIMITS milestone's toolkit capture against the iced capture of each of its
+        wrong-view peers (another screen or tab of the family, iced_compare.WRONG_VIEW_PEERS) must fail at least one
+        of its region limits, and against its own iced capture pass them all.
 
-        Each milestone is rendered as a realistic synthetic UI layout (distinct control boxes, list frames,
-        headers, and text rows on the same parchment/chrome backdrop — never parameterized by `max_pct`).
+        The captures are a gate run's side-by-side PNGs (retail pictures: never committed): EE_ICED_CAPTURES names
+        their folder (default build/gates/iced_compare/iced, which `tools/gates.sh --iced` writes and then runs this
+        test over with EE_ICED_REQUIRE_CAPTURES=1). Without them the test is skipped, unless required.
         """
         import iced_region_calibrate
 
-        w, h = 256, 192
-        parchment = (232, 220, 185)
-        frame_dark = (72, 56, 36)
-        panel_fill = (212, 196, 158)
-        list_bg = (36, 44, 62)
-        accent_fill = (166, 128, 64)
-        ink = (28, 22, 16)
-        ink_light = (238, 232, 210)
-
-        def new_canvas(bg=parchment):
-            return [bytearray(bytes(bg) * w) for _ in range(h)]
-
-        def fill_rect(rows, fx0, fy0, fx1, fy1, color):
-            x0, y0 = max(0, int(fx0 * w)), max(0, int(fy0 * h))
-            x1, y1 = min(w, int(fx1 * w)), min(h, int(fy1 * h))
-            r, g, b = color
-            for y in range(y0, y1):
-                row = rows[y]
-                for x in range(x0, x1):
-                    i = x * 3
-                    row[i], row[i + 1], row[i + 2] = r, g, b
-
-        def draw_box(rows, fx0, fy0, fx1, fy1, fill, border=frame_dark):
-            fill_rect(rows, fx0, fy0, fx1, fy1, border)
-            fill_rect(rows, fx0 + 1 / w, fy0 + 1 / h, fx1 - 1 / w, fy1 - 1 / h, fill)
-
-        def draw_text_rows(rows, fx0, fy0, fx1, fy1, color, step_px=5, bar_px=2):
-            x0, y0 = max(0, int(fx0 * w)), max(0, int(fy0 * h))
-            x1, y1 = min(w, int(fx1 * w)), min(h, int(fy1 * h))
-            r, g, b = color
-            for y in range(y0 + 2, y1 - 1):
-                if (y - y0) % step_px < bar_px:
-                    row = rows[y]
-                    for x in range(x0 + 3, max(x0 + 3, x1 - 3)):
-                        i = x * 3
-                        row[i], row[i + 1], row[i + 2] = r, g, b
-
-        def finish(rows):
-            return (w, h, [bytes(r) for r in rows])
-
-        # Build distinct, realistic synthetic captures for every milestone and wrong-view peer.
-        def build_editor_map(variant=0):
-            rows = new_canvas((48, 72, 42))
-            draw_box(rows, 0.0, 598 / 768, 1.0, 1.0, parchment)
-            if variant == 0:
-                draw_box(rows, 0.03, 0.80, 0.36, 0.96, panel_fill)
-                draw_text_rows(rows, 0.04, 0.81, 0.35, 0.95, ink)
-                draw_box(rows, 0.40, 0.80, 0.78, 0.96, accent_fill)
-            else:
-                draw_box(rows, 0.03, 0.80, 0.24, 0.96, accent_fill)
-                draw_box(rows, 0.28, 0.80, 0.56, 0.96, list_bg)
-                draw_text_rows(rows, 0.29, 0.81, 0.55, 0.95, ink_light)
-                draw_box(rows, 0.60, 0.80, 0.80, 0.96, panel_fill)
-            return finish(rows)
-
-        def build_editor_terrain():
-            rows = new_canvas((48, 72, 42))
-            draw_box(rows, 0.0, 598 / 768, 1.0, 1.0, parchment)
-            draw_box(rows, 0.02, 0.79, 0.44, 0.98, list_bg)
-            draw_text_rows(rows, 0.03, 0.80, 0.43, 0.97, ink_light, step_px=4, bar_px=2)
-            draw_box(rows, 0.48, 0.79, 0.82, 0.98, accent_fill)
-            draw_text_rows(rows, 0.50, 0.80, 0.80, 0.97, ink, step_px=6, bar_px=3)
-            return finish(rows)
-
-        def build_editor_players():
-            rows = new_canvas(parchment)
-            draw_box(rows, 0.02, 0.04, 0.76, 0.76, panel_fill)
-            draw_box(rows, 0.04, 0.08, 0.74, 0.16, accent_fill)
-            draw_text_rows(rows, 0.05, 0.18, 0.72, 0.74, ink, step_px=7, bar_px=3)
-            return finish(rows)
-
-        def build_triggers_base():
-            rows = new_canvas((48, 72, 42))
-            draw_box(rows, 0.0, 456 / 768, 1.0, 1.0, parchment)
-            draw_box(rows, 0.01, 0.61, 0.30, 0.95, list_bg)
-            return rows
-
-        def build_triggers_tab():
-            rows = build_triggers_base()
-            draw_text_rows(rows, 0.02, 0.63, 0.28, 0.78, ink_light)
-            return finish(rows)
-
-        def build_triggers_conditions():
-            rows = build_triggers_base()
-            draw_box(rows, 0.33, 0.60, 0.98, 0.77, panel_fill)
-            draw_text_rows(rows, 0.35, 0.62, 0.96, 0.75, ink)
-            # Lower condition detail panel (x=0..760, y=602..700): player attribute form
-            draw_box(rows, 0.02, 0.79, 0.42, 0.90, list_bg)
-            draw_text_rows(rows, 0.03, 0.80, 0.40, 0.89, ink_light)
-            draw_box(rows, 0.46, 0.79, 0.72, 0.90, accent_fill)
-            return finish(rows)
-
-        def build_triggers_effects():
-            rows = build_triggers_base()
-            draw_box(rows, 0.33, 0.60, 0.98, 0.77, panel_fill)
-            draw_text_rows(rows, 0.35, 0.62, 0.96, 0.75, ink)
-            # Lower effect detail panel (x=0..760, y=602..700): object effect controls shifted right
-            draw_box(rows, 0.02, 0.79, 0.26, 0.90, accent_fill)
-            draw_box(rows, 0.30, 0.79, 0.73, 0.90, list_bg)
-            draw_text_rows(rows, 0.32, 0.80, 0.71, 0.89, ink_light, step_px=4, bar_px=2)
-            return finish(rows)
-
-        def build_triggers_areas():
-            rows = build_triggers_base()
-            draw_box(rows, 0.33, 0.60, 0.64, 0.77, accent_fill)
-            draw_box(rows, 0.67, 0.60, 0.98, 0.77, list_bg)
-            draw_text_rows(rows, 0.68, 0.62, 0.96, 0.75, ink_light)
-            draw_box(rows, 0.02, 0.79, 0.72, 0.90, panel_fill)
-            return finish(rows)
-
-        def build_civ_builder():
-            rows = new_canvas((42, 34, 28))
-            draw_box(rows, 0.50, 0.26, 0.76, 0.82, list_bg)
-            draw_text_rows(rows, 0.52, 0.28, 0.74, 0.80, ink_light, step_px=5, bar_px=2)
-            return finish(rows)
-
-        def build_civ_save():
-            rows = new_canvas((42, 34, 28))
-            draw_box(rows, 0.30, 0.20, 0.70, 0.80, panel_fill)
-            draw_box(rows, 0.34, 0.30, 0.66, 0.62, accent_fill)
-            return finish(rows)
-
-        def build_civ_choice():
-            rows = new_canvas((42, 34, 28))
-            draw_box(rows, 0.12, 0.16, 0.88, 0.84, parchment)
-            draw_text_rows(rows, 0.16, 0.22, 0.84, 0.78, ink, step_px=6, bar_px=3)
-            return finish(rows)
-
-        def build_main_menu():
-            rows = new_canvas((24, 30, 52))
-            draw_box(rows, 0.35, 0.25, 0.65, 0.75, accent_fill)
-            return finish(rows)
-
-        captures = {
-            'editor': build_editor_map(variant=0),
-            'editor-map-tab': build_editor_map(variant=1),
-            'editor-terrain-tab': build_editor_terrain(),
-            'editor-players-tab': build_editor_players(),
-            'editor-triggers-tab': build_triggers_tab(),
-            'editor-triggers-conditions': build_triggers_conditions(),
-            'editor-triggers-effects': build_triggers_effects(),
-            'editor-triggers-areas': build_triggers_areas(),
-            'civ-builder': build_civ_builder(),
-            'civ-save': build_civ_save(),
-            'civ-choice': build_civ_choice(),
-            'main-menu': build_main_menu(),
-        }
+        cap_dir = pathlib.Path(os.environ.get('EE_ICED_CAPTURES')
+                               or iced_compare.ROOT / 'build' / 'gates' / 'iced_compare' / 'iced')
+        needed = set(iced_compare.REGION_LIMITS)
+        for peers in iced_compare.WRONG_VIEW_PEERS.values():
+            needed.update(peers)
+        missing = sorted(n for n in needed if not (cap_dir / f'{n}.png').is_file())
+        if missing:
+            if os.environ.get('EE_ICED_REQUIRE_CAPTURES') == '1':
+                self.fail(f'captures missing in {cap_dir}: {missing}')
+            self.skipTest(f'no gate captures in {cap_dir} (missing {missing[:3]}...): run tools/gates.sh --iced')
+        imgs_a, imgs_b = {}, {}
+        for name in needed:
+            imgs_a[name], imgs_b[name] = iced_region_calibrate.split_side_by_side(cap_dir / f'{name}.png')
 
         for milestone, regions in iced_compare.REGION_LIMITS.items():
-            img_a = captures[milestone]
-            # Right view passes
-            failures_ok = iced_compare.check_content_assertions({milestone: img_a}, {milestone: img_a}, tolerance=8)
-            self.assertNotIn(milestone, failures_ok, f'right view for {milestone!r} should pass, got {failures_ok}')
-
-            # Every wrong-view peer must fail every region limit configured on this milestone
-            for peer in iced_region_calibrate.WRONG_VIEW_PEERS[milestone]:
-                img_wrong_b = captures[peer]
+            for label, box_frac, max_pct in regions:
+                right = iced_compare._region_diff_pct(imgs_a[milestone], imgs_b[milestone], box_frac, tolerance=8)
+                self.assertLessEqual(right, max_pct, f'{milestone}/{label}: right view {right:.2f}% > {max_pct}%')
+            # each wrong view exceeds the limit of at least one region, and the gate's own check says so
+            for peer in iced_compare.WRONG_VIEW_PEERS[milestone]:
+                wrong = {label: iced_compare._region_diff_pct(imgs_a[milestone], imgs_b[peer], box_frac, tolerance=8)
+                         for label, box_frac, _ in regions}
+                self.assertTrue(
+                    any(wrong[label] > max_pct for label, _, max_pct in regions),
+                    f'wrong view {peer!r} for {milestone!r} passes every region: {wrong}',
+                )
                 failures = iced_compare.check_content_assertions(
-                    {milestone: img_a}, {milestone: img_wrong_b}, tolerance=8,
-                )
-                self.assertIn(
-                    milestone, failures,
-                    f'wrong view {peer!r} for {milestone!r} must fail REGION_LIMITS',
-                )
-                for label, box_frac, max_pct in regions:
-                    pct = iced_compare._region_diff_pct(img_a, img_wrong_b, box_frac, tolerance=8)
-                    self.assertGreater(
-                        pct, max_pct,
-                        f'wrong view {peer!r} for {milestone!r} region {label!r}: diff {pct:.2f}% <= limit {max_pct:.2f}%',
-                    )
-                    self.assertTrue(
-                        any(f"region {label!r} diff" in reason and 'exceeds limit' in reason
-                            for reason in failures[milestone]),
-                        f'expected region {label!r} failure for {milestone!r} vs {peer!r}, got {failures[milestone]}',
-                    )
+                    {milestone: imgs_a[milestone]}, {milestone: imgs_b[peer]}, tolerance=8)
+                self.assertIn(milestone, failures, f'wrong view {peer!r} for {milestone!r} must fail REGION_LIMITS')
 
     def test_calibration_json_matches_region_limits_and_catches_all_wrong_views(self):
-        """Committed docs/progress/iced-region-calibration.json must cover every REGION_LIMITS entry
-        and prove every limit is strictly below its real wrong-view diff."""
+        """The committed docs/progress/iced-region-calibration.json (the calibration script's output from a Windows
+        gate run) covers every REGION_LIMITS entry with its box and limit, every limit sits at or above its measured
+        right view, and every wrong view is caught by at least one of its milestone's regions."""
         cal_path = iced_compare.ROOT / 'docs' / 'progress' / 'iced-region-calibration.json'
         self.assertTrue(cal_path.is_file(), f'missing calibration data {cal_path}')
         cal = json.loads(cal_path.read_text(encoding='utf-8'))
+        self.assertTrue(cal.get('platform', '').startswith('Windows'), 'the calibration is measured on Windows')
+        self.assertTrue(cal.get('commit'), 'the calibration records its commit')
         self.assertTrue(cal['all_limits_pass_right_view'], 'calibration reports right-view failure')
-        self.assertTrue(cal['all_limits_catch_wrong_views'], 'calibration reports uncaught wrong view')
+        self.assertTrue(cal['all_wrong_views_caught'], f'uncaught wrong view: {cal["wrong_views_caught_by"]}')
 
         by_key = {(e['milestone'], e['region']): e for e in cal['regions']}
         expected_keys = {
@@ -817,21 +772,14 @@ class IcedCompareGateTests(unittest.TestCase):
             for label, _, _ in regions
         }
         self.assertEqual(set(by_key.keys()), expected_keys)
-
         for milestone, regions in iced_compare.REGION_LIMITS.items():
             for label, box_frac, limit_pct in regions:
                 entry = by_key[(milestone, label)]
                 for a, b in zip(box_frac, entry['box_frac']):
                     self.assertAlmostEqual(a, b, places=5, msg=f'box drift for {milestone}/{label}')
-                self.assertLess(
-                    limit_pct, entry['min_wrong_view_diff_pct'],
-                    f'{milestone}/{label}: limit {limit_pct}% is not strictly below real wrong-view diff '
-                    f'{entry["min_wrong_view_diff_pct"]}%',
-                )
-                self.assertTrue(
-                    entry['catches_all_wrong_views'],
-                    f'{milestone}/{label}: calibration entry did not catch all wrong views',
-                )
+                self.assertEqual(limit_pct, entry['limit_pct'], f'{milestone}/{label}: limit changed since calibration')
+                self.assertGreaterEqual(limit_pct, entry['right_view_diff_pct'])
+            self.assertEqual(set(cal['wrong_views_caught_by'][milestone]), set(iced_compare.WRONG_VIEW_PEERS[milestone]))
 
     def test_region_calibrate_script_roundtrip(self):
         """tools/iced_region_calibrate.py must decode side-by-side PNGs and compute exact region diffs."""
@@ -855,11 +803,115 @@ class IcedCompareGateTests(unittest.TestCase):
             data = iced_region_calibrate.calibrate(cap_dir, tolerance=8)
             self.assertEqual(data['resolution'], [w, h])
             self.assertTrue(data['all_limits_pass_right_view'])
-            self.assertTrue(data['all_limits_catch_wrong_views'])
+            self.assertTrue(data['all_wrong_views_caught'])
             self.assertEqual(len(data['regions']), sum(len(v) for v in iced_compare.REGION_LIMITS.values()))
             for e in data['regions']:
                 self.assertEqual(e['right_view_diff_pct'], 0.0)
                 self.assertEqual(e['min_wrong_view_diff_pct'], 100.0)
+
+    def test_won_internet_milestone_identity_and_distinctness(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = pathlib.Path(td)
+
+            # 1. Missing wonstate on WON Internet milestone must FAIL even at 0% pixel diff
+            txt_no_won = 'form 31 controls 2\nstack 12 31\n'
+            ev_a, ev_b = make_pair(base / 'won_missing', 'host-internet-login', diff_pixels=0,
+                                   txt_a=txt_no_won, txt_b=txt_no_won)
+            rep = iced_compare.compare_runs(ev_a, ev_b, base / 'out_won_missing', expected_size=(10, 10),
+                                            expected_milestones=('host-internet-login',))
+            self.assertFalse(rep['passed'])
+            self.assertIn('won subview mismatch',
+                          rep['milestones']['host-internet-login']['state_mismatch_reason'])
+
+            # 2. Wrong dialog kind (e.g. credits instead of tou) on B must FAIL
+            txt_tou_ok = txt_no_won + 'wonstate subview login dialog tou\n'
+            txt_tou_bad = txt_no_won + 'wonstate subview login dialog credits\n'
+            ev_a2, ev_b2 = make_pair(base / 'won_dlg_bad', 'host-internet-tou', diff_pixels=0,
+                                     txt_a=txt_tou_ok, txt_b=txt_tou_bad)
+            rep2 = iced_compare.compare_runs(ev_a2, ev_b2, base / 'out_won_dlg_bad', expected_size=(10, 10),
+                                             expected_milestones=('host-internet-tou',))
+            self.assertFalse(rep2['passed'])
+            self.assertIn('won dialog mismatch: expected tou',
+                          rep2['milestones']['host-internet-tou']['state_mismatch_reason'])
+
+            # 3. Pixel-identical WON Internet milestones must FAIL DISTINCT_MILESTONE_GROUPS
+            ev_a3, ev_b3 = base / 'won_dup_a', base / 'won_dup_b'
+            ev_a3.mkdir()
+            ev_b3.mkdir()
+            ms_specs = (
+                ('host-internet-login', 'wonstate subview login dialog none\n'),
+                ('host-internet-create-account', 'wonstate subview create_account dialog none\n'),
+                ('host-dialog-add-friend', 'wonstate subview internet_lobby dialog add_friend\n'),
+            )
+            for name, won_line in ms_specs:
+                write_bmp24(ev_a3 / f'{name}.bmp', 10, 10, lambda x, y: (30, 40, 50))
+                write_bmp24(ev_b3 / f'{name}.bmp', 10, 10, lambda x, y: (30, 40, 50))
+                (ev_a3 / f'{name}.txt').write_text(txt_no_won + won_line, encoding='latin-1')
+                (ev_b3 / f'{name}.txt').write_text(txt_no_won + won_line, encoding='latin-1')
+            rep3 = iced_compare.compare_runs(
+                ev_a3, ev_b3, base / 'out_won_dup', expected_size=(10, 10),
+                expected_milestones=tuple(n for n, _ in ms_specs),
+            )
+            self.assertFalse(rep3['passed'])
+            self.assertIn('hollow milestone',
+                          rep3['milestones']['host-internet-create-account']['content_mismatch_reason'])
+
+            # 4. Distinct pixels + matching wonstate -> PASS
+            ev_a4, ev_b4 = base / 'won_ok_a', base / 'won_ok_b'
+            ev_a4.mkdir()
+            ev_b4.mkdir()
+            for idx, (name, won_line) in enumerate(ms_specs):
+                c = (30 + idx * 40, 40 + idx * 30, 50 + idx * 20)
+                write_bmp24(ev_a4 / f'{name}.bmp', 10, 10, lambda x, y, col=c: col)
+                write_bmp24(ev_b4 / f'{name}.bmp', 10, 10, lambda x, y, col=c: col)
+                (ev_a4 / f'{name}.txt').write_text(txt_no_won + won_line, encoding='latin-1')
+                (ev_b4 / f'{name}.txt').write_text(txt_no_won + won_line, encoding='latin-1')
+            rep4 = iced_compare.compare_runs(
+                ev_a4, ev_b4, base / 'out_won_ok', expected_size=(10, 10),
+                expected_milestones=tuple(n for n, _ in ms_specs),
+            )
+            self.assertTrue(rep4['passed'], rep4['failures'])
+
+    def test_expected_tour_form_and_iced_top_form_check(self):
+        """Tour milestones must match EXPECTED_TOUR_FORM on A, B, and iced_top_form on B."""
+        with tempfile.TemporaryDirectory() as td:
+            base = pathlib.Path(td)
+            txt_ok_a = (
+                'form 11 controls 300\n'
+                'stack 12 6 11\n'
+                'game ms 1000 ticks 30 over 0 players 2 map 1 local 0\n'
+                'selection 0 -\n'
+            )
+            txt_ok_b = txt_ok_a + 'iced_top_form 11\n'
+            ev_a, ev_b = make_pair(base, 'gameplay', diff_pixels=0, txt_a=txt_ok_a, txt_b=txt_ok_b)
+            rep = iced_compare.compare_runs(ev_a, ev_b, base / 'out_ok', expected_size=(10, 10),
+                                            expected_milestones=('gameplay',), exercise='tour')
+            self.assertTrue(rep['passed'])
+
+            # B is drawing Civ Builder (form 7) while toolkit top form is 11 -> must FAIL on iced_top_form
+            txt_stale_b = txt_ok_a + 'iced_top_form 7\n'
+            ev_a, ev_b = make_pair(base, 'gameplay', diff_pixels=0, txt_a=txt_ok_a, txt_b=txt_stale_b)
+            rep = iced_compare.compare_runs(ev_a, ev_b, base / 'out_stale_iced', expected_size=(10, 10),
+                                            expected_milestones=('gameplay',), exercise='tour')
+            self.assertFalse(rep['passed'])
+            self.assertFalse(rep['milestones']['gameplay']['state_match'])
+            self.assertIn('iced_top_form mismatch: expected 11 for gameplay (B_iced=7)',
+                          rep['milestones']['gameplay']['state_mismatch_reason'])
+
+            # Both A and B captured Civ Builder (form 7) instead of gameplay (form 11) -> must FAIL on expected form
+            txt_wrong_form = (
+                'form 7 controls 40\n'
+                'stack 12 6 11 7\n'
+                'game ms 1000 ticks 30 over 0 players 2 map 1 local 0\n'
+                'selection 0 -\n'
+            )
+            ev_a, ev_b = make_pair(base, 'gameplay', diff_pixels=0, txt_a=txt_wrong_form, txt_b=txt_wrong_form)
+            rep = iced_compare.compare_runs(ev_a, ev_b, base / 'out_wrong_form', expected_size=(10, 10),
+                                            expected_milestones=('gameplay',), exercise='tour')
+            self.assertFalse(rep['passed'])
+            self.assertFalse(rep['milestones']['gameplay']['state_match'])
+            self.assertIn('expected form 11 for gameplay (A=7, B=7)',
+                          rep['milestones']['gameplay']['state_mismatch_reason'])
 
 
 if __name__ == '__main__':

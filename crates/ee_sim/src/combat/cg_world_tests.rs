@@ -21,16 +21,12 @@ impl CgWorldHost for Mock {
         self.log.push((code, object, other, a[0], a[1]));
         match code {
             EE_COMBAT_W_PATH_START_AT | EE_COMBAT_W_GOAL_LOCATION_AT | EE_COMBAT_W_DM_DEFAULT_POINT => {
-                // SAFETY: the split's point
-                unsafe { *(a[0] as usize as *mut [f32; 3]) = [1.0, 2.0, 3.0] };
+                point_args(a, [1.0, 2.0, 3.0]);
             }
             EE_COMBAT_W_LINE_BLOCKED_AT => {
-                // SAFETY: the split's three outputs
-                unsafe {
-                    *(a[0] as usize as *mut u64) = 77;
-                    *(a[1] as usize as *mut i32) = 4;
-                    *(a[2] as usize as *mut i32) = -5;
-                }
+                a[0] = 77;
+                a[1] = 4;
+                a[2] = -5;
             }
             _ => {}
         }
@@ -150,14 +146,13 @@ fn line_blocked_returns_its_outputs() {
 
 #[test]
 fn damage_in_reads_the_factors_only_for_a_damaging_or_indirect_hit() {
-    for (form, attack, factors) in [(DAMAGE_DIRECT, 0.0, false), (DAMAGE_DIRECT, 2.0, true), (1, 0.0, true)] {
+    for (want, factors) in [(0, false), (1, true)] {
         let mut m = Mock::default();
         m.answers.insert(EE_COMBAT_W_DI_ATTACK_FACTOR, u64::from(0.5f32.to_bits()));
         m.answers.insert(EE_COMBAT_W_RULE_MINIMUM_DAMAGE, 2);
         m.answers.insert(EE_COMBAT_W_RULE_TRAMPLE_THRESHOLD, u64::from(1.5f32.to_bits()));
-        let mut i = EeCombatDamageIn { form, attack, ..Default::default() };
         let mut a = [0; 12];
-        a[0] = &mut i as *mut EeCombatDamageIn as i64;
+        a[0] = want;
         a[1] = 7;
         a[2] = 8;
         run(&mut m, EE_COMBAT_W_DAMAGE_IN, &mut a);
@@ -165,9 +160,9 @@ fn damage_in_reads_the_factors_only_for_a_damaging_or_indirect_hit() {
         assert_eq!(m.log.len(), if factors { 9 } else { 7 });
         if factors {
             assert_eq!((m.log[0].3, m.log[1].3), (7, 8));
-            assert_eq!(i.attack_factor, 0.5);
+            assert_eq!(from_bits(a[0]), 0.5);
         }
-        assert_eq!((i.minimum_damage, i.trample_threshold), (2, 1.5));
+        assert_eq!((a[2] as i32, from_bits(a[8])), (2, 1.5));
     }
 }
 

@@ -19,7 +19,8 @@ use iced_core::{
 use iced_widget::{button, column, container, image, row, text_input, Space, Stack};
 
 use super::theme::{self, DESIGN};
-use super::toolkit_text::{Align, ControlFont, Face, FontCache, FontScale, TextLayout};
+use super::toolkit_text::{Align, ControlFont, FontCache, TextLayout};
+use super::ui_db::{ScreenFonts, UiDb};
 use crate::screens::civ_builder::{
     EE_SCREENS_CB_ACCEPT_CHANGES, EE_SCREENS_CB_ACCEPT_CHANGE_NAME, EE_SCREENS_CB_ACCEPT_LOAD,
     EE_SCREENS_CB_ACCEPT_SAVE, EE_SCREENS_CB_CANCEL_CHANGES, EE_SCREENS_CB_CANCEL_LOAD, EE_SCREENS_CB_CANCEL_NAME,
@@ -1182,6 +1183,8 @@ pub struct Assets {
     scroll_up: iced_core::image::Handle,
     scroll_down: iced_core::image::Handle,
     scroll_thumb: iced_core::image::Handle,
+    /// The controls' fonts (their `dbuicontrols` records).
+    fonts: ScreenFonts,
 }
 
 impl Assets {
@@ -1228,10 +1231,11 @@ impl Assets {
             scroll_up: make_icon([150, 160, 170]),
             scroll_down: make_icon([140, 150, 160]),
             scroll_thumb: make_icon([180, 190, 200]),
+            fonts: fonts(&UiDb::repo()).expect("the civilization builder's fonts"),
         }
     }
 
-    pub fn load() -> Result<Assets, String> {
+    pub fn load(db: &UiDb) -> Result<Assets, String> {
         let background = theme::tiled_background("civbuilder_back", 4, 3)?;
         let buttons_01 = theme::texture("civ buttons_01")?;
         let buttons_02 = theme::texture("civ buttons_02")?;
@@ -1250,8 +1254,32 @@ impl Assets {
             scroll_up: cell(40, 60, 20, 40),
             scroll_down: cell(100, 120, 20, 40),
             scroll_thumb: cell(80, 100, 40, 60),
+            fonts: fonts(db)?,
         })
     }
+}
+
+/// The controls that draw text the toolkit's way (`dbuicontrols`): form 7's title, new-civilization button, column
+/// headers, bonus lists and point totals; the name dialog's (form 15) title; the save dialog's (16) title, file list,
+/// buttons and name label; the load dialog's (17) title and file list.
+const MAIN_TEXT_CONTROLS: [u32; 12] = [0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 13, 14];
+const NAME_TEXT_CONTROLS: [u32; 3] = [0, 2, 3];
+const SAVE_TEXT_CONTROLS: [u32; 6] = [0, 1, 2, 3, 4, 6];
+const LOAD_TEXT_CONTROLS: [u32; 5] = [0, 1, 2, 3, 4];
+/// The bonus lists' form indexes (`kDbControlCBListBox`).
+const INDEX_AVAILABLE_LIST: u32 = 7;
+const INDEX_PURCHASED_LIST: u32 = 8;
+/// A file dialog's file list's form index.
+const INDEX_FILE_LIST: u32 = 1;
+
+/// The fonts of the four forms' text controls, from their `dbuicontrols` records.
+fn fonts(db: &UiDb) -> Result<ScreenFonts, String> {
+    db.screen_fonts(&[
+        (FORM_CIV_BUILDER, &MAIN_TEXT_CONTROLS),
+        (FORM_CIV_NAME, &NAME_TEXT_CONTROLS),
+        (FORM_CIV_SAVE, &SAVE_TEXT_CONTROLS),
+        (FORM_CIV_LOAD, &LOAD_TEXT_CONTROLS),
+    ])
 }
 
 /// The Civilization Builder screen state (form 7 + optional modal sub-dialog 15/16/17).
@@ -1259,8 +1287,11 @@ pub struct CivBuilderScreen {
     assets: Assets,
     snap: Snapshot,
     help: Option<HelpTarget>,
+    /// Current toolkit scrollbar offsets (`EeUiListCall::DisplayLine`) for the four lists.
     scroll: ScrollOffsets,
     pending_scrolls: Vec<ScrollSync>,
+    /// True while Form 15 (`DialogSnapshot::Name`) has its initial all-selected text (`UIEditBox` focus highlight).
+    name_all_selected: bool,
     /// The toolkit's fonts for the labels (`toolkit_text`; every civ builder text control scales to its rectangle).
     fonts: FontCache,
 }
@@ -1287,6 +1318,17 @@ fn placed<'a, R: UiRenderer + 'static>(text: Option<ee_iced::PlacedText>) -> Ele
 }
 
 impl CivBuilderScreen {
+    /// The scale the screen is drawn at (the frame's physical pixels per logical one): its text's drop shadow
+    /// depends on it.
+    pub fn set_render_scale(&mut self, scale: f32) {
+        self.fonts.set_render_scale(scale);
+    }
+
+    /// The font of form `form`'s control `control` (its `dbuicontrols` record).
+    fn font(&self, form: u32, control: u32) -> ControlFont {
+        self.assets.fonts.of(form, control)
+    }
+
     /// The screen's pictures to upload before its first frame ([`Assets::preload_images`]).
     pub fn preload_images(&self) -> Vec<iced_core::image::Handle> {
         self.assets.preload_images()
@@ -1294,7 +1336,16 @@ impl CivBuilderScreen {
 
     pub fn new(assets: Assets, snap: Snapshot) -> Self {
         let scroll = snap.scroll;
-        CivBuilderScreen { assets, snap, help: None, scroll, pending_scrolls: Vec::new(), fonts: FontCache::default() }
+        let name_all_selected = matches!(snap.dialog, DialogSnapshot::Name { .. });
+        CivBuilderScreen {
+            assets,
+            snap,
+            help: None,
+            scroll,
+            pending_scrolls: Vec::new(),
+            name_all_selected,
+            fonts: FontCache::default(),
+        }
     }
 
     /// Drains any pending toolkit scrollbar syncs produced by `Message::ScrollSet`.
@@ -1326,6 +1377,7 @@ impl CivBuilderScreen {
     /// Replaces the snapshot when a form (re)opens.
     pub fn set_snapshot(&mut self, snap: Snapshot) {
         self.scroll = snap.scroll;
+        self.name_all_selected = matches!(snap.dialog, DialogSnapshot::Name { .. });
         self.snap = snap;
         self.help = None;
         self.pending_scrolls.clear();
@@ -1335,6 +1387,7 @@ impl CivBuilderScreen {
     pub fn refresh_snapshot(&mut self, snap: Snapshot) {
         if self.snap.dialog.form_id() != snap.dialog.form_id() {
             self.help = None;
+            self.name_all_selected = matches!(snap.dialog, DialogSnapshot::Name { .. });
             self.scroll.save_files = snap.scroll.save_files;
             self.scroll.load_files = snap.scroll.load_files;
         }
@@ -1382,6 +1435,7 @@ impl CivBuilderScreen {
                 }
             }
             Message::NameDialogInput(text) => {
+                self.name_all_selected = false;
                 if let DialogSnapshot::Name { name, .. } = &mut self.snap.dialog {
                     *name = text.clone();
                 }
@@ -1483,23 +1537,15 @@ impl CivBuilderScreen {
     ) -> Element<'a, Message, R> {
         let list_id = if available { ScrollList::Available } else { ScrollList::Purchased };
         let list_height = list_rect.height;
-        // `dbuicontrols.csv`: `cb_available_bonuses_list_box` / `cb_purchased_bonuses_list_box` use `tahoma_12`
-        // with `mScaleToControl = 1` (`FontScale::Window`) on form 7 designed at `800 x 600` (`dbuiforms.csv`).
+        // `cb_available_bonuses_list_box` / `cb_purchased_bonuses_list_box`: their record's font, scaled to the
+        // window (`CreateUserDefinedControl`); `EECBUIListBox` draws the special headers in its bold
         let window_height = sy * DESIGN.height;
-        let norm_font = self.fonts.control(
-            ControlFont::from_dbuifont("tahoma_12", FontScale::Window),
-            list_rect,
-            0.0,
-            window_height,
-            600.0,
-        );
-        let bold_font = self.fonts.control(
-            ControlFont::from_dbuifont("tahoma_12_bold", FontScale::Window),
-            list_rect,
-            0.0,
-            window_height,
-            600.0,
-        );
+        let list_font =
+            self.font(FORM_CIV_BUILDER, if available { INDEX_AVAILABLE_LIST } else { INDEX_PURCHASED_LIST });
+        let designed = self.assets.fonts.designed_height(FORM_CIV_BUILDER);
+        let norm_font = self.fonts.control(list_font, list_rect, 0.0, window_height, designed);
+        let bold_font =
+            self.fonts.control(ControlFont { bold: true, ..list_font }, list_rect, 0.0, window_height, designed);
         // `EECBUIListBox` uses 1px inter-row leading over `tahoma_12` scaled to 13px (`line_height + 1 = 16px`
         // at 1024x768) and draws 1px inside the control's top edge (`border = 0` -> `inset = 1.0`).
         let row_h = norm_font.as_deref().map(|f| (f.line_height() + 1) as f32).unwrap_or(UPGRADE_ROW_HEIGHT * sy);
@@ -1508,6 +1554,7 @@ impl CivBuilderScreen {
         let needs_sb = list_needs_scrollbar(rows.len(), list_height, row_h);
         let max_scroll = rows.len().saturating_sub(visible_rows);
         let scroll_offset = self.scroll.get(list_id).min(max_scroll);
+        let _ = sx;
         let text_w = (list_rect.width - if needs_sb { SCROLL_BAR_WIDTH } else { 0.0 }).max(1.0);
         let mut col = column![].spacing(0.0).width(Length::Fill);
         for row_item in rows.iter().skip(scroll_offset).take(visible_rows) {
@@ -1539,8 +1586,10 @@ impl CivBuilderScreen {
                                 clip_text(covering_rect, font.text(glyphs, Color::BLACK).into());
                             if show_points {
                                 let mut pt_glyphs = Vec::new();
+                                // Match `screens::civ_list::SPACER` (two trailing spaces right-aligned to `text.right + 1`).
                                 let pw = font.measure(points) as f32;
-                                let px = (text_w - pw - 6.0 * sx).max(0.0).floor();
+                                let spacer_w = font.measure("  ") as f32;
+                                let px = (text_w - pw - spacer_w).max(0.0).floor();
                                 font.place(points, px, base_y, &mut pt_glyphs);
                                 let pt_el: Element<'_, Message, R> =
                                     clip_text(covering_rect, font.text(pt_glyphs, DARK_BLUE_TEXT).into());
@@ -1599,7 +1648,11 @@ impl CivBuilderScreen {
                 row_h,
                 interactive,
             );
-            row![scroll, bar].width(Length::Fill).height(Length::Fill).into()
+            // Toolkit `List::check_scroll_bar` places the 20px scrollbar at `rect.right - 20` (inclusive `rect.right`
+            // = `width - 1`, so 1px left of the right edge) with height `text.bottom - text.top` (`height - 1`).
+            let bar_col =
+                column![bar, Space::new().height(1.0)].width(Length::Fixed(SCROLL_BAR_WIDTH)).height(Length::Fill);
+            row![scroll, bar_col, Space::new().width(1.0)].width(Length::Fill).height(Length::Fill).into()
         } else {
             scroll
         }
@@ -1613,7 +1666,8 @@ impl CivBuilderScreen {
         interactive: bool,
     ) {
         let (sx, sy) = (size.width / DESIGN.width, size.height / DESIGN.height);
-        let tk = TextLayout { fonts: &self.fonts, window_height: size.height, designed_height: 600.0 };
+        let designed_height = self.assets.fonts.designed_height(FORM_CIV_BUILDER);
+        let tk = TextLayout { fonts: &self.fonts, window_height: size.height, designed_height };
         let main = &self.snap.main;
 
         // Background (`civbuilder_back`, 4 x 3 tiles)
@@ -1630,7 +1684,7 @@ impl CivBuilderScreen {
         let title = placed(tk.label(
             &main.civ_name,
             r,
-            ControlFont::times(14, true, FontScale::Control),
+            self.font(FORM_CIV_BUILDER, 0),
             0.0,
             Align::Center,
             false,
@@ -1650,7 +1704,7 @@ impl CivBuilderScreen {
                 container(placed(tk.label(
                     &main.new_civ_label,
                     r,
-                    ControlFont::tahoma(14, false, FontScale::Control),
+                    self.font(FORM_CIV_BUILDER, 1),
                     0.0,
                     Align::Center,
                     false,
@@ -1692,7 +1746,7 @@ impl CivBuilderScreen {
             placed(tk.label(
                 &main.purchased_label,
                 r,
-                ControlFont::tahoma(14, false, FontScale::Control),
+                self.font(FORM_CIV_BUILDER, 3),
                 0.0,
                 Align::Left,
                 false,
@@ -1709,7 +1763,7 @@ impl CivBuilderScreen {
             placed(tk.label(
                 &main.cost_label,
                 r,
-                ControlFont::tahoma(14, false, FontScale::Control),
+                self.font(FORM_CIV_BUILDER, 4),
                 0.0,
                 Align::Right,
                 false,
@@ -1726,7 +1780,7 @@ impl CivBuilderScreen {
             placed(tk.label(
                 &main.available_label,
                 r,
-                ControlFont::tahoma(14, false, FontScale::Control),
+                self.font(FORM_CIV_BUILDER, 5),
                 0.0,
                 Align::Left,
                 false,
@@ -1743,7 +1797,7 @@ impl CivBuilderScreen {
             placed(tk.label(
                 &main.cost_label,
                 r,
-                ControlFont::tahoma(14, false, FontScale::Control),
+                self.font(FORM_CIV_BUILDER, 6),
                 0.0,
                 Align::Right,
                 false,
@@ -1798,7 +1852,7 @@ impl CivBuilderScreen {
             placed(tk.label(
                 &main.points_spent_label,
                 r,
-                ControlFont::tahoma(14, false, FontScale::Control),
+                self.font(FORM_CIV_BUILDER, 9),
                 0.0,
                 Align::Right,
                 false,
@@ -1814,7 +1868,7 @@ impl CivBuilderScreen {
             placed(tk.label(
                 &main.points_spent,
                 r,
-                ControlFont::tahoma(14, false, FontScale::Control),
+                self.font(FORM_CIV_BUILDER, 10),
                 0.0,
                 Align::Center,
                 false,
@@ -1833,7 +1887,7 @@ impl CivBuilderScreen {
                 placed(tk.label(
                     &main.points_left_label,
                     r,
-                    ControlFont::tahoma(14, false, FontScale::Control),
+                    self.font(FORM_CIV_BUILDER, 13),
                     0.0,
                     Align::Right,
                     false,
@@ -1849,7 +1903,7 @@ impl CivBuilderScreen {
                 placed(tk.label(
                     &main.points_left,
                     r,
-                    ControlFont::tahoma(14, false, FontScale::Control),
+                    self.font(FORM_CIV_BUILDER, 14),
                     0.0,
                     Align::Center,
                     false,
@@ -1934,16 +1988,25 @@ impl CivBuilderScreen {
     #[allow(clippy::too_many_arguments)]
     fn view_file_list<'a, R: UiRenderer + 'static>(
         &'a self,
+        form: u32,
         list_id: ScrollList,
         files: &'a [String],
         selected: Option<usize>,
         on_select: impl Fn(usize) -> Message + 'a,
         scrollbar_key: &'static str,
-        list_height: f32,
+        list_rect: Rectangle,
         _sx: f32,
         sy: f32,
     ) -> Element<'a, Message, R> {
-        let file_font = self.fonts.get(Face::Sans, 14, false);
+        let list_height = list_rect.height;
+        // the list's record font, the table's size (not scaled)
+        let file_font = self.fonts.control(
+            self.font(form, INDEX_FILE_LIST),
+            Rectangle::default(),
+            2.0,
+            sy * DESIGN.height,
+            self.assets.fonts.designed_height(form),
+        );
         let row_h = file_font.as_deref().map(|f| f.line_height() as f32 + 1.0).unwrap_or(FILE_ROW_HEIGHT * sy);
         let inner_h = (list_height - 4.0).max(0.0);
         let visible_rows = visible_row_count(inner_h, row_h).max(1);
@@ -1957,7 +2020,7 @@ impl CivBuilderScreen {
             let row_text: Element<'_, Message, R> = match &file_font {
                 Some(font) => {
                     let mut glyphs = Vec::new();
-                    font.place(file, 1.0, font.ascent() as f32, &mut glyphs);
+                    font.place(file, 0.0, 1.0 + font.ascent() as f32, &mut glyphs);
                     font.text(glyphs, fg).width(Length::Fill).height(Length::Fixed(row_h)).into()
                 }
                 None => Space::new().height(Length::Fixed(row_h)).into(),
@@ -1994,7 +2057,15 @@ impl CivBuilderScreen {
             .height(Length::Fill)
             .style(|_| container::Style { background: Some(FILE_LIST_BG.into()), ..Default::default() })
             .into();
-        let body: Element<'_, Message, R> = if needs_sb {
+        if needs_sb {
+            let framed = theme::bevel_frame(
+                row![scroll, Space::new().width(SCROLL_BAR_WIDTH - 1.0)]
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into(),
+                2.0,
+                true,
+            );
             let bar = self.view_scrollbar::<R>(
                 list_id,
                 scrollbar_key,
@@ -2004,11 +2075,15 @@ impl CivBuilderScreen {
                 row_h,
                 true,
             );
-            row![scroll, bar].width(Length::Fill).height(Length::Fill).into()
+            // Toolkit `List::check_scroll_bar` places the 20px scrollbar at `rect.right - 20` (`width - 21`),
+            // `y = border` (2), `length = text.bottom - text.top` (`height - 5`).
+            let bar_x = (list_rect.width - SCROLL_BAR_WIDTH - 1.0).max(0.0);
+            let bar_h = (list_height - 5.0).max(0.0);
+            let placed_bar = theme::place(bar, bar_x, 2.0, Length::Fixed(SCROLL_BAR_WIDTH), Length::Fixed(bar_h));
+            Stack::with_children(vec![framed, placed_bar]).width(Length::Fill).height(Length::Fill).into()
         } else {
-            scroll
-        };
-        theme::bevel_frame(body, 2.0, true)
+            theme::bevel_frame(scroll, 2.0, true)
+        }
     }
 
     /// Styled dark edit box matching Forms 15 / 16.
@@ -2040,6 +2115,58 @@ impl CivBuilderScreen {
         theme::bevel_frame(inner.into(), 2.0, true)
     }
 
+    /// Focused Form 15 edit box with solid black background and toolkit blue `(0, 0, 255)` all-text selection highlight.
+    #[allow(clippy::too_many_arguments)]
+    fn focused_selected_edit_box<'a, R: UiRenderer + 'static>(
+        &'a self,
+        value: &'a str,
+        rect: Rectangle,
+        tk: &TextLayout<'_>,
+        on_input: impl Fn(String) -> Message + 'a,
+        on_submit: Message,
+        sx: f32,
+        sy: f32,
+    ) -> Element<'a, Message, R> {
+        let mut inner_layers: Vec<Element<'a, Message, R>> = Vec::with_capacity(3);
+        let edit_font = tk.font(ControlFont::tahoma(14, false, super::toolkit_text::FontScale::Control), rect, 2.0);
+        if let Some(font) = &edit_font {
+            let sel_w = font.measure(value) as f32;
+            let sel_h = font.line_height() as f32;
+            if sel_w > 0.0 {
+                let highlight =
+                    container(Space::new()).width(Length::Fixed(sel_w)).height(Length::Fixed(sel_h)).style(|_| {
+                        container::Style { background: Some(Color::from_rgb8(0, 0, 255).into()), ..Default::default() }
+                    });
+                inner_layers.push(highlight.into());
+            }
+            let mut glyphs = Vec::new();
+            font.place(value, 0.0, font.ascent() as f32, &mut glyphs);
+            inner_layers.push(font.text(glyphs, Color::WHITE).width(Length::Fill).height(Length::Fill).into());
+        }
+        // Transparent interactive text_input overlay so keyboard/mouse editing works immediately.
+        let input = text_input("", value)
+            .on_input(on_input)
+            .on_submit(on_submit)
+            .font(theme::sans(iced_core::font::Weight::Normal))
+            .size(13.0 * sy)
+            .padding([2.0 * sy, 5.0 * sx])
+            .width(Length::Fill)
+            .style(|_theme, _status| text_input::Style {
+                background: Color::TRANSPARENT.into(),
+                border: Border::default(),
+                icon: Color::TRANSPARENT,
+                placeholder: Color::TRANSPARENT,
+                value: Color::TRANSPARENT,
+                selection: Color::TRANSPARENT,
+            });
+        inner_layers.push(container(input).width(Length::Fill).height(Length::Fill).center_y(Length::Fill).into());
+        let inner = container(Stack::with_children(inner_layers).width(Length::Fill).height(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(|_| container::Style { background: Some(Color::BLACK.into()), ..Default::default() });
+        theme::bevel_frame(inner.into(), 2.0, true)
+    }
+
     /// Renders an active modal sub-dialog (Form 15, 16, or 17) on top of Form 7.
     fn push_dialog_layers<'a, R: UiRenderer + 'static>(
         &'a self,
@@ -2047,7 +2174,9 @@ impl CivBuilderScreen {
         size: Size,
     ) {
         let (sx, sy) = (size.width / DESIGN.width, size.height / DESIGN.height);
-        let tk = TextLayout { fonts: &self.fonts, window_height: size.height, designed_height: 600.0 };
+        // the three dialogs are designed at the same size
+        let designed_height = self.assets.fonts.designed_height(FORM_CIV_SAVE);
+        let tk = TextLayout { fonts: &self.fonts, window_height: size.height, designed_height };
         // Forms 15/16/17 are designed at 800x600 (`dbuiforms.csv`); `EEUIBGenericBackground` scales edges to 800x600.
         let (psx, psy) = (size.width / 800.0, size.height / 600.0);
         let flat = theme::flat_button_skin(0.5, 13.5 * sy);
@@ -2067,23 +2196,27 @@ impl CivBuilderScreen {
                 // Title
                 let r = control_rect(RECT_NAME_LABEL, size);
                 layers.push(theme::place(
-                    placed(tk.label(
-                        title,
-                        r,
-                        ControlFont::tahoma(14, false, FontScale::Control),
-                        0.0,
-                        Align::Center,
-                        false,
-                        Color::WHITE,
-                    )),
+                    placed(tk.label(title, r, self.font(FORM_CIV_NAME, 0), 0.0, Align::Center, false, Color::WHITE)),
                     r.x,
                     r.y,
                     Length::Fixed(r.width),
                     Length::Fixed(r.height),
                 ));
-                // Control 1 (410): Edit box
+                // Control 1 (410): Edit box (opens focused with all text selected in blue on solid black)
                 let r = control_rect(RECT_NAME_EDIT, size);
-                let edit = Self::edit_box::<R>(name, Message::NameDialogInput, Message::NameDialogSubmit, sx, sy);
+                let edit = if self.name_all_selected {
+                    self.focused_selected_edit_box::<R>(
+                        name,
+                        r,
+                        &tk,
+                        Message::NameDialogInput,
+                        Message::NameDialogSubmit,
+                        sx,
+                        sy,
+                    )
+                } else {
+                    Self::edit_box::<R>(name, Message::NameDialogInput, Message::NameDialogSubmit, sx, sy)
+                };
                 layers.push(theme::place(
                     ProbeWrap::new("new_civ_name", name.clone(), edit),
                     r.x,
@@ -2092,9 +2225,11 @@ impl CivBuilderScreen {
                     Length::Fixed(r.height),
                 ));
                 // Control 2 (411): OK
+                let btn_font = |control: u32| self.font(FORM_CIV_NAME, control);
                 let r = control_rect(RECT_NAME_OK, size);
                 layers.push(theme::place(
                     FlatButton::new(flat.clone(), "new_civ_ok", ok_label.clone())
+                        .placed_label(tk.button(ok_label, r, btn_font(2), 2.0, Color::WHITE))
                         .on_press(Message::Press(EE_SCREENS_CB_ACCEPT_CHANGE_NAME)),
                     r.x,
                     r.y,
@@ -2105,6 +2240,7 @@ impl CivBuilderScreen {
                 let r = control_rect(RECT_NAME_CANCEL, size);
                 layers.push(theme::place(
                     FlatButton::new(flat, "new_civ_cancel", cancel_label.clone())
+                        .placed_label(tk.button(cancel_label, r, btn_font(3), 2.0, Color::WHITE))
                         .on_press(Message::Press(EE_SCREENS_CB_CANCEL_NAME)),
                     r.x,
                     r.y,
@@ -2136,15 +2272,7 @@ impl CivBuilderScreen {
                 // Control 0 (419): Title (`tahoma_24`, centered)
                 let r = control_rect(RECT_SAVE_TITLE, size);
                 layers.push(theme::place(
-                    placed(tk.label(
-                        title,
-                        r,
-                        ControlFont::tahoma(14, false, FontScale::Control),
-                        0.0,
-                        Align::Center,
-                        false,
-                        Color::WHITE,
-                    )),
+                    placed(tk.label(title, r, self.font(FORM_CIV_SAVE, 0), 0.0, Align::Center, false, Color::WHITE)),
                     r.x,
                     r.y,
                     Length::Fixed(r.width),
@@ -2156,7 +2284,7 @@ impl CivBuilderScreen {
                     placed(tk.label(
                         name_label,
                         r,
-                        ControlFont::tahoma(14, false, FontScale::Control),
+                        self.font(FORM_CIV_SAVE, 6),
                         0.0,
                         Align::Right,
                         false,
@@ -2170,12 +2298,13 @@ impl CivBuilderScreen {
                 // Control 1 (420): File list
                 let r = control_rect(RECT_SAVE_LIST, size);
                 let list = self.view_file_list::<R>(
+                    FORM_CIV_SAVE,
                     ScrollList::SaveFiles,
                     files,
                     *selected,
                     Message::SelectSaveFile,
                     "save_file_scrollbar",
-                    r.height,
+                    r,
                     sx,
                     sy,
                 );
@@ -2186,12 +2315,12 @@ impl CivBuilderScreen {
                     Length::Fixed(r.width),
                     Length::Fixed(r.height),
                 ));
-                let btn_font = ControlFont::tahoma(14, false, FontScale::Control);
+                let btn_font = |control: u32| self.font(FORM_CIV_SAVE, control);
                 // Control 2 (421): Delete
                 let r = control_rect(RECT_SAVE_DELETE, size);
                 layers.push(theme::place(
                     FlatButton::new(flat.clone(), "save_delete", delete_label.clone())
-                        .placed_label(tk.button(delete_label, r, btn_font, 2.0, Color::WHITE))
+                        .placed_label(tk.button(delete_label, r, btn_font(2), 2.0, Color::WHITE))
                         .on_press(Message::Press(EE_SCREENS_CB_DELETE)),
                     r.x,
                     r.y,
@@ -2202,7 +2331,7 @@ impl CivBuilderScreen {
                 let r = control_rect(RECT_SAVE_OK, size);
                 layers.push(theme::place(
                     FlatButton::new(flat.clone(), "save_ok", save_label.clone())
-                        .placed_label(tk.button(save_label, r, btn_font, 2.0, Color::WHITE))
+                        .placed_label(tk.button(save_label, r, btn_font(3), 2.0, Color::WHITE))
                         .on_press(Message::Press(EE_SCREENS_CB_ACCEPT_SAVE)),
                     r.x,
                     r.y,
@@ -2213,7 +2342,7 @@ impl CivBuilderScreen {
                 let r = control_rect(RECT_SAVE_CANCEL, size);
                 layers.push(theme::place(
                     FlatButton::new(flat, "save_cancel", cancel_label.clone())
-                        .placed_label(tk.button(cancel_label, r, btn_font, 2.0, Color::WHITE))
+                        .placed_label(tk.button(cancel_label, r, btn_font(4), 2.0, Color::WHITE))
                         .on_press(Message::Press(EE_SCREENS_CB_CANCEL_SAVE)),
                     r.x,
                     r.y,
@@ -2243,15 +2372,7 @@ impl CivBuilderScreen {
                 // Control 0 (424): Title
                 let r = control_rect(RECT_LOAD_TITLE, size);
                 layers.push(theme::place(
-                    placed(tk.label(
-                        title,
-                        r,
-                        ControlFont::tahoma(14, false, FontScale::Control),
-                        0.0,
-                        Align::Center,
-                        false,
-                        Color::WHITE,
-                    )),
+                    placed(tk.label(title, r, self.font(FORM_CIV_LOAD, 0), 0.0, Align::Center, false, Color::WHITE)),
                     r.x,
                     r.y,
                     Length::Fixed(r.width),
@@ -2260,12 +2381,13 @@ impl CivBuilderScreen {
                 // Control 1 (425): File list
                 let r = control_rect(RECT_LOAD_LIST, size);
                 let list = self.view_file_list::<R>(
+                    FORM_CIV_LOAD,
                     ScrollList::LoadFiles,
                     files,
                     *selected,
                     Message::SelectLoadFile,
                     "load_file_scrollbar",
-                    r.height,
+                    r,
                     sx,
                     sy,
                 );
@@ -2276,10 +2398,12 @@ impl CivBuilderScreen {
                     Length::Fixed(r.width),
                     Length::Fixed(r.height),
                 ));
+                let btn_font = |control: u32| self.font(FORM_CIV_LOAD, control);
                 // Control 2 (426): Delete
                 let r = control_rect(RECT_LOAD_DELETE, size);
                 layers.push(theme::place(
                     FlatButton::new(flat.clone(), "load_delete", delete_label.clone())
+                        .placed_label(tk.button(delete_label, r, btn_font(2), 2.0, Color::WHITE))
                         .on_press(Message::Press(EE_SCREENS_CB_DELETE)),
                     r.x,
                     r.y,
@@ -2290,6 +2414,7 @@ impl CivBuilderScreen {
                 let r = control_rect(RECT_LOAD_OK, size);
                 layers.push(theme::place(
                     FlatButton::new(flat.clone(), "load_ok", load_label.clone())
+                        .placed_label(tk.button(load_label, r, btn_font(3), 2.0, Color::WHITE))
                         .on_press(Message::Press(EE_SCREENS_CB_ACCEPT_LOAD)),
                     r.x,
                     r.y,
@@ -2300,6 +2425,7 @@ impl CivBuilderScreen {
                 let r = control_rect(RECT_LOAD_CANCEL, size);
                 layers.push(theme::place(
                     FlatButton::new(flat, "load_cancel", cancel_label.clone())
+                        .placed_label(tk.button(cancel_label, r, btn_font(3), 2.0, Color::WHITE))
                         .on_press(Message::Press(EE_SCREENS_CB_CANCEL_LOAD)),
                     r.x,
                     r.y,

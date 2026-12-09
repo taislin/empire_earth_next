@@ -197,6 +197,11 @@ pub(crate) fn init_failed() -> bool {
     lock().init_failed
 }
 
+#[cfg(feature = "test_profile")]
+pub(crate) fn clear_init_failed() {
+    lock().init_failed = false;
+}
+
 pub(crate) fn failure_dialog() -> usize {
     lock().failure_dialog
 }
@@ -1029,13 +1034,25 @@ pub(crate) fn ee_won_lobby_show_lobby_tab() {
     }
 }
 
-pub(crate) fn ee_won_lobby_show_login_page(page: i32) {
-    let login = screens_call(EeWonLobbyScreensCall::Screen, 0);
-    if login != 0 {
-        if let Some(ctl) = ee_won_lobbyctl_of(login as *const c_void, 0) {
-            ctl.call(EeWonLobbyCtlCall::Page, page as isize, 0, 0);
-        }
+fn login_screen_ctl_call(login: isize, call: EeWonLobbyCtlCall, a: isize) -> isize {
+    if login == 0 {
+        return 0;
     }
+    ee_won_lobbyctl_of(login as *const c_void, u32::MAX).map_or(0, |ctl| ctl.call(call, a, 0, 0))
+}
+
+fn login_screen_call(call: EeWonLobbyCtlCall, a: isize) -> isize {
+    let login = screens_call(EeWonLobbyScreensCall::Screen, 0);
+    login_screen_ctl_call(login, call, a)
+}
+
+pub(crate) fn ee_won_lobby_show_login_page(page: i32) {
+    login_screen_call(EeWonLobbyCtlCall::Page, page as isize);
+}
+
+pub(crate) fn login_screen_on_create_account() -> bool {
+    let create = login_screen_call(EeWonLobbyCtlCall::Field, crate::netctl::LS_CREATE as isize);
+    create != 0 && ee_won_gui::compmem::is_visible(create)
 }
 
 pub(crate) fn ee_won_lobby_on_internet_screen() -> bool {
@@ -1957,3 +1974,7 @@ pub fn lan_exit_lobby() {
         ee_won_lobby_exit(0);
     }
 }
+
+#[cfg(test)]
+#[path = "gameprv_tests.rs"]
+mod tests;

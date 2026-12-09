@@ -20,7 +20,6 @@ use crate::combat::world::{
     EE_COMBAT_W_IGNORED_ERASE, EE_COMBAT_W_IGNORED_PUSH, EE_COMBAT_W_LINE_BLOCKED, EE_COMBAT_W_RELEASE_ATTACKER,
     EE_COMBAT_W_UNITS_NEAR,
 };
-use crate::combat::{EeCombatDamageIn, DAMAGE_DIRECT};
 use crate::units::uu_tiles::Tile;
 
 // ---- the statements (`EEWorldOp`'s one-statement cases; `a` the arguments)
@@ -287,32 +286,19 @@ pub fn split<H: CgWorldHost + ?Sized>(
             op(h, EE_COMBAT_W_CLEAR_LAST_ATTACKER, object, 0, 0, 0);
             0
         }
-        EE_COMBAT_W_LINE_BLOCKED => {
-            let mut blocker: u64 = 0;
-            let (mut x, mut y): (i32, i32) = (0, 0);
-            let mut b: EeCombatWorldArgs = [0; 12];
-            b[0] = core::ptr::from_mut(&mut blocker) as usize as i64;
-            b[1] = core::ptr::from_mut(&mut x) as usize as i64;
-            b[2] = core::ptr::from_mut(&mut y) as usize as i64;
-            let blocked = h.w(EE_COMBAT_W_LINE_BLOCKED_AT, object, other, &mut b);
-            a[0] = blocker as i64;
-            a[1] = x as i64;
-            a[2] = y as i64;
-            blocked
-        }
+        EE_COMBAT_W_LINE_BLOCKED => h.w(EE_COMBAT_W_LINE_BLOCKED_AT, object, other, a),
         EE_COMBAT_W_DAMAGE_IN => {
-            let i = crate::world::unit_arrays::mut_at::<EeCombatDamageIn>(a[0] as usize);
-            if i.form != DAMAGE_DIRECT || i.attack > 0.0 {
-                i.attack_factor = from_bits(op(h, EE_COMBAT_W_DI_ATTACK_FACTOR, object, other, a[1], 0) as i64);
-                i.weapon_factor = from_bits(op(h, EE_COMBAT_W_DI_WEAPON_FACTOR, object, other, a[2], 0) as i64);
-            }
-            i.minimum_damage = op(h, EE_COMBAT_W_RULE_MINIMUM_DAMAGE, 0, 0, 0, 0) as i32;
-            i.fanatic_factor = from_bits(op(h, EE_COMBAT_W_RULE_FANATIC_FACTOR, 0, 0, 0, 0) as i64);
-            i.elevation_step = from_bits(op(h, EE_COMBAT_W_RULE_ELEVATION_STEP, 0, 0, 0, 0) as i64);
-            i.ally_factor = from_bits(op(h, EE_COMBAT_W_RULE_ALLY_FACTOR, 0, 0, 0, 0) as i64);
-            i.herd_ally_factor = from_bits(op(h, EE_COMBAT_W_RULE_HERD_ALLY_FACTOR, 0, 0, 0, 0) as i64);
-            i.trample_damage = op(h, EE_COMBAT_W_RULE_TRAMPLE_DAMAGE, 0, 0, 0, 0) as i32;
-            i.trample_threshold = from_bits(op(h, EE_COMBAT_W_RULE_TRAMPLE_THRESHOLD, 0, 0, 0, 0) as i64);
+            let want_factors = a[0] != 0;
+            let (ammo, weapon) = (a[1], a[2]);
+            a[0] = if want_factors { op(h, EE_COMBAT_W_DI_ATTACK_FACTOR, object, other, ammo, 0) as i64 } else { 0 };
+            a[1] = if want_factors { op(h, EE_COMBAT_W_DI_WEAPON_FACTOR, object, other, weapon, 0) as i64 } else { 0 };
+            a[2] = op(h, EE_COMBAT_W_RULE_MINIMUM_DAMAGE, 0, 0, 0, 0) as i64;
+            a[3] = op(h, EE_COMBAT_W_RULE_FANATIC_FACTOR, 0, 0, 0, 0) as i64;
+            a[4] = op(h, EE_COMBAT_W_RULE_ELEVATION_STEP, 0, 0, 0, 0) as i64;
+            a[5] = op(h, EE_COMBAT_W_RULE_ALLY_FACTOR, 0, 0, 0, 0) as i64;
+            a[6] = op(h, EE_COMBAT_W_RULE_HERD_ALLY_FACTOR, 0, 0, 0, 0) as i64;
+            a[7] = op(h, EE_COMBAT_W_RULE_TRAMPLE_DAMAGE, 0, 0, 0, 0) as i64;
+            a[8] = op(h, EE_COMBAT_W_RULE_TRAMPLE_THRESHOLD, 0, 0, 0, 0) as i64;
             0
         }
         EE_COMBAT_W_HIT_CLASS => {
@@ -359,17 +345,10 @@ pub fn split<H: CgWorldHost + ?Sized>(
             1
         }
         EE_COMBAT_W_PATH_START => {
-            let mut p = [0.0f32; 3];
-            let mut index = 0.0f32;
-            op(
-                h,
-                EE_COMBAT_W_PATH_START_AT,
-                object,
-                0,
-                p.as_mut_ptr() as usize as i64,
-                core::ptr::from_mut(&mut index) as usize as i64,
-            );
-            point_args(a, p);
+            a[0] = 0;
+            a[1] = 0;
+            a[2] = 0;
+            h.w(EE_COMBAT_W_PATH_START_AT, object, 0, a);
             0
         }
         EE_COMBAT_W_WALL_SPOT => {
@@ -416,18 +395,20 @@ pub fn split<H: CgWorldHost + ?Sized>(
             u64::from(seen)
         }
         EE_COMBAT_W_GOAL_LOCATION => {
-            let mut p = [0.0f32; 3];
-            op(h, EE_COMBAT_W_GOAL_LOCATION_AT, object, 0, p.as_mut_ptr() as i64, 0);
-            point_args(a, p);
+            a[0] = 0;
+            a[1] = 0;
+            a[2] = 0;
+            h.w(EE_COMBAT_W_GOAL_LOCATION_AT, object, 0, a);
             0
         }
         EE_COMBAT_W_DROP_MODEL => {
             if op(h, EE_COMBAT_W_DM_HAS_MODEL, object, 0, 0, 0) == 0 {
                 return Some(0);
             }
-            let mut p = [0.0f32; 3];
-            op(h, EE_COMBAT_W_DM_DEFAULT_POINT, object, 0, p.as_mut_ptr() as i64, 0);
-            point_args(a, p);
+            a[0] = 0;
+            a[1] = 0;
+            a[2] = 0;
+            h.w(EE_COMBAT_W_DM_DEFAULT_POINT, object, 0, a);
             1
         }
         _ => return None,

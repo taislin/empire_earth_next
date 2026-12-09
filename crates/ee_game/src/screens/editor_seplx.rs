@@ -729,7 +729,7 @@ pub(crate) fn lists(op: u32, p: [usize; 3], i: &[i32; 4]) -> Option<i32> {
     use crate::screens::shells_tech::{
         EE_SCREENS_SKOP_TECH_ADD, EE_SCREENS_SKOP_TECH_CLEAR, EE_SCREENS_SKOP_TECH_REBUILD,
     };
-    use crate::tech_tree::objects::{get, global_tree, node_data, node_fields, player_tree};
+    use crate::tech_tree::objects::{get, global_tree, nd, nf, player_tree};
     let shell = |op: u32, a: i64| {
         // SAFETY: the statement's live control p0 (0 for one that is not a shell)
         unsafe {
@@ -805,10 +805,9 @@ pub(crate) fn lists(op: u32, p: [usize; 3], i: &[i32; 4]) -> Option<i32> {
                 techs[list(i[0])].clear();
                 0
             }
-            // SAFETY: the database tree's live node
-            EE_SCREENS_SEPX_TT_CLASS => unsafe {
-                (*node_data(get(global_tree(), ids[i[0] as usize]))).mUnitClass as i32
-            },
+            EE_SCREENS_SEPX_TT_CLASS => {
+                nd(get(global_tree(), ids[i[0] as usize]).expect("the database tree's node")).mUnitClass
+            }
             EE_SCREENS_SEPX_TT_PUSH => {
                 let id = ids[i[0] as usize];
                 techs[list(i[1])].push(id);
@@ -817,14 +816,11 @@ pub(crate) fn lists(op: u32, p: [usize; 3], i: &[i32; 4]) -> Option<i32> {
             EE_SCREENS_SEPX_FT_COUNT => techs[list(i[0])].len() as i32,
             EE_SCREENS_SEPX_FT_SHOWN | EE_SCREENS_SEPX_FT_OBSOLETED => {
                 let tree = player_tree(crate::gamecpp::records::g_player(i[1] as usize));
-                let node = get(tree, techs[list(i[0])][i[2] as usize]);
-                // SAFETY: player i1's live node
-                unsafe {
-                    if op == EE_SCREENS_SEPX_FT_SHOWN {
-                        (*node_data(node)).mShowInEditor as i32
-                    } else {
-                        (*node_fields(node)).mScenEditorObsoleted as i32
-                    }
+                let node = get(tree, techs[list(i[0])][i[2] as usize]).expect("the tree's tech node");
+                if op == EE_SCREENS_SEPX_FT_SHOWN {
+                    nd(node).mShowInEditor as i32
+                } else {
+                    nf(node).mScenEditorObsoleted as i32
                 }
             }
             _ => return None,

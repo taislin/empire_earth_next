@@ -8,7 +8,9 @@ fn run(
     e: &mut EeScenarioEffectFields,
     answer: &dyn Fn(u32, &[i64; 6]) -> Option<i64>,
 ) -> (Option<i64>, Vec<(u32, i64, i64)>) {
-    let ep = e as *mut EeScenarioEffectFields as usize as i64;
+    let eid = crate::scenario::store::new_element(crate::scenario::lists::EE_SCENARIO_LIST_EFFECTS).unwrap();
+    crate::scenario::store::with_effect_mut(eid, |ef| ef.mFields = *e);
+    let ep = eid.to_raw() as i64;
     let mut ops = Vec::new();
     let r = {
         let mut cpp = |op: u32, v: [i64; 6]| -> i64 {
@@ -23,6 +25,8 @@ fn run(
         };
         compose(&mut cpp, op, a)
     };
+    *e = crate::scenario::store::with_effect(eid, |ef| ef.mFields).unwrap();
+    crate::scenario::store::remove_element(eid);
     (r, ops)
 }
 

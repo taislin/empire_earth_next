@@ -15,7 +15,8 @@ use iced_core::{Background, Border, Color, ContentFit, Length, Rectangle, Size};
 use iced_widget::{button, column, container, image, row, scrollable, text_input, Space, Stack};
 
 use super::theme;
-use super::toolkit_text::{self, Align, ControlFont, Face, FontCache, FontScale, TextLayout};
+use super::toolkit_text::{self, Align, FontCache, TextLayout};
+use super::ui_db::{ScreenFonts, UiDb};
 use crate::screens::campaign_editor::{
     EE_SCREENS_CE_ADD_SCENARIO, EE_SCREENS_CE_DELETE, EE_SCREENS_CE_EDITOR, EE_SCREENS_CE_MAIN_SCREEN,
     EE_SCREENS_CE_MOVE_DOWN, EE_SCREENS_CE_MOVE_UP, EE_SCREENS_CE_NAME_CHANGED, EE_SCREENS_CE_NEW,
@@ -195,12 +196,14 @@ pub struct Assets {
     pub background: iced_core::image::Handle,
     pub button: ButtonSkin,
     pub controls: theme::ControlSkins,
+    /// The controls' fonts (their `dbuicontrols` records).
+    pub fonts: ScreenFonts,
 }
 
 impl Assets {
     /// Loads the tiled `camped` backdrop (cropped to its 800x600 artwork region, scaled 1.28x to 1024x768 per
     /// `dbuiback.csv`), `eegenericbutton` skin, and `uicontrols` sprites.
-    pub fn load() -> Result<Self, String> {
+    pub fn load(db: &UiDb) -> Result<Self, String> {
         let mut tiles = Vec::with_capacity(12);
         for row in 1..=3 {
             for col in 1..=4 {
@@ -217,7 +220,7 @@ impl Assets {
         let mut button = theme::gold_button_skin(&btn_tex);
         button.focus_color = Color::from_rgb8(255, 255, 0);
         let controls = theme::load_control_skins()?;
-        Ok(Self { background, button, controls })
+        Ok(Self { background, button, controls, fonts: fonts(db)? })
     }
 }
 
@@ -266,16 +269,19 @@ pub struct CampaignEditorScreen {
     fonts: FontCache,
 }
 
-/// Fonts (`dbuicontrols.csv` form 24, designed at 1024 x 768):
-/// - Static labels have `mScaleToControl = 1` (`FontScale::Control`, `tahoma_16_bold`).
-/// - Flat buttons, lists, combo, and description box have `mScaleToControl = 0` (`FontScale::Table`, `tahoma_14`).
-fn label_font() -> ControlFont {
-    ControlFont::from_dbuifont("tahoma_16_bold", FontScale::Control)
+/// The static labels in the order of `LABEL_IDS` (`dbuicontrols` form 24: `tahoma_16_bold`, scaled to the control).
+const LABEL_CONTROLS: [u32; 11] = [38, 46, 1, 6, 43, 34, 8, 9, 12, 13, 42];
+/// The flat buttons in the order of `ACTION_IDS` (`tahoma_14`, the table's size).
+const ACTION_CONTROLS: [u32; 8] = [37, 4, 5, 39, 16, 17, 18, 19];
+/// The four list boxes: the campaigns, the scenarios available and in the campaign, its assets (`tahoma_14`).
+const LIST_CONTROLS: [u32; 4] = [CTL_FILE_LIST, CTL_AVAILABLE_LIST, CTL_SCENARIOS_LIST, CTL_ASSETS_LIST];
+
+/// The fonts of the form's controls that draw text the toolkit's way, from their `dbuicontrols` records.
+pub(crate) fn fonts(db: &UiDb) -> Result<ScreenFonts, String> {
+    let mut controls: Vec<u32> = LABEL_CONTROLS.into_iter().chain(ACTION_CONTROLS).chain(LIST_CONTROLS).collect();
+    controls.push(CTL_BACKGROUND_COMBO);
+    db.screen_fonts(&[(FORM_CAMPAIGN_EDITOR, &controls)])
 }
-fn body_font() -> ControlFont {
-    ControlFont::from_dbuifont("tahoma_14", FontScale::Table)
-}
-const BOX_PX: u32 = 14;
 
 fn placed<'a, R: UiRenderer + 'static>(text: Option<ee_iced::PlacedText>) -> Element<'a, Message, R> {
     match text {
@@ -285,6 +291,12 @@ fn placed<'a, R: UiRenderer + 'static>(text: Option<ee_iced::PlacedText>) -> Ele
 }
 
 impl CampaignEditorScreen {
+    /// The scale the screen is drawn at (the frame's physical pixels per logical one): its text's drop shadow
+    /// depends on it.
+    pub fn set_render_scale(&mut self, scale: f32) {
+        self.fonts.set_render_scale(scale);
+    }
+
     pub fn new(assets: Assets, snapshot: Snapshot) -> Self {
         Self { assets, snapshot, fonts: FontCache::default() }
     }
@@ -427,15 +439,21 @@ impl CampaignEditorScreen {
 
     /// Builds the iced element tree for form 24 (`campaign_editor_form`), matching `dbuicontrols.csv` geometry.
     pub fn view<'a, R: UiRenderer + 'static>(&'a self, size: Size) -> Element<'a, Message, R> {
-        let sx = size.width / theme::DESIGN.width;
         let sy = size.height / theme::DESIGN.height;
         let input_font = theme::sans(iced_core::font::Weight::Normal);
         let desc_size = (14.0 * sy).clamp(10.0, 24.0);
         let flat = self.flat_skin(sy);
-        let tk = TextLayout { fonts: &self.fonts, window_height: size.height, designed_height: theme::DESIGN.height };
-        let list_font = self.fonts.get(Face::Sans, BOX_PX, false);
-        let lbl_ctl_font = label_font();
-        let body_ctl_font = body_font();
+        let fonts = &self.assets.fonts;
+        let font = |index: u32| fonts.of(FORM_CAMPAIGN_EDITOR, index);
+        let tk = TextLayout {
+            fonts: &self.fonts,
+            window_height: size.height,
+            designed_height: fonts.designed_height(FORM_CAMPAIGN_EDITOR),
+        };
+        let list_font = |index: u32| {
+            let rect = Rectangle::new(iced_core::Point::ORIGIN, size);
+            self.fonts.control(font(index), rect, 2.0, tk.window_height, tk.designed_height)
+        };
 
         let place = |frac: [f32; 4], content: Element<'a, Message, R>| -> Element<'a, Message, R> {
             place_rect(theme::scale_frac_rect(frac, size), content)
@@ -471,7 +489,8 @@ impl CampaignEditorScreen {
         {
             let r = theme::scale_frac_rect(frac, size);
             let caption = self.snapshot.labels[idx].as_str();
-            layers.push(place_rect(r, placed(tk.label(caption, r, lbl_ctl_font, 0.0, align, false, Color::BLACK))));
+            let label_font = font(LABEL_CONTROLS[idx]);
+            layers.push(place_rect(r, placed(tk.label(caption, r, label_font, 0.0, align, false, Color::BLACK))));
         }
 
         // Solid black edit boxes (`alpha = 1.0`, white text, `mScaleToControl = 1`, `bdr = 2`)
@@ -516,7 +535,7 @@ impl CampaignEditorScreen {
                         .on_submit(Message::SubmitPassword)
                         .font(input_font)
                         .size(edit_size_for(pw_frac))
-                        .padding([1.0 * sy, 3.0 * sx])
+                        .padding(0)
                         .style(black_input_style_borderless),
                 ))
                 .width(Length::Fill)
@@ -544,7 +563,7 @@ impl CampaignEditorScreen {
                         .on_input(Message::DescriptionChanged)
                         .font(input_font)
                         .size(desc_size)
-                        .padding([2.0 * sy, 3.0 * sx])
+                        .padding(0)
                         .style(black_input_style_borderless),
                 ))
                 .width(Length::Fill)
@@ -575,7 +594,7 @@ impl CampaignEditorScreen {
             SkinnedCombo::new(combo_skin, "ce_bg_next", self.snapshot.backgrounds.clone(), cur_bg, move |idx| {
                 Message::CycleBackground(idx as isize - cur_bg as isize)
             })
-            .placed_label(tk.combo(bg_name, bg_rect, body_ctl_font, 2.0, Color::WHITE));
+            .placed_label(tk.combo(bg_name, bg_rect, font(CTL_BACKGROUND_COMBO), 2.0, Color::WHITE));
         layers.push(place_rect(bg_rect, bg_combo.into()));
 
         // Flat action buttons (`alpha = 0.5`, `tahoma_14`)
@@ -595,7 +614,7 @@ impl CampaignEditorScreen {
             let r = theme::scale_frac_rect(frac, size);
             let label = self.snapshot.action_labels[idx].as_str();
             let btn = FlatButton::new(flat.clone(), key, label)
-                .placed_label(tk.button(label, r, body_ctl_font, 2.0, Color::WHITE))
+                .placed_label(tk.button(label, r, font(ACTION_CONTROLS[idx]), 2.0, Color::WHITE))
                 .on_press(msg);
             layers.push(place_rect(r, btn.into()));
         }
@@ -607,7 +626,7 @@ impl CampaignEditorScreen {
                 "ce_list_campaigns",
                 &self.snapshot.campaigns,
                 self.snapshot.selected_campaign,
-                list_font.as_deref(),
+                list_font(CTL_FILE_LIST).as_deref(),
                 Message::SelectCampaign,
             ),
         ));
@@ -617,7 +636,7 @@ impl CampaignEditorScreen {
                 "ce_list_available",
                 &self.snapshot.available_scenarios,
                 self.snapshot.selected_available,
-                list_font.as_deref(),
+                list_font(CTL_AVAILABLE_LIST).as_deref(),
                 Message::SelectAvailable,
             ),
         ));
@@ -627,13 +646,13 @@ impl CampaignEditorScreen {
                 "ce_list_scenarios",
                 &self.snapshot.campaign_scenarios,
                 self.snapshot.selected_scenario,
-                list_font.as_deref(),
+                list_font(CTL_SCENARIOS_LIST).as_deref(),
                 Message::SelectCampaignScenario,
             ),
         ));
         layers.push(place(
             [0.7790811, 0.547588, 0.9892473, 0.87222946],
-            readonly_list_box("ce_list_assets", &self.snapshot.assets, list_font.as_deref()),
+            readonly_list_box("ce_list_assets", &self.snapshot.assets, list_font(CTL_ASSETS_LIST).as_deref()),
         ));
 
         // Bottom two laurel buttons (`eegenericbutton.png`, `tahoma_22_bold`)
@@ -695,7 +714,7 @@ fn black_input<'a, R: UiRenderer + 'a>(
                 .on_input(on_input)
                 .font(body_font)
                 .size(text_size)
-                .padding([1.0, 3.0])
+                .padding(0)
                 .style(black_input_style_borderless),
         ))
         .width(Length::Fill)
@@ -720,7 +739,7 @@ fn list_box<'a, R: UiRenderer + 'static>(
     let mut rows: Vec<Element<'a, Message, R>> = Vec::with_capacity(items.len());
     for (i, item) in items.iter().enumerate() {
         let is_sel = selected == Some(i);
-        let fg = if is_sel { Color::WHITE } else { Color::from_rgb8(230, 230, 230) };
+        let fg = Color::WHITE;
         let bg = if is_sel { Color::from_rgba(0.10, 0.10, 0.10, 0.35) } else { Color::TRANSPARENT };
         let (row_text, row_h): (Element<'a, Message, R>, f32) = match font {
             Some(f) => {
@@ -754,7 +773,7 @@ fn list_box<'a, R: UiRenderer + 'static>(
     ))
     .width(Length::Fill)
     .height(Length::Fill)
-    .padding([1.0, 0.0])
+    .padding(0)
     .style(|_| container::Style {
         background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.5))),
         ..container::Style::default()
@@ -789,7 +808,7 @@ fn readonly_list_box<'a, R: UiRenderer + 'static>(
     ))
     .width(Length::Fill)
     .height(Length::Fill)
-    .padding([1.0, 0.0])
+    .padding(0)
     .style(|_| container::Style {
         background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.5))),
         ..container::Style::default()

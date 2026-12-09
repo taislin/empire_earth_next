@@ -18,7 +18,7 @@ use std::thread::ThreadId;
 
 use super::fields::EeCpFields;
 use super::lists::{centers_digest, lists_digest};
-use super::placement::{placement_digest, EeCpPlacement};
+use super::placement::placement_digest;
 use crate::app::capture_record::{self, FNV_BASIS};
 use crate::world::player::Player;
 
@@ -88,12 +88,6 @@ fn fields_hash(fields: &EeCpFields) -> u64 {
     capture_record::fnv(FNV_BASIS, bytes)
 }
 
-/// Runs `f` with the placement's town centre tile and Rust data (`EECPPlacement` is `EeCpPlacementObj`).
-fn with_placement_parts<R>(placement: u64, f: impl FnOnce([i32; 2], &EeCpPlacement) -> R) -> R {
-    let o = crate::world::view::Record::<super::placement::EeCpPlacementObj>::at_offset(placement as usize, 0).get();
-    f([o.town[0] as i32, o.town[1] as i32], &o.rust)
-}
-
 /// Reads a live player by stable address through the `cp` world boundary.
 fn with_player<R>(player: u64, f: impl FnOnce(&Player) -> R) -> Option<R> {
     if player == 0 {
@@ -107,23 +101,27 @@ impl EeCpPlaceScope {
         self.words.push(w);
     }
     /// The placement's state: the town centre tile, then its data's digest (placement_digest).
-    fn state(&mut self, placement: u64) {
-        if placement == 0 {
+    fn state(&mut self, placement: Option<&super::placement::EeCpPlacementObj>) {
+        let Some(o) = placement else {
             return;
+        };
+        let town = o.town_tile();
+        self.word(town[0] as u32);
+        self.word(town[1] as u32);
+        let rust = o.rust.lock().unwrap_or_else(|e| e.into_inner());
+        for w in placement_digest(&rust) {
+            self.word(w);
         }
-        with_placement_parts(placement, |town, rust| {
-            self.word(town[0] as u32);
-            self.word(town[1] as u32);
-            for w in placement_digest(rust) {
-                self.word(w);
-            }
-        });
     }
     /// The computer player's state (CPEV, at the close): the record's hash, the lists' digest, the town centre tile.
     fn player_state(&mut self) {
-        let Some((h, lists, placement)) = with_player(self.player, |p| {
+        let Some((h, lists, town)) = with_player(self.player, |p| {
             let cp = p.computer()?;
-            Some((fields_hash(&cp.fields), lists_digest(cp.fields.lists()), cp.objects.mPlacement.raw() as u64))
+            Some((
+                fields_hash(&cp.fields),
+                lists_digest(cp.fields.lists()),
+                cp.objects.placement.as_deref().map(super::placement::EeCpPlacementObj::town_tile),
+            ))
         })
         .flatten() else {
             return;
@@ -133,11 +131,9 @@ impl EeCpPlaceScope {
         for w in lists {
             self.word(w);
         }
-        if placement != 0 {
-            with_placement_parts(placement, |town, _| {
-                self.word(town[0] as u32);
-                self.word(town[1] as u32);
-            });
+        if let Some(town) = town {
+            self.word(town[0] as u32);
+            self.word(town[1] as u32);
         }
     }
 }
@@ -173,9 +169,8 @@ impl EeCpPlaceScope {
         self.word(id);
     }
 
-    /// The placement's state (`placement` an `EECPPlacement*`; 0: nothing).
-    pub fn record_state(&mut self, placement: u64) {
-        // SAFETY: `placement` is 0 or a live placement
+    /// The placement's state (`None`: nothing).
+    pub fn record_state(&mut self, placement: Option<&super::placement::EeCpPlacementObj>) {
         self.state(placement);
     }
 

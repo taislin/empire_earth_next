@@ -1,19 +1,28 @@
 use super::*;
 use std::collections::{BTreeMap, VecDeque};
 
-/// A node's two records, at a stable address.
-#[derive(Default)]
-struct Rec {
-    f: std::cell::UnsafeCell<EeTechNodeFields>,
-    d: std::cell::UnsafeCell<EeTechNodeDataFields>,
+/// A node's two records copied out of the world's tech store; changes are written back when it drops.
+struct RecMut {
+    id: TechNodeId,
+    f: EeTechNodeFields,
+    d: EeTechNodeDataFields,
+    was: (EeTechNodeFields, EeTechNodeDataFields),
 }
 
-struct RecMut<'a> {
-    f: &'a mut EeTechNodeFields,
-    d: &'a mut EeTechNodeDataFields,
+impl Drop for RecMut {
+    fn drop(&mut self) {
+        if (self.f, self.d) != self.was {
+            let (f, d) = (self.f, self.d);
+            store::with_mut(|s| {
+                *s.fields_mut(self.id) = f;
+                s.node_data_mut(self.id).unwrap().fields = d;
+            });
+        }
+    }
 }
 
-fn make(id: i32, prerequisites: [i32; 4]) -> Rec {
+/// A node (or an epoch) in the world's tech store with its data.
+fn make(id: i32, prerequisites: [i32; 4], epoch: bool) -> TechNodeId {
     let mut f = node_fields_new();
     let d = EeTechNodeDataFields {
         mID: id,
@@ -24,18 +33,14 @@ fn make(id: i32, prerequisites: [i32; 4]) -> Rec {
         ..Default::default()
     };
     f.mPrerequisiteFlags = tree::initial_prerequisite_flags(&prerequisites);
-    Rec { f: std::cell::UnsafeCell::new(f), d: std::cell::UnsafeCell::new(d) }
+    store::test_node(f, Some(d), epoch)
 }
 
-fn reference(p: &Rec) -> EeTechNodeRef {
-    EeTechNodeRef { obj: core::ptr::from_ref(p).cast::<c_void>().cast_mut(), node: p.f.get(), data: p.d.get() }
-}
-
-/// The C++ side: the tree's containers as boxes, the captured entry points back into the bodies, a log of the rest.
+/// The C++ side: the tree's containers, the captured entry points back into the bodies, a log of the rest.
 struct World {
-    tree: Box<std::cell::UnsafeCell<EeTechTreeFields>>,
-    epochs: Vec<Rec>,
-    nodes: Vec<BTreeMap<i32, Box<Rec>>>,
+    tree: TechTreeId,
+    epochs: Vec<TechNodeId>,
+    nodes: Vec<BTreeMap<i32, TechNodeId>>,
     log: Vec<String>,
     file: VecDeque<i32>,
     fail_read: Option<usize>,
@@ -48,11 +53,11 @@ struct World {
 impl World {
     /// Epochs 0..3 with required counts; nodes by epoch: (id, prerequisites).
     fn new(nodes: &[(i32, i32, [i32; 4])]) -> World {
-        let tree = Box::new(std::cell::UnsafeCell::new(EeTechTreeFields {
-            mEndEpoch: 2,
-            mEpochsBeforeWonders: 1,
-            ..Default::default()
-        }));
+        let tree = store::new_tree();
+        store::with_tree_mut(tree, |tf| {
+            tf.mEndEpoch = 2;
+            tf.mEpochsBeforeWonders = 1;
+        });
         let mut w = World {
             tree,
             epochs: Vec::new(),
@@ -66,37 +71,51 @@ impl World {
             local: false,
         };
         for e in 0..3 {
-            let mut p = make(e, [0; 4]);
-            p.f.get_mut().mEpoch = e;
-            p.f.get_mut().mRequiredSOL = 1;
-            p.d.get_mut().mResearchedEvent = 100 + e;
+            let p = make(e, [0; 4], true);
+            store::with_mut(|s| {
+                s.fields_mut(p).mEpoch = e;
+                s.fields_mut(p).mRequiredSOL = 1;
+                s.node_data_mut(p).unwrap().fields.mResearchedEvent = 100 + e;
+            });
             w.epochs.push(p);
         }
         for &(epoch, id, prerequisites) in nodes {
-            let mut p = Box::new(make(id, prerequisites));
-            p.f.get_mut().mEpoch = epoch;
-            p.d.get_mut().mResearchedEvent = id + 5;
-            p.d.get_mut().mObsoleteEvent = id + 6;
+            let p = make(id, prerequisites, false);
+            let e = w.epochs[epoch as usize];
+            store::with_mut(|s| {
+                s.fields_mut(p).mEpoch = epoch;
+                let d = &mut s.node_data_mut(p).unwrap().fields;
+                d.mResearchedEvent = id + 5;
+                d.mObsoleteEvent = id + 6;
+                s.lists_mut(e).unwrap().nodes.insert(id, p);
+            });
             w.nodes[epoch as usize].insert(id, p);
         }
         w
     }
     fn t(&self) -> Tree {
-        Tree(self.tree.get())
+        Tree(self.tree)
     }
-    fn rec(&mut self, id: i32) -> RecMut<'_> {
-        let p = if id < 3 {
-            &mut self.epochs[id as usize]
+    fn find(&self, id: i32) -> TechNodeId {
+        if id < 3 {
+            self.epochs[id as usize]
         } else {
-            &mut **self.nodes.iter_mut().find_map(|m| m.get_mut(&id)).unwrap()
-        };
-        RecMut { f: p.f.get_mut(), d: p.d.get_mut() }
+            *self.nodes.iter().find_map(|m| m.get(&id)).unwrap()
+        }
     }
-    fn tree(&mut self) -> &mut EeTechTreeFields {
-        self.tree.get_mut()
+    fn rec(&mut self, id: i32) -> RecMut {
+        let n = self.find(id);
+        let (f, d) = (rd(n), data(n));
+        RecMut { id: n, f, d, was: (f, d) }
     }
-    fn epoch_index(&self, obj: *mut c_void) -> Option<usize> {
-        self.epochs.iter().position(|p| core::ptr::from_ref(p).cast::<c_void>().cast_mut() == obj)
+    fn with_tree<R>(&self, f: impl FnOnce(&EeTechTreeFields) -> R) -> R {
+        store::with_tree(self.tree, f)
+    }
+    fn with_tree_mut<R>(&mut self, f: impl FnOnce(&mut EeTechTreeFields) -> R) -> R {
+        store::with_tree_mut(self.tree, f)
+    }
+    fn epoch_index(&self, n: TechNodeId) -> Option<usize> {
+        self.epochs.iter().position(|&e| e == n)
     }
     fn logged(&self, prefix: &str) -> Vec<String> {
         self.log.iter().filter(|l| l.starts_with(prefix)).cloned().collect()
@@ -104,31 +123,22 @@ impl World {
 }
 
 impl TechHost for World {
-    fn epoch_nodes(&mut self, epoch: EeTechNodeRef) -> Vec<EeTechNodeRef> {
-        let e = self.epoch_index(epoch.obj).unwrap();
-        self.nodes[e].values().map(|p| reference(p)).collect()
-    }
     fn call(&mut self, op: i32, io: &mut EeTechHostIo) -> i32 {
         let v = io.v;
         let t = self.t();
         match op {
             EE_TECH_HOST_EPOCHS => io.v[0] = self.epochs.len() as i32,
             EE_TECH_HOST_EPOCH_COUNT => io.v[0] = 3,
-            EE_TECH_HOST_EPOCH => io.node = reference(&self.epochs[v[0] as usize]),
+            EE_TECH_HOST_EPOCH => io.node = Some(self.epochs[v[0] as usize]),
             EE_TECH_HOST_NODE => {
                 let id = v[0];
-                let found: Option<&Rec> = if (0..3).contains(&id) {
-                    Some(&self.epochs[id as usize])
+                let found = if (0..3).contains(&id) {
+                    Some(self.epochs[id as usize])
                 } else {
-                    self.nodes.iter().find_map(|m| m.get(&id).map(Box::as_ref))
+                    self.nodes.iter().find_map(|m| m.get(&id).copied())
                 };
-                return match found {
-                    Some(p) => {
-                        io.node = reference(p);
-                        1
-                    }
-                    None => 0,
-                };
+                io.node = found;
+                return i32::from(found.is_some());
             }
             EE_TECH_HOST_EPOCH_OF => {
                 let id = v[0];
@@ -139,19 +149,20 @@ impl TechHost for World {
                 };
             }
             EE_TECH_HOST_RESEARCH_NODE => {
-                self.log.push(format!("research {}", id_of(io.node)));
-                return if self.epoch_index(io.node.obj).is_some() {
-                    let id = id_of(io.node);
-                    epoch_research(self, t, io.node, id, io.unit)
+                let n = io.node.unwrap();
+                self.log.push(format!("research {}", id_of(n)));
+                return if self.epoch_index(n).is_some() {
+                    let id = id_of(n);
+                    epoch_research(self, t, n, id, io.unit)
                 } else {
-                    node_research(self, io.node, io.unit)
+                    node_research(self, n, io.unit)
                 };
             }
-            EE_TECH_HOST_SET_PREREQUISITE => node_set_prerequisite(self, io.node, v[0]),
-            EE_TECH_HOST_EPOCH_RESEARCH => return epoch_research(self, t, io.node, v[0], io.unit),
-            EE_TECH_HOST_ADD_SOL => epoch_add_sol(self, t, io.node),
-            EE_TECH_HOST_UPDATE_AVAILABILITY => epoch_update_availability(self, t, io.node),
-            EE_TECH_HOST_NEEDS_UNIT_MEDIA => return i32::from(data(io.node).mUnitClass == 77),
+            EE_TECH_HOST_SET_PREREQUISITE => node_set_prerequisite(self, io.node.unwrap(), v[0]),
+            EE_TECH_HOST_EPOCH_RESEARCH => return epoch_research(self, t, io.node.unwrap(), v[0], io.unit),
+            EE_TECH_HOST_ADD_SOL => epoch_add_sol(self, t, io.node.unwrap()),
+            EE_TECH_HOST_UPDATE_AVAILABILITY => epoch_update_availability(self, t, io.node.unwrap()),
+            EE_TECH_HOST_NEEDS_UNIT_MEDIA => return i32::from(data(io.node.unwrap()).mUnitClass == 77),
             EE_TECH_HOST_IS_LOCAL => return i32::from(self.local),
             EE_TECH_HOST_READ_LONG | EE_TECH_HOST_READ_BOOL => {
                 self.reads += 1;
@@ -165,9 +176,11 @@ impl TechHost for World {
             }
             EE_TECH_HOST_WRITE_LONG | EE_TECH_HOST_WRITE_BOOL => self.file.push_back(v[0]),
             EE_TECH_HOST_EFFECT_COUNT => {
-                return self.effects.get(&id_of(io.node)).map_or(0, |e| e.len() as i32);
+                return self.effects.get(&id_of(io.node.unwrap())).map_or(0, |e| e.len() as i32);
             }
-            EE_TECH_HOST_EFFECT => io.v[..3].copy_from_slice(&self.effects[&id_of(io.node)][v[0] as usize]),
+            EE_TECH_HOST_EFFECT => {
+                io.v[..3].copy_from_slice(&self.effects[&id_of(io.node.unwrap())][v[0] as usize]);
+            }
             EE_TECH_HOST_CLASS_TYPE => {
                 return match self.classes.get(&v[0]) {
                     Some(t) => {
@@ -183,7 +196,7 @@ impl TechHost for World {
             EE_TECH_HOST_STATISTIC => self.log.push(format!("stat {} {} {}", v[0], v[1], v[2])),
             EE_TECH_HOST_UNLOAD_UNIT_MEDIA => self.log.push(format!("unload {}", v[0])),
             EE_TECH_HOST_WALK => {
-                let node = if io.node.obj.is_null() { -1 } else { id_of(io.node) };
+                let node = io.node.map_or(-1, id_of);
                 self.log.push(format!("walk {} {} {} {} {} {}", v[0], v[1], v[2], v[3], v[4], node));
             }
             EE_TECH_HOST_WALK_STEP => self.log.push(format!("step {} {}", v[0], v[1])),
@@ -220,7 +233,7 @@ fn the_start_unlocks_and_researches_the_first_epoch() {
     // 1001 has the epoch, waits for 1000
     assert!(!w.rec(1001).f.mIsAvailable);
     assert_eq!(w.rec(1001).f.mPrerequisiteFlags, 0x1d);
-    assert_eq!(w.tree().mCurrentEpoch, 0);
+    assert_eq!(w.with_tree(|t| t.mCurrentEpoch), 0);
     assert!(w.log.contains(&"trigger 100 0".to_string()));
     assert!(w.log.contains(&"researched 0".to_string()));
     // the unlock's walk: its steps (1000 made available, 1001 given the epoch), then the record
@@ -255,7 +268,7 @@ fn research_counts_toward_the_next_epoch() {
     // the epoch's research: the statistics series, the tree's epoch
     w.log.clear();
     tree_research(&mut w, t, 1, ptr::null_mut());
-    assert_eq!(w.tree().mCurrentEpoch, 1);
+    assert_eq!(w.with_tree(|t| t.mCurrentEpoch), 1);
     assert!(w.log.contains(&"stat 0 12 0".to_string()));
     assert_eq!(w.rec(2000).f.mPrerequisiteFlags, 0x1f);
     // a refused id outside every epoch: nothing at all
@@ -268,13 +281,13 @@ fn research_counts_toward_the_next_epoch() {
 fn availability_and_obsolescence_by_kind() {
     let mut w = game();
     let t = w.t();
-    let n = reference(&w.epochs[0]);
+    let n = w.epochs[0];
     w.rec(0).f.mIsAvailable = true;
     assert!(is_available(&mut w, t, n));
     w.rec(0).f.mObsoleteEpoch = -5;
     // an epoch's obsolescence is its flag alone
     assert!(!is_obsolete(&mut w, t, n));
-    let n = reference(w.nodes[0].get(&1000).unwrap());
+    let n = w.nodes[0][&1000];
     w.rec(1000).f.mObsoleteEpoch = -1;
     assert!(is_obsolete(&mut w, t, n));
     w.rec(1000).f.mIsAvailable = true;
@@ -294,13 +307,13 @@ fn obsolete_nodes_unload_their_media_unless_kept() {
     assert_eq!(w.log.last().unwrap(), "walk 4 1001 0 1 1 0");
     // again: already obsolete, nothing fires
     w.log.clear();
-    let n = reference(w.nodes[0].get(&1001).unwrap());
+    let n = w.nodes[0][&1001];
     node_set_obsolete(&mut w, n, true, false);
     assert_eq!(w.log, vec!["begin", "walk 5 1 0 0 1 1001"]);
     // kept media
     w.rec(1000).d.mUnitClass = 77;
     w.rec(1000).f.mIsUnitMediaLoaded = true;
-    let n = reference(w.nodes[0].get(&1000).unwrap());
+    let n = w.nodes[0][&1000];
     node_set_obsolete(&mut w, n, true, true);
     assert!(w.rec(1000).f.mIsUnitMediaLoaded);
     // the epoch itself while ahead: its obsolete event; once reached: nothing
@@ -308,7 +321,7 @@ fn obsolete_nodes_unload_their_media_unless_kept() {
     tree_make_obsolete(&mut w, t, 2);
     assert!(w.rec(2).f.mIsObsolete);
     assert_eq!(w.log[1], "trigger 0 2");
-    w.tree().mCurrentEpoch = 1;
+    w.with_tree_mut(|t| t.mCurrentEpoch = 1);
     w.log.clear();
     tree_make_obsolete(&mut w, t, 1);
     assert_eq!(w.log, vec!["begin", "walk 4 1 0 3 1 1"]);
@@ -322,13 +335,13 @@ fn obsolete_nodes_unload_their_media_unless_kept() {
 fn the_editor_flag_recurses_both_ways() {
     let mut w =
         World::new(&[(0, 1000, [0; 4]), (0, 1001, [1000, 0, 0, 0]), (0, 1002, [0, 0, 0, 1001]), (1, 2000, [0; 4])]);
-    let a = reference(w.nodes[0].get(&1000).unwrap());
+    let a = w.nodes[0][&1000];
     node_set_editor_obsoleted(&mut w, a, true, true);
     assert!(
         w.rec(1000).f.mScenEditorObsoleted && w.rec(1001).f.mScenEditorObsoleted && w.rec(1002).f.mScenEditorObsoleted
     );
     assert!(!w.rec(2000).f.mScenEditorObsoleted);
-    let c = reference(w.nodes[0].get(&1002).unwrap());
+    let c = w.nodes[0][&1002];
     node_set_editor_obsoleted(&mut w, c, false, true);
     assert!(!w.rec(1000).f.mScenEditorObsoleted && !w.rec(1001).f.mScenEditorObsoleted);
     // without recursion only the node
@@ -359,7 +372,7 @@ fn a_saved_tree_loads_and_applies_back() {
     b.file = file;
     let bt = b.t();
     assert_eq!(tree_load(&mut b, bt, 0, 0x118), 0);
-    assert!(b.tree().mIsLoaded);
+    assert!(b.with_tree(|t| t.mIsLoaded));
     let saved = bt.saved_copy();
     assert_eq!(saved.researched, vec![0, 1000, 0]);
     assert_eq!(saved.obsolete, vec![1001]);
@@ -385,7 +398,7 @@ fn old_saves_read_fourteen_epochs_and_a_failed_read_stops() {
     w.file = VecDeque::from(vec![3, 1, 0, 2, 0, 2, 7, 8, 9]);
     // 0.0xe9: 14 epochs asked, the tree's three read
     assert_eq!(tree_load(&mut w, t, 0, 0xe9), 0);
-    assert_eq!(w.tree().mCurrentEpoch, 2);
+    assert_eq!(w.with_tree(|t| t.mCurrentEpoch), 2);
     assert_eq!(w.rec(2).f.mCurrentSOL, 9);
     assert_eq!(w.t().saved_copy().researched, vec![0, 1, 2]);
     // the wonders' read fails: nothing more
@@ -394,7 +407,7 @@ fn old_saves_read_fourteen_epochs_and_a_failed_read_stops() {
     b.fail_read = Some(2);
     let bt = b.t();
     assert_eq!(tree_load(&mut b, bt, 0, 0x118), 1);
-    assert!(!b.tree().mIsLoaded);
+    assert!(!b.with_tree(|t| t.mIsLoaded));
 }
 
 #[test]
@@ -417,7 +430,7 @@ fn epochs_set_advance_and_nodes_wait_for_their_delay() {
     let t = w.t();
     w.local = true;
     tree_set_epoch(&mut w, t, 1);
-    assert_eq!(w.tree().mCurrentEpoch, 1);
+    assert_eq!(w.with_tree(|t| t.mCurrentEpoch), 1);
     assert!(w.log.contains(&"stat 2 12 1".to_string()));
     assert!(w.log.contains(&"op 27 [1, 0, 0, 0, 0]".to_string()));
     assert_eq!(w.log.last().unwrap(), "walk 7 1 0 1 1 -1");
@@ -426,12 +439,12 @@ fn epochs_set_advance_and_nodes_wait_for_their_delay() {
     tree_set_epoch(&mut w, t, 0);
     assert_eq!(w.log.last().unwrap(), "walk 7 0 0 0 1 -1");
     tree_advance_epoch(&mut w, t);
-    assert_eq!(w.tree().mCurrentEpoch, 2);
+    assert_eq!(w.with_tree(|t| t.mCurrentEpoch), 2);
     w.log.clear();
     tree_advance_epoch(&mut w, t);
     assert_eq!(w.log, vec!["begin", "walk 8 3 2 0 1 -1"]);
     tree_reset_epoch_range(&mut w, t, 1, 2);
-    assert_eq!(w.tree().mCurrentEpoch, 1);
+    assert_eq!(w.with_tree(|t| t.mCurrentEpoch), 1);
     w.rec(2000).f.mResearchDelay = 2;
     tree_set_node_available(&mut w, 2000, false);
     assert!(w.rec(2000).f.mIsAvailable);
@@ -444,14 +457,14 @@ fn epochs_set_advance_and_nodes_wait_for_their_delay() {
 #[test]
 fn a_research_delay_counts_down_and_kinds_research_with_their_epoch() {
     let mut w = game();
-    let n = reference(w.nodes[0].get(&1000).unwrap());
+    let n = w.nodes[0][&1000];
     w.rec(1000).f.mResearchDelay = 2;
     w.rec(1000).f.mIsAvailable = true;
     assert_eq!(node_research(&mut w, n, ptr::null_mut()), tree::RESULT_REFUSED);
     assert_eq!(w.rec(1000).f.mResearchDelay, 1);
     w.rec(1001).d.mKind = 7;
     w.rec(1001).d.mResearchedWithEpoch = true;
-    let e = reference(&w.epochs[0]);
+    let e = w.epochs[0];
     w.log.clear();
     epoch_research_kind(&mut w, e, 7, true);
     assert_eq!(w.log, vec!["begin", "step 1000 0", "step 1001 1", "research 1001", "walk 2 7 1 0 1 0"]);
@@ -506,7 +519,7 @@ fn the_media_table_files_effects_by_unit_type() {
     assert_eq!(table[&60].technology, 1000);
     assert_eq!(table[&50].technology, tree::TECH_NONE);
     let t = w.t();
-    w.tree().mStartEpoch = 1;
+    w.with_tree_mut(|t| t.mStartEpoch = 1);
     // 1001 comes later and is used (its epoch 0 before the start): 1000's model is not the latest
     assert!(!is_latest_effect(&mut w, t, &table, 1000, 50, 6));
     assert!(is_latest_effect(&mut w, t, &table, 1001, 50, 6));

@@ -100,10 +100,9 @@ fn the_timed_flag_by_the_effects_index() {
 
 #[test]
 fn the_camera_moves_one_step_or_stops() {
-    let mut point = [13.0f32, 24.0, 7.0];
-    let ptr = point.as_mut_ptr() as usize as i64;
+    let pack = |x: f32, y: f32| ((x.to_bits() as u64) | ((y.to_bits() as u64) << 32)) as i64;
     let at = move |op: u32, _: i64| match op {
-        EE_SCENARIO_ROUND_LINE_START => ptr,
+        EE_SCENARIO_ROUND_LINE_START => pack(13.0, 24.0),
         EE_SCENARIO_ROUND_CAMERA_ZOOM_FIELD => 4.5f32.to_bits() as i64,
         EE_SCENARIO_ROUND_SIDE_SCROLL_SPEED => 1.0f32.to_bits() as i64,
         _ => 0,
@@ -113,13 +112,15 @@ fn the_camera_moves_one_step_or_stops() {
     m.f.mStartY = 20.0;
     m.f.mIsMovingCamera = true;
     move_camera_to_start(&mut m);
-    assert_eq!(m.ops.last().unwrap().0, EE_SCENARIO_ROUND_CAMERA_SET_START);
-    assert_eq!(point, [13.0 - 3.0 * 5.0 / 7.0, 24.0 - 4.0 * 5.0 / 7.0, 7.0]);
+    let last = *m.ops.last().unwrap();
+    assert_eq!(last.0, EE_SCENARIO_ROUND_CAMERA_SET_START);
+    assert_eq!(
+        [f32::from_bits(last.1 as u32), f32::from_bits(last.2 as u32)],
+        [13.0 - 3.0 * 5.0 / 7.0, 24.0 - 4.0 * 5.0 / 7.0]
+    );
     // at the start: no move
-    point = [10.0, 20.0, 7.0];
-    let ptr2 = point.as_mut_ptr() as usize as i64;
     let mut m = mock(move |op: u32, _: i64| match op {
-        EE_SCENARIO_ROUND_LINE_START => ptr2,
+        EE_SCENARIO_ROUND_LINE_START => pack(10.0, 20.0),
         EE_SCENARIO_ROUND_CAMERA_ZOOM_FIELD => 4.5f32.to_bits() as i64,
         EE_SCENARIO_ROUND_SIDE_SCROLL_SPEED => 1.0f32.to_bits() as i64,
         _ => 0,

@@ -840,16 +840,11 @@ fn team_chat_simulator_and_golden() {
     snap.chat = vec![
         ChatEntry {
             sender: "Caesar".into(),
-            text: "[Team] Flank from the east at 3:00.".into(),
+            text: "Flank from the east at 3:00.".into(),
             is_system: false,
             is_team: true,
         },
-        ChatEntry {
-            sender: "Scipio".into(),
-            text: "[Team] Copy, bringing cavalry.".into(),
-            is_system: false,
-            is_team: true,
-        },
+        ChatEntry { sender: "Scipio".into(), text: "Copy, bringing cavalry.".into(), is_system: false, is_team: true },
     ];
     let mut s = WonStagingScreen::new(Assets::synthetic(), snap);
     assert_eq!(s.snapshot().active_tab, StagingTab::GameOptions);
@@ -869,8 +864,11 @@ fn team_chat_simulator_and_golden() {
 
     ui.find("Team Chat").expect("Team Chat tab button");
     ui.find("Game Options").expect("Game Options tab button");
-    ui.find("Caesar: [Team] Flank from the east at 3:00.").expect("host team chat line");
-    ui.find("Scipio: [Team] Copy, bringing cavalry.").expect("teammate reply line");
+    // the team room's lines through the lobby's ChatCtrl.NormalChat template (no "[Team]" in the data: a team
+    // line's mark is the room it is in; ChatCtrl.TeamChat's "(Team)" is for a team line shown in another room)
+    assert_eq!(s.snapshot().texts.normal_chat_line, "<l1>: <c1><s1>");
+    ui.find("Caesar: Flank from the east at 3:00.").expect("host team chat line");
+    ui.find("Scipio: Copy, bringing cavalry.").expect("teammate reply line");
     ui.find("Caesar: Attack at dawn").expect("sent team chat line");
 
     let team_chat_hash = crate::iced_ui::golden::check(&mut ui, "won_staging_team_chat");

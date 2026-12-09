@@ -143,13 +143,11 @@ mod imp {
     };
     use ee_render::ge::manobj::{ee_ge_modman_create, ee_ge_modman_create_sub};
     use ee_render::ge::modobj::{
-        ee_ge_mod_compute_bounding_volumes, ee_ge_mod_get, ee_ge_mod_prepare_transforms, ee_ge_mod_ptr,
-        ee_ge_mod_set_transform, EeGeModPtr, EeGeModVal, EeGeModXf, EeGeModel,
+        ee_ge_mod_compute_bounding_volumes, ee_ge_mod_get, ee_ge_mod_ptr, EeGeModPtr, EeGeModVal, EeGeModel,
     };
     use ee_render::ge::prim::{ee_ge_prim_destroy, ee_ge_prim_set_opacities, ee_ge_prim_set_xy, EeGePrimKind};
     use ee_render::ge::smallobj::{ee_ge_mat_set, ee_ge_mat_set_texture, ee_ge_win_size, EeGeMat, EeGeMatField};
     use ee_render::ge::texobj::ee_ge_texman_load;
-    use ee_render::ge::tmobj::{ee_ge_tm_get, ee_ge_tm_get_pair, EeGeTmVal};
     use ee_render::geval::vertarr::{ee_ge_pa_set_index, ee_ge_va_set, EeGePolygonArray, EeGeVaField, EeGeVertexArray};
     use ee_render::geval::viewport_ffi::ee_ge_viewport_set_orthographic_rectangle;
     use ee_render::gfx::effect_reads::Gobj;
@@ -399,8 +397,6 @@ mod imp {
         TargetSize(bool),
         SurfaceLock(P, bool),
         SurfaceLoadPng(P, P),
-        VisibleRect(bool, &'a mut (u32, u32)),
-        GlowRows,
         GobjFrameCount(P, usize),
         LoadTexture(*const c_char, *const c_void),
         CreateModel(u32, u32, u32, *const c_char, u32, Option<P>),
@@ -480,16 +476,6 @@ mod imp {
                     core::ptr::with_exposed_provenance_mut(file),
                     4,
                 ) as i64,
-                GfxCmd::VisibleRect(dims, out) => {
-                    let (x, y) = if dims {
-                        (EeGeTmVal::VisibleTileWidth, EeGeTmVal::VisibleTileHeight)
-                    } else {
-                        (EeGeTmVal::BottomLeftX, EeGeTmVal::BottomLeftY)
-                    };
-                    ee_ge_tm_get_pair(rast::world_mesh(), x, y, &mut out.0, &mut out.1);
-                    0
-                }
-                GfxCmd::GlowRows => ee_ge_tm_get(rast::world_mesh(), EeGeTmVal::VisibleTileRows) as i64,
                 GfxCmd::GobjFrameCount(gobj, idx) => {
                     ee_ge_mod_get(model(Gobj(gobj).model(idx)), EeGeModVal::FrameCount) as i64
                 }
@@ -528,8 +514,8 @@ mod imp {
                     let mm = model(m);
                     ee_render::ge::modobj::EeGeModel::compute_normals(mm);
                     ee_ge_mod_compute_bounding_volumes(mm);
-                    ee_ge_mod_set_transform(mm, EeGeModXf::Post, 0, xf);
-                    ee_ge_mod_prepare_transforms(mm);
+                    let post = xf.m;
+                    EeGeModel::with_root_draw(mm, |d, path| d.set_post(path, post));
                     *out_center = *(ee_ge_mod_ptr(mm, EeGeModPtr::Center) as *const Ge3DPoint);
                     0
                 }
@@ -608,13 +594,18 @@ mod imp {
     pub(crate) fn surface_load_png(surface: P, file: P) -> i32 {
         exec(GfxCmd::SurfaceLoadPng(surface, file)) as i32
     }
+    /// The visible window's tile dimensions (`dims`) or its bottom-left point.
     pub(crate) fn visible_rect(dims: bool) -> (u32, u32) {
-        let mut out = (0, 0);
-        exec(GfxCmd::VisibleRect(dims, &mut out));
-        out
+        let render = rast::world_render_terrain();
+        if dims {
+            render.visible_tile_size()
+        } else {
+            render.visible_bottom_left()
+        }
     }
+    /// The visible tile row count.
     pub(crate) fn glow_rows() -> u32 {
-        exec(GfxCmd::GlowRows) as u32
+        rast::world_render_terrain().visible_rows().len() as u32
     }
     pub(crate) fn gobj_frame_count(gobj: P, idx: usize) -> u32 {
         exec(GfxCmd::GobjFrameCount(gobj, idx)) as u32

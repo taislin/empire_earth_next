@@ -240,7 +240,8 @@ pub(crate) mod game {
                 crate::units::script::action_name(Game.cu(EE_UNITS_CU_COMMAND_TYPE, u, 0, 0, 0, &mut [0.0; 4]) as u32);
             String::from_utf8_lossy(name.strip_suffix(b"\0").unwrap_or(name)).into_owned()
         });
-        append(t, &describe_text(action.as_deref(), collision_state, tile, velocity));
+        // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
+        unsafe { append(t, &describe_text(action.as_deref(), collision_state, tile, velocity)) };
         if has_goal {
             Game.cu(EE_UNITS_CU_DESCRIBE_GOAL, u, t, 0, 0, &mut [0.0; 4]);
         }

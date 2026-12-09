@@ -34,6 +34,7 @@ mod golden;
 pub mod hud;
 pub mod lan_lobby;
 pub mod main_menu;
+pub mod modal_dialog;
 pub mod pause_menu;
 pub mod post_game;
 pub mod random_map;
@@ -45,6 +46,7 @@ pub mod single_player;
 pub mod splash;
 pub mod theme;
 pub mod toolkit_text;
+pub mod ui_db;
 mod won;
 #[cfg(not(test))]
 pub use won::install_lobby_filter;
@@ -90,6 +92,8 @@ pub const FORM_RANDOM_MAP: u32 = 26;
 pub const FORM_CAMPAIGN: u32 = 8;
 /// The single player load game form (`dbuiforms.csv`, `single_player_load_game_screen`).
 pub const FORM_SP_LOAD: u32 = 13;
+/// The in-game load game form (`dbuiforms.csv`, `in_game_scenario_load_game_screen`).
+pub const FORM_IN_GAME_LOAD: u32 = 4;
 /// The scenario picker form (`dbuiforms.csv`, `scenario_load_screen`).
 pub const FORM_SCENARIO_LOAD: u32 = 20;
 /// The in-game pause/options menu (`dbuiforms.csv`, `in_game_options_form`).
@@ -134,6 +138,8 @@ pub const FORM_CAMPAIGN_EDITOR: u32 = campaign_editor::FORM_CAMPAIGN_EDITOR;
 pub const FORM_LAN_LOBBY: u32 = lan_lobby::FORM_LAN_LOBBY;
 /// The WON Internet lobby & account screens (`ee_won_lobby` Internet/Login mode).
 pub const FORM_WON_INTERNET: u32 = won_internet::FORM_WON_INTERNET;
+/// The generic modal dialog (`EEUIFError`, `screens/dialog.rs`).
+pub const FORM_MODAL_DIALOG: u32 = modal_dialog::FORM_MODAL_DIALOG;
 
 /// Screens implemented in iced.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,6 +150,7 @@ pub enum ScreenId {
     RandomMap,
     Campaign,
     LoadSave,
+    InGameLoad,
     ScenarioPicker,
     PauseMenu,
     ChatLog,
@@ -170,15 +177,17 @@ pub enum ScreenId {
     WonInternet,
     WonDialogs,
     WonStaging,
+    ModalDialog,
 }
 
-const ALL_SCREENS: [ScreenId; 32] = [
+const ALL_SCREENS: [ScreenId; 34] = [
     ScreenId::MainMenu,
     ScreenId::SinglePlayer,
     ScreenId::Settings,
     ScreenId::RandomMap,
     ScreenId::Campaign,
     ScreenId::LoadSave,
+    ScreenId::InGameLoad,
     ScreenId::ScenarioPicker,
     ScreenId::PauseMenu,
     ScreenId::ChatLog,
@@ -205,6 +214,7 @@ const ALL_SCREENS: [ScreenId; 32] = [
     ScreenId::WonInternet,
     ScreenId::WonDialogs,
     ScreenId::WonStaging,
+    ScreenId::ModalDialog,
 ];
 
 impl ScreenId {
@@ -220,6 +230,7 @@ impl ScreenId {
             ScreenId::RandomMap => FORM_RANDOM_MAP,
             ScreenId::Campaign => FORM_CAMPAIGN,
             ScreenId::LoadSave => FORM_SP_LOAD,
+            ScreenId::InGameLoad => FORM_IN_GAME_LOAD,
             ScreenId::ScenarioPicker => FORM_SCENARIO_LOAD,
             ScreenId::PauseMenu => FORM_PAUSE_MENU,
             ScreenId::ChatLog => FORM_CHAT_LOG,
@@ -242,6 +253,7 @@ impl ScreenId {
             ScreenId::CampaignEditor => FORM_CAMPAIGN_EDITOR,
             ScreenId::LanLobby => FORM_LAN_LOBBY,
             ScreenId::WonInternet => FORM_WON_INTERNET,
+            ScreenId::ModalDialog => FORM_MODAL_DIALOG,
             ScreenId::EditorTriggers | ScreenId::WonDialogs | ScreenId::WonStaging => return None,
         })
     }
@@ -256,6 +268,7 @@ impl ScreenId {
             FORM_RANDOM_MAP => Some(ScreenId::RandomMap),
             FORM_CAMPAIGN => Some(ScreenId::Campaign),
             FORM_SP_LOAD => Some(ScreenId::LoadSave),
+            FORM_IN_GAME_LOAD => Some(ScreenId::InGameLoad),
             FORM_SCENARIO_LOAD => Some(ScreenId::ScenarioPicker),
             FORM_PAUSE_MENU => Some(ScreenId::PauseMenu),
             FORM_CHAT_LOG => Some(ScreenId::ChatLog),
@@ -278,6 +291,7 @@ impl ScreenId {
             FORM_CAMPAIGN_EDITOR => Some(ScreenId::CampaignEditor),
             FORM_LAN_LOBBY => Some(ScreenId::LanLobby),
             FORM_WON_INTERNET => Some(ScreenId::WonInternet),
+            FORM_MODAL_DIALOG => Some(ScreenId::ModalDialog),
             _ => None,
         }
     }
@@ -311,7 +325,7 @@ impl ScreenId {
             ScreenId::Settings => s.mIcedSettings,
             ScreenId::RandomMap => s.mIcedRandomMap && !crate::gamecpp::records::lobby_options().mIsMultiplayer,
             ScreenId::Campaign => s.mIcedCampaign,
-            ScreenId::LoadSave => s.mIcedLoadSave,
+            ScreenId::LoadSave | ScreenId::InGameLoad => s.mIcedLoadSave,
             ScreenId::ScenarioPicker => s.mIcedScenarioPicker,
             ScreenId::PauseMenu => s.mIcedPauseMenu,
             ScreenId::ChatLog => s.mIcedChatLog,
@@ -335,6 +349,7 @@ impl ScreenId {
             ScreenId::WonInternet => s.mIcedWonInternet,
             ScreenId::WonDialogs => s.mIcedWonDialogs,
             ScreenId::WonStaging => s.mIcedWonStaging,
+            ScreenId::ModalDialog => s.mIcedModalDialog,
         };
         flag && !mailbox(|m| m.failed.contains(self))
     }
@@ -351,6 +366,7 @@ impl ScreenId {
                 | ScreenId::RandomMap
                 | ScreenId::Campaign
                 | ScreenId::LoadSave
+                | ScreenId::InGameLoad
                 | ScreenId::ScenarioPicker
                 | ScreenId::PostGame
                 | ScreenId::CivBuilder
@@ -386,6 +402,7 @@ impl ScreenId {
             ScreenId::RandomMap => "random map setup",
             ScreenId::Campaign => "campaign picker",
             ScreenId::LoadSave => "load game screen",
+            ScreenId::InGameLoad => "in-game load game screen",
             ScreenId::ScenarioPicker => "scenario picker",
             ScreenId::PauseMenu => "pause menu",
             ScreenId::ChatLog => "chat log dialog",
@@ -412,6 +429,7 @@ impl ScreenId {
             ScreenId::WonInternet => "WON Internet lobby",
             ScreenId::WonDialogs => "WON multiplayer dialogs",
             ScreenId::WonStaging => "multiplayer staging room",
+            ScreenId::ModalDialog => "modal dialog",
         }
     }
 }
@@ -746,18 +764,21 @@ fn debug_out(text: &str) {
     ee_base::error::debug_out_str(&format!("!{text}"));
 }
 
-/// Derives iced's own drawn editor tab and trigger sub-screen `(tab, trigger_sub)` purely from iced's rendered
-/// widget probe tree (`probed`), independent of any toolkit slot.
+/// Extended iced probed editor state: `(tab, trigger_sub, players_page, ui_hidden)`.
 ///
-/// Tab indices match `editor_form` (`0=Map, 1=Elevation, 2=Terrain, 3=Units, 4=Triggers, 5=Players, 6=Instructions`).
-/// Trigger sub-screen indices match `editor_tscreen` (`0=Triggers, 1=Conditions, 2=Effects, 3=Objects, 4=Areas`, or
-/// `-1` when not on a trigger sub-screen). Returns `None` when `probed` does not contain a recognized editor body.
-pub fn probed_editor_state(probed: &[ee_iced::Probed]) -> Option<(i32, i32)> {
+/// - `tab`: `0=Map, 1=Elevation, 2=Terrain, 3=Units, 4=Triggers, 5=Players, 6=Instructions`.
+/// - `trigger_sub`: `0..=4` when on Triggers, else `-1`.
+/// - `players_page`: `0=Page1, 1=Page2, 2=AI, 3=Tech, 4=Options` when on Players, else `-1`.
+/// - `ui_hidden`: `1` when the editor workbench is hidden via Hide UI, else `0`.
+pub fn probed_editor_state_ext(probed: &[ee_iced::Probed]) -> Option<(i32, i32, i32, i32)> {
     let has = |key: &str| probed.iter().any(|p| p.key == key);
 
     // 1. EditorTriggers screen (`et_*` body widgets — always editor tab 4).
     if has("et_entry_tree") || has("et_btn_new") || has("et_chk_hide_ui") {
-        let sub = if has("et_cond_type_combo") || has("et_condition_props") {
+        let ui_hidden = i32::from(has("et_chk_hide_ui") && !has("et_entry_tree") && !has("et_btn_new"));
+        let sub = if ui_hidden != 0 {
+            -1
+        } else if has("et_cond_type_combo") || has("et_condition_props") {
             1
         } else if has("et_eff_type_combo") || has("et_action_palette") || has("et_effect_props") {
             2
@@ -772,7 +793,7 @@ pub fn probed_editor_state(probed: &[ee_iced::Probed]) -> Option<(i32, i32)> {
         } else {
             0
         };
-        return Some((4, sub));
+        return Some((4, sub, -1, ui_hidden));
     }
 
     // 2. EditorSubscreens full-view tabs (`esub_*` body widgets).
@@ -782,7 +803,10 @@ pub fn probed_editor_state(probed: &[ee_iced::Probed]) -> Option<(i32, i32)> {
         || has("esub_map_props")
         || has("esub_map_create_btn")
     {
-        return Some((0, -1));
+        return Some((0, -1, -1, 0));
+    }
+    if has("esub_tech_player_label") || has("esub_tech_enabled_list") {
+        return Some((5, -1, 3, 0));
     }
     if has("esub_players_general")
         || has("esub_players_diplomacy")
@@ -791,39 +815,57 @@ pub fn probed_editor_state(probed: &[ee_iced::Probed]) -> Option<(i32, i32)> {
         || has("esub_players_set_all")
         || has("esub_players_page_general")
     {
-        return Some((5, -1));
+        let pp = if has("esub_players_page2_body") {
+            1
+        } else if has("esub_players_ai_body") {
+            2
+        } else if has("esub_players_options_body") {
+            4
+        } else {
+            0
+        };
+        return Some((5, -1, pp, 0));
     }
     if has("esub_instr_media") || has("esub_instr_texts") || has("esub_instr_import") {
-        return Some((6, -1));
+        return Some((6, -1, -1, 0));
     }
     if has("esub_areas_tree") || has("esub_area_props") {
-        return Some((4, 4));
+        return Some((4, 4, -1, 0));
     }
     if has("esub_groups_tree") || has("esub_group_props") {
-        return Some((3, -1));
+        return Some((3, -1, -1, 0));
     }
 
     // 3. ScenarioEditor bottom-panel tabs (`se_*` body widgets — never the always-present bottom tab strip).
+    if has("se_chk_hide_ui") && !has("se_tab_map") {
+        return Some((0, -1, -1, 1));
+    }
     if has("se_btn_create_map") {
-        return Some((0, -1));
+        return Some((0, -1, -1, 0));
     }
     if has("se_elev_hills") || has("se_elev_cliffs") || has("se_elev_cliff_paths") || has("se_elevation_props") {
-        return Some((1, -1));
+        return Some((1, -1, -1, 0));
     }
     if has("se_terrain_mode_paint") || has("se_terrain_mode_bulldozer") || has("se_terrain_palette") {
-        return Some((2, -1));
+        return Some((2, -1, -1, 0));
     }
     if has("se_unit_palette") || has("se_unit_props") {
-        return Some((3, -1));
+        return Some((3, -1, -1, 0));
     }
     if has("se_trigger_tree") || has("se_trigger_props") {
-        return Some((4, -1));
+        return Some((4, -1, -1, 0));
     }
     if has("se_player_props") {
-        return Some((5, -1));
+        return Some((5, -1, -1, 0));
     }
 
     None
+}
+
+/// Derives iced's own drawn editor tab and trigger sub-screen `(tab, trigger_sub)` purely from iced's rendered
+/// widget probe tree (`probed`), independent of any toolkit slot.
+pub fn probed_editor_state(probed: &[ee_iced::Probed]) -> Option<(i32, i32)> {
+    probed_editor_state_ext(probed).map(|(tab, sub, _, _)| (tab, sub))
 }
 
 /// The fixture's `ui-state.txt` lines for the screen: `iced <n> <key> <x> <y> <width> <height>` (the game's pixels),
@@ -835,13 +877,15 @@ pub fn fixture_lines() -> String {
         if m.stack.is_empty() {
             return String::new();
         }
+        let mut out = format!("iced_top_form {}\n", m.top_form);
         #[cfg(not(test))]
         if m.top_form != live_form && !m.stack.last().is_some_and(|&s| won::is_lobby_screen(s)) {
-            return String::new();
+            return out;
         }
-        let mut out = String::new();
-        if let Some((tab, sub)) = probed_editor_state(&m.probed) {
-            out.push_str(&format!("iced_editor_tab {tab} iced_trigger_sub {sub}\n"));
+        if let Some((tab, sub, pp, hidden)) = probed_editor_state_ext(&m.probed) {
+            out.push_str(&format!(
+                "iced_editor_tab {tab} iced_trigger_sub {sub} iced_players_page {pp} iced_ui_hidden {hidden}\n"
+            ));
         }
         for (n, p) in m.probed.iter().enumerate() {
             let b = p.bounds;
@@ -858,16 +902,31 @@ pub fn fixture_lines() -> String {
     })
 }
 
+/// The mode of the toolkit's message box `form` (`FORM_MODAL_DIALOG`), read from its controls as the iced screen
+/// reads it: the fixture's `modal_dialog mode` line.
+#[cfg(not(test))]
+pub fn fixture_modal_dialog_mode(form: ee_ui::direct::Cpp) -> modal_dialog::DialogMode {
+    bridge::dialogs::read_modal_dialog_snapshot(form).mode
+}
+
 /// The fixture's `iclick <form> <n>`: a left click at the centre of the top screen's probed widget `n`.
 pub fn fixture_click(form: u32, n: usize) -> bool {
-    mailbox(|m| {
+    let ok = mailbox(|m| {
         if form == 0 || m.stack.is_empty() || m.top_form != form {
             return false;
         }
         let Some(centre) = m.probed.get(n).map(|p| p.bounds.center()) else { return false };
         m.events.extend(ee_iced::events::click_at(centre).into_iter().map(|e| (e, Some(centre))));
         true
-    })
+    });
+    #[cfg(not(test))]
+    if ok {
+        let manager = ui_manager();
+        if !manager.is_null() {
+            direct::manager_call(manager, EeUiManagerCall::RedrawAll, 0, 0, 0);
+        }
+    }
+    ok
 }
 
 /// The characters the fixture's `itype` clear deletes (more than any input takes).

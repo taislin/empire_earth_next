@@ -10,11 +10,11 @@
 //!   plane sprites, smoke/fire meshes, and walls.
 //!
 //! [`EffectDraws::ops`] records primitives in their exact submission order so interleaving between effect models and
-//! quad batches matches the classic path.
+//! quad batches matches the classic path; [`EffectDraws::draw_order`] draws the additive glows last.
 
 use std::ops::Range;
 
-use super::models::{AddressMode, ModelDraws, ModelState, StageOp};
+use super::models::{AddressMode, Blend, ModelDraws, ModelState, StageOp};
 use super::terrain::TerrainSampler;
 use super::textures::TextureId;
 
@@ -125,6 +125,27 @@ impl EffectDraws {
             }
         }
         self.ops.push(EffectOp::Models(start..end));
+    }
+
+    /// The order the flush draws [`Self::ops`] in: submission order, but the additive quad batches (`Blend::Add`, no
+    /// depth write: camera glows, fire trails) after everything else, still in their own submission order.
+    ///
+    /// The classic drew a pass's effects grouped by texture in texture *address* order (`gEffectQueues`), so whether
+    /// a glow went over or under the alpha-blended smoke beside it followed where the heap put their textures. The
+    /// reference look (the `stone-volcano-later` crater: `sfx_lavaglow` over `sfx_smokepuff`) has the glows last;
+    /// drawn first, the smoke covered the crater's red (on Windows from 36b992b3f, a change of nothing but
+    /// allocations). Additive draws without depth writes commute with each other, so drawing them last gives that look
+    /// whatever the queue order.
+    pub fn draw_order(&self) -> Vec<EffectOp> {
+        let additive = |op: &EffectOp| match op {
+            EffectOp::Quads(i) => {
+                let s = &self.models.states[self.batches[*i].state as usize];
+                s.blend == Blend::Add && !s.depth.write
+            }
+            EffectOp::Models(_) => false,
+        };
+        let (glows, rest): (Vec<EffectOp>, Vec<EffectOp>) = self.ops.iter().cloned().partition(additive);
+        rest.into_iter().chain(glows).collect()
     }
 
     /// Appends a quad batch (`vertices.len()` must be a multiple of 4; trailing vertices are ignored).

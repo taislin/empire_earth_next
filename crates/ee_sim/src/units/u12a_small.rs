@@ -308,7 +308,7 @@ pub mod game {
     /// `EEComplexUnit::SetTransformation(*m, update_tiles)` from a live transformation matrix handle.
     pub(crate) fn set_transformation_handle(unit: u64, m: u64, update_tiles: bool) {
         // SAFETY: `m` is a live row-major 4x4 transformation matrix on the simulation thread.
-        let rows = crate::world::view::Record::<[[f32; 4]; 4]>::at_offset(m as usize, 0).get();
+        let rows = unsafe { crate::world::view::Record::<[[f32; 4]; 4]>::at_offset(m as usize, 0) }.get();
         set_transformation(&mut Game, unit, m, [rows[0][3], rows[1][3]], update_tiles);
     }
 

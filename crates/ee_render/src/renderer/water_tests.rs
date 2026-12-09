@@ -9,7 +9,7 @@ use super::terrain_pass::{Kind, TerrainPass};
 use super::test_gpu;
 use super::textures::{Image, TextureLoad, Textures};
 use super::water::*;
-use crate::ge::terrain_visible::{GeVisiblePolygon, GeVisibleVertex, VisiblePlan, WATER_POLYGON_CAPACITY};
+use crate::renderer::terrain_visible::{GeVisiblePolygon, GeVisibleVertex, VisiblePlan, WATER_POLYGON_CAPACITY};
 
 const RIPPLE: Ripple = Ripple { time_rate: 1.0, water_height: 0.2, terrain_height: 0.1 };
 

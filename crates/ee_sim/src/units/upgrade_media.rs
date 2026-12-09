@@ -326,10 +326,12 @@ pub mod game {
             }
         }
         fn fields(&mut self) -> &mut crate::world::stats_fields::EeUnitsUnitClassUpgradeFields {
-            crate::world::unit_arrays::mut_at(self.0.fields as usize)
+            // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+            unsafe { crate::world::unit_arrays::mut_at(self.0.fields as usize) }
         }
         fn slots_mut(&mut self) -> &mut [*mut c_void; 8] {
-            crate::world::unit_arrays::mut_at(self.0.slots as usize)
+            // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+            unsafe { crate::world::unit_arrays::mut_at(self.0.slots as usize) }
         }
     }
 

@@ -21,10 +21,7 @@ use ee_sim::netmsg::capture::{
     ee_netmsg_capture_sweep, EE_NETMSG_SWEEP_ITEM_ENGINE, EE_NETMSG_SWEEP_ITEM_GAME, EE_NETMSG_SWEEP_NMCU,
 };
 use ee_sim::netmsg::classes::EE_NETMSG_SELECT_UNITS;
-use ee_sim::netmsg::ffi::{
-    ee_netmsg_class_of_type, ee_netmsg_field_kind, ee_netmsg_import_fields, EeNetMsgSlot, EE_NETMSG_FIELD_RECORDS,
-    EE_NETMSG_FIELD_STRING,
-};
+use ee_sim::netmsg::ffi::{ee_netmsg_class_of_type, ee_netmsg_import_fields, Member};
 use ee_sim::netmsg::ne_records::{
     ee_netmsg_ne_field, ee_netmsg_ne_type, EE_NETMSG_NE_FIELD_INPUTS, EE_NETMSG_NE_FIELD_STRING,
 };
@@ -92,21 +89,20 @@ fn members(r: &mut Record, m: P) {
         r.u32(u32::MAX);
         return;
     }
-    let mut slots = [EeNetMsgSlot { data: std::ptr::null_mut(), size: 0, count: 0, offset: 0 }; 32];
-    let (class, _) = super::mrecord::fill_slots(m, &mut slots);
-    for i in 0..ee_netmsg_import_fields(class) {
-        let slot = slots[4 + i as usize];
-        match ee_netmsg_field_kind(class, i) {
-            EE_NETMSG_FIELD_STRING => {
-                r.u32(slot.size);
-                bytes(r, slot.data, slot.size as usize);
-                r.u32(exec_mc(McCmd::MbsLen(slot.data)) as u32);
+    let (class, msg) = super::mrecord::outgoing(m);
+    for member in msg.members.iter().take(ee_netmsg_import_fields(class) as usize) {
+        match member {
+            Member::Str(text) => {
+                r.u32(text.len() as u32);
+                r.bytes(text);
+                r.u32(exec_mc(McCmd::MbsLen(text.as_ptr())) as u32);
             }
-            EE_NETMSG_FIELD_RECORDS => {
-                r.u32(slot.count);
-                bytes(r, slot.data, (slot.count * slot.size) as usize);
+            Member::Records { size, bytes } => {
+                r.u32(bytes.len() as u32 / size);
+                r.bytes(bytes);
             }
-            _ => bytes(r, slot.data, slot.size as usize), // fixed, blob
+            Member::Fixed(b) | Member::Blob(b) => r.bytes(b),
+            Member::Inputs(_) => {}
         }
     }
     if class == EE_NETMSG_SELECT_UNITS {

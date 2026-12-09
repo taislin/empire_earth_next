@@ -51,7 +51,8 @@ pub(crate) fn goal_view(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> Opti
     // SAFETY: a goal body runs inside the C++ call that handed out the host, which holds the world; the handles are
     // the live objects the C++ dereferenced as such
     {
-        if let Some(v) = crate::units::goal_fwd_view::goal_fwd(op, a, b, io) {
+        // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
+        if let Some(v) = unsafe { crate::units::goal_fwd_view::goal_fwd(op, a, b, io) } {
             return Some(v);
         }
         match op {

@@ -6,7 +6,7 @@
 
 use ee_sim::tech::area_effect::EE_AREA_EFFECT_MORALE_FROM_BUILDINGS;
 use ee_sim::tech::area_effect_save::*;
-use ee_sim::tech::calamity_record::EeCalamityIoFfi;
+use ee_sim::tech::calamity_record::CalamityIo;
 
 use crate::screens::game_cpp::{Cpp, EeScreensShimULongOut};
 
@@ -82,7 +82,7 @@ fn effect_of<C: Cpp + ?Sized>(c: &mut C, r: EeAreaEffectSavedRef) -> usize {
 }
 
 /// `EEAESaveRunningState`: the record built from the players' units and the active list, written through `io`.
-pub(crate) fn save<C: Cpp + ?Sized>(c: &mut C, io: EeCalamityIoFfi) {
+pub(crate) fn save<C: Cpp + ?Sized, H: CalamityIo>(c: &mut C, io: &mut H) {
     let mut state = EeAreaEffectRunning::default();
     let players = c.cbh_num_players();
     for p in 1..players {
@@ -123,15 +123,13 @@ pub(crate) fn save<C: Cpp + ?Sized>(c: &mut C, io: EeCalamityIoFfi) {
         let r = reference(c, e);
         state.add_active(r);
     }
-    // SAFETY: the caller's I/O
     state.save_to(io);
 }
 
 #[cfg_attr(test, allow(dead_code))]
 /// `EEAELoadRunningState`: the record read through `io`; when read, its fix-up registered for the loaded game's
 /// first tick (the record, boxed, owned by it). The read's result.
-pub(crate) fn load<C: Cpp + ?Sized>(c: &mut C, io: EeCalamityIoFfi) -> i32 {
-    // SAFETY: the caller's I/O
+pub(crate) fn load<C: Cpp + ?Sized, H: CalamityIo>(c: &mut C, io: &mut H) -> i32 {
     match EeAreaEffectRunning::load_from(io) {
         Ok(state) => {
             c.aes_after_load(Box::into_raw(Box::new(state)) as usize);
@@ -231,48 +229,57 @@ mod tests {
         assert_eq!(effect_of(&mut fake, EeAreaEffectSavedRef { mOwner: 1, mIndex: 1 }), 0);
     }
 
-    /// A byte buffer behind the calamities' I/O ops (each value as 4 bytes; a bool as 1).
+    /// A byte buffer implementing [`CalamityIo`] (each value as 4 bytes; a bool as 1).
     struct Buf {
         bytes: Vec<u8>,
         at: usize,
     }
 
-    #[allow(clippy::unnecessary_cast)]
-    unsafe extern "C" fn buf_io(ctx: *mut core::ffi::c_void, op: u32, value: *mut core::ffi::c_void) -> i32 {
-        use ee_sim::tech::calamity_record::*;
-        // SAFETY: the test's buffer and the record's value
-        let b = unsafe { &mut *(ctx as *mut Buf) };
-        let mut take = |n: usize| -> Option<Vec<u8>> {
-            let v = b.bytes.get(b.at..b.at + n)?.to_vec();
-            b.at += n;
+    impl Buf {
+        fn take(&mut self, n: usize) -> Option<&[u8]> {
+            let v = self.bytes.get(self.at..self.at + n)?;
+            self.at += n;
             Some(v)
-        };
-        unsafe {
-            match op {
-                EE_CALAMITY_IO_WRITE_ULONG => b.bytes.extend_from_slice(&(*(value as *const u32) as u32).to_le_bytes()),
-                EE_CALAMITY_IO_WRITE_LONG => b.bytes.extend_from_slice(&(*(value as *const i32) as i32).to_le_bytes()),
-                EE_CALAMITY_IO_WRITE_FLOAT => b.bytes.extend_from_slice(&(*(value as *const f32)).to_le_bytes()),
-                EE_CALAMITY_IO_WRITE_BOOL => b.bytes.push(*(value as *const bool) as u8),
-                EE_CALAMITY_IO_READ_ULONG => match take(4) {
-                    Some(v) => *(value as *mut u32) = u32::from_le_bytes([v[0], v[1], v[2], v[3]]) as u32,
-                    None => return 1,
-                },
-                EE_CALAMITY_IO_READ_LONG => match take(4) {
-                    Some(v) => *(value as *mut i32) = i32::from_le_bytes([v[0], v[1], v[2], v[3]]) as i32,
-                    None => return 1,
-                },
-                EE_CALAMITY_IO_READ_FLOAT => match take(4) {
-                    Some(v) => *(value as *mut f32) = f32::from_le_bytes([v[0], v[1], v[2], v[3]]),
-                    None => return 1,
-                },
-                EE_CALAMITY_IO_READ_BOOL => match take(1) {
-                    Some(v) => *(value as *mut bool) = v[0] != 0,
-                    None => return 1,
-                },
-                _ => return 1,
-            }
         }
-        0
+    }
+
+    impl CalamityIo for Buf {
+        fn read_ulong(&mut self, out: &mut u32) -> i32 {
+            let Some(v) = self.take(4) else { return 1 };
+            *out = u32::from_le_bytes([v[0], v[1], v[2], v[3]]);
+            0
+        }
+        fn read_long(&mut self, out: &mut i32) -> i32 {
+            let Some(v) = self.take(4) else { return 1 };
+            *out = i32::from_le_bytes([v[0], v[1], v[2], v[3]]);
+            0
+        }
+        fn read_f32(&mut self, out: &mut f32) -> i32 {
+            let Some(v) = self.take(4) else { return 1 };
+            *out = f32::from_le_bytes([v[0], v[1], v[2], v[3]]);
+            0
+        }
+        fn read_bool(&mut self, out: &mut bool) -> i32 {
+            let Some(v) = self.take(1) else { return 1 };
+            *out = v[0] != 0;
+            0
+        }
+        fn write_ulong(&mut self, value: u32) -> i32 {
+            self.bytes.extend_from_slice(&value.to_le_bytes());
+            0
+        }
+        fn write_long(&mut self, value: i32) -> i32 {
+            self.bytes.extend_from_slice(&value.to_le_bytes());
+            0
+        }
+        fn write_f32(&mut self, value: f32) -> i32 {
+            self.bytes.extend_from_slice(&value.to_le_bytes());
+            0
+        }
+        fn write_bool(&mut self, value: bool) -> i32 {
+            self.bytes.push(value as u8);
+            0
+        }
     }
 
     #[test]
@@ -294,15 +301,12 @@ mod tests {
         fake.answer("aeh_owner", &[11, 11]).answer("aes_unit_id", &[77; 3]).answer("aem_manager", &[9]);
         fake.answer("aem_effects_count", &[1]).answer("aem_effects_at", &[50]);
         let mut buf = Buf { bytes: Vec::new(), at: 0 };
-        let io = EeCalamityIoFfi { ctx: &mut buf as *mut Buf as *mut core::ffi::c_void, call: Some(buf_io) };
-        save(&mut fake, io);
+        save(&mut fake, &mut buf);
         assert!(!buf.bytes.is_empty());
         // the load registers the fix-up; the fix-up puts the effect back
         let mut fake = Fake::default();
         fake.answer("aes_after_load", &[0]);
-        let io = EeCalamityIoFfi { ctx: &mut buf as *mut Buf as *mut core::ffi::c_void, call: Some(buf_io) };
-        // SAFETY: the buffer's I/O
-        let state = { EeAreaEffectRunning::load_from(io) }.expect("the saved state");
+        let state = EeAreaEffectRunning::load_from(&mut buf).expect("the saved state");
         fake.answer("aes_world_unit", &[10; 4]).answer("aes_unit_complex", &[11; 4]).answer("aes_own_count", &[1; 3]);
         let mut loaded = ee_sim::tech::area_effect::EeAreaEffectFields {
             mKind: EE_AREA_EFFECT_MORALE_FROM_BUILDINGS,

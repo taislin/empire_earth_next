@@ -12,6 +12,16 @@ Enforces that:
    inventory (no orphan milestones).
 5. Every form row in data/db/dbuiforms.csv is accounted for in views or
    non_iced_dbuiforms.
+6. The views come from the code, not from the inventory itself: every variant of the iced screens' view enums
+   (`CODE_VIEW_ENUMS`: ScreenId, the editor's tabs, sub-dialogs, players pages and trigger sub-screens, the
+   post-game, settings and scenario intro pages, the civ builder's dialogs, the lobby's views, tabs and dialogs,
+   the staging room's bottom tabs, the file pickers, the modal dialog's modes), the settings' in-game variant and the HUD's selection states must be named in
+   some view's "code" list, and every "code" entry must be such a variant (no stale names).
+7. A view without a milestone needs a reason it cannot be reached by the fixture, even forced: "deferred", "next
+   coverage wave", a Simulator test, "transient", "host-dependent", "not on the happy path" or "open item" is not one
+   (NON_REASONS).
+8. No view id, no milestone and no code view twice in the inventory, and docs/progress/iced-views.md is the
+   inventory's rendering (--render-md), so no row is duplicated or stale there.
 
 Usage:
   python3 -I tools/iced_view_coverage.py --check
@@ -30,6 +40,35 @@ DEFAULT_MARKDOWN = ROOT / 'docs' / 'progress' / 'iced-views.md'
 DEFAULT_SNAPSHOTS = ROOT / 'crates' / 'ee_game' / 'snapshots'
 DEFAULT_ICED_UI = ROOT / 'crates' / 'ee_game' / 'src' / 'iced_ui'
 DEFAULT_DBUIFORMS = ROOT / 'data' / 'db' / 'dbuiforms.csv'
+
+# (key prefix, source file under crates/ee_game/src/iced_ui, enum name): every variant is a view of its screen
+CODE_VIEW_ENUMS = (
+    ('screen', 'mod.rs', 'ScreenId'),
+    ('editor_tab', 'scenario_editor.rs', 'EditorTab'),
+    ('subscreen', 'editor_subscreens.rs', 'SubscreenKind'),
+    ('players_page', 'editor_subscreens.rs', 'PlayersPage'),
+    ('trigger_sub', 'editor_triggers.rs', 'TriggerSubScreen'),
+    ('post_game_tab', 'post_game.rs', 'Tab'),
+    ('settings_tab', 'settings.rs', 'Tab'),
+    ('intro_page', 'scenario_intro.rs', 'Page'),
+    ('civ_dialog', 'civ_builder.rs', 'DialogSnapshot'),
+    ('lan_view', 'lan_lobby.rs', 'ViewMode'),
+    ('won_root_tab', 'won_internet.rs', 'RootTab'),
+    ('won_sub_view', 'won_internet.rs', 'WonSubView'),
+    ('won_dialog', 'won_dialogs.rs', 'WonDialog'),
+    ('lobby_options_tab', 'won_dialogs.rs', 'OptionsTab'),
+    ('staging_tab', 'won_staging.rs', 'StagingTab'),
+    ('file_picker', 'file_picker.rs', 'FilePickerKind'),
+    ('dialog_mode', 'modal_dialog.rs', 'DialogMode'),
+)
+# The HUD's selection states (hud.rs draws them from form 11's live controls; there is no enum of them): the unit
+# panel's idle, one unit, several units (the group's icon bar), a building, a building training.
+HUD_SELECTION_STATES = ('idle', 'one_unit', 'several_units', 'building', 'training_queue')
+# Not a reason: the views these words excuse are reachable, or can be forced by the fixture in the test profile (the
+# owner's rules, 2026-12-09): a deferral, a Simulator or probe test, a transient or host-dependent state, an
+# unexercised path ("happy path", "open item", "not yet driven", "not triggered").
+NON_REASONS = re.compile(r'deferred|next coverage wave|simulator|probe test|transient|happy.?path|host.?dependent|'
+                         r'open item|not yet driven|not triggered|verified via', re.I)
 
 
 def _load_expected_milestones():
@@ -64,6 +103,49 @@ def _load_dbuiforms_rows(dbuiforms_path):
     return rows
 
 
+def _enum_variants(source, name):
+    """The variants of `pub enum <name>` in Rust `source` (unit, tuple and struct variants), in order."""
+    m = re.search(r'pub enum ' + re.escape(name) + r'\s*\{', source)
+    if not m:
+        return None
+    depth, i, body_start = 1, m.end(), m.end()
+    while depth and i < len(source):
+        depth += {'{': 1, '}': -1}.get(source[i], 0)
+        i += 1
+    body = source[body_start:i - 1]
+    variants, depth = [], 0
+    for line in body.splitlines():
+        stripped = line.strip()
+        if depth == 0 and not stripped.startswith(('//', '#')):
+            vm = re.match(r'([A-Z][A-Za-z0-9_]*)\b', stripped)
+            if vm:
+                variants.append(vm.group(1))
+        depth += line.count('{') + line.count('(') - line.count('}') - line.count(')')
+    return variants
+
+
+def derive_code_views(iced_ui_dir=DEFAULT_ICED_UI):
+    """The views the code has (`CODE_VIEW_ENUMS`, the settings' in-game variant, `HUD_SELECTION_STATES`) -> (set of
+    'prefix:Variant' keys, errors)."""
+    iced_ui_dir = pathlib.Path(iced_ui_dir)
+    keys, errors = set(), []
+    for prefix, file_name, enum in CODE_VIEW_ENUMS:
+        path = iced_ui_dir / file_name
+        if not path.is_file():
+            errors.append(f'code views: {path} missing (enum {enum})')
+            continue
+        variants = _enum_variants(path.read_text(encoding='utf-8'), enum)
+        if not variants:
+            errors.append(f'code views: no `pub enum {enum}` with variants in {file_name}')
+            continue
+        keys.update(f'{prefix}:{v}' for v in variants)
+    settings = iced_ui_dir / 'settings.rs'
+    if settings.is_file() and re.search(r'\bin_game: bool\b', settings.read_text(encoding='utf-8')):
+        keys.update(('settings_variant:OutOfGame', 'settings_variant:InGame'))
+    keys.update(f'hud_state:{s}' for s in HUD_SELECTION_STATES)
+    return keys, errors
+
+
 def check_coverage(
     inventory_path=DEFAULT_INVENTORY,
     expected_milestones=None,
@@ -95,6 +177,9 @@ def check_coverage(
     seen_ids = set()
     accounted_milestones = set()
     covered_forms = set()
+    code_keys, code_errors = derive_code_views(iced_ui_dir)
+    errors.extend(code_errors)
+    named_keys = set()
 
     for idx, v in enumerate(views):
         if not isinstance(v, dict):
@@ -137,6 +222,18 @@ def check_coverage(
         else:
             if not isinstance(excl, str) or not excl.strip():
                 errors.append(f'{vid}: no milestone and missing non-empty "exclusion_reason"')
+            elif NON_REASONS.search(excl):
+                errors.append(f'{vid}: {excl!r} is not a reason the fixture cannot reach it')
+
+        # 6. The view's code names
+        code = v.get('code')
+        if not isinstance(code, list) or not code or not all(isinstance(c, str) for c in code):
+            errors.append(f'{vid}: "code" must be a non-empty list of the code views it shows ("prefix:Variant")')
+        else:
+            for c in code:
+                if c not in code_keys:
+                    errors.append(f'{vid}: code view {c!r} is no variant of the code (stale or misspelt)')
+                named_keys.add(c)
 
         # Optional extra_milestones for views exercised across multiple exercises (e.g. tour + iced)
         extras = v.get('extra_milestones', [])
@@ -187,6 +284,19 @@ def check_coverage(
             if sim not in all_fns:
                 errors.append(f'{vid}: simulator_test function {sim!r} not found in *_tests.rs')
 
+    # 8. A milestone (its exercise and name) names one view: two views on one capture are one view
+    owners = {}
+    for v in views:
+        if isinstance(v, dict) and v.get('milestone'):
+            owners.setdefault((v.get('exercise'), v['milestone']), []).append(v.get('id'))
+    for (ex, ms), ids in sorted(owners.items(), key=lambda kv: str(kv[0])):
+        if len(ids) > 1:
+            errors.append(f'milestone {ex}:{ms} is the milestone of several views: {", ".join(map(str, ids))}')
+
+    # 6. Every view of the code is in the inventory
+    for key in sorted(code_keys - named_keys):
+        errors.append(f'code view {key!r} has no inventory view (a milestone, or a reason it cannot be reached)')
+
     # 4. Every EXPECTED_MILESTONES entry is accounted for (no orphan milestones)
     for ex, ms_list in sorted(expected_milestones.items()):
         for ms in ms_list:
@@ -206,6 +316,23 @@ def check_coverage(
             errors.append(f'dbuiforms.csv row {fid} ({db_rows[fid]}) not accounted for in inventory')
 
     return errors
+
+
+def check_markdown(inventory_path=DEFAULT_INVENTORY, markdown_path=DEFAULT_MARKDOWN):
+    """docs/progress/iced-views.md must be the inventory's rendering: [error] when it differs (a duplicated, missing
+    or hand-edited row)."""
+    markdown_path = pathlib.Path(markdown_path)
+    if not markdown_path.is_file():
+        return [f'{markdown_path.name} missing: python -I tools/iced_view_coverage.py --render-md']
+    want = render_markdown(inventory_path)
+    have = markdown_path.read_text(encoding='utf-8')
+    if have.replace('\r\n', '\n') == want:
+        return []
+    rows = [line.split('|')[1].strip() for line in have.splitlines() if line.startswith('| `')]
+    dup = sorted({r for r in rows if rows.count(r) > 1})
+    detail = f' (duplicated rows: {", ".join(dup)})' if dup else ''
+    return [f'{markdown_path.name} is not the rendering of {pathlib.Path(inventory_path).name}{detail}: '
+            'python -I tools/iced_view_coverage.py --render-md']
 
 
 def render_markdown(inventory_path=DEFAULT_INVENTORY, dbuiforms_path=DEFAULT_DBUIFORMS):
@@ -262,6 +389,18 @@ def render_markdown(inventory_path=DEFAULT_INVENTORY, dbuiforms_path=DEFAULT_DBU
         for n in non_iced:
             lines.append(f'| {n["form_id"]} | `{n["id"]}` | {n["reason"]} |')
 
+    action_gaps = inv.get('known_action_gaps', [])
+    if action_gaps:
+        lines += [
+            '',
+            '## Known Action Gaps',
+            '',
+            '| screen | action | reason |',
+            '|---|---|---|',
+        ]
+        for g in action_gaps:
+            lines.append(f'| `{g["screen"]}` | `{g["action"]}` | {g["reason"]} |')
+
     return '\n'.join(lines) + '\n'
 
 
@@ -280,6 +419,8 @@ def main(argv=None):
             return 0
 
     errors = check_coverage(inventory_path=args.inventory)
+    if args.inventory == DEFAULT_INVENTORY:
+        errors += check_markdown(args.inventory)
     if errors:
         print(f'ICED VIEW COVERAGE FAIL ({len(errors)} error(s)):', file=sys.stderr)
         for e in errors:

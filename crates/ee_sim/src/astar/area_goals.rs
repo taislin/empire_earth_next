@@ -8,10 +8,11 @@
 // the C++'s shape (its nested tests and late results) is kept line by line
 #![allow(clippy::collapsible_if, clippy::collapsible_match, clippy::needless_late_init)]
 
+use crate::astar::flood::EeAStarFlood;
 use crate::astar::goals::{TERRAIN_CLIFF, TERRAIN_DEEP_WATER, TERRAIN_SPACE};
 use crate::astar::modifiers::{contains, ModView, TERRAIN_SHALLOW_WATER};
 use crate::astar::storage::AStarRect;
-use std::ffi::c_void;
+use std::sync::Arc;
 
 /// `EEAIContinentCategory`.
 const CATEGORY_LAND: u8 = 1;
@@ -75,7 +76,7 @@ pub trait AreaView: ModView {
     fn path_area_at(&mut self, x: i32, y: i32) -> EeAStarPathAreaInfo;
     fn path_area(&mut self, id: u16) -> EeAStarPathAreaInfo;
     /// the path area fill's id grid (`storage`: that fill's `EEAIAStarPathAreaStorage`)
-    fn stored_path_area_id(&mut self, storage: *const c_void, x: i32, y: i32) -> u16;
+    fn stored_path_area_id(&mut self, storage: Option<&EeAStarFlood>, x: i32, y: i32) -> u16;
     /// `EEAIHasResourceUnit`: 0, or the resource kind 1..3
     fn resource_kind(&mut self, x: i32, y: i32) -> i32;
     fn has_blocker(&mut self, x: i32, y: i32) -> bool;
@@ -378,10 +379,10 @@ pub fn path_area_accept<V: AreaView + ?Sized>(fill: &mut EeAStarPathAreaFill, vi
 }
 
 /// `EEAIAStarPathSectorGoal`'s fill state.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone)]
 pub struct EeAStarPathSectorFill {
     /// `mPathAreaStorage` (the path area fill's storage, whose id grid the fill reads)
-    pub path_area_storage: *const c_void,
+    pub path_area_storage: Option<Arc<EeAStarFlood>>,
     /// `mClassifyTiles`
     pub classify_tiles: bool,
     /// `mTileCount`, `mTileBounds`, `mSectorBounds`
@@ -573,14 +574,14 @@ pub fn path_sector_accept<V: AreaView + ?Sized>(
     }
     if !fill.classify_tiles {
         if fill.path_area_id != 0 {
-            if fill.path_area_id != view.stored_path_area_id(fill.path_area_storage, x, y) {
+            if fill.path_area_id != view.stored_path_area_id(fill.path_area_storage.as_deref(), x, y) {
                 return false;
             }
             if !contains(&fill.sector_bounds, x, y) {
                 return false;
             }
         } else {
-            fill.path_area_id = view.stored_path_area_id(fill.path_area_storage, x, y);
+            fill.path_area_id = view.stored_path_area_id(fill.path_area_storage.as_deref(), x, y);
             let area = view.path_area(fill.path_area_id);
             fill.continent_id = area.continent_id;
             fill.path_area_kind = area.kind;

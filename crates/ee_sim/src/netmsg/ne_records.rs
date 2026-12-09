@@ -5,13 +5,12 @@
 //! layout, the type's flags (counts towards the input throttle, can be sent while paused), its send-to-all-and-wait
 //! member, its response rule and its debug label: the 28 classes' constructors, getters and one-line overrides.
 //!
-//! The factory (`NEMessage::ConvertMemoryToMessage`, the original's `sConstructors[256]`) is here too: the engine and
-//! the game register their builders by type range, and a build calls the one registered for the type in the bytes.
+//! The factory (`NEMessage::ConvertMemoryToMessage`, the original's `sConstructors[256]`) is ee_game's
+//! `lle::nemsg::convert_memory`: it builds by the type's range.
 
 use crate::netmsg::engine::{EE_NETMSG_ENGINE_BASE, ENGINE_CLASSES, ENGINE_TYPES};
 use crate::netmsg::schema::{Field, Kind, MsgClass};
-use std::ffi::{c_char, c_void};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::ffi::c_char;
 
 /// `GetCountsTowardsPlayerInputThrottle` answers true (the base's answer; 20 types say no).
 pub const EE_NETMSG_NE_THROTTLE: u8 = 1;
@@ -204,59 +203,26 @@ pub fn ee_netmsg_ne_field(message_type: u8, index: u32) -> EeNetMsgNeField {
     field(message_type, index)
 }
 
-// ---- the factory: the builders the engine and the game register by type (the original's sConstructors[256])
-
-/// Builds a message from the received bytes at `data` (its type at `data[1]`); NULL when it cannot.
-pub type EeNetMsgBuilder = unsafe fn(data: *mut u8) -> *mut c_void;
-
-static BUILDERS: [AtomicUsize; 256] = [const { AtomicUsize::new(0) }; 256];
-
-/// Registers `builder` (NULL: none) for the types `first..=last` (`NEMessage::RegisterKnownMessages` 0x20..0x3c,
-/// `EEMessage::RegisterKnownMessages` 0x41..0xfd).
-pub fn ee_netmsg_register_builder(first: u8, last: u8, builder: Option<EeNetMsgBuilder>) {
-    let value = builder.map_or(0, |b| b as usize);
-    for t in first..=last {
-        BUILDERS[t as usize].store(value, Ordering::Release);
-    }
+/// `NEMessage::GetHeaderSlots`: the header's four one-byte members (`mType` at +0x08; then `mForSpecificSlot`,
+/// `mOriginatingSlot`, `mReserved`) in wire order: reserved, type, target slot, originating slot.
+pub fn wire_header(members: &[u8; 4]) -> [u8; 4] {
+    [members[3], members[0], members[1], members[2]]
 }
 
-/// `NEMessage::GetHeaderSlots`: the header's four one-byte members as the codec's first four slots, from the first of
-/// them (`mType` at +0x08; then `mForSpecificSlot`, `mOriginatingSlot`, `mReserved`): the wire order is reserved,
-/// type, target slot, originating slot.
-pub fn ee_netmsg_header_slots(ty: &mut [u8; 4], out: &mut [crate::netmsg::ffi::EeNetMsgSlot; 4]) {
-    let base = ty.as_mut_ptr();
-    for (k, member) in [3usize, 0, 1, 2].into_iter().enumerate() {
-        out[k] = crate::netmsg::ffi::EeNetMsgSlot { data: base.wrapping_add(member), size: 1, count: 0, offset: 0 };
-    }
-}
-
-/// `NEMessage::ConvertMemoryToMessage`: the message the builder registered for the type at `data[1]` makes, or NULL
-/// when no builder is registered for it.
-///
-/// # Safety
-/// `data` holds a received message; the registered builder is safe to call with it.
-pub unsafe fn ee_netmsg_build(data: *mut u8) -> *mut c_void {
-    let builder = BUILDERS[*data.add(1) as usize].load(Ordering::Acquire);
-    if builder == 0 {
-        return std::ptr::null_mut();
-    }
-    let builder: EeNetMsgBuilder = std::mem::transmute::<usize, EeNetMsgBuilder>(builder);
-    builder(data)
+/// The header's members (as [`wire_header`] reads them) set from the wire order.
+pub fn set_wire_header(members: &mut [u8; 4], wire: [u8; 4]) {
+    *members = [wire[1], wire[2], wire[3], wire[0]];
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
-    fn header_slots_are_reserved_type_target_origin() {
-        let mut header = [0x41u8, 2, 3, 0];
-        let base = header.as_mut_ptr();
-        let empty = crate::netmsg::ffi::EeNetMsgSlot { data: std::ptr::null_mut(), size: 9, count: 9, offset: 9 };
-        let mut slots = [empty, empty, empty, empty];
-        super::ee_netmsg_header_slots(&mut header, &mut slots);
-        for (k, member) in [3usize, 0, 1, 2].into_iter().enumerate() {
-            assert_eq!(slots[k].data, base.wrapping_add(member));
-            assert_eq!((slots[k].size, slots[k].count, slots[k].offset), (1, 0, 0));
-        }
+    fn the_wire_header_is_reserved_type_target_origin() {
+        let header = [0x41u8, 2, 3, 0];
+        assert_eq!(super::wire_header(&header), [0, 0x41, 2, 3]);
+        let mut back = [9u8; 4];
+        super::set_wire_header(&mut back, [0, 0x41, 2, 3]);
+        assert_eq!(back, header);
     }
 
     use super::*;
@@ -332,28 +298,5 @@ mod tests {
         assert_eq!(label(0x35), "Un-Pause Game");
         assert_eq!(label(0x3b), "Xfer Message");
         assert_eq!(label(0x2c), "");
-    }
-
-    unsafe fn build_one(data: *mut u8) -> *mut c_void {
-        std::ptr::with_exposed_provenance_mut(*data.add(2) as usize + 1)
-    }
-
-    #[test]
-    fn the_factory_calls_the_registered_builder() {
-        // (types no other test of this crate registers)
-        let mut data = [0u8, 0xf0, 7, 0];
-        // SAFETY: local 4-byte message buffer with registered test builder
-        unsafe {
-            assert!(ee_netmsg_build(data.as_mut_ptr()).is_null());
-            ee_netmsg_register_builder(0xf0, 0xf1, Some(build_one));
-            assert_eq!(ee_netmsg_build(data.as_mut_ptr()) as usize, 8);
-            data[1] = 0xf1;
-            assert_eq!(ee_netmsg_build(data.as_mut_ptr()) as usize, 8);
-            data[1] = 0xf2;
-            assert!(ee_netmsg_build(data.as_mut_ptr()).is_null());
-            ee_netmsg_register_builder(0xf1, 0xf1, None);
-            data[1] = 0xf1;
-            assert!(ee_netmsg_build(data.as_mut_ptr()).is_null());
-        }
     }
 }

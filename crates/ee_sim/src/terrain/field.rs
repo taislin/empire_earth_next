@@ -1,9 +1,9 @@
-//! The terrain the simulation owns (`GETerrainMesh`'s data, moved out of the renderer's `tmobj.rs`, R0 of
+//! The terrain the simulation owns (`GETerrainMesh`'s data, moved out of the renderer's terrain mesh, R0 of
 //! docs/progress/renderer-simplification-plan.md): the diamond-shaped height field (the point and tile rows), the
 //! map-edge planes and edge sums, the space tile count, the height range, the colour sets and the colour fractal that
 //! picks a point's colour index, and the water's colour set and depth scale. Every edit of `GETerrainMesh.cpp` that
-//! changes these is here, in the original's order; the renderer's mesh (`ee_render::ge::tmobj`) keeps only the
-//! frame it draws and reads this field.
+//! changes these is here, in the original's order; the renderer's terrain state (`ee_render::renderer::terrain_state`) keeps
+//! only the frame it draws and reads this field.
 //!
 //! Reads of a point or a tile go through the row table unchecked, as the header's inlines did (an index off its row
 //! is the caller's error, as it was).

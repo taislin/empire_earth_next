@@ -559,7 +559,7 @@ pub(crate) fn answer(op: O, p: usize, a: &[i64; 4]) -> i64 {
                 }
                 let dir = wstr::WStr::from_text(cbytes(a[0]));
                 let ok = ee_sim::scenario::entry::ee_scenario_en_media_files(
-                    core::ptr::from_mut(&mut copy).cast(),
+                    &mut copy,
                     dir.0 as *mut c_void,
                     core::ptr::with_exposed_provenance_mut::<c_void>(a[1] as usize),
                     core::ptr::with_exposed_provenance_mut::<c_void>(a[2] as usize),

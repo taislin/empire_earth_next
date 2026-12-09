@@ -456,7 +456,7 @@ fn the_game_room_widgets_send_their_messages() {
     let mut ui = simulator(&s);
     ui.find("Battle of Zama").expect("the game's name");
     ui.find("Medium").expect("an option");
-    ui.find("Brutus: rush left").expect("a team line");
+    ui.find("(Team) Brutus: rush left").expect("a team line, with the lobby template's (Team)");
     ui.click("Kick").expect("Kick");
     ui.click("Start Game").expect("Start Game");
     ui.click("Dissolve Game").expect("the host's leave");
@@ -554,6 +554,12 @@ fn team_chat_simulator_toggles_and_sends_team_message() {
         assert_eq!(msgs, vec![Message::SendChat]);
     }
     assert_eq!(s.update(Message::SendChat), vec![Action::SendChat { text: "Attack at dawn".into(), team: true }]);
+
+    // the room's lines through the lobby's own templates: the team line's "(Team)" is ChatCtrl.TeamChat's
+    assert_eq!(s.snapshot().texts.team_chat_line, "<c8>(Team) <c1><l1>: <s1>");
+    let mut ui = simulator(&s);
+    ui.find("(Team) Brutus: rush left").expect("the team line");
+    ui.find("Augustus: gl hf").expect("a line to everyone");
 }
 
 fn direct_connect() -> Snapshot {

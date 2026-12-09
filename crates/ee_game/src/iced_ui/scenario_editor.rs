@@ -22,7 +22,8 @@ use iced_widget::{button, column, container, image, row, scrollable, text, Space
 
 use super::hud::{is_point_in_rects, MinimapSnapshot};
 use super::theme::{self, DESIGN};
-use super::toolkit_text::{Align, ControlFont, Face, FontCache, FontScale, TextLayout};
+use super::toolkit_text::{Align, ControlFont, FontCache, TextLayout};
+use crate::gamecpp::startup::{FONT_U531930, FONT_U531934};
 use crate::screens::editor_form::{EDITOR_TABS, TOOLBAR_BUTTONS};
 use crate::screens::scenario_editor::{
     EE_SCREENS_SE_ELEVATION_TOOL, EE_SCREENS_SE_EXIT_SCENARIO, EE_SCREENS_SE_HOME_ROTATION,
@@ -38,6 +39,14 @@ pub const FORM_SCENARIO_EDITOR: u32 = u32::MAX;
 pub const CTL_HIDE_UI_CHECKBOX: u32 =
     crate::screens::editor_ids::EE_SCREENS_SE_SCENARIO_EDITOR_HIDE_UI_CHECK_BOX as u32;
 pub const CTL_TAB_BASE: u32 = 220;
+
+/// Whether the editor's game view covers its panels (Hide UI), from the Hide UI check box: a sub-screen's `Enter`
+/// shows the box checked (the panels shown) and its `Leave` hides the box (`editor_trigx.rs` `sets_view`, the box made
+/// hidden and checked in `editor_sefmx.rs`); unchecking it hides the panels. A hidden box hides nothing, whatever its
+/// check. Both editor screens (this one and `editor_triggers`) read it here, from the same two control states.
+pub(crate) fn ui_hidden(box_visible: bool, box_checked: bool) -> bool {
+    box_visible && !box_checked
+}
 pub const CTL_BRUSH_BASE: u32 = 2;
 pub const CTL_MAP_CREATE: u32 = 0x65;
 pub const CTL_MAP_WIDTH_LABEL: u32 = 0x66;
@@ -53,6 +62,10 @@ pub const CTL_MAP_ELEVATION_FILE_LABEL: u32 = 0x74;
 pub const CTL_MAP_ELEVATION_FILE: u32 = 0x75;
 pub const CTL_ELEV_HILLS: u32 = 0x96;
 pub const CTL_ELEV_CLIFFS: u32 = 0x97;
+pub const CTL_ELEV_TITLE: u32 = 0x98;
+pub const CTL_ELEV_STRENGTH_TITLE: u32 = 0x99;
+pub const CTL_ELEV_SLIDER: u32 = 0x9d;
+pub const CTL_ELEV_STRENGTH_LABEL: u32 = 0x9f;
 pub const CTL_ELEV_CLIFF_PATHS: u32 = 0xa0;
 pub const CTL_TERRAIN_PAINT: u32 = 0xc8;
 pub const CTL_TERRAIN_BULLDOZER: u32 = 0xca;
@@ -60,8 +73,15 @@ pub const CTL_TERRAIN_TYPE_LABEL: u32 = 0xcb;
 pub const CTL_TERRAIN_TYPE_LIST: u32 = 0xcc;
 pub const CTL_TERRAIN_COLOR_LABEL: u32 = 0xce;
 pub const CTL_TERRAIN_COLOR_LIST: u32 = 0xcf;
+pub const CTL_UNIT_WORLD_RADIO: u32 = 1000;
+pub const CTL_UNIT_PLAYERS_RADIO: u32 = 0x3ea;
+pub const CTL_UNIT_SORT_LABEL: u32 = 0x3ed;
+pub const CTL_UNIT_ALPHA_RADIO: u32 = 0x3ee;
+pub const CTL_UNIT_EPOCH_RADIO: u32 = 0x3ef;
+pub const CTL_UNIT_FAMILY_RADIO: u32 = 0x3f0;
+pub const CTL_UNIT_ROTATION: u32 = 0x3f5;
 
-// String table IDs (`editor_map.rs`, `editor_brush.rs`, `editor_terrain.rs`).
+// String table IDs (`editor_map.rs`, `editor_brush.rs`, `editor_terrain.rs`, `editor_elevation.rs`, `editor_unit.rs`).
 const IDS_MAP_HEIGHT: u32 = 20001;
 const IDS_BLANK: u32 = 20005;
 const IDS_RANDOM: u32 = 20006;
@@ -69,12 +89,20 @@ const IDS_SEED: u32 = 20007;
 const IDS_DEFAULT_TERRAIN: u32 = 20008;
 const IDS_CREATE_MAP: u32 = 20012;
 const IDS_MAP_WIDTH: u32 = 20013;
+const IDS_SE_MAP_TERRAIN: u32 = 20018;
+const IDS_SE_MAP_ELEVATION: u32 = 20019;
 const IDS_BRUSH_SIZE: u32 = 20500;
 const IDS_SE_TINY: u32 = 20501;
 const IDS_SE_TERRAIN: u32 = 20508;
 const IDS_BULLDOZER: u32 = 20510;
 const IDS_TERRAIN_TYPE: u32 = 20511;
+const IDS_SE_PLAYERS: u32 = 20518;
+const IDS_UNIT_ALPHA: u32 = 20536;
+const IDS_UNIT_EPOCH: u32 = 20537;
+const IDS_UNIT_FAMILY: u32 = 20538;
+const IDS_UNIT_SORT: u32 = 20541;
 const IDS_TERRAIN_COLOR: u32 = 20542;
+const IDS_WORLD_PLAYER: u32 = 20553;
 const IDS_PAINT_HILLS: u32 = 30465;
 const IDS_PAINT_CLIFFS: u32 = 30466;
 const IDS_PAINT_CLIFF_PATHS: u32 = 30467;
@@ -97,6 +125,7 @@ pub const CTL_PLAYER_COMBO: u32 = 0x149;
 // MINI_MAP_SIZE = 169.84 at bottom-right; Hide UI checkbox `editor_shells.rs:420` at (849, 718, 20x20);
 // leaving y = 0..606 completely transparent for the 3D world).
 pub const RECT_BOTTOM_PANEL: [f32; 4] = [0.0, 606.0 / 768.0, 1.0, 1.0];
+pub const RECT_UNIT_LEFT_PANEL: [f32; 4] = [0.0, 0.0, 224.0 / 1024.0, 606.0 / 768.0];
 pub const RECT_MINIMAP: [f32; 4] = [(1024.0 - 169.84) / 1024.0, (768.0 - 169.84) / 768.0, 1.0, 1.0];
 pub const RECT_HIDE_UI_CHECKBOX: [f32; 4] = [849.0 / 1024.0, 718.0 / 768.0, 869.0 / 1024.0, 738.0 / 768.0];
 
@@ -297,8 +326,13 @@ pub trait ScenarioEditorHost {
     fn is_visible(&mut self, _control: u32) -> bool {
         false
     }
+    fn slider_value(&mut self, _control: u32) -> Option<i32> {
+        None
+    }
+    fn unit_type_mode(&mut self) -> usize {
+        0
+    }
     fn active_tab_index(&mut self) -> usize;
-    fn ui_hidden(&mut self) -> bool;
     /// Live `(name, category)` pairs from `EESEUITerrainTypeLB` (`dbterrain` + `dbterraintype`).
     fn terrain_entries(&mut self) -> Vec<(String, String)> {
         self.list_lines(CTL_TERRAIN_TYPE_LIST).into_iter().map(|name| (name, String::new())).collect()
@@ -317,6 +351,7 @@ pub trait ScenarioEditorHost {
 pub struct Snapshot {
     pub active_tab: EditorTab,
     pub ui_hidden: bool,
+    pub hide_ui_visible: bool,
     pub hide_ui_label: String,
     pub active_player: usize,
     pub players: Vec<String>,
@@ -344,7 +379,18 @@ pub struct Snapshot {
     pub selected_terrain_color: Option<usize>,
     pub elevation_tool: ElevationTool,
     pub elevation_tool_labels: [String; 3],
+    pub elevation_title: String,
+    pub strength_title: String,
+    pub strength_value_text: String,
+    pub elevation_slider_value: i32,
     pub elevation_props: Vec<PropertyRow>,
+    pub unit_world_label: String,
+    pub unit_players_label: String,
+    pub unit_owner_is_players: bool,
+    pub unit_sort_label: String,
+    pub unit_sort_labels: [String; 3],
+    pub unit_sort_mode: usize,
+    pub unit_type_mode: usize,
     pub unit_palette: Vec<PaletteItem>,
     pub selected_unit: Option<u32>,
     pub unit_props: Vec<PropertyRow>,
@@ -390,7 +436,8 @@ impl Snapshot {
     /// Reads the live Scenario Editor state from `host`. Empty live lists stay empty (no demo/placeholder data).
     pub fn read(host: &mut impl ScenarioEditorHost) -> Self {
         let active_tab = EditorTab::from_form_tab_index(host.active_tab_index());
-        let ui_hidden = host.ui_hidden();
+        let ui_hidden = ui_hidden(host.is_visible(CTL_HIDE_UI_CHECKBOX), host.is_checked(CTL_HIDE_UI_CHECKBOX));
+        let hide_ui_visible = host.is_visible(CTL_HIDE_UI_CHECKBOX);
         let hide_ui_label = ctl_or_str(host, CTL_HIDE_UI_CHECKBOX, IDS_HIDE_UI);
         let status_text = host.label_text(CTL_LOAD_TEXT);
         let help_text = {
@@ -468,6 +515,71 @@ impl Snapshot {
             let tool = ElevationTool::ALL[i];
             ctl_or_str(host, tool.control_id(), tool.string_id())
         });
+        let elevation_title = {
+            let live = host.label_text(CTL_ELEV_TITLE);
+            if !live.is_empty() {
+                live
+            } else {
+                let s = host.string(IDS_SE_MAP_TERRAIN);
+                if s.is_empty() {
+                    "Terrain".into()
+                } else {
+                    s
+                }
+            }
+        };
+        let strength_title = {
+            let live = host.label_text(CTL_ELEV_STRENGTH_TITLE);
+            if !live.is_empty() {
+                live
+            } else {
+                let s = host.string(IDS_SE_MAP_ELEVATION);
+                if s.is_empty() {
+                    "Elevation".into()
+                } else {
+                    s
+                }
+            }
+        };
+        let strength_value_text = {
+            let live = host.label_text(CTL_ELEV_STRENGTH_LABEL);
+            if live.is_empty() {
+                "0".into()
+            } else {
+                live
+            }
+        };
+        let elevation_slider_value = host.slider_value(CTL_ELEV_SLIDER).unwrap_or(40).clamp(0, 64);
+
+        let opt_ctl_or_str = |host: &mut dyn ScenarioEditorHost, ctl: u32, id: u32, fallback: &str| -> String {
+            let live = host.label_text(ctl);
+            if !live.is_empty() {
+                return live;
+            }
+            let s = host.string(id);
+            if s.is_empty() {
+                fallback.to_string()
+            } else {
+                s
+            }
+        };
+        let unit_world_label = opt_ctl_or_str(host, CTL_UNIT_WORLD_RADIO, IDS_WORLD_PLAYER, "World Player");
+        let unit_players_label = opt_ctl_or_str(host, CTL_UNIT_PLAYERS_RADIO, IDS_SE_PLAYERS, "Players");
+        let unit_owner_is_players = !host.is_checked(CTL_UNIT_WORLD_RADIO);
+        let unit_sort_label = opt_ctl_or_str(host, CTL_UNIT_SORT_LABEL, IDS_UNIT_SORT, "Sort");
+        let unit_sort_labels = [
+            opt_ctl_or_str(host, CTL_UNIT_ALPHA_RADIO, IDS_UNIT_ALPHA, "Alpha"),
+            opt_ctl_or_str(host, CTL_UNIT_EPOCH_RADIO, IDS_UNIT_EPOCH, "Epoch"),
+            opt_ctl_or_str(host, CTL_UNIT_FAMILY_RADIO, IDS_UNIT_FAMILY, "Family"),
+        ];
+        let unit_sort_mode = if host.is_checked(CTL_UNIT_EPOCH_RADIO) {
+            1
+        } else if host.is_checked(CTL_UNIT_FAMILY_RADIO) {
+            2
+        } else {
+            0
+        };
+        let unit_type_mode = host.unit_type_mode().min(5);
 
         let unit_palette: Vec<PaletteItem> = host
             .list_lines(CTL_UNIT_LIST)
@@ -491,6 +603,7 @@ impl Snapshot {
         Self {
             active_tab,
             ui_hidden,
+            hide_ui_visible,
             hide_ui_label,
             active_player,
             players,
@@ -518,7 +631,18 @@ impl Snapshot {
             selected_terrain_color,
             elevation_tool,
             elevation_tool_labels,
+            elevation_title,
+            strength_title,
+            strength_value_text,
+            elevation_slider_value,
             elevation_props: Vec::new(),
+            unit_world_label,
+            unit_players_label,
+            unit_owner_is_players,
+            unit_sort_label,
+            unit_sort_labels,
+            unit_sort_mode,
+            unit_type_mode,
             unit_palette,
             selected_unit,
             unit_props: Vec::new(),
@@ -539,10 +663,15 @@ impl Snapshot {
 #[derive(Clone, Debug)]
 pub struct EditorChromeAssets {
     pub panel_bg: iced_core::image::Handle,
+    pub unit_panel_bg: iced_core::image::Handle,
     /// `(normal, pressed)` 32x32 sprites for the 7 `EDITOR_TABS` + Civ Builder (index 7).
     pub tab_icons: [(iced_core::image::Handle, iced_core::image::Handle); 8],
     /// `(normal, pressed)` 32x32 sprites for the 6 `TOOLBAR_BUTTONS`.
     pub toolbar_icons: [(iced_core::image::Handle, iced_core::image::Handle); 6],
+    /// `(normal, pressed)` 37x25 sprites for the 6 Units-tab palette buttons (`editor_unit.rs:TYPE_BUTTONS`).
+    pub unit_type_icons: [(iced_core::image::Handle, iced_core::image::Handle); 6],
+    /// 50x50 straight rotation arrow (`shells_unit.rs`: `0..50, 0..50` of `se buttons.png`).
+    pub rotation_arrow: iced_core::image::Handle,
     pub scroll_up: iced_core::image::Handle,
     pub scroll_up_normal: iced_core::image::Handle,
     pub scroll_down: iced_core::image::Handle,
@@ -555,18 +684,28 @@ pub struct EditorChromeAssets {
 impl EditorChromeAssets {
     /// Cuts `se buttons.png` sprites at the exact coordinates from `editor_form.rs`.
     pub fn from_textures(panel_rgba: &Rgba, buttons_rgba: &Rgba, controls_sheet: &Rgba) -> Self {
+        Self::from_textures_with_unit_bg(panel_rgba, None, buttons_rgba, controls_sheet)
+    }
+
+    pub fn from_textures_with_unit_bg(
+        panel_rgba: &Rgba,
+        unit_panel_rgba: Option<&Rgba>,
+        buttons_rgba: &Rgba,
+        controls_sheet: &Rgba,
+    ) -> Self {
         let s = if buttons_rgba.width >= 256 && buttons_rgba.width.is_multiple_of(256) {
             buttons_rgba.width / 256
         } else {
             1
         };
-        let cut32 = |x: u32, y: u32| {
+        let cut_wh = |x: u32, y: u32, w: u32, h: u32| {
             let x0 = (x * s).min(buttons_rgba.width.saturating_sub(1));
             let y0 = (y * s).min(buttons_rgba.height.saturating_sub(1));
-            let x1 = ((x + 32) * s).min(buttons_rgba.width);
-            let y1 = ((y + 32) * s).min(buttons_rgba.height);
+            let x1 = ((x + w) * s).min(buttons_rgba.width);
+            let y1 = ((y + h) * s).min(buttons_rgba.height);
             buttons_rgba.cut(x0..x1, y0..y1).handle()
         };
+        let cut32 = |x: u32, y: u32| cut_wh(x, y, 32, 32);
         let mut tab_icons: Vec<(iced_core::image::Handle, iced_core::image::Handle)> = Vec::with_capacity(8);
         for t in &EDITOR_TABS {
             tab_icons
@@ -579,12 +718,36 @@ impl EditorChromeAssets {
         for t in &TOOLBAR_BUTTONS {
             toolbar_icons.push((cut32(t.normal[0], t.normal[1]), cut32(t.pressed[0], t.pressed[1])));
         }
+        const UNIT_TYPE_CELLS: [(u32, u32, u32, u32); 6] = [
+            (0, 146, 37, 146),
+            (74, 146, 111, 146),
+            (148, 146, 185, 146),
+            (0, 171, 37, 171),
+            (74, 171, 111, 171),
+            (148, 171, 185, 171),
+        ];
+        let unit_type_icons: [(iced_core::image::Handle, iced_core::image::Handle); 6] = core::array::from_fn(|i| {
+            let (nx, ny, px, py) = UNIT_TYPE_CELLS[i];
+            (cut_wh(nx, ny, 37, 25), cut_wh(px, py, 37, 25))
+        });
+        let rotation_arrow = cut_wh(0, 0, 50, 50);
+
         let panel_bg = if panel_rgba.width >= 256 && panel_rgba.height >= 162 {
             let tiled =
                 Rgba::tiles(&[panel_rgba.clone(), panel_rgba.clone(), panel_rgba.clone(), panel_rgba.clone()], 4);
             tiled.cut(0..1024, 0..162).handle()
         } else {
             panel_rgba.handle()
+        };
+        let unit_panel_bg = match unit_panel_rgba {
+            Some(u) if u.width >= 224 && u.height >= 256 => {
+                // `scenunit.png` is 256x256 tiled vertically at 255px stride to cover 224x606 (`editor_unit.rs:82`).
+                let tile = u.cut(0..224, 0..255);
+                let tiled = Rgba::tiles(&[tile.clone(), tile.clone(), tile], 1);
+                tiled.cut(0..224, 0..606.min(tiled.height)).handle()
+            }
+            Some(u) => u.handle(),
+            None => panel_bg.clone(),
         };
         let cs = if controls_sheet.width >= 128 && controls_sheet.width.is_multiple_of(128) {
             controls_sheet.width / 128
@@ -599,8 +762,11 @@ impl EditorChromeAssets {
         let alpha_sort = controls_sheet.cut(40 * cs..60 * cs, 60 * cs..80 * cs).handle();
         Self {
             panel_bg,
+            unit_panel_bg,
             tab_icons: tab_icons.try_into().expect("8 tab icons"),
             toolbar_icons: toolbar_icons.try_into().expect("6 toolbar icons"),
+            unit_type_icons,
+            rotation_arrow,
             scroll_up,
             scroll_up_normal,
             scroll_down,
@@ -613,9 +779,10 @@ impl EditorChromeAssets {
 
     pub fn load() -> Result<Self, String> {
         let panel_rgba = theme::texture("scenpart")?;
+        let unit_panel_rgba = theme::texture("scenunit").ok();
         let buttons_rgba = theme::texture("se buttons")?;
         let controls_sheet = theme::texture(theme::UI_CONTROLS_TEXTURE)?;
-        Ok(Self::from_textures(&panel_rgba, &buttons_rgba, &controls_sheet))
+        Ok(Self::from_textures_with_unit_bg(&panel_rgba, unit_panel_rgba.as_ref(), &buttons_rgba, &controls_sheet))
     }
 }
 
@@ -803,6 +970,12 @@ pub struct ScenarioEditorScreen {
 }
 
 impl ScenarioEditorScreen {
+    /// The scale the screen is drawn at (the frame's physical pixels per logical one): its text's drop shadow
+    /// depends on it.
+    pub fn set_render_scale(&mut self, scale: f32) {
+        self.fonts.set_render_scale(scale);
+    }
+
     pub fn new(assets: Assets, snapshot: Snapshot) -> Self {
         Self {
             assets,
@@ -845,6 +1018,7 @@ impl ScenarioEditorScreen {
     pub fn refresh_snapshot(&mut self, snapshot: Snapshot) {
         self.snapshot.active_tab = snapshot.active_tab;
         self.snapshot.ui_hidden = snapshot.ui_hidden;
+        self.snapshot.hide_ui_visible = snapshot.hide_ui_visible;
         self.snapshot.active_player = snapshot.active_player;
         self.snapshot.players = snapshot.players;
         self.snapshot.brush_size = snapshot.brush_size;
@@ -871,6 +1045,17 @@ impl ScenarioEditorScreen {
         self.snapshot.selected_terrain_color = snapshot.selected_terrain_color;
         self.snapshot.elevation_tool = snapshot.elevation_tool;
         self.snapshot.elevation_tool_labels = snapshot.elevation_tool_labels;
+        self.snapshot.elevation_title = snapshot.elevation_title;
+        self.snapshot.strength_title = snapshot.strength_title;
+        self.snapshot.strength_value_text = snapshot.strength_value_text;
+        self.snapshot.elevation_slider_value = snapshot.elevation_slider_value;
+        self.snapshot.unit_world_label = snapshot.unit_world_label;
+        self.snapshot.unit_players_label = snapshot.unit_players_label;
+        self.snapshot.unit_owner_is_players = snapshot.unit_owner_is_players;
+        self.snapshot.unit_sort_label = snapshot.unit_sort_label;
+        self.snapshot.unit_sort_labels = snapshot.unit_sort_labels;
+        self.snapshot.unit_sort_mode = snapshot.unit_sort_mode;
+        self.snapshot.unit_type_mode = snapshot.unit_type_mode;
         self.snapshot.unit_palette = snapshot.unit_palette;
         self.snapshot.selected_unit = snapshot.selected_unit;
         self.snapshot.trigger_tree = snapshot.trigger_tree;
@@ -887,6 +1072,12 @@ impl ScenarioEditorScreen {
     pub fn hit_rects(&self, size: Size) -> Vec<Rectangle> {
         if self.snapshot.ui_hidden {
             vec![scale_rect(RECT_HIDE_UI_CHECKBOX, size)]
+        } else if matches!(self.snapshot.active_tab, EditorTab::Units | EditorTab::Groups) {
+            vec![
+                scale_rect(RECT_UNIT_LEFT_PANEL, size),
+                scale_rect(RECT_BOTTOM_PANEL, size),
+                scale_rect(RECT_MINIMAP, size),
+            ]
         } else {
             vec![scale_rect(RECT_BOTTOM_PANEL, size), scale_rect(RECT_MINIMAP, size)]
         }
@@ -1007,22 +1198,6 @@ impl ScenarioEditorScreen {
         }
     }
 
-    fn flat_skin(&self, sy: f32, active: bool) -> FlatButtonSkin {
-        FlatButtonSkin {
-            background: if active {
-                Color::from_rgba(0.18, 0.34, 0.54, 0.94)
-            } else {
-                Color::from_rgba(0.06, 0.08, 0.11, 0.86)
-            },
-            pressed_background: Color::from_rgba(0.24, 0.40, 0.60, 0.96),
-            border_color: if active { theme::BUTTON_FOCUS_COLOR } else { theme::CONTROL_BORDER_COLOR },
-            font: theme::sans(iced_core::font::Weight::Bold),
-            text_size: (11.5 * sy).clamp(9.5, 16.0),
-            text_color: if active { Color::from_rgb8(255, 240, 180) } else { Color::WHITE },
-            focus_color: theme::BUTTON_FOCUS_COLOR,
-        }
-    }
-
     /// Builds the iced view at `size`, matching the original `EEUIFScenarioEditor` bottom parchment panel (`y = 606..768`)
     /// so the upper 3D viewport (`y = 0..606`) stays 100% transparent.
     pub fn view<R: UiRenderer + 'static>(&self, size: Size) -> Element<'_, Message, R> {
@@ -1079,9 +1254,11 @@ impl ScenarioEditorScreen {
             Message::Toolbar,
         ));
 
-        // 4. Bottom-right minimap (`854.16..1024, 598.16..768`) + Hide-UI corner checkbox (`849, 718, 20x20`)
+        // 4. Bottom-right minimap (`854.16..1024, 598.16..768`) + Hide-UI corner checkbox (only when visible)
         layers.push(view_editor_minimap::<Message, R>(size, self.active_minimap()));
-        layers.push(hide_ui_layer);
+        if self.snapshot.hide_ui_visible {
+            layers.push(hide_ui_layer);
+        }
 
         Stack::with_children(layers).width(Length::Fill).height(Length::Fill).into()
     }
@@ -1226,7 +1403,8 @@ impl ScenarioEditorScreen {
                     window_height: sy * DESIGN.height,
                     designed_height: DESIGN.height,
                 };
-                let small_font = ControlFont::tahoma(10, false, FontScale::Table);
+                // `gSeplScreenFont`'s small font (`EE_SCREENS_SEFMX_FONT_SMALL`: `gU531930`, the game's Arial 10)
+                let small_font = ControlFont::global(FONT_U531930);
                 let yellow_sel = Color::from_rgb8(255, 255, 0);
 
                 // Brush Size (`editor_brush.rs`: x=5, y=616)
@@ -1365,7 +1543,10 @@ impl ScenarioEditorScreen {
                     make_tk_header(self.snapshot.terrain_type_header.as_str(), 200.0),
                 ));
                 let row_h = 16.0 * sy;
-                let row_font = self.fonts.get(Face::Sans, 10, false);
+                let row_font = {
+                    let f = ControlFont::global(FONT_U531930);
+                    self.fonts.get(f.face, f.px, f.bold)
+                };
                 let mut rows: Vec<Element<'_, Message, R>> = Vec::with_capacity(self.snapshot.terrain_palette.len());
                 for item in &self.snapshot.terrain_palette {
                     let is_sel = self.snapshot.selected_terrain == Some(item.id);
@@ -1541,77 +1722,438 @@ impl ScenarioEditorScreen {
                 layers.push(place(584.0, 647.0, 64.0, 64.0, preview.into()));
             }
             EditorTab::Elevation => {
+                let text_layout = TextLayout {
+                    fonts: &self.fonts,
+                    window_height: sy * DESIGN.height,
+                    designed_height: DESIGN.height,
+                };
+                // `gSeplScreenFont`'s small font and `gU531934` (the editor's global fonts)
+                let small_font = ControlFont::global(FONT_U531930);
+                let med_font = ControlFont::global(FONT_U531934);
+
+                // Brush Size (`editor_brush.rs`: x=5, y=616)
                 self.push_brush_group::<R>(layers, sx, sy, font, text_sz);
-                let mut tool_btns: Vec<Element<'_, Message, R>> = Vec::with_capacity(ElevationTool::ALL.len());
+
+                // 3 vertical elevation radios (`editor_elevation.rs:102-131`: x=130, y=616, w=140, h=20, +1px gap;
+                // `gU531934` Tahoma 12, `LABEL_BG = 0.4` dark bg right of 20x20 radio bitmap)
                 for (i, tool) in ElevationTool::ALL.into_iter().enumerate() {
+                    let label = self.snapshot.elevation_tool_labels[i].as_str();
                     let active = self.snapshot.elevation_tool == tool;
-                    tool_btns.push(
-                        container(
-                            FlatButton::new(
-                                self.flat_skin(sy, active),
-                                tool.probe_key(),
-                                self.snapshot.elevation_tool_labels[i].as_str(),
-                            )
-                            .on_press(Message::SelectElevationTool(tool)),
-                        )
+                    let icon = if active { radio_on } else { radio_off };
+                    let y = 616.0 + i as f32 * 20.0;
+                    let rect = Rectangle { x: 0.0, y: 0.0, width: 140.0 * sx, height: 20.0 * sy };
+                    let bg_row = row![
+                        image::Image::new(icon.clone())
+                            .width(Length::Fixed(20.0 * sx))
+                            .height(Length::Fixed(20.0 * sy))
+                            .content_fit(ContentFit::Fill),
+                        container(Space::new().width(Length::Fill).height(Length::Fill))
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(dark_bg)),
+                                border: Border::default(),
+                                ..container::Style::default()
+                            }),
+                    ]
+                    .width(Length::Fill)
+                    .height(Length::Fill);
+                    let content: Element<'_, Message, R> =
+                        if let Some(placed) = text_layout.toggle(label, rect, med_font, 0.0, false, gold) {
+                            Stack::with_children(vec![
+                                bg_row.into(),
+                                placed.width(Length::Fill).height(Length::Fill).into(),
+                            ])
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .into()
+                        } else {
+                            row![
+                                image::Image::new(icon.clone())
+                                    .width(Length::Fixed(20.0 * sx))
+                                    .height(Length::Fixed(20.0 * sy))
+                                    .content_fit(ContentFit::Fill),
+                                container(text(label).font(font).size(text_sz).color(gold))
+                                    .width(Length::Fill)
+                                    .height(Length::Fill)
+                                    .align_y(alignment::Vertical::Center)
+                                    .padding([0.0, 3.0 * sx])
+                                    .style(move |_| container::Style {
+                                        background: Some(Background::Color(dark_bg)),
+                                        border: Border::default(),
+                                        ..container::Style::default()
+                                    }),
+                            ]
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .into()
+                        };
+                    let btn = button(content)
+                        .padding(0)
                         .width(Length::Fill)
-                        .height(Length::Fixed(22.0 * sy))
-                        .into(),
-                    );
+                        .height(Length::Fill)
+                        .style(|_, _| button::Style {
+                            background: None,
+                            border: Border::default(),
+                            ..button::Style::default()
+                        })
+                        .on_press(Message::SelectElevationTool(tool));
+                    layers.push(place(
+                        130.0,
+                        y,
+                        140.0,
+                        20.0,
+                        ProbeWrap::new(tool.probe_key(), label.to_string(), btn).into(),
+                    ));
                 }
-                layers.push(place(115.0, 621.0, 260.0, 24.0, row(tool_btns).spacing(4.0 * sx).into()));
+
+                // Terrain & Elevation headers (`editor_elevation.rs:141-145`: x=280, y=616/628, w=60, h=11)
+                let make_elev_hdr = |caption: &'a str, w: f32, h: f32| -> Element<'a, Message, R> {
+                    let hrect = Rectangle { x: 0.0, y: 0.0, width: w * sx, height: h * sy };
+                    let inner: Element<'a, Message, R> = if let Some(placed) =
+                        text_layout.label(caption, hrect, small_font, 0.0, Align::Center, false, gold)
+                    {
+                        placed.width(Length::Fill).height(Length::Fill).into()
+                    } else {
+                        text(caption).font(font).size(text_sz).color(gold).into()
+                    };
+                    container(inner)
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .align_x(alignment::Horizontal::Center)
+                        .align_y(alignment::Vertical::Center)
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(dark_bg)),
+                            border: Border::default(),
+                            ..container::Style::default()
+                        })
+                        .into()
+                };
                 layers.push(place(
-                    115.0,
-                    650.0,
-                    360.0,
-                    78.0,
-                    PropertyGrid::new(
-                        self.widget_skin(sy),
-                        "se_elevation_props",
-                        &self.snapshot.elevation_props,
-                        Message::PropertyChanged,
-                    )
-                    .view::<R>(),
+                    280.0,
+                    616.0,
+                    60.0,
+                    11.0,
+                    make_elev_hdr(self.snapshot.elevation_title.as_str(), 60.0, 11.0),
+                ));
+                layers.push(place(
+                    280.0,
+                    627.0,
+                    60.0,
+                    11.0,
+                    make_elev_hdr(self.snapshot.strength_title.as_str(), 60.0, 11.0),
+                ));
+
+                // Vertical Elevation slider (`editor_elevation.rs:147-168`: x=297, y=640, w=20, h=80; 0..64, default 40)
+                let slider_h = 80.0f32;
+                let track = container(Space::new().width(Length::Fill).height(Length::Fill))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(dark_bg)),
+                        border: Border::default(),
+                        ..container::Style::default()
+                    });
+                let track_bevel = theme::bevel_frame(track.into(), 2.0, true);
+                let frac = (self.snapshot.elevation_slider_value as f32 / 64.0).clamp(0.0, 1.0);
+                let thumb_y = (frac * (slider_h - 20.0)).round() * sy;
+                let slider_el = Stack::with_children(vec![
+                    track_bevel,
+                    theme::place(
+                        image::Image::new(self.assets.chrome.scroll_thumb.clone())
+                            .width(Length::Fixed(20.0 * sx))
+                            .height(Length::Fixed(20.0 * sy))
+                            .content_fit(ContentFit::Fill),
+                        0.0,
+                        thumb_y,
+                        Length::Fixed(20.0 * sx),
+                        Length::Fixed(20.0 * sy),
+                    ),
+                ])
+                .width(Length::Fill)
+                .height(Length::Fill);
+                layers.push(place(297.0, 640.0, 20.0, slider_h, slider_el.into()));
+
+                // Strength value label (`editor_elevation.rs:145`: x=297, y=721, w=20, h=11)
+                layers.push(place(
+                    297.0,
+                    721.0,
+                    20.0,
+                    11.0,
+                    make_elev_hdr(self.snapshot.strength_value_text.as_str(), 20.0, 11.0),
                 ));
             }
             EditorTab::Units | EditorTab::Groups => {
+                let text_layout = TextLayout {
+                    fonts: &self.fonts,
+                    window_height: sy * DESIGN.height,
+                    designed_height: DESIGN.height,
+                };
+                let med_font = ControlFont::global(FONT_U531934);
+                let sel_blue = Color::from_rgb8(0, 0, 255);
+                let combo_arrow = &self.assets.chrome.scroll_down_normal;
+
+                // 1. Left vertical panel background (`scenunit.png`, 0..224, 0..606)
+                layers.push(place(
+                    0.0,
+                    0.0,
+                    224.0,
+                    606.0,
+                    image::Image::new(self.assets.chrome.unit_panel_bg.clone())
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .content_fit(ContentFit::Fill)
+                        .into(),
+                ));
+
+                // 2. Six unit type icon buttons (`editor_unit.rs:195-202`: x=0, 35, 70, 105, 140, 175; y=0; 37x25)
+                for i in 0..6 {
+                    let active = self.snapshot.unit_type_mode == i;
+                    let icon = if active {
+                        &self.assets.chrome.unit_type_icons[i].1
+                    } else {
+                        &self.assets.chrome.unit_type_icons[i].0
+                    };
+                    layers.push(place(
+                        i as f32 * 35.0,
+                        0.0,
+                        37.0,
+                        25.0,
+                        image::Image::new(icon.clone())
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .content_fit(ContentFit::Fill)
+                            .into(),
+                    ));
+                }
+
+                // Helper for full-width dark-bg radio button (`editor_unit.rs:285`: font height ~20, bg=0.4)
+                let make_unit_radio = |caption: &'a str, active: bool, w: f32| -> Element<'a, Message, R> {
+                    let icon = if active { radio_on } else { radio_off };
+                    let r_rect = Rectangle { x: 0.0, y: 0.0, width: w * sx, height: 20.0 * sy };
+                    let bg_row = container(
+                        row![
+                            image::Image::new(icon.clone())
+                                .width(Length::Fixed(20.0 * sx))
+                                .height(Length::Fixed(20.0 * sy))
+                                .content_fit(ContentFit::Fill),
+                            Space::new().width(Length::Fill).height(Length::Fill),
+                        ]
+                        .width(Length::Fill)
+                        .height(Length::Fill),
+                    )
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(dark_bg)),
+                        border: Border::default(),
+                        ..container::Style::default()
+                    });
+                    if let Some(placed) = text_layout.toggle(caption, r_rect, med_font, 0.0, false, gold) {
+                        Stack::with_children(vec![
+                            bg_row.into(),
+                            placed.width(Length::Fill).height(Length::Fill).into(),
+                        ])
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .into()
+                    } else {
+                        bg_row.into()
+                    }
+                };
+
+                // 3. World Player / Players radios (`editor_unit.rs:333-336`: x=0, y=30 & 51, w=140, h=20)
+                layers.push(place(
+                    0.0,
+                    30.0,
+                    140.0,
+                    20.0,
+                    make_unit_radio(
+                        self.snapshot.unit_world_label.as_str(),
+                        !self.snapshot.unit_owner_is_players,
+                        140.0,
+                    ),
+                ));
+                layers.push(place(
+                    0.0,
+                    51.0,
+                    140.0,
+                    20.0,
+                    make_unit_radio(
+                        self.snapshot.unit_players_label.as_str(),
+                        self.snapshot.unit_owner_is_players,
+                        140.0,
+                    ),
+                ));
+
+                // 4. Player combo box (`CTL_PLAYER_COMBO` at x=0, y=74, w=140, h=19)
+                let active_player_name =
+                    self.snapshot.players.get(self.snapshot.active_player).map(String::as_str).unwrap_or("");
+                let p_box_rect = Rectangle {
+                    x: 0.0,
+                    y: 0.0,
+                    width: (140.0 * sx - 19.0 * sx - 4.0).max(1.0),
+                    height: (19.0 * sy - 4.0).max(1.0),
+                };
+                let p_lbl: Element<'_, Message, R> = if let Some(placed) =
+                    text_layout.label(active_player_name, p_box_rect, med_font, 0.0, Align::Left, false, gold)
+                {
+                    placed.width(Length::Fill).height(Length::Fill).into()
+                } else {
+                    text(active_player_name).font(font).size(text_sz).color(gold).into()
+                };
+                let p_inner =
+                    container(p_lbl).width(Length::Fill).height(Length::Fill).style(move |_| container::Style {
+                        background: Some(Background::Color(dark_bg)),
+                        border: Border::default(),
+                        ..container::Style::default()
+                    });
+                let p_combo = row![
+                    theme::bevel_frame(p_inner.into(), 2.0, true),
+                    image::Image::new(combo_arrow.clone())
+                        .width(Length::Fixed(19.0 * sx))
+                        .height(Length::Fixed(19.0 * sy))
+                        .content_fit(ContentFit::Fill),
+                ]
+                .spacing(0.0)
+                .align_y(alignment::Vertical::Center);
+                layers.push(place(0.0, 72.0, 140.0, 19.0, p_combo.into()));
+
+                // 5. Sort label (`editor_unit.rs:338`: x=145, y=30, w=67, h=16) & Alpha/Epoch/Family radios
+                let sort_rect = Rectangle { x: 0.0, y: 0.0, width: 67.0 * sx, height: 16.0 * sy };
+                let sort_lbl: Element<'_, Message, R> = if let Some(placed) = text_layout.label(
+                    self.snapshot.unit_sort_label.as_str(),
+                    sort_rect,
+                    med_font,
+                    0.0,
+                    Align::Left,
+                    false,
+                    gold,
+                ) {
+                    placed.width(Length::Fill).height(Length::Fill).into()
+                } else {
+                    text(self.snapshot.unit_sort_label.as_str()).font(font).size(text_sz).color(gold).into()
+                };
+                layers.push(place(
+                    145.0,
+                    30.0,
+                    67.0,
+                    16.0,
+                    container(sort_lbl)
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(dark_bg)),
+                            border: Border::default(),
+                            ..container::Style::default()
+                        })
+                        .into(),
+                ));
+                for i in 0..3 {
+                    layers.push(place(
+                        145.0,
+                        47.0 + i as f32 * 21.0,
+                        67.0,
+                        20.0,
+                        make_unit_radio(
+                            self.snapshot.unit_sort_labels[i].as_str(),
+                            self.snapshot.unit_sort_mode == i,
+                            67.0,
+                        ),
+                    ));
+                }
+
+                // 6. Unit class list (`editor_unit.rs:351-359`: 0, 125, 212x481; Tahoma 10, blue selection, 3px bevel + scrollbar)
+                let row_h = 12.0 * sy;
+                let row_font = {
+                    let f = ControlFont::global(FONT_U531930);
+                    self.fonts.get(f.face, f.px, f.bold)
+                };
                 let mut rows: Vec<Element<'_, Message, R>> = Vec::with_capacity(self.snapshot.unit_palette.len());
                 for item in &self.snapshot.unit_palette {
                     let is_sel = self.snapshot.selected_unit == Some(item.id);
-                    let fg = if is_sel { Color::from_rgb8(255, 240, 140) } else { Color::WHITE };
-                    let b = button(text(item.label.as_str()).font(font).size(text_sz).color(fg))
+                    let row_content: Element<'_, Message, R> = if let Some(ref tf) = row_font {
+                        let mut glyphs = Vec::new();
+                        let baseline = tf.ascent() as f32;
+                        tf.place(item.label.as_str(), 0.0, baseline, &mut glyphs);
+                        tf.text(glyphs, gold).width(Length::Fill).height(Length::Fill).into()
+                    } else {
+                        container(text(item.label.as_str()).font(font).size(text_sz).color(gold))
+                            .padding([0.0, 2.0 * sx])
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .align_y(alignment::Vertical::Center)
+                            .into()
+                    };
+                    let b = button(row_content)
                         .width(Length::Fill)
-                        .padding([1.0 * sy, 4.0 * sx])
+                        .height(Length::Fixed(row_h))
+                        .padding(0)
+                        .style(move |_, _| button::Style {
+                            background: if is_sel { Some(Background::Color(sel_blue)) } else { None },
+                            text_color: gold,
+                            border: Border::default(),
+                            ..button::Style::default()
+                        })
                         .on_press(Message::SelectUnit(item.id));
                     rows.push(b.into());
                 }
-                let unit_list = container(scrollable(column(rows).width(Length::Fill)).height(Length::Fill))
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .style(|_| container::Style {
-                        background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.45))),
-                        border: Border { color: theme::CONTROL_BORDER_COLOR, width: 1.0, radius: 0.0.into() },
-                        ..container::Style::default()
-                    });
+                let hidden_sb = scrollable::Direction::Vertical(scrollable::Scrollbar::hidden());
+                let list_rows = container(
+                    scrollable(column(rows).spacing(0.0).width(Length::Fill)).direction(hidden_sb).height(Length::Fill),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(dark_bg)),
+                    border: Border::default(),
+                    ..container::Style::default()
+                });
+                let list_bevel = theme::bevel_frame(list_rows.into(), 3.0, true);
+                let sb_w = 20.0;
+                let sb_btn = 20.0;
+                let unit_sb = column![
+                    image::Image::new(self.assets.chrome.scroll_up_normal.clone())
+                        .width(Length::Fixed(sb_w))
+                        .height(Length::Fixed(sb_btn))
+                        .content_fit(ContentFit::Fill),
+                    image::Image::new(self.assets.chrome.scroll_thumb.clone())
+                        .width(Length::Fixed(sb_w))
+                        .height(Length::Fixed(sb_btn))
+                        .content_fit(ContentFit::Fill),
+                    Space::new().width(Length::Fixed(sb_w)).height(Length::Fill),
+                    image::Image::new(self.assets.chrome.scroll_down_normal.clone())
+                        .width(Length::Fixed(sb_w))
+                        .height(Length::Fixed(sb_btn))
+                        .content_fit(ContentFit::Fill),
+                ]
+                .width(Length::Fixed(sb_w))
+                .height(Length::Fill);
+                let list_el = Stack::with_children(vec![
+                    list_bevel,
+                    theme::place(unit_sb, 212.0 * sx - 21.0, 3.0, Length::Fixed(20.0), Length::Fixed(475.0 * sy)),
+                ])
+                .width(Length::Fill)
+                .height(Length::Fill);
                 layers.push(place(
-                    10.0,
-                    618.0,
-                    280.0,
-                    110.0,
-                    ProbeWrap::new("se_unit_palette", "Units", unit_list).into(),
+                    0.0,
+                    125.0,
+                    212.0,
+                    481.0,
+                    ProbeWrap::new("se_unit_palette", "Units", list_el).into(),
                 ));
+
+                // 7. Rotation arrow button in bottom panel (`editor_seunx.rs:489`: 500, 633, 50x50)
                 layers.push(place(
-                    300.0,
-                    618.0,
-                    360.0,
-                    110.0,
-                    PropertyGrid::new(
-                        self.widget_skin(sy),
-                        "se_unit_props",
-                        &self.snapshot.unit_props,
-                        Message::PropertyChanged,
-                    )
-                    .view::<R>(),
+                    500.0,
+                    633.0,
+                    50.0,
+                    50.0,
+                    image::Image::new(self.assets.chrome.rotation_arrow.clone())
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .content_fit(ContentFit::Fill)
+                        .into(),
                 ));
             }
             EditorTab::Triggers | EditorTab::Areas => {
@@ -1679,7 +2221,8 @@ impl ScenarioEditorScreen {
         let dark_bg = Color::from_rgba(0.0, 0.0, 0.0, 0.40);
         let text_layout =
             TextLayout { fonts: &self.fonts, window_height: sy * DESIGN.height, designed_height: DESIGN.height };
-        let small_font = ControlFont::tahoma(10, false, FontScale::Table);
+        // the brush group's `gSeplScreenFont` (the small font, `gU531930`)
+        let small_font = ControlFont::global(FONT_U531930);
 
         let hdr_rect = Rectangle { x: 0.0, y: 0.0, width: 100.0 * sx, height: 11.0 * sy };
         let hdr_inner: Element<'_, Message, R> = if let Some(placed) = text_layout.label(

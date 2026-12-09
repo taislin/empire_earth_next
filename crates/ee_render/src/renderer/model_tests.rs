@@ -1610,6 +1610,125 @@ fn model_draw_state_propagates_animation_and_composes_sparse_overrides() {
     assert_eq!(draws.pieces[2].diffuse, [1.0, 1.0, 1.0, 0.5]);
 }
 
+/// R4.5b step 1: the raster table's setters keep the original's semantics on [`ModelDrawState`]: values stay until
+/// set again, the identity is stored as `None`, opacity/frames/fraction set on a node reach its sub-models (dropping
+/// what was set below it before), and the beam's frame-0 internal transform override applies at frame 0 only.
+#[test]
+fn draw_state_setters_keep_the_originals_semantics_through_the_walk() {
+    use super::gltf_mesh::{LoadedMaterial, LoadedModel, LoadedNode, ModelBounds};
+    use super::model_store::{ModelDrawState, ModelStore, ModelView};
+
+    let mut d = ModelDrawState::default();
+    d.set_post(&[], IDENTITY);
+    d.set_pre(&[0], IDENTITY);
+    d.set_scale(&[0], 1.0);
+    assert_eq!((d.world_transform, d.node(&[0]).and_then(|o| o.pre_transform)), (None, None));
+    assert_eq!(d.node(&[0]).and_then(|o| o.scale), None);
+    d.set_post(&[0], translate(3.0));
+    assert_eq!(d.post(&[0]), Some(translate(3.0)));
+    assert_eq!(d.post(&[1]), None);
+
+    // a sub-model's own opacity and frame, then the root's: the root's recursion drops them
+    d.set_opacity(&[0, 0], 0.75);
+    d.set_frame(&[0, 0], 2);
+    d.set_opacity(&[0], 0.25);
+    assert_eq!(d.node(&[0, 0]).and_then(|o| o.opacity), None, "a set on [0] reaches [0, 0]");
+    assert_eq!(d.node(&[0, 0]).and_then(|o| o.current_frame), Some(2), "frames untouched by opacity");
+    d.set_frame(&[], 1);
+    assert_eq!(d.node(&[0, 0]).and_then(|o| o.current_frame), None, "the root's frame reaches every node");
+    d.set_tween(&[], 2, 0.5);
+    assert_eq!((d.current_frame, d.next_frame, d.fraction), (1, 2, 0.5));
+    d.set_internal_frame0(&[1], None);
+    assert!(d.node(&[1]).is_none(), "giving back an override never set makes none");
+
+    // the walk: root -> [0] -> [0, 0], and [1] with the stretched internal transform
+    let mut meshes = MeshTable::default();
+    let mut mesh = |name: &[u8]| {
+        let mut data = square();
+        let frame0 = data.vertices.clone();
+        data.vertices.extend_from_slice(&frame0);
+        data.vertices.extend_from_slice(&frame0);
+        data.frame_count = 3;
+        let key = MeshKey { name: name.to_vec(), vertices: 4, frames: 3, polygons: 2, ..MeshKey::default() };
+        let id = meshes.id(key.clone(), || data);
+        let lods = meshes.get(id).unwrap().lods.clone();
+        (id, key, lods)
+    };
+    let node = |(mesh, key, lods): (MeshId, MeshKey, Vec<std::ops::Range<u32>>), subs| LoadedNode {
+        mesh,
+        key,
+        name: vec![],
+        center: [0.0; 3],
+        frame_radii: vec![2.0; 3],
+        frame_boxes: vec![ModelBounds::UNIT; 3],
+        internal_transforms: vec![translate(1.0); 3],
+        lods,
+        materials: vec![LoadedMaterial { lod_ranges: vec![(0, 2)], diffuse: [1.0; 3], ..Default::default() }],
+        frame_count: 3,
+        vertex_count: 4,
+        sub_models: subs,
+    };
+    let grandchild = node(mesh(b"c"), vec![]);
+    let child = node(mesh(b"b"), vec![grandchild]);
+    let beam = node(mesh(b"d"), vec![]);
+    let root = node(mesh(b"a"), vec![child, beam]);
+    let mut store = ModelStore::default();
+    let id = store.insert(LoadedModel { root });
+    let view = ModelView::default();
+    let walk = |d: &ModelDrawState| {
+        let mut draws = ModelDraws::default();
+        store.record_model(id, d, &view, 1.0, ModelState::default(), &meshes, &mut draws).unwrap();
+        draws.pieces
+    };
+
+    let mut d = ModelDrawState::default();
+    d.set_opacity(&[0], 0.25);
+    d.set_frame(&[0], 2);
+    d.set_internal_frame0(&[1], Some(translate(0.5)));
+    let pieces = walk(&d);
+    let opacities: Vec<f32> = pieces.iter().map(|p| p.diffuse[3]).collect();
+    let frames: Vec<u32> = pieces.iter().map(|p| p.frame).collect();
+    assert_eq!(opacities, [1.0, 0.25, 0.25, 1.0], "[0, 0] takes [0]'s opacity, [1] the root's");
+    assert_eq!(frames, [0, 2, 2, 0], "[0, 0] takes [0]'s frame");
+    assert_eq!(pieces[3].world[0][3], 1.0 + 0.5, "frame 0 uses the stretched internal transform");
+
+    d.set_frame(&[], 1);
+    let pieces = walk(&d);
+    assert_eq!(pieces.iter().map(|p| p.frame).collect::<Vec<_>>(), [1, 1, 1, 1]);
+    assert_eq!(pieces[3].world[0][3], 1.0 + 1.0, "other frames keep the loaded internal transform");
+    d.set_internal_frame0(&[1], None);
+    d.set_frame(&[], 0);
+    assert_eq!(walk(&d)[3].world[0][3], 1.0 + 1.0, "the stretch given back");
+}
+
+/// R4.5b step 2: the player colour and the material colours and opacities the draws set lie over the GE materials'
+/// (textures, stages, loaded colours) field by field, the earlier materials made when a later one is set.
+#[test]
+fn draw_state_materials_lie_over_the_loaded_ones() {
+    use super::model_store::{lay_materials, MaterialDrawOverride, ModelDrawState};
+
+    let mut d = ModelDrawState::default();
+    d.set_material_color(&[], 2, [1.0, 0.0, 0.0]);
+    d.set_material_opacity(&[], 0, 0.5);
+    d.set_material_color(&[0, 1], 0, [0.0, 0.0, 1.0]);
+    assert_eq!(d.materials.len(), 3);
+    assert_eq!(d.materials[1], MaterialDrawOverride::default());
+    assert_eq!(d.node(&[0, 1]).unwrap().materials[0].diffuse, Some([0.0, 0.0, 1.0]));
+
+    let loaded = |c: f32| MaterialDrawOverride {
+        diffuse: Some([c; 3]),
+        opacity: Some(1.0),
+        mip_map_bias: Some(-1.0),
+        ..MaterialDrawOverride::default()
+    };
+    let mut base = vec![loaded(0.1), loaded(0.2)];
+    lay_materials(&mut base, &d.materials);
+    assert_eq!(base[0], MaterialDrawOverride { opacity: Some(0.5), ..loaded(0.1) });
+    assert_eq!(base[1], loaded(0.2), "a material the draws never set keeps the loaded one");
+    assert_eq!(base[2].diffuse, Some([1.0, 0.0, 0.0]), "a set material past the loaded ones is kept");
+    assert_eq!(base[2].mip_map_bias, None);
+}
+
 #[test]
 fn clear_dynamic_meshes_retains_static_models_and_drops_dynamic() {
     use super::gltf_mesh::{LoadedMaterial, LoadedModel, LoadedNode, ModelBounds};

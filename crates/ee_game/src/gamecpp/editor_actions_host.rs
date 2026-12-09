@@ -4,13 +4,12 @@
 
 use core::cell::RefCell;
 use core::ffi::c_void;
-use core::ptr::{addr_of, null_mut};
+use core::ptr::null_mut;
 
 use ee_base::fs::spec::EeFsSpec;
 use ee_base::fs::CppFile;
 use ee_base::math::types::{Ge3DPoint, GeRectangle, GeTransformation};
 
-use crate::gamecpp::global_objects as gobj;
 use crate::gamecpp::globals as g;
 use crate::gamecpp::records::{self as rec};
 use crate::gamecpp::P;
@@ -149,13 +148,11 @@ pub unsafe fn seax(op: u32, p: *mut c_void, q: *mut c_void, t: *mut f32, i: *mut
             #[cfg(not(test))]
             {
                 let pl = rec::g_player(iv(0) as usize);
-                let node = crate::tech_tree::objects::ee_gamecpp_tech_obj_get(
-                    addr_of!(gobj::gTechTree) as *mut c_void,
-                    iv(1) as i32,
-                ) as *const ee_sim::tech::nodes::EeTechNodeFields;
+                let node = crate::tech_tree::objects::get(crate::tech_tree::objects::global_tree(), iv(1) as i32)
+                    .expect("the database tree's node");
                 ee_sim::units::host_fwd::player_class_media(
                     pl as u64,
-                    (*(*node).mData).mUnitClass,
+                    crate::tech_tree::objects::nd(node).mUnitClass,
                     ee_sim::units::upgrade_media::EE_UNITS_UPGRADE_MEDIA_LOAD,
                 );
             }
@@ -165,13 +162,11 @@ pub unsafe fn seax(op: u32, p: *mut c_void, q: *mut c_void, t: *mut f32, i: *mut
             #[cfg(not(test))]
             {
                 let pl = rec::g_player(iv(0) as usize);
-                let node = crate::tech_tree::objects::ee_gamecpp_tech_obj_get(
-                    addr_of!(gobj::gTechTree) as *mut c_void,
-                    iv(1) as i32,
-                ) as *const ee_sim::tech::nodes::EeTechNodeFields;
+                let node = crate::tech_tree::objects::get(crate::tech_tree::objects::global_tree(), iv(1) as i32)
+                    .expect("the database tree's node");
                 ee_sim::units::host_fwd::player_class_media(
                     pl as u64,
-                    (*(*node).mData).mUnitClass,
+                    crate::tech_tree::objects::nd(node).mUnitClass,
                     ee_sim::units::upgrade_media::EE_UNITS_UPGRADE_MEDIA_UNLOAD,
                 );
             }
@@ -391,9 +386,8 @@ pub unsafe fn seax(op: u32, p: *mut c_void, q: *mut c_void, t: *mut f32, i: *mut
             {
                 let pl = rec::g_player(iv(0) as usize);
                 let tech = (*ee_sim::units::player_objects::objects_of(pl as u64)).mTechnologies;
-                let node = crate::tech_tree::objects::ee_gamecpp_tech_obj_get(tech.cast(), iv(1) as i32)
-                    as *const ee_sim::tech::nodes::EeTechNodeFields;
-                let cls = rec::uc_at((*(*node).mData).mUnitClass as usize);
+                let node = crate::tech_tree::objects::get(tech.raw(), iv(1) as i32).expect("the tree's tech node");
+                let cls = rec::uc_at(crate::tech_tree::objects::nd(node).mUnitClass as usize);
                 let mut walls = SEAX.with(|s| core::mem::take(&mut s.borrow_mut().walls));
                 ee_sim::units::uu_ffi::plan_wall(
                     fv(0),

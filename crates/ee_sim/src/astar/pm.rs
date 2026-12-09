@@ -1877,9 +1877,10 @@ impl PathHost for FnHost {
 pub struct EePathManager {
     m: PathManager,
     f: EePathHostFn,
-    /// the bounded machine handle (`mBoundedMachine`; 0 for none): a Rust search (path_search.rs)
-    bounded: std::sync::atomic::AtomicU64,
 }
+
+/// The bounded machine handle (`mBoundedMachine`; 0 for none): a Rust search (`path_search.rs`).
+static BOUNDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The game's manager (null before `gPathManager` is constructed); made once, never freed.
 static GLOBAL: AtomicPtr<EePathManager> = AtomicPtr::new(std::ptr::null_mut());
@@ -1887,11 +1888,7 @@ static GLOBAL: AtomicPtr<EePathManager> = AtomicPtr::new(std::ptr::null_mut());
 /// Makes the game's manager over the host `f`: the first one made is the one every call
 /// reaches. Returns it for `gPathManager.mRust`.
 pub fn install(f: EePathHostFn) -> *mut EePathManager {
-    let p = Box::into_raw(Box::new(EePathManager {
-        m: PathManager::default(),
-        f,
-        bounded: std::sync::atomic::AtomicU64::new(0),
-    }));
+    let p = Box::into_raw(Box::new(EePathManager { m: PathManager::default(), f }));
     let _ = GLOBAL.compare_exchange(std::ptr::null_mut(), p, Ordering::AcqRel, Ordering::Acquire);
     p
 }
@@ -1906,20 +1903,17 @@ pub(crate) fn with_manager<R>(body: impl FnOnce(&mut PathManager, &mut dyn PathH
     if p.is_null() {
         return None;
     }
-    let installed = crate::world::unit_arrays::mut_at::<EePathManager>(p as usize);
-    let (m, f, bounded) = (&mut installed.m, installed.f, &installed.bounded);
-    let mut host = FnHost { f, bounded };
+    // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+    let installed = unsafe { crate::world::unit_arrays::mut_at::<EePathManager>(p as usize) };
+    let (m, f) = (&mut installed.m, installed.f);
+    let mut host = FnHost { f, bounded: &BOUNDED };
     Some(body(m, &mut host))
 }
 
 /// The game's manager's bounded machine handle (0 for none).
 #[cfg(not(test))]
 fn bounded() -> u64 {
-    let p = GLOBAL.load(Ordering::Acquire);
-    if p.is_null() {
-        return 0;
-    }
-    crate::world::view::Record::<EePathManager>::at_offset(p as usize, 0).get().bounded.load(Ordering::Relaxed)
+    BOUNDED.load(Ordering::Relaxed)
 }
 
 /// One of the manager's calls with its inputs (the C++ `EEPathManager` entry points): tiles as `(x, y)`, units,
@@ -1963,7 +1957,7 @@ pub enum PathCall {
         player: i64,
         from: (i32, i32),
         to: (i32, i32),
-        flags: u64,
+        flags: crate::astar::request::EePathAsgFlags,
         kind: i64,
         revs: i64,
         modifier: u64,
@@ -2038,17 +2032,9 @@ impl PathManager {
             C::IsPathDone { unit } => return PathReply::Flag(self.is_path_done(host, unit)),
             C::PathGoal { unit } => return PathReply::Goal(self.path_goal(host, unit)),
             C::RequestPath { player, from, to, flags, kind, revs, modifier, unlimited } => {
-                return PathReply::Request(self.request_path(
-                    host,
-                    player,
-                    from,
-                    to,
-                    crate::astar::request::read_asg_flags(flags),
-                    kind,
-                    revs,
-                    modifier,
-                    unlimited,
-                ))
+                return PathReply::Request(
+                    self.request_path(host, player, from, to, flags, kind, revs, modifier, unlimited),
+                )
             }
             C::RequestUnitPath { unit, from, to, unlimited, revs, graph, modifier, arg8 } => {
                 self.request_unit_path(host, unit, from, to, unlimited, revs, graph, modifier, arg8)

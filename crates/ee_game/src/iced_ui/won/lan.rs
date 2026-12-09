@@ -56,7 +56,7 @@ impl lan_lobby::LanLobbyHost for LiveLanLobbyHost {
     }
 
     fn in_staging(&mut self) -> bool {
-        lanview::in_game()
+        lanview::in_staging()
     }
 
     fn is_host(&mut self) -> bool {

@@ -655,7 +655,7 @@ shims! {
     fn game_window_client_origin() = tk_direct::game_window_client_origin;
     fn rasterizer_screen_count() -> u32 = input_direct::rasterizer_screen_count;
     fn rasterizer_release_screen(index: u32) = ui15a_direct::rasterizer_release_screen;
-    fn delete_effect_batch_buffers() = crate::gamecpp::effect_host::ee_gamecpp_fx_batch_delete;
+    fn delete_effect_batch_buffers() = ee_render::gfx::effect_batch::release_vertices;
     fn rasterizer_deactivate() -> i32 = input_direct::rasterizer_deactivate;
     fn verify_rasterizer_deactivated(result: i32) = ui15a_direct::verify_rasterizer_deactivated;
     fn rasterizer_select(index: i32) = ui15a_direct::rasterizer_select;
@@ -2717,10 +2717,6 @@ shims! {
     fn ib_slot_draw(p: usize, slot: u32) -> i64 = obj_direct::ib_slot_draw;
     // EECBCivilizationFiles.cpp's (civ_file_calls.rs)
     fn civf_load(ctx: usize, user: bool) -> i64 = civ_direct2::civf_load;
-    fn civf_name(ctx: usize) -> usize = str_direct::civf_name;
-    fn civf_name_characters(ctx: usize) -> u32 = str_direct::civf_name_characters;
-    fn civf_upgrades(ctx: usize) -> usize = str_direct::civf_upgrades;
-    fn civf_upgrade_count(ctx: usize) -> usize = str_direct::civf_upgrade_count;
     fn civf_name_string(ctx: usize, id: i64) = str_direct::civf_name_string;
     fn civf_civ_clear(ctx: usize) = player_direct::civf_civ_clear;
     fn civf_civ_points_to_max(ctx: usize) = player_direct::civf_civ_points_to_max;

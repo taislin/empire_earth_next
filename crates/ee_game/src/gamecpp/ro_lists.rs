@@ -118,7 +118,7 @@ static POOLS: LazyLock<Mutex<Pools>> = LazyLock::new(|| {
     Mutex::new(Pools {
         units: (0..UNIT_POOL).map(|_| EeGfxListUnit::default()).collect(),
         // SAFETY: an object is numbers and flags, all valid as zero (the C++ static's)
-        objects: vec![super::mem_zeroed::<EeGfxFillObject>(); OBJECT_POOL],
+        objects: vec![unsafe { super::mem_zeroed::<EeGfxFillObject>() }; OBJECT_POOL],
         unit_count: 0,
         object_count: 0,
         ghosts: Vec::new(),

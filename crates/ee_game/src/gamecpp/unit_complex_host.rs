@@ -287,8 +287,7 @@ pub fn cu_host(op: i32, unit: u64, a: u64, b: i64, c: i64, io_f: Option<&mut [f3
                 0
             }
             EE_UNITS_CU_AFFECTING_KIND => {
-                let items = rec::cx(u).mAffectingAreaEffects.mItems;
-                let ae = *items.add(b as usize) as usize;
+                let ae = rec::cx(u).mAffectingAreaEffects.items()[b as usize] as usize;
                 let ae_fields =
                     (ae + core::mem::size_of::<usize>()) as *const ee_sim::tech::area_effect::EeAreaEffectFields;
                 let tmpl = (*ae_fields).mTemplate as usize;
@@ -297,8 +296,7 @@ pub fn cu_host(op: i32, unit: u64, a: u64, b: i64, c: i64, io_f: Option<&mut [f3
                 (*tmpl_fields).mKind as i64
             }
             EE_UNITS_CU_SET_OUT_EFFECT => {
-                let items = rec::cx(u).mAffectingAreaEffects.mItems;
-                let ae = *items.add(b as usize) as usize;
+                let ae = rec::cx(u).mAffectingAreaEffects.items()[b as usize] as usize;
                 let ae_fields =
                     (ae + core::mem::size_of::<usize>()) as *const ee_sim::tech::area_effect::EeAreaEffectFields;
                 let tmpl = (*ae_fields).mTemplate as usize;
@@ -393,14 +391,17 @@ pub fn dm_host(op: i32, a: u64, b: i64, _c: i64) -> i64 {
             {
                 let null = core::ptr::null_mut();
                 if b != 0 {
-                    let mut obj: Box<ComplexDoppelgangerObj> = Box::new(super::mem_zeroed());
+                    // SAFETY: the record is plain data, valid all-zero (no Vec, Box or reference)
+                    let mut obj: Box<ComplexDoppelgangerObj> = Box::new(unsafe { super::mem_zeroed() });
                     let ptr = (&mut *obj as *mut ComplexDoppelgangerObj).cast::<c_void>();
                     sys::ee_units_dm_dop(EE_UNITS_DM_DG_DO_RESET, ptr, null, null, null);
                     obj.base.mIsComplex = true;
                     sys::ee_units_dop_more(EE_UNITS_DOPX_DO_RESET, ptr, 0, 0);
                     Box::into_raw(obj) as usize as i64
                 } else {
-                    let mut obj: Box<ee_sim::units::obj_fields::EeUnitsDopFields> = Box::new(super::mem_zeroed());
+                    // SAFETY: the record is plain data, valid all-zero (no Vec, Box or reference)
+                    let mut obj: Box<ee_sim::units::obj_fields::EeUnitsDopFields> =
+                        Box::new(unsafe { super::mem_zeroed() });
                     obj.mIsComplex = false;
                     let ptr = (&mut *obj as *mut ee_sim::units::obj_fields::EeUnitsDopFields).cast::<c_void>();
                     sys::ee_units_dm_dop(EE_UNITS_DM_DG_DO_RESET, ptr, null, null, null);
@@ -414,13 +415,16 @@ pub fn dm_host(op: i32, a: u64, b: i64, _c: i64) -> i64 {
             #[cfg(not(test))]
             if a != 0 {
                 let mut obj = super::take_boxed::<ComplexDoppelgangerObj>(a as usize);
-                ee_sim::units::dop_calls::ee_units_dop_call(
-                    EE_UNITS_DC_CLEAR,
-                    core::ptr::from_mut(&mut *obj).cast(),
-                    core::ptr::null_mut(),
-                    0,
-                    0,
-                );
+                // SAFETY: the statement on the objects its body handed in (host contract, unverified: census-laundering.md)
+                unsafe {
+                    ee_sim::units::dop_calls::ee_units_dop_call(
+                        EE_UNITS_DC_CLEAR,
+                        core::ptr::from_mut(&mut *obj).cast(),
+                        core::ptr::null_mut(),
+                        0,
+                        0,
+                    )
+                };
                 obj.base.mIsComplex = false;
             }
             0
@@ -429,13 +433,16 @@ pub fn dm_host(op: i32, a: u64, b: i64, _c: i64) -> i64 {
             #[cfg(not(test))]
             if a != 0 {
                 let mut obj = super::take_boxed::<ee_sim::units::obj_fields::EeUnitsDopFields>(a as usize);
-                ee_sim::units::dop_calls::ee_units_dop_call(
-                    EE_UNITS_DC_CLEAR,
-                    core::ptr::from_mut(&mut *obj).cast(),
-                    core::ptr::null_mut(),
-                    0,
-                    0,
-                );
+                // SAFETY: the statement on the objects its body handed in (host contract, unverified: census-laundering.md)
+                unsafe {
+                    ee_sim::units::dop_calls::ee_units_dop_call(
+                        EE_UNITS_DC_CLEAR,
+                        core::ptr::from_mut(&mut *obj).cast(),
+                        core::ptr::null_mut(),
+                        0,
+                        0,
+                    )
+                };
             }
             0
         }

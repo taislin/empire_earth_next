@@ -3,8 +3,8 @@
 //! locations (and the morale from buildings' recount flag and count), then the effects acting on it, each as its
 //! owner unit's id and its index in the owner's own list; then the active list the same way.
 //!
-//! The C++ walks its units into an [`EeAreaEffectRunning`] and saves it through the calamities' I/O callback
-//! ([`crate::calamity_record::EeCalamityIoFfi`]: `FSFile`'s own typed reads and writes); a load gives one back, which
+//! The C++ walks its units into an [`EeAreaEffectRunning`] and saves it through the calamities' I/O trait
+//! ([`crate::tech::calamity_record::CalamityIo`]: `FSFile`'s own typed reads and writes); a load gives one back, which
 //! the C++ puts back on the units at the loaded game's first tick.
 
 // the records keep the C++ member names; c_long/c_ulong are 32 bits on Windows
@@ -12,7 +12,6 @@
 
 use crate::tech::calamity_record::{
     read_bool, read_f32, read_long, read_ulong, write_bool, write_f32, write_long, write_ulong, CalamityIo,
-    EeCalamityIoFfi, FfiIo,
 };
 
 /// An effect as its owner unit's id (`-1`: none) and its index in the owner's own list (`-1`: not there).
@@ -167,18 +166,12 @@ impl EeAreaEffectRunning {
         self.active.push(reference);
     }
     /// [`save`] over the game's file (`FSFile`'s typed writes).
-    ///
-    /// # Safety
-    /// `io`'s callback is valid with its context.
-    pub fn save_to(&self, io: EeCalamityIoFfi) {
-        save(&mut FfiIo(io), self);
+    pub fn save_to<H: CalamityIo>(&self, io: &mut H) {
+        save(io, self);
     }
     /// [`load`] over the game's file: the state read, or the read's error.
-    ///
-    /// # Safety
-    /// As [`Self::save_to`].
-    pub fn load_from(io: EeCalamityIoFfi) -> Result<Self, i32> {
-        match load(&mut FfiIo(io)) {
+    pub fn load_from<H: CalamityIo>(io: &mut H) -> Result<Self, i32> {
+        match load(io) {
             (0, r) => Ok(r),
             (code, _) => Err(code),
         }
@@ -190,11 +183,6 @@ impl EeAreaEffectRunning {
 #[allow(clippy::unnecessary_cast)]
 mod tests {
     use super::*;
-    use crate::tech::calamity_record::{
-        EE_CALAMITY_IO_READ_BOOL, EE_CALAMITY_IO_READ_FLOAT, EE_CALAMITY_IO_READ_LONG, EE_CALAMITY_IO_READ_ULONG,
-        EE_CALAMITY_IO_WRITE_BOOL, EE_CALAMITY_IO_WRITE_FLOAT, EE_CALAMITY_IO_WRITE_LONG, EE_CALAMITY_IO_WRITE_ULONG,
-    };
-    use std::os::raw::c_void;
 
     /// An in-memory file in the FSFile encodings (4-byte little-endian numbers, 1-byte bools); reads fail past
     /// `limit` bytes.
@@ -205,35 +193,52 @@ mod tests {
         limit: Option<usize>,
     }
 
-    impl CalamityIo for Mem {
-        fn io(&mut self, op: u32, value: *mut c_void) -> i32 {
-            use crate::world::unit_arrays::{mut_at, ref_at};
-            let v = value as usize;
-            let size = match op {
-                EE_CALAMITY_IO_READ_BOOL | EE_CALAMITY_IO_WRITE_BOOL => 1,
-                _ => 4,
-            };
-            match op {
-                EE_CALAMITY_IO_WRITE_ULONG => self.bytes.extend(ref_at::<u32>(v).to_le_bytes()),
-                EE_CALAMITY_IO_WRITE_LONG => self.bytes.extend(ref_at::<i32>(v).to_le_bytes()),
-                EE_CALAMITY_IO_WRITE_FLOAT => self.bytes.extend(ref_at::<f32>(v).to_le_bytes()),
-                EE_CALAMITY_IO_WRITE_BOOL => self.bytes.push(*ref_at::<bool>(v) as u8),
-                _ => {
-                    if self.at + size > self.limit.unwrap_or(self.bytes.len()) {
-                        return 5;
-                    }
-                    let b = &self.bytes[self.at..self.at + size];
-                    let word = if size == 4 { u32::from_le_bytes([b[0], b[1], b[2], b[3]]) } else { b[0] as u32 };
-                    match op {
-                        EE_CALAMITY_IO_READ_ULONG => *mut_at::<u32>(v) = word,
-                        EE_CALAMITY_IO_READ_LONG => *mut_at::<i32>(v) = word as i32,
-                        EE_CALAMITY_IO_READ_FLOAT => *mut_at::<f32>(v) = f32::from_bits(word),
-                        EE_CALAMITY_IO_READ_BOOL => *mut_at::<bool>(v) = word != 0,
-                        _ => return 9,
-                    }
-                    self.at += size;
-                }
+    impl Mem {
+        fn read_bytes(&mut self, n: usize) -> Option<&[u8]> {
+            if self.at + n > self.limit.unwrap_or(self.bytes.len()) {
+                return None;
             }
+            let b = &self.bytes[self.at..self.at + n];
+            self.at += n;
+            Some(b)
+        }
+    }
+
+    impl CalamityIo for Mem {
+        fn read_ulong(&mut self, out: &mut u32) -> i32 {
+            let Some(b) = self.read_bytes(4) else { return 5 };
+            *out = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            0
+        }
+        fn read_long(&mut self, out: &mut i32) -> i32 {
+            let Some(b) = self.read_bytes(4) else { return 5 };
+            *out = i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            0
+        }
+        fn read_f32(&mut self, out: &mut f32) -> i32 {
+            let Some(b) = self.read_bytes(4) else { return 5 };
+            *out = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            0
+        }
+        fn read_bool(&mut self, out: &mut bool) -> i32 {
+            let Some(b) = self.read_bytes(1) else { return 5 };
+            *out = b[0] != 0;
+            0
+        }
+        fn write_ulong(&mut self, value: u32) -> i32 {
+            self.bytes.extend(value.to_le_bytes());
+            0
+        }
+        fn write_long(&mut self, value: i32) -> i32 {
+            self.bytes.extend(value.to_le_bytes());
+            0
+        }
+        fn write_f32(&mut self, value: f32) -> i32 {
+            self.bytes.extend(value.to_le_bytes());
+            0
+        }
+        fn write_bool(&mut self, value: bool) -> i32 {
+            self.bytes.push(value as u8);
             0
         }
     }

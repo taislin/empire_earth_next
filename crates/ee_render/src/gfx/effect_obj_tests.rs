@@ -508,7 +508,7 @@ fn a_2d_effect_saves_and_loads_its_parts() {
 }
 
 #[test]
-fn the_render_queues_keep_texture_order_and_release_their_references() {
+fn the_render_queues_keep_queue_order_not_texture_address_order_and_release_their_references() {
     let (_l, _g, _o) = setup();
     let e = ee_gfx_effect_new();
     let f = ee_gfx_effect_new();
@@ -522,12 +522,13 @@ fn the_render_queues_keep_texture_order_and_release_their_references() {
     ee_gfx_effect_reference(f);
     ee_gfx_effect_reference(f);
     let order: Vec<(u64, Vec<usize>)> =
-        QUEUES.lock()[1].iter().map(|(&t, d)| (t, d.iter().copied().collect())).collect();
-    assert_eq!(order, vec![(0x100, vec![f as usize]), (0x300, vec![e as usize, f as usize])]);
+        QUEUES.lock()[1].groups.iter().map(|(t, d)| (*t, d.iter().copied().collect())).collect();
+    // the first-queued texture's group first, though its address is the higher (address order lost the crater glow)
+    assert_eq!(order, vec![(0x300, vec![e as usize, f as usize]), (0x100, vec![f as usize])]);
     // SAFETY: the queued effects' references
     unsafe { ee_gfx_effect_queues_clear(true) };
     assert_eq!((head(e).references, head(f).references), (1, 1));
-    assert!(QUEUES.lock().iter().all(|m| m.is_empty()));
+    assert!(QUEUES.lock().iter().all(RenderQueue::is_empty));
     for x in [e, f] {
         // SAFETY: the last reference
         unsafe { ee_gfx_effect_release(x) };

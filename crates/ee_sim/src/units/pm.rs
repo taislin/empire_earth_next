@@ -326,7 +326,8 @@ pub trait PmHost {
 // ---- the records, read and written in place
 
 pub(crate) fn cx_mut<'a>(u: EeUnitsPmUnit) -> &'a mut crate::world::unit_fields::EeUnitsComplexUnitFields {
-    crate::world::unit_arrays::mut_at(u.cx as usize)
+    // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+    unsafe { crate::world::unit_arrays::mut_at(u.cx as usize) }
 }
 
 macro_rules! rd {
@@ -349,11 +350,16 @@ macro_rules! rb {
 pub(crate) use {rb, rd, wr};
 
 fn rts(u: EeUnitsPmUnit) -> &'static crate::world::unit_fields::EeUnitsRtsUnitFields {
-    crate::world::view::Record::<crate::world::unit_fields::EeUnitsRtsUnitFields>::at_offset(u.rts as usize, 0).get()
+    // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
+    unsafe {
+        crate::world::view::Record::<crate::world::unit_fields::EeUnitsRtsUnitFields>::at_offset(u.rts as usize, 0)
+    }
+    .get()
 }
 
 pub(crate) fn hit_points(u: EeUnitsPmUnit) -> i64 {
-    crate::world::view::Record::<crate::world::unit_fields::EeUnitsUnitFields>::at_offset(u.unit as usize, 0)
+    // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
+    unsafe { crate::world::view::Record::<crate::world::unit_fields::EeUnitsUnitFields>::at_offset(u.unit as usize, 0) }
         .get()
         .mHitPoints as i64
 }
@@ -1626,8 +1632,9 @@ pub fn ee_units_pm_model(kind: i32) -> *mut std::ffi::c_void {
 /// # Safety
 /// `class` is a live unit class with a model, `unit` a live complex unit; as [`ee_units_pm_step`].
 #[cfg(not(test))]
-pub fn step_of_class(class: u64, unit: u64) {
+pub unsafe fn step_of_class(class: u64, unit: u64) {
     let model = crate::units::rec::with_class_ref(class, |c| c.links.mPhysicsModel.raw()).unwrap_or(0);
-    let kind = *crate::world::view::Record::<i32>::at_offset(model, 0).get();
+    // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
+    let kind = *unsafe { crate::world::view::Record::<i32>::at_offset(model, 0) }.get();
     ee_units_pm_step(kind, unit as usize as *mut std::ffi::c_void)
 }

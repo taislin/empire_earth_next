@@ -127,7 +127,7 @@ fn unit_graphic(_context: *mut c_void, _unit: u64) -> u64 {
 }
 
 struct World {
-    _sim_world: ee_sim::World,
+    unit_ids: Vec<ee_sim::ids::UnitId>,
     unit_handles: Vec<u64>,
     _class: Box<FClass>,
     _stats: Box<FStats>,
@@ -149,6 +149,11 @@ struct World {
 
 impl Drop for World {
     fn drop(&mut self) {
+        ee_sim::world::game_hooks::with_world_mut(|w| {
+            for &id in &self.unit_ids {
+                w.units_mut().remove(id);
+            }
+        });
         // SAFETY: the record of `ee_gfx_effect_record_new`
         unsafe { crate::gfx::ffi_effect::ee_gfx_effect_record_free(self.record) };
     }
@@ -201,18 +206,10 @@ fn world(kind: i32) -> World {
     effect.fields.mFlag1 = true;
     effect.fields.mDuration = 1500;
     effect.object = addr(&*effect_object);
-    let mut sim_world = ee_sim::World::new();
     let class_id = ee_sim::ids::ClassId::new(500);
     let player_id = ee_sim::ids::PlayerId::new(3).unwrap();
     let mut sim_player = Box::new(ee_sim::world::Player::new());
     sim_player.rts.mPlayerID = 3;
-    ee_sim::world::game_hooks::with_world_mut(|w| {
-        w.set_player(player_id, sim_player);
-        let mut c = FClass::new();
-        c.fields.mTileSize = 2;
-        c.fields.mIsLandBuildingClass = true;
-        w.unit_classes_mut().insert(class_id, c);
-    });
     let mut u0 = Box::new(Unit::new(true));
     let mut u1 = Box::new(Unit::new(false));
     for u in [&mut u0, &mut u1] {
@@ -230,14 +227,23 @@ fn world(kind: i32) -> World {
     u0.complex.mCommand = ee_sim::ids::ActionHandle::from_raw(addr(&*command));
     u1.rts.mTileX = 4;
     u1.rts.mTileY = 6;
-    let (id0, h0) = sim_world.units_mut().insert(u0, true);
-    sim_world.units_mut().get_mut(id0).unwrap().unit.mComplexUnit = Some(id0);
-    let (_, h1) = sim_world.units_mut().insert(u1, true);
+    let (id0, h0, id1, h1) = ee_sim::world::game_hooks::with_world_mut(|w| {
+        w.set_player(player_id, sim_player);
+        let mut c = FClass::new();
+        c.fields.mTileSize = 2;
+        c.fields.mIsLandBuildingClass = true;
+        w.unit_classes_mut().insert(class_id, c);
+        let (id0, h0) = w.units_mut().insert(u0, true);
+        w.units_mut().get_mut(id0).unwrap().unit.mComplexUnit = Some(id0);
+        let (id1, h1) = w.units_mut().insert(u1, true);
+        (id0, h0, id1, h1)
+    });
+    let unit_ids = vec![id0, id1];
     let unit_handles = vec![h0, h1];
     GRAPHIC.with(|g| g.set(addr(&*graphic) as u64));
     let kept = addr(&*graphic) as u64;
     World {
-        _sim_world: sim_world,
+        unit_ids,
         unit_handles,
         _class: class,
         _stats: stats,

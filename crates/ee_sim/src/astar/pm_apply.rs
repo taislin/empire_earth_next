@@ -87,9 +87,6 @@ mod game {
     /// `EEPathManager::RequestUnitPaths(unit, request, path, from)`: the found graph path's sub sector ids `path` (the
     /// goal's first) given to the unit as location goals (before a pending attack, or replacing its goal), or to the
     /// request as tiles.
-    ///
-    /// # Safety
-    /// `unit` 0 or a live complex unit; `request` 0 or a live request; `from` 0 or a live sub sector.
     pub fn request_unit_paths(unit: u64, request: u64, path: &[i32], from: u64) {
         if unit != 0 {
             let goal = goal_of(unit);

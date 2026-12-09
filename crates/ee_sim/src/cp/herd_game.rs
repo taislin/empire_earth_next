@@ -22,6 +22,12 @@ impl HerdHost for Game {
     fn call(&mut self, op: i32, a: u64, b: u64, io: &mut EeHerdIo) -> i64 {
         world_op(self.herd, op, a, b, io).unwrap_or_else(|| super::herd_world::cpp(self.herd, op, a, b, io))
     }
+    fn animal_fields(&mut self, animal: u64) -> ee_data::tables::EeDataAnimalFields {
+        (crate::host::game().ee_cp_animal_fields)(animal)
+    }
+    fn with_other_fields(&mut self, herd: u64, f: &mut dyn FnMut(&EeHerdFields)) {
+        crate::astar::objects::with_herd_fields(herd, |fields| f(fields));
+    }
 }
 
 /// The herd's operations on its area, the continent manager and the unit registry, over their Rust records (AI
@@ -153,7 +159,8 @@ fn world_op(herd: u64, op: i32, a: u64, b: u64, io: &mut EeHerdIo) -> Option<i64
 fn with_herd<R>(h: u64, body: impl FnOnce(&mut Herd<'_, Game>) -> R) -> R {
     let f = fields_ptr(h);
     let mut game = Game { herd: h };
-    let mut herd = Herd::new(&mut game, crate::world::unit_arrays::mut_at(f as usize));
+    // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+    let mut herd = Herd::new(&mut game, unsafe { crate::world::unit_arrays::mut_at(f as usize) });
     body(&mut herd)
 }
 

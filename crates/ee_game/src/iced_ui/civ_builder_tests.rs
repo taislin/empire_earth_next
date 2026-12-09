@@ -534,6 +534,18 @@ fn snapshot_main_hover_help() {
 }
 
 #[test]
+fn snapshot_name_dialog() {
+    let s = screen_with(DialogSnapshot::Name {
+        title: "Civilization Name".into(),
+        name: "Custom Civilization".into(),
+        ok_label: "OK".into(),
+        cancel_label: "Cancel".into(),
+    });
+    let mut sim = simulator(&s);
+    check_snapshot(&mut sim, "civ_builder_name");
+}
+
+#[test]
 fn snapshot_save_dialog() {
     let s = screen_with(DialogSnapshot::Save {
         title: "Save Civilization".into(),
@@ -601,11 +613,11 @@ fn scrollbar_appears_only_when_upgrade_or_file_list_overflows() {
         let bar_b = probes.iter().find(|(k, _)| *k == bar_key).expect("scrollbar probe").1;
         assert!((bar_b.width - SCROLL_BAR_WIDTH).abs() < 0.5, "{bar_key} width={}", bar_b.width);
         assert!(
-            ((bar_b.x + bar_b.width) - (list_b.x + list_b.width)).abs() < 1.0,
-            "{bar_key} right edge should align with {list_key}"
+            ((bar_b.x + bar_b.width) - (list_b.x + list_b.width - 1.0)).abs() < 0.5,
+            "{bar_key} right edge should align with toolkit inclusive rect.right - 20"
         );
         assert!((bar_b.y - list_b.y).abs() < 1.0);
-        assert!((bar_b.height - list_b.height).abs() < 1.0);
+        assert!((bar_b.height - (list_b.height - 1.0)).abs() < 0.5);
     }
 
     // Overflowing Save As file list renders its scrollbar on the right edge inside the list.

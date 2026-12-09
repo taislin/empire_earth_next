@@ -1516,7 +1516,8 @@ pub mod game {
                     if let Some(v) = crate::units::uu_cases::views::ub(op, a, c) {
                         return v;
                     }
-                    if let Some(v) = crate::units::host_fwd::ub(op, a, b, c, d, e, f) {
+                    // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
+                    if let Some(v) = unsafe { crate::units::host_fwd::ub(op, a, b, c, d, e, f) } {
                         return v;
                     }
                     // the world map's closest tile to the point f, into the longs at c and d

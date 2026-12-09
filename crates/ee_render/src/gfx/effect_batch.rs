@@ -3,7 +3,9 @@
 //! batch (0x4e8da8: `AddGroundSprite`, `AddGroundQuad`, `AddBlendedSprite`, `AddGroundStrip`), each a texture, the
 //! smallest alpha reference of its quads and a vertex count, drawn in one call per 0x800 vertices; `GetEffectFogFactor`;
 //! the plane models (`CreateHorizontalPlaneModel` 0x10281f, `CreateStandingPlaneModel` 0x102b1c, their releases).
-//! The C++ keeps the vertex and polygon arrays (`batch_quad` sets a quad's four vertices, `batch_draw` draws a batch).
+//! The batches' vertices are kept here as the renderer's effect vertices (R4.5b step 3: no GE vertex arrays): the
+//! game's raster table stores a quad's four ([`store_quad`]) and hands a flushed batch's to the renderer
+//! ([`with_vertices`]).
 //!
 //! Drawn only (the renderer's thread): nothing here is simulation state.
 
@@ -13,12 +15,14 @@ use std::sync::Mutex;
 
 use ee_base::math::types::{Ge3DPoint, GeTransformation};
 
+use crate::geval::vertarr::{float_to_long, rgba};
 use crate::gfx::effects::{self, EeGfxColor, EeGfxEffectFog, EeGfxEffectQuad, EeGfxTexCoord};
 use crate::gfx::lighting::EeGfxLighting;
 use crate::gfx::raster::{
     EeGfxModel, Raster, BLEND_INV_SRC_ALPHA, BLEND_ONE, BLEND_SRC_ALPHA, EE_GFX_SPRITE_GLOW, EE_GFX_SPRITE_GROUND,
     ZBUFFER_TEST_ONLY,
 };
+use crate::renderer::effects::{EffectBatchKind, EffectVertex};
 
 /// The batches `batch_quad` and `batch_draw` name: the camera batch, the ground batch.
 pub const EE_GFX_BATCH_CAMERA: u32 = 0;
@@ -41,14 +45,70 @@ struct Batch {
 }
 
 const EMPTY: Batch = Batch { texture: 0, alpha_ref: 0.0, count: 0 };
-static BATCHES: Mutex<[Batch; 2]> = Mutex::new([EMPTY; 2]);
+
+/// Both batches: their state and their vertices (the original's coloured vertex arrays, 0x800 vertices each).
+struct Batches {
+    state: [Batch; 2],
+    vertices: [Vec<EffectVertex>; 2],
+}
+
+static BATCHES: Mutex<Batches> = Mutex::new(Batches { state: [EMPTY; 2], vertices: [Vec::new(), Vec::new()] });
+
+fn batches() -> std::sync::MutexGuard<'static, Batches> {
+    BATCHES.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 fn get(which: u32) -> Batch {
-    BATCHES.lock().unwrap_or_else(|e| e.into_inner())[which as usize]
+    batches().state[which as usize]
 }
 
 fn with(which: u32, f: impl FnOnce(&mut Batch)) {
-    f(&mut BATCHES.lock().unwrap_or_else(|e| e.into_inner())[which as usize])
+    f(&mut batches().state[which as usize])
+}
+
+/// A quad's four vertices as a batch's coloured vertex array stored them (`SetVertex(color, point, normal,
+/// coordinate, opacity, index)`: the colour and that corner's opacity packed into one ARGB word, each times 255
+/// rounded to even; the normal unused by the batches' prelit and white-lit draws).
+pub fn quad_vertices(q: &EeGfxEffectQuad) -> [EffectVertex; 4] {
+    let byte = |v: f32| float_to_long(v * 255.0);
+    let (r, g, b) = (byte(q.color.red), byte(q.color.green), byte(q.color.blue));
+    std::array::from_fn(|i| EffectVertex {
+        position: [q.points[i].x, q.points[i].y, q.points[i].z],
+        color: rgba(r, g, b, byte(q.opacities[i])),
+        uv: [q.coords[i].u, q.coords[i].v],
+    })
+}
+
+/// A batch's place in [`Batches`]' arrays (`EE_GFX_BATCH_CAMERA`, `EE_GFX_BATCH_GROUND`).
+fn slot(kind: EffectBatchKind) -> usize {
+    match kind {
+        EffectBatchKind::CameraAdditive => EE_GFX_BATCH_CAMERA as usize,
+        EffectBatchKind::GroundBlended => EE_GFX_BATCH_GROUND as usize,
+    }
+}
+
+/// The raster table's `batch_quad` in the game: `quad`'s four vertices into the batch from `index` on.
+pub fn store_quad(kind: EffectBatchKind, quad: &EeGfxEffectQuad, index: u32) {
+    let mut b = batches();
+    let vertices = &mut b.vertices[slot(kind)];
+    let at = index as usize;
+    if vertices.len() < at + 4 {
+        vertices.resize(at + 4, EffectVertex::default());
+    }
+    vertices[at..at + 4].copy_from_slice(&quad_vertices(quad));
+}
+
+/// `f` on the batch's first `count` vertices (fewer when it holds fewer), the batches unlocked meanwhile.
+pub fn with_vertices<R>(kind: EffectBatchKind, count: u32, f: impl FnOnce(&[EffectVertex]) -> R) -> R {
+    let vertices = std::mem::take(&mut batches().vertices[slot(kind)]);
+    let result = f(&vertices[..(count as usize).min(vertices.len())]);
+    batches().vertices[slot(kind)] = vertices;
+    result
+}
+
+/// The batches' vertices freed (the original deleted its arrays with the graphics).
+pub fn release_vertices() {
+    batches().vertices = [Vec::new(), Vec::new()];
 }
 
 /// `BeginEffectBatches` (0x102724): both batches empty with `texture`, referenced once for each.
@@ -361,5 +421,39 @@ mod tests {
         assert_eq!(get(EE_GFX_BATCH_GROUND), Batch { texture: 0, alpha_ref: 0.25, count: 8 });
         assert_eq!(x.calls, ["batch quad 1 0", "batch quad 1 4"]);
         flush_all(&mut x);
+    }
+
+    /// The game's batches keep their quads' vertices as the GE coloured vertex array packed them, and hand a flush
+    /// its first `count`.
+    #[test]
+    fn stored_quads_pack_as_the_coloured_vertex_array_did() {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let quad = EeGfxEffectQuad {
+            color: EeGfxColor { red: 1.0, green: 0.5, blue: 0.25 },
+            points: std::array::from_fn(|i| Ge3DPoint { x: i as f32, y: 1.0, z: 2.0 }),
+            coords: std::array::from_fn(|i| EeGfxTexCoord { u: i as f32 * 0.5, v: 1.0 }),
+            opacities: [1.0, 0.5, 0.0, 0.25],
+            ..EeGfxEffectQuad::default()
+        };
+        let mut array = crate::geval::vertarr::StdColorVertexArray::new(4);
+        for i in 0..4 {
+            let c = [quad.color.red, quad.color.green, quad.color.blue];
+            let p = [quad.points[i].x, quad.points[i].y, quad.points[i].z];
+            let uv = [quad.coords[i].u, quad.coords[i].v];
+            array.set_vertex(c, p, [0.0; 3], uv, quad.opacities[i], i as u32);
+        }
+        let ours = quad_vertices(&quad);
+        for (v, a) in ours.iter().zip(array.vertices()) {
+            assert_eq!((v.position, v.color, v.uv), ([a.x, a.y, a.z], a.color, [a.tu, a.tv]));
+        }
+        assert_eq!(ours[1].color, 0x80ff_8040, "a corner's opacity is its alpha byte (0.5 * 255 rounds to even)");
+        let ground = EffectBatchKind::GroundBlended;
+        store_quad(ground, &quad, 0);
+        store_quad(ground, &quad, 4);
+        assert_eq!(with_vertices(ground, 4, |v| v.to_vec()), ours);
+        assert_eq!(with_vertices(ground, 99, |v| v.len()), 8);
+        assert_eq!(with_vertices(EffectBatchKind::CameraAdditive, 4, |v| v.len()), 0);
+        release_vertices();
+        assert_eq!(with_vertices(ground, 4, |v| v.len()), 0);
     }
 }

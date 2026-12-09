@@ -60,15 +60,18 @@ pub struct Recs {
 
 macro_rules! get {
     ($p:expr, $f:ident) => {
-        crate::world::view::Record::from_ptr($p).get().$f
+        // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
+        unsafe { crate::world::view::Record::from_ptr($p) }.get().$f
     };
 }
 fn mut_rec<'a, T>(r: crate::world::view::Record<'_, T>) -> &'a mut T {
-    crate::world::unit_arrays::mut_at(r.ptr() as usize)
+    // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+    unsafe { crate::world::unit_arrays::mut_at(r.ptr() as usize) }
 }
 macro_rules! set {
     ($p:expr, $f:ident, $v:expr) => {{
-        mut_rec(crate::world::view::Record::from_ptr($p)).$f = $v;
+        // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
+        mut_rec(unsafe { crate::world::view::Record::from_ptr($p) }).$f = $v;
     }};
 }
 macro_rules! read {
@@ -324,7 +327,9 @@ mod tests {
                 }
                 EE_UNITS_MAP_SAVE_CREATE => {
                     // Create: the size is width + height
-                    let rts = crate::world::unit_arrays::mut_at::<EeUnitsRtsMapFields>(self.rts.unwrap() as usize);
+                    // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+                    let rts =
+                        unsafe { crate::world::unit_arrays::mut_at::<EeUnitsRtsMapFields>(self.rts.unwrap() as usize) };
                     rts.mSize = rts.mL195614 + rts.mL195610;
                     self.log.push((op, 0, 0));
                     0

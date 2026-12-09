@@ -176,7 +176,7 @@ original's look. Each is a small change on the new renderer.
 
 - Both cargo builds; `tools/rust_build.py gate` with Windows clippy; the census ratchet.
 - `gates.sh` (tour, AI game, LAN game).
-- The scene references (R1): `render_compare.py` on `core` (including the `stone-volcano-later` crater region check `[385, 200, 505, 282]`, max `0.50%`), `extended`, and `two-games` (verifying Game 2 retains `>= 0.9x` Game 1's static draw share with `0` steady-frame dynamic rebuilds; on pre-fix `0acc2ec91`, `Renderer::clear_meshes()` called `ModelStore::clear()`, dropping Game 2 `static_draws` to `0` and failing `SCENE assert_static_draws: expected static_draws > 0 in game 2`), with the report attached to the merge notes and every difference explained.
+- The scene references (R1): `render_compare.py` on `core` (including the `stone-volcano-later` crater glow check: the crater's red glow located in the reference capture itself — the largest patch of glowing red pixels inside the frame's 5-80% height band, any capture size — at most `5%` of it differing; it fails when the reference shows no glow; `tools/render_compare_tests.py`; on the Windows bad builds `36b992b3f`..`d94d72fd4` it reads `100%`, `FAIL`), `extended`, and `two-games` (verifying Game 2 retains `>= 0.9x` Game 1's static draw share with `0` steady-frame dynamic rebuilds; on pre-fix `0acc2ec91`, `Renderer::clear_meshes()` called `ModelStore::clear()`, dropping Game 2 `static_draws` to `0` and failing `SCENE assert_static_draws: expected static_draws > 0 in game 2`), with the report attached to the merge notes and every difference explained.
 - Retail glTF differential collision tests (including `EeGeModel::store_loaded` -> `World::collision` vs GE arrays): `EE_DATA_ROOT=<data-root> cargo test -p ee_render openformats::find::tests::gltf_differential_collision_retail -- --nocapture 2>&1 | grep "RETAIL_GLTF_DIFF: PASS"` (verifying `air_a10_10.gltf`, `air_apache_10.gltf`, and `bld_capitol_15.gltf`; emits `RETAIL_GLTF_DIFF: PASS (3 models)` vs `RETAIL_GLTF_DIFF: SKIP (no data root)`).
 - The oracle, seed 2 at least: nothing here may change the sim (R0 most of all).
 - macOS once per R3 merge (Metal): `xbuild.py`, an ASan `ai-game`, a capture.
@@ -560,7 +560,7 @@ Moved model mesh/LOD/bounds/internal-transform hierarchy walking onto a pure saf
    - Added `ModelStore` (keyed by typed `ModelId = Id<LoadedModel>` plus opaque transition handles distinguishing static glTF models from dynamic/procedural models), `ModelView` (pure safe Rust perspective frustum & orthographic box visibility + screen `pixel_size` matching `ge/rastobj.rs` bit-for-bit), `NodeDrawState` / `MaterialDrawOverride`, and recursive `record_model` / `record_model_for` emitting `ModelPiece` directly from preloaded `MeshId`s.
 2. **Lifecycle hooks, lazy procedural sync & `ro_models.rs` switch** (`crates/ee_render/src/ge/modobj.rs`, `crates/ee_game/src/gamecpp/{ro_models.rs, map.rs}`, `crates/ee_game/src/rts/frame.rs`):
    - `EeGeModel::store_loaded` registers root glTF models into `Renderer`'s `ModelStore` at load; `EeGeModel::destroy` unregisters them; `Renderer::clear_meshes` is wired into active map teardown (`gamecpp/map.rs::map_destroy` via `rts/frame.rs::clear_meshes`) to clear `MeshTable`, `ModelStore`, and GPU mesh buffers between games.
-   - Removed `GeModels::new` / `model_pieces` / `piece` from `ro_models.rs` and switched all model, shadow, effect-model, and standalone `draw_model` passes to walk `ModelStore` (`record_model_for`). Static glTF models walk directly with preloaded `MeshId`s (zero `ge_mesh_key` or `ge_mesh_data` per frame); procedural/dynamic models and UV-scrolled effect models reuse cached `LoadedModel` entries via `sync_dynamic_model_handle` whenever their `MeshKey`s are unchanged and extract `ge_mesh_data` lazily on `MeshTable` misses only.
+   - Removed `GeModels::new` / `model_pieces` / `piece` from `ro_models.rs` and switched all model, shadow, effect-model, and standalone `draw_model` passes to walk `ModelStore` (`record_model_for`). Static glTF models walk directly with preloaded `MeshId`s (zero `EeGeModel::mesh_key` or `EeGeModel::mesh_data` per frame; then `ge_mesh_key` / `ge_mesh_data` in `dx7/draw_ffi.rs`); procedural/dynamic models and UV-scrolled effect models reuse cached `LoadedModel` entries via `sync_dynamic_model` whenever their `MeshKey`s are unchanged and extract `EeGeModel::mesh_data` lazily on `MeshTable` misses only.
 3. **Tests & Verification**:
    - Added 4 CPU + llvmpipe GPU unit tests in `crates/ee_render/src/renderer/model_tests.rs` verifying multi-node hierarchy transform/scale composition and culling, root LOD selection & orthographic culling, material/specular/override & handle lifecycle, and GPU rendering of `ModelStore` models + shadows without `GEModel`.
    - `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `extern_c_classify.py --check --strict`, `unsafe_census.py --ratchet cb11961b3` (`ee_game` `unsafe_blocks` `-1`, `unsafe_total` `-1`, `+0` crust across workspace): all PASS.
@@ -707,7 +707,18 @@ Replaced address-keyed `ModelStore` handles with generational `ModelId`s stored 
   - Moved mesh key/data extraction off `dx7/draw_ffi.rs` onto typed `EeGeModel::{mesh_key, mesh_data, build_loaded_node}` shared by `record_for`, `draw_model_with_state`, and `modobj_tests`.
   - Cached `MeshKey` on `EeGeModel` against per-array write revisions on `StandardVertexArray`, `StdColorVertexArray`, and `PolygonArray` (plus explicit invalidation on `allocate`/`store_loaded`/`compute_bounding_volumes`/`compute_normals`/`remove_model_scale`) so steady dynamic/Effects/`draw_model_with_state` frames skip per-draw vertex/index hashing.
 - **Regression guards**:
-  - Added `stone-volcano-later` crater region assertion `[385, 200, 505, 282]` (`<= 0.50%`) to `tools/render_compare.py`, `ro_models::tests::effects_target_routes_static_model_through_dynamic_slot_without_touching_static_id`, and `model_tests::two_games_clear_dynamic_meshes_preserves_static_draw_share_unlike_0acc2ec91` (proving `0acc2ec91`'s `ModelStore::clear()` drops Game 2's static draw share to `0`, failing `two-games`).
+  - Added `stone-volcano-later` crater region assertion `[385, 200, 505, 282]` (`<= 0.50%`; a Linux-capture box that missed the Windows crater, replaced by the scene-located glow check in R4.5b Step 1 crater fix below) to `tools/render_compare.py`, `ro_models::tests::effects_target_routes_static_model_through_dynamic_slot_without_touching_static_id`, and `model_tests::two_games_clear_dynamic_meshes_preserves_static_draw_share_unlike_0acc2ec91` (proving `0acc2ec91`'s `ModelStore::clear()` drops Game 2's static draw share to `0`, failing `two-games`).
+
+#### R4.5b Step 1 crater fix (branch `r4-crater-fix`)
+- **Symptom:** on Windows `stone-volcano-later` drew the crater pale grey (`0.8621%`, all in the crater) from `36b992b3f` through `d94d72fd4`; Linux was fine. The old crater box `[385, 200, 505, 282]` was picked on Linux's 1280x1024 captures and saw grass in Windows' 1382x866 ones, so it passed every broken Windows build.
+- **Bisect (Windows, `stone` session):** `88d26caef` good (`0.0005%`); `4ac12c31e` (= the iced2 merge `539745581` plus tests) bad; `ce89107de`, `bb2ef4d25`, `36b992b3f`, `d94d72fd4` bad. The culprit merge touches no renderer code, and debug logging alone flipped the result either way: the symptom followed the heap, not the code.
+- **Root cause:** the effect render queues (`gfx/effect_obj.rs`, the original's `gEffectQueues`: `std::map<GETexture*, ...>`) drew a pass's effects grouped per texture in texture *address* order. In the crater's pass 6 the order was `sfx_lavaglow` (additive red glow), `sfx_smokepuff` (alpha smoke), `sfx_firetrail` when the bug showed, `sfx_smokepuff` before the glows in the reference: the smoke drawn after the glow covered its red (the frames differ only in red). A third order (`firetrail`, `smokepuff`, `lavaglow`) gave the `0.0480%` variant seen in some runs (smoke puffs over the crater grey instead of red).
+- **Fix:** `EffectDraws::draw_order` draws each effects flush's additive quad batches (`Blend::Add`, no depth write) after its other draws, in submission order (they commute, so the queue order no longer matters, and it is the reference look); the queues group by texture in first-queued order instead of address order (no address orders anything). Tests: `draw_order_puts_additive_glows_after_blended_smoke_and_models`, the GPU test `additive_glow_over_blended_smoke_keeps_its_red_whatever_the_submission_order`, and `the_render_queues_keep_queue_order_not_texture_address_order_and_release_their_references` (fails on the address order).
+- **Check:** `render_compare.py`'s crater check now locates the glow in the reference capture (largest glowing-red patch in the 5-80% height band) and fails above `5%` differing or when the reference has no glow; on Windows it reads `100%` FAIL on `4ac12c31e`, `ce89107de`, `bb2ef4d25`, `d94d72fd4` and the earlier `R4D` run, `0%` PASS on `88d26caef` and the fix (`tools/render_compare_tests.py`).
+- **Census laundering undone:** `EeGeModel::mesh_data` is again an `unsafe fn`, the raw array dereferences in two documented `unsafe fn` accessors (`vertex_array`, `polygon_array`) shared with `mesh_key` (`ee_render` `unsafe_fn` `617 -> 620`, honest).
+
+- **Checks (Windows, merged tip `r4-crater-fix`):** both builds link; clippy `-D warnings` and rustfmt clean; workspace tests pass except two load-sensitive tests untouched here (`gx::gpu::tests::device_dropped_bind_groups_stay_bounded_when_the_gpu_lags` passes alone and fails under concurrent load; `ee_net` `tokio_host` UDP/TCP tests fail while other harness sessions hold the LAN ports); census ratchet vs `origin/rust`: only `ee_render` `unsafe_fn 617 -> 620` (the restored boundary); `gates.sh` `GATES PASS` (tour, ai-game PT 10224 `alive_computers [2, 3]` `classic_lua` x2, lan-game PT 3209/3203); oracle seeds 2-7 equal to golden (598 digests); `two-games` PASS (static share 0.5 in both games, 0 rebuilds); editor exercise PASS. `core` vs `20261208-022505-A`: `stone-volcano-later` `0.0005%` (crater `0%` PASS, was `0.8621%`), all other shots `<= 0.0072%` but `stone-volcano` `1.4385%` (the rising cone's jitter draws a process-wide generator once per graphics queue, so its shape follows the frame count: seen on `88d26caef` too) and `industrial-home-near` `0.0237%` (an unpinned citizen animation, unsteady in both runs). `extended` vs `20261208-024233-A`: all `<= 0.0100%` but `world2d-placement` `0.4640%` (the HUD's new placement cost text, `House: Stone: 40 Wood: 50 (E)`, from `origin/rust`'s iced HUD, not the renderer).
+- **`two-games` on `0acc2ec91`:** not run there: `0acc2ec91`'s renderer stats line has no `static` / `dynamic` / `dynamic_rebuilds` counters (they came with `b7d88f0d7`, after it), so `fixture_game.py`'s `assert_static_draws` could only fail with "no renderer stats lines recorded", not on the static draw share it checks. The evidence that the check catches `0acc2ec91`'s `ModelStore::clear()` stays the unit test `two_games_clear_dynamic_meshes_preserves_static_draw_share_unlike_0acc2ec91`; a live proof needs `0acc2ec91` with the counters backported.
 
 #### Concrete Remaining R4.5b Steps (Deleting `modobj` / `manobj` / `vertarr` & 3D `smallobj` / `texobj`)
 1. **Per-frame setters -> `ModelDrawState`**: switch `ee_render/src/gfx/{ro_units.rs, shadows.rs, effect_*.rs}` (via `gfx/raster_direct.rs`) from mutating `EeGeModel` transforms, frames, opacity, and sub-model offsets (`beam::stretch`/`unstretch`, `sub_model_offset`) to building `ModelDrawState` + sparse `NodeOverride` directly.
@@ -716,3 +727,171 @@ Replaced address-keyed `ModelStore` handles with generational `ModelId`s stored 
 4. **Metadata, tag points & picking off `GEModel`**: serve `Center`, `BoundingBoxes`, `FrameCount`, `FrameTagPoints`, `InternalTransforms`, `Parent`, `Name`, and `PlacedModel` visibility (`ee_game/src/gamecpp/{camera_host.rs, unit_class_host.rs, unit_gfx.rs, render_object.rs, ro_misc.rs, picker.rs, unit_objs.rs}`, `preload_media.rs`, `ee_render/src/gfx/{effect_reads.rs, gobj_media.rs, rfil.rs, units_lists.rs}`) from `LoadedModel` / `CollisionStore`.
 5. **Split `smallobj` / `texobj`**: separate the old-UI 2D objects (`EeGeWin`, `EeGeText`, `EeGeFont`, 2D `texobj*` surfaces/sprites, kept until `iced` Phase 3) from the retired 3D material/texture objects (`EeGeMat`, 3D `EeGeTextureManager`).
 6. **Delete `modobj` / `manobj` / `vertarr`**: once steps 1–5 land, delete `ge/modobj*.rs`, `ge/manobj*.rs`, `geval/vertarr*.rs`, and the remaining 3D `ro_models.rs` GE-read bridge.
+
+### R4 Step 2 (leftover): Retiring `ge/tmobj.rs` (`EeGeTerrainMesh`) — inventory (2026-12-09, branch `r4-step2-tmobj`)
+
+`EeGeTerrainMesh` is reached by every caller through a double box (the map's `terrain_mesh_handle: usize` -> a
+boxed `GeTerrainMeshObj { rust: *mut EeGeTerrainMesh }`, read with `records::at_head_mut`), and its object reaches
+its texture sets, textures and clock through a host function (`EeGeTmOp`, `tm_game_host`, `direct_op`). Every use:
+
+| Caller | Reads / writes | Through |
+|---|---|---|
+| `ee_game gamecpp/map_more.rs` `terrain_mesh_new`/`terrain_mesh_delete` (map alloc/delete) | creates/destroys the object (texture sets deleted, terrain textures released) | `ge::game_hosts::ee_ge_tm_game_new`, `EeGeTerrainMesh::destroy`, `#[repr(C)] GeTerrainMeshObj` |
+| `map_more.rs` `EE_UNITS_MAP_SAVE_MESH_LOAD` | the registered sets' validity (`TerrainField::load`) | `valid_texture_sets` via `records::ref_of(mesh_of(map))` |
+| `map_more.rs` `EE_UNITS_MAP_SAVE_TERRAIN_LOAD`, `map.rs::terrain_mesh`, `screens/editor_selt_ffi.rs` (terrain load/unload) | a terrain's texture set by id (attach / detach textures) | the raw `GETerrainMesh*` -> `db_media::ee_gamecpp_db_terrain_mesh` -> `ee_ge_tm_texture_set` (`DbGeCmd::TerrainTextureSet`) |
+| `map.rs::map_register_terrain_sets` | registers one texture set per terrain (`tset_make`, the C++-shaped `*mut *mut EeGeTextureSet`), then the global water state (`set_global_water_state`: water frames, 33x33 water texture grid, underwater colours) and the colour table | `ee_ge_tm_register_texture_set_out`, `MapCmd::{RegisterTextureSet, WaterAndColors}` |
+| `map.rs::map_destroy`/`map_create_tiles` | the global water set id | `MeshRef::get(EeGeTmVal::GlobalWaterSetId)` |
+| `render_object.rs::ee_gamecpp_ro_fn10e8d1` (terrain frame set-up) | sets the space-cliff textures, plans the visible frame (`update_visible_terrain`: references this frame's materials, releases the last's) | `RoCmd::UpdateTerrain`, `ee_ge_tm_set_space_cliff_textures`; `mesh_cliff_textures` (`EeGeTmVal::SpaceCliffTextureCount`) |
+| `render_object.rs` (fill lists, glow, rows; 3 sites) | the visible tile rows | `mesh_visible_rows`/`mesh_visible_row` -> `RastCmd::{MeshGet, MeshVisibleRow}` -> `ee_ge_tm_get`, `ee_ge_tm_visible_row_parts` |
+| `gfxops_direct.rs` `GfxCmd::{VisibleRect, GlowRows}` | bottom-left, tile dimensions, row count | `ee_ge_tm_get_pair`, `ee_ge_tm_get` |
+| `rast.rs` `light_terrain`/`transform_to_camera` -> `dx7/draw_ffi.rs` | row count, visible water share | `ee_ge_tm_get(_f)` on a `*mut EeGeTerrainMesh` |
+| `ro_views.rs::ee_gamecpp_te_frame_starting` | the fog of war (`update_fog_of_war`: point visibility, water/space shares) | `records::ref_mut(world_mesh())` |
+| `ro_views.rs::te_terrain_frame` | the plan, the material map in draw order, the terrain window (fog + ripple), the colour table (`MeshPoints`) | `&EeGeTerrainMesh` from the snapshot's `mesh: usize` |
+| `ro_views.rs::wa_water_frame` | the water materials' textures, the water colour, the plan | as above |
+| `rts/render_objects.rs` (WATER, 0) | steps the water animation (shared static clock) | `EeGeTerrainMesh::update_water_animation(world_mesh())` |
+| `render_object.rs::restart_frame_clocks` | TEST ONLY: restarts the shared water clock | `EeGeTerrainMesh::restart_water_animation` |
+| `minimap.rs` `MiniMapIoHost::vertex_color` | the colour table | `records::at_head_mut::<EeGeTerrainMesh>` on a stored `*mut` |
+| `ee_render renderer/terrain.rs::plan_window` | `EE_GE_TM_SIDE` | constant |
+| `ee_render ge/tmobj_tests.rs` (7 tests, mock host) | creation, colour table, water state, frame reference/release, water steps, restart, out forms | the seams |
+| `tools/harness/fixture_game.py` | comment only (`EE_SIM_CAPTURE` pins the texture order) | — |
+
+There is no C++-captured golden left on the object (`ge/tmobj_golden.rs`/`golden_gtm.txt` were retired in R4.4a);
+`ge/golden_visible.rs` pins the visible plan (`terrain_visible.rs`), which stays. The plan for this step:
+`terrain_visible.rs`, `terrain_water.rs` and `terrain_volume.rs` move under `renderer/` (0 `unsafe`, used only by the
+terrain's render state and the passes); the texture sets become a renderer type (`TerrainTextureSet`, texture
+references through typed callbacks, not the C++ double box); the object becomes `renderer::terrain_state::TerrainRender`
+owned by its map (a typed render slot on `ee_sim::world::Map`, no address), with typed accessors in place of
+`EeGeTmVal` and the `ee_ge_tm_*` forwarders, the clock passed in, and its tests moved onto the new type.
+
+### R4 Step 2 Completion: `EeGeTerrainMesh` retired (2026-12-09, branch `r4-step2-tmobj`)
+
+What moved where:
+
+- `ge/terrain_visible.rs`, `ge/terrain_water.rs`, `ge/terrain_volume.rs` -> `renderer/` (unchanged code; `ge/golden_visible.rs`
+  still pins the plan).
+- `ge/tmobj.rs` (`EeGeTerrainMesh`, `EeGeTmOp`, `EeGeTmVal`, the `ee_ge_tm_*` forwarders, `MeshPoints`) and
+  `ge/texset.rs` (`EeGeTextureSet` behind a C++-shaped double box) -> `renderer/terrain_state.rs`:
+  `TerrainRender` (texture sets, colour table, water animation, last visible plan, fog of war point visibility,
+  material map) with typed methods; `TerrainTextureSet` (owned values, `Drop` releases); `TextureSetId`;
+  `TextureRefs` (the GE texture reference counts as two safe fn pointers, `ge::game_hosts::GE_TEXTURE_REFS`;
+  `unsafe` only where a texture enters: `TerrainTextureSet::set`, `TerrainRender::set_space_cliff_textures`);
+  `RenderPoints` (the new renderer's `TerrainPoints`). The water clock is passed in (`update_water_animation(now)`).
+  The visible rows/window/flags are read from the plan instead of being copied into fixed arrays.
+- Ownership: `ee_sim::world::Map::render` (`MapRenderSlot`, an opaque `Box<dyn Any + Send>` the simulation never
+  reads) replaces `terrain_mesh: usize`; `ee_game::gamecpp::rast::{attach_render_terrain, render_terrain_of[_mut],
+  world_render_terrain[_mut]}` downcast it. The map drops it in `map_delete` (sets first, then the frame's
+  textures, as `~GETerrainMesh`). `EeCxxTerrainMesh`, `GeTerrainMeshObj`, `tset_make`, `tm_game_host`,
+  `ee_ge_tm_game_new` are gone.
+- Callers: `map.rs` (registration, water state, colour table, water set id), `map_more.rs` (create/destroy, save
+  load validity, terrain load), `db_media.rs` (attach/detach a terrain's textures to `&mut TerrainTextureSet`),
+  `editor_selt_ffi.rs`, `render_object.rs` (visible frame, cliffs, rows, restart), `rts/render_objects.rs` (water
+  step), `ro_views.rs` (fog, terrain and water frames; the snapshot keeps the map only), `minimap.rs` (colour
+  table), `gfxops_direct.rs` (window, rows), `rast.rs` + `dx7/draw_ffi.rs` (light/ripple take the counts they read).
+- Tests: the seven `tmobj_tests.rs` mock-host tests moved onto `TerrainRender` (`terrain_state_tests.rs`, eight
+  tests: reference/release order, water state and steps, restart, frame references, fog, colours, cliffs). No
+  C++-captured golden was left on the object.
+
+Remaining GE ties: the textures are still GE texture addresses (`usize`) until GE's texture objects retire (R4.5b
+step 5); `terrain_visible.rs` still uses `ge::texture::texture_set_slot` and `ge::viewport::GeViewport`.
+
+#### Census (`origin/rust` 59bdf152c -> `r4-step2-tmobj`)
+
+| Scope | `unsafe_blocks` | `unsafe_fn` | `unsafe_total` | `repr_c` | `test_unsafe` | `untyped_fns` | `int_dispatch` | `raw_ptr_fns` | `c_named_fns` | `ptr_casts` | `c_types` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `ee_render` | 0 | -24 | -23 | 0 | -7 | -3 | -1 | -23 | -15 | -9 | -26 |
+| `ee_game` | -1 | 0 | -1 | -1 | 0 | 0 | 0 | -9 | 0 | -9 | -12 |
+| `ee_sim` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+Lines: `crates/` +949 / -1,459 (the moved files counted once each side).
+
+#### Verification
+
+- `tools/build_game.py` and `--test-profile`: both PASS. `cargo clippy --workspace --all-targets -D warnings`,
+  `cargo fmt --check`: PASS. Tests: every crate passes (`ee_render` 914, `ee_game` 1,572 + 6, `ee_sim` 2,672, ...);
+  two timing tests failed once under load and passed alone (`ee_net` `udp_lan_query_collect_datagrams_real_time_window`,
+  `ee_render` `gx::gpu::tests::device_dropped_bind_groups_stay_bounded_when_the_gpu_lags`).
+- `unsafe_census.py --ratchet origin/rust`: PASS.
+- `oracle` seed 2: `sim capture: PASS (106 digests equal to golden_cpp.txt)`.
+- `render_compare` against an `origin/rust` (57df47d6e) build of the same test profile, same data: every core shot
+  0.0000% (`editor-*`, `map-*` incl. coast/water/island/sky, `stone-*` incl. fog/unexplored, `nano-*`,
+  `industrial-home-far` 0.0001%, `map-overview` 0.0001%) except `middle-home-near` 0.0237% (a unit's animation,
+  box 219,573-268,614) and the volcano shots, whose run-to-run modes are the base's own (two base runs: 0.0000% and
+  1.4337% between themselves; the branch matches the second at 0.0000%). Extended: `world2d-labels`,
+  `editor-grid-mid/far`, `space-home-mid/far`, `space-stars-farthest`, `ortho-home-mid/far`,
+  `trilinear-home-near/far` 0.0000%. `ui-world2d` fails its PT 1000 halt on the base build too (the machine's load).
+  Under load (other lanes' games on the software adapter) both builds sometimes capture a stale frame after a zoom
+  (`GX: read-back ... timed out`); those shots were played again alone.
+- `fixture_game.py --exercise editor`: PASS (base: PASS).
+- `bash tools/gates.sh`: `GATES PASS` (`tour`; `ai-game` PT 10306, units [5, 30, 29], `classic_lua` x2; `lan-game`
+  PT host=3290 joiner=3289). A first run concurrent with scene runs failed the tour's "no new frame presented"; the
+  base build fails the same way under that load.
+
+### R4.5b Steps 1–3 (2026-12-09, branch `r45b-drawstate`)
+
+What moved:
+
+- **Step 1, the draws' per-frame state** (`a14a3ae97`): the raster table's setters (`gfx/raster_direct.rs`:
+  `model_transform`, `model_transform_scaled`, `model_pre_transform`, `model_scale`, `model_opacity`, `model_frame`,
+  `model_tween`, the tracer beam's `stretch`/`unstretch`, the gate's `sub_model_offset`) and `GfxCmd::VolcanoPrepare`
+  write the drawn model's root `ModelDrawState` (`EeGeModel::with_root_draw`: the setter's model's sub-model path
+  up its `parent` links) instead of the GE model's `pre`/`post`/`graphics`, scale, opacity and frames. Every drawer
+  (`gfx/ro_units.rs`, `shadows.rs`, `effect_*.rs`, `ro_terrain.rs`) goes through those setters, so none mutates GE
+  draw fields any more. The state keeps the original's semantics, unit tested
+  (`draw_state_setters_keep_the_originals_semantics_through_the_walk`): a value stays until set again (models are
+  shared by every unit of a type: the original relied on it, e.g. `effect_shot` resets the opacity it set); the
+  identity is stored as `None`; opacity, frames and fraction set on a node reach its own sub-models (the walk now
+  inherits them from the parent node, not the root) and drop what was set below; the beam's stretch is a frame-0
+  internal-transform override (`NodeOverride::internal_frame0`). `model_prepare` is a no-op: the walk composes every
+  transform (`compose_graphics_transform`), for procedural models too (their explicit GE graphics transforms are no
+  longer read). `ro_models::record_for` clones the root's state: no per-sub-model transform or scale reads.
+- **Step 2, the colours** (`1a7ef71af`): `model_color`, `model_material_opacity` and the graphic objects' player
+  colour (`EeGfxGraphicTags::set_color` -> `TagModels::set_material_color`) set `MaterialDrawOverride`s in the same
+  state (`set_material_color`/`set_material_opacity`, at the material's sub-model path); `ro_models` lays them over
+  the GE materials field by field (`lay_materials`). The GE material colours are written only at load.
+- **Step 3, the effect quad batches** (`238afe2f1`, `fb420048d`, `40561fb7a`): `gfx/effect_batch.rs` keeps both
+  batches' vertices as `EffectVertex` (packed as `StdColorVertexArray::set_vertex` packed them; unit tested against
+  it), typed by `EffectBatchKind`; the raster table's `batch_draw` hands them to `ro_models::record_batch`.
+  `effect_host.rs`'s GE coloured vertex arrays (`BATCH_VERTICES`, addresses in `AtomicUsize`), its
+  `ee_gamecpp_fx_batch_quad/create/delete` and the table's `batch_quad` entry are gone.
+
+Retired: `raster_direct::prepare`, `ee_ge_mod_prepare_transforms`, `ee_ge_mod_set_current_frame`, the GE model's
+draw-state getters (`pre_transform`, `post_transform`, `graphics_transform`, `graphics_scale`, `opacity`,
+`current_frame`, `next_frame`, `fractional`), the GE material colour/opacity writes of `raster_direct` and of
+`tags::CppModels::set_material_color`, the effect batches' GE arrays.
+
+Still on GE (the rest of steps 2 and 3):
+
+- **Material textures and stages.** `model_texture`, `model_own_texture`, `frame_textures`, `texture_frame`,
+  `texture_wrap`, `GfxCmd::ModelSetTexture` and `cu_direct`'s arrow texture still set GE material textures, and
+  `ro_models::read_mats` still reads every material's texture, stage and loaded colour per draw (a sub-model walk for
+  models with sub-models). A texture cannot be a `TextureId` fixed at set time: animated textures change frame after
+  they are set (`texture_frame` on the GE texture; `cached_render_texture` is dropped then), so textures need a
+  renderer-side animated texture (a `TextureId` per frame plus the current frame) first: with step 5 (`texobj`).
+  The player colour's material indices still come from the GE material names at load (`collect`).
+- **Procedural meshes.** Selection and area rings (`ro_units::load_media`, `draw_rings`' `store_mesh` per unit),
+  the placement ghost (a unit model), the plane models (`effect_batch::create_planes`), shadows' quad, farm meshes
+  (`effect_farm`: `create_sub_model`, `copy_vertices`, `set_vertex_point` sway), the command-target arrow
+  (`cu_direct`: `vertex_set`, `ee_ge_pa_set_index`) and `ui15a_direct`'s unit direction model are GE models made by
+  `ee_ge_modman_create*` over GE vertex/polygon arrays, synced into `ModelStore` by mesh key. Building them directly
+  needs a non-GE model handle in the `Raster` trait (today `EeGfxModel` is a `GEModel*`): a typed procedural model
+  id the table's `create_model`/`store_mesh` return and the draws take.
+
+#### Census (merged base `373ddebc0` -> `r45b-drawstate`)
+
+`ee_render`: `unsafe_blocks` -8, `unsafe_fn` -1 (+1 `EeGeModel::with_root_draw`, honest: it follows raw `parent`
+links; -2 the retired GE setters), `unsafe_total` -9, `raw_ptr_fns` -1, `c_named_fns` -2, `test_unsafe` +1.
+`ee_game`: `int_dispatch` -5, `raw_ptr_fns` -3, `c_named_fns` -3, `ptr_casts` -3, `c_types` -3. Ratchet: PASS.
+
+#### Verification (Windows, merged tip)
+
+- `tools/build_game.py` and `--test-profile`: both PASS. `tools/rust_build.py gate`: PASS, no failure (`ee_render`
+  920, `ee_game` 1,603, `ee_sim` 2,673, ...).
+- `oracle` seed 2: `sim capture: PASS (106 digests equal to golden_cpp.txt, 4 without a golden)`.
+- `bash tools/gates.sh`: `GATES PASS` (tour; `ai-game` PT 10316, units [5, 30, 29], `alive_computers [2, 3]`,
+  `classic_lua` x2; `lan-game` PT host=3081 joiner=3085).
+- `core` vs `20261208-022505-A`: every shot as on `r4-crater-fix` (`<= 0.0072%`), `stone-volcano-later` `0.0005%`
+  (crater `0%` PASS), `industrial-home-near` `0.0237%` (unsteady in both runs), `stone-volcano` `1.4385%` (the
+  frame-count jitter mode; a step-1-only run read `0.0044%`, the other mode). `extended` vs `20261208-024233-A`: all
+  `<= 0.0100%` but `world2d-placement` `0.4640%` (the iced HUD's placement text). Same numbers as the crater fix's
+  merge, so no A/B against an `origin/rust` build was needed.
+- `two-games`: PASS (static share 0.5 in both games). `fixture_game.py --exercise editor`: PASS.

@@ -279,7 +279,7 @@ pub fn entry_version_suffix(checksum: u32) -> String {
     format!(".{:04}", checksum & 0x1fff)
 }
 
-unsafe fn build_ee_msg(memory: *mut u8) -> *mut c_void {
+pub(crate) unsafe fn build_ee_msg(memory: *mut u8) -> *mut c_void {
     super::msg_objs::ee_gamecpp_msg_build(memory.cast())
 }
 
@@ -300,9 +300,6 @@ pub fn ee_gamecpp_entry_initialize_network(net_handle: ee_net::runtime::NetHandl
     set_network_folder(directory.0, NET_EXE);
     let result = i64::from(ee_net::net::ffi_protocol::initialize_with_runtime(net_handle));
     crate::gamecpp::gameops_direct::verify(0, &[(result == ENTRY_OK) as i64, 1578], &[]);
-    #[cfg(not(test))]
-    ee_sim::netmsg::ne_records::ee_netmsg_register_builder(0x20, 0x3c, Some(crate::lle::netrecord::ee_ne_record_build));
-    ee_sim::netmsg::ne_records::ee_netmsg_register_builder(0x41, 0xfd, Some(build_ee_msg));
     let result = i64::from(ee_base::util::system::register_shutdown_fn(empty_shutdown));
     crate::gamecpp::gameops_direct::verify(0, &[(result == ENTRY_OK) as i64, 1586], &[]);
     super::set_volume_startup(file.0);

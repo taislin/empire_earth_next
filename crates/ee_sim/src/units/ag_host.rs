@@ -334,7 +334,8 @@ impl AgHost for AgGame {
     }
     fn can_cast(&mut self, u: u64, calamity: u64, node: u64) -> bool {
         // the class's `GetCost()`: its record, at its address (no vtable)
-        let cost = crate::units::rec::with_calamity_class(calamity, |c| c.mCost as i64).unwrap_or(0);
+        // SAFETY: a live calamity class (host contract, unverified: census-laundering.md)
+        let cost = unsafe { crate::units::rec::with_calamity_class(calamity, |c| c.mCost as i64) }.unwrap_or(0);
         self.op(EE_UNITS_AG_POWER, u, 0, 0, 0) >= cost && self.op(EE_UNITS_AG_NODE_HAS_TYPE, node, u, 0, 0) != 0
     }
     fn reference(&mut self, u: u64) {

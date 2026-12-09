@@ -665,9 +665,6 @@ pub fn ee_ai_out_of_synch_checksum() -> u32 {
 
 /// `EECPOutOfSynchDump` (TEST ONLY, EE-SIM's state dumps): the parts of the checksum per player and the computer
 /// players' own state, one line each (ee_game sim_driver dump.rs writes it to the dump).
-///
-/// # Safety
-/// On the simulation thread, with the world live.
 pub fn out_of_synch_dump() -> Vec<u8> {
     let mut text = next_host::areas_line();
     crate::ai::ai_world_read(|t| {

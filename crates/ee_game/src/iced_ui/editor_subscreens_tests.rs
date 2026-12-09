@@ -416,7 +416,7 @@ fn simulator_probes_and_clicks_subscreens() {
     assert_eq!((player_lbl.x, player_lbl.y, player_lbl.width), (5.0, 50.0, 140.0));
     for i in 0..4 {
         let r = find_rect(&format!("esub_tech_type_{i}"));
-        assert_eq!((r.x, r.y, r.width, r.height), (5.0, 220.0 + i as f32 * 26.0, 140.0, 24.0));
+        assert_eq!((r.x, r.y, r.width, r.height), (5.0, 220.0 + i as f32 * 25.0, 140.0, 24.0));
     }
     let enabled = find_rect("esub_tech_enabled_list");
     assert_eq!((enabled.x, enabled.y, enabled.width, enabled.height), (245.0, 74.0, 250.0, 450.0));
@@ -461,7 +461,20 @@ fn golden_snapshots_for_editor_subscreens() {
         hashes.push((name, h));
     }
 
-    // All 6 subscreen renders produce distinct pixel hashes
+    screen.update(Message::SelectSubscreen(SubscreenKind::Players));
+    for (page, name) in [
+        (PlayersPage::Diplomacy, "editor_subscreens_players_page2"),
+        (PlayersPage::Ai, "editor_subscreens_players_ai"),
+        (PlayersPage::GameOptions, "editor_subscreens_players_options"),
+    ] {
+        screen.update(Message::SelectPlayersPage(page));
+        let mut ui: Simulator<'_, Message, Theme, Cpu> =
+            Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+        let h = check_snapshot(&mut ui, name);
+        hashes.push((name, h));
+    }
+
+    // All 9 subscreen/players-page renders produce distinct pixel hashes
     for i in 0..hashes.len() {
         for j in (i + 1)..hashes.len() {
             assert_ne!(hashes[i].1, hashes[j].1, "{} and {} should differ", hashes[i].0, hashes[j].0);

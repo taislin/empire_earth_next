@@ -169,9 +169,9 @@ fn handle_message(p: P, message: u32, parameter1: usize, parameter2: usize) {
                     crate::tech_tree::objects::player_tree(player),
                     parameter2 as isize as i32,
                 );
-                if node != 0 {
+                if let Some(node) = node {
                     crate::tech_tree::objects::ee_gamecpp_tech_obj_media(
-                        node as *mut std::ffi::c_void,
+                        node,
                         player as *mut std::ffi::c_void,
                         message == MESSAGE_LOAD_TECHNOLOGY,
                     );

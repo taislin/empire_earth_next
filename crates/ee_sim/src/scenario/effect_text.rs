@@ -104,7 +104,9 @@ pub fn compose(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: [i64; 6]) 
     };
     // the context effect's numbers, read at once
     let effect = |w: &mut dyn FnMut(u32, &[i64]) -> i64| -> EeScenarioEffectFields {
-        *crate::scenario::elements::of_handle::<EeScenarioEffectFields>(w(EE_SCENARIO_WY_EFFECT_FIELDS, &[]) as usize)
+        let id = crate::ids::ScenarioElementId::from_raw(w(EE_SCENARIO_WY_EFFECT_FIELDS, &[]) as u64)
+            .expect("live effect id");
+        crate::scenario::store::with_effect(id, |e| e.mFields).expect("live effect")
     };
     Some(match op {
         EE_SCENARIO_WORLD_FLARE => {
@@ -198,11 +200,9 @@ pub fn compose(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: [i64; 6]) 
         EE_SCENARIO_WORLD_ADD_PENDING_PLAYER => {
             let copy = w(EE_SCENARIO_WK_EFFECT_NEW, &[]);
             w(EE_SCENARIO_RX_EFFECT_COPY, &[copy]);
-            let f = crate::scenario::elements::of_handle::<EeScenarioEffectFields>(w(
-                EE_SCENARIO_WK_EFFECT_FIELDS,
-                &[copy],
-            ) as usize);
-            f.mPlayer = a[0] as u32;
+            let eid = crate::ids::ScenarioElementId::from_raw(w(EE_SCENARIO_WK_EFFECT_FIELDS, &[copy]) as u64)
+                .expect("live effect id");
+            crate::scenario::store::with_effect_mut(eid, |ef| ef.mFields.mPlayer = a[0] as u32);
             w(EE_SCENARIO_WK_EFFECT_ADD, &[copy]);
             w(EE_SCENARIO_WK_EFFECT_FREE, &[copy]);
             0

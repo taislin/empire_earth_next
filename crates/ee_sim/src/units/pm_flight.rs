@@ -61,13 +61,17 @@ pub trait FlightHost {
     fn capture(&mut self, tag: u32, input: &[u8], output: &[u8]);
 }
 
-/// A record's bytes (the records have C layout with every field 4 bytes: no padding).
-fn bytes<T: Copy>(v: &T) -> &[u8] {
-    crate::combat::captured::bytes_of(v)
-}
-
-fn capture<H: FlightHost + ?Sized, I: Copy, O: Copy>(h: &mut H, tag: u32, input: &I, output: &O) {
-    h.capture(tag, bytes(input), bytes(output));
+fn capture<
+    H: FlightHost + ?Sized,
+    I: crate::combat::captured::CaptureBytes,
+    O: crate::combat::captured::CaptureBytes,
+>(
+    h: &mut H,
+    tag: u32,
+    input: &I,
+    output: &O,
+) {
+    h.capture(tag, &crate::combat::captured::bytes_of(input), &crate::combat::captured::bytes_of(output));
 }
 
 fn position(m: &[f32; 16]) -> [f32; 3] {

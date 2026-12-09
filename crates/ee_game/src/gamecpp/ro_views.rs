@@ -12,7 +12,6 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use ee_base::math::types::{GeRectangle, GeTransformation};
 use ee_base::math::um::floor;
-use ee_render::ge::tmobj::EeGeTerrainMesh;
 use ee_render::geval::viewport::GeViewport;
 use ee_render::gfx::effect_obj::{ee_gfx_effect_storm_move, EeGfxEffectHead};
 use ee_render::gfx::effect_state::EeGfxEffectRecord;
@@ -25,13 +24,14 @@ use ee_render::gfx::ro_terrain::{
     EeGfxTerrainFrame, EeGfxTerrainMedia, EeGfxTerrainScene,
 };
 use ee_render::gfx::shadows::{ee_gfx_ground_shadows_render, EeGfxShadow, EeGfxShadowScene, EeGfxUnitShadow};
+use ee_render::renderer::terrain_state::TerrainRender;
 use ee_sim::terrain::TerrainField;
 use ee_sim::world::map_fields::EeMapColoredRectangle;
 
 use super::globals;
 use super::rast::{
-    frame_viewport, mesh_of, rast, view_rectangle, world_mesh, world_terrain, BLEND_INV_SRC_ALPHA, BLEND_SRC_ALPHA,
-    COMPARE_LESS_EQUAL, CULL_NONE, Z_BUFFER_DISABLED, Z_BUFFER_TEST_ONLY,
+    frame_viewport, rast, view_rectangle, world_render_terrain_mut, world_terrain, BLEND_INV_SRC_ALPHA,
+    BLEND_SRC_ALPHA, COMPARE_LESS_EQUAL, CULL_NONE, Z_BUFFER_DISABLED, Z_BUFFER_TEST_ONLY,
 };
 use super::render_object::ee_gamecpp_ro_lighting;
 use super::ro_units::{lists_view, raster, RU_UNIT_PANEL_ACTIVE};
@@ -163,33 +163,34 @@ pub fn ee_gamecpp_wa_render_scene() {
     r.set_culling(CULL_NONE);
     ee_gamecpp_ro_lighting(EeGfxLighting::Off as u32);
     ee_gamecpp_ro_lighting(EeGfxLighting::SceneFog as u32);
-    let mesh = snapshot().mesh();
-    draw_water(mesh);
+    let render = snapshot().render();
+    if let Some(render) = render {
+        draw_water(render);
+    }
     draw_effect_queue(6);
     r.set_alpha_ref(alpha_ref);
 }
 
 /// Draws the water through the wgpu terrain pass, from the frame's terrain.
 #[cfg(not(test))]
-fn draw_water(mesh: *const EeGeTerrainMesh) {
-    // SAFETY: the snapshot's mesh, live through the graphics thread's frame
-    wa_water_frame(unsafe { &*mesh });
+fn draw_water(render: &TerrainRender) {
+    wa_water_frame(render);
     crate::rts::frame::run_pass(ee_render::renderer::Pass::Water);
 }
 #[cfg(test)]
-fn draw_water(_: *const EeGeTerrainMesh) {}
+fn draw_water(_: &TerrainRender) {}
 
 /// The new renderer's water this frame (docs/progress/renderer-simplification-plan.md R3.3), at
 /// the water's scene (after the water's frame start stepped its animation): the plan's water polygons over the
 /// frame's terrain window, each water material's texture (its animation frame), the water's lit colour.
 #[cfg(not(test))]
-fn wa_water_frame(mesh: &EeGeTerrainMesh) {
+fn wa_water_frame(mesh: &TerrainRender) {
     use ee_render::renderer::water::{water_color, water_draw};
     let wanted = ee_render::gx::ffi::with_renderer(|r| r.frame_mut().is_some_and(|f| f.terrain.is_some()));
     if !wanted {
         return;
     }
-    let named: Vec<_> = mesh.water_textures().into_iter().map(te_texture_named).collect();
+    let named: Vec<_> = mesh.water_textures().iter().copied().map(te_texture_named).collect();
     ee_render::gx::ffi::with_renderer(|r| {
         let textures: Vec<_> = named
             .iter()
@@ -313,7 +314,7 @@ pub fn ee_gamecpp_te_frame_starting(ro: *mut c_void) {
         super::render_object::ee_gamecpp_ro_fn10e8d1(ro);
         let all_seen =
             super::records::ref_of(crate::gamecpp::records::pl_rts(current)).mSeesAll || globals::get!(gFreeCamera);
-        let mesh = super::records::ref_mut(world_mesh().cast_mut());
+        let mesh = world_render_terrain_mut();
         mesh.update_fog_of_war(world_terrain(), all_seen);
         let runs = super::map_more::map_ref(super::map::world_map())
             .tile_runs
@@ -370,8 +371,7 @@ fn te_sky_meshes(frame: &EeGfxTerrainFrame) {
 /// window's fog of war and ripple, the visible plan's polygons material by
 /// material with their textures.
 #[cfg(not(test))]
-fn te_terrain_frame(frame: &EeGfxTerrainFrame, mesh: &EeGeTerrainMesh) {
-    use ee_render::ge::tmobj::MeshPoints;
+fn te_terrain_frame(frame: &EeGfxTerrainFrame, mesh: &TerrainRender) {
     use ee_render::renderer::terrain::{
         corners_by_material, grid_corners, grid_line_corners, highlight_corners, material_order, plan_polygons,
         plan_window, LineDraw, TerrainDraw, TerrainPoints, TerrainSampler,
@@ -401,15 +401,14 @@ fn te_terrain_frame(frame: &EeGfxTerrainFrame, mesh: &EeGeTerrainMesh) {
     );
     ee_render::gx::ffi::with_renderer(|r| {
         let (ripple, time) = r.terrain_ripple();
-        let points = MeshPoints::new(mesh, terrain);
+        let points = mesh.points(terrain);
         let size = points.size();
         let plan = mesh.plan();
         let mut draw = TerrainDraw { points: size, sampler, ..TerrainDraw::default() };
         match plan_window(plan, size) {
             None => draw.empty_view = true,
             Some(window) => {
-                let cliff_count =
-                    if terrain.is_space_map() { super::rast::mesh_cliff_textures(mesh) as u32 } else { 0 };
+                let cliff_count = if terrain.is_space_map() { mesh.space_cliff_texture_count() as u32 } else { 0 };
                 let resolved: Vec<_> = map
                     .iter()
                     .map(|(named, index)| {
@@ -660,9 +659,6 @@ pub(crate) struct Snapshot {
     pub(crate) camera_pitch: f32,
     /// `EEWorld::mInCinematic`: no rings, bars or labels
     pub(crate) in_cinematic: bool,
-    /// the terrain mesh's Rust object (`gWorld.mMap`'s; 0 outside a game): drawn, not copied (its render buffers are
-    /// the graphics thread's own)
-    mesh: usize,
     /// the map (`gWorld.mMap`; 0 outside a game) whose terrain the frame draws: read in place, not copied (the
     /// heights and the tiles' viewer counts as the physics tick leaves them; r5a3's open item)
     map: usize,
@@ -677,8 +673,10 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
-    fn mesh(&self) -> *const EeGeTerrainMesh {
-        self.mesh as *const EeGeTerrainMesh
+    /// The frame's map's terrain render state (None outside a game): drawn in place, not copied (its frame is the
+    /// graphics thread's own).
+    fn render(&self) -> Option<&'static TerrainRender> {
+        (self.map != 0).then(|| super::rast::render_terrain_of(self.map))
     }
 
     /// The frame's map's terrain.
@@ -710,13 +708,11 @@ pub fn ee_gamecpp_sn_take() {
     let pitch = super::records::g_rts().mCameraPitch;
     let cinematic = super::records::g_fields().mInCinematic;
     let map = super::map::world_map();
-    let mesh = if map != 0 { mesh_of(map) } else { std::ptr::null() };
     let mut s = snapshot();
     s.camera = camera;
     s.camera_yaw = yaw;
     s.camera_pitch = pitch;
     s.in_cinematic = cinematic;
-    s.mesh = mesh as usize;
     s.map = map;
     s.space_map = map != 0 && super::rast::terrain_of(map).is_space_map();
 }

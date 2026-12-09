@@ -143,13 +143,6 @@ unsafe fn noop_man_host(
     0
 }
 
-unsafe fn tset_dereference(texture: *mut c_void) {
-    #[cfg(not(test))]
-    crate::ge::texobj_tex::ee_ge_tex_dereference(crate::ge::cppobj::counted(texture as usize));
-    #[cfg(test)]
-    let _ = texture;
-}
-
 /// `GEModelManager(path)` over the game's Rust host.
 ///
 /// # Safety
@@ -169,25 +162,22 @@ pub unsafe fn ee_ge_game_texman_new(
     crate::ge::texobj::ee_ge_texman_new(noop_man_host, owner, path)
 }
 
-/// Allocates a C++-compatible `GETextureSet*` (`Box::into_raw(Box::new(EeGeTextureSet*))`) in Rust.
-pub fn tset_make(width: u32, height: u32, coverage: u32) -> *mut c_void {
-    Box::into_raw(Box::new(crate::ge::texset::ee_ge_tset_new(width, height, coverage, tset_dereference))).cast()
+/// The terrain's texture references as GE counts them (`GETexture::Reference`, `Dereference`): the terrain render
+/// state's [`TextureRefs`](crate::renderer::terrain_state::TextureRefs) in the game.
+pub const GE_TEXTURE_REFS: crate::renderer::terrain_state::TextureRefs = crate::renderer::terrain_state::TextureRefs {
+    reference: ge_texture_reference,
+    dereference: ge_texture_dereference,
+};
+
+fn ge_texture_reference(texture: usize) {
+    // SAFETY: `TextureRefs`' contract: a texture the terrain was given (`TerrainTextureSet::set`,
+    // `TerrainRender::set_space_cliff_textures`, both `unsafe` on its being a live GE texture) and still holds
+    unsafe { crate::ge::cppobj::reference(texture) }
 }
 
-unsafe fn tm_game_host(_: *mut c_void, op: crate::ge::tmobj::EeGeTmOp, obj: *mut c_void, _: isize, _: isize) -> isize {
-    if op == crate::ge::tmobj::EeGeTmOp::SetDelete && !obj.is_null() {
-        let ts = *Box::from_raw(obj as *mut *mut crate::ge::texset::EeGeTextureSet);
-        crate::ge::texset::ee_ge_tset_free(ts);
-    }
-    0
-}
-
-/// `GETerrainMesh()` over the game's Rust host (frees Rust-allocated `GETextureSet*`s).
-///
-/// # Safety
-/// `owner` is the live `GETerrainMesh*`.
-pub unsafe fn ee_ge_tm_game_new(owner: *mut c_void) -> *mut crate::ge::tmobj::EeGeTerrainMesh {
-    crate::ge::tmobj::ee_ge_tm_new(tm_game_host, owner)
+fn ge_texture_dereference(texture: usize) {
+    // SAFETY: as above; the terrain holds the reference it releases
+    unsafe { crate::ge::texobj_tex::ee_ge_tex_dereference(crate::ge::cppobj::counted(texture)) }
 }
 
 #[cfg(not(test))]

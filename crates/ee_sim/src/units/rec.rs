@@ -8,7 +8,7 @@
 // `c_long` is 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use crate::tech::nodes::{EeTechNodeDataFields, EeTechNodeFields};
+use crate::tech::nodes::EeTechNodeFields;
 use crate::world::stats_fields::EeUnitsUnitClassUpgradeFields;
 use crate::world::unit::Unit;
 use crate::world::unit_class_fields::EeUnitsUnitClassFields;
@@ -272,11 +272,15 @@ pub(crate) fn tile_view<'t>(t: &'t WorldRead, tile: u64) -> Option<crate::world:
 }
 
 /// Reads `(mNext, mPrev)` from a live `RTSUnitLink` tile node handle (`0` returns `(0, 0)`).
-pub(crate) fn tile_node_links(node: u64) -> (u64, u64) {
+///
+/// # Safety
+/// `node` is 0 or the address of a live `RTSUnitLink` (two words).
+pub(crate) unsafe fn tile_node_links(node: u64) -> (u64, u64) {
     if node == 0 {
         return (0, 0);
     }
-    let pair = *crate::world::view::Record::<[usize; 2]>::at_offset(node as usize, 0).get();
+    // SAFETY: the caller's contract
+    let pair = *unsafe { crate::world::view::Record::<[usize; 2]>::at_offset(node as usize, 0) }.get();
     (pair[0] as u64, pair[1] as u64)
 }
 
@@ -403,7 +407,8 @@ pub(crate) fn loading_saved_game() -> bool {
 pub(crate) fn with_world_fields_mut<R>(f: impl FnOnce(&mut crate::records::EeWorldFields) -> R) -> Option<R> {
     let t = read_token();
     let ptr = WorldView::global(&t)?.fields().ptr().cast_mut();
-    Some(f(crate::world::unit_arrays::mut_at(ptr as usize)))
+    // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+    Some(f(unsafe { crate::world::unit_arrays::mut_at(ptr as usize) }))
 }
 
 /// Reads `gPhysics`'s saved block (`EeUnitsPhysicsSaved`), if `gPhysics` is live.
@@ -431,15 +436,17 @@ pub(crate) fn with_class_ref<R>(class_handle: u64, f: impl FnOnce(&crate::world:
     crate::world::game_hooks::with_world(|w| w.class(id).map(f))
 }
 
-/// An `EETechTreeNode`'s record (units round 16).
-pub(crate) fn node(node: u64) -> *mut EeTechNodeFields {
-    crate::tech::tree_objects::node(node as usize)
+/// Changes the record of the tech node a host call names by its handle (`TechNodeId::to_raw`; panics for none:
+/// the callers pass a live node).
+pub(crate) fn update_node<R>(node: u64, f: impl FnOnce(&mut EeTechNodeFields) -> R) -> R {
+    let n = crate::tech::tree_objects::from_handle(node as i64).expect("a live tech node");
+    crate::tech::tree_objects::with_node_mut(n, f)
 }
 
-/// Runs `f` on an `EETechTreeNode`'s `mData` record, returning `None` if null.
+/// Runs `f` on the data of the tech node a host call names by its handle, returning `None` without node or data.
 #[inline]
-pub(crate) fn with_node_data<R>(n: u64, f: impl FnOnce(&EeTechNodeDataFields) -> R) -> Option<R> {
-    crate::tech::tree_objects::with_node_data(n as usize, f)
+pub(crate) fn with_node_data<R>(n: u64, f: impl FnOnce(&crate::tech::store::TechNodeData) -> R) -> Option<R> {
+    crate::tech::tree_objects::with_node_data(crate::tech::tree_objects::from_handle(n as i64)?, f)
 }
 
 /// An `EEGraphicObject`'s (an `EEModel`'s) record (units round 16).
@@ -448,18 +455,27 @@ pub(crate) fn graphic(object: u64) -> *mut EeDataGraphicObjectFields {
 }
 
 /// Runs `f` on an `EEGraphicObject`'s fields record, returning `None` if null.
+///
+/// # Safety
+/// `object` is 0 or a live `EEGraphicObject` handle (the host adds its record's offset to it unchecked).
 #[inline]
-pub(crate) fn with_graphic<R>(object: u64, f: impl FnOnce(&EeDataGraphicObjectFields) -> R) -> Option<R> {
+pub(crate) unsafe fn with_graphic<R>(object: u64, f: impl FnOnce(&EeDataGraphicObjectFields) -> R) -> Option<R> {
     let ptr = graphic(object);
     if ptr.is_null() {
         return None;
     }
-    with_read(|_| Some(f(crate::world::view::Record::<EeDataGraphicObjectFields>::at_offset(ptr as usize, 0).get())))
+    // SAFETY: the caller's contract: the host's record of a live graphic object
+    with_read(|_| {
+        Some(f(unsafe { crate::world::view::Record::<EeDataGraphicObjectFields>::at_offset(ptr as usize, 0) }.get()))
+    })
 }
 
 /// Runs `f` on an `EECalamityClass`'s fields record, returning `None` if `calamity == 0`.
+///
+/// # Safety
+/// `calamity` is 0 or the address of a live `EECalamityClass` record.
 #[inline]
-pub(crate) fn with_calamity_class<R>(
+pub(crate) unsafe fn with_calamity_class<R>(
     calamity: u64,
     f: impl FnOnce(&crate::tech::calamity_class::EeCalamityClassFields) -> R,
 ) -> Option<R> {
@@ -467,10 +483,13 @@ pub(crate) fn with_calamity_class<R>(
         return None;
     }
     with_read(|_| {
-        Some(f(crate::world::view::Record::<crate::tech::calamity_class::EeCalamityClassFields>::at_offset(
-            calamity as usize,
-            0,
-        )
+        // SAFETY: the caller's contract
+        Some(f(unsafe {
+            crate::world::view::Record::<crate::tech::calamity_class::EeCalamityClassFields>::at_offset(
+                calamity as usize,
+                0,
+            )
+        }
         .get()))
     })
 }

@@ -140,21 +140,13 @@ pub struct EeTechCivFileCall {
     pub a: i64,
 }
 
-/// The host's answer: a value, and for [`EE_TECH_CIVF_OP_STATE`] the name and the upgrades (the host's, live until
-/// its next step).
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// The host's answer: a value, and for [`EE_TECH_CIVF_OP_STATE`] the name and the upgrades.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct EeTechCivFileReply {
     pub value: i64,
-    pub text: *const c_char,
+    pub text: Vec<u8>,
     pub characters: u32,
-    pub upgrades: *const EeTechCivUpgrade,
-    pub count: usize,
-}
-
-impl Default for EeTechCivFileReply {
-    fn default() -> Self {
-        EeTechCivFileReply { value: 0, text: std::ptr::null(), characters: 0, upgrades: std::ptr::null(), count: 0 }
-    }
+    pub upgrades: Vec<EeTechCivUpgrade>,
 }
 
 /// The C++ side of a file's application or a request (a test host in the tests).
@@ -165,14 +157,9 @@ pub trait CivFileHost {
 /// The host's name's characters' first bytes and its upgrades, copied.
 fn state<H: CivFileHost>(h: &mut H) -> (Vec<c_char>, Vec<EeTechCivUpgrade>) {
     let r = h.call(EE_TECH_CIVF_OP_STATE, 0);
-    let name = if r.text.is_null() {
-        Vec::new()
-    } else {
-        let bytes = crate::world::unit_arrays::cstr_bytes_at(r.text as usize);
-        civ::character_bytes(&bytes, r.characters)
-    };
-    let upgrades = crate::world::unit_arrays::slice_at::<EeTechCivUpgrade>(r.upgrades as usize, r.count).to_vec();
-    (name, upgrades)
+    let bytes = r.text.split(|&b| b == 0).next().unwrap_or(&[]);
+    let name = civ::character_bytes(bytes, r.characters);
+    (name, r.upgrades)
 }
 
 /// `EEApplyCivilizationFile`: the civilization of a file (`file`: its name, as the premade civilizations name their
@@ -212,8 +199,7 @@ pub fn request_upgrades<H: CivFileHost>(h: &mut H) -> bool {
     let mut name_id = 0;
     let valid = if h.call(EE_TECH_CIVF_OP_ANY_CIV, 0).value == 0 {
         let r = h.call(EE_TECH_CIVF_OP_STATE, 0);
-        // SAFETY: the host's name, live until its next step
-        let file = crate::world::unit_arrays::cstr_bytes_at(r.text as usize);
+        let file = r.text.split(|&b| b == 0).next().unwrap_or(&[]).to_vec();
         let (name, upgrades) = state(h);
         let (matches, id) = civ::tables().matches_premade(&file, &name, &upgrades);
         name_id = id;

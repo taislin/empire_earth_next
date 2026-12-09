@@ -162,8 +162,8 @@ fn click(window: u64, x: i64, y: i64) {
     }
 }
 
-/// The command's verdict.
-fn run_command(command: &str, root: u64, manager: u64, window: u64, modal: u64) -> &'static str {
+/// The command's verdict and optional deferred modal action (run after `POSTED` is cleared so modal loops accept polls).
+fn run_command(command: &str, root: u64, manager: u64, window: u64, modal: u64) -> (&'static str, Option<i64>) {
     let (op, a, b) = lobby_command(command);
     let scope = if manager != 0 && modal != 0 { modal } else { root };
     match op.as_str() {
@@ -173,7 +173,7 @@ fn run_command(command: &str, root: u64, manager: u64, window: u64, modal: u64) 
                 target = find_by_id(root, a);
             }
             if target == 0 {
-                return "lobby-rejected";
+                return ("lobby-rejected", None);
             }
             if op == "wonclick" {
                 let at = Call::new(Op::FxCompLocalToRoot)
@@ -186,24 +186,24 @@ fn run_command(command: &str, root: u64, manager: u64, window: u64, modal: u64) 
                 let target_window = handle(Op::FxCompRootWindow, target);
                 if target_window != 0 {
                     click(target_window, at.i(0) as i32 as i64, at.i(1) as i32 as i64);
-                    return "lobby-clicked";
+                    return ("lobby-clicked", None);
                 }
             } else {
                 let button = handle(Op::FxAsButton, target);
                 if button != 0 {
                     go(Op::FxButtonActivate, button, &[]);
-                    return "lobby-activated";
+                    return ("lobby-activated", None);
                 }
             }
-            "lobby-rejected"
+            ("lobby-rejected", None)
         }
         "wonclickat" if window != 0 => {
             click(window, a as i32 as i64, b as i32 as i64);
-            "lobby-clicked"
+            ("lobby-clicked", None)
         }
         "wonkey" if window != 0 && a > 0 => {
             go(Op::FxWindowKeyChar, window, &[a as i32 as i64]);
-            "lobby-typed"
+            ("lobby-typed", None)
         }
         "wonselect" => {
             let mut unused = String::new();
@@ -211,11 +211,81 @@ fn run_command(command: &str, root: u64, manager: u64, window: u64, modal: u64) 
             walk(root, 0, false, &mut unused, &mut lists);
             if a >= 0 && (a as usize) < lists.len() && b >= 0 && b < go(Op::FxListItemCount, lists[a as usize], &[]) {
                 go(Op::FxListSetSel, lists[a as usize], &[b]);
-                return "lobby-selected";
+                return ("lobby-selected", None);
             }
-            "lobby-rejected"
+            ("lobby-rejected", None)
         }
-        _ => "lobby-rejected",
+        #[cfg(feature = "test_profile")]
+        "woninternet" => match a {
+            0 => {
+                ee_won_lobby::lanview::internet_show_login_page(0);
+                ("lobby-clicked", None)
+            }
+            1 => {
+                if ee_won_lobby::lanview::internet_simulate_init_complete() {
+                    ("lobby-clicked", None)
+                } else {
+                    ("lobby-rejected", None)
+                }
+            }
+            2 => {
+                ee_won_lobby::lanview::internet_show_login_page(1);
+                ("lobby-clicked", None)
+            }
+            3 | 4 | 6 => ("lobby-clicked", Some(a)),
+            5 => {
+                ee_won_lobby::lanview::internet_show_internet_screen();
+                ("lobby-clicked", None)
+            }
+            7 => {
+                ee_won_lobby::lanview::end_dialog(false);
+                ("lobby-clicked", None)
+            }
+            8 => {
+                ee_won_lobby::lanview::internet_show_login_screen();
+                ("lobby-clicked", None)
+            }
+            _ => ("lobby-rejected", None),
+        },
+        _ => ("lobby-rejected", None),
+    }
+}
+
+fn won_dialog_kind_name(kind: Option<ee_won_lobby::lanview::LobbyDialogKind>) -> &'static str {
+    use ee_won_lobby::lanview::LobbyDialogKind as K;
+    match kind {
+        None => "none",
+        Some(K::MessageBox) => "message_box",
+        Some(K::YesNo) => "yes_no",
+        Some(K::StatusWait { .. }) => "status_wait",
+        Some(K::TermsOfUse) => "tou",
+        Some(K::Credits) => "credits",
+        Some(K::AddFriend) => "add_friend",
+        Some(K::Password) => "password",
+        Some(K::LanName) => "lan_name",
+        Some(K::LanPort) => "lan_port",
+    }
+}
+
+fn won_subview_name(
+    on_internet: bool,
+    on_lan: bool,
+    on_create_account: bool,
+    init_failed: bool,
+    on_login: bool,
+) -> &'static str {
+    if on_internet {
+        "internet_lobby"
+    } else if on_lan {
+        "lan"
+    } else if on_create_account {
+        "create_account"
+    } else if init_failed {
+        "init_failed"
+    } else if on_login {
+        "login"
+    } else {
+        "none"
     }
 }
 
@@ -229,8 +299,10 @@ pub fn work() {
     let manager = handle(Op::FxLobbyManager, 0);
     let root = if window != 0 { handle(Op::FxWindowRoot, window) } else { 0 };
     let modal = |m: u64| if m != 0 { handle(Op::FxManagerModal, m) } else { 0 };
+    let mut deferred_modal = None;
     if !command.is_empty() {
-        let verdict = run_command(&command, root, manager, window, modal(manager));
+        let (verdict, deferred) = run_command(&command, root, manager, window, modal(manager));
+        deferred_modal = deferred;
         let (op, a, b) = lobby_command(&command);
         host::stderr(&format!("TEST UI {verdict} {op} control {a} value {b} on form 0 (seq {seq}, top form 0)\n"));
     }
@@ -252,10 +324,28 @@ pub fn work() {
         flag(Op::FxGameAllReady, game),
         if game != 0 { gui_text(Op::FxGameNameLen, Op::FxGameNameAt, game) } else { "-".into() }
     );
+    let subview = won_subview_name(
+        ee_won_lobby::lanview::on_internet_screen(),
+        ee_won_lobby::lanview::on_lan_screen(),
+        ee_won_lobby::lanview::internet_on_create_account(),
+        ee_won_lobby::lanview::internet_init_failed(),
+        ee_won_lobby::lanview::on_login_screen(),
+    );
+    let dialog = won_dialog_kind_name(ee_won_lobby::lanview::active_dialog().map(|d| d.kind));
+    text.push_str(&format!("wonstate subview {subview} dialog {dialog}\n"));
     let mut lists = Vec::new();
     walk(root, modal_now, false, &mut text, &mut lists);
     STATE.lock().unwrap_or_else(|e| e.into_inner()).snapshot = text;
     POSTED.store(false, Ordering::SeqCst);
+    #[cfg(feature = "test_profile")]
+    match deferred_modal {
+        Some(3) => ee_won_lobby::lanview::internet_show_tou(),
+        Some(4) => ee_won_lobby::lanview::internet_show_credits(),
+        Some(6) => ee_won_lobby::lanview::internet_show_add_friend(),
+        _ => {}
+    }
+    #[cfg(not(feature = "test_profile"))]
+    let _ = deferred_modal;
 }
 
 /// Queues the lobby work on the lobby's message loop when none is queued (any thread).
@@ -312,5 +402,21 @@ mod tests {
         assert_eq!(lobby_command("wonkey"), ("wonkey".into(), 0, 0));
         assert_eq!(lobby_command("wonselect x 3"), ("wonselect".into(), 0, 0));
         assert_eq!(lobby_command(&format!("{} 1 2", "o".repeat(40))).0.len(), 31);
+    }
+
+    #[test]
+    fn won_state_names_cover_subviews_and_dialogs() {
+        use ee_won_lobby::lanview::LobbyDialogKind as K;
+        assert_eq!(won_subview_name(true, false, false, false, false), "internet_lobby");
+        assert_eq!(won_subview_name(false, true, false, false, false), "lan");
+        assert_eq!(won_subview_name(false, false, true, false, true), "create_account");
+        assert_eq!(won_subview_name(false, false, false, true, true), "init_failed");
+        assert_eq!(won_subview_name(false, false, false, false, true), "login");
+        assert_eq!(won_subview_name(false, false, false, false, false), "none");
+        assert_eq!(won_dialog_kind_name(None), "none");
+        assert_eq!(won_dialog_kind_name(Some(K::TermsOfUse)), "tou");
+        assert_eq!(won_dialog_kind_name(Some(K::Credits)), "credits");
+        assert_eq!(won_dialog_kind_name(Some(K::AddFriend)), "add_friend");
+        assert_eq!(won_dialog_kind_name(Some(K::Password)), "password");
     }
 }

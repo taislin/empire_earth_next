@@ -138,6 +138,11 @@ macro_rules! impl_plain {
                 $(self.$field.write_le(out);)+
             }
         }
+        impl crate::combat::captured::CaptureBytes for $ty {
+            fn write_capture_bytes(&self, out: &mut Vec<u8>) {
+                <Self as Plain>::write_le(self, out);
+            }
+        }
     };
 }
 
@@ -341,6 +346,59 @@ impl_plain!(crate::combat::impact::EeCombatImpactIn {
     can_move
 });
 impl_plain!(crate::combat::impact::EeCombatImpactOut { result, stage, goal, goal_point, decal, place, offset });
+impl_plain!(crate::combat::goals::EeCombatRead { code, value });
+impl_plain!(crate::combat::goals::EeCombatConditionIn {
+    kind,
+    event,
+    unit_id,
+    target_id,
+    goal_kind,
+    human,
+    range,
+    reload_timer,
+    reload_time,
+    fire_over_walls,
+    herd,
+    crusader,
+    convert,
+    paratrooper_bomber,
+    cloaked,
+    flight_time,
+    flight_time_max,
+    heal_threshold,
+    has_target,
+    target_hp,
+    target_tile,
+    goal_tile,
+    target_complex,
+    target_velocity,
+    target_cloakable,
+    target_cloaked,
+    target_cloak_radius,
+    target_container,
+    target_same_player,
+    target_enemy,
+    target_enemy_of,
+    target_family,
+    target_category,
+    target_land_building,
+    target_attack,
+    target_max_hp,
+    reads,
+    log
+});
+impl_plain!(crate::combat::goals::EeCombatConditionOut { result, action });
+impl_plain!(crate::combat::goals::EeCombatStepOp { op, arg, value });
+impl_plain!(crate::combat::goals::EeCombatStepIn {
+    kind,
+    command,
+    unit_id,
+    target_id,
+    reload_time,
+    fire_over_walls,
+    count,
+    log
+});
 
 fn bytes_of<T: Plain>(value: &T) -> Vec<u8> {
     let mut out = Vec::with_capacity(std::mem::size_of::<T>());
@@ -358,7 +416,10 @@ fn from_bytes<T: Plain>(mut bytes: &[u8]) -> T {
 
 /// Recomputes one record's output: `None` for a tag that is not a combat formula's, `Err` for a payload of the
 /// wrong size, else whether the output is the captured one, byte for byte.
-fn check<I: Plain, O: Plain>(payload: &[u8], formula: impl Fn(&I) -> O) -> Result<bool, String> {
+fn check<I: Plain + crate::combat::captured::CaptureBytes, O: Plain + crate::combat::captured::CaptureBytes>(
+    payload: &[u8],
+    formula: impl Fn(&I) -> O,
+) -> Result<bool, String> {
     let (input_size, output_size) = (std::mem::size_of::<I>(), std::mem::size_of::<O>());
     if payload.len() != input_size + output_size {
         return Err(format!("payload of {} bytes, not {}", payload.len(), input_size + output_size));
@@ -540,7 +601,11 @@ pub fn replay_all(data: &[u8], counts: &mut Counts, report: &mut dyn FnMut(Strin
 }
 
 /// A record's bytes as the C++ capture writes them (for tests and tools).
-pub fn encode<I: Plain, O: Plain>(name: &[u8; 4], input: &I, output: &O) -> Vec<u8> {
+pub fn encode<I: Plain + crate::combat::captured::CaptureBytes, O: Plain + crate::combat::captured::CaptureBytes>(
+    name: &[u8; 4],
+    input: &I,
+    output: &O,
+) -> Vec<u8> {
     let (input, output) = (bytes_of(input), bytes_of(output));
     let mut out = Vec::with_capacity(8 + input.len() + output.len());
     out.extend_from_slice(&tag(name).to_le_bytes());

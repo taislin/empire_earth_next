@@ -28,6 +28,8 @@ pub mod comms;
 /// cbindgen:ignore
 pub mod compound;
 pub mod ffi;
+/// cbindgen:ignore
+pub mod force;
 pub mod host;
 /// cbindgen:ignore
 pub mod lobby;

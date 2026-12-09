@@ -1471,9 +1471,6 @@ impl EeAStarCmRecord {
 }
 
 /// `EEWriteAreaBytes`: one area (`h` an `EEAIArea*`) as the save writes it.
-///
-/// # Safety
-/// `h` a live area.
 pub fn area_bytes(h: u64) -> Vec<u8> {
     let mut o = Out { bytes: Vec::new(), capture: false };
     write_area(&mut o, h);
@@ -1481,9 +1478,6 @@ pub fn area_bytes(h: u64) -> Vec<u8> {
 }
 
 /// `EEReadAreaBytes`: an area from those bytes; false unless they were exactly one area.
-///
-/// # Safety
-/// `h` a live area.
 pub fn read_area_bytes(h: u64, block: &[u8]) -> bool {
     let mut i = In { bytes: block, at: 0 };
     read_area(&mut i, h).is_some() && i.at == block.len()

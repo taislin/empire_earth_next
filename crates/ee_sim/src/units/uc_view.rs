@@ -72,7 +72,9 @@ pub(crate) fn physics_random_range(min: i32, max: i32) -> i32 {
 /// A live graphic effect's record (`EeDataGraphicEffectFields`).
 pub(crate) fn effect_fields<'a>(effect: u64) -> &'a ee_data::tables::EeDataGraphicEffectFields {
     let ptr = crate::world::game_hooks::graphic_effect_fields(effect);
-    crate::world::view::Record::<ee_data::tables::EeDataGraphicEffectFields>::at_offset(ptr as usize, 0).get()
+    // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
+    unsafe { crate::world::view::Record::<ee_data::tables::EeDataGraphicEffectFields>::at_offset(ptr as usize, 0) }
+        .get()
 }
 
 /// `effect->mDetailLevel <= gEffectDetail` (a `long` with an `unsigned long`: unsigned) for a live effect.
@@ -234,7 +236,8 @@ fn base(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
     let u = || x.u();
     let o = || x.o();
     let oc = || x.oc();
-    let row = |p: u64| crate::world::view::Record::<DbUnitClass>::at_offset(p as usize, 0).get();
+    // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
+    let row = |p: u64| unsafe { crate::world::view::Record::<DbUnitClass>::at_offset(p as usize, 0) }.get();
     let world = || x.world();
     Some(match op {
         // the constructor's (the unit is the class's db row)
@@ -272,15 +275,19 @@ fn base(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
         }
         EE_UNITS_UC_AI_SCRIPT => cls()?.links().mAIScript.raw() as i64,
         EE_UNITS_UC_CLASS_FILL => {
-            let r = crate::world::view::Record::<ee_data::generated::specs_gen::records::EEUnitClassRecord>::at_offset(
-                unit as usize,
-                0,
-            )
+            // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
+            let r = unsafe {
+                crate::world::view::Record::<ee_data::generated::specs_gen::records::EEUnitClassRecord>::at_offset(
+                    unit as usize,
+                    0,
+                )
+            }
             .get();
             let input =
-                crate::world::view::Record::<crate::units::unit_class_fields::EeUnitsUnitClassFillIn>::at_offset(
+                // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
+                unsafe { crate::world::view::Record::<crate::units::unit_class_fields::EeUnitsUnitClassFillIn>::at_offset(
                     a as usize, 0,
-                )
+                ) }
                 .get();
             let filled = crate::units::unit_class_fields::fill(r, input);
             with_class_mut(&cls()?, |f| *f = filled);

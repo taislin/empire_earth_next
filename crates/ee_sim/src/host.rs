@@ -35,14 +35,14 @@ pub struct GameHost {
     pub ee_path_after_load_last: fn(fn()),
     /// The animal table's reads (EEPlayer.cpp; `EEAnimal::sTable` is C++): `EE_CP_ANIMAL_*` of `v`.
     pub ee_cp_animal_host: fn(i32, u64) -> u64,
+    /// Reads the `EeDataAnimalFields` record of animal handle `v` by value.
+    pub ee_cp_animal_fields: fn(u64) -> ee_data::tables::EeDataAnimalFields,
     /// The operations whose callee is still C++ (EEPlayer.cpp; the player's, the placement's and the centres' left)
     #[cfg(not(test))]
     pub ee_cp_player_host: fn(&EeCpPlaceCtx, i32, u64, u64, &mut EeCpPlaceIo) -> i64,
     pub ee_cp_engine_sees_all: fn(*mut c_void) -> bool,
     pub ee_cp_engine_fills_garrison: fn(*mut c_void) -> bool,
     pub ee_gamecpp_wonder_enough: fn(usize) -> bool,
-    pub ee_gamecpp_tech_obj_obsolete: fn(*mut c_void) -> bool,
-    pub ee_gamecpp_tech_obj_get: fn(*mut c_void, i32) -> *mut c_void,
     pub ee_screens_civm_has_power: fn(usize, i32) -> bool,
     pub ee_screens_ae_radius: fn(usize) -> f32,
     pub ee_screens_ae_recount: fn(usize, f32),
@@ -59,16 +59,10 @@ pub struct GameHost {
     pub ee_scenariocpp_world_cu: fn(u64, u32, &[i64; 6]) -> i64,
     pub ee_scenariocpp_world_class: fn(u32, &[i64; 6]) -> i64,
     pub ee_scenariocpp_world_read: fn(u32, &[i64; 6]) -> i64,
-    pub ee_scenariocpp_world_y: fn(
-        crate::scenario::entry::EeScenarioYCtx<'_>,
-        u32,
-        &[i64; 6],
-        Option<&mut crate::scenario::elements::EESMDialogMessage>,
-    ) -> i64,
+    pub ee_scenariocpp_world_y: fn(crate::scenario::entry::EeScenarioYCtx<'_>, u32, &[i64; 6]) -> i64,
     pub ee_scenariocpp_world_object: fn(Option<&crate::scenario::elements::EESMCondition>, u32, &[i64; 6]) -> i64,
     pub ee_scenariocpp_world_create: fn(&mut crate::scenario::run_state::EeScenarioRun, u32, &[i64; 6]) -> i64,
     pub ee_scenariocpp_world_atom: fn(&mut crate::scenario::run_state::EeScenarioRun, u32, &[i64; 6]) -> i64,
-    pub ee_scenariocpp_host_object: fn(i32) -> *const crate::scenario::fields::EeScenarioObjectFields,
     pub ee_scenariocpp_stream_io: fn(u64, EeScenarioStreamIo<'_>) -> i32,
     pub ee_scenariocpp_list_op: fn(u32, u32, usize) -> *mut c_void,
     pub ee_scenariocpp_round_op: fn(u32, i64, i64, f32, Option<&crate::scenario::elements::EESMDialogMessage>) -> i64,
@@ -77,7 +71,7 @@ pub struct GameHost {
     pub ee_screenscpp_civh_variant_factor: fn(i64) -> f32,
     pub ee_screenscpp_civl_open: fn(usize) -> i32,
     pub ee_screenscpp_civl_length: fn(usize, *mut u32) -> i32,
-    pub ee_gamecpp_tech_node_set_button: fn(*mut c_void, u32),
+    pub ee_gamecpp_tech_node_set_button: fn(crate::ids::TechNodeId, u32),
     pub ee_screens_ui_post: fn(u32, *mut c_void, *mut c_void) -> i32,
     pub ee_units_upgrade_call: fn(i32, [u64; 2], i32) -> u64,
     /// One read (`EE_SCENARIO_CAP_*`; EEScenarioCapture.cpp).
@@ -107,7 +101,7 @@ pub struct GameHost {
     pub ee_gamecpp_calamity_class_place: fn(*mut c_void, *mut c_void, u32, u32),
     pub ee_gamecpp_play_for_local: fn(*mut c_void, *mut c_void) -> u32,
     pub ee_gamecpp_civ_add_upgrades: fn(*mut c_void, *const u32, usize, i32, bool),
-    pub ee_gamecpp_tech_obj_cost: fn(*mut c_void, i32, i32, f32) -> i32,
+    pub ee_gamecpp_tech_obj_cost: fn(crate::ids::TechNodeId, i32, i32, f32) -> i32,
     pub ee_rts_player_unit: fn(*mut c_void, u32) -> *mut c_void,
     pub ee_units_g_in_storm: fn(i32, i32) -> bool,
     /// The decals (gamecpp effect_host.rs), the map's sight (map_more.rs)
@@ -170,7 +164,6 @@ pub struct GameHost {
     pub ee_rts_world_unit: fn(u32) -> *mut c_void,
     pub ee_rts_eeplayer_add_pending_units:
         fn(*mut c_void, &mut crate::units::group_obj::EeUnitsPlayerGroups, bool, bool),
-    pub ee_gamecpp_tech_obj_unit_class: fn(*mut c_void, u32) -> i32,
     pub ee_ge_pm_set_model: unsafe fn(*mut *mut c_void, *mut c_void) -> crate::geom::collision::CollisionModelId,
     pub ee_rts_minimap_ping: fn(&[f32; 2]),
     pub ee_screens_aem_find: fn(*mut c_void, i32, f32, f32, u32, bool, *mut c_void) -> *mut c_void,
@@ -229,9 +222,9 @@ pub struct GameHost {
     pub ee_units_pm_host_effect: fn(i32, u64, &[f32; 3]),
     pub ee_gamecpp_map_place_on_ground: fn(*mut c_void),
     /// the virtual `LoadMedia` / `UnloadMedia` of a node or an epoch (ee_game tech_tree objects.rs)
-    pub ee_gamecpp_tech_obj_media: fn(*mut c_void, *mut c_void, bool),
+    pub ee_gamecpp_tech_obj_media: fn(crate::ids::TechNodeId, *mut c_void, bool),
     /// the virtual `GetBuildTime` of a node or an epoch (as above)
-    pub ee_gamecpp_tech_obj_build_time: fn(*mut c_void) -> i32,
+    pub ee_gamecpp_tech_obj_build_time: fn(crate::ids::TechNodeId) -> i32,
     pub ee_app_sight_open_tile: fn(u32, *const c_void, *const c_void, i32, i32, u32),
     pub ee_app_sight_open_circle: fn(u32, *const c_void, f32, f32, f32, f32, f32, u32),
     pub ee_app_sight_close: fn(),

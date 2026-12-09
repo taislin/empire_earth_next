@@ -33,7 +33,7 @@ pub fn scene_effects(on: bool) {
 /// Records a flushed effect quad batch (`batch_draw`) into `Pass::Effects`.
 pub fn record_batch(
     batch: ee_render::renderer::effects::EffectBatchKind,
-    vertices: &[ee_render::geval::vertarr::Dx7StdColorVertex],
+    vertices: &[ee_render::renderer::effects::EffectVertex],
     texture: usize,
 ) {
     #[cfg(not(test))]
@@ -198,8 +198,8 @@ mod live {
     use ee_render::ge::texobj_tex::{ee_ge_tex_stage, EeGeTexture};
     use ee_render::gfx::raster::EeGfxModel;
     use ee_render::gx::ffi::with_renderer;
-    use ee_render::renderer::gltf_mesh::{LoadedModel, LoadedNode, IDENTITY_TRANSFORM};
-    use ee_render::renderer::model_store::{MaterialDrawOverride, ModelDrawState, ModelView, NodeOverride};
+    use ee_render::renderer::gltf_mesh::{LoadedModel, LoadedNode};
+    use ee_render::renderer::model_store::{lay_materials, MaterialDrawOverride, ModelDrawState, ModelView};
     use ee_render::renderer::models::{AddressMode, MeshKey, StageOp};
     use ee_render::renderer::terrain::{scene_matrices, TerrainSampler};
     use ee_render::renderer::{Pass, RecordTarget};
@@ -312,10 +312,10 @@ mod live {
 
     pub(super) fn record_batch(
         batch: ee_render::renderer::effects::EffectBatchKind,
-        vertices: &[ee_render::geval::vertarr::Dx7StdColorVertex],
+        verts: &[ee_render::renderer::effects::EffectVertex],
         texture: usize,
     ) {
-        if with_renderer(|r| r.recording()) != RecordTarget::Effects || vertices.len() < 4 {
+        if with_renderer(|r| r.recording()) != RecordTarget::Effects || verts.len() < 4 {
             return;
         }
         let (_, dx7) = rast::rasterizer_objects();
@@ -332,18 +332,10 @@ mod live {
                 .flatten();
             (state, stage, tex_id)
         };
-        let verts: Vec<ee_render::renderer::effects::EffectVertex> = vertices
-            .iter()
-            .map(|v| ee_render::renderer::effects::EffectVertex {
-                position: [v.x, v.y, v.z],
-                color: v.color,
-                uv: [v.tu, v.tv],
-            })
-            .collect();
         with_renderer(|r| {
             let (_, _, frame) = r.models_parts();
             let Some(frame) = frame else { return };
-            frame.effects.push_quad_batch(batch, &verts, tex_id, state, lod_bias, address_mode, color_mode, alpha_mode);
+            frame.effects.push_quad_batch(batch, verts, tex_id, state, lod_bias, address_mode, color_mode, alpha_mode);
         });
     }
 
@@ -377,15 +369,6 @@ mod live {
         alpha_mode: StageOp,
     }
 
-    struct RawNodeOverride {
-        path: Vec<u32>,
-        pre_transform: Option<[[f32; 4]; 4]>,
-        post_transform: Option<[[f32; 4]; 4]>,
-        transform: Option<[[f32; 4]; 4]>,
-        scale: Option<f32>,
-        materials: Vec<RawMaterialDraw>,
-    }
-
     fn record_for(model: EeGfxModel, detail: f32, screen: u32, orthographic: bool, target: RecordTarget) -> bool {
         if model.is_null() || target == RecordTarget::None {
             return false;
@@ -393,7 +376,7 @@ mod live {
         let viewport = *rast::frame_viewport_mut();
         let view = ModelView::from_viewport(&viewport, orthographic);
         let (_, dx7) = rast::rasterizer_objects();
-        let mut raw_overrides: Vec<RawNodeOverride> = Vec::new();
+        let mut sub_materials: Vec<(Vec<u32>, Vec<RawMaterialDraw>)> = Vec::new();
         let mut proc_nodes = Vec::new();
         let mut proc_keys: Vec<MeshKey> = Vec::new();
 
@@ -465,20 +448,10 @@ mod live {
                     materials
                 };
 
-                let pre = root.pre_transform();
-                let post = root.post_transform();
-                let draw = ModelDrawState {
-                    world_transform: (post != IDENTITY_TRANSFORM).then_some(post),
-                    pre_transform: (pre != IDENTITY_TRANSFORM).then_some(pre),
-                    root_transform: need_procedural.then(|| root.graphics_transform()),
-                    scale: root.graphics_scale(),
-                    opacity: root.opacity(),
-                    current_frame: root.current_frame(),
-                    next_frame: root.next_frame(),
-                    fraction: root.fractional(),
-                    materials: Vec::new(),
-                    node_overrides: Vec::new(),
-                };
+                // The draws' per-frame state (transforms, scale, opacity, frames, the sub-models' sparse overrides)
+                // is the root's draw state, set by the raster table's setters (R4.5b step 1): nothing of it is read
+                // from the models here.
+                let draw = root.draw_state().clone();
                 let root_materials = read_mats(root);
 
                 if need_procedural {
@@ -486,9 +459,8 @@ mod live {
                     proc_nodes.push((model, None));
                 }
 
-                // Static models without sub-models skip the hierarchy walk entirely. Models with sub-models only collect
-                // sparse per-submodel overrides (turret/wheel pre-transforms, gate post-offsets, sub-model materials) and
-                // procedural mesh keys when dynamic.
+                // Models with sub-models walk them for their materials (until the materials move into the draw state)
+                // and, when procedural, their mesh keys.
                 let root_subs = root.sub_model_handles();
                 if !root_subs.is_empty() {
                     let mut queue = Vec::with_capacity(root_subs.len());
@@ -500,27 +472,8 @@ mod live {
                         let (sub_ptr, parent_idx, path) = (queue[qi].0, queue[qi].1, queue[qi].2.clone());
                         let m = &mut *cppobj::counted::<EeGeModel>(sub_ptr.addr());
                         let mats = read_mats(m);
-                        let sub_pre = m.pre_transform();
-                        let sub_post = m.post_transform();
-                        let sub_scale = m.graphics_scale();
-                        let pre_opt = (sub_pre != IDENTITY_TRANSFORM).then_some(sub_pre);
-                        let post_opt = (sub_post != IDENTITY_TRANSFORM).then_some(sub_post);
-                        let scale_opt = (sub_scale != 1.0).then_some(sub_scale);
-                        let xf_opt = need_procedural.then(|| m.graphics_transform());
-                        if pre_opt.is_some()
-                            || post_opt.is_some()
-                            || scale_opt.is_some()
-                            || xf_opt.is_some()
-                            || !mats.is_empty()
-                        {
-                            raw_overrides.push(RawNodeOverride {
-                                path: path.clone(),
-                                pre_transform: pre_opt,
-                                post_transform: post_opt,
-                                transform: xf_opt,
-                                scale: scale_opt,
-                                materials: mats,
-                            });
+                        if !mats.is_empty() {
+                            sub_materials.push((path.clone(), mats));
                         }
                         let this_proc_idx = if need_procedural {
                             let idx = proc_nodes.len();
@@ -603,22 +556,17 @@ mod live {
                         alpha_mode: Some(m.alpha_mode),
                     }
                 };
+                // The GE materials' textures, stages and loaded colours, under what the draws set (the player colour,
+                // tints, material colours and opacities: R4.5b step 2).
+                let set = std::mem::take(&mut draw.materials);
                 draw.materials = root_materials.into_iter().map(&mut resolve_mat).collect();
-                draw.node_overrides = raw_overrides
-                    .into_iter()
-                    .map(|o| NodeOverride {
-                        path: o.path,
-                        pre_transform: o.pre_transform,
-                        post_transform: o.post_transform,
-                        transform: o.transform,
-                        scale: o.scale,
-                        opacity: None,
-                        current_frame: None,
-                        next_frame: None,
-                        fraction: None,
-                        materials: o.materials.into_iter().map(&mut resolve_mat).collect(),
-                    })
-                    .collect();
+                lay_materials(&mut draw.materials, &set);
+                for (path, materials) in sub_materials {
+                    let node = draw.node_mut(&path);
+                    let set = std::mem::take(&mut node.materials);
+                    node.materials = materials.into_iter().map(&mut resolve_mat).collect();
+                    lay_materials(&mut node.materials, &set);
+                }
             }
             (state, model_id, draw)
         };

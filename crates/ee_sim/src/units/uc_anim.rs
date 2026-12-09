@@ -645,7 +645,8 @@ pub(crate) mod game {
     use crate::units::uc_body::game::Game;
 
     pub(crate) fn with_table<R>(table: u64, f: impl FnOnce(&mut EeCombatUnitRegions) -> R) -> R {
-        f(crate::world::unit_arrays::mut_at(table as usize))
+        // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+        f(unsafe { crate::world::unit_arrays::mut_at(table as usize) })
     }
 
     impl UcRegions for Game {

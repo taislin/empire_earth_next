@@ -95,9 +95,30 @@ pub(crate) fn atoi(text: &[u8]) -> i32 {
 
 /// The label `control`'s line 0 (`UITextLabel::GetText(0)`; empty for a missing label).
 pub(crate) fn label_text(control: Cpp) -> Vec<u8> {
-    let line = direct::label_call(control, EeUiLabelCall::Line, 0, 0).unwrap_or(0) as *const CppWide;
+    label_line(control, 0)
+}
+
+/// `UITextLabel::GetText(index)` as UTF-8 bytes.
+pub(crate) fn label_line(control: Cpp, index: usize) -> Vec<u8> {
+    let line = direct::label_call(control, EeUiLabelCall::Line, index as isize, 0).unwrap_or(0) as *const CppWide;
     // SAFETY: the label's line (a UWideString it holds), or NULL
     unsafe { wide_bytes(line) }
+}
+
+/// All lines of a multi-line `UITextLabel` joined with `'\n'`.
+pub(crate) fn label_all_lines(control: Cpp) -> Vec<u8> {
+    let count = direct::label_call(control, EeUiLabelCall::LineCount, 0, 0).unwrap_or(0).max(0) as usize;
+    if count <= 1 {
+        return label_line(control, 0);
+    }
+    let mut out = Vec::new();
+    for i in 0..count {
+        if i > 0 {
+            out.push(b'\n');
+        }
+        out.extend_from_slice(&label_line(control, i));
+    }
+    out
 }
 
 /// `UITextLabel::SetText(text)` (the replacing `SetText(text, true)`).
@@ -148,7 +169,7 @@ pub struct EeScreensFormCallObjects {
     pub mColor: *const c_void,
     pub mFlags: u32,
     pub mMessage: *const c_void,
-    pub mNode: *mut c_void,
+    pub mNode: Option<ee_sim::ids::TechNodeId>,
     pub mUnit: *mut c_void,
     pub mCaster: *mut c_void,
     pub mCalamity: *mut c_void,

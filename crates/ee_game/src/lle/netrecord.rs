@@ -11,7 +11,7 @@
 
 use core::ffi::{c_char, c_void};
 
-use ee_sim::netmsg::ffi::EeNetMsgSlot;
+use ee_sim::netmsg::ffi::{Incoming, Input, Member, Outgoing};
 use ee_sim::netmsg::ne_records::{
     ee_netmsg_ne_field, ee_netmsg_ne_type, EeNetMsgNeField, EE_NETMSG_NE_FIELD_BOOL, EE_NETMSG_NE_FIELD_INPUTS,
     EE_NETMSG_NE_FIELD_INTEGER, EE_NETMSG_NE_FIELD_NONE, EE_NETMSG_NE_FIELD_STRING, EE_NETMSG_NE_NONE,
@@ -48,7 +48,8 @@ record_calls! {
     fn set_record_bytes(record: usize, bytes: *mut u8);
     fn bytes_new(size: usize) -> *mut u8;
     fn bytes_delete(bytes: *mut u8);
-    fn header_slots(record: usize, slots: *mut EeNetMsgSlot);
+    fn wire_header(record: usize) -> u32;
+    fn set_wire_header(record: usize, wire: u32);
     fn string_set(record: usize, ordinal: u32, text: *const c_char);
     fn string_chars(record: usize, ordinal: u32) -> *const c_char;
     fn string_len(record: usize, ordinal: u32) -> usize;
@@ -117,26 +118,35 @@ pub unsafe fn new_from(data: *mut u8) -> usize {
     let bytes = Native.bytes_new(size);
     core::ptr::write_bytes(bytes, 0, size);
     Native.set_record_bytes(m, bytes);
-    let mut slots = empty_slots();
-    let (mut parts, mut class) = (Vec::new(), 0u32);
-    let n = codec_slots(&mut Native, m, &mut slots, &mut class, &mut parts, None);
-    ee_sim::netmsg::ffi::ee_netmsg_import(class, data, slots.as_mut_ptr(), n);
+    let ty = ee_netmsg_ne_type(t);
+    let received = super::nemsg::Received(data);
+    let imported = ee_sim::netmsg::ffi::import(ty.class_id, &received);
+    Native.set_wire_header(m, u32::from_le_bytes(imported.header));
     let t = Native.message_type(m);
-    for (i, slot) in slots.iter().enumerate().take(n).skip(4) {
-        let f = field(t, i as u32 - 4);
-        let at = data.wrapping_add(slot.offset as usize);
-        if f.kind == EE_NETMSG_NE_FIELD_STRING {
-            Native.string_import(m, f.offset, at);
-        } else if f.kind == EE_NETMSG_NE_FIELD_INPUTS {
-            let mut each = |input_data: *const u8| -> u32 {
-                let input = Native.message_from_memory(input_data);
-                if input == 0 {
-                    return 0;
-                }
-                Native.inputs_push(m, input);
-                Native.message_export_size(input)
-            };
-            ee_sim::netmsg::ffi::ee_netmsg_inputs_import(at, &mut each);
+    for (i, member) in imported.members.iter().enumerate() {
+        let f = field(t, i as u32);
+        match *member {
+            Incoming::Fixed(wire) => {
+                let at = bytes.wrapping_add(f.offset as usize);
+                // SAFETY: the member's bytes inside the record's new block (the layout's offset and size)
+                unsafe { core::slice::from_raw_parts_mut(at, wire.len()) }.copy_from_slice(wire);
+            }
+            Incoming::Str { offset, .. } if f.kind == EE_NETMSG_NE_FIELD_STRING => {
+                Native.string_import(m, f.offset, data.wrapping_add(offset));
+            }
+            Incoming::Inputs { offset, .. } => {
+                let at = data.wrapping_add(offset);
+                let mut each = |from: usize| -> u32 {
+                    let input = Native.message_from_memory(at.wrapping_add(from));
+                    if input == 0 {
+                        return 0;
+                    }
+                    Native.inputs_push(m, input);
+                    Native.message_export_size(input)
+                };
+                ee_sim::netmsg::ffi::inputs_import(*at, &mut each);
+            }
+            _ => {}
         }
     }
     m
@@ -221,10 +231,14 @@ impl RecordCpp for Native {
     fn bytes_delete(&mut self, bytes: *mut u8) {
         super::nemsg::bytes_delete(bytes)
     }
-    fn header_slots(&mut self, record: usize, slots: *mut EeNetMsgSlot) {
+    /// The header's four bytes in wire order (as one `u32`'s little-endian bytes).
+    fn wire_header(&mut self, record: usize) -> u32 {
         let header: &mut [u8; 4] = crate::gamecpp::records::at_head_mut(record, super::nemsg::TYPE_AT);
-        let out: &mut [EeNetMsgSlot; 4] = crate::gamecpp::records::at_head_mut(slots as usize, 0);
-        ee_sim::netmsg::ne_records::ee_netmsg_header_slots(header, out);
+        u32::from_le_bytes(ee_sim::netmsg::ne_records::wire_header(header))
+    }
+    fn set_wire_header(&mut self, record: usize, wire: u32) {
+        let header: &mut [u8; 4] = crate::gamecpp::records::at_head_mut(record, super::nemsg::TYPE_AT);
+        ee_sim::netmsg::ne_records::set_wire_header(header, wire.to_le_bytes());
     }
     fn string_set(&mut self, record: usize, ordinal: u32, text: *const c_char) {
         // SAFETY: a C text (or null)
@@ -304,8 +318,6 @@ const OK: i32 = 0;
 /// (round 8 had 0x10 and 6, kErrorNotReadable and kErrorBusy: tests/net's ne_message_test golden has the original's)
 const BAD_PATH: i32 = ee_base::lle_enums::ESError::kErrorBadPath as i32;
 const BEYOND_END: i32 = ee_base::lle_enums::ESError::kErrorBeyondEnd as i32;
-/// The codec's slots: the header's 4 and the members'.
-pub const SLOTS: usize = 12;
 
 /// The verifies' file (the original's `__FILE__`).
 #[cfg(not(test))]
@@ -464,77 +476,74 @@ pub fn player_input<C: RecordCpp>(c: &mut C, record: usize, index: u32, out: &mu
     BEYOND_END
 }
 
-/// The codec's slots (`CodecSlots`): the header, then the wire members (a fixed one in the record, a string's
-/// bytes, the inputs: each exported, `buffers` keeping their exports, or only sized); the slot count.
-fn codec_slots<C: RecordCpp>(
-    c: &mut C,
-    record: usize,
-    slots: &mut [EeNetMsgSlot; SLOTS],
-    class: &mut u32,
-    parts: &mut Vec<EeNetMsgSlot>,
-    mut buffers: Option<&mut Vec<*mut u8>>,
-) -> usize {
-    let t = c.message_type(record);
-    let ty = ee_netmsg_ne_type(t);
-    *class = ty.class_id;
-    c.header_slots(record, slots.as_mut_ptr());
-    let bytes = c.record_bytes(record);
-    for i in 0..ty.wire_fields {
-        let f = field(t, i);
-        let mut slot = EeNetMsgSlot { data: bytes.wrapping_add(f.offset as usize), size: f.size, count: 0, offset: 0 };
-        if f.kind == EE_NETMSG_NE_FIELD_STRING {
-            let text = c.string_chars(record, f.offset);
-            let len = c.string_len(record, f.offset);
-            slot = EeNetMsgSlot { data: text as *mut u8, size: len as u32, count: 0, offset: 0 };
-        } else if f.kind == EE_NETMSG_NE_FIELD_INPUTS {
-            parts.clear();
-            for k in 0..c.inputs_size(record) {
-                let input = c.inputs_at(record, k);
-                let mut part = EeNetMsgSlot { data: core::ptr::null_mut(), size: 0, count: 0, offset: 0 };
-                if let Some(b) = buffers.as_deref_mut() {
-                    let (mut data, mut size) = (core::ptr::null_mut::<u8>(), 0 as u32);
-                    c.message_export(input, &mut data, &mut size);
-                    b.push(data);
-                    part.data = data;
-                    part.size = size as u32;
-                } else {
-                    part.size = c.message_export_size(input) as u32;
-                }
-                parts.push(part);
-            }
-            let data = if parts.is_empty() { core::ptr::null_mut() } else { parts.as_mut_ptr().cast::<u8>() };
-            slot = EeNetMsgSlot { data, size: 0, count: parts.len() as u32, offset: 0 };
-        }
-        slots[4 + i as usize] = slot;
+/// `len` bytes at `data` (none for 0).
+///
+/// # Safety
+/// `data` holds `len` bytes (the record's block, a string's text, an input's export) while the codec runs.
+unsafe fn bytes_at<'a>(data: *const u8, len: usize) -> &'a [u8] {
+    if len == 0 {
+        &[]
+    } else {
+        // SAFETY: the contract
+        unsafe { core::slice::from_raw_parts(data, len) }
     }
-    4 + ty.wire_fields as usize
 }
 
-fn empty_slots() -> [EeNetMsgSlot; SLOTS] {
-    core::array::from_fn(|_| EeNetMsgSlot { data: core::ptr::null_mut(), size: 0, count: 0, offset: 0 })
+/// The message as the codec takes it (`CodecSlots`): the header, then the wire members (a fixed one in the
+/// record, a string's bytes, the inputs: each exported, `buffers` keeping their exports, or only sized); its class.
+fn outgoing<'a, C: RecordCpp>(c: &mut C, record: usize, mut buffers: Option<&mut Vec<*mut u8>>) -> (u32, Outgoing<'a>) {
+    let t = c.message_type(record);
+    let ty = ee_netmsg_ne_type(t);
+    let bytes = c.record_bytes(record);
+    let mut m = Outgoing { header: c.wire_header(record).to_le_bytes(), members: Vec::new() };
+    for i in 0..ty.wire_fields {
+        let f = field(t, i);
+        let member = if f.kind == EE_NETMSG_NE_FIELD_STRING {
+            let text = c.string_chars(record, f.offset);
+            let len = c.string_len(record, f.offset);
+            // SAFETY: the string's live text of `len` bytes
+            Member::Str(unsafe { bytes_at(text.cast(), len) })
+        } else if f.kind == EE_NETMSG_NE_FIELD_INPUTS {
+            let mut inputs = Vec::new();
+            for k in 0..c.inputs_size(record) {
+                let input = c.inputs_at(record, k);
+                if let Some(b) = buffers.as_deref_mut() {
+                    let (mut data, mut size) = (core::ptr::null_mut::<u8>(), 0u32);
+                    c.message_export(input, &mut data, &mut size);
+                    b.push(data);
+                    // SAFETY: the input's export, freed after the codec ran
+                    inputs.push(Input { size: size as usize, bytes: Some(unsafe { bytes_at(data, size as usize) }) });
+                } else {
+                    inputs.push(Input { size: c.message_export_size(input) as usize, bytes: None });
+                }
+            }
+            Member::Inputs(inputs)
+        } else {
+            // SAFETY: the member's bytes inside the record's block (the layout's offset and size)
+            Member::Fixed(unsafe { bytes_at(bytes.wrapping_add(f.offset as usize), f.size as usize) })
+        };
+        m.members.push(member);
+    }
+    (ty.class_id, m)
 }
 
 /// `ExportSize`.
 pub fn export_size<C: RecordCpp>(c: &mut C, record: usize) -> u32 {
-    let mut slots = empty_slots();
-    let (mut parts, mut class) = (Vec::new(), 0u32);
-    let n = codec_slots(c, record, &mut slots, &mut class, &mut parts, None);
-    // SAFETY: the slots point at the live members
-    unsafe { ee_sim::netmsg::ffi::ee_netmsg_export_size(class, slots.as_ptr(), n) as u32 }
+    let (class, m) = outgoing(c, record, None);
+    ee_sim::netmsg::ffi::export_size(class, &m)
 }
 
 /// `ExportMessage`: a new buffer of the message's size, the message exported into it (the inputs' exports freed).
 pub fn export<C: RecordCpp>(c: &mut C, record: usize, out_data: &mut *mut u8, out_size: &mut u32) {
-    let mut slots = empty_slots();
-    let (mut parts, mut buffers, mut class) = (Vec::new(), Vec::new(), 0u32);
-    let n = codec_slots(c, record, &mut slots, &mut class, &mut parts, Some(&mut buffers));
-    // SAFETY: the slots point at the live members; `data` has `size` bytes
-    unsafe {
-        let size = ee_sim::netmsg::ffi::ee_netmsg_export_size(class, slots.as_ptr(), n);
-        let data = c.bytes_new(size as usize);
-        *out_data = data;
-        *out_size = ee_sim::netmsg::ffi::ee_netmsg_export(class, slots.as_ptr(), n, data, size as usize);
-    }
+    let mut buffers = Vec::new();
+    let (class, m) = outgoing(c, record, Some(&mut buffers));
+    let size = ee_sim::netmsg::ffi::export_size(class, &m);
+    let data = c.bytes_new(size as usize);
+    *out_data = data;
+    // SAFETY: the new block of `size` bytes
+    let out = unsafe { core::slice::from_raw_parts_mut(data, size as usize) };
+    *out_size = ee_sim::netmsg::ffi::export(class, &m, out);
+    drop(m);
     for b in buffers {
         c.bytes_delete(b);
     }

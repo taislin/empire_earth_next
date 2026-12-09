@@ -920,18 +920,15 @@ pub mod game {
                 }
                 ids.iter()
                     .filter_map(|&id| tree.node(id as i64))
-                    .filter(|n| n.fields().get().mIsUnitMediaLoaded)
-                    .filter_map(|n| n.data().map(|d| d.get().mUnitClass))
+                    .filter(|n| n.fields().mIsUnitMediaLoaded)
+                    .filter_map(|n| n.data().map(|d| d.mUnitClass))
                     .collect()
             })
             .unwrap_or_default()
         }
         fn epoch_range(&mut self, p: u64) -> (i32, i32) {
             crate::units::rec::with_player(p, |v| {
-                v.tech_tree().map_or((0, 0), |tree| {
-                    let f = tree.fields().get();
-                    (f.mStartEpoch, f.mEndEpoch)
-                })
+                v.tech_tree().map_or((0, 0), |tree| tree.with_fields(|f| (f.mStartEpoch, f.mEndEpoch)))
             })
             .unwrap_or((0, 0))
         }
@@ -953,7 +950,8 @@ pub mod game {
             if text == 0 {
                 return Vec::new();
             }
-            crate::world::unit_arrays::cstr_bytes_at(text as usize)
+            // SAFETY: a live C string (host contract, unverified: census-laundering.md)
+            unsafe { crate::world::unit_arrays::cstr_bytes_at(text as usize) }
         }
         fn refresh_upgrades(&mut self, p: u64) {
             crate::units::group_host::selection_call(p, 10, (0, 0), &[], (false, false));

@@ -137,11 +137,13 @@ impl GameGroups {
             EE_UNITS_GROUP_OP_PLAY_SOUND => {
                 let stats =
                     crate::units::rec::with_unit(b, |u| crate::ids::StatsHandle::opt_raw(u.unit.mStats)).unwrap_or(0);
-                let links = crate::world::unit_arrays::ref_at::<crate::world::stats_fields::EeUnitsUnitClassUpgradeLinks>(
-                    stats,
-                );
+                // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                let links = unsafe {
+                    crate::world::unit_arrays::ref_at::<crate::world::stats_fields::EeUnitsUnitClassUpgradeLinks>(stats)
+                };
                 let slots =
-                    crate::world::unit_arrays::slice_at::<*mut c_void>(std::ptr::from_ref(&links.mButton) as usize, 8);
+                    // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                    unsafe { crate::world::unit_arrays::slice_at::<*mut c_void>(std::ptr::from_ref(&links.mButton) as usize, 8) };
                 let sound = slots[crate::units::upgrade_media::sound_slot(c == 0, -1)];
                 (crate::host::game().ee_gamecpp_play_for_local)(a as usize as *mut c_void, sound);
                 return 0;
@@ -149,7 +151,8 @@ impl GameGroups {
             EE_UNITS_GROUP_OP_CIVILIZATION_UPGRADES => {
                 let civ = crate::units::player_objects::civilization_of(a);
                 let purchased =
-                    &crate::world::unit_arrays::ref_at::<crate::units::player_civ::EeGameCivFields>(civ as usize)
+                    // SAFETY: a live record (host contract, unverified: census-laundering.md)
+                    &unsafe { crate::world::unit_arrays::ref_at::<crate::units::player_civ::EeGameCivFields>(civ as usize) }
                         .mPurchasedUpgrades;
                 (crate::host::game().ee_gamecpp_civ_add_upgrades)(
                     civ.cast(),
@@ -225,12 +228,16 @@ fn unit_of(v: &UnitView) -> GroupUnit {
 
 /// Runs `f` on a live player's group lists (`mGroupLists`).
 pub(crate) fn with_lists<R>(player: u64, f: impl FnOnce(&mut EeUnitsPlayerGroups) -> R) -> R {
-    let lists = crate::world::unit_arrays::ref_at::<crate::units::player_objects::EeUnitsPlayerObjects>(
-        crate::world::player_fields::objects_of(player) as usize,
-    )
+    // SAFETY: a live record (host contract, unverified: census-laundering.md)
+    let lists = unsafe {
+        crate::world::unit_arrays::ref_at::<crate::units::player_objects::EeUnitsPlayerObjects>(
+            crate::world::player_fields::objects_of(player) as usize,
+        )
+    }
     .mGroupLists
     .as_ptr();
-    f(crate::world::unit_arrays::mut_at(lists as usize))
+    // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+    f(unsafe { crate::world::unit_arrays::mut_at(lists as usize) })
 }
 
 /// Runs `f` on a live `PlayerView` for `player`.
@@ -348,9 +355,11 @@ impl GroupHost for GameGroups {
         // `gContinentManager.GetPathSubSectorAt(x, y)->GetLocation()` (cm_inline.rs; the C++ read it unchecked)
         let sub = cm().sub_sector_at(x as i32, y as i32);
         let at = sub as usize + crate::astar::objects::LAYOUT.sub_sector;
-        let l = crate::world::view::Record::<crate::astar::sector_rec::EeAStarSubSectorRecord>::at_offset(at, 0)
-            .get()
-            .location;
+        // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
+        let l =
+            unsafe { crate::world::view::Record::<crate::astar::sector_rec::EeAStarSubSectorRecord>::at_offset(at, 0) }
+                .get()
+                .location;
         (l.x as i64, l.y as i64)
     }
     fn path_area_at(&mut self, x: i64, y: i64) -> u16 {

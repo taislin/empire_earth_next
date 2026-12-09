@@ -6,7 +6,8 @@
 Run this once after cloning. It:
   1. checks Python 3.12+ and the build tools (LLVM, the VS C++ tools, CMake, Ninja, 7-Zip, Rust, gh);
   2. installs what is missing with the platform's package manager (skip with --no-install);
-  3. fetches the pinned SDL3 sources and the Liberation fonts (tools/fetch_posix.py sdl3 fonts);
+  3. fetches the pinned SDL3 sources and the Liberation and Noto CJK fonts (tools/fetch_posix.py sdl3 fonts
+     fonts-cjk);
   4. builds the game (tools/build_game.py on Windows, tools/xbuild.py game elsewhere);
   5. fetches the media releases into data/ (tools/fetch_data.py; --4x also takes the 1.3 GB textures);
   6. with --play-dir, makes a stand-alone play folder (tools/make_play_dir.py).
@@ -197,7 +198,7 @@ def install_rustup():
 
 
 def fetch_toolchain():
-    run([sys.executable, "-I", ROOT / "tools" / "fetch_posix.py", "sdl3", "fonts"])
+    run([sys.executable, "-I", ROOT / "tools" / "fetch_posix.py", "sdl3", "fonts", "fonts-cjk"])
 
 
 def build(jobs, system):

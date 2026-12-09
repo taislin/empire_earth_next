@@ -45,7 +45,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphic
 # presentation bridge (TestPresentation.dll) when it is staged, and the display's no-matching-mode fallback is
 # 32-bit (gamecpp startup.rs); the default exe has neither
 [features]
-test_profile = []
+test_profile = ["ee_won_lobby/test_profile"]
 
 [dev-dependencies]
 # the iced screens' tests (docs/progress/iced-migration-plan.md "Testing")

@@ -128,7 +128,7 @@ pub fn ee_scenario_run_state_new() -> EeScenarioRunState {
 pub struct EeScenarioRun {
     pub ctx: crate::scenario::entry::EeScenarioHostContext,
     pub state: EeScenarioRunState,
-    pub text: ee_base::ustring::EeUWideStringObj,
+    pub text: crate::units::player_objects::UWideStringHandle,
     pub wall_pieces: Vec<u64>,
 }
 
@@ -138,7 +138,7 @@ impl EeScenarioRun {
         Self {
             ctx: crate::scenario::entry::EeScenarioHostContext { effect, ..Default::default() },
             state: ee_scenario_run_state_new(),
-            text: ee_base::ustring::EeUWideStringObj::new(),
+            text: crate::units::player_objects::UWideStringHandle::new(),
             wall_pieces: Vec::new(),
         }
     }

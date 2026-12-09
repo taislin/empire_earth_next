@@ -5,7 +5,8 @@
 
 What it does, in order:
   1. pulls the current branch from its upstream (merge, never rebase; --remote/--branch override);
-  2. refreshes the pinned SDL3 sources and Liberation fonts (tools/fetch_posix.py sdl3 fonts);
+  2. refreshes the pinned SDL3 sources and Liberation and Noto CJK fonts (tools/fetch_posix.py sdl3 fonts
+     fonts-cjk);
   3. if a converted data tree exists (build/open_data/tree), copies the checkout's data/db and data/ai into it;
   4. rebuilds the game (tools/build_game.py on Windows, tools/xbuild.py game elsewhere);
   5. fetches only the media release parts that are newer than the ones already in data/
@@ -96,7 +97,7 @@ def pull(remote, branch, force):
 
 
 def fetch_toolchain():
-    run([sys.executable, "-I", ROOT / "tools" / "fetch_posix.py", "sdl3", "fonts"])
+    run([sys.executable, "-I", ROOT / "tools" / "fetch_posix.py", "sdl3", "fonts", "fonts-cjk"])
 
 
 def sync_tree():

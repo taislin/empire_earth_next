@@ -202,9 +202,6 @@ mod game {
     }
 
     /// `CanGetTo(unit, x, y)` with its CNTQ record.
-    ///
-    /// # Safety
-    /// `unit` a live unit.
     pub fn can_get_to_unit(unit: u64, x: i32, y: i32) -> bool {
         can_get_to_unit_safe(unit, (x, y))
     }
@@ -254,9 +251,12 @@ mod game {
         crate::units::uu_ffi::unit_tiles(0, unit, &mut tiles);
         let points: Vec<crate::astar::hull::EeHullPoint> =
             tiles.iter().map(|t| crate::astar::hull::EeHullPoint { x: t[0] as i32, y: t[1] as i32 }).collect();
-        crate::world::unit_arrays::mut_at::<crate::records::EeAStarCmRecord>(
-            crate::astar::world_view::cm_ptr() as usize
-        )
+        // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
+        unsafe {
+            crate::world::unit_arrays::mut_at::<crate::records::EeAStarCmRecord>(
+                crate::astar::world_view::cm_ptr() as usize
+            )
+        }
         .add_sector_tiles(&points);
         // gPathManager.SetRegionUpdates(true, now)
         crate::astar::pm::call(crate::astar::pm::PathCall::SetRegionUpdates { on: true, now });
@@ -283,9 +283,6 @@ mod game {
     }
 
     /// `AreConnectedForUnit(unit, first, second)` with its CNTQ record (the unit's passable flags; 0 without one).
-    ///
-    /// # Safety
-    /// `unit` 0 or a live unit; the continents live areas (or 0).
     pub fn connected_for_unit(unit: u64, first: u64, second: u64) -> bool {
         connected_for_unit_safe(unit, (first, second))
     }
@@ -295,9 +292,6 @@ mod game {
 pub use game::*;
 
 /// `EEAIContinentManager::CanGetTo(unit, x, y)`.
-///
-/// # Safety
-/// `unit` a live unit.
 #[cfg(not(test))]
 pub fn ee_astar_cm_can_get_to(unit: u64, x: i32, y: i32) -> bool {
     can_get_to_unit_safe(unit, (x, y))
