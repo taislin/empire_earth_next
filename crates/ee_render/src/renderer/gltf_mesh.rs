@@ -1,11 +1,11 @@
 //! Direct glTF 2.0 / GLB -> [`MeshTable`] loading (R4.1, `docs/progress/renderer-simplification-plan.md`).
 //!
 //! Decodes `.glb` / `.gltf` assets via [`crate::openformats`] into [`MeshData`] and [`MeshKey`] entries inside
-//! [`MeshTable`] without routing mesh geometry through `GEModel` or `dx7/draw_ffi::ge_mesh_data`.
+//! [`MeshTable`] without routing mesh geometry through `GEModel` or `EeGeModel::mesh_data`.
 //!
-//! The [`MeshKey`] content hash and vertex/index layouts match `ge_mesh_key` / `ge_mesh_data` bit-for-bit (including
-//! shared frames and per-LOD index ranges), so models preloaded directly from glTF hit [`MeshTable`] on their first
-//! draw while the classic fallback stays intact through R4.4.
+//! The [`MeshKey`] content hash and vertex/index layouts match `EeGeModel::mesh_key` / `EeGeModel::mesh_data`
+//! bit-for-bit (including shared frames and per-LOD index ranges), so static models preloaded directly from glTF hit
+//! [`MeshTable`] and [`super::model_store::ModelStore`] on their first draw.
 
 use std::ops::Range;
 
@@ -198,7 +198,8 @@ pub fn parse_materials(model: &CemModel, lod_count: u32) -> Vec<LoadedMaterial> 
 
 /// Converts one [`CemModel`] node directly into its [`MeshKey`] and [`MeshData`].
 ///
-/// Mirrors `EeGeModel::allocate(0, shared)` + `EeGeModel::store_loaded` and `ge_mesh_key` / `ge_mesh_data` exactly:
+/// Mirrors `EeGeModel::allocate(0, shared)` + `EeGeModel::store_loaded` and `EeGeModel::mesh_key` /
+/// `EeGeModel::mesh_data` exactly:
 /// - non-shared frames allocate their own `Standard` vertex buffers (white `0xffff_ffff` colour);
 /// - shared frames alias the vertex buffer at `(offset as u32).wrapping_add(frame)`;
 /// - each frame writes into `frame.target`'s vertex buffer;
@@ -289,7 +290,7 @@ pub fn cem_to_mesh(model: &CemModel, path: &[u32], shared: &[(u32, i32)]) -> Opt
         lods.push(start..indices.len() as u32);
     }
 
-    // 5. Compute `MeshKey` content hash matching `dx7::draw_ffi::ge_mesh_key`.
+    // 5. Compute `MeshKey` content hash matching `EeGeModel::mesh_key`.
     let mut hasher = MeshHasher::default();
     for c in center {
         hasher.write_f32(c);

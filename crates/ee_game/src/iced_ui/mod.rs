@@ -439,7 +439,7 @@ impl ScreenSet {
 
 #[cfg(not(test))]
 fn ui_manager() -> Cpp {
-    crate::gamecpp::globals::get!(gUIManager) as Cpp
+    crate::gamecpp::globals::get!(gUIManager)
 }
 
 #[cfg(not(test))]
@@ -449,7 +449,7 @@ fn top_form() -> (Cpp, u32) {
     if manager.is_null() {
         return (std::ptr::null_mut(), 0);
     }
-    let form = direct::manager_call(manager, EeUiManagerCall::CurrentForm, 0, 0, 0) as Cpp;
+    let form = direct::manager_current_form(manager);
     if form.is_null() {
         return (form, 0);
     }
@@ -557,12 +557,11 @@ fn iced_stack() -> (Vec<(ScreenId, Cpp)>, Vec<u32>) {
     if manager.is_null() {
         return (Vec::new(), Vec::new());
     }
-    let count = direct::manager_call(manager, EeUiManagerCall::FormCount, 0, 0, 0).max(0);
+    let count = direct::manager_call(manager, EeUiManagerCall::FormCount, 0, 0, 0).max(0) as usize;
     let visible: Vec<(u32, Cpp)> = (0..count)
         .filter_map(|i| {
-            let form = direct::manager_call(manager, EeUiManagerCall::StackedForm, i, 0, 0) as Cpp;
-            let shown = !form.is_null()
-                && direct::manager_call(manager, EeUiManagerCall::IsFormVisible, form as isize, 0, 0) != 0;
+            let form = direct::manager_stacked_form(manager, i);
+            let shown = !form.is_null() && direct::manager_is_form_visible(manager, form);
             shown.then(|| (direct::form_call(form, EeUiFormCall::FormId, 0, 0) as u32, form))
         })
         .collect();
@@ -747,7 +746,88 @@ fn debug_out(text: &str) {
     ee_base::error::debug_out_str(&format!("!{text}"));
 }
 
-/// The fixture's `ui-state.txt` lines for the screen: `iced <n> <key> <x> <y> <width> <height>` (the game's pixels).
+/// Derives iced's own drawn editor tab and trigger sub-screen `(tab, trigger_sub)` purely from iced's rendered
+/// widget probe tree (`probed`), independent of any toolkit slot.
+///
+/// Tab indices match `editor_form` (`0=Map, 1=Elevation, 2=Terrain, 3=Units, 4=Triggers, 5=Players, 6=Instructions`).
+/// Trigger sub-screen indices match `editor_tscreen` (`0=Triggers, 1=Conditions, 2=Effects, 3=Objects, 4=Areas`, or
+/// `-1` when not on a trigger sub-screen). Returns `None` when `probed` does not contain a recognized editor body.
+pub fn probed_editor_state(probed: &[ee_iced::Probed]) -> Option<(i32, i32)> {
+    let has = |key: &str| probed.iter().any(|p| p.key == key);
+
+    // 1. EditorTriggers screen (`et_*` body widgets — always editor tab 4).
+    if has("et_entry_tree") || has("et_btn_new") || has("et_chk_hide_ui") {
+        let sub = if has("et_cond_type_combo") || has("et_condition_props") {
+            1
+        } else if has("et_eff_type_combo") || has("et_action_palette") || has("et_effect_props") {
+            2
+        } else if has("et_obj_mode_map")
+            || has("et_obj_mode_spec")
+            || has("et_object_props")
+            || has("et_object_unit_list")
+        {
+            3
+        } else if has("et_area_mode_combo") || has("et_area_center_cam") || has("et_area_props") {
+            4
+        } else {
+            0
+        };
+        return Some((4, sub));
+    }
+
+    // 2. EditorSubscreens full-view tabs (`esub_*` body widgets).
+    if has("esub_map_mode_blank")
+        || has("esub_map_mode_random")
+        || has("esub_map_mode_elev")
+        || has("esub_map_props")
+        || has("esub_map_create_btn")
+    {
+        return Some((0, -1));
+    }
+    if has("esub_players_general")
+        || has("esub_players_diplomacy")
+        || has("esub_players_ai")
+        || has("esub_players_options")
+        || has("esub_players_set_all")
+        || has("esub_players_page_general")
+    {
+        return Some((5, -1));
+    }
+    if has("esub_instr_media") || has("esub_instr_texts") || has("esub_instr_import") {
+        return Some((6, -1));
+    }
+    if has("esub_areas_tree") || has("esub_area_props") {
+        return Some((4, 4));
+    }
+    if has("esub_groups_tree") || has("esub_group_props") {
+        return Some((3, -1));
+    }
+
+    // 3. ScenarioEditor bottom-panel tabs (`se_*` body widgets — never the always-present bottom tab strip).
+    if has("se_btn_create_map") {
+        return Some((0, -1));
+    }
+    if has("se_elev_hills") || has("se_elev_cliffs") || has("se_elev_cliff_paths") || has("se_elevation_props") {
+        return Some((1, -1));
+    }
+    if has("se_terrain_mode_paint") || has("se_terrain_mode_bulldozer") || has("se_terrain_palette") {
+        return Some((2, -1));
+    }
+    if has("se_unit_palette") || has("se_unit_props") {
+        return Some((3, -1));
+    }
+    if has("se_trigger_tree") || has("se_trigger_props") {
+        return Some((4, -1));
+    }
+    if has("se_player_props") {
+        return Some((5, -1));
+    }
+
+    None
+}
+
+/// The fixture's `ui-state.txt` lines for the screen: `iced <n> <key> <x> <y> <width> <height>` (the game's pixels),
+/// plus `iced_editor_tab <tab> iced_trigger_sub <sub>` derived from iced's own probed widget tree on editor screens.
 pub fn fixture_lines() -> String {
     #[cfg(not(test))]
     let live_form = top_form().1;
@@ -759,14 +839,22 @@ pub fn fixture_lines() -> String {
         if m.top_form != live_form && !m.stack.last().is_some_and(|&s| won::is_lobby_screen(s)) {
             return String::new();
         }
-        m.probed
-            .iter()
-            .enumerate()
-            .map(|(n, p)| {
-                let b = p.bounds;
-                format!("iced {n} {} {} {} {} {}\n", p.key, b.x.round(), b.y.round(), b.width.round(), b.height.round())
-            })
-            .collect()
+        let mut out = String::new();
+        if let Some((tab, sub)) = probed_editor_state(&m.probed) {
+            out.push_str(&format!("iced_editor_tab {tab} iced_trigger_sub {sub}\n"));
+        }
+        for (n, p) in m.probed.iter().enumerate() {
+            let b = p.bounds;
+            out.push_str(&format!(
+                "iced {n} {} {} {} {} {}\n",
+                p.key,
+                b.x.round(),
+                b.y.round(),
+                b.width.round(),
+                b.height.round()
+            ));
+        }
+        out
     })
 }
 

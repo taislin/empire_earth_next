@@ -162,26 +162,15 @@ family.
 - **Owner decisions recorded:** WON layouts live in pure Rust (`iced_ui/won/layout.rs`) rather than parsing
   legacy `.cfg` files at runtime; wide-window scenario editor keeps its right-anchored minimap while parity is
   gated deterministically at `1024×768` (4:3).
-- **Committed auditable parity gate reports** (`tools/iced_compare.py --all-switches --tolerance 8 --max-diff 2.0`,
-  `1024×768`, 0 gameplay state mismatches):
-  - `tour`: [`iced-reports/tour/report.md`](iced-reports/tour/report.md) — **1/8 PASS** (`gameplay` 0.64%).
-  - `iced`: [`iced-reports/iced/report.md`](iced-reports/iced/report.md) — **11/31 PASS** (`hud` 0.64%,
-    `save-game` 0.96%, `scenario-picker` 1.17%, `load-game` 1.18%, `game-tools` 1.59%, `civ-choice` 1.60%,
-    `editor-triggers-tab` 1.67%, `splash` 1.71%, `editor` 1.75%, `editor-map-tab` 1.75%, `hud-selected` 1.81%).
-  - `won`: [`iced-reports/won/report.md`](iced-reports/won/report.md) — **4/9 PASS** (`host-lan-screen` 1.12%,
-    `joiner-lan-screen` 1.15%, `joiner-lan-list` 1.29%, `host-create-dialog` 1.85%).
-- **Remaining diff root causes (visually verified):**
-  - *Font rasterization (`cosmic-text` vs legacy bitmap/stb) + subtle 1px panel border blending:* accounts for the
-    2.3%–4.1% band on `main-menu` (3.04%), `single-player` (2.67%), `settings-*` (3.54%–4.09%), `random-map-setup`
-    (3.58%), `campaign-picker` (3.38%), `post-game` (3.19%), `civ-builder` (3.97%), `editor-players-tab` (3.12%),
-    `editor-terrain-tab` (3.79%), and stacked in-game dialogs (`chat-input` 2.71%, `chat-log` 3.19%, `pause-menu`
-    3.98%, `diplomacy` 5.55%, each stacked over `hud-selected` 1.81%).
-  - *Dense text wrapping & minor icon-row alignment:* `scenario-intro` (15.25%), `campaign-editor` (6.80%),
-    `campaign-scenario` (6.23%), `custom-campaign` (5.68%), `civ-save` (7.44%).
-  - *WON staging minor checkbox visibility (`Victory Allowed`) + text:* `host-staging-host` (2.71%),
-    `joiner-staging-joiner` (2.81%), `host-staging-ready` (3.00%).
-  - *WON Internet login screen (`host-lobby-open` / `joiner-lobby-open`, 96.12%):* `won_internet` still renders
-    the modernized login shell over the Space Age backdrop rather than the legacy Sierra.com Init Failed screen.
+- **Latest single-commit Linux `tools/gates.sh --iced` results at `f8023036d`** (`--all-switches --tolerance 8 --max-diff 2.0 --size 1024x768`, built-in fonts only, universal state + hollow-milestone content checks, 0 state/size/missing/content mismatches; `docs/progress/iced-reports/` still needs replacement from a single-commit **Windows** `tools/gates.sh --iced` run):
+  - `tour`: **1/8 PASS** on Linux (`gameplay` 0.64%; Windows was **8/8 PASS** at `874672d80` prior to unconditional built-in font isolation).
+  - `iced`: **15/34 PASS** on Linux (`editor-triggers-tab` 0.53%, `hud` 0.65%, `editor` 0.90%, `editor-map-tab` 0.91%, `save-game` 0.96%, `hud-selected` 1.14%, `scenario-picker` 1.17%, `load-game` 1.18%, `editor-triggers-areas` 1.27%, `editor-players-tab` 1.41%, `editor-terrain-tab` 1.53%, `game-tools` 1.59%, `editor-triggers-effects` 1.69%, `splash` 1.71%, `chat-input` 1.75%; Windows was **26/34 PASS** at `874672d80` before the `campaign-scenario`, `civ-save`, `civ-builder`, `campaign-editor`, `custom-campaign`, `editor-terrain-tab`, and `editor-triggers-*` fixes).
+  - `won`: **6/9 PASS** (`host-lan-screen` 1.15%, `joiner-lan-screen` 1.15%, `joiner-lan-list` 1.29%, `host-lobby-open` 1.75%, `joiner-lobby-open` 1.75%, `host-create-dialog` 1.88%; remaining 3 staging milestones `2.70%–2.97%` are `0.21%–0.42%` non-text).
+- **Remaining diff root causes (visually verified with `--text-mask`):**
+  - *Font rasterization (`cosmic-text` vs toolkit bitmap/stb) + minor panel/bevel blending:* accounts for the `2.06%–3.48%` band on `editor-triggers-conditions` (`2.06%`, `1.06%` non-text), `chat-log` (`2.11%`, `1.16%` non-text), `settings-*` (`2.35%–2.68%`), `random-map-setup` (`2.36%`, `0.84%` non-text), `civ-choice` (`2.50%`, `0.86%` non-text), `pause-menu` (`2.51%`, `1.04%` non-text), `diplomacy` (`2.57%`, `1.57%` non-text), `single-player` (`2.67%`, `1.37%` non-text), `post-game` (`2.96%`, `1.83%` non-text), `main-menu` (`3.04%`, `1.42%` non-text), `campaign-editor` (`3.17%`, `0.72%` non-text), `campaign-scenario` (`3.31%`, `0.60%` non-text), `campaign-picker` (`3.38%`), and `custom-campaign` (`3.48%`).
+  - *Dense text screens (text-only residue):* `civ-save` (`3.74%`, modal clipping fixed — no bleeding text), `civ-builder` (`4.98%`, `0.81%` non-text, exact 25 rows + working scrollbar), `scenario-intro` (`5.85%`, `1.21%` non-text, `15.85%` text mask).
+  - *WON staging text residue:* `host-staging-host` (`2.70%`, `0.21%` non-text), `joiner-staging-joiner` (`2.75%`, `0.30%` non-text), `host-staging-ready` (`2.97%`, `0.42%` non-text).
+  - *WON Internet login (`host-lobby-open` / `joiner-lobby-open`):* now **1.75% PASS** (`0.00%–0.04%` non-text) matching the original Sierra.com Init Failed / Internet lobby views in pure-Rust `won/layout.rs` constants.
 - Still deferred to Phase 3: theme-as-data serde loader, typed sound-cache owner, HUD frame-time benchmark, and
   removing legacy toolkit forms once switches default on.
 

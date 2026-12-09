@@ -72,11 +72,16 @@ const K_SCALE: f32 = 1.0 / 255.0;
 /// ignored).
 pub struct StandardVertexArray {
     vertices: Vec<Dx7Vertex>,
+    revision: u64,
 }
 
 impl StandardVertexArray {
     pub fn new(size: u32) -> Self {
-        StandardVertexArray { vertices: vec![Dx7Vertex::default(); size as usize] }
+        StandardVertexArray { vertices: vec![Dx7Vertex::default(); size as usize], revision: 0 }
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn len(&self) -> u32 {
@@ -88,6 +93,7 @@ impl StandardVertexArray {
     }
 
     pub fn as_mut_ptr(&mut self) -> *mut Dx7Vertex {
+        self.revision = self.revision.wrapping_add(1);
         self.vertices.as_mut_ptr()
     }
 
@@ -99,6 +105,7 @@ impl StandardVertexArray {
     pub fn copy_from(&mut self, other: &StandardVertexArray) {
         let n = self.vertices.len().min(other.vertices.len());
         self.vertices[..n].copy_from_slice(&other.vertices[..n]);
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Reads give white whatever the vertex.
@@ -128,22 +135,26 @@ impl StandardVertexArray {
     pub fn set_normal(&mut self, n: [f32; 3], index: u32) {
         let v = &mut self.vertices[index as usize];
         (v.nx, v.ny, v.nz) = (n[0], n[1], n[2]);
+        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn set_point(&mut self, p: [f32; 3], index: u32) {
         let v = &mut self.vertices[index as usize];
         (v.x, v.y, v.z) = (p[0], p[1], p[2]);
+        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn set_texture_coordinate(&mut self, uv: [f32; 2], index: u32) {
         let v = &mut self.vertices[index as usize];
         (v.tu, v.tv) = (uv[0], uv[1]);
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// `SetVertex`: colour and opacity are ignored by this array.
     pub fn set_vertex(&mut self, p: [f32; 3], n: [f32; 3], uv: [f32; 2], index: u32) {
         self.vertices[index as usize] =
             Dx7Vertex { x: p[0], y: p[1], z: p[2], nx: n[0], ny: n[1], nz: n[2], tu: uv[0], tv: uv[1] };
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// `SizeOf`: the vertex data plus 8.
@@ -155,11 +166,16 @@ impl StandardVertexArray {
 /// A `GEVertexArray` of [`Dx7StdColorVertex`].
 pub struct StdColorVertexArray {
     vertices: Vec<Dx7StdColorVertex>,
+    revision: u64,
 }
 
 impl StdColorVertexArray {
     pub fn new(size: u32) -> Self {
-        StdColorVertexArray { vertices: vec![Dx7StdColorVertex::default(); size as usize] }
+        StdColorVertexArray { vertices: vec![Dx7StdColorVertex::default(); size as usize], revision: 0 }
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn len(&self) -> u32 {
@@ -171,6 +187,7 @@ impl StdColorVertexArray {
     }
 
     pub fn as_mut_ptr(&mut self) -> *mut Dx7StdColorVertex {
+        self.revision = self.revision.wrapping_add(1);
         self.vertices.as_mut_ptr()
     }
 
@@ -181,6 +198,7 @@ impl StdColorVertexArray {
     pub fn copy_from(&mut self, other: &StdColorVertexArray) {
         let n = self.vertices.len().min(other.vertices.len());
         self.vertices[..n].copy_from_slice(&other.vertices[..n]);
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// `GetColor`: the red, green and blue bytes as 0..1.
@@ -214,27 +232,32 @@ impl StdColorVertexArray {
         let v = &mut self.vertices[index as usize];
         v.color = (v.color & 0xff00_0000)
             | rgb_make(float_to_long(c[0] * 255.0), float_to_long(c[1] * 255.0), float_to_long(c[2] * 255.0));
+        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn set_normal(&mut self, n: [f32; 3], index: u32) {
         let v = &mut self.vertices[index as usize];
         (v.nx, v.ny, v.nz) = (n[0], n[1], n[2]);
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// `SetOpacity`: the alpha byte (unclamped), keeping the colour bits below it.
     pub fn set_opacity(&mut self, opacity: f32, index: u32) {
         let v = &mut self.vertices[index as usize];
         v.color = ((float_to_long(opacity * 255.0) as u32) << 24) | (v.color & 0x00ff_ffff);
+        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn set_point(&mut self, p: [f32; 3], index: u32) {
         let v = &mut self.vertices[index as usize];
         (v.x, v.y, v.z) = (p[0], p[1], p[2]);
+        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn set_texture_coordinate(&mut self, uv: [f32; 2], index: u32) {
         let v = &mut self.vertices[index as usize];
         (v.tu, v.tv) = (uv[0], uv[1]);
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// `SetVertex`: every field, with the opacity as alpha.
@@ -255,6 +278,7 @@ impl StdColorVertexArray {
             tu: uv[0],
             tv: uv[1],
         };
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// `SizeOf`: the vertex data plus 8.
@@ -267,11 +291,16 @@ impl StdColorVertexArray {
 pub struct PolygonArray {
     indices: Vec<u16>,
     size: u32,
+    revision: u64,
 }
 
 impl PolygonArray {
     pub fn new(size: u32) -> Self {
-        PolygonArray { indices: vec![0; size as usize * 3], size }
+        PolygonArray { indices: vec![0; size as usize * 3], size, revision: 0 }
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn size(&self) -> u32 {
@@ -279,6 +308,7 @@ impl PolygonArray {
     }
 
     pub fn as_mut_ptr(&mut self) -> *mut u16 {
+        self.revision = self.revision.wrapping_add(1);
         self.indices.as_mut_ptr()
     }
 
@@ -294,6 +324,7 @@ impl PolygonArray {
     /// `SetVertexIndex1..3`: stored as 16 bits (the high bits are dropped).
     pub fn set_vertex_index(&mut self, polygon: u32, corner: u32, index: u32) {
         self.indices[polygon as usize * 3 + corner as usize] = index as u16;
+        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn set_vertex_indices(&mut self, polygon: u32, i1: u32, i2: u32, i3: u32) {
@@ -301,6 +332,7 @@ impl PolygonArray {
         self.indices[p] = i1 as u16;
         self.indices[p + 1] = i2 as u16;
         self.indices[p + 2] = i3 as u16;
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// `SizeOf`: the index buffer plus 12 bytes.
@@ -316,6 +348,16 @@ impl PolygonArray {
 pub enum EeGeVertexArray {
     Standard(StandardVertexArray),
     Color(StdColorVertexArray),
+}
+
+impl EeGeVertexArray {
+    /// Monotonic per-array write revision, incremented on every vertex/UV/normal/colour mutation.
+    pub fn revision(&self) -> u64 {
+        match self {
+            EeGeVertexArray::Standard(a) => a.revision(),
+            EeGeVertexArray::Color(a) => a.revision(),
+        }
+    }
 }
 
 /// A `GEPolygonArray`'s Rust array.

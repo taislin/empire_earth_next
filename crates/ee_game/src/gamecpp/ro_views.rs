@@ -150,7 +150,7 @@ fn ui_viewport() -> *mut GeViewport {
 // ---- EEROWater
 
 /// EEROWater::RenderScene: the water over the terrain (alpha-blended, z test only, no culling, no lighting, the
-/// scene's fog; the new renderer's under render.engine wgpu), then the effects' water pass (queue 6); the alpha
+/// scene's fog; drawn by the wgpu renderer), then the effects' water pass (queue 6); the alpha
 /// reference restored.
 pub fn ee_gamecpp_wa_render_scene() {
     let r = rast();
@@ -340,8 +340,8 @@ pub(crate) fn sky_texture_png(name: &str) -> Option<ee_base::png::PngTexture> {
     ee_base::png::png_to_texture(&[&bytes]).ok()
 }
 
-/// The new renderer's sky this frame (render.engine wgpu, docs/progress/renderer-simplification-plan.md R3.1): the
-/// meshes the classic models get from the same facts, and their textures, into the frame's description.
+/// The wgpu renderer's sky this frame (docs/progress/renderer-simplification-plan.md R3.1): the
+/// meshes built from the sky facts, and their textures, into the frame's description.
 #[cfg(not(test))]
 fn te_sky_meshes(frame: &EeGfxTerrainFrame) {
     use ee_render::gfx::ro_terrain::{sky_meshes, CLOUD_TEXTURE_NAME, STAR_TEXTURE_NAME};
@@ -365,9 +365,9 @@ fn te_sky_meshes(frame: &EeGfxTerrainFrame) {
     });
 }
 
-/// The new renderer's terrain this frame (render.engine wgpu, docs/progress/renderer-simplification-plan.md
-/// R3.2), after the classic frame start planned, lit and moved it: the chunks of the map's points under the visible
-/// window that are new or changed, the window's fog of war and ripple, the visible plan's polygons material by
+/// The wgpu renderer's terrain this frame (docs/progress/renderer-simplification-plan.md R3.2), after frame start
+/// planned, lit and moved it: the chunks of the map's points under the visible window that are new or changed, the
+/// window's fog of war and ripple, the visible plan's polygons material by
 /// material with their textures.
 #[cfg(not(test))]
 fn te_terrain_frame(frame: &EeGfxTerrainFrame, mesh: &EeGeTerrainMesh) {

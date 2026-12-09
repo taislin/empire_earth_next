@@ -112,6 +112,11 @@ impl LanOwned {
         self.lan_games
     }
 
+    /// The direct-connect games (a game list's shell).
+    pub(crate) fn direct_games(&self) -> isize {
+        self.direct_games
+    }
+
     /// Gives the next join `password` in place of the password dialog (`None`: no preset, the dialog asks).
     pub(crate) fn preset_password(&self, password: Option<Vec<u16>>) {
         *self.preset_password.borrow_mut() = password.map(Some);

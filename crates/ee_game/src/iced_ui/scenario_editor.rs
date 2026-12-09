@@ -67,6 +67,7 @@ const IDS_BLANK: u32 = 20005;
 const IDS_RANDOM: u32 = 20006;
 const IDS_SEED: u32 = 20007;
 const IDS_DEFAULT_TERRAIN: u32 = 20008;
+const IDS_CREATE_MAP: u32 = 20012;
 const IDS_MAP_WIDTH: u32 = 20013;
 const IDS_BRUSH_SIZE: u32 = 20500;
 const IDS_SE_TINY: u32 = 20501;
@@ -74,7 +75,11 @@ const IDS_SE_TERRAIN: u32 = 20508;
 const IDS_BULLDOZER: u32 = 20510;
 const IDS_TERRAIN_TYPE: u32 = 20511;
 const IDS_TERRAIN_COLOR: u32 = 20542;
+const IDS_PAINT_HILLS: u32 = 30465;
+const IDS_PAINT_CLIFFS: u32 = 30466;
+const IDS_PAINT_CLIFF_PATHS: u32 = 30467;
 const IDS_ELEVATION_FILE: u32 = 30482;
+const IDS_HIDE_UI: u32 = 8538;
 pub const CTL_UNIT_LIST: u32 = 0x3f1;
 pub const CTL_TRIGGER_ENTRY_LIST: u32 = 0x7da;
 pub const CTL_TOOLBAR_LOAD: u32 = 10;
@@ -89,13 +94,14 @@ pub const CTL_HELP_LABEL: u32 = 0x10;
 pub const CTL_PLAYER_COMBO: u32 = 0x149;
 
 // Fractional layout rectangles (1024 x 768 design, matching `editor_form.rs`: PANEL = [0, 606, 1023, 767],
-// MINI_MAP_SIZE = 169.84 at bottom-right; leaving y = 0..606 completely transparent for the 3D world).
+// MINI_MAP_SIZE = 169.84 at bottom-right; Hide UI checkbox `editor_shells.rs:420` at (849, 718, 20x20);
+// leaving y = 0..606 completely transparent for the 3D world).
 pub const RECT_BOTTOM_PANEL: [f32; 4] = [0.0, 606.0 / 768.0, 1.0, 1.0];
 pub const RECT_MINIMAP: [f32; 4] = [(1024.0 - 169.84) / 1024.0, (768.0 - 169.84) / 768.0, 1.0, 1.0];
-pub const RECT_SHOW_UI_BTN: [f32; 4] = [0.90, 0.0, 1.0, 0.044];
+pub const RECT_HIDE_UI_CHECKBOX: [f32; 4] = [849.0 / 1024.0, 718.0 / 768.0, 869.0 / 1024.0, 738.0 / 768.0];
 
-/// Brush size presets (`editor_brush.rs`, ids 2..=6).
-pub const BRUSH_SIZES: [&str; 5] = ["Tiny", "Small", "Medium", "Large", "Huge"];
+/// Number of brush size presets (`editor_brush.rs`, ids 2..=6).
+pub const BRUSH_SIZE_COUNT: usize = 5;
 
 /// Elevation sculpting tools (`editor_elevation.rs`, ids 0x96, 0x97, 0xa0).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,11 +114,11 @@ pub enum ElevationTool {
 impl ElevationTool {
     pub const ALL: [ElevationTool; 3] = [ElevationTool::Hills, ElevationTool::Cliffs, ElevationTool::CliffPaths];
 
-    pub const fn label(self) -> &'static str {
+    pub const fn string_id(self) -> u32 {
         match self {
-            ElevationTool::Hills => "Hills",
-            ElevationTool::Cliffs => "Cliffs",
-            ElevationTool::CliffPaths => "Cliff Paths",
+            ElevationTool::Hills => IDS_PAINT_HILLS,
+            ElevationTool::Cliffs => IDS_PAINT_CLIFFS,
+            ElevationTool::CliffPaths => IDS_PAINT_CLIFF_PATHS,
         }
     }
 
@@ -264,18 +270,6 @@ pub enum ToolbarAction {
 }
 
 impl ToolbarAction {
-    pub const fn label(self) -> &'static str {
-        match self {
-            ToolbarAction::HomeCamera => "Cam",
-            ToolbarAction::QuickLoad => "QLoad",
-            ToolbarAction::QuickSave => "QSave",
-            ToolbarAction::Load => "Load",
-            ToolbarAction::Save => "Save",
-            ToolbarAction::Test => "Test",
-            ToolbarAction::MenuExit => "Menu",
-        }
-    }
-
     pub const fn probe_key(self) -> &'static str {
         match self {
             ToolbarAction::HomeCamera => "se_btn_home_cam",
@@ -323,6 +317,7 @@ pub trait ScenarioEditorHost {
 pub struct Snapshot {
     pub active_tab: EditorTab,
     pub ui_hidden: bool,
+    pub hide_ui_label: String,
     pub active_player: usize,
     pub players: Vec<String>,
     pub brush_size: usize,
@@ -348,6 +343,7 @@ pub struct Snapshot {
     pub terrain_color_ramps: Vec<Vec<[f32; 3]>>,
     pub selected_terrain_color: Option<usize>,
     pub elevation_tool: ElevationTool,
+    pub elevation_tool_labels: [String; 3],
     pub elevation_props: Vec<PropertyRow>,
     pub unit_palette: Vec<PaletteItem>,
     pub selected_unit: Option<u32>,
@@ -363,21 +359,24 @@ pub struct Snapshot {
     pub minimap: MinimapSnapshot,
 }
 
-fn tr(host: &mut impl ScenarioEditorHost, id: u32, fallback: &str) -> String {
+fn tr(host: &mut impl ScenarioEditorHost, id: u32) -> String {
     let s = host.string(id);
     if s.is_empty() {
-        fallback.to_string()
+        #[cfg(test)]
+        panic!("missing string table entry for IDS {id}");
+        #[cfg(not(test))]
+        format!("<missing:{id}>")
     } else {
         s
     }
 }
 
-fn ctl_or_str(host: &mut impl ScenarioEditorHost, control: u32, id: u32, fallback: &str) -> String {
+fn ctl_or_str(host: &mut impl ScenarioEditorHost, control: u32, id: u32) -> String {
     let s = host.label_text(control);
     if !s.is_empty() {
         s
     } else {
-        tr(host, id, fallback)
+        tr(host, id)
     }
 }
 
@@ -392,6 +391,7 @@ impl Snapshot {
     pub fn read(host: &mut impl ScenarioEditorHost) -> Self {
         let active_tab = EditorTab::from_form_tab_index(host.active_tab_index());
         let ui_hidden = host.ui_hidden();
+        let hide_ui_label = ctl_or_str(host, CTL_HIDE_UI_CHECKBOX, IDS_HIDE_UI);
         let status_text = host.label_text(CTL_LOAD_TEXT);
         let help_text = {
             let live = host.label_text(CTL_HELP_LABEL);
@@ -404,11 +404,10 @@ impl Snapshot {
 
         let players = host.list_lines(CTL_PLAYER_COMBO);
         let active_player = host.list_selection(CTL_PLAYER_COMBO).filter(|&i| i < players.len()).unwrap_or(0);
-        let brush_size = (0..BRUSH_SIZES.len()).find(|&i| host.is_checked(CTL_BRUSH_BASE + i as u32)).unwrap_or(0);
-        let brush_size_header = tr(host, IDS_BRUSH_SIZE, "Brush Size");
-        let brush_size_labels = core::array::from_fn(|i| {
-            ctl_or_str(host, CTL_BRUSH_BASE + i as u32, IDS_SE_TINY + i as u32, BRUSH_SIZES[i])
-        });
+        let brush_size = (0..BRUSH_SIZE_COUNT).find(|&i| host.is_checked(CTL_BRUSH_BASE + i as u32)).unwrap_or(0);
+        let brush_size_header = tr(host, IDS_BRUSH_SIZE);
+        let brush_size_labels =
+            core::array::from_fn(|i| ctl_or_str(host, CTL_BRUSH_BASE + i as u32, IDS_SE_TINY + i as u32));
 
         let map_mode_index = if host.is_checked(CTL_MAP_RANDOM_RADIO) {
             1
@@ -418,23 +417,15 @@ impl Snapshot {
             0
         };
         let map_mode_labels = [
-            ctl_or_str(host, CTL_MAP_BLANK_RADIO, IDS_BLANK, "Blank"),
-            ctl_or_str(host, CTL_MAP_RANDOM_RADIO, IDS_RANDOM, "Random"),
-            ctl_or_str(host, CTL_MAP_SEED_RADIO, IDS_SEED, "Seed"),
+            ctl_or_str(host, CTL_MAP_BLANK_RADIO, IDS_BLANK),
+            ctl_or_str(host, CTL_MAP_RANDOM_RADIO, IDS_RANDOM),
+            ctl_or_str(host, CTL_MAP_SEED_RADIO, IDS_SEED),
         ];
-        let map_width_label = ctl_or_str(host, CTL_MAP_WIDTH_LABEL, IDS_MAP_WIDTH, "Map Width");
-        let map_height_label = ctl_or_str(host, CTL_MAP_HEIGHT_LABEL, IDS_MAP_HEIGHT, "Map Height");
-        let map_default_terrain_label = tr(host, IDS_DEFAULT_TERRAIN, "Default Terrain");
-        let map_elevation_file_label =
-            ctl_or_str(host, CTL_MAP_ELEVATION_FILE_LABEL, IDS_ELEVATION_FILE, "Elevation File");
-        let map_create_label = {
-            let live = host.label_text(CTL_MAP_CREATE);
-            if live.is_empty() {
-                "Create Map".into()
-            } else {
-                live
-            }
-        };
+        let map_width_label = ctl_or_str(host, CTL_MAP_WIDTH_LABEL, IDS_MAP_WIDTH);
+        let map_height_label = ctl_or_str(host, CTL_MAP_HEIGHT_LABEL, IDS_MAP_HEIGHT);
+        let map_default_terrain_label = tr(host, IDS_DEFAULT_TERRAIN);
+        let map_elevation_file_label = ctl_or_str(host, CTL_MAP_ELEVATION_FILE_LABEL, IDS_ELEVATION_FILE);
+        let map_create_label = ctl_or_str(host, CTL_MAP_CREATE, IDS_CREATE_MAP);
         let map_width_text = selected_list_text(host, CTL_MAP_WIDTH);
         let map_height_text = selected_list_text(host, CTL_MAP_HEIGHT);
         let map_default_terrain_text = selected_list_text(host, CTL_MAP_DEFAULT_TERRAIN);
@@ -446,11 +437,11 @@ impl Snapshot {
             TerrainPaintMode::Terrain
         };
         let terrain_mode_labels = [
-            ctl_or_str(host, CTL_TERRAIN_PAINT, IDS_SE_TERRAIN, "Terrain"),
-            ctl_or_str(host, CTL_TERRAIN_BULLDOZER, IDS_BULLDOZER, "Bulldozer"),
+            ctl_or_str(host, CTL_TERRAIN_PAINT, IDS_SE_TERRAIN),
+            ctl_or_str(host, CTL_TERRAIN_BULLDOZER, IDS_BULLDOZER),
         ];
-        let terrain_type_header = ctl_or_str(host, CTL_TERRAIN_TYPE_LABEL, IDS_TERRAIN_TYPE, "Terrain Type");
-        let terrain_color_header = ctl_or_str(host, CTL_TERRAIN_COLOR_LABEL, IDS_TERRAIN_COLOR, "Terrain Color");
+        let terrain_type_header = ctl_or_str(host, CTL_TERRAIN_TYPE_LABEL, IDS_TERRAIN_TYPE);
+        let terrain_color_header = ctl_or_str(host, CTL_TERRAIN_COLOR_LABEL, IDS_TERRAIN_COLOR);
         let terrain_palette: Vec<PaletteItem> = host
             .terrain_entries()
             .into_iter()
@@ -473,6 +464,10 @@ impl Snapshot {
         } else {
             ElevationTool::Hills
         };
+        let elevation_tool_labels = core::array::from_fn(|i| {
+            let tool = ElevationTool::ALL[i];
+            ctl_or_str(host, tool.control_id(), tool.string_id())
+        });
 
         let unit_palette: Vec<PaletteItem> = host
             .list_lines(CTL_UNIT_LIST)
@@ -496,6 +491,7 @@ impl Snapshot {
         Self {
             active_tab,
             ui_hidden,
+            hide_ui_label,
             active_player,
             players,
             brush_size,
@@ -521,6 +517,7 @@ impl Snapshot {
             terrain_color_ramps,
             selected_terrain_color,
             elevation_tool,
+            elevation_tool_labels,
             elevation_props: Vec::new(),
             unit_palette,
             selected_unit,
@@ -551,6 +548,7 @@ pub struct EditorChromeAssets {
     pub scroll_down: iced_core::image::Handle,
     pub scroll_down_normal: iced_core::image::Handle,
     pub scroll_thumb: iced_core::image::Handle,
+    pub alpha_sort: iced_core::image::Handle,
     pub controls: theme::ControlSkins,
 }
 
@@ -598,6 +596,7 @@ impl EditorChromeAssets {
         let scroll_down = controls_sheet.cut(100 * cs..120 * cs, 20 * cs..40 * cs).handle();
         let scroll_down_normal = controls_sheet.cut(80 * cs..100 * cs, 20 * cs..40 * cs).handle();
         let scroll_thumb = controls_sheet.cut(80 * cs..100 * cs, 40 * cs..60 * cs).handle();
+        let alpha_sort = controls_sheet.cut(40 * cs..60 * cs, 60 * cs..80 * cs).handle();
         Self {
             panel_bg,
             tab_icons: tab_icons.try_into().expect("8 tab icons"),
@@ -607,6 +606,7 @@ impl EditorChromeAssets {
             scroll_down,
             scroll_down_normal,
             scroll_thumb,
+            alpha_sort,
             controls: theme::control_skins(controls_sheet),
         }
     }
@@ -694,7 +694,7 @@ pub fn view_editor_icon_strip<'a, M: Clone + 'a, R: UiRenderer + 'static>(
         .height(Length::Fill)
         .style(|_, _| button::Style { background: None, border: Border::default(), ..button::Style::default() })
         .on_press(on_toolbar(act));
-        out.push(place_rect(rect, ProbeWrap::new(act.probe_key(), act.label(), btn)));
+        out.push(place_rect(rect, ProbeWrap::new(act.probe_key(), act.probe_key(), btn)));
     }
     out
 }
@@ -711,7 +711,9 @@ pub fn view_editor_minimap<'a, M: 'a, R: UiRenderer + 'static>(
     if let Some((view, revision)) = minimap.source.gpu_view() {
         mm = mm.gpu_texture(view.clone(), revision);
     }
-    place_rect(rect, mm)
+    // `editor_sefmx_direct.rs` creates the editor `EEUIMiniMap` with `border = 3` (`make_mini_map(..., 8, 3)`),
+    // which draws a 3 px sunken bevel frame and insets the map + camera trapezoid by 3 px on every side.
+    place_rect(rect, theme::bevel_frame(mm.into(), 3.0, true))
 }
 
 /// GPU/CPU visual assets for [`ScenarioEditorScreen`].
@@ -868,6 +870,7 @@ impl ScenarioEditorScreen {
         self.snapshot.terrain_color_ramps = snapshot.terrain_color_ramps;
         self.snapshot.selected_terrain_color = snapshot.selected_terrain_color;
         self.snapshot.elevation_tool = snapshot.elevation_tool;
+        self.snapshot.elevation_tool_labels = snapshot.elevation_tool_labels;
         self.snapshot.unit_palette = snapshot.unit_palette;
         self.snapshot.selected_unit = snapshot.selected_unit;
         self.snapshot.trigger_tree = snapshot.trigger_tree;
@@ -883,7 +886,7 @@ impl ScenarioEditorScreen {
     /// terrain canvas (`y = 0..606`) passes mouse clicks, drags, and wheel scrolls straight through to the editor world.
     pub fn hit_rects(&self, size: Size) -> Vec<Rectangle> {
         if self.snapshot.ui_hidden {
-            vec![scale_rect(RECT_SHOW_UI_BTN, size)]
+            vec![scale_rect(RECT_HIDE_UI_CHECKBOX, size)]
         } else {
             vec![scale_rect(RECT_BOTTOM_PANEL, size), scale_rect(RECT_MINIMAP, size)]
         }
@@ -917,7 +920,7 @@ impl ScenarioEditorScreen {
             },
             Message::ToggleHideUi => {
                 self.snapshot.ui_hidden = !self.snapshot.ui_hidden;
-                Vec::new()
+                vec![Action::TriggerControl(CTL_HIDE_UI_CHECKBOX)]
             }
             Message::CyclePlayer(delta) => {
                 if !self.snapshot.players.is_empty() {
@@ -930,7 +933,7 @@ impl ScenarioEditorScreen {
                 }
             }
             Message::SelectBrushSize(size_idx) => {
-                let clamped = size_idx.min(BRUSH_SIZES.len() - 1);
+                let clamped = size_idx.min(BRUSH_SIZE_COUNT - 1);
                 self.snapshot.brush_size = clamped;
                 vec![Action::TriggerControl(CTL_BRUSH_BASE + clamped as u32)]
             }
@@ -1026,11 +1029,28 @@ impl ScenarioEditorScreen {
         let sx = size.width / DESIGN.width;
         let sy = size.height / DESIGN.height;
 
+        let hide_rect = scale_rect(RECT_HIDE_UI_CHECKBOX, size);
+        let hide_ui_icon = if self.snapshot.ui_hidden {
+            &self.assets.chrome.controls.checkbox.unchecked
+        } else {
+            &self.assets.chrome.controls.checkbox.checked
+        };
+        let hide_ui_chk = button(
+            image::Image::new(hide_ui_icon.clone())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .content_fit(ContentFit::Fill),
+        )
+        .padding(0)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_, _| button::Style { background: None, border: Border::default(), ..button::Style::default() })
+        .on_press(Message::ToggleHideUi);
+        let hide_ui_layer =
+            place_rect(hide_rect, ProbeWrap::new("se_chk_hide_ui", self.snapshot.hide_ui_label.as_str(), hide_ui_chk));
+
         if self.snapshot.ui_hidden {
-            let show_rect = scale_rect(RECT_SHOW_UI_BTN, size);
-            let btn =
-                FlatButton::new(self.flat_skin(sy, true), "se_btn_show_ui", "Show UI").on_press(Message::ToggleHideUi);
-            return place_rect(show_rect, btn);
+            return hide_ui_layer;
         }
 
         let mut layers: Vec<Element<'_, Message, R>> = Vec::with_capacity(32);
@@ -1059,8 +1079,9 @@ impl ScenarioEditorScreen {
             Message::Toolbar,
         ));
 
-        // 4. Bottom-right minimap (`854.16..1024, 598.16..768`)
+        // 4. Bottom-right minimap (`854.16..1024, 598.16..768`) + Hide-UI corner checkbox (`849, 718, 20x20`)
         layers.push(view_editor_minimap::<Message, R>(size, self.active_minimap()));
+        layers.push(hide_ui_layer);
 
         Stack::with_children(layers).width(Length::Fill).height(Length::Fill).into()
     }
@@ -1522,12 +1543,16 @@ impl ScenarioEditorScreen {
             EditorTab::Elevation => {
                 self.push_brush_group::<R>(layers, sx, sy, font, text_sz);
                 let mut tool_btns: Vec<Element<'_, Message, R>> = Vec::with_capacity(ElevationTool::ALL.len());
-                for tool in ElevationTool::ALL {
+                for (i, tool) in ElevationTool::ALL.into_iter().enumerate() {
                     let active = self.snapshot.elevation_tool == tool;
                     tool_btns.push(
                         container(
-                            FlatButton::new(self.flat_skin(sy, active), tool.probe_key(), tool.label())
-                                .on_press(Message::SelectElevationTool(tool)),
+                            FlatButton::new(
+                                self.flat_skin(sy, active),
+                                tool.probe_key(),
+                                self.snapshot.elevation_tool_labels[i].as_str(),
+                            )
+                            .on_press(Message::SelectElevationTool(tool)),
                         )
                         .width(Length::Fill)
                         .height(Length::Fixed(22.0 * sy))

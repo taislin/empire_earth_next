@@ -107,6 +107,11 @@ impl PlacedText {
         self.color
     }
 
+    /// The drop shadow `(color, offset)`, if any.
+    pub fn shadow_spec(&self) -> Option<(Color, Vector)> {
+        self.shadow
+    }
+
     /// Draws the text (and its shadow) with its glyph positions taken from `origin`, in `color`: how a widget draws
     /// the label it was given laid out (its hover or focus colour instead of the text's own).
     pub fn draw_at<R: iced_core::text::Renderer<Font = Font>>(

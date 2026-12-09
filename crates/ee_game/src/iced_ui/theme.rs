@@ -360,61 +360,9 @@ impl CjkLocale {
     }
 }
 
-/// Returns candidate system CJK font paths ordered by `locale` preference.
-pub fn system_cjk_font_candidates(locale: Option<CjkLocale>) -> Vec<PathBuf> {
-    let ko: &[&str] = &[
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
-        "/usr/share/fonts/truetype/unfonts-core/UnDotum.ttf",
-        "/System/Library/Fonts/AppleSDGothicNeo.ttc",
-        r"C:\Windows\Fonts\malgun.ttf",
-        r"C:\Windows\Fonts\gulim.ttc",
-    ];
-    let zh_cn: &[&str] = &[
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
-        "/System/Library/Fonts/PingFang.ttc",
-        "/System/Library/Fonts/Hiragino Sans GB.ttc",
-        r"C:\Windows\Fonts\msyh.ttc",
-        r"C:\Windows\Fonts\simsun.ttc",
-    ];
-    let zh_tw: &[&str] = &[
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-        "/System/Library/Fonts/PingFang.ttc",
-        r"C:\Windows\Fonts\msjh.ttc",
-        r"C:\Windows\Fonts\mingliu.ttc",
-    ];
-    let fallback: &[&str] =
-        &["/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf", "/Library/Fonts/Arial Unicode.ttf"];
-
-    let groups: [&[&str]; 4] = match locale {
-        Some(CjkLocale::Korean) => [ko, zh_cn, zh_tw, fallback],
-        Some(CjkLocale::TraditionalChinese) => [zh_tw, zh_cn, ko, fallback],
-        Some(CjkLocale::SimplifiedChinese) | None => [zh_cn, zh_tw, ko, fallback],
-    };
-
-    let mut out = Vec::new();
-    for group in groups {
-        for &p in group {
-            let pb = PathBuf::from(p);
-            if !out.contains(&pb) {
-                out.push(pb);
-            }
-        }
-    }
-    out
-}
-
-/// Discovers existing CJK fallback font files from `root` (`config.cjk_fallback_fonts` first) and system font paths.
-pub fn discover_cjk_fonts(root: &Path, config: &ThemeConfig, locale: Option<CjkLocale>) -> Vec<PathBuf> {
+/// Discovers open-license CJK fallback font files from `root` (`config.cjk_fallback_fonts` only; host OS font
+/// directories such as `C:\Windows\Fonts`, `/System/Library/Fonts`, and `/usr/share/fonts` are never read).
+pub fn discover_cjk_fonts(root: &Path, config: &ThemeConfig, _locale: Option<CjkLocale>) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for rel in &config.cjk_fallback_fonts {
         let p = Path::new(rel);
@@ -423,27 +371,23 @@ pub fn discover_cjk_fonts(root: &Path, config: &ThemeConfig, locale: Option<CjkL
             found.push(candidate);
         }
     }
-    for candidate in system_cjk_font_candidates(locale) {
-        if candidate.is_file() && !found.contains(&candidate) {
-            found.push(candidate);
-        }
-    }
     found
 }
 
-/// Loads up to `max_fonts` discovered CJK fallback fonts into iced's text system (`cosmic-text` fontdb).
-/// Returns the number of font files loaded.
+/// Loads up to `max_fonts` discovered open-license CJK fallback fonts from `root` into iced's text system
+/// (`cosmic-text` fontdb) and returns the loaded [`ee_iced::HostFallbackFont`] handles directly to the caller
+/// (no process-global registry; no host OS font paths).
 pub fn load_cjk_fallback_fonts(
     root: &Path,
     config: &ThemeConfig,
     locale: Option<CjkLocale>,
     max_fonts: usize,
-) -> usize {
-    let mut loaded = 0usize;
+) -> Vec<ee_iced::HostFallbackFont> {
+    let mut loaded = Vec::new();
     for path in discover_cjk_fonts(root, config, locale).into_iter().take(max_fonts) {
         if let Ok(bytes) = std::fs::read(&path) {
-            if ee_iced::load_font_owned(bytes) {
-                loaded += 1;
+            if let Some(entry) = ee_iced::load_host_fallback_font(path.display().to_string(), bytes) {
+                loaded.push(entry);
             }
         }
     }
@@ -455,16 +399,29 @@ fn builtin_faces() -> impl Iterator<Item = &'static [u8]> {
     ee_base::plat_ui::font::builtin_sans().into_iter().chain(ee_base::plat_ui::font::builtin_serif())
 }
 
-/// Loads the game's built-in Liberation Sans and Serif faces and any discovered CJK fallback fonts into iced.
-pub fn load_runtime_fonts() {
+/// Loads only the game's built-in Liberation Sans and Serif faces (dropping host system fonts unconditionally),
+/// plus discovered CJK host fallback fonts when `locale` is `Some(_)`, returning any loaded host fallback handles
+/// directly to the caller (empty for `None`).
+pub fn load_runtime_fonts_for_locale(locale: Option<CjkLocale>) -> Vec<ee_iced::HostFallbackFont> {
+    ee_iced::forget_system_fonts();
     builtin_faces().for_each(ee_iced::load_font);
+    if locale.is_some() {
+        load_cjk_fallback_fonts(Path::new("."), active_theme(), locale, 2)
+    } else {
+        Vec::new()
+    }
+}
+
+/// Loads only the game's built-in Liberation Sans and Serif faces (dropping host system fonts unconditionally),
+/// plus discovered CJK fallback fonts when the active locale is CJK, returning any loaded host fallback handles.
+pub fn load_runtime_fonts() -> Vec<ee_iced::HostFallbackFont> {
     let locale = {
         let strings = ee_base::util::strings::ee_util_resource_strings_language() as u32;
         let os = ee_base::util::system::ee_util_os_language() as u32;
         let lang = if strings != 0 { strings } else { os };
         CjkLocale::from_win32_lang_id(lang)
     };
-    let _ = load_cjk_fallback_fonts(Path::new("."), active_theme(), locale, 2);
+    load_runtime_fonts_for_locale(locale)
 }
 
 /// Liberation Sans (the game's Tahoma) in a weight.
@@ -696,15 +653,71 @@ pub fn map_backdrop_size(width: u32, height: u32, size: Size) -> Size {
     Size::new(span(width, size.width), span(height, size.height))
 }
 
-/// The full-window layer of a [`MapBackdrop`], drawn the toolkit's way ([`map_backdrop_size`]) and clipped to the
+/// The unclipped destination rectangle [`map_backdrop`] draws a `width` x `height` picture at over `bounds`:
+/// anchored at `(bounds.x, bounds.y)` with size [`map_backdrop_size`], matching `UIBFull::DrawBackground`.
+pub fn map_backdrop_rect(width: u32, height: u32, bounds: Rectangle) -> Rectangle {
+    let drawn = map_backdrop_size(width, height, bounds.size());
+    Rectangle { x: bounds.x, y: bounds.y, width: drawn.width, height: drawn.height }
+}
+
+/// Draws a [`MapBackdrop`] directly at [`map_backdrop_rect`] clipped to the window bounds, with `FilterMethod::Linear`
+/// and `snap(false)`. Unlike `container(iced_widget::image(...).width(drawn))`, which clamped the child's layout to the
+/// container's `size` and snapped vertex coordinates to integer pixels, this preserves the exact floating-point
+/// `UIBFull::DrawBackground` UV mapping (`(px + 0.5) * (w - 1) / W`) across DX12 and Vulkan/llvmpipe.
+struct MapBackdropWidget {
+    handle: iced_core::image::Handle,
+    width: u32,
+    height: u32,
+    window: Size,
+}
+
+impl<M, R: UiRenderer> iced_core::Widget<M, iced_core::Theme, R> for MapBackdropWidget {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fixed(self.window.width), Length::Fixed(self.window.height))
+    }
+
+    fn layout(
+        &mut self,
+        _tree: &mut iced_core::widget::Tree,
+        _renderer: &R,
+        limits: &iced_core::layout::Limits,
+    ) -> iced_core::layout::Node {
+        iced_core::layout::Node::new(limits.resolve(
+            Length::Fixed(self.window.width),
+            Length::Fixed(self.window.height),
+            self.window,
+        ))
+    }
+
+    fn draw(
+        &self,
+        _tree: &iced_core::widget::Tree,
+        renderer: &mut R,
+        _theme: &iced_core::Theme,
+        _style: &iced_core::renderer::Style,
+        layout: iced_core::Layout<'_>,
+        _cursor: iced_core::mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let Some(clip) = bounds.intersection(viewport) else { return };
+        let rect = map_backdrop_rect(self.width, self.height, bounds);
+        let picture = iced_core::image::Image::new(self.handle.clone())
+            .filter_method(iced_core::image::FilterMethod::Linear)
+            .snap(false);
+        renderer.draw_image(picture, rect, clip);
+    }
+}
+
+/// The full-window layer of a [`MapBackdrop`], drawn the toolkit's way ([`map_backdrop_rect`]) and clipped to the
 /// window.
 pub fn map_backdrop<'a, M: 'a, R: UiRenderer + 'a>(backdrop: &MapBackdrop, size: Size) -> Element<'a, M, R> {
-    let drawn = map_backdrop_size(backdrop.width, backdrop.height, size);
-    let picture = iced_widget::image(backdrop.handle.clone())
-        .width(Length::Fixed(drawn.width))
-        .height(Length::Fixed(drawn.height))
-        .content_fit(iced_core::ContentFit::Fill);
-    container(picture).width(Length::Fixed(size.width)).height(Length::Fixed(size.height)).clip(true).into()
+    Element::new(MapBackdropWidget {
+        handle: backdrop.handle.clone(),
+        width: backdrop.width,
+        height: backdrop.height,
+        window: size,
+    })
 }
 
 /// The pixels a toolkit bitmap control's picture covers for its fractional rectangle: the control's inclusive
@@ -1107,14 +1120,73 @@ mod tests {
         assert_eq!(CjkLocale::from_win32_lang_id(0x0404), Some(CjkLocale::TraditionalChinese));
         assert_eq!(CjkLocale::from_win32_lang_id(0x0409), None);
 
-        // Discovery puts Data/Fonts candidates from ThemeConfig first when present
+        // Discovery loads ONLY open-license Data/Fonts candidates under `root`, never host OS font paths.
         let root = temp_dir("cjk");
+        assert!(discover_cjk_fonts(&root, &ThemeConfig::default(), Some(CjkLocale::Korean)).is_empty());
         let font_file = root.join("Data/Fonts/NotoSansKR-Regular.ttf");
         std::fs::create_dir_all(font_file.parent().unwrap()).unwrap();
         std::fs::write(&font_file, b"fake-ttf").unwrap();
         let found = discover_cjk_fonts(&root, &ThemeConfig::default(), Some(CjkLocale::Korean));
-        assert_eq!(found.first(), Some(&font_file));
+        assert_eq!(found, vec![font_file]);
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn map_backdrop_draws_unclamped_ubfull_overhang() {
+        // 4x4 image: columns 0..3 and rows 0..3 are black, while the final column (x=3) and final row (y=3)
+        // are bright red. UIBFull maps texels 0..=3 (width 3) onto a 12x12 window (drawn size 16x16, clipped
+        // to 12x12), so the rightmost/bottommost texel center (3.5) lies past the window edge (x=14 > 12).
+        // Previously, wrapping `iced_widget::image` in `container(...).width(12)` clamped the image to 12x12,
+        // pulling the bright red texel onto x=10..11 (R >= 180). With direct `MapBackdropWidget` drawing,
+        // pixel (11, 5) samples at tex_x = 11.5 * 3 / 12 = 2.875 (mostly black texel 2, R < 128).
+        let mut pixels = Vec::with_capacity(4 * 4 * 4);
+        for y in 0..4u32 {
+            for x in 0..4u32 {
+                if x == 3 || y == 3 {
+                    pixels.extend_from_slice(&[255, 0, 0, 255]);
+                } else {
+                    pixels.extend_from_slice(&[0, 0, 0, 255]);
+                }
+            }
+        }
+        let backdrop = MapBackdrop { handle: Rgba { width: 4, height: 4, pixels }.handle(), width: 4, height: 4 };
+        let win = Size::new(12.0, 12.0);
+        let rect = map_backdrop_rect(4, 4, Rectangle::new(iced_core::Point::ORIGIN, win));
+        assert_eq!(rect.x, 0.0);
+        assert_eq!(rect.y, 0.0);
+        assert!((rect.width - 16.0).abs() < 1e-4);
+        assert!((rect.height - 16.0).abs() < 1e-4);
+
+        use iced_core::renderer::Headless;
+        let mut renderer = iced_tiny_skia::Renderer::new(iced_core::Font::DEFAULT, iced_core::Pixels(16.0));
+        let mut elem: Element<'_, (), iced_tiny_skia::Renderer> = map_backdrop(&backdrop, win);
+        let mut tree = iced_core::widget::Tree::new(&elem);
+        let node = elem.as_widget_mut().layout(&mut tree, &renderer, &iced_core::layout::Limits::new(Size::ZERO, win));
+        let viewport = Rectangle::with_size(win);
+        elem.as_widget().draw(
+            &tree,
+            &mut renderer,
+            &iced_core::Theme::Dark,
+            &iced_core::renderer::Style { text_color: Color::WHITE },
+            iced_core::Layout::new(&node),
+            iced_core::mouse::Cursor::Unavailable,
+            &viewport,
+        );
+        let rgba = renderer.screenshot(iced_core::Size::new(12, 12), 1.0, Color::BLACK);
+        let px = |x: usize, y: usize| -> [u8; 4] {
+            let i = (y * 12 + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+        // Center of the 12x12 window is purely black (texels 0..2).
+        assert_eq!(px(4, 4)[0], 0);
+        // Rightmost pixel x=11, y=5 samples at tex_x = 2.875 (between black texel 2 at 2.5 and red texel 3 at 3.5 -> ~37.5% red).
+        // If container had clamped the image to 12x12, tex_x would be 11.5 * 4 / 12 = 3.833 -> 100% red (255).
+        assert!(px(11, 5)[0] < 160, "right edge pixel should not be clamped to full red: {:?}", px(11, 5));
+        assert!(px(5, 11)[0] < 160, "bottom edge pixel should not be clamped to full red: {:?}", px(5, 11));
+    }
 }
+
+#[cfg(test)]
+#[path = "font_audit_tests.rs"]
+mod font_audit_tests;

@@ -8,9 +8,15 @@
 //! `dbuicontrols.csv` and `dbuiback.csv`, expressed as fractions of the 1024 x 768 design canvas
 //! and scaled to the viewport.
 
+use ee_iced::probe::ProbeTag;
 use ee_iced::{ButtonSkin, Element, FlatButton, PanelSkin, ProbeWrap, Rgba, SkinnedButton, SkinnedPanel, UiRenderer};
-use iced_core::{Border, Color, ContentFit, Length, Rectangle, Size};
-use iced_widget::{button, column, container, image, row, scrollable, text_input, Space, Stack};
+use iced_core::layout::{self, Layout};
+use iced_core::widget::tree::{self, Tree};
+use iced_core::widget::{Operation, Widget};
+use iced_core::{
+    image as core_image, mouse, renderer, Background, Border, Color, ContentFit, Event, Length, Rectangle, Shell, Size,
+};
+use iced_widget::{button, column, container, image, row, text_input, Space, Stack};
 
 use super::theme::{self, DESIGN};
 use super::toolkit_text::{Align, ControlFont, Face, FontCache, FontScale, TextLayout};
@@ -102,8 +108,8 @@ const RECT_SAVE_BTN: [f32; 4] = frac_rect(0.415_519_4, 0.881_469_13, 0.488_110_1
 const RECT_ACCEPT_BTN: [f32; 4] = frac_rect(0.525_657_06, 0.881_469_13, 0.598_247_8, 0.978_297_2);
 const RECT_EXIT_BTN: [f32; 4] = frac_rect(0.635_794_76, 0.881_469_13, 0.708_385_47, 0.978_297_2);
 
-// Form 15 rectangles (`civbuilder_new_civilization_form`)
-const RECT_NAME_BG: [f32; 4] = frac_rect(0.250_312_9, 0.333_889_8, 0.750_938_65, 0.666_110_16);
+// Form 15 rectangles (`civbuilder_new_civilization_form`, `dbuiforms.csv` row 15)
+const RECT_NAME_BG: [f32; 4] = frac_rect(0.250_312_9, 0.333_889_8, 0.749_687_14, 0.666_110_16);
 const RECT_NAME_LABEL: [f32; 4] = frac_rect(0.275_344_2, 0.400_667_8, 0.724_655_8, 0.442_404);
 const RECT_NAME_EDIT: [f32; 4] = frac_rect(0.350_438_06, 0.459_098_5, 0.649_561_94, 0.492_487_5);
 const RECT_NAME_OK: [f32; 4] = frac_rect(0.350_438_06, 0.565_943_24, 0.493_116_4, 0.599_332_2);
@@ -142,13 +148,738 @@ const UPGRADE_SCROLL_BG: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.2);
 const UPGRADE_ROW_HEIGHT: f32 = 15.0;
 const FILE_ROW_HEIGHT: f32 = 16.0;
 
+/// Returns the number of whole rows that fit in `list_height` (at least 1 when positive).
+pub(crate) fn visible_row_count(list_height: f32, row_height: f32) -> usize {
+    if row_height <= 0.0 || list_height <= 0.0 {
+        return 0;
+    }
+    (list_height / row_height).floor().max(1.0) as usize
+}
+
 /// Returns whether a list of `item_count` rows overflows `list_height` and requires a toolkit scrollbar.
 pub(crate) fn list_needs_scrollbar(item_count: usize, list_height: f32, row_height: f32) -> bool {
-    if row_height <= 0.0 || list_height <= 0.0 {
-        return false;
+    let visible = visible_row_count(list_height, row_height);
+    visible > 0 && item_count > visible
+}
+
+/// Which scrollable list in the Civilization Builder a scroll event targets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollList {
+    Available,
+    Purchased,
+    SaveFiles,
+    LoadFiles,
+}
+
+impl ScrollList {
+    /// Toolkit `(form_id, control_id)` owning this list's scrollbar (`EeUiListCall::DisplayLine` / `SetScrollValue`).
+    pub const fn toolkit_target(self) -> (u32, u32) {
+        match self {
+            ScrollList::Available => (FORM_CIV_BUILDER, CTL_AVAILABLE_LIST),
+            ScrollList::Purchased => (FORM_CIV_BUILDER, CTL_PURCHASED_LIST),
+            ScrollList::SaveFiles => (FORM_CIV_SAVE, CTL_SAVE_FILE_LIST),
+            ScrollList::LoadFiles => (FORM_CIV_LOAD, CTL_LOAD_FILE_LIST),
+        }
     }
-    let visible = (list_height / row_height).floor().max(1.0) as usize;
-    item_count > visible
+}
+
+/// Pending toolkit scrollbar sync (`EeUiListCall::SetScrollValue` -> `Op::BarSetValue`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScrollSync {
+    pub form: u32,
+    pub control: u32,
+    pub offset: usize,
+}
+
+/// Per-list row scroll offsets (`UIListBox::mStartingDisplayLine` / `EeUiListCall::DisplayLine`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScrollOffsets {
+    pub available: usize,
+    pub purchased: usize,
+    pub save_files: usize,
+    pub load_files: usize,
+}
+
+impl ScrollOffsets {
+    fn get(self, list: ScrollList) -> usize {
+        match list {
+            ScrollList::Available => self.available,
+            ScrollList::Purchased => self.purchased,
+            ScrollList::SaveFiles => self.save_files,
+            ScrollList::LoadFiles => self.load_files,
+        }
+    }
+
+    fn set(&mut self, list: ScrollList, offset: usize) {
+        match list {
+            ScrollList::Available => self.available = offset,
+            ScrollList::Purchased => self.purchased = offset,
+            ScrollList::SaveFiles => self.save_files = offset,
+            ScrollList::LoadFiles => self.load_files = offset,
+        }
+    }
+}
+
+/// Pure geometry and step calculations for a toolkit vertical `UIScrollBar` / `UISlider`.
+///
+/// Matches `ee_ui::slider` (`UISlider::init` / `loc_from_range` / `range_from_loc`): the thumb is a square
+/// `SCROLL_BUTTON_SIZE x SCROLL_BUTTON_SIZE` (`20 x 20` `DragBar` orb) clamped to the track height, positioned
+/// along `0..=(track_height - thumb_height)` proportionally to `scroll_offset / max_scroll`.
+/// Page step matches `ee_ui::list::check_scroll_bar`: `visible_rows.saturating_sub(1).max(1)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ScrollGeometry {
+    pub total_rows: usize,
+    pub visible_rows: usize,
+    pub max_scroll: usize,
+    pub page_size: usize,
+    pub scroll_offset: usize,
+    pub track_top: f32,
+    pub track_height: f32,
+    pub thumb_height: f32,
+    pub thumb_y: f32,
+}
+
+/// Row counts and current scroll offset for a scrollable list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ScrollRange {
+    pub total_rows: usize,
+    pub visible_rows: usize,
+    pub scroll_offset: usize,
+}
+
+impl ScrollGeometry {
+    pub(crate) fn compute(bar_height: f32, range: ScrollRange) -> Self {
+        let ScrollRange { total_rows, visible_rows, scroll_offset } = range;
+        let visible = visible_rows.max(1);
+        let max_scroll = total_rows.saturating_sub(visible);
+        let offset = scroll_offset.min(max_scroll);
+        let page_size = visible.saturating_sub(1).max(1);
+        let track_top = SCROLL_BUTTON_SIZE;
+        let track_height = (bar_height - 2.0 * SCROLL_BUTTON_SIZE).max(0.0);
+        let thumb_height = SCROLL_BUTTON_SIZE.min(track_height);
+        let max_thumb_y = (track_height - thumb_height).max(0.0);
+        let thumb_y = if max_scroll == 0 || max_thumb_y <= 0.0 {
+            0.0
+        } else if offset == max_scroll {
+            max_thumb_y
+        } else {
+            ((offset as f32 / max_scroll as f32) * max_thumb_y).floor()
+        };
+        ScrollGeometry {
+            total_rows,
+            visible_rows: visible,
+            max_scroll,
+            page_size,
+            scroll_offset: offset,
+            track_top,
+            track_height,
+            thumb_height,
+            thumb_y,
+        }
+    }
+
+    pub(crate) fn offset_for_thumb_y(&self, rel_y: f32) -> usize {
+        let max_thumb_y = (self.track_height - self.thumb_height).max(0.0);
+        if self.max_scroll == 0 || max_thumb_y <= 0.0 {
+            return 0;
+        }
+        let y = rel_y.clamp(0.0, max_thumb_y);
+        if y <= 0.0 {
+            0
+        } else if y >= max_thumb_y {
+            self.max_scroll
+        } else {
+            ((y / max_thumb_y) * self.max_scroll as f32).round().clamp(0.0, self.max_scroll as f32) as usize
+        }
+    }
+
+    pub(crate) fn step_up(&self) -> usize {
+        self.scroll_offset.saturating_sub(1)
+    }
+
+    pub(crate) fn step_down(&self) -> usize {
+        (self.scroll_offset + 1).min(self.max_scroll)
+    }
+
+    pub(crate) fn page_up(&self) -> usize {
+        self.scroll_offset.saturating_sub(self.page_size)
+    }
+
+    pub(crate) fn page_down(&self) -> usize {
+        (self.scroll_offset + self.page_size).min(self.max_scroll)
+    }
+
+    pub(crate) fn step_by(&self, delta: i32) -> usize {
+        (self.scroll_offset as i64 + delta as i64).clamp(0, self.max_scroll as i64) as usize
+    }
+}
+
+/// Toolkit wheel step per event (`ee_ui::manager::wheel_scroll_amount` -> `listobj.rs:1193` `BarIncrementBy`):
+/// exact +/-1 row per wheel event regardless of delta magnitude.
+pub(crate) const WHEEL_STEP_ROWS: i32 = 1;
+
+pub(crate) fn wheel_delta_rows(delta: mouse::ScrollDelta, row_height: f32) -> i32 {
+    match delta {
+        mouse::ScrollDelta::Lines { y, .. } => {
+            if y > 0.0 {
+                -WHEEL_STEP_ROWS
+            } else if y < 0.0 {
+                WHEEL_STEP_ROWS
+            } else {
+                0
+            }
+        }
+        mouse::ScrollDelta::Pixels { y, .. } => {
+            if y == 0.0 || row_height <= 0.0 {
+                0
+            } else if y > 0.0 {
+                -WHEEL_STEP_ROWS
+            } else {
+                WHEEL_STEP_ROWS
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct ScrollbarState {
+    dragging: bool,
+    drag_offset: f32,
+}
+
+/// Interactive vertical `UIScrollBar` widget: up/down arrows (1-row step), track page-up/page-down,
+/// thumb drag, and wheel scrolling.
+struct ToolkitScrollbar {
+    list: ScrollList,
+    probe_key: &'static str,
+    up_icon: core_image::Handle,
+    down_icon: core_image::Handle,
+    thumb_icon: core_image::Handle,
+    track_bg: Color,
+    track_border: Option<Color>,
+    total_rows: usize,
+    visible_rows: usize,
+    scroll_offset: usize,
+    row_height: f32,
+    interactive: bool,
+}
+
+impl<R: UiRenderer> Widget<Message, iced_core::Theme, R> for ToolkitScrollbar {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<ScrollbarState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(ScrollbarState::default())
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fixed(SCROLL_BAR_WIDTH), Length::Fill)
+    }
+
+    fn layout(&mut self, _tree: &mut Tree, _renderer: &R, limits: &layout::Limits) -> layout::Node {
+        layout::Node::new(limits.resolve(Length::Fixed(SCROLL_BAR_WIDTH), Length::Fill, Size::ZERO))
+    }
+
+    fn operate(&mut self, _tree: &mut Tree, layout: Layout<'_>, _renderer: &R, operation: &mut dyn Operation) {
+        if self.interactive {
+            let mut tag = ProbeTag { key: self.probe_key, label: String::new() };
+            operation.custom(None, layout.bounds(), &mut tag);
+        }
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _renderer: &R,
+        _clipboard: &mut dyn iced_core::Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _viewport: &Rectangle,
+    ) {
+        if !self.interactive {
+            return;
+        }
+        let state = tree.state.downcast_mut::<ScrollbarState>();
+        let bounds = layout.bounds();
+        let geom = ScrollGeometry::compute(
+            bounds.height,
+            ScrollRange {
+                total_rows: self.total_rows,
+                visible_rows: self.visible_rows,
+                scroll_offset: self.scroll_offset,
+            },
+        );
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                if let Some(pos) = cursor.position_in(bounds) {
+                    if pos.y < SCROLL_BUTTON_SIZE {
+                        let next = geom.step_up();
+                        if next != geom.scroll_offset {
+                            shell.publish(Message::ScrollSet { list: self.list, offset: next });
+                        }
+                        shell.capture_event();
+                    } else if pos.y >= bounds.height - SCROLL_BUTTON_SIZE {
+                        let next = geom.step_down();
+                        if next != geom.scroll_offset {
+                            shell.publish(Message::ScrollSet { list: self.list, offset: next });
+                        }
+                        shell.capture_event();
+                    } else {
+                        let rel_y = pos.y - geom.track_top;
+                        if rel_y >= geom.thumb_y && rel_y < geom.thumb_y + geom.thumb_height {
+                            state.dragging = true;
+                            state.drag_offset = rel_y - geom.thumb_y;
+                        } else {
+                            let next = if rel_y < geom.thumb_y { geom.page_up() } else { geom.page_down() };
+                            if next != geom.scroll_offset {
+                                shell.publish(Message::ScrollSet { list: self.list, offset: next });
+                            }
+                        }
+                        shell.capture_event();
+                    }
+                }
+            }
+            Event::Mouse(mouse::Event::CursorMoved { .. }) if state.dragging => {
+                if let Some(pos) = cursor.position() {
+                    let rel_y = (pos.y - bounds.y) - geom.track_top - state.drag_offset;
+                    let next = geom.offset_for_thumb_y(rel_y);
+                    if next != geom.scroll_offset {
+                        shell.publish(Message::ScrollSet { list: self.list, offset: next });
+                    }
+                }
+                shell.capture_event();
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.dragging => {
+                state.dragging = false;
+                shell.capture_event();
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
+                let d = wheel_delta_rows(*delta, self.row_height);
+                if d != 0 {
+                    let next = geom.step_by(d);
+                    if next != geom.scroll_offset {
+                        shell.publish(Message::ScrollSet { list: self.list, offset: next });
+                    }
+                    shell.capture_event();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+        _renderer: &R,
+    ) -> mouse::Interaction {
+        if !self.interactive {
+            return mouse::Interaction::None;
+        }
+        let state = tree.state.downcast_ref::<ScrollbarState>();
+        if state.dragging {
+            mouse::Interaction::Grabbing
+        } else if cursor.is_over(layout.bounds()) {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::None
+        }
+    }
+
+    fn draw(
+        &self,
+        _tree: &Tree,
+        renderer: &mut R,
+        _theme: &iced_core::Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let Some(clip) = bounds.intersection(viewport) else {
+            return;
+        };
+        let geom = ScrollGeometry::compute(
+            bounds.height,
+            ScrollRange {
+                total_rows: self.total_rows,
+                visible_rows: self.visible_rows,
+                scroll_offset: self.scroll_offset,
+            },
+        );
+        let bar_w = bounds.width;
+        let btn_h = SCROLL_BUTTON_SIZE.min(bounds.height * 0.5);
+
+        // Track background + optional border
+        if geom.track_height > 0.0 {
+            let track_rect =
+                Rectangle { x: bounds.x, y: bounds.y + geom.track_top, width: bar_w, height: geom.track_height };
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds: track_rect,
+                    border: self
+                        .track_border
+                        .map(|color| Border { color, width: 1.0, radius: 0.0.into() })
+                        .unwrap_or_default(),
+                    ..renderer::Quad::default()
+                },
+                Background::Color(self.track_bg),
+            );
+        }
+
+        // Up arrow
+        let up_rect = Rectangle { x: bounds.x, y: bounds.y, width: bar_w, height: btn_h };
+        renderer.draw_image(core_image::Image::new(self.up_icon.clone()), up_rect, clip);
+
+        // Down arrow
+        let down_rect = Rectangle { x: bounds.x, y: bounds.y + bounds.height - btn_h, width: bar_w, height: btn_h };
+        renderer.draw_image(core_image::Image::new(self.down_icon.clone()), down_rect, clip);
+
+        // Thumb
+        if geom.thumb_height > 0.0 {
+            let thumb_rect = Rectangle {
+                x: bounds.x,
+                y: bounds.y + geom.track_top + geom.thumb_y,
+                width: bar_w,
+                height: geom.thumb_height,
+            };
+            renderer.draw_image(core_image::Image::new(self.thumb_icon.clone()), thumb_rect, clip);
+        }
+    }
+}
+
+impl<'a, R: UiRenderer + 'static> From<ToolkitScrollbar> for Element<'a, Message, R> {
+    fn from(w: ToolkitScrollbar) -> Self {
+        Element::new(w)
+    }
+}
+
+/// Clipped list viewport that forwards mouse-wheel scrolling to the paired `ToolkitScrollbar`.
+struct ScrollListViewport<'a, R: UiRenderer> {
+    list: ScrollList,
+    total_rows: usize,
+    visible_rows: usize,
+    scroll_offset: usize,
+    row_height: f32,
+    interactive: bool,
+    child: Element<'a, Message, R>,
+}
+
+impl<'a, R: UiRenderer> Widget<Message, iced_core::Theme, R> for ScrollListViewport<'a, R> {
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.child)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.child));
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &R, limits: &layout::Limits) -> layout::Node {
+        let size = limits.resolve(Length::Fill, Length::Fill, Size::ZERO);
+        let child_limits = layout::Limits::new(Size::new(size.width, 0.0), Size::new(size.width, f32::INFINITY));
+        let child_node = self.child.as_widget_mut().layout(&mut tree.children[0], renderer, &child_limits);
+        layout::Node::with_children(size, vec![child_node])
+    }
+
+    fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &R, operation: &mut dyn Operation) {
+        if let Some(child_layout) = layout.children().next() {
+            self.child.as_widget_mut().operate(&mut tree.children[0], child_layout, renderer, operation);
+        }
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &R,
+        clipboard: &mut dyn iced_core::Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let child_viewport = bounds.intersection(viewport).unwrap_or(Rectangle::with_size(Size::ZERO));
+        if let Some(child_layout) = layout.children().next() {
+            let child_cursor = if cursor.is_over(bounds) { cursor } else { mouse::Cursor::Unavailable };
+            self.child.as_widget_mut().update(
+                &mut tree.children[0],
+                event,
+                child_layout,
+                child_cursor,
+                renderer,
+                clipboard,
+                shell,
+                &child_viewport,
+            );
+        }
+        if !shell.is_event_captured() && self.interactive {
+            if let Event::Mouse(mouse::Event::WheelScrolled { delta }) = event {
+                if cursor.is_over(bounds) {
+                    let geom = ScrollGeometry::compute(
+                        bounds.height,
+                        ScrollRange {
+                            total_rows: self.total_rows,
+                            visible_rows: self.visible_rows,
+                            scroll_offset: self.scroll_offset,
+                        },
+                    );
+                    let d = wheel_delta_rows(*delta, self.row_height);
+                    if d != 0 && geom.max_scroll > 0 {
+                        let next = geom.step_by(d);
+                        if next != geom.scroll_offset {
+                            shell.publish(Message::ScrollSet { list: self.list, offset: next });
+                        }
+                        shell.capture_event();
+                    }
+                }
+            }
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &R,
+    ) -> mouse::Interaction {
+        let bounds = layout.bounds();
+        if !cursor.is_over(bounds) {
+            return mouse::Interaction::None;
+        }
+        if let Some(child_layout) = layout.children().next() {
+            let child_viewport = bounds.intersection(viewport).unwrap_or(Rectangle::with_size(Size::ZERO));
+            self.child.as_widget().mouse_interaction(&tree.children[0], child_layout, cursor, &child_viewport, renderer)
+        } else {
+            mouse::Interaction::None
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut R,
+        theme: &iced_core::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let Some(clip) = bounds.intersection(viewport) else {
+            return;
+        };
+        if let Some(child_layout) = layout.children().next() {
+            let child_cursor = if cursor.is_over(bounds) { cursor } else { mouse::Cursor::Unavailable };
+            renderer.with_layer(clip, |renderer| {
+                self.child.as_widget().draw(
+                    &tree.children[0],
+                    renderer,
+                    theme,
+                    style,
+                    child_layout,
+                    child_cursor,
+                    &clip,
+                );
+            });
+        }
+    }
+}
+
+impl<'a, R: UiRenderer + 'static> From<ScrollListViewport<'a, R>> for Element<'a, Message, R> {
+    fn from(w: ScrollListViewport<'a, R>) -> Self {
+        Element::new(w)
+    }
+}
+
+/// Draws a text child clipped out of `covering_rect` (matching toolkit `DrawClippedText`),
+/// while leaving surrounding row highlight quads unclipped.
+struct ClippedText<'a, R: UiRenderer> {
+    covering_rect: Option<Rectangle>,
+    child: Element<'a, Message, R>,
+}
+
+impl<'a, R: UiRenderer> Widget<Message, iced_core::Theme, R> for ClippedText<'a, R> {
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.child)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.child));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.child.as_widget().size()
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &R, limits: &layout::Limits) -> layout::Node {
+        let child_node = self.child.as_widget_mut().layout(&mut tree.children[0], renderer, limits);
+        let size = child_node.size();
+        layout::Node::with_children(size, vec![child_node])
+    }
+
+    fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &R, operation: &mut dyn Operation) {
+        if let Some(child_layout) = layout.children().next() {
+            self.child.as_widget_mut().operate(&mut tree.children[0], child_layout, renderer, operation);
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut R,
+        theme: &iced_core::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let Some(child_layout) = layout.children().next() else {
+            return;
+        };
+        if let Some(cover) = self.covering_rect {
+            let Some(clip) = layout.bounds().intersection(viewport) else {
+                return;
+            };
+            for strip in ee_iced::hud_widgets::subtract_rects(clip, &[cover]) {
+                renderer.with_layer(strip, |renderer| {
+                    self.child.as_widget().draw(
+                        &tree.children[0],
+                        renderer,
+                        theme,
+                        style,
+                        child_layout,
+                        cursor,
+                        &strip,
+                    );
+                });
+            }
+        } else {
+            self.child.as_widget().draw(&tree.children[0], renderer, theme, style, child_layout, cursor, viewport);
+        }
+    }
+}
+
+fn clip_text<'a, R: UiRenderer + 'static>(
+    covering_rect: Option<Rectangle>,
+    child: Element<'a, Message, R>,
+) -> Element<'a, Message, R> {
+    if covering_rect.is_some() {
+        Element::new(ClippedText { covering_rect, child })
+    } else {
+        child
+    }
+}
+
+/// Unconditionally isolates its child in a fresh renderer layer so modal dialogs draw strictly above
+/// underlying form text (including text inside clipped list viewports).
+struct ModalLayer<'a, R: UiRenderer> {
+    child: Element<'a, Message, R>,
+}
+
+impl<'a, R: UiRenderer> Widget<Message, iced_core::Theme, R> for ModalLayer<'a, R> {
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.child)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.child));
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &R, limits: &layout::Limits) -> layout::Node {
+        let size = limits.resolve(Length::Fill, Length::Fill, Size::ZERO);
+        let child_node = self.child.as_widget_mut().layout(&mut tree.children[0], renderer, limits);
+        layout::Node::with_children(size, vec![child_node])
+    }
+
+    fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &R, operation: &mut dyn Operation) {
+        if let Some(child_layout) = layout.children().next() {
+            self.child.as_widget_mut().operate(&mut tree.children[0], child_layout, renderer, operation);
+        }
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &R,
+        clipboard: &mut dyn iced_core::Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        if let Some(child_layout) = layout.children().next() {
+            self.child.as_widget_mut().update(
+                &mut tree.children[0],
+                event,
+                child_layout,
+                cursor,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
+            );
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &R,
+    ) -> mouse::Interaction {
+        if let Some(child_layout) = layout.children().next() {
+            self.child.as_widget().mouse_interaction(&tree.children[0], child_layout, cursor, viewport, renderer)
+        } else {
+            mouse::Interaction::None
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut R,
+        theme: &iced_core::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let Some(clip) = bounds.intersection(viewport) else {
+            return;
+        };
+        if let Some(child_layout) = layout.children().next() {
+            renderer.with_layer(clip, |renderer| {
+                self.child.as_widget().draw(&tree.children[0], renderer, theme, style, child_layout, cursor, &clip);
+            });
+        }
+    }
+}
+
+impl<'a, R: UiRenderer + 'static> From<ModalLayer<'a, R>> for Element<'a, Message, R> {
+    fn from(w: ModalLayer<'a, R>) -> Self {
+        Element::new(w)
+    }
 }
 
 /// Read-only host interface for snapshotting the Civilization Builder forms (7, 15, 16, 17).
@@ -163,6 +894,10 @@ pub trait CivUiHost {
     /// Returns `(file_names, selected_index)` for a file list box (forms 16 / 17).
     fn file_list(&mut self, form: u32, control: u32) -> (Vec<String>, Option<usize>);
     fn is_locked(&mut self) -> bool;
+    /// Current toolkit scroll offset (`EeUiListCall::DisplayLine` / `Op::BarValue`) for a list box.
+    fn list_scroll_offset(&mut self, _form: u32, _control: u32) -> usize {
+        0
+    }
 }
 
 /// One parsed row of an `EECBUIListBox` (`Available Bonuses` or `Purchased Bonuses`).
@@ -360,11 +1095,29 @@ impl DialogSnapshot {
 pub struct Snapshot {
     pub main: MainSnapshot,
     pub dialog: DialogSnapshot,
+    /// Current toolkit scrollbar offsets (`EeUiListCall::DisplayLine`) for the four lists.
+    pub scroll: ScrollOffsets,
 }
 
 impl Snapshot {
     pub fn read(host: &mut impl CivUiHost, active_form: u32) -> Self {
-        Snapshot { main: MainSnapshot::read(host), dialog: DialogSnapshot::read(host, active_form) }
+        let main = MainSnapshot::read(host);
+        let dialog = DialogSnapshot::read(host, active_form);
+        let scroll = ScrollOffsets {
+            available: host.list_scroll_offset(FORM_CIV_BUILDER, CTL_AVAILABLE_LIST),
+            purchased: host.list_scroll_offset(FORM_CIV_BUILDER, CTL_PURCHASED_LIST),
+            save_files: if active_form == FORM_CIV_SAVE {
+                host.list_scroll_offset(FORM_CIV_SAVE, CTL_SAVE_FILE_LIST)
+            } else {
+                0
+            },
+            load_files: if active_form == FORM_CIV_LOAD {
+                host.list_scroll_offset(FORM_CIV_LOAD, CTL_LOAD_FILE_LIST)
+            } else {
+                0
+            },
+        };
+        Snapshot { main, dialog, scroll }
     }
 }
 
@@ -390,6 +1143,7 @@ pub enum Message {
     SaveNameSubmit,
     SelectSaveFile(usize),
     SelectLoadFile(usize),
+    ScrollSet { list: ScrollList, offset: usize },
 }
 
 /// Actions returned to the UI thread for dispatch through `screens::civ_builder` / `screens::civ_whole`.
@@ -505,6 +1259,8 @@ pub struct CivBuilderScreen {
     assets: Assets,
     snap: Snapshot,
     help: Option<HelpTarget>,
+    scroll: ScrollOffsets,
+    pending_scrolls: Vec<ScrollSync>,
     /// The toolkit's fonts for the labels (`toolkit_text`; every civ builder text control scales to its rectangle).
     fonts: FontCache,
 }
@@ -537,7 +1293,19 @@ impl CivBuilderScreen {
     }
 
     pub fn new(assets: Assets, snap: Snapshot) -> Self {
-        CivBuilderScreen { assets, snap, help: None, fonts: FontCache::default() }
+        let scroll = snap.scroll;
+        CivBuilderScreen { assets, snap, help: None, scroll, pending_scrolls: Vec::new(), fonts: FontCache::default() }
+    }
+
+    /// Drains any pending toolkit scrollbar syncs produced by `Message::ScrollSet`.
+    pub fn take_pending_scroll_syncs(&mut self) -> Vec<ScrollSync> {
+        std::mem::take(&mut self.pending_scrolls)
+    }
+
+    /// Current scroll offset (first visible row index) for `list`.
+    #[cfg(test)]
+    pub(crate) fn scroll_offset(&self, list: ScrollList) -> usize {
+        self.scroll.get(list)
     }
 
     /// The currently active form ID (7, 15, 16, or 17).
@@ -545,16 +1313,42 @@ impl CivBuilderScreen {
         self.snap.dialog.form_id()
     }
 
+    /// Rectangle of the covering modal form (Form 15 uses `RECT_NAME_BG`, Forms 16/17 use `RECT_DIALOG_BG`),
+    /// matching toolkit `ResetClippedForms` (`ee_ui/manager.rs:226-235`).
+    pub(crate) fn modal_covering_rect(&self, size: Size) -> Option<Rectangle> {
+        match self.snap.dialog {
+            DialogSnapshot::None => None,
+            DialogSnapshot::Name { .. } => Some(control_rect(RECT_NAME_BG, size)),
+            DialogSnapshot::Save { .. } | DialogSnapshot::Load { .. } => Some(control_rect(RECT_DIALOG_BG, size)),
+        }
+    }
+
     /// Replaces the snapshot when a form (re)opens.
     pub fn set_snapshot(&mut self, snap: Snapshot) {
+        self.scroll = snap.scroll;
         self.snap = snap;
         self.help = None;
+        self.pending_scrolls.clear();
     }
 
     /// Refreshes the snapshot on live state changes (e.g. after buying/returning an upgrade).
     pub fn refresh_snapshot(&mut self, snap: Snapshot) {
         if self.snap.dialog.form_id() != snap.dialog.form_id() {
             self.help = None;
+            self.scroll.save_files = snap.scroll.save_files;
+            self.scroll.load_files = snap.scroll.load_files;
+        }
+        if snap.scroll.available != self.snap.scroll.available {
+            self.scroll.available = snap.scroll.available;
+        }
+        if snap.scroll.purchased != self.snap.scroll.purchased {
+            self.scroll.purchased = snap.scroll.purchased;
+        }
+        if snap.scroll.save_files != self.snap.scroll.save_files {
+            self.scroll.save_files = snap.scroll.save_files;
+        }
+        if snap.scroll.load_files != self.snap.scroll.load_files {
+            self.scroll.load_files = snap.scroll.load_files;
         }
         self.snap = snap;
     }
@@ -626,6 +1420,12 @@ impl CivBuilderScreen {
                     event: None,
                 }]
             }
+            Message::ScrollSet { list, offset } => {
+                self.scroll.set(list, offset);
+                let (form, control) = list.toolkit_target();
+                self.pending_scrolls.push(ScrollSync { form, control, offset });
+                Vec::new()
+            }
         }
     }
 
@@ -639,48 +1439,33 @@ impl CivBuilderScreen {
         (!s.is_empty()).then_some(s.as_str())
     }
 
-    /// Renders a toolkit-matched vertical `UIScrollBar` (20px wide, up/down arrows, thumb, translucent track).
+    /// Renders an interactive toolkit-matched vertical `UIScrollBar` (20px wide, up/down arrows, thumb, translucent track).
+    #[allow(clippy::too_many_arguments)]
     fn view_scrollbar<'a, R: UiRenderer + 'static>(
         &'a self,
+        list: ScrollList,
         probe_key: &'static str,
         track_bg: Color,
         track_border: Option<Color>,
+        range: ScrollRange,
+        row_height: f32,
         interactive: bool,
-        _sx: f32,
-        _sy: f32,
     ) -> Element<'a, Message, R> {
-        let bar_w = SCROLL_BAR_WIDTH;
-        let btn_h = SCROLL_BUTTON_SIZE;
-        let up_btn = image(self.assets.scroll_up.clone())
-            .width(Length::Fixed(bar_w))
-            .height(Length::Fixed(btn_h))
-            .content_fit(ContentFit::Fill);
-        let thumb = image(self.assets.scroll_thumb.clone())
-            .width(Length::Fixed(bar_w))
-            .height(Length::Fixed(btn_h))
-            .content_fit(ContentFit::Fill);
-        let down_btn = image(self.assets.scroll_down.clone())
-            .width(Length::Fixed(bar_w))
-            .height(Length::Fixed(btn_h))
-            .content_fit(ContentFit::Fill);
-        let track =
-            container(column![thumb, Space::new().height(Length::Fill)].width(Length::Fill).height(Length::Fill))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(move |_| container::Style {
-                    background: Some(track_bg.into()),
-                    border: track_border
-                        .map(|color| Border { color, width: 1.0, radius: 0.0.into() })
-                        .unwrap_or_default(),
-                    ..Default::default()
-                });
-        let bar: Element<'_, Message, R> =
-            column![up_btn, track, down_btn].width(Length::Fixed(bar_w)).height(Length::Fill).into();
-        if interactive {
-            ProbeWrap::new(probe_key, "", bar).into()
-        } else {
-            bar
+        ToolkitScrollbar {
+            list,
+            probe_key,
+            up_icon: self.assets.scroll_up.clone(),
+            down_icon: self.assets.scroll_down.clone(),
+            thumb_icon: self.assets.scroll_thumb.clone(),
+            track_bg,
+            track_border,
+            total_rows: range.total_rows,
+            visible_rows: range.visible_rows,
+            scroll_offset: range.scroll_offset,
+            row_height,
+            interactive,
         }
+        .into()
     }
 
     /// Renders an `EECBUIListBox` (Available or Purchased upgrades).
@@ -692,26 +1477,51 @@ impl CivBuilderScreen {
         available: bool,
         interactive: bool,
         list_rect: Rectangle,
+        covering_rect: Option<Rectangle>,
         sx: f32,
         sy: f32,
     ) -> Element<'a, Message, R> {
+        let list_id = if available { ScrollList::Available } else { ScrollList::Purchased };
         let list_height = list_rect.height;
-        let row_px = 14;
-        let norm_font = self.fonts.get(Face::Sans, row_px, false);
-        let bold_font = self.fonts.get(Face::Sans, row_px, true);
-        let row_h = norm_font.as_deref().map(|f| f.line_height() as f32).unwrap_or(UPGRADE_ROW_HEIGHT * sy);
+        // `dbuicontrols.csv`: `cb_available_bonuses_list_box` / `cb_purchased_bonuses_list_box` use `tahoma_12`
+        // with `mScaleToControl = 1` (`FontScale::Window`) on form 7 designed at `800 x 600` (`dbuiforms.csv`).
+        let window_height = sy * DESIGN.height;
+        let norm_font = self.fonts.control(
+            ControlFont::from_dbuifont("tahoma_12", FontScale::Window),
+            list_rect,
+            0.0,
+            window_height,
+            600.0,
+        );
+        let bold_font = self.fonts.control(
+            ControlFont::from_dbuifont("tahoma_12_bold", FontScale::Window),
+            list_rect,
+            0.0,
+            window_height,
+            600.0,
+        );
+        // `EECBUIListBox` uses 1px inter-row leading over `tahoma_12` scaled to 13px (`line_height + 1 = 16px`
+        // at 1024x768) and draws 1px inside the control's top edge (`border = 0` -> `inset = 1.0`).
+        let row_h = norm_font.as_deref().map(|f| (f.line_height() + 1) as f32).unwrap_or(UPGRADE_ROW_HEIGHT * sy);
+        // `ee_ui::list::List::set_rectangle` computes `floor(rect.h - 2 * border) / line_height` (border >= 1).
+        let visible_rows = visible_row_count((list_height - 2.0).max(0.0), row_h).max(1);
         let needs_sb = list_needs_scrollbar(rows.len(), list_height, row_h);
+        let max_scroll = rows.len().saturating_sub(visible_rows);
+        let scroll_offset = self.scroll.get(list_id).min(max_scroll);
         let text_w = (list_rect.width - if needs_sb { SCROLL_BAR_WIDTH } else { 0.0 }).max(1.0);
         let mut col = column![].spacing(0.0).width(Length::Fill);
-        for row_item in rows {
+        for row_item in rows.iter().skip(scroll_offset).take(visible_rows) {
             match row_item {
                 UpgradeRow::Header { category, is_special } => {
                     let f = if *is_special { &bold_font } else { &norm_font };
                     let elem: Element<'_, Message, R> = match f {
                         Some(font) => {
                             let mut glyphs = Vec::new();
-                            font.place(category, 2.0, font.ascent() as f32, &mut glyphs);
-                            font.text(glyphs, Color::BLACK).width(Length::Fill).height(Length::Fixed(row_h)).into()
+                            font.place(category, 2.0, 1.0 + font.ascent() as f32, &mut glyphs);
+                            clip_text(
+                                covering_rect,
+                                font.text(glyphs, Color::BLACK).width(Length::Fill).height(Length::Fixed(row_h)).into(),
+                            )
                         }
                         None => Space::new().height(Length::Fixed(row_h)).into(),
                     };
@@ -721,15 +1531,19 @@ impl CivBuilderScreen {
                     let row_content: Element<'_, Message, R> = match &norm_font {
                         Some(font) => {
                             let mut glyphs = Vec::new();
-                            let base_y = font.ascent() as f32;
-                            font.place(label, 14.0 * sx, base_y, &mut glyphs);
-                            let name_el: Element<'_, Message, R> = font.text(glyphs, Color::BLACK).into();
+                            let base_y = 1.0 + font.ascent() as f32;
+                            // Match `screens::civ_list::INDENT` (7 spaces prepended before upgrade text).
+                            let indent_x = 2.0 + font.measure("       ") as f32;
+                            font.place(label, indent_x, base_y, &mut glyphs);
+                            let name_el: Element<'_, Message, R> =
+                                clip_text(covering_rect, font.text(glyphs, Color::BLACK).into());
                             if show_points {
                                 let mut pt_glyphs = Vec::new();
                                 let pw = font.measure(points) as f32;
                                 let px = (text_w - pw - 6.0 * sx).max(0.0).floor();
                                 font.place(points, px, base_y, &mut pt_glyphs);
-                                let pt_el: Element<'_, Message, R> = font.text(pt_glyphs, DARK_BLUE_TEXT).into();
+                                let pt_el: Element<'_, Message, R> =
+                                    clip_text(covering_rect, font.text(pt_glyphs, DARK_BLUE_TEXT).into());
                                 Stack::with_children(vec![name_el, pt_el])
                                     .width(Length::Fill)
                                     .height(Length::Fixed(row_h))
@@ -764,20 +1578,27 @@ impl CivBuilderScreen {
                 }
             }
         }
-        let scroll: Element<'_, Message, R> = scrollable(col)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(|theme, status| {
-                let mut st = scrollable::default(theme, status);
-                st.vertical_rail.background = None;
-                st.vertical_rail.border = Border::default();
-                st.vertical_rail.scroller.background = Color::TRANSPARENT.into();
-                st
-            })
-            .into();
+        let scroll: Element<'_, Message, R> = ScrollListViewport {
+            list: list_id,
+            total_rows: rows.len(),
+            visible_rows,
+            scroll_offset,
+            row_height: row_h,
+            interactive,
+            child: col.into(),
+        }
+        .into();
         if needs_sb {
             let probe_key = if available { "available_scrollbar" } else { "purchased_scrollbar" };
-            let bar = self.view_scrollbar::<R>(probe_key, UPGRADE_SCROLL_BG, None, interactive, sx, sy);
+            let bar = self.view_scrollbar::<R>(
+                list_id,
+                probe_key,
+                UPGRADE_SCROLL_BG,
+                None,
+                ScrollRange { total_rows: rows.len(), visible_rows, scroll_offset },
+                row_h,
+                interactive,
+            );
             row![scroll, bar].width(Length::Fill).height(Length::Fill).into()
         } else {
             scroll
@@ -934,18 +1755,39 @@ impl CivBuilderScreen {
             Length::Fixed(r.height),
         ));
 
+        // When a modal sub-dialog (Form 15/16/17) is open above Form 7, toolkit `ResetClippedForms`
+        // (`ee_ui/manager.rs:226-235`) + `DrawClippedText` (`ee_ui/draw.rs:106`) clips underlying
+        // `EECBUIListBox` text out of each covering form's own rectangle (leaving highlight quads unclipped).
+        let covering_rect = self.modal_covering_rect(size);
+
         // Control 7 (203): Available Bonuses List Box (right column)
         let r = control_rect(RECT_AVAILABLE_LIST, size);
-        let avail_list =
-            self.view_upgrade_list::<R>(&main.available, main.available_show_points, true, interactive, r, sx, sy);
+        let avail_list = self.view_upgrade_list::<R>(
+            &main.available,
+            main.available_show_points,
+            true,
+            interactive,
+            r,
+            covering_rect,
+            sx,
+            sy,
+        );
         let avail_elem: Element<'_, Message, R> =
             if interactive { ProbeWrap::new("available_list", "", avail_list).into() } else { avail_list };
         layers.push(theme::place(avail_elem, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height)));
 
         // Control 8 (204): Purchased Bonuses List Box (left column)
         let r = control_rect(RECT_PURCHASED_LIST, size);
-        let bought_list =
-            self.view_upgrade_list::<R>(&main.purchased, main.purchased_show_points, false, interactive, r, sx, sy);
+        let bought_list = self.view_upgrade_list::<R>(
+            &main.purchased,
+            main.purchased_show_points,
+            false,
+            interactive,
+            r,
+            covering_rect,
+            sx,
+            sy,
+        );
         let bought_elem: Element<'_, Message, R> =
             if interactive { ProbeWrap::new("purchased_list", "", bought_list).into() } else { bought_list };
         layers.push(theme::place(bought_elem, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height)));
@@ -1092,18 +1934,24 @@ impl CivBuilderScreen {
     #[allow(clippy::too_many_arguments)]
     fn view_file_list<'a, R: UiRenderer + 'static>(
         &'a self,
+        list_id: ScrollList,
         files: &'a [String],
         selected: Option<usize>,
         on_select: impl Fn(usize) -> Message + 'a,
         scrollbar_key: &'static str,
         list_height: f32,
-        sx: f32,
+        _sx: f32,
         sy: f32,
     ) -> Element<'a, Message, R> {
         let file_font = self.fonts.get(Face::Sans, 14, false);
-        let row_h = file_font.as_deref().map(|f| f.line_height() as f32).unwrap_or(FILE_ROW_HEIGHT * sy);
+        let row_h = file_font.as_deref().map(|f| f.line_height() as f32 + 1.0).unwrap_or(FILE_ROW_HEIGHT * sy);
+        let inner_h = (list_height - 4.0).max(0.0);
+        let visible_rows = visible_row_count(inner_h, row_h).max(1);
+        let needs_sb = list_needs_scrollbar(files.len(), inner_h, row_h);
+        let max_scroll = files.len().saturating_sub(visible_rows);
+        let scroll_offset = self.scroll.get(list_id).min(max_scroll);
         let mut col = column![].spacing(0.0).width(Length::Fill);
-        for (idx, file) in files.iter().enumerate() {
+        for (idx, file) in files.iter().enumerate().skip(scroll_offset).take(visible_rows) {
             let is_sel = selected == Some(idx);
             let fg = if is_sel { theme::BUTTON_FOCUS_COLOR } else { Color::WHITE };
             let row_text: Element<'_, Message, R> = match &file_font {
@@ -1131,20 +1979,31 @@ impl CivBuilderScreen {
                 });
             col = col.push(item);
         }
-        let scroll: Element<'_, Message, R> =
-            container(scrollable(col).width(Length::Fill).height(Length::Fill).style(|theme, status| {
-                let mut st = scrollable::default(theme, status);
-                st.vertical_rail.background = None;
-                st.vertical_rail.border = Border::default();
-                st.vertical_rail.scroller.background = Color::TRANSPARENT.into();
-                st
-            }))
+        let viewport: Element<'_, Message, R> = ScrollListViewport {
+            list: list_id,
+            total_rows: files.len(),
+            visible_rows,
+            scroll_offset,
+            row_height: row_h,
+            interactive: true,
+            child: col.into(),
+        }
+        .into();
+        let scroll: Element<'_, Message, R> = container(viewport)
             .width(Length::Fill)
             .height(Length::Fill)
             .style(|_| container::Style { background: Some(FILE_LIST_BG.into()), ..Default::default() })
             .into();
-        let body: Element<'_, Message, R> = if list_needs_scrollbar(files.len(), list_height - 4.0, row_h) {
-            let bar = self.view_scrollbar::<R>(scrollbar_key, Color::TRANSPARENT, None, true, sx, sy);
+        let body: Element<'_, Message, R> = if needs_sb {
+            let bar = self.view_scrollbar::<R>(
+                list_id,
+                scrollbar_key,
+                Color::TRANSPARENT,
+                None,
+                ScrollRange { total_rows: files.len(), visible_rows, scroll_offset },
+                row_h,
+                true,
+            );
             row![scroll, bar].width(Length::Fill).height(Length::Fill).into()
         } else {
             scroll
@@ -1311,6 +2170,7 @@ impl CivBuilderScreen {
                 // Control 1 (420): File list
                 let r = control_rect(RECT_SAVE_LIST, size);
                 let list = self.view_file_list::<R>(
+                    ScrollList::SaveFiles,
                     files,
                     *selected,
                     Message::SelectSaveFile,
@@ -1400,6 +2260,7 @@ impl CivBuilderScreen {
                 // Control 1 (425): File list
                 let r = control_rect(RECT_LOAD_LIST, size);
                 let list = self.view_file_list::<R>(
+                    ScrollList::LoadFiles,
                     files,
                     *selected,
                     Message::SelectLoadFile,
@@ -1454,7 +2315,18 @@ impl CivBuilderScreen {
         let mut layers: Vec<Element<'_, Message, R>> = Vec::with_capacity(28);
         let main_interactive = matches!(self.snap.dialog, DialogSnapshot::None);
         self.push_main_layers::<R>(&mut layers, size, main_interactive);
-        self.push_dialog_layers::<R>(&mut layers, size);
+        if !main_interactive {
+            // Render modal sub-dialog in its own forced layer so its panel and buttons draw strictly above
+            // Form 7's text (including text inside ScrollListViewport's layer).
+            let mut dialog_layers: Vec<Element<'_, Message, R>> = Vec::with_capacity(12);
+            self.push_dialog_layers::<R>(&mut dialog_layers, size);
+            layers.push(
+                ModalLayer {
+                    child: Stack::with_children(dialog_layers).width(Length::Fill).height(Length::Fill).into(),
+                }
+                .into(),
+            );
+        }
         Stack::with_children(layers).width(Length::Fill).height(Length::Fill).into()
     }
 }

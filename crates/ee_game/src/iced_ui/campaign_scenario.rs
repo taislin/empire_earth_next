@@ -14,7 +14,8 @@ use crate::screens::custom_campaign::{
 };
 use crate::screens::scenario_screens::{
     ScenarioHost, EE_SCREENS_CS_BACK, EE_SCREENS_CS_DIFFICULTY, EE_SCREENS_CS_SELECT_SCENARIO, EE_SCREENS_CS_START,
-    EE_SCREENS_GAME_DIFFICULTY, EE_SCREENS_TEXT_CS_DESCRIPTION, SC_FORM_SELECT,
+    EE_SCREENS_GAME_CAMPAIGN_ALL_OPEN_GET, EE_SCREENS_GAME_DIFFICULTY, EE_SCREENS_TEXT_CS_COMPLETED,
+    EE_SCREENS_TEXT_CS_DESCRIPTION, EE_SCREENS_TEXT_CS_PROGRESS, EE_SCREENS_TEXT_CS_SCENARIOS, SC_FORM_SELECT,
 };
 
 /// Form ID (`dbuiforms.csv`, `campaign_scenario_select_form`).
@@ -33,10 +34,12 @@ const IDS_DIFFICULTIES: [u32; 3] = [30269, 30248, 30270];
 const IDS_START: u32 = 7079;
 const IDS_BACK: u32 = 7063;
 const IDS_NO_DESCRIPTION: u32 = 7124;
+const IDS_CAMPAIGN_COMPLETED: u32 = 31806;
 
 /// Fractional rectangles from `dbuicontrols.csv`.
 const RECT_TITLE: [f32; 4] = [0.21309873, 0.02607562, 0.78299123, 0.0821382];
 const RECT_SELECT_LABEL: [f32; 4] = [0.05083089, 0.12907432, 0.44183773, 0.15514994];
+const RECT_PROGRESS_LABEL: [f32; 4] = [0.05083089, 0.15645371, 0.44183773, 0.178618];
 const RECT_SCENARIO_LIST: [f32; 4] = [0.05083089, 0.18122555, 0.44183773, 0.5071708];
 const RECT_INTRO_LABEL: [f32; 4] = [0.5591398, 0.12907432, 0.9501466, 0.15514994];
 const RECT_INTRO_TEXT: [f32; 4] = [0.5591398, 0.18122555, 0.9501466, 0.5071708];
@@ -84,6 +87,8 @@ pub struct Snapshot {
     pub start_label: String,
     pub back_label: String,
     pub no_description: String,
+    /// Optional campaign progress line (`cs_campaign_progress_label`, control 10 / ID 3118).
+    pub progress_label: String,
     pub scenarios: Vec<String>,
     pub selected_scenario: Option<usize>,
     pub description: String,
@@ -140,6 +145,24 @@ impl Snapshot {
         let raw_diff = host.call(FORM_CAMPAIGN_SCENARIO, EE_SCREENS_GAME_DIFFICULTY, 0, 0, 0, 0) as usize;
         let difficulty = raw_diff.min(difficulties.len().saturating_sub(1));
 
+        let all_open = host.call(FORM_CAMPAIGN_SCENARIO, EE_SCREENS_GAME_CAMPAIGN_ALL_OPEN_GET, 0, 0, 0, 0) != 0;
+        let progress_label = if all_open {
+            String::new()
+        } else {
+            let count_nul = |bytes: &[u8]| bytes.split(|&b| b == 0).filter(|s| !s.is_empty()).count();
+            let total = count_nul(&host.text(FORM_CAMPAIGN_SCENARIO, EE_SCREENS_TEXT_CS_SCENARIOS, 0));
+            let done = count_nul(&host.text(FORM_CAMPAIGN_SCENARIO, EE_SCREENS_TEXT_CS_COMPLETED, 0));
+            if done == 0 || total == 0 {
+                String::new()
+            } else if done >= total {
+                String::from_utf8_lossy(&host.string(IDS_CAMPAIGN_COMPLETED)).into_owned()
+            } else {
+                let arg = (done as u32) << 16 | (total as u32);
+                String::from_utf8_lossy(&host.text(FORM_CAMPAIGN_SCENARIO, EE_SCREENS_TEXT_CS_PROGRESS, arg))
+                    .into_owned()
+            }
+        };
+
         Snapshot {
             title,
             select_label,
@@ -148,6 +171,7 @@ impl Snapshot {
             start_label,
             back_label,
             no_description,
+            progress_label,
             scenarios,
             selected_scenario,
             description,
@@ -199,9 +223,18 @@ pub struct CampaignScenarioScreen {
 }
 
 /// Fonts (`dbuicontrols.csv` form 33, `mScaleToControl = 0`, designed at 1024 x 768).
-const TITLE_FONT: ControlFont = ControlFont::times(36, true, FontScale::Table);
-const SECTION_FONT: ControlFont = ControlFont::tahoma(16, true, FontScale::Table);
-const BODY_FONT: ControlFont = ControlFont::tahoma(14, false, FontScale::Table);
+fn title_font() -> ControlFont {
+    ControlFont::from_dbuifont("times_new_roman36_bold", FontScale::Table)
+}
+fn section_font() -> ControlFont {
+    ControlFont::from_dbuifont("tahoma_16_bold_shadow", FontScale::Table)
+}
+fn progress_font() -> ControlFont {
+    ControlFont::from_dbuifont("tahoma_12_bold_shadow", FontScale::Table)
+}
+fn body_font() -> ControlFont {
+    ControlFont::from_dbuifont("tahoma_14", FontScale::Table)
+}
 const BOX_PX: u32 = 14;
 const BOX_BORDER: f32 = 2.0;
 
@@ -210,6 +243,12 @@ fn placed<'a, R: UiRenderer + 'static>(text: Option<ee_iced::PlacedText>) -> Ele
         Some(t) => t.into(),
         None => Space::new().into(),
     }
+}
+
+/// Inner rectangle passed to `toolkit_text::multi_line_label(..., 0.0, true)` so its wrap width
+/// matches `EeUiLabel::new`'s `text_rect.width() = (r.right - r.left) - border - 22 = ir.width - 25`.
+pub(crate) fn intro_inner_rect(ir: Rectangle) -> Rectangle {
+    Rectangle { width: ir.width - BOX_BORDER + 1.0, height: ir.height - 2.0 * BOX_BORDER, ..ir }
 }
 
 #[cfg(test)]
@@ -307,14 +346,29 @@ impl CampaignScenarioScreen {
 
         // Title (`cs_campaign_title_label_white`, control 0: `times_new_roman36_bold`)
         let tr = theme::scale_frac_rect(RECT_TITLE, size);
-        let title = placed(tk.label(&self.snapshot.title, tr, TITLE_FONT, 0.0, Align::Center, false, TITLE_COLOR));
+        let title = placed(tk.label(&self.snapshot.title, tr, title_font(), 0.0, Align::Center, false, TITLE_COLOR));
         layers.push(theme::place(title, tr.x, tr.y, Length::Fixed(tr.width), Length::Fixed(tr.height)));
 
         // Select scenario label (`cs_select_scenario_label`, control 1)
         let slr = theme::scale_frac_rect(RECT_SELECT_LABEL, size);
         let select_hdr =
-            placed(tk.label(&self.snapshot.select_label, slr, SECTION_FONT, 0.0, Align::Center, false, Color::WHITE));
+            placed(tk.label(&self.snapshot.select_label, slr, section_font(), 0.0, Align::Center, false, Color::WHITE));
         layers.push(theme::place(select_hdr, slr.x, slr.y, Length::Fixed(slr.width), Length::Fixed(slr.height)));
+
+        // Optional campaign progress line (`cs_campaign_progress_label`, control 10 / ID 3118: `tahoma_12_bold_shadow`)
+        if !self.snapshot.progress_label.is_empty() {
+            let pr = theme::scale_frac_rect(RECT_PROGRESS_LABEL, size);
+            let prog = placed(tk.label(
+                &self.snapshot.progress_label,
+                pr,
+                progress_font(),
+                0.0,
+                Align::Center,
+                false,
+                Color::WHITE,
+            ));
+            layers.push(theme::place(prog, pr.x, pr.y, Length::Fixed(pr.width), Length::Fixed(pr.height)));
+        }
 
         // Scenario list (`cs_select_scenario_list_box`, control 2: `op=0.5`, `bdr=2`, `tahoma_14`)
         let lr = theme::scale_frac_rect(RECT_SCENARIO_LIST, size);
@@ -329,7 +383,7 @@ impl CampaignScenarioScreen {
                 let (row_text, row_h): (Element<'_, Message, R>, f32) = match &box_font {
                     Some(font) => {
                         let mut glyphs = Vec::new();
-                        font.place(name, 1.0, font.ascent() as f32, &mut glyphs);
+                        font.place(name, 0.0, font.ascent() as f32, &mut glyphs);
                         (font.text(glyphs, Color::WHITE).into(), font.line_height() as f32)
                     }
                     None => (Space::new().into(), 0.0),
@@ -383,7 +437,7 @@ impl CampaignScenarioScreen {
         // Scenario intro label (`cs_scenario_intro_label`, control 3)
         let ilr = theme::scale_frac_rect(RECT_INTRO_LABEL, size);
         let intro_hdr =
-            placed(tk.label(&self.snapshot.intro_label, ilr, SECTION_FONT, 0.0, Align::Center, false, Color::WHITE));
+            placed(tk.label(&self.snapshot.intro_label, ilr, section_font(), 0.0, Align::Center, false, Color::WHITE));
         layers.push(theme::place(intro_hdr, ilr.x, ilr.y, Length::Fixed(ilr.width), Length::Fixed(ilr.height)));
 
         // Scenario intro multi-line box (`cs_scen_intro_text_multi_line_label`, control 4: `op=0.5`, `bdr=2`, `tahoma_14`)
@@ -393,10 +447,16 @@ impl CampaignScenarioScreen {
         } else {
             &self.snapshot.description
         };
-        let intro_inner = Rectangle { width: ir.width - 2.0 * BOX_BORDER, height: ir.height - 2.0 * BOX_BORDER, ..ir };
+        // `UITextLabel` with `label_type == 1` (`ee_ui::labelobj::EeUiLabel::new`) sets
+        // `text_rect.left = r.left + border + 1`, `text_rect.right = r.right - SCROLL_BAR_WIDTH - 1`
+        // (reserving the 20 px scrollbar strip even when no scrollbar is shown, with no right-side border
+        // deduction), so `text_rect.width() = (r.right - r.left) - border - 22 = ir.width - border - 23`.
+        // `multi_line_label(..., 0.0, true)` wraps to `rect.width - 1 - 2 - 21 = rect.width - 24`, so
+        // passing `ir.width - BOX_BORDER + 1.0` gives the exact `EeUiLabel::new` wrap width (`ir.width - 25`).
+        let intro_inner = intro_inner_rect(ir);
         let intro_text: Element<'_, Message, R> = match &box_font {
             Some(font) => {
-                let (glyphs, height) = toolkit_text::multi_line_label(font, intro_body, intro_inner, 0.0, false);
+                let (glyphs, height) = toolkit_text::multi_line_label(font, intro_body, intro_inner, 0.0, true);
                 font.text(glyphs, Color::WHITE).width(Length::Fill).height(Length::Fixed(height)).into()
             }
             None => Space::new().into(),
@@ -427,7 +487,7 @@ impl CampaignScenarioScreen {
         let diff_hdr = placed(tk.label(
             &self.snapshot.difficulty_label,
             dlr,
-            SECTION_FONT,
+            section_font(),
             0.0,
             Align::Center,
             false,
@@ -448,7 +508,7 @@ impl CampaignScenarioScreen {
             self.snapshot.difficulty,
             Message::SelectDifficulty,
         )
-        .placed_label(tk.combo(selected_diff, dr, BODY_FONT, BOX_BORDER, Color::WHITE));
+        .placed_label(tk.combo(selected_diff, dr, body_font(), BOX_BORDER, Color::WHITE));
         layers.push(theme::place(combo, dr.x, dr.y, Length::Fixed(dr.width), Length::Fixed(dr.height)));
 
         // Start Game button (`cs_start_game_button`, control 7)

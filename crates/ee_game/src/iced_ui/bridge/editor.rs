@@ -10,7 +10,7 @@ use super::hud::LiveHudHost;
 
 #[cfg(not(test))]
 fn control_by_id(form: Cpp, id: u32) -> Cpp {
-    direct::form_call(form, ee_ui::formobj::EeUiFormCall::ControlById, id as isize, 0) as Cpp
+    direct::form_control_by_id(form, id)
 }
 
 #[cfg(not(test))]
@@ -22,6 +22,13 @@ fn read_control_text(form: Cpp, id: u32) -> String {
     let lbl = crate::screens::hud_direct::label_text(ctl);
     if !lbl.is_empty() {
         return String::from_utf8_lossy(&lbl).into_owned();
+    }
+    let btn_lbl = direct::button_text_label(ctl);
+    if !btn_lbl.is_null() {
+        let bl = crate::screens::hud_direct::label_text(btn_lbl);
+        if !bl.is_empty() {
+            return String::from_utf8_lossy(&bl).into_owned();
+        }
     }
     if let Some(idx) = direct::with_fields(ctl, |f| f.mIndex) {
         use crate::screens::menus::MenuHost;
@@ -144,8 +151,8 @@ impl scenario_editor::ScenarioEditorHost for LiveScenarioEditorHost {
     }
 
     fn ui_hidden(&mut self) -> bool {
-        let ctl = scenario_editor::CTL_HIDE_UI_CHECKBOX;
-        self.is_visible(ctl) && !self.is_checked(ctl)
+        let ctl = control_by_id(self.0, scenario_editor::CTL_HIDE_UI_CHECKBOX);
+        !ctl.is_null() && !self.is_checked(scenario_editor::CTL_HIDE_UI_CHECKBOX)
     }
 
     fn terrain_entries(&mut self) -> Vec<(String, String)> {
@@ -312,8 +319,21 @@ pub(crate) fn dispatch_editor_subscreens_action(form: Cpp, action: editor_subscr
                 let ctl = control_by_id(form, control);
                 if !ctl.is_null() {
                     let mut f = [0.0f32; 4];
+                    if (editor_subscreens::CTL_TECH_SELECT_BASE..editor_subscreens::CTL_TECH_SELECT_BASE + 2)
+                        .contains(&control)
+                    {
+                        direct::control_virtual(ctl, ee_ui::obj::EeUiOp::ButtonDown, 0, 0, &mut f);
+                    }
                     direct::control_virtual(ctl, ee_ui::obj::EeUiOp::ButtonUp, 0, 0, &mut f);
                 }
+            }
+        }
+        editor_subscreens::Action::SelectListLine { control, line } => {
+            let ctl = control_by_id(form, control);
+            if !ctl.is_null() {
+                let combo_l = direct::combo_list(ctl);
+                let list_ctl = if combo_l.is_null() { ctl } else { combo_l };
+                direct::list_call(list_ctl, ee_ui::listobj::EeUiListCall::ChangeSelectionIndex, line as isize, 0);
             }
         }
         editor_subscreens::Action::SelectPlayer(idx) => {
@@ -371,6 +391,10 @@ impl editor_triggers::EditorTriggersHost for LiveEditorTriggersHost {
         read_area_state()
     }
 
+    fn detail_controls(&mut self, sub: editor_triggers::TriggerSubScreen) -> Vec<editor_triggers::DetailControl> {
+        read_detail_controls(self.0, sub)
+    }
+
     fn active_sub_index(&mut self) -> Option<usize> {
         let tab = crate::sim_driver::sed_host::trigger_tab();
         if tab == 0 {
@@ -387,6 +411,123 @@ impl editor_triggers::EditorTriggersHost for LiveEditorTriggersHost {
     fn minimap(&mut self, rect_w: f32, rect_h: f32) -> hud::MinimapSnapshot {
         <LiveHudHost as hud::HudHost>::minimap(&mut LiveHudHost(self.0), rect_w, rect_h)
     }
+}
+
+#[cfg(not(test))]
+fn read_detail_controls(form: Cpp, sub: editor_triggers::TriggerSubScreen) -> Vec<editor_triggers::DetailControl> {
+    use editor_triggers::{DetailControl, DetailControlKind as K, TriggerSubScreen as Sub};
+
+    let mut out = Vec::new();
+    let mut push = |id: u32, kind: K, centered: bool| {
+        let ctl = control_by_id(form, id);
+        if ctl.is_null() || !direct::with_fields(ctl, |f| f.mDisplayMode == 1).unwrap_or(false) {
+            return;
+        }
+        let Some(rect) = direct::with_fields(ctl, |f| {
+            [f.mRectangle.left, f.mRectangle.top, f.mRectangle.right, f.mRectangle.bottom]
+        }) else {
+            return;
+        };
+        if rect[2] <= rect[0] || rect[3] <= rect[1] {
+            return;
+        }
+        let (text, lines, selected, checked) = match kind {
+            K::Combo | K::List => {
+                let lines = read_list_lines(form, id);
+                let sel = read_list_selection(form, id);
+                let text = sel
+                    .and_then(|i| lines.get(i).cloned())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| read_control_text(form, id));
+                (text, lines, sel, false)
+            }
+            K::Check | K::Radio => (read_control_text(form, id), Vec::new(), None, read_is_checked(form, id)),
+            _ => (read_control_text(form, id), Vec::new(), None, false),
+        };
+        out.push(DetailControl { id, kind, rect, text, checked, centered, lines, selected });
+    };
+
+    match sub {
+        Sub::Conditions => {
+            for id in 0x906..=0x90a {
+                push(id, K::Label, id == 0x908);
+            }
+            for id in [0x92e, 0x92f, 0x933, 0x934, 0x935, 0x936, 0x937, 0x938, 0x939] {
+                push(id, K::Combo, false);
+            }
+            for id in [0x910, 0x911, 0x915] {
+                push(id, K::Edit, false);
+            }
+            for id in 0x924..=0x926 {
+                push(id, K::Check, false);
+            }
+            for id in 0x91a..=0x91b {
+                push(id, K::Radio, false);
+            }
+            push(0x942, K::Slider, false);
+        }
+        Sub::Effects => {
+            for id in 0x96a..=0x976 {
+                push(id, K::Label, false);
+            }
+            for id in [0x992, 0x993, 0x994, 0x997, 0x998, 0x999, 0x99a, 0x99b, 0x99c, 0x99d, 0x99e, 0x99f, 0x9a0] {
+                push(id, K::Combo, false);
+            }
+            for id in [0x979, 0x97a, 0x97e, 0x97f, 0x983, 0x9ab] {
+                push(id, K::Edit, false);
+            }
+            for id in 0x988..=0x98d {
+                push(id, K::Radio, false);
+            }
+            for id in 0x9b5..=0x9b6 {
+                push(id, K::Check, false);
+            }
+            for id in 0x9a6..=0x9a9 {
+                push(id, K::Slider, false);
+            }
+            for id in 0x9bf..=0x9c0 {
+                push(id, K::List, false);
+            }
+        }
+        Sub::Triggers => {
+            for id in [0x9c4, 0x9c5, 0x9c6, 0x9c7, 0x9c8, 0x9c9, 0x9ca, 0x9cb, 0x9e4, 0x9e5, 0x9e6, 0x9e7] {
+                push(id, K::Label, matches!(id, 0x9c4 | 0x9c5 | 0x9c9 | 0x9ca));
+            }
+            for id in [0x9cc, 0x9cd, 0x9e0, 0x9e1, 0x9e3, 0x9e8] {
+                push(id, K::Check, false);
+            }
+            for id in [0x9ce, 0x9cf, 0x9d0, 0x9d1, 0x9d4, 0x9d5, 0x9d6, 0x9d7] {
+                push(id, K::Combo, false);
+            }
+            for id in [0x9d2, 0x9d3, 0x9e2] {
+                push(id, K::Edit, false);
+            }
+            for id in 0x9d8..=0x9df {
+                push(id, K::Button, true);
+            }
+        }
+        Sub::Objects => {
+            for id in 0x834..=0x835 {
+                push(id, K::Radio, false);
+            }
+            push(0x836, K::List, false);
+            for id in [0x837, 0x838, 0x84c, 0x84d] {
+                push(id, K::Edit, false);
+            }
+            for id in [0x839, 0x83a, 0x83b, 0x83c, 0x83d, 0x83e, 0x83f, 0x840, 0x855, 0x856] {
+                push(id, K::Label, false);
+            }
+            for id in [0x841, 0x842, 0x843, 0x847, 0x849, 0x84b, 0x84f, 0x851, 0x853, 0x854] {
+                push(id, K::Combo, false);
+            }
+            for id in [0x844, 0x845, 0x846, 0x848, 0x84a, 0x84e, 0x850, 0x852, 0x857] {
+                push(id, K::Check, false);
+            }
+        }
+        Sub::Areas => {}
+    }
+
+    out
 }
 
 #[cfg(not(test))]

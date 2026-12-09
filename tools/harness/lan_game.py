@@ -48,7 +48,7 @@ GAME_SCREEN = 30             # the form EELobbyShowGameScreen pushes when the lo
 ID_LAN, ID_LOGOUT, ID_HOST, ID_JOIN, ID_LEAVE, ID_START, ID_REFRESH = 200009, 200010, 200011, 200013, 200014, 200015, 200016
 ID_ADD_LAN_NAME = 200019
 ID_OK, ID_CANCEL = 100001, 100002
-TAB_DIRECT, TAB_GAME, TAB_OPTIONS = 1, 2, 3   # the LAN screen's tab buttons (WONTabCtrl: ids by index; the LAN tab is 0)
+TAB_DIRECT, TAB_GAME, TAB_OPTIONS, TAB_HELP = 1, 2, 3, 4   # the LAN screen's tab buttons (WONTabCtrl: ids by index; the LAN tab is 0)
 LOBBY_KEYS = ('shown', 'screen', 'lan', 'login', 'modal', 'game', 'host', 'clients', 'ready', 'allready', 'name')
 
 
@@ -207,6 +207,53 @@ class End(fixture_game.Game):
         except RuntimeError as error:   # evidence only
             self.note(f'CAPTURE {name} skipped: {error}')
             return None
+
+
+def find_wonctl_by_text(g, text_needle, timeout=30):
+    """Find a visible wonctl line by its label text (handles duplicate control IDs such as id=1)."""
+    end = time.monotonic() + timeout
+    while True:
+        g.check_alive()
+        for line in g.raw().splitlines():
+            p = line.split()
+            if p[:1] == ['wonctl'] and len(p) >= 8 and p[7] == text_needle:
+                return dict(id=int(p[1]), x=int(p[2]), y=int(p[3]), w=int(p[4]), h=int(p[5]),
+                            enabled=int(p[6]), text=p[7])
+        if time.monotonic() > end:
+            raise RuntimeError(f'[{g.label}] timed out waiting for wonctl {text_needle!r}')
+        time.sleep(0.2)
+
+
+def capture_lobby_tabs(g):
+    """From the LAN screen, visit Direct Connect, Options, and Help tabs, capturing each, then return to LAN."""
+    dc = find_wonctl_by_text(g, 'Direct_Connect')
+    g.wonclickat(dc['x'] + dc['w'] // 2, dc['y'] + dc['h'] // 2, 'Direct Connect tab')
+    time.sleep(1)
+    g.capture('direct-connect')
+
+    opt = find_wonctl_by_text(g, 'Options')
+    g.wonclickat(opt['x'] + opt['w'] // 2, opt['y'] + opt['h'] // 2, 'Options tab')
+    time.sleep(1)
+    g.capture('lobby-options')
+
+    hlp = find_wonctl_by_text(g, 'Help')
+    g.wonclickat(hlp['x'] + hlp['w'] // 2, hlp['y'] + hlp['h'] // 2, 'Help tab')
+    time.sleep(1)
+    g.capture('lobby-help')
+
+    # Return to the LAN tab (sits directly left of Direct_Connect).
+    g.wonclickat(dc['x'] - dc['w'] // 2, dc['y'] + dc['h'] // 2, 'the LAN tab')
+    g.wait_lobby(lambda s: s['ctls'].get(ID_HOST, {}).get('enabled') == 1, 'the LAN tab restored', 30)
+
+
+def capture_staging_team_chat(host, joiner):
+    """Switch both host and joiner to the staging Team Chat tab and capture both views."""
+    for g in (host, joiner):
+        tc = find_wonctl_by_text(g, 'Team_Chat')
+        g.wonclickat(tc['x'] + tc['w'] // 2, tc['y'] + tc['h'] // 2, 'Team Chat tab')
+    time.sleep(1)
+    host.capture('staging-team-chat')
+    joiner.capture('staging-team-chat')
 
 
 def open_lan_screen(g):
@@ -368,6 +415,7 @@ def run(a):
         joiner = End(a, out, 'joiner')
         ends.append(joiner)
         open_lan_screen(host)
+        capture_lobby_tabs(host)
         open_lan_screen(joiner)
         summary['switches'] = {g.label: fixture_game.switches_taken(g, a) for g in ends}   # the slot's port offset
         iced = iced_on(a)
@@ -396,6 +444,7 @@ def run(a):
         joiner.wait_lobby(lambda s: s['lobby'] is not None and s['lobby']['ready'] == 1, 'the joiner ready', 30)
         host.wait_lobby(lambda s: s['lobby'] is not None and s['lobby']['allready'] == 1, 'everyone ready', 30)
         host.capture('staging-ready')
+        capture_staging_team_chat(host, joiner)
         if getattr(a, 'lobby_only', False):
             summary['result'] = 'PASS'
         else:

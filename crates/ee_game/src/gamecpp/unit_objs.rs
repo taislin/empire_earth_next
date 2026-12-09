@@ -77,6 +77,7 @@ mod runtime {
                     ee_units_cu_arrays_free(&mut u.complex);
                     u.waypoints = None;
                     ee_ge_pm_set_model(addr_of_mut!(u.physical_model.model).cast(), null_mut());
+                    u.physical_model.collision_model = ee_sim::geom::collision::CollisionModelId::NULL;
                     0
                 }
                 UoCmd::GqFree(q) => {

@@ -18,7 +18,7 @@ impl hud::HudHost for LiveHudHost {
     }
 
     fn background_state(&mut self, bg_id: u32) -> Option<(bool, [f32; 4])> {
-        let bg = direct::form_call(self.0, ee_ui::formobj::EeUiFormCall::BackgroundById, bg_id as isize, 0) as Cpp;
+        let bg = direct::form_background_by_id(self.0, bg_id);
         if bg.is_null() {
             return None;
         }
@@ -50,7 +50,7 @@ impl hud::HudHost for LiveHudHost {
         if !shown {
             return false;
         }
-        let group = direct::form_call(self.0, ee_ui::formobj::EeUiFormCall::EntityGroupById, id as isize, 0) as Cpp;
+        let group = direct::form_entity_group_by_id(self.0, id);
         if !group.is_null() && direct::group_call(group, ee_ui::groupobj::EeUiEntityGroupCall::IsEnabled, 0) == 0 {
             return false;
         }
@@ -178,6 +178,16 @@ impl hud::HudHost for LiveHudHost {
         mailbox(|m| m.hud_icon_bar.clone())
     }
 
+    fn portrait_progress(&mut self) -> hud::PortraitProgress {
+        let ctl = direct::control(self.0, hud::CTL_PORTRAIT);
+        if ctl.is_null() {
+            return hud::PortraitProgress::default();
+        }
+        let rect = self.control_rect(hud::CTL_PORTRAIT).unwrap_or([0.0; 4]);
+        let (training, improvement) = crate::screens::uit_direct::hud_portrait_progress(ctl, rect);
+        hud::PortraitProgress { training, improvement }
+    }
+
     fn control_help_id(&mut self, control: u32) -> u32 {
         let ctl = direct::control(self.0, control);
         if ctl.is_null() {
@@ -187,8 +197,8 @@ impl hud::HudHost for LiveHudHost {
     }
 
     fn minimap(&mut self, rect_w: f32, rect_h: f32) -> hud::MinimapSnapshot {
-        // Under `render.engine == wgpu`, the graphics thread feeds the zero-readback GPU minimap view once per frame
-        // (`rts::frame::poll_gpu_minimap`), so skip redundant CPU compositing on the UI thread.
+        // When the wgpu renderer is active, the graphics thread feeds the zero-readback GPU minimap view once per
+        // frame (`rts::frame::poll_gpu_minimap`), so skip redundant CPU compositing on the UI thread.
         if crate::rts::frame::is_wgpu_engine() {
             return hud::MinimapSnapshot::default();
         }
@@ -210,7 +220,7 @@ impl hud::HudHost for LiveHudHost {
 
     fn covering_rects(&mut self) -> Vec<[f32; 4]> {
         use ee_ui::managerobj::EeUiManagerCall;
-        let manager = crate::gamecpp::globals::get!(gUIManager) as Cpp;
+        let manager = direct::manager_of(self.0);
         if manager.is_null() {
             return Vec::new();
         }
@@ -218,7 +228,7 @@ impl hud::HudHost for LiveHudHost {
         let mut above = false;
         let mut rects = Vec::new();
         for i in 0..count {
-            let form = direct::manager_call(manager, EeUiManagerCall::StackedForm, i, 0, 0) as Cpp;
+            let form = direct::manager_stacked_form(manager, i as usize);
             if form.is_null() {
                 continue;
             }
@@ -226,7 +236,7 @@ impl hud::HudHost for LiveHudHost {
                 above = true;
                 continue;
             }
-            if above && direct::manager_call(manager, EeUiManagerCall::IsFormVisible, form as isize, 0, 0) != 0 {
+            if above && direct::manager_is_form_visible(manager, form) {
                 if let Some(r) = direct::form_rect(form) {
                     rects.push([r.left, r.top, r.right, r.bottom]);
                 }

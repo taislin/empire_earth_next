@@ -15,7 +15,7 @@
 //! level of detail from its size on the screen, a model not visible skipped (its sub-models still walked), a
 //! material without polygons skipped.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use super::ids::{Id, Table};
@@ -169,10 +169,27 @@ impl MeshTable {
         self.table.is_empty()
     }
 
-    /// Drops every cached mesh (e.g. between games, so the previous game's meshes are not retained).
+    /// Drops every cached mesh (e.g. on full renderer reset).
     pub fn clear(&mut self) {
         self.table = Table::default();
         self.by_key.clear();
+    }
+
+    /// Retains only cached meshes whose [`MeshId`] is in `keep`, removing dynamic/procedural meshes while keeping
+    /// persistent static meshes intact across games.
+    pub fn retain_static(&mut self, keep: &HashSet<MeshId>) {
+        let mut drop_ids = Vec::new();
+        self.by_key.retain(|_, &mut id| {
+            if keep.contains(&id) {
+                true
+            } else {
+                drop_ids.push(id);
+                false
+            }
+        });
+        for id in drop_ids {
+            self.table.remove(id);
+        }
     }
 }
 

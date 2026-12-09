@@ -3,7 +3,7 @@
   python -I tools/render_compare.py run --set core [--label A] [--config block.key=VALUE ...] [--data TREE]
                                         [--only SESSION ...] [--into RUN]
   python -I tools/render_compare.py compare RUN_A RUN_B [--out DIR] [--tolerance 8]
-  python -I tools/render_compare.py ab --set core --b-config render.engine=wgpu [--a-config ...] [--data TREE]
+  python -I tools/render_compare.py ab --set core [--a-config KEY=VAL ...] [--b-config KEY=VAL ...] [--data TREE]
 
 `run` plays every session of a set (tools/harness/render_scenes.py SETS) through the fixture driver
 (fixture_game.py --exercise scenes, each through a harness slot: tools/harness/slot.py) into
@@ -111,6 +111,16 @@ def region_diff(a, b, box, tolerance):
     return dict(box=[x0, y0, x1, y1], differing=diff, total=total, share=diff / total if total else 0.0, max_delta=worst)
 
 
+# Named per-shot region assertions: {shot: [(label, (x0, y0, x1, y1), max_share), ...]}.
+# `stone-volcano-later` crater: catches Effects-pass UV-scroll / static-entry regressions
+# (e.g. pale-grey crater fill) whose differing area is too small for whole-frame thresholds.
+REGION_CHECKS = {
+    'stone-volcano-later': [
+        ('crater', (385, 200, 505, 282), 0.005),
+    ],
+}
+
+
 def compare_runs(run_a, run_b, out, tolerance):
     a_shots, b_shots = shots_of(run_a), shots_of(run_b)
     names = [n for n in a_shots if n in b_shots]
@@ -123,6 +133,7 @@ def compare_runs(run_a, run_b, out, tolerance):
              f'- tolerance {tolerance}; images: A | B | difference', '',
              '| shot | PT | differing | max delta | box (x0, y0, x1, y1) | steady A/B | image |',
              '|---|---|---|---|---|---|---|']
+    region_failures = []
     for name in names:
         (path_a, row_a), (path_b, row_b) = a_shots[name], b_shots[name]
         img_a, img_b = iced_compare.read_bmp(path_a), iced_compare.read_bmp(path_b)
@@ -133,6 +144,19 @@ def compare_runs(run_a, run_b, out, tolerance):
         mm = row_a.get('minimap') or row_b.get('minimap')
         if mm and 'box' in mm:
             stats['minimap'] = region_diff(img_a, img_b, mm['box'], tolerance)
+        region_notes = []
+        for label, rbox, max_share in REGION_CHECKS.get(name, ()):
+            rstat = region_diff(img_a, img_b, rbox, tolerance)
+            rstat['max_share'] = max_share
+            rstat['passed'] = rstat['share'] <= max_share
+            stats.setdefault('regions', {})[label] = rstat
+            status = 'PASS' if rstat['passed'] else 'FAIL'
+            region_notes.append(f'  {label} {rstat["share"]:.4%} ({status}, max {max_share:.2%})')
+            if not rstat['passed']:
+                region_failures.append(
+                    f'{name} region {label} {rstat["box"]}: {rstat["share"]:.4%} > {max_share:.2%} '
+                    f'(max delta {rstat["max_delta"]})'
+                )
         report['shots'][name] = stats
         box = ', '.join(map(str, stats['box'])) if stats['box'] else '-'
         steady = f'{"yes" if stats["steady_a"] else "NO"}/{"yes" if stats["steady_b"] else "NO"}'
@@ -140,13 +164,21 @@ def compare_runs(run_a, run_b, out, tolerance):
         lines.append(f'| {name} | {pt} | {stats["share"]:.4%} | {stats["max_delta"]} | {box} | {steady} | '
                      f'[{name}.png]({name}.png) |')
         mm_note = f'  mm {stats["minimap"]["share"]:.4%}' if 'minimap' in stats else ''
-        print(f'{name:28} {stats["share"]:8.4%}  max {stats["max_delta"]:3}  box {box}  steady {steady}{mm_note}', flush=True)
+        print(f'{name:28} {stats["share"]:8.4%}  max {stats["max_delta"]:3}  box {box}  steady {steady}{mm_note}'
+              f'{"".join(region_notes)}', flush=True)
     for side in ('only_a', 'only_b'):
         if report[side]:
             lines.append(f'\n{side}: {", ".join(report[side])}')
+    if region_failures:
+        lines.append('\n## Region check failures\n')
+        for f in region_failures:
+            lines.append(f'- {f}')
+    report['region_failures'] = region_failures
     (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
     (out / 'report.md').write_text('\n'.join(lines) + '\n')
     print(f'COMPARE {out}', flush=True)
+    if region_failures:
+        sys.exit('REGION CHECK FAILED:\n  ' + '\n  '.join(region_failures))
     return report
 
 

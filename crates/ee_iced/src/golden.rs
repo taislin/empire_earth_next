@@ -28,6 +28,7 @@ pub(crate) fn check<M>(
     ui: &mut iced_test::simulator::Simulator<'_, M, iced_core::Theme, iced_tiny_skia::Renderer>,
     name: &str,
 ) -> String {
+    crate::load_test_fonts();
     let path = format!("{}/snapshots/{name}", env!("CARGO_MANIFEST_DIR"));
     let golden = format!("{path}-tiny-skia.sha256");
     require(Path::new(&golden)).unwrap_or_else(|problem| panic!("{name}: {problem}"));

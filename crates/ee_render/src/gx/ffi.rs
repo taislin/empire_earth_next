@@ -83,6 +83,15 @@ pub fn with_active_renderer<R>(f: impl FnOnce(&mut crate::renderer::Renderer) ->
     Some(f(&mut renderer))
 }
 
+/// Runs `f` on the renderer whenever GX has been initialized — even if DirectDraw is currently torn down
+/// (e.g. during a mode switch or shutdown). Returns `None` in headless `ee-sim`, which never initializes GX.
+pub fn with_initialized_renderer<R>(f: impl FnOnce(&mut crate::renderer::Renderer) -> R) -> Option<R> {
+    let shared = GX.get()?;
+    let guard = shared.lock();
+    let mut renderer = guard.renderer.borrow_mut();
+    Some(f(&mut renderer))
+}
+
 /// One of the new renderer's passes at its place in the frame: GX's work so far submitted, then `draw` gets the
 /// renderer and the scene's targets (GX's back buffer and z buffer). False when there is no scene yet.
 pub fn draw_into_frame(

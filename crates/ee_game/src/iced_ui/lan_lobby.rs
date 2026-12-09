@@ -12,7 +12,9 @@
 //! `config.yaml` `ui_iced.lan_lobby` (default off).
 
 use ee_iced::{Element, ProbeWrap, UiRenderer};
-use ee_won_lobby::lanview::{ClientId, GameKey};
+use ee_won_lobby::lanview::{
+    ClientId, GameKey, HelpAction, HelpBrowserState, LanTab, LobbyOptionFlag, LobbyOptionsState,
+};
 use iced_core::{alignment, Border, Color, Font, Length, Size};
 use iced_widget::{button, column, container, image, row, scrollable, text, text_input, Space};
 
@@ -125,13 +127,19 @@ pub struct Texts {
     pub name: String,
     /// `ServerListCtrl.ListSummary` ("Games: <s1> (<s2>)")
     pub list_summary: String,
-    /// `ServerListCtrl.IconName`, `.SkillName`, `.GameName`, `.Players`, `GameOptionsCtrl.StartingEpoch`, `.MapType`
+    /// `ServerListCtrl.IconName`, `.SkillName`, `.GameName`, `.GameAddress`, `.Players`, `.Ping`,
+    /// `GameOptionsCtrl.StartingEpoch`, `.MapType`
     pub icon_name: String,
     pub skill_name: String,
     pub game_name: String,
+    pub game_address: String,
     pub starting_epoch: String,
     pub map_type: String,
     pub players: String,
+    pub ping: String,
+    /// `LobbyGlobal.Add`, `.Remove`
+    pub add: String,
+    pub remove: String,
     /// `GameBrowserCtrl.StatusTitle`
     pub status: String,
     /// `CreateGameDialog.Open`, `LobbyGameStatus.GameFull`, `.GameInProgress`
@@ -179,6 +187,35 @@ pub struct Texts {
     pub kick: String,
     /// `ChatCtrl.Send`
     pub send: String,
+    /// `LobbyOptions.*`
+    pub common_options_title: String,
+    pub show_banners: String,
+    pub lobby_sound_effects: String,
+    pub chat_sound_effects: String,
+    pub staging_sound_effects: String,
+    pub lobby_music: String,
+    pub show_games_in_progress: String,
+    pub show_confirmations: String,
+    pub default_tab_label: String,
+    pub connection_speed_label: String,
+    pub connection_speeds: Vec<String>,
+    pub username_label: String,
+    pub network_options_title: String,
+    pub public_address_label: String,
+    pub local_address_label: String,
+    pub lan_broadcast_port_label: String,
+    pub change_label: String,
+    pub choose_network_adapter: String,
+    pub reset_filters: String,
+    pub restore_defaults: String,
+    /// `GameBrowserCtrl.Forward`, `.Stop`, `.Home`, `.Find`, `.FindNext`, `.FindPrev`, `.CaseSensitive`
+    pub forward: String,
+    pub stop: String,
+    pub home: String,
+    pub find: String,
+    pub find_next: String,
+    pub find_prev: String,
+    pub case_sensitive: String,
 }
 
 impl Texts {
@@ -186,6 +223,7 @@ impl Texts {
     pub fn read(lookup: impl Fn(&str, &str) -> Option<String>) -> Texts {
         let get = |r: &str, n: &str| lookup(r, n).unwrap_or_else(|| format!("{r}.{n}"));
         let teams = (1..=8).map_while(|n| lookup("PlayerOptionsCtrl", &format!("TeamCombo{n}"))).collect();
+        let connection_speeds = (1..=6).map_while(|n| lookup("LobbyOptions", &format!("Speed{n}"))).collect();
         Texts {
             title: get("LobbyGlobal", "Lan"),
             direct_connect: get("LobbyGlobal", "DirectConnect"),
@@ -198,9 +236,13 @@ impl Texts {
             icon_name: get("ServerListCtrl", "IconName"),
             skill_name: get("ServerListCtrl", "SkillName"),
             game_name: get("ServerListCtrl", "GameName"),
+            game_address: get("ServerListCtrl", "GameAddress"),
             starting_epoch: get("GameOptionsCtrl", "StartingEpoch"),
             map_type: get("GameOptionsCtrl", "MapType"),
             players: get("ServerListCtrl", "Players"),
+            ping: get("ServerListCtrl", "Ping"),
+            add: get("LobbyGlobal", "Add"),
+            remove: get("LobbyGlobal", "Remove"),
             status: get("GameBrowserCtrl", "StatusTitle"),
             status_open: get("CreateGameDialog", "Open"),
             status_full: get("LobbyGameStatus", "GameFull"),
@@ -235,6 +277,33 @@ impl Texts {
             dissolve_game: get("GameStagingCtrl", "DissolveGame"),
             kick: get("GameUserListCtrl", "Kick"),
             send: get("ChatCtrl", "Send"),
+            common_options_title: get("LobbyOptions", "CommonOptionsTitle"),
+            show_banners: get("LobbyOptions", "ShowBanners"),
+            lobby_sound_effects: get("LobbyOptions", "LobbySoundEffects"),
+            chat_sound_effects: get("LobbyOptions", "ChatSoundEffects"),
+            staging_sound_effects: get("LobbyOptions", "StagingSoundEffects"),
+            lobby_music: get("LobbyOptions", "LobbyMusic"),
+            show_games_in_progress: get("LobbyOptions", "ShowGamesInProgress"),
+            show_confirmations: get("LobbyOptions", "ShowConfirmations"),
+            default_tab_label: get("LobbyOptions", "DefaultTab"),
+            connection_speed_label: get("LobbyOptions", "ConnectionSpeed"),
+            connection_speeds,
+            username_label: get("LobbyOptions", "UsernamePrompt"),
+            network_options_title: get("LobbyOptions", "NetworkOptionsTitle"),
+            public_address_label: get("LobbyOptions", "PublicAddress"),
+            local_address_label: get("LobbyOptions", "LocalAddress"),
+            lan_broadcast_port_label: get("LobbyOptions", "LANBroadcastPort"),
+            change_label: get("LobbyOptions", "Change"),
+            choose_network_adapter: get("LobbyOptions", "ChooseNetworkAdapter"),
+            reset_filters: get("LobbyOptions", "ResetFilters"),
+            restore_defaults: get("LobbyOptions", "RestoreDefaults"),
+            forward: get("GameBrowserCtrl", "Forward"),
+            stop: get("GameBrowserCtrl", "Stop"),
+            home: get("GameBrowserCtrl", "Home"),
+            find: get("GameBrowserCtrl", "Find"),
+            find_next: get("GameBrowserCtrl", "FindNext"),
+            find_prev: get("GameBrowserCtrl", "FindPrev"),
+            case_sensitive: get("GameBrowserCtrl", "CaseSensitive"),
         }
     }
 
@@ -286,13 +355,15 @@ impl GameStatus {
     }
 }
 
-/// One game LAN discovery found.
+/// One game LAN discovery or Direct Connect found.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LanGameRow {
     pub key: GameKey,
     pub name: String,
+    pub address: String,
     pub players: u16,
     pub max_players: u16,
+    pub ping: Option<u16>,
     pub has_password: bool,
     pub in_progress: bool,
     /// the lobby lets this player join it
@@ -346,27 +417,43 @@ pub struct GameSettingsSummary {
 /// What the screen reads from the lobby (UI thread).
 pub trait LanLobbyHost {
     fn texts(&mut self) -> Texts;
+    fn active_tab(&mut self) -> LanTab {
+        LanTab::Lan
+    }
     fn player_name(&mut self) -> String;
     fn games(&mut self) -> Vec<LanGameRow>;
+    fn direct_games(&mut self) -> Vec<LanGameRow> {
+        Vec::new()
+    }
     fn in_staging(&mut self) -> bool;
     fn is_host(&mut self) -> bool;
     fn is_ready(&mut self) -> bool;
     fn staging_players(&mut self) -> Vec<StagingPlayer>;
     fn chat_log(&mut self) -> Vec<ChatEntry>;
     fn game_settings(&mut self) -> GameSettingsSummary;
+    fn lobby_options(&mut self) -> LobbyOptionsState {
+        LobbyOptionsState::default()
+    }
+    fn help_state(&mut self) -> HelpBrowserState {
+        HelpBrowserState::default()
+    }
 }
 
 /// The lobby's state as the screen shows it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
     pub mode: ViewMode,
+    pub active_tab: LanTab,
     pub texts: Texts,
     pub player_name: String,
     pub games: Vec<LanGameRow>,
+    pub direct_games: Vec<LanGameRow>,
     pub selected_game: Option<GameKey>,
     pub chat: Vec<ChatEntry>,
     pub staging_players: Vec<StagingPlayer>,
     pub game_settings: GameSettingsSummary,
+    pub options: LobbyOptionsState,
+    pub help: HelpBrowserState,
     pub is_host: bool,
     pub is_ready: bool,
 }
@@ -374,25 +461,45 @@ pub struct Snapshot {
 impl Snapshot {
     pub fn read(host: &mut impl LanLobbyHost) -> Snapshot {
         let in_staging = host.in_staging();
+        let active_tab = if in_staging { LanTab::Game } else { host.active_tab() };
         let games = host.games();
+        let direct_games = host.direct_games();
+        let selected_game = if active_tab == LanTab::DirectConnect {
+            direct_games.first().map(|g| g.key)
+        } else {
+            games.first().map(|g| g.key)
+        };
         Snapshot {
             mode: if in_staging { ViewMode::Staging } else { ViewMode::Browser },
+            active_tab,
             texts: host.texts(),
             player_name: host.player_name(),
-            selected_game: games.first().map(|g| g.key),
+            selected_game,
             games,
+            direct_games,
             chat: host.chat_log(),
             staging_players: host.staging_players(),
             game_settings: host.game_settings(),
+            options: host.lobby_options(),
+            help: host.help_state(),
             is_host: host.is_host(),
             is_ready: host.is_ready(),
+        }
+    }
+
+    /// The active tab's game list (Direct Connect list on `DirectConnect`, else LAN list).
+    pub fn active_games(&self) -> &[LanGameRow] {
+        if self.active_tab == LanTab::DirectConnect {
+            &self.direct_games
+        } else {
+            &self.games
         }
     }
 
     /// The selected game's row.
     pub fn selected(&self) -> Option<&LanGameRow> {
         let key = self.selected_game?;
-        self.games.iter().find(|g| g.key == key)
+        self.active_games().iter().find(|g| g.key == key)
     }
 
     /// Every player but the host is ready (and there is one).
@@ -410,8 +517,11 @@ impl Snapshot {
 /// The widgets' messages.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Message {
+    SelectTab(LanTab),
     PlayerNameChanged(String),
     SelectGame(GameKey),
+    AddDirectConnect,
+    RemoveDirectConnect,
     RefreshGames,
     JoinSelectedGame,
     OpenCreateModal,
@@ -432,11 +542,33 @@ pub enum Message {
     KickPlayer(ClientId),
     CyclePlayerTeam(u8),
     CyclePlayerColor(u8),
+    ToggleOptionFlag(LobbyOptionFlag),
+    CycleDefaultTab,
+    CycleConnectionSpeed,
+    CycleLanUsername,
+    AddLanUsername,
+    RemoveLanUsername,
+    ChangeLanBroadcastPort,
+    ChooseNetworkAdapter,
+    ResetFilters,
+    RestoreDefaults,
+    HelpBack,
+    HelpForward,
+    HelpStop,
+    HelpRefresh,
+    HelpHome,
+    HelpFindChanged(String),
+    HelpToggleCaseSensitive,
+    HelpFindNext,
+    HelpFindPrev,
 }
 
 /// The lobby's actions the screen asks for (run on the UI thread, `won/live.rs`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
+    SelectTab(LanTab),
+    AddDirectConnect,
+    RemoveDirectConnect(GameKey),
     SetPlayerName(String),
     RefreshGames,
     JoinGame {
@@ -465,6 +597,19 @@ pub enum Action {
         slot: u8,
         color: u8,
     },
+    SetOptionFlag {
+        flag: LobbyOptionFlag,
+        value: bool,
+    },
+    SetDefaultTab(String),
+    SetConnectionSpeed(usize),
+    AddLanUsername,
+    RemoveLanUsername,
+    ChangeLanBroadcastPort,
+    ChooseNetworkAdapter,
+    ResetFilters,
+    RestoreDefaults,
+    HelpAction(HelpAction),
     ExitLobby,
 }
 
@@ -500,6 +645,8 @@ pub struct LanLobbyScreen {
     team_chat: bool,
     create_form: CreateGameForm,
     join_password: String,
+    help_find_query: String,
+    help_case_sensitive: bool,
 }
 
 impl LanLobbyScreen {
@@ -512,6 +659,8 @@ impl LanLobbyScreen {
             team_chat: false,
             create_form,
             join_password: String::new(),
+            help_find_query: String::new(),
+            help_case_sensitive: false,
         }
     }
 
@@ -529,7 +678,7 @@ impl LanLobbyScreen {
             snapshot.mode = self.snapshot.mode;
         }
         if let Some(key) = self.snapshot.selected_game {
-            if snapshot.games.iter().any(|g| g.key == key) {
+            if snapshot.active_games().iter().any(|g| g.key == key) {
                 snapshot.selected_game = Some(key);
             }
         }
@@ -566,16 +715,34 @@ impl LanLobbyScreen {
     /// One widget message: the screen's own state changes, and the lobby's actions it asks for.
     pub fn update(&mut self, msg: Message) -> Vec<Action> {
         match msg {
+            Message::SelectTab(tab) => {
+                if tab == LanTab::Game && self.snapshot.mode != ViewMode::Staging {
+                    return Vec::new();
+                }
+                self.snapshot.active_tab = tab;
+                if self.snapshot.selected().is_none() {
+                    self.snapshot.selected_game = self.snapshot.active_games().first().map(|g| g.key);
+                }
+                vec![Action::SelectTab(tab)]
+            }
             Message::PlayerNameChanged(name) => {
                 let name: String = name.chars().take(MAX_NAME).collect();
                 self.snapshot.player_name = name.clone();
                 vec![Action::SetPlayerName(name)]
             }
             Message::SelectGame(key) => {
-                if self.snapshot.games.iter().any(|g| g.key == key) {
+                if self.snapshot.active_games().iter().any(|g| g.key == key) {
                     self.snapshot.selected_game = Some(key);
                 }
                 Vec::new()
+            }
+            Message::AddDirectConnect => vec![Action::AddDirectConnect],
+            Message::RemoveDirectConnect => {
+                if self.snapshot.active_tab != LanTab::DirectConnect {
+                    return Vec::new();
+                }
+                let Some(game) = self.snapshot.selected() else { return Vec::new() };
+                vec![Action::RemoveDirectConnect(game.key)]
             }
             Message::RefreshGames => vec![Action::RefreshGames],
             Message::JoinSelectedGame => {
@@ -683,6 +850,74 @@ impl LanLobbyScreen {
                     None => Vec::new(),
                 }
             }
+            Message::ToggleOptionFlag(flag) => {
+                let slot = match flag {
+                    LobbyOptionFlag::ShowBanners => &mut self.snapshot.options.show_banners,
+                    LobbyOptionFlag::LobbySoundEffects => &mut self.snapshot.options.lobby_sound_effects,
+                    LobbyOptionFlag::ChatSoundEffects => &mut self.snapshot.options.chat_sound_effects,
+                    LobbyOptionFlag::StagingSoundEffects => &mut self.snapshot.options.staging_sound_effects,
+                    LobbyOptionFlag::LobbyMusic => &mut self.snapshot.options.lobby_music,
+                    LobbyOptionFlag::ShowGamesInProgress => &mut self.snapshot.options.show_games_in_progress,
+                    LobbyOptionFlag::ShowConfirmations => &mut self.snapshot.options.show_confirmations,
+                };
+                *slot = !*slot;
+                vec![Action::SetOptionFlag { flag, value: *slot }]
+            }
+            Message::CycleDefaultTab => {
+                let t = &self.snapshot.texts;
+                let choices = [&t.title, &t.direct_connect, &t.options_tab, &t.help_tab];
+                let cur = choices
+                    .iter()
+                    .position(|c| c.eq_ignore_ascii_case(&self.snapshot.options.default_tab))
+                    .unwrap_or(0);
+                let next = choices[(cur + 1) % choices.len()].clone();
+                self.snapshot.options.default_tab = next.clone();
+                vec![Action::SetDefaultTab(next)]
+            }
+            Message::CycleConnectionSpeed => {
+                let count = self.snapshot.texts.connection_speeds.len().max(1);
+                let next = (self.snapshot.options.connection_speed_index + 1) % count;
+                self.snapshot.options.connection_speed_index = next;
+                vec![Action::SetConnectionSpeed(next)]
+            }
+            Message::CycleLanUsername => {
+                let names = &self.snapshot.options.usernames;
+                if names.len() <= 1 {
+                    return Vec::new();
+                }
+                let cur = names.iter().position(|n| n == &self.snapshot.options.selected_username).unwrap_or(0);
+                let next = names[(cur + 1) % names.len()].clone();
+                self.snapshot.options.selected_username = next.clone();
+                self.snapshot.player_name = next.clone();
+                vec![Action::SetPlayerName(next)]
+            }
+            Message::AddLanUsername => vec![Action::AddLanUsername],
+            Message::RemoveLanUsername => vec![Action::RemoveLanUsername],
+            Message::ChangeLanBroadcastPort => vec![Action::ChangeLanBroadcastPort],
+            Message::ChooseNetworkAdapter => vec![Action::ChooseNetworkAdapter],
+            Message::ResetFilters => vec![Action::ResetFilters],
+            Message::RestoreDefaults => vec![Action::RestoreDefaults],
+            Message::HelpBack => vec![Action::HelpAction(HelpAction::Back)],
+            Message::HelpForward => vec![Action::HelpAction(HelpAction::Forward)],
+            Message::HelpStop => vec![Action::HelpAction(HelpAction::Stop)],
+            Message::HelpRefresh => vec![Action::HelpAction(HelpAction::Refresh)],
+            Message::HelpHome => vec![Action::HelpAction(HelpAction::Home)],
+            Message::HelpFindChanged(q) => {
+                self.help_find_query = q.chars().take(80).collect();
+                Vec::new()
+            }
+            Message::HelpToggleCaseSensitive => {
+                self.help_case_sensitive = !self.help_case_sensitive;
+                Vec::new()
+            }
+            Message::HelpFindNext => vec![Action::HelpAction(HelpAction::FindNext {
+                query: self.help_find_query.clone(),
+                case_sensitive: self.help_case_sensitive,
+            })],
+            Message::HelpFindPrev => vec![Action::HelpAction(HelpAction::FindPrev {
+                query: self.help_find_query.clone(),
+                case_sensitive: self.help_case_sensitive,
+            })],
         }
     }
 
@@ -702,28 +937,46 @@ impl LanLobbyScreen {
         let mut layers: Vec<Element<'_, Message, R>> = Vec::new();
         let (active_tab, game_tab_enabled) = match self.snapshot.mode {
             ViewMode::Browser => {
-                self.push_browser_layers(&mut layers, size, sx, sy);
-                (0, false)
+                match self.snapshot.active_tab {
+                    LanTab::Options => self.push_options_layers(&mut layers, size, sx, sy),
+                    LanTab::Help => self.push_help_layers(&mut layers, size, sx, sy),
+                    _ => self.push_browser_layers(&mut layers, size, sx, sy),
+                }
+                (self.snapshot.active_tab.index(), false)
             }
             ViewMode::CreateModal => {
                 self.push_browser_layers(&mut layers, size, sx, sy);
                 self.push_create_modal_layers(&mut layers, size, sx, sy);
-                (0, false)
+                (self.snapshot.active_tab.index(), false)
             }
             ViewMode::PasswordPrompt => {
                 self.push_browser_layers(&mut layers, size, sx, sy);
                 self.push_password_layers(&mut layers, size, sx, sy);
-                (0, false)
+                (self.snapshot.active_tab.index(), false)
             }
             ViewMode::Staging => {
                 self.push_staging_layers(&mut layers, size, sx, sy);
                 (2, true)
             }
         };
-        skin::won_root_chrome(
+        skin::won_root_chrome_tabs(
             &self.assets.won,
             size,
             [&t.title, &t.direct_connect, &t.game_tab, &t.options_tab, &t.help_tab],
+            [
+                Some("lan_tab_lan"),
+                Some("lan_tab_direct"),
+                Some("lan_tab_game"),
+                Some("lan_tab_options"),
+                Some("lan_tab_help"),
+            ],
+            [
+                Some(Message::SelectTab(LanTab::Lan)),
+                Some(Message::SelectTab(LanTab::DirectConnect)),
+                game_tab_enabled.then_some(Message::SelectTab(LanTab::Game)),
+                Some(Message::SelectTab(LanTab::Options)),
+                Some(Message::SelectTab(LanTab::Help)),
+            ],
             active_tab,
             game_tab_enabled,
             &t.logout,
@@ -743,6 +996,7 @@ impl LanLobbyScreen {
         let t = &self.snapshot.texts;
         let won = &self.assets.won;
         let lan = &won.layout.lan;
+        let is_direct = self.snapshot.active_tab == LanTab::DirectConnect;
 
         // Translucent 50% black backing + 2px sunken 3D frame over `bkg_fleet.jpg` (`ServerListCtrl.cfg`: `+Translucent`)
         layers.push(place_design(
@@ -752,13 +1006,13 @@ impl LanLobbyScreen {
         ));
 
         // Column header bar + filter combo row (`ServerListCtrl.cfg`)
-        layers.push(place_design(lan.list_header, size, self.view_list_header(sx, sy)));
+        layers.push(place_design(lan.list_header, size, self.view_list_header(sx, sy, is_direct)));
 
         // Game list area directly over `bkg_fleet.jpg`
-        layers.push(place_design(lan.list_body, size, self.view_games_list(sx, sy)));
+        layers.push(place_design(lan.list_body, size, self.view_games_list(sx, sy, is_direct)));
 
         // Bottom-left summary (`Games: 0 (0)`)
-        let count = self.snapshot.games.len().to_string();
+        let count = self.snapshot.active_games().len().to_string();
         let summary = ee_won_lobby::lobbystrings::fill(&t.list_summary, &[&count, &count]);
         layers.push(place_design(
             lan.list_summary,
@@ -769,21 +1023,44 @@ impl LanLobbyScreen {
                 .align_y(alignment::Vertical::Center),
         ));
 
-        // Subtle inline LAN player name field (keeps `lan_player_name` probe & live input working)
-        let name_input = text_input("", &self.snapshot.player_name)
-            .on_input(Message::PlayerNameChanged)
-            .size((11.0 * sy).max(8.0))
-            .font(normal())
-            .padding([2.0 * sy, 5.0 * sx])
-            .style(subtle_input_style);
-        layers.push(place_design(
-            lan.player_name,
-            size,
-            ProbeWrap::new("lan_player_name", self.snapshot.player_name.clone(), name_input),
-        ));
+        let btn_font_px = (13.0 * sy).round().clamp(9.0, 18.0);
+        if is_direct {
+            // Direct Connect `Add` and `Remove` buttons (`DirectConnectCtrl.cfg`)
+            let add_btn: Element<'_, Message, R> =
+                WonButton::new(won.option_button.clone(), t.add.clone(), btn_font_px, sx, sy)
+                    .translucent(true)
+                    .on_press(Message::AddDirectConnect)
+                    .into();
+            layers.push(place_design(lan.btn_add, size, ProbeWrap::new("lan_dc_add", t.add.clone(), add_btn)));
+
+            let has_sel = self.snapshot.selected().is_some();
+            let remove_btn: Element<'_, Message, R> =
+                WonButton::new(won.option_button.clone(), t.remove.clone(), btn_font_px, sx, sy)
+                    .translucent(true)
+                    .disabled(!has_sel)
+                    .on_press_maybe(has_sel.then_some(Message::RemoveDirectConnect))
+                    .into();
+            layers.push(place_design(
+                lan.btn_remove,
+                size,
+                ProbeWrap::new("lan_dc_remove", t.remove.clone(), remove_btn),
+            ));
+        } else {
+            // Subtle inline LAN player name field (keeps `lan_player_name` probe & live input working)
+            let name_input = text_input("", &self.snapshot.player_name)
+                .on_input(Message::PlayerNameChanged)
+                .size((11.0 * sy).max(8.0))
+                .font(normal())
+                .padding([2.0 * sy, 5.0 * sx])
+                .style(subtle_input_style);
+            layers.push(place_design(
+                lan.player_name,
+                size,
+                ProbeWrap::new("lan_player_name", self.snapshot.player_name.clone(), name_input),
+            ));
+        }
 
         // Bottom-right three `OptionButtons.png` buttons: Join Game, Host Game, Refresh List
-        let btn_font_px = (13.0 * sy).round().clamp(9.0, 18.0);
         let joinable = self.snapshot.selected().is_some_and(|g| g.joinable);
         let join_btn: Element<'_, Message, R> =
             WonButton::new(won.option_button.clone(), t.join_game.clone(), btn_font_px, sx, sy)
@@ -812,7 +1089,413 @@ impl LanLobbyScreen {
         ));
     }
 
-    fn view_list_header<'a, R: UiRenderer + 'static>(&'a self, sx: f32, sy: f32) -> Element<'a, Message, R> {
+    fn push_options_layers<'a, R: UiRenderer + 'static>(
+        &'a self,
+        layers: &mut Vec<Element<'a, Message, R>>,
+        size: Size,
+        sx: f32,
+        sy: f32,
+    ) {
+        let t = &self.snapshot.texts;
+        let o = &self.snapshot.options;
+        let won = &self.assets.won;
+        let opt = &won.layout.options;
+        let title_px = (13.5 * sy).max(10.0);
+        let lbl_px = (12.0 * sy).max(9.0);
+        let btn_px = (12.0 * sy).max(9.0);
+
+        // Outer sunken frame (`CommonOptions.cfg` `Frame`) over full-brightness `bkg_fleet.jpg`
+        layers.push(place_design(opt.outer_frame, size, SunkenFrame3D { thickness: 1.0, fill: None }));
+
+        // ---- Common Options framed group
+        layers.push(place_design(
+            opt.common_frame,
+            size,
+            container(Space::new().width(Length::Fill).height(Length::Fill))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(options_group_style),
+        ));
+        layers.push(place_design(
+            opt.common_title,
+            size,
+            text(t.common_options_title.clone()).size(title_px).font(bold()).color(skin::TEXT_ACTIVE),
+        ));
+
+        let checks: [(&'static str, LobbyOptionFlag, bool, &str); 7] = [
+            ("lan_opt_banners", LobbyOptionFlag::ShowBanners, o.show_banners, &t.show_banners),
+            ("lan_opt_lobby_sfx", LobbyOptionFlag::LobbySoundEffects, o.lobby_sound_effects, &t.lobby_sound_effects),
+            ("lan_opt_chat_sfx", LobbyOptionFlag::ChatSoundEffects, o.chat_sound_effects, &t.chat_sound_effects),
+            (
+                "lan_opt_staging_sfx",
+                LobbyOptionFlag::StagingSoundEffects,
+                o.staging_sound_effects,
+                &t.staging_sound_effects,
+            ),
+            ("lan_opt_music", LobbyOptionFlag::LobbyMusic, o.lobby_music, &t.lobby_music),
+            (
+                "lan_opt_in_progress",
+                LobbyOptionFlag::ShowGamesInProgress,
+                o.show_games_in_progress,
+                &t.show_games_in_progress,
+            ),
+            ("lan_opt_confirm", LobbyOptionFlag::ShowConfirmations, o.show_confirmations, &t.show_confirmations),
+        ];
+        for (i, (key, flag, checked, label)) in checks.into_iter().enumerate() {
+            let y0 = opt.check_y0 + (i as f32) * opt.check_step;
+            let chk: Element<'_, Message, R> =
+                WonCheck::new(won.checkbox.clone(), checked, label.to_owned(), lbl_px, sx, sy)
+                    .on_press_maybe(Some(Message::ToggleOptionFlag(flag)))
+                    .into();
+            layers.push(place_design(
+                [opt.check_x0, y0, opt.check_x1, y0 + opt.check_h],
+                size,
+                ProbeWrap::new(key, label.to_owned(), chk),
+            ));
+        }
+
+        // Right column of Common Options: Default Tab, Connection Speed, Username + Add/Remove
+        let default_tab_val = if o.default_tab.is_empty() { t.title.clone() } else { o.default_tab.clone() };
+        let tab_combo: Element<'_, Message, R> =
+            WonCombo::new(won.combo_button.clone(), default_tab_val.clone(), lbl_px, sx, sy, true)
+                .on_press_maybe(Some(Message::CycleDefaultTab))
+                .into();
+        layers.push(place_design(
+            opt.default_tab_combo,
+            size,
+            ProbeWrap::new("lan_opt_default_tab", default_tab_val, tab_combo),
+        ));
+        layers.push(place_design(
+            opt.default_tab_label,
+            size,
+            container(
+                text(t.default_tab_label.trim_end_matches(':').to_owned())
+                    .size(lbl_px)
+                    .font(normal())
+                    .color(Color::WHITE),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(alignment::Vertical::Center),
+        ));
+
+        let speed_val = t
+            .connection_speeds
+            .get(o.connection_speed_index)
+            .or_else(|| t.connection_speeds.first())
+            .cloned()
+            .unwrap_or_default();
+        let speed_combo: Element<'_, Message, R> =
+            WonCombo::new(won.combo_button.clone(), speed_val.clone(), lbl_px, sx, sy, true)
+                .on_press_maybe(Some(Message::CycleConnectionSpeed))
+                .into();
+        layers.push(place_design(opt.speed_combo, size, ProbeWrap::new("lan_opt_speed", speed_val, speed_combo)));
+        layers.push(place_design(
+            opt.speed_label,
+            size,
+            container(
+                text(t.connection_speed_label.trim_end_matches(':').to_owned())
+                    .size(lbl_px)
+                    .font(normal())
+                    .color(Color::WHITE),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(alignment::Vertical::Center),
+        ));
+
+        let user_val = if o.selected_username.is_empty() {
+            self.snapshot.player_name.clone()
+        } else {
+            o.selected_username.clone()
+        };
+        let user_combo: Element<'_, Message, R> =
+            WonCombo::new(won.combo_button.clone(), user_val.clone(), lbl_px, sx, sy, true)
+                .on_press_maybe(Some(Message::CycleLanUsername))
+                .into();
+        layers.push(place_design(opt.username_combo, size, ProbeWrap::new("lan_opt_username", user_val, user_combo)));
+        layers.push(place_design(
+            opt.username_label,
+            size,
+            container(
+                text(t.username_label.trim_end_matches(':').to_owned()).size(lbl_px).font(normal()).color(Color::WHITE),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(alignment::Vertical::Center),
+        ));
+
+        let add_user_btn: Element<'_, Message, R> =
+            WonButton::new(won.option_button.clone(), t.add.clone(), btn_px, sx, sy)
+                .translucent(true)
+                .on_press(Message::AddLanUsername)
+                .into();
+        layers.push(place_design(
+            opt.btn_add_user,
+            size,
+            ProbeWrap::new("lan_opt_user_add", t.add.clone(), add_user_btn),
+        ));
+
+        let remove_user_btn: Element<'_, Message, R> =
+            WonButton::new(won.option_button.clone(), t.remove.clone(), btn_px, sx, sy)
+                .translucent(true)
+                .on_press(Message::RemoveLanUsername)
+                .into();
+        layers.push(place_design(
+            opt.btn_remove_user,
+            size,
+            ProbeWrap::new("lan_opt_user_remove", t.remove.clone(), remove_user_btn),
+        ));
+
+        // ---- Advanced Network Options framed group
+        layers.push(place_design(
+            opt.network_frame,
+            size,
+            container(Space::new().width(Length::Fill).height(Length::Fill))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(options_group_style),
+        ));
+        layers.push(place_design(
+            opt.network_title,
+            size,
+            text(t.network_options_title.clone()).size(title_px).font(bold()).color(skin::TEXT_ACTIVE),
+        ));
+        layers.push(place_design(
+            opt.public_addr,
+            size,
+            text(format!("{} {}", t.public_address_label, o.public_address))
+                .size(lbl_px)
+                .font(normal())
+                .color(Color::WHITE),
+        ));
+        layers.push(place_design(
+            opt.local_addr,
+            size,
+            text(format!("{} {}", t.local_address_label, o.local_address))
+                .size(lbl_px)
+                .font(normal())
+                .color(Color::WHITE),
+        ));
+        layers.push(place_design(
+            opt.broadcast_port,
+            size,
+            container(
+                text(format!("{} {}", t.lan_broadcast_port_label, o.lan_broadcast_port))
+                    .size(lbl_px)
+                    .font(normal())
+                    .color(Color::WHITE),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(alignment::Vertical::Center),
+        ));
+
+        let change_port_btn: Element<'_, Message, R> =
+            WonButton::new(won.option_button.clone(), t.change_label.clone(), btn_px, sx, sy)
+                .translucent(true)
+                .on_press(Message::ChangeLanBroadcastPort)
+                .into();
+        layers.push(place_design(
+            opt.btn_change_port,
+            size,
+            ProbeWrap::new("lan_opt_change_port", t.change_label.clone(), change_port_btn),
+        ));
+
+        let adapter_btn: Element<'_, Message, R> =
+            WonButton::new(won.option_button.clone(), t.choose_network_adapter.clone(), btn_px, sx, sy)
+                .translucent(true)
+                .on_press(Message::ChooseNetworkAdapter)
+                .into();
+        layers.push(place_design(
+            opt.btn_choose_adapter,
+            size,
+            ProbeWrap::new("lan_opt_adapter", t.choose_network_adapter.clone(), adapter_btn),
+        ));
+
+        // ---- Bottom-right Reset Filters / Restore Defaults buttons
+        let reset_btn: Element<'_, Message, R> =
+            WonButton::new(won.option_button.clone(), t.reset_filters.clone(), btn_px, sx, sy)
+                .translucent(true)
+                .on_press(Message::ResetFilters)
+                .into();
+        layers.push(place_design(
+            opt.btn_reset_filters,
+            size,
+            ProbeWrap::new("lan_opt_reset_filters", t.reset_filters.clone(), reset_btn),
+        ));
+
+        let restore_btn: Element<'_, Message, R> =
+            WonButton::new(won.option_button.clone(), t.restore_defaults.clone(), btn_px, sx, sy)
+                .translucent(true)
+                .on_press(Message::RestoreDefaults)
+                .into();
+        layers.push(place_design(
+            opt.btn_restore_defaults,
+            size,
+            ProbeWrap::new("lan_opt_restore_defaults", t.restore_defaults.clone(), restore_btn),
+        ));
+    }
+
+    fn push_help_layers<'a, R: UiRenderer + 'static>(
+        &'a self,
+        layers: &mut Vec<Element<'a, Message, R>>,
+        size: Size,
+        sx: f32,
+        sy: f32,
+    ) {
+        let t = &self.snapshot.texts;
+        let h = &self.snapshot.help;
+        let won = &self.assets.won;
+        let hl = &won.layout.help;
+        let lbl_px = (12.0 * sy).max(9.0);
+        let btn_px = (12.0 * sy).max(9.0);
+
+        // Solid `BORDER_FACE` backdrop covering `bkg_fleet.jpg` (`GameBrowserCtrl.cfg`)
+        layers.push(place_design(
+            hl.backdrop,
+            size,
+            container(Space::new().width(Length::Fill).height(Length::Fill))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(|_| container::Style { background: Some(skin::BORDER_FACE.into()), ..Default::default() }),
+        ));
+
+        // Black help viewer panel displaying the live text from `BrowserComponent`
+        let body = container(
+            scrollable(
+                container(text(h.text.clone()).size(lbl_px).font(normal()).color(Color::WHITE))
+                    .padding([6.0 * sy, 8.0 * sx])
+                    .width(Length::Fill),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_| container::Style {
+            background: Some(Color::BLACK.into()),
+            border: Border { color: Color::WHITE, width: 1.0, radius: 0.0.into() },
+            ..Default::default()
+        });
+        layers.push(place_design(hl.browser, size, body));
+
+        // Bottom navigation toolbar: Back, Forward, Stop, Refresh, Home
+        let nav_buttons: [(&'static str, [f32; 4], &str, bool, Message); 5] = [
+            ("lan_help_back", hl.btn_back, &t.back, h.can_back, Message::HelpBack),
+            ("lan_help_forward", hl.btn_forward, &t.forward, h.can_forward, Message::HelpForward),
+            ("lan_help_stop", hl.btn_stop, &t.stop, h.can_stop, Message::HelpStop),
+            ("lan_help_refresh", hl.btn_refresh, &t.refresh, true, Message::HelpRefresh),
+            ("lan_help_home", hl.btn_home, &t.home, true, Message::HelpHome),
+        ];
+        for (key, rect, label, enabled, msg) in nav_buttons {
+            let btn: Element<'_, Message, R> =
+                WonButton::new(won.option_button.clone(), label.to_owned(), btn_px, sx, sy)
+                    .translucent(true)
+                    .disabled(!enabled)
+                    .on_press_maybe(enabled.then_some(msg))
+                    .into();
+            layers.push(place_design(rect, size, ProbeWrap::new(key, label.to_owned(), btn)));
+        }
+
+        // Status label and sunken status bar
+        layers.push(place_design(
+            hl.status_label,
+            size,
+            text(t.status.clone()).size(lbl_px).font(normal()).color(Color::WHITE),
+        ));
+        layers.push(place_design(hl.status_box, size, SunkenFrame3D { thickness: 1.0, fill: Some(skin::BORDER_FACE) }));
+        if !h.status.is_empty() {
+            layers.push(place_design(
+                hl.status_box,
+                size,
+                container(text(h.status.clone()).size(lbl_px).font(normal()).color(Color::WHITE))
+                    .padding([0.0, 4.0 * sx])
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_y(alignment::Vertical::Center),
+            ));
+        }
+
+        // Find framed group (`FindFrame` `MSEtchedFrameGroup`)
+        layers.push(place_design(
+            hl.find_frame,
+            size,
+            container(Space::new().width(Length::Fill).height(Length::Fill))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(skin::BORDER_FACE.into()),
+                    border: Border { color: Color::WHITE, width: 1.0, radius: 0.0.into() },
+                    ..Default::default()
+                }),
+        ));
+        layers.push(place_design(
+            hl.find_title,
+            size,
+            container(text(t.find.clone()).size(lbl_px).font(normal()).color(Color::WHITE))
+                .padding([0.0, 3.0 * sx])
+                .style(|_| container::Style { background: Some(skin::BORDER_FACE.into()), ..Default::default() }),
+        ));
+
+        let find_input = text_input("", &self.help_find_query)
+            .on_input(Message::HelpFindChanged)
+            .on_submit(Message::HelpFindNext)
+            .size(lbl_px)
+            .font(normal())
+            .padding([2.0 * sy, 4.0 * sx])
+            .style(black_input_style);
+        layers.push(place_design(
+            hl.find_input,
+            size,
+            ProbeWrap::new("lan_help_find_input", self.help_find_query.clone(), find_input),
+        ));
+
+        let case_chk: Element<'_, Message, R> = WonCheck::new(
+            won.checkbox.clone(),
+            self.help_case_sensitive,
+            t.case_sensitive.clone(),
+            (11.0 * sy).max(8.0),
+            sx,
+            sy,
+        )
+        .on_press_maybe(Some(Message::HelpToggleCaseSensitive))
+        .into();
+        layers.push(place_design(
+            hl.find_case,
+            size,
+            ProbeWrap::new("lan_help_case", t.case_sensitive.clone(), case_chk),
+        ));
+
+        let next_btn: Element<'_, Message, R> =
+            WonButton::new(won.option_button.clone(), t.find_next.clone(), btn_px, sx, sy)
+                .translucent(true)
+                .on_press(Message::HelpFindNext)
+                .into();
+        layers.push(place_design(
+            hl.btn_find_next,
+            size,
+            ProbeWrap::new("lan_help_find_next", t.find_next.clone(), next_btn),
+        ));
+
+        let prev_btn: Element<'_, Message, R> =
+            WonButton::new(won.option_button.clone(), t.find_prev.clone(), btn_px, sx, sy)
+                .translucent(true)
+                .on_press(Message::HelpFindPrev)
+                .into();
+        layers.push(place_design(
+            hl.btn_find_prev,
+            size,
+            ProbeWrap::new("lan_help_find_prev", t.find_prev.clone(), prev_btn),
+        ));
+    }
+
+    fn view_list_header<'a, R: UiRenderer + 'static>(
+        &'a self,
+        sx: f32,
+        sy: f32,
+        is_direct: bool,
+    ) -> Element<'a, Message, R> {
         let t = &self.snapshot.texts;
         let won = &self.assets.won;
         let hdr_px = (12.0 * sy).max(8.0);
@@ -848,17 +1531,35 @@ impl LanLobbyScreen {
         };
 
         let lan = &won.layout.lan;
-        let cols = row![
-            col_cell(&t.icon_name, Length::Fixed(lan.col_icon_w * sx), false),
-            col_cell(&t.skill_name, Length::Fixed(lan.col_skill_w * sx), true),
-            col_cell(&t.game_name, Length::Fill, true),
-            col_cell(&t.starting_epoch, Length::Fixed(150.0 * sx), true),
-            col_cell(&t.map_type, Length::Fixed(150.0 * sx), true),
-            col_cell(&t.players, Length::Fixed(lan.col_players_w * sx), true),
-            Space::new().width(Length::Fixed(4.0 * sx)),
-        ]
-        .width(Length::Fill)
-        .height(Length::Fill);
+        let cols: Element<'a, Message, R> = if is_direct {
+            row![
+                col_cell(&t.icon_name, Length::Fixed(lan.col_icon_w * sx), false),
+                col_cell(&t.skill_name, Length::Fixed(lan.col_skill_w * sx), true),
+                col_cell(&t.game_name, Length::Fill, true),
+                col_cell(&t.game_address, Length::Fixed(lan.col_address_w * sx), true),
+                col_cell(&t.starting_epoch, Length::Fixed(150.0 * sx), true),
+                col_cell(&t.map_type, Length::Fixed(150.0 * sx), true),
+                col_cell(&t.players, Length::Fixed(lan.col_players_w * sx), true),
+                col_cell(&t.ping, Length::Fixed(lan.col_ping_w * sx), true),
+                Space::new().width(Length::Fixed(4.0 * sx)),
+            ]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+        } else {
+            row![
+                col_cell(&t.icon_name, Length::Fixed(lan.col_icon_w * sx), false),
+                col_cell(&t.skill_name, Length::Fixed(lan.col_skill_w * sx), true),
+                col_cell(&t.game_name, Length::Fill, true),
+                col_cell(&t.starting_epoch, Length::Fixed(150.0 * sx), true),
+                col_cell(&t.map_type, Length::Fixed(150.0 * sx), true),
+                col_cell(&t.players, Length::Fixed(lan.col_players_w * sx), true),
+                Space::new().width(Length::Fixed(4.0 * sx)),
+            ]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+        };
 
         container(cols)
             .width(Length::Fill)
@@ -870,46 +1571,90 @@ impl LanLobbyScreen {
             .into()
     }
 
-    fn view_games_list<'a, R: UiRenderer + 'static>(&'a self, sx: f32, sy: f32) -> Element<'a, Message, R> {
+    fn view_games_list<'a, R: UiRenderer + 'static>(
+        &'a self,
+        sx: f32,
+        sy: f32,
+        is_direct: bool,
+    ) -> Element<'a, Message, R> {
         let t = &self.snapshot.texts;
         let won = &self.assets.won;
+        let lan = &won.layout.lan;
         let row_px = (12.0 * sy).max(9.0);
         let mut rows = column![].spacing(1.0 * sy).width(Length::Fill);
-        for (idx, game) in self.snapshot.games.iter().enumerate() {
+        for (idx, game) in self.snapshot.active_games().iter().enumerate() {
             let selected = self.snapshot.selected_game == Some(game.key);
             let status = game.status();
             let icon_cell: Element<'a, Message, R> = if game.has_password {
                 container(
                     image(won.password_icon.clone()).width(Length::Fixed(16.0 * sx)).height(Length::Fixed(16.0 * sy)),
                 )
-                .width(Length::Fixed(40.0 * sx))
+                .width(Length::Fixed(lan.col_icon_w * sx))
                 .align_x(alignment::Horizontal::Center)
                 .into()
             } else {
-                Space::new().width(Length::Fixed(40.0 * sx)).into()
+                Space::new().width(Length::Fixed(lan.col_icon_w * sx)).into()
             };
-            let content = row![
-                icon_cell,
-                Space::new().width(Length::Fixed(50.0 * sx)),
-                text(game.name.clone())
-                    .size(row_px)
-                    .font(if selected { bold() } else { normal() })
-                    .color(Color::WHITE)
-                    .width(Length::Fill),
-                text(status.label(t).to_owned())
-                    .size(row_px)
-                    .font(normal())
-                    .color(status.color())
-                    .width(Length::Fixed(160.0 * sx)),
-                Space::new().width(Length::Fixed(160.0 * sx)),
-                text(format!("{}/{}", game.players, game.max_players))
-                    .size(row_px)
-                    .font(normal())
-                    .color(Color::WHITE)
-                    .width(Length::Fixed(76.0 * sx)),
-            ]
-            .align_y(alignment::Vertical::Center)
-            .padding([3.0 * sy, 4.0 * sx]);
+            let content: Element<'a, Message, R> = if is_direct {
+                let ping_str = game.ping.map_or_else(String::new, |p| p.to_string());
+                row![
+                    icon_cell,
+                    Space::new().width(Length::Fixed(lan.col_skill_w * sx)),
+                    text(game.name.clone())
+                        .size(row_px)
+                        .font(if selected { bold() } else { normal() })
+                        .color(Color::WHITE)
+                        .width(Length::Fill),
+                    text(game.address.clone())
+                        .size(row_px)
+                        .font(normal())
+                        .color(Color::WHITE)
+                        .width(Length::Fixed(lan.col_address_w * sx)),
+                    text(status.label(t).to_owned())
+                        .size(row_px)
+                        .font(normal())
+                        .color(status.color())
+                        .width(Length::Fixed(150.0 * sx)),
+                    Space::new().width(Length::Fixed(150.0 * sx)),
+                    text(format!("{}/{}", game.players, game.max_players))
+                        .size(row_px)
+                        .font(normal())
+                        .color(Color::WHITE)
+                        .width(Length::Fixed(lan.col_players_w * sx)),
+                    text(ping_str)
+                        .size(row_px)
+                        .font(normal())
+                        .color(Color::WHITE)
+                        .width(Length::Fixed(lan.col_ping_w * sx)),
+                ]
+                .align_y(alignment::Vertical::Center)
+                .padding([3.0 * sy, 4.0 * sx])
+                .into()
+            } else {
+                row![
+                    icon_cell,
+                    Space::new().width(Length::Fixed(lan.col_skill_w * sx)),
+                    text(game.name.clone())
+                        .size(row_px)
+                        .font(if selected { bold() } else { normal() })
+                        .color(Color::WHITE)
+                        .width(Length::Fill),
+                    text(status.label(t).to_owned())
+                        .size(row_px)
+                        .font(normal())
+                        .color(status.color())
+                        .width(Length::Fixed(160.0 * sx)),
+                    Space::new().width(Length::Fixed(160.0 * sx)),
+                    text(format!("{}/{}", game.players, game.max_players))
+                        .size(row_px)
+                        .font(normal())
+                        .color(Color::WHITE)
+                        .width(Length::Fixed(76.0 * sx)),
+                ]
+                .align_y(alignment::Vertical::Center)
+                .padding([3.0 * sy, 4.0 * sx])
+                .into()
+            };
 
             let row_button: Element<'_, Message, R> = button(content)
                 .on_press(Message::SelectGame(game.key))
@@ -1413,6 +2158,29 @@ fn framed_box_style(_theme: &iced_core::Theme) -> container::Style {
         background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.25).into()),
         border: Border { color: Color::WHITE, width: 1.0, radius: 0.0.into() },
         ..Default::default()
+    }
+}
+
+fn options_group_style(_theme: &iced_core::Theme) -> container::Style {
+    container::Style {
+        background: Some(skin::TRANSLUCENT_BG.into()),
+        border: Border { color: Color::WHITE, width: 1.0, radius: 0.0.into() },
+        ..Default::default()
+    }
+}
+
+fn black_input_style(_theme: &iced_core::Theme, status: text_input::Status) -> text_input::Style {
+    let border = match status {
+        text_input::Status::Focused { .. } => skin::TEXT_ACTIVE,
+        _ => Color::WHITE,
+    };
+    text_input::Style {
+        background: Color::BLACK.into(),
+        border: Border { color: border, width: 1.0, radius: 0.0.into() },
+        icon: Color::WHITE,
+        placeholder: skin::TEXT_DISABLED,
+        value: Color::WHITE,
+        selection: ROW_SELECTED_BG,
     }
 }
 

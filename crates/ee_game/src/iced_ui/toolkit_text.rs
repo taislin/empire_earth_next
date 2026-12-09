@@ -21,6 +21,57 @@ pub enum Face {
     Serif,
 }
 
+/// One font record parsed from `data/db/dbuifonts.csv` (`mStringID`, `mSize`, `mBold`, `mStyle10`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DbUiFontSpec {
+    pub face: Face,
+    pub px: u32,
+    pub bold: bool,
+    pub shadow: bool,
+}
+
+/// Looks up a font record by `id` in `data/db/dbuifonts.csv` (case-insensitive, trimmed).
+pub fn dbuifont_spec(name: &str) -> Option<DbUiFontSpec> {
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+
+    static TABLE: OnceLock<HashMap<String, DbUiFontSpec>> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let csv = ee_data::text::parse_csv(include_bytes!("../../../../data/db/dbuifonts.csv"))
+            .expect("data/db/dbuifonts.csv must parse");
+        let col = |name: &str| {
+            csv.header
+                .iter()
+                .position(|h| h.trim_ascii() == name.as_bytes())
+                .unwrap_or_else(|| panic!("dbuifonts.csv missing column {name}"))
+        };
+        let i_id = col("id");
+        let i_str = col("mStringID");
+        let i_size = col("mSize");
+        let i_bold = col("mBold");
+        let i_shadow = col("mStyle10");
+        let mut map = HashMap::with_capacity(csv.rows.len());
+        for row in &csv.rows {
+            let cell =
+                |idx: usize| String::from_utf8_lossy(row.get(idx).map(|b| b.as_ref()).unwrap_or(&[])).trim().to_owned();
+            let id = cell(i_id).to_ascii_lowercase();
+            let px: u32 = cell(i_size).parse().unwrap_or(0);
+            if id.is_empty() || px == 0 {
+                continue;
+            }
+            let face = match cell(i_str).parse::<u32>().unwrap_or(4) {
+                2 => Face::Serif,
+                _ => Face::Sans,
+            };
+            let bold = cell(i_bold).parse::<u32>().unwrap_or(0) != 0;
+            let shadow = cell(i_shadow).parse::<u32>().unwrap_or(0) != 0;
+            map.insert(id, DbUiFontSpec { face, px, bold, shadow });
+        }
+        map
+    });
+    table.get(&name.trim().to_ascii_lowercase()).copied()
+}
+
 /// One toolkit font at a pixel size (`GEFont(name, size)`: the em `size` pixels tall).
 pub struct ToolkitFont {
     plat: Box<PlatFont>,
@@ -248,24 +299,59 @@ pub enum FontScale {
     Window,
 }
 
-/// A control's font: its `dbuifonts.csv` record (face, size, bold) and how `SetupFont` sizes it.
+/// A control's font: its `dbuifonts.csv` record (face, size, bold, `mStyle10` drop shadow) and how `SetupFont` sizes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ControlFont {
     pub face: Face,
     pub px: u32,
     pub bold: bool,
     pub scale: FontScale,
+    pub shadow: bool,
 }
 
 impl ControlFont {
     /// A Tahoma record (`tahoma_<px>[_bold]`).
     pub const fn tahoma(px: u32, bold: bool, scale: FontScale) -> ControlFont {
-        ControlFont { face: Face::Sans, px, bold, scale }
+        ControlFont { face: Face::Sans, px, bold, scale, shadow: false }
     }
 
     /// A Times New Roman record (`times_new_roman<px>[_bold]`).
     pub const fn times(px: u32, bold: bool, scale: FontScale) -> ControlFont {
-        ControlFont { face: Face::Serif, px, bold, scale }
+        ControlFont { face: Face::Serif, px, bold, scale, shadow: false }
+    }
+
+    /// Builds a [`ControlFont`] directly from `data/db/dbuifonts.csv` (`mStringID`, `mSize`, `mBold`, `mStyle10`).
+    /// Panics if `name` is not present in `dbuifonts.csv`.
+    pub fn from_dbuifont(name: &str, scale: FontScale) -> ControlFont {
+        let spec = dbuifont_spec(name).unwrap_or_else(|| panic!("unknown dbuifonts.csv entry: {name:?}"));
+        ControlFont { face: spec.face, px: spec.px, bold: spec.bold, scale, shadow: spec.shadow }
+    }
+
+    /// Marks the font as shadowed (`dbuifonts.csv` `mStyle10 = 1`, `GEFontStyle::kFontStyleShadow = 0x10`).
+    pub const fn with_shadow(mut self) -> ControlFont {
+        self.shadow = true;
+        self
+    }
+}
+
+/// The toolkit's drop-shadow offset in logical pixels at 1x scale (`ee_render::dx7::draw2d::text_draw`: 1 px down-right).
+pub const SHADOW_OFFSET: iced_core::Vector = iced_core::Vector::new(1.0, 1.0);
+
+/// The toolkit's drop-shadow offset in logical pixels at DPI `scale` (`ee_render::dx7::draw2d::text_draw`:
+/// `round(scale).max(1)` physical pixels down-right, converted to logical pixels by dividing by `scale`).
+pub fn shadow_offset(scale: f32) -> iced_core::Vector {
+    let s = if scale > 1.0 { scale } else { 1.0 };
+    let logical = s.round().max(1.0) / s;
+    iced_core::Vector::new(logical, logical)
+}
+
+/// The toolkit's drop-shadow colour for foreground `color` (`ee_render::dx7::draw2d::text_draw`: solid black
+/// when `r + g + b > 0.1`, solid white otherwise).
+pub fn shadow_color(color: Color) -> Color {
+    if color.r + color.g + color.b > 0.1 {
+        Color::BLACK
+    } else {
+        Color::WHITE
     }
 }
 
@@ -340,6 +426,15 @@ impl TextLayout<'_> {
         self.fonts.control(font, rect, border, self.window_height, self.designed_height)
     }
 
+    fn finish(&self, f: &ToolkitFont, font: ControlFont, glyphs: Vec<PlacedGlyph>, color: Color) -> PlacedText {
+        let placed = f.text(glyphs, color);
+        if font.shadow {
+            placed.shadow(shadow_color(color), shadow_offset(ee_iced::render_scale()))
+        } else {
+            placed
+        }
+    }
+
     /// A one-line text label ([`label_line`]).
     #[allow(clippy::too_many_arguments)]
     pub fn label(
@@ -353,7 +448,7 @@ impl TextLayout<'_> {
         color: Color,
     ) -> Option<PlacedText> {
         let f = self.font(font, rect, border).filter(|_| !text.is_empty())?;
-        Some(f.text(label_line(&f, text, rect, border, align, fit), color))
+        Some(self.finish(&f, font, label_line(&f, text, rect, border, align, fit), color))
     }
 
     /// A button's text ([`button_line`]).
@@ -366,7 +461,7 @@ impl TextLayout<'_> {
         color: Color,
     ) -> Option<PlacedText> {
         let f = self.font(font, rect, border).filter(|_| !text.is_empty())?;
-        Some(f.text(button_line(&f, text, rect, border), color))
+        Some(self.finish(&f, font, button_line(&f, text, rect, border), color))
     }
 
     /// A check box's or radio button's label ([`toggle_line`]).
@@ -380,7 +475,7 @@ impl TextLayout<'_> {
         color: Color,
     ) -> Option<PlacedText> {
         let f = self.font(font, rect, border).filter(|_| !text.is_empty())?;
-        Some(f.text(toggle_line(&f, text, rect, border, scale_bitmap), color))
+        Some(self.finish(&f, font, toggle_line(&f, text, rect, border, scale_bitmap), color))
     }
 
     /// A combo box's selected line: its text box is a left-aligned one-line label with the combo box's border, as

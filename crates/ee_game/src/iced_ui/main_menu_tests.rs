@@ -25,18 +25,8 @@ fn texts() -> Texts {
     }
 }
 
-/// The game's fonts in iced's text system (the built-in Liberation faces), once.
-fn fonts() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        for face in ee_base::plat_ui::font::builtin_sans() {
-            ee_iced::load_font(face);
-        }
-    });
-}
-
 fn menu() -> MainMenu {
-    fonts();
+    theme::load_test_fonts();
     MainMenu::new(Assets::synthetic(), texts())
 }
 

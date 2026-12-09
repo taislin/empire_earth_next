@@ -1,4 +1,8 @@
-# Renderer: follow-up brief (2026-12-07)
+# Renderer: follow-up brief (2026-12-07 — historical / superseded)
+
+> **Historical note:** R3 and R4.1–R4.5a are complete; the classic 3D renderer and `render.engine` switching were
+> deleted in R4.4a (all 3D rendering runs unconditionally on `wgpu`). See
+> [renderer-simplification-plan.md](renderer-simplification-plan.md) for current status and per-merge checks.
 
 The brief for the next agent on the renderer simplification. The spec is
 [renderer-simplification-plan.md](renderer-simplification-plan.md): read its "Owner decisions", "Checks per merge",

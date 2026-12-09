@@ -879,7 +879,7 @@ fn gltf_loaded_directly_renders_on_gpu_with_frame_blending() {
         logical: (size, size),
     };
 
-    // Load glTF directly into MeshTable (no GEModel / ge_mesh_data!)
+    // Load glTF directly into MeshTable (no GEModel / EeGeModel::mesh_data!)
     let bytes = multi_material_hierarchy_gltf();
     let mut meshes = MeshTable::default();
     let mut textures = Textures::default();
@@ -1277,8 +1277,8 @@ fn model_store_material_overrides_specular_and_handle_lifecycle() {
     assert!(store.get(id).is_none());
     assert!(store.remove(id).is_none());
 
-    // After clear(), previously issued ModelIds stay stale even when slots are reused
-    store.clear();
+    // After clear_dynamic(), previously issued dynamic ModelIds stay stale even when slots are reused
+    store.clear_dynamic();
     assert!(store.get(dyn_id).is_none());
     assert!(!store.is_dynamic(dyn_id));
     let fresh_id = store.insert(LoadedModel { root });
@@ -1608,4 +1608,428 @@ fn model_draw_state_propagates_animation_and_composes_sparse_overrides() {
     // Wheel [1]: untouched by sparse NodeOverride -> white, x = 10.5 + 2*6 = 22.5
     assert_eq!(draws.pieces[2].world[0][3], 22.5);
     assert_eq!(draws.pieces[2].diffuse, [1.0, 1.0, 1.0, 0.5]);
+}
+
+#[test]
+fn clear_dynamic_meshes_retains_static_models_and_drops_dynamic() {
+    use super::gltf_mesh::{LoadedMaterial, LoadedModel, LoadedNode, ModelBounds};
+    use super::model_store::{ModelDrawState, ModelView};
+    use super::shadows::static_shadow_mesh;
+    use super::Renderer;
+
+    let mut ren = Renderer::new();
+    let loaded = ren.load_gltf(&multi_material_hierarchy_gltf(), None, &[]).expect("load glTF");
+    let static_id = ren.model_store.insert(loaded);
+    assert!(ren.model_store().is_static(static_id));
+    let (static_root_mesh, static_sub_mesh, static_root_key, static_sub_key) = {
+        let loaded = ren.model_store().get(static_id).unwrap();
+        (
+            loaded.root.mesh,
+            loaded.root.sub_models[0].mesh,
+            loaded.root.key.clone(),
+            loaded.root.sub_models[0].key.clone(),
+        )
+    };
+
+    let dyn_key = MeshKey {
+        name: b"sel_ring".to_vec(),
+        vertices: 4,
+        frames: 1,
+        polygons: 2,
+        content_hash: 0x1234,
+        ..MeshKey::default()
+    };
+    ren.begin_frame((64, 64));
+    let dyn_id = ren
+        .sync_dynamic_model(None, std::slice::from_ref(&dyn_key), |meshes| {
+            let mesh = meshes.id(dyn_key.clone(), static_shadow_mesh);
+            let lods = meshes.get(mesh).unwrap().lods.clone();
+            Some(LoadedModel {
+                root: LoadedNode {
+                    mesh,
+                    key: dyn_key.clone(),
+                    name: b"sel_ring".to_vec(),
+                    center: [0.0; 3],
+                    frame_radii: vec![2.0],
+                    frame_boxes: vec![ModelBounds::UNIT],
+                    internal_transforms: vec![super::gltf_mesh::IDENTITY_TRANSFORM],
+                    lods,
+                    materials: vec![LoadedMaterial { lod_ranges: vec![(0, 2)], ..Default::default() }],
+                    frame_count: 1,
+                    vertex_count: 4,
+                    sub_models: vec![],
+                },
+            })
+        })
+        .expect("dynamic model synced");
+    assert!(ren.model_store().is_dynamic(dyn_id));
+    let dyn_mesh = ren.model_store().get(dyn_id).unwrap().root.mesh;
+
+    let mut world = super::gltf_mesh::IDENTITY_TRANSFORM;
+    world[1][3] = 20.0;
+    let draw = ModelDrawState { world_transform: Some(world), ..ModelDrawState::default() };
+    let view = ModelView::default();
+    assert!(ren.record_model(static_id, &draw, &view, 1.0, ModelState::default()) > 0);
+    assert!(ren.record_model(dyn_id, &draw, &view, 1.0, ModelState::default()) > 0);
+    ren.end_frame();
+    let game1_stats = ren.totals();
+    assert_eq!(game1_stats.static_draws, 1);
+    assert_eq!(game1_stats.dynamic_draws, 1);
+    assert_eq!(game1_stats.dynamic_rebuilds, 1);
+
+    // Map teardown between games: dynamic models/meshes are dropped, persistent static models survive.
+    ren.clear_dynamic_meshes();
+    assert!(ren.model_store().is_static(static_id), "persistent static model must survive map teardown");
+    assert!(!ren.model_store().is_dynamic(dyn_id), "dynamic model must be cleared on map teardown");
+    assert!(ren.model_store().get(dyn_id).is_none());
+    {
+        let (meshes, _, _) = ren.models_parts();
+        assert!(meshes.get(static_root_mesh).is_some(), "static root mesh retained");
+        assert!(meshes.get(static_sub_mesh).is_some(), "static sub-model mesh retained");
+        assert!(meshes.contains_key(&static_root_key));
+        assert!(meshes.contains_key(&static_sub_key));
+        assert!(meshes.get(dyn_mesh).is_none(), "dynamic mesh dropped");
+        assert!(!meshes.contains_key(&dyn_key));
+    }
+
+    // Second game in the same session draws the persistent static model with zero dynamic rebuilds.
+    ren.set_stats_every(1);
+    ren.begin_frame((64, 64));
+    assert!(ren.record_model(static_id, &draw, &view, 1.0, ModelState::default()) > 0);
+    let line = ren.end_frame().expect("stats line on frame 1");
+    assert!(line.contains("2 static, 1 dynamic, 1 dynamic_rebuilds"), "unexpected stats line: {line}");
+    // Reset stats by running one more clean Game 2 frame.
+    ren.begin_frame((64, 64));
+    assert!(ren.record_model(static_id, &draw, &view, 1.0, ModelState::default()) > 0);
+    let line2 = ren.end_frame().expect("stats line on frame 2");
+    assert!(line2.contains("1 static, 0 dynamic, 0 dynamic_rebuilds"), "unexpected stats line: {line2}");
+}
+
+#[test]
+fn update_dynamic_never_overwrites_static_slot() {
+    use super::gltf_mesh::{LoadedMaterial, LoadedModel, LoadedNode, ModelBounds};
+    use super::shadows::static_shadow_mesh;
+    use super::Renderer;
+
+    let mut ren = Renderer::new();
+    let loaded = ren.load_gltf(&multi_material_hierarchy_gltf(), None, &[]).expect("load glTF");
+    let static_id = ren.model_store.insert(loaded);
+    assert!(ren.model_store().is_static(static_id));
+    let orig_root_mesh = ren.model_store().get(static_id).unwrap().root.mesh;
+    let orig_sub_count = ren.model_store().get(static_id).unwrap().root.sub_models.len();
+
+    // Passing a static ModelId to update_dynamic / sync_dynamic_model must leave the static slot intact
+    // and allocate a distinct dynamic ModelId.
+    let dyn_key = MeshKey {
+        name: b"effect_uv_scroll".to_vec(),
+        vertices: 4,
+        frames: 1,
+        polygons: 2,
+        content_hash: 0xbeef,
+        ..MeshKey::default()
+    };
+    let build_dyn = |meshes: &mut MeshTable| {
+        let mesh = meshes.id(dyn_key.clone(), static_shadow_mesh);
+        let lods = meshes.get(mesh).unwrap().lods.clone();
+        Some(LoadedModel {
+            root: LoadedNode {
+                mesh,
+                key: dyn_key.clone(),
+                name: b"effect_uv_scroll".to_vec(),
+                center: [0.0; 3],
+                frame_radii: vec![2.0],
+                frame_boxes: vec![ModelBounds::UNIT],
+                internal_transforms: vec![super::gltf_mesh::IDENTITY_TRANSFORM],
+                lods,
+                materials: vec![LoadedMaterial { lod_ranges: vec![(0, 2)], ..Default::default() }],
+                frame_count: 1,
+                vertex_count: 4,
+                sub_models: vec![],
+            },
+        })
+    };
+
+    let dyn_id =
+        ren.sync_dynamic_model(Some(static_id), std::slice::from_ref(&dyn_key), build_dyn).expect("dynamic synced");
+    assert_ne!(dyn_id, static_id, "must allocate a distinct dynamic ModelId instead of mutating static slot");
+    assert!(ren.model_store().is_static(static_id), "static entry must remain static");
+    assert!(ren.model_store().is_dynamic(dyn_id), "returned entry must be dynamic");
+    assert_eq!(ren.model_store().get(static_id).unwrap().root.mesh, orig_root_mesh);
+    assert_eq!(ren.model_store().get(static_id).unwrap().root.sub_models.len(), orig_sub_count);
+
+    // Direct ModelStore::update_dynamic(Some(static_id), ...) must also leave static_id untouched.
+    let direct_dyn_id = {
+        let mut meshes = MeshTable::default();
+        let dyn_model = build_dyn(&mut meshes).unwrap();
+        ren.model_store.update_dynamic(Some(static_id), dyn_model)
+    };
+    assert_ne!(direct_dyn_id, static_id);
+    assert!(ren.model_store().is_static(static_id));
+    assert!(ren.model_store().is_dynamic(direct_dyn_id));
+
+    // clear_dynamic_meshes drops the dynamic entries while retaining the static entry and its meshes.
+    ren.clear_dynamic_meshes();
+    assert!(ren.model_store().is_static(static_id), "static entry survives clear_dynamic_meshes");
+    assert!(ren.model_store().get(static_id).is_some());
+    assert!(ren.model_store().get(dyn_id).is_none(), "dynamic entry dropped");
+    assert!(ren.model_store().get(direct_dyn_id).is_none(), "direct dynamic entry dropped");
+}
+
+#[test]
+fn lazy_static_registration_and_unregister_lifecycle() {
+    use super::gltf_mesh::{LoadedMaterial, LoadedModel, LoadedNode, ModelBounds};
+    use super::shadows::static_shadow_mesh;
+    use super::Renderer;
+
+    let mut ren = Renderer::new();
+    let key = MeshKey {
+        name: b"early_preloaded_unit".to_vec(),
+        vertices: 4,
+        frames: 1,
+        polygons: 2,
+        content_hash: 0x4242,
+        ..MeshKey::default()
+    };
+
+    // Simulate lazy static registration on first draw after an early preload before DirectDraw existed.
+    let id = ren
+        .register_static_loaded(|meshes| {
+            let mesh = meshes.id(key.clone(), static_shadow_mesh);
+            let lods = meshes.get(mesh).unwrap().lods.clone();
+            Some(LoadedModel {
+                root: LoadedNode {
+                    mesh,
+                    key: key.clone(),
+                    name: b"early_preloaded_unit".to_vec(),
+                    center: [0.0; 3],
+                    frame_radii: vec![2.0],
+                    frame_boxes: vec![ModelBounds::UNIT],
+                    internal_transforms: vec![super::gltf_mesh::IDENTITY_TRANSFORM],
+                    lods,
+                    materials: vec![LoadedMaterial { lod_ranges: vec![(0, 2)], ..Default::default() }],
+                    frame_count: 1,
+                    vertex_count: 4,
+                    sub_models: vec![],
+                },
+            })
+        })
+        .expect("lazy static registration succeeds");
+
+    assert!(ren.model_store().is_static(id), "lazily registered model must be static");
+    let mesh = ren.model_store().get(id).unwrap().root.mesh;
+
+    // Static model survives map teardown (`clear_dynamic_meshes`).
+    ren.clear_dynamic_meshes();
+    assert!(ren.model_store().is_static(id));
+    assert!(ren.models_parts().0.get(mesh).is_some());
+
+    // Unregistering removes the ModelStore slot cleanly; next clear_dynamic_meshes reclaims its mesh.
+    assert!(ren.unregister_model(id));
+    assert!(!ren.unregister_model(id), "second unregister is a no-op");
+    assert!(ren.model_store().get(id).is_none());
+    ren.clear_dynamic_meshes();
+    assert!(ren.models_parts().0.get(mesh).is_none(), "unregistered mesh reclaimed on next teardown");
+}
+
+#[test]
+fn effects_draw_never_mutates_static_model_store_or_models_pass_pieces() {
+    use super::gltf_mesh::{LoadedMaterial, LoadedModel, LoadedNode, ModelBounds};
+    use super::model_store::{MaterialDrawOverride, ModelDrawState, ModelView};
+    use super::shadows::static_shadow_mesh;
+    use super::textures::{Image, TextureLoad};
+    use super::{RecordTarget, Renderer};
+
+    let mut ren = Renderer::new();
+    let loaded = ren.load_gltf(&multi_material_hierarchy_gltf(), None, &[]).expect("load glTF");
+    let static_id = ren.model_store.insert(loaded);
+    assert!(ren.model_store().is_static(static_id));
+
+    let tex_static = Some(
+        ren.textures_mut()
+            .insert(Image { width: 1, height: 1, rgba: vec![200, 180, 160, 255] }, TextureLoad::default()),
+    );
+    let tex_effect = Some(
+        ren.textures_mut().insert(Image { width: 1, height: 1, rgba: vec![255, 64, 0, 255] }, TextureLoad::default()),
+    );
+    assert_ne!(tex_static, tex_effect);
+
+    let snapshot_static = {
+        let m = ren.model_store().get(static_id).unwrap();
+        (m.root.mesh, m.root.sub_models.len(), m.root.materials.clone())
+    };
+
+    let mut world = super::gltf_mesh::IDENTITY_TRANSFORM;
+    world[1][3] = 20.0;
+    let view = ModelView::default();
+    let baseline_draw = ModelDrawState {
+        world_transform: Some(world),
+        materials: vec![
+            MaterialDrawOverride { diffuse: Some([0.8, 0.7, 0.6]), texture: Some(tex_static), ..Default::default() },
+            MaterialDrawOverride { diffuse: Some([0.4, 0.5, 0.6]), texture: Some(tex_static), ..Default::default() },
+        ],
+        ..ModelDrawState::default()
+    };
+
+    // Frame 1: record the static model in RecordTarget::Models and capture its baseline pieces.
+    ren.begin_frame((64, 64));
+    assert!(
+        ren.record_model_for(RecordTarget::Models, static_id, &baseline_draw, &view, 1.0, ModelState::default()) > 0
+    );
+    let baseline_pieces = ren.frame_mut().unwrap().models.pieces.clone();
+    assert!(!baseline_pieces.is_empty());
+    assert_eq!(baseline_pieces[0].texture, tex_static);
+    assert_eq!(baseline_pieces[0].diffuse, [0.8, 0.7, 0.6, 1.0]);
+
+    // Draw the same static model through RecordTarget::Effects with a dynamic mesh key and modified material overrides.
+    let effect_key = MeshKey {
+        name: b"volcano_effect_uv_scroll".to_vec(),
+        vertices: 4,
+        frames: 1,
+        polygons: 2,
+        content_hash: 0xcafe,
+        ..MeshKey::default()
+    };
+    let effect_id = ren
+        .sync_dynamic_model(Some(static_id), std::slice::from_ref(&effect_key), |meshes| {
+            let mesh = meshes.id(effect_key.clone(), static_shadow_mesh);
+            let lods = meshes.get(mesh).unwrap().lods.clone();
+            Some(LoadedModel {
+                root: LoadedNode {
+                    mesh,
+                    key: effect_key.clone(),
+                    name: b"volcano_effect_uv_scroll".to_vec(),
+                    center: [0.0; 3],
+                    frame_radii: vec![2.0],
+                    frame_boxes: vec![ModelBounds::UNIT],
+                    internal_transforms: vec![super::gltf_mesh::IDENTITY_TRANSFORM],
+                    lods,
+                    materials: vec![LoadedMaterial {
+                        lod_ranges: vec![(0, 2)],
+                        diffuse: [1.0, 0.2, 0.0],
+                        ..Default::default()
+                    }],
+                    frame_count: 1,
+                    vertex_count: 4,
+                    sub_models: vec![],
+                },
+            })
+        })
+        .expect("dynamic effect model synced");
+    assert_ne!(effect_id, static_id);
+    assert!(ren.model_store().is_dynamic(effect_id));
+
+    let effect_draw = ModelDrawState {
+        world_transform: Some(world),
+        opacity: 0.5,
+        materials: vec![MaterialDrawOverride {
+            diffuse: Some([1.0, 0.1, 0.0]),
+            texture: Some(tex_effect),
+            ..Default::default()
+        }],
+        ..ModelDrawState::default()
+    };
+    assert!(
+        ren.record_model_for(RecordTarget::Effects, effect_id, &effect_draw, &view, 1.0, ModelState::default()) > 0
+    );
+    {
+        let effect_pieces = &ren.frame_mut().unwrap().effects.models.pieces;
+        assert_eq!(effect_pieces.len(), 1);
+        assert_eq!(effect_pieces[0].texture, tex_effect);
+        assert_eq!(effect_pieces[0].diffuse, [1.0, 0.1, 0.0, 0.5]);
+    }
+    ren.end_frame();
+
+    // Verify static ModelStore entry was untouched by the Effects draw.
+    assert!(ren.model_store().is_static(static_id));
+    {
+        let m = ren.model_store().get(static_id).unwrap();
+        assert_eq!(m.root.mesh, snapshot_static.0);
+        assert_eq!(m.root.sub_models.len(), snapshot_static.1);
+        assert_eq!(m.root.materials, snapshot_static.2);
+    }
+
+    // Frame 2 (and after clear_dynamic_meshes): subsequent RecordTarget::Models pieces are identical to baseline.
+    ren.clear_dynamic_meshes();
+    ren.begin_frame((64, 64));
+    assert!(
+        ren.record_model_for(RecordTarget::Models, static_id, &baseline_draw, &view, 1.0, ModelState::default()) > 0
+    );
+    let after_pieces = ren.frame_mut().unwrap().models.pieces.clone();
+    assert_eq!(after_pieces, baseline_pieces, "Effects draw must not alter subsequent Models-pass pieces");
+    ren.end_frame();
+}
+
+/// Regression proof for the `two-games` static-draw-share invariant vs `0acc2ec91`:
+/// - On `0acc2ec91`, `Renderer::clear_meshes()` called `self.model_store.clear()`, wiping persistent static
+///   `ModelStore` entries between Game 1 and Game 2 so Game 2's `is_static(static_id)` dropped to `false` and
+///   `static_draws` dropped to `0` (`SCENE assert_static_draws: expected static_draws > 0 in game 2`).
+/// - With `clear_dynamic_meshes()`, Game 2 retains all persistent static entries with 0 steady-frame rebuilds.
+#[test]
+fn two_games_clear_dynamic_meshes_preserves_static_draw_share_unlike_0acc2ec91() {
+    use super::gltf_mesh::{LoadedMaterial, LoadedModel, LoadedNode, ModelBounds, IDENTITY_TRANSFORM};
+    use super::model_store::{ModelDrawState, ModelStore, ModelView};
+    use super::shadows::static_shadow_mesh;
+    use super::{RecordTarget, Renderer};
+
+    let mut world = IDENTITY_TRANSFORM;
+    world[1][3] = 20.0;
+    let view = ModelView::default();
+    let draw = ModelDrawState { world_transform: Some(world), ..ModelDrawState::default() };
+    let make_loaded = |meshes: &mut MeshTable, name: &[u8], tag: u64| {
+        let key = MeshKey {
+            name: name.to_vec(),
+            vertices: 4,
+            frames: 1,
+            polygons: 2,
+            content_hash: tag,
+            ..Default::default()
+        };
+        let mesh = meshes.id(key.clone(), static_shadow_mesh);
+        let lods = meshes.get(mesh).unwrap().lods.clone();
+        LoadedModel {
+            root: LoadedNode {
+                mesh,
+                key,
+                name: name.to_vec(),
+                center: [0.0; 3],
+                frame_radii: vec![1.0],
+                frame_boxes: vec![ModelBounds::UNIT],
+                internal_transforms: vec![IDENTITY_TRANSFORM],
+                lods,
+                materials: vec![LoadedMaterial { lod_ranges: vec![(0, 2)], ..Default::default() }],
+                frame_count: 1,
+                vertex_count: 4,
+                sub_models: vec![],
+            },
+        }
+    };
+
+    // 1. Current behavior (`clear_dynamic_meshes` between Game 1 and Game 2): static entry survives and draws.
+    let mut ren = Renderer::new();
+    let static_id =
+        ren.register_static_loaded(|meshes| Some(make_loaded(meshes, b"town_center", 0xA1))).expect("register static");
+    assert!(ren.model_store().is_static(static_id));
+
+    ren.begin_frame((64, 64));
+    let g1_pieces = ren.record_model_for(RecordTarget::Models, static_id, &draw, &view, 1.0, ModelState::default());
+    assert!(g1_pieces > 0, "Game 1 static draw produces pieces");
+    ren.end_frame();
+
+    // Map teardown between Game 1 and Game 2.
+    ren.clear_dynamic_meshes();
+    assert!(ren.model_store().is_static(static_id), "Game 2 retains persistent static ModelId");
+    ren.begin_frame((64, 64));
+    let g2_pieces = ren.record_model_for(RecordTarget::Models, static_id, &draw, &view, 1.0, ModelState::default());
+    assert_eq!(g2_pieces, g1_pieces, "Game 2 retains 100% of Game 1 static draw pieces");
+    ren.end_frame();
+
+    // 2. Contrast with `0acc2ec91`'s `ModelStore::clear()` (which reset the whole store): clearing the whole store
+    //    invalidates `static_id`, so Game 2's static check returns `false` and `static_draws` drops to 0.
+    let mut legacy_meshes = MeshTable::default();
+    let mut legacy_store = ModelStore::default();
+    let legacy_static = legacy_store.insert(make_loaded(&mut legacy_meshes, b"town_center", 0xA1));
+    assert!(legacy_store.is_static(legacy_static));
+    legacy_store = ModelStore::default();
+    assert!(!legacy_store.is_static(legacy_static), "0acc2ec91 ModelStore::clear drops static entry between games");
+    assert!(legacy_store.get(legacy_static).is_none());
 }

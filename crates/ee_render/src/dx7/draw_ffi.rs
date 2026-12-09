@@ -18,7 +18,6 @@ use crate::dx7::state::ScreenState;
 use crate::dx7::vertex::Dx7StdColorVertex;
 use crate::ge::bmpobj::{ee_ge_bmp_texture, ee_ge_bmp_vertices};
 use crate::ge::cppobj;
-use crate::ge::modobj::EeGeModel;
 use crate::ge::prim::{ee_ge_prim_texture, ee_ge_prim_vertices, EeGePrim};
 use crate::ge::rastobj::{ee_ge_rast_get, ee_ge_rast_ripple, EeGeRastVal};
 use crate::ge::smallobj::{
@@ -119,14 +118,6 @@ impl DrawHost for Host {
     fn yield_now(&mut self) {
         yield_now();
     }
-}
-
-/// The Rust object of a C++ `GEModel*`.
-///
-/// # Safety
-/// `model` is a live model.
-unsafe fn model_obj(model: Handle) -> *mut EeGeModel {
-    cppobj::counted(model as usize)
 }
 
 /// Element `index` of a `GELine` array: each element is one pointer, its Rust object (ee_ge prim.rs).
@@ -468,137 +459,6 @@ pub(crate) unsafe fn ee_dx7r_draw_text_clipped(text: Handle, ge_rect: *const [f3
 }
 
 // ---- the new renderer's reads of dynamic models and GE screen state
-
-/// A GE model's mesh key: its name, its sub-model indices from the root, its vertex, frame and polygon counts, and a
-/// 64-bit content hash over its frame-0 vertices and LOD-0 indices so distinct models with identical node names and
-/// counts (such as maple vs spruce tree variants) or per-unit coloured rings never collide.
-///
-/// # Safety
-/// `model` is a live model.
-pub unsafe fn ge_mesh_key(model: Handle, path: &[u32]) -> crate::renderer::models::MeshKey {
-    use crate::geval::vertarr::{EeGePolygonArray, EeGeVertexArray};
-    use crate::renderer::models::MeshHasher;
-    let m = &*model_obj(model);
-    let name = m.name_handle();
-    let mut hasher = MeshHasher::default();
-    for c in m.center() {
-        hasher.write_f32(c);
-    }
-    hasher.write_u32(m.lod_count());
-    hasher.write_u32(m.material_count());
-    let va = m.vertex_array_handle(0);
-    if va != 0 {
-        let arr = &*core::ptr::with_exposed_provenance::<cppobj::CppArray>(va);
-        match arr.rust.cast::<EeGeVertexArray>().as_ref() {
-            Some(EeGeVertexArray::Standard(a)) => {
-                hasher.write_u32(0);
-                for v in a.vertices() {
-                    hasher.write_f32(v.x);
-                    hasher.write_f32(v.y);
-                    hasher.write_f32(v.z);
-                    hasher.write_f32(v.nx);
-                    hasher.write_f32(v.ny);
-                    hasher.write_f32(v.nz);
-                    hasher.write_f32(v.tu);
-                    hasher.write_f32(v.tv);
-                }
-            }
-            Some(EeGeVertexArray::Color(a)) => {
-                hasher.write_u32(1);
-                for v in a.vertices() {
-                    hasher.write_f32(v.x);
-                    hasher.write_f32(v.y);
-                    hasher.write_f32(v.z);
-                    hasher.write_f32(v.nx);
-                    hasher.write_f32(v.ny);
-                    hasher.write_f32(v.nz);
-                    hasher.write_u32(v.color);
-                    hasher.write_f32(v.tu);
-                    hasher.write_f32(v.tv);
-                }
-            }
-            None => {}
-        }
-    }
-    let pa = m.polygon_array_handle(0);
-    if pa != 0 {
-        let arr = &*core::ptr::with_exposed_provenance::<cppobj::CppArray>(pa);
-        if let Some(a) = arr.rust.cast::<EeGePolygonArray>().as_ref() {
-            for &idx in a.0.indices() {
-                hasher.write_u16(idx);
-            }
-        }
-    }
-    crate::renderer::models::MeshKey {
-        name: if name == 0 { Vec::new() } else { cppobj::ustr(name).text_bytes().to_vec() },
-        path: path.to_vec(),
-        vertices: m.vertex_count(),
-        frames: m.frame_count(),
-        polygons: m.polygon_count(),
-        content_hash: hasher.finish(),
-    }
-}
-
-/// A GE model's mesh: every frame's vertex array (standard ones white, as the classic's copy), every level of
-/// detail's polygon array.
-///
-/// # Safety
-/// `model` is a live model.
-pub unsafe fn ge_mesh_data(model: Handle) -> crate::renderer::models::MeshData {
-    use crate::geval::vertarr::{EeGePolygonArray, EeGeVertexArray};
-    use crate::renderer::models::{MeshData, ModelVertex};
-    let m = &*model_obj(model);
-    let vertex_count = m.vertex_count();
-    let frame_count = m.frame_count();
-    let lod_count = m.lod_count();
-    let mut data = MeshData { vertex_count, frame_count, ..MeshData::default() };
-    for frame in 0..frame_count {
-        let array = m.vertex_array_handle(frame);
-        let rust = if array == 0 {
-            None
-        } else {
-            let arr = &*core::ptr::with_exposed_provenance::<cppobj::CppArray>(array);
-            arr.rust.cast::<EeGeVertexArray>().as_ref()
-        };
-        let mut vertices: Vec<ModelVertex> = match rust {
-            Some(EeGeVertexArray::Standard(a)) => a
-                .vertices()
-                .iter()
-                .map(|v| ModelVertex {
-                    position: [v.x, v.y, v.z],
-                    normal: [v.nx, v.ny, v.nz],
-                    color: 0xffff_ffff,
-                    uv: [v.tu, v.tv],
-                })
-                .collect(),
-            Some(EeGeVertexArray::Color(a)) => a
-                .vertices()
-                .iter()
-                .map(|v| ModelVertex {
-                    position: [v.x, v.y, v.z],
-                    normal: [v.nx, v.ny, v.nz],
-                    color: v.color,
-                    uv: [v.tu, v.tv],
-                })
-                .collect(),
-            None => Vec::new(),
-        };
-        vertices.resize(vertex_count as usize, ModelVertex::default());
-        data.vertices.extend(vertices);
-    }
-    for lod in 0..lod_count {
-        let array = m.polygon_array_handle(lod);
-        let start = data.indices.len() as u32;
-        if array != 0 {
-            let arr = &*core::ptr::with_exposed_provenance::<cppobj::CppArray>(array);
-            if let Some(a) = arr.rust.cast::<EeGePolygonArray>().as_ref() {
-                data.indices.extend_from_slice(a.0.indices());
-            }
-        }
-        data.lods.push(start..data.indices.len() as u32);
-    }
-    data
-}
 
 /// The units' scene's state now (what the classic model draw would draw in): GE's screen state (lighting, colour
 /// source, fog, blending, depth, alpha test), the device's ambient (its bytes) and lights in use, the culling and the

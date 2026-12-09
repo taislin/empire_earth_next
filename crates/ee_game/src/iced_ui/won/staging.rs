@@ -123,13 +123,17 @@ impl ws::WonStagingHost for LiveWonStagingHost {
     fn chat_log(&mut self) -> Vec<ws::ChatEntry> {
         lanview::chat()
             .into_iter()
-            .map(|l| ws::ChatEntry { sender: l.sender, text: l.text, is_system: false })
+            .map(|l| ws::ChatEntry { sender: l.sender, text: l.text, is_system: false, is_team: l.team })
             .collect()
     }
 
     fn status_banner(&mut self) -> String {
         // the header names the game already (`settings().game_name`)
         String::new()
+    }
+
+    fn active_tab(&mut self) -> ws::StagingTab {
+        ws::StagingTab::from_index(lanview::staging_bottom_tab())
     }
 }
 
@@ -196,6 +200,10 @@ pub(in super::super) fn dispatch_won_staging_action(action: ws::Action) {
         A::SendChat(text) => {
             lanview::send_chat(&text, false);
         }
+        A::SendTeamChat(text) => {
+            lanview::send_chat(&text, true);
+        }
+        A::SelectTab(tab) => lanview::set_staging_bottom_tab(tab.index()),
         A::SetReady(_) | A::LaunchGame => lanview::toggle_ready_or_start(),
         A::LeaveGame => lanview::leave(),
         A::SetObserverKind { .. } | A::BrowseGameFile(_) => {}

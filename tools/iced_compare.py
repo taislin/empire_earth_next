@@ -34,6 +34,76 @@ import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 GAME_FORM = 11
+EDITOR_FORM = 4294967295
+
+# Expected editor tab (0=Map, 2=Terrain, 4=Triggers, 5=Players) and trigger sub-screen
+# (0=Triggers, 1=Conditions, 2=Effects, 3=Objects, 4=Areas) for each editor milestone.
+EXPECTED_EDITOR_STATE = {
+    'editor': dict(editor_tab=0),
+    'editor-map-tab': dict(editor_tab=0),
+    'editor-players-tab': dict(editor_tab=5),
+    'editor-terrain-tab': dict(editor_tab=2),
+    'editor-triggers-tab': dict(editor_tab=4, editor_trigger_sub=0),
+    'editor-triggers-conditions': dict(editor_tab=4, editor_trigger_sub=1),
+    'editor-triggers-effects': dict(editor_tab=4, editor_trigger_sub=2),
+    'editor-triggers-areas': dict(editor_tab=4, editor_trigger_sub=4),
+}
+
+# Groups of milestones representing distinct screens/tabs/sub-tabs that MUST NOT be pixel-identical
+# to each other on either A (toolkit) or B (iced).
+DISTINCT_MILESTONE_GROUPS = (
+    ('editor', 'editor-map-tab', 'editor-players-tab', 'editor-terrain-tab', 'editor-triggers-tab'),
+    ('editor-triggers-tab', 'editor-triggers-conditions', 'editor-triggers-effects', 'editor-triggers-areas'),
+    ('settings-video', 'settings-audio', 'settings-interface'),
+)
+
+# Trigger sub-tab milestones whose right-hand detail workbench (x=328..1016, y=454..602 at 1024x768)
+# must differ from the empty triggers tab and from each other on both A and B.
+TRIGGER_WORKBENCH_MILESTONES = (
+    'editor-triggers-conditions',
+    'editor-triggers-effects',
+    'editor-triggers-areas',
+)
+
+# Per-region diff limits against A for the key regions each milestone is about:
+# {milestone: ((region_label, (x0_frac, y0_frac, x1_frac, y1_frac), max_region_diff_pct), ...)}
+#
+# Calibrated from real A/B and cross-milestone wrong-view captures by `tools/iced_region_calibrate.py`
+# and recorded in `docs/progress/iced-region-calibration.json` (every limit sits above the measured
+# right-view A/B diff and strictly below every cross-milestone wrong-view diff).
+REGION_LIMITS = {
+    'editor': (
+        ('tab body', (0.0, 598.0 / 768.0, 850.0 / 1024.0, 1.0), 6.0),
+    ),
+    'editor-map-tab': (
+        ('tab body', (0.0, 598.0 / 768.0, 850.0 / 1024.0, 1.0), 6.0),
+    ),
+    'editor-terrain-tab': (
+        ('tab body', (0.0, 598.0 / 768.0, 850.0 / 1024.0, 1.0), 9.0),
+    ),
+    'editor-players-tab': (
+        ('players panel', (0.0, 0.0, 800.0 / 1024.0, 600.0 / 768.0), 3.5),
+    ),
+    'editor-triggers-tab': (
+        ('workbench', (0.0, 456.0 / 768.0, 1.0, 1.0), 2.5),
+        ('detail pane', (328.0 / 1024.0, 454.0 / 768.0, 1016.0 / 1024.0, 602.0 / 768.0), 1.5),
+    ),
+    'editor-triggers-conditions': (
+        ('workbench', (0.0, 456.0 / 768.0, 1.0, 1.0), 5.5),
+        ('detail pane', (0.0, 602.0 / 768.0, 760.0 / 1024.0, 700.0 / 768.0), 10.0),
+    ),
+    'editor-triggers-effects': (
+        ('workbench', (0.0, 456.0 / 768.0, 1.0, 1.0), 4.5),
+        ('detail pane', (0.0, 602.0 / 768.0, 760.0 / 1024.0, 700.0 / 768.0), 8.0),
+    ),
+    'editor-triggers-areas': (
+        ('workbench', (0.0, 456.0 / 768.0, 1.0, 1.0), 4.0),
+        ('detail pane', (328.0 / 1024.0, 454.0 / 768.0, 1016.0 / 1024.0, 602.0 / 768.0), 5.0),
+    ),
+    'civ-builder': (
+        ('bonuses list', (520.0 / 1024.0, 208.0 / 768.0, 770.0 / 1024.0, 625.0 / 768.0), 17.0),
+    ),
+}
 
 # All 29 ui_iced config switches (crates/ee_game/src/app/settings.rs).
 ALL_ICED_SWITCHES = (
@@ -105,7 +175,10 @@ EXPECTED_MILESTONES = {
         'editor-triggers-tab',
         'game-tools',
         'hud',
+        'hud-building',
+        'hud-one-unit',
         'hud-selected',
+        'hud-training-queue',
         'load-game',
         'main-menu',
         'pause-menu',
@@ -122,14 +195,19 @@ EXPECTED_MILESTONES = {
     ),
     'won': (
         'host-create-dialog',
+        'host-direct-connect',
         'host-lan-screen',
+        'host-lobby-help',
         'host-lobby-open',
+        'host-lobby-options',
         'host-staging-host',
         'host-staging-ready',
+        'host-staging-team-chat',
         'joiner-lan-list',
         'joiner-lan-screen',
         'joiner-lobby-open',
         'joiner-staging-joiner',
+        'joiner-staging-team-chat',
     ),
 }
 
@@ -301,8 +379,17 @@ def _parse_ids(count_str, ids_str):
 
 
 def parse_ui_state(text):
-    """Extract form, stack, PT (ticks), and selection from a fixture <milestone>.txt dump."""
-    info = dict(form=None, stack=None, pt=None, selection=None)
+    """Extract form, stack, PT (ticks), selection, editor tab/trigger_sub, and iced probed editor state."""
+    info = dict(
+        form=None,
+        stack=None,
+        pt=None,
+        selection=None,
+        editor_tab=None,
+        editor_trigger_sub=None,
+        iced_editor_tab=None,
+        iced_trigger_sub=None,
+    )
     for line in text.splitlines():
         p = line.split()
         try:
@@ -314,9 +401,54 @@ def parse_ui_state(text):
                 info['pt'] = int(p[4])
             elif p[:1] == ['selection'] and len(p) == 3:
                 info['selection'] = _parse_ids(p[1], p[2])
+            elif p[:1] == ['editor'] and len(p) >= 5 and p[1] == 'tab' and p[3] == 'trigger_sub':
+                info['editor_tab'] = int(p[2])
+                info['editor_trigger_sub'] = int(p[4])
+            elif p[:1] == ['iced_editor_tab'] and len(p) >= 4 and p[2] == 'iced_trigger_sub':
+                info['iced_editor_tab'] = int(p[1])
+                info['iced_trigger_sub'] = int(p[3])
         except (IndexError, ValueError):
             pass
     return info
+
+
+def load_summary_exercise(ev_dir):
+    """Read top-level 'exercise' string from summary.json if present -> str or None."""
+    p = pathlib.Path(ev_dir) / 'summary.json'
+    if not p.is_file():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    if isinstance(data, dict) and isinstance(data.get('exercise'), str) and data['exercise'].strip():
+        return data['exercise'].strip()
+    return None
+
+
+def infer_exercise(ev_a, ev_b):
+    """Infer the exercise name for existing evidence folders (ev_a, ev_b) so EXPECTED_MILESTONES always applies.
+
+    Checks summary.json 'exercise' first, then checks whether the captured milestone names uniquely belong to a single
+    exercise in EXPECTED_MILESTONES. Returns the exercise name, or None if it cannot be unambiguously inferred.
+    Raises ValueError on conflicting or unknown exercise metadata.
+    """
+    ex_a = load_summary_exercise(ev_a)
+    ex_b = load_summary_exercise(ev_b)
+    if ex_a is not None and ex_b is not None and ex_a != ex_b:
+        raise ValueError(f'exercise mismatch between A ({ex_a!r}) and B ({ex_b!r}) in summary.json')
+    ex = ex_a or ex_b
+    if ex is not None:
+        if ex not in EXPECTED_MILESTONES:
+            raise ValueError(f'unknown exercise {ex!r} in summary.json; expected one of: {", ".join(sorted(EXPECTED_MILESTONES))}')
+        return ex
+    captured = set(find_bmps(pathlib.Path(ev_a))) | set(find_bmps(pathlib.Path(ev_b)))
+    if not captured:
+        return None
+    matches = [name for name, expected in EXPECTED_MILESTONES.items() if captured <= set(expected)]
+    if len(matches) == 1:
+        return matches[0]
+    return None
 
 
 def load_summary_milestones(ev_dir):
@@ -349,8 +481,17 @@ def find_bmps(ev_dir):
 
 
 def milestone_state(ev_dir, name, summary_map, bmp_path=None):
-    """Combine summary.json metadata and <name>.txt dump for a single milestone -> dict(form, stack, pt, selection)."""
-    state = dict(form=None, stack=None, pt=None, selection=None)
+    """Combine summary.json metadata and <name>.txt dump for a single milestone."""
+    state = dict(
+        form=None,
+        stack=None,
+        pt=None,
+        selection=None,
+        editor_tab=None,
+        editor_trigger_sub=None,
+        iced_editor_tab=None,
+        iced_trigger_sub=None,
+    )
     txt = bmp_path.with_suffix('.txt') if bmp_path is not None else (ev_dir / f'{name}.txt')
     if txt.is_file():
         state.update(parse_ui_state(txt.read_text(encoding='latin-1', errors='replace')))
@@ -364,6 +505,14 @@ def milestone_state(ev_dir, name, summary_map, bmp_path=None):
             state['pt'] = int(row['pt'])
         if row.get('selection') is not None:
             state['selection'] = [int(v) for v in row['selection']]
+        if row.get('editor_tab') is not None:
+            state['editor_tab'] = int(row['editor_tab'])
+        if row.get('editor_trigger_sub') is not None:
+            state['editor_trigger_sub'] = int(row['editor_trigger_sub'])
+        if row.get('iced_editor_tab') is not None:
+            state['iced_editor_tab'] = int(row['iced_editor_tab'])
+        if row.get('iced_trigger_sub') is not None:
+            state['iced_trigger_sub'] = int(row['iced_trigger_sub'])
     return state
 
 
@@ -394,6 +543,171 @@ def check_gameplay_state(state_a, state_b):
     if issues:
         return False, '; '.join(issues)
     return True, None
+
+
+def check_milestone_state(name, state_a, state_b, gameplay, exercise=None):
+    """Verify UI state for every milestone: form/stack match, editor tab/sub-tab expectations, and gameplay PT/sel."""
+    issues = []
+    require_form = exercise in ('tour', 'iced') or state_a.get('form') is not None or state_b.get('form') is not None
+    form_a, form_b = state_a.get('form'), state_b.get('form')
+    if require_form:
+        if form_a is None or form_b is None:
+            issues.append(f'missing form (A={form_a}, B={form_b})')
+        elif form_a != form_b:
+            issues.append(f'form mismatch (A={form_a}, B={form_b})')
+
+    stack_a, stack_b = state_a.get('stack'), state_b.get('stack')
+    if stack_a is not None or stack_b is not None:
+        if stack_a != stack_b:
+            issues.append(f'stack mismatch (A={stack_a}, B={stack_b})')
+
+    exp_ed = EXPECTED_EDITOR_STATE.get(name)
+    if exp_ed is not None:
+        if form_a != EDITOR_FORM or form_b != EDITOR_FORM:
+            issues.append(f'expected editor form {EDITOR_FORM} (A={form_a}, B={form_b})')
+        exp_tab = exp_ed['editor_tab']
+        tab_a, tab_b = state_a.get('editor_tab'), state_b.get('editor_tab')
+        if tab_a != exp_tab or tab_b != exp_tab:
+            issues.append(f'editor tab mismatch: expected {exp_tab} (A={tab_a}, B={tab_b})')
+        iced_tab_b = state_b.get('iced_editor_tab')
+        if iced_tab_b != exp_tab:
+            issues.append(f'iced probe editor tab mismatch: expected {exp_tab} (B_iced={iced_tab_b})')
+        if 'editor_trigger_sub' in exp_ed:
+            exp_sub = exp_ed['editor_trigger_sub']
+            sub_a, sub_b = state_a.get('editor_trigger_sub'), state_b.get('editor_trigger_sub')
+            if sub_a != exp_sub or sub_b != exp_sub:
+                issues.append(f'trigger sub-tab mismatch: expected {exp_sub} (A={sub_a}, B={sub_b})')
+            iced_sub_b = state_b.get('iced_trigger_sub')
+            if iced_sub_b != exp_sub:
+                issues.append(f'iced probe trigger sub-tab mismatch: expected {exp_sub} (B_iced={iced_sub_b})')
+
+    if gameplay:
+        gp_ok, gp_reason = check_gameplay_state(state_a, state_b)
+        if not gp_ok:
+            issues.append(gp_reason)
+
+    if issues:
+        return False, '; '.join(issues)
+    return True, None
+
+
+def _crop_differs(img1, img2, box_frac, tolerance=8):
+    """True when two (w, h, rows) images differ by > tolerance on at least one pixel inside fractional box."""
+    w1, h1, r1 = img1
+    w2, h2, r2 = img2
+    if (w1, h1) != (w2, h2):
+        return True
+    x0 = max(0, int(box_frac[0] * w1))
+    y0 = max(0, int(box_frac[1] * h1))
+    x1 = min(w1, int(box_frac[2] * w1))
+    y1 = min(h1, int(box_frac[3] * h1))
+    for y in range(y0, y1):
+        row1, row2 = r1[y], r2[y]
+        for x in range(x0, x1):
+            i = x * 3
+            if (abs(row1[i] - row2[i]) > tolerance
+                    or abs(row1[i + 1] - row2[i + 1]) > tolerance
+                    or abs(row1[i + 2] - row2[i + 2]) > tolerance):
+                return True
+    return False
+
+
+def _region_diff_pct(img_a, img_b, box_frac, tolerance=8):
+    """Percentage of pixels inside fractional box (x0, y0, x1, y1) where img_a and img_b differ by > tolerance."""
+    wa, ha, ra = img_a
+    wb, hb, rb = img_b
+    w, h = wa, ha
+    pb = _padded(rb, hb, w, h)
+    x0 = max(0, int(box_frac[0] * w))
+    y0 = max(0, int(box_frac[1] * h))
+    x1 = min(w, int(box_frac[2] * w))
+    y1 = min(h, int(box_frac[3] * h))
+    diff = total = 0
+    for y in range(y0, y1):
+        row_a, row_b = ra[y], pb[y]
+        for x in range(x0, x1):
+            total += 1
+            i = x * 3
+            if (abs(row_a[i] - row_b[i]) > tolerance
+                    or abs(row_a[i + 1] - row_b[i + 1]) > tolerance
+                    or abs(row_a[i + 2] - row_b[i + 2]) > tolerance):
+                diff += 1
+    return round(diff * 100.0 / total, 4) if total else 0.0
+
+
+def _civ_builder_list_dark_share(img):
+    """Dark pixel share in the Civ Builder Available Bonuses list region (matches fixture_game.py)."""
+    w, h, rows = img
+    x0, x1 = int(0.505 * w), int(0.735 * w)
+    y0, y1 = int(0.250 * h), int(0.760 * h)
+    dark = total = 0
+    for y in range(y0, y1, 2):
+        row = rows[y]
+        for x in range(x0, x1, 2):
+            total += 1
+            i = x * 3
+            if row[i] + row[i + 1] + row[i + 2] < 420:
+                dark += 1
+    return (dark / total) if total else 0.0
+
+
+def check_content_assertions(images_a, images_b, tolerance):
+    """Per-milestone content checks -> {milestone: [failure_reasons]}."""
+    failures = {}
+
+    def fail(name, reason):
+        failures.setdefault(name, []).append(reason)
+
+    # 1. Distinct screen/tab/sub-tab milestones must not be pixel-identical to each other on A or B.
+    for group in DISTINCT_MILESTONE_GROUPS:
+        present = [m for m in group if m in images_a and m in images_b]
+        for i, m1 in enumerate(present):
+            for m2 in present[i + 1:]:
+                same_a = images_a[m1] == images_a[m2]
+                same_b = images_b[m1] == images_b[m2]
+                if same_a or same_b:
+                    sides = 'A and B' if (same_a and same_b) else ('A' if same_a else 'B')
+                    fail(m2, f'hollow milestone: pixel-identical to {m1} on {sides}')
+
+    # 2. Trigger sub-tab workbenches (x=328..1016, y=454..602 at 1024x768) must differ from triggers tab and each other.
+    wb_box = (328.0 / 1024.0, 454.0 / 768.0, 1016.0 / 1024.0, 602.0 / 768.0)
+    present_wb = [m for m in TRIGGER_WORKBENCH_MILESTONES if m in images_a and m in images_b]
+    if 'editor-triggers-tab' in images_a and 'editor-triggers-tab' in images_b:
+        for m in present_wb:
+            diff_a = _crop_differs(images_a['editor-triggers-tab'], images_a[m], wb_box, tolerance)
+            diff_b = _crop_differs(images_b['editor-triggers-tab'], images_b[m], wb_box, tolerance)
+            if not diff_a or not diff_b:
+                sides = 'A and B' if (not diff_a and not diff_b) else ('A' if not diff_a else 'B')
+                fail(m, f'hollow trigger workbench: unchanged from editor-triggers-tab on {sides}')
+    for i, m1 in enumerate(present_wb):
+        for m2 in present_wb[i + 1:]:
+            diff_a = _crop_differs(images_a[m1], images_a[m2], wb_box, tolerance)
+            diff_b = _crop_differs(images_b[m1], images_b[m2], wb_box, tolerance)
+            if not diff_a or not diff_b:
+                sides = 'A and B' if (not diff_a and not diff_b) else ('A' if not diff_a else 'B')
+                fail(m2, f'hollow trigger workbench: identical to {m1} on {sides}')
+
+    # 3. Civ Builder Available Bonuses list must not be blank (on full-size captures).
+    if 'civ-builder' in images_a and 'civ-builder' in images_b:
+        wa, ha, _ = images_a['civ-builder']
+        wb, hb, _ = images_b['civ-builder']
+        if wa >= 100 and ha >= 100 and wb >= 100 and hb >= 100:
+            share_a = _civ_builder_list_dark_share(images_a['civ-builder'])
+            share_b = _civ_builder_list_dark_share(images_b['civ-builder'])
+            if share_a < 0.01 or share_b < 0.01:
+                fail('civ-builder',
+                     f'civ-builder list appears blank (dark share A={share_a * 100:.2f}%, B={share_b * 100:.2f}% < 1.0%)')
+
+    # 4. Per-region diff limits against A for the key regions each milestone is about.
+    for name, regions in REGION_LIMITS.items():
+        if name not in images_a or name not in images_b:
+            continue
+        for label, box_frac, max_pct in regions:
+            pct = _region_diff_pct(images_a[name], images_b[name], box_frac, tolerance)
+            if pct > max_pct:
+                fail(name, f'region {label!r} diff {pct:.2f}% exceeds limit {max_pct:.2f}%')
+
+    return failures
 
 
 def validate_override_entry(name, entry):
@@ -500,7 +814,14 @@ def compare_runs(ev_a, ev_b, out, switches=(), tolerance=8, max_diff=2.0, overri
     out.mkdir(parents=True, exist_ok=True)
     bmps_a = find_bmps(ev_a)
     bmps_b = find_bmps(ev_b)
-    expected = tuple(EXPECTED_MILESTONES.get(exercise, ()) if expected_milestones is None else expected_milestones)
+    if expected_milestones is None:
+        if exercise not in EXPECTED_MILESTONES:
+            raise ValueError(
+                f'unknown or missing exercise {exercise!r}; pass --exercise ({", ".join(sorted(EXPECTED_MILESTONES))})'
+            )
+        expected = tuple(EXPECTED_MILESTONES[exercise])
+    else:
+        expected = tuple(expected_milestones)
     all_names = sorted(set(bmps_a) | set(bmps_b) | set(expected))
     if not all_names:
         raise RuntimeError(f'no capture in {ev_a} or {ev_b}')
@@ -542,6 +863,15 @@ def compare_runs(ev_a, ev_b, out, switches=(), tolerance=8, max_diff=2.0, overri
     state_mismatches = 0
     size_mismatches = 0
     missing_milestones = 0
+    content_mismatches = 0
+    images_a = {}
+    images_b = {}
+    for name in all_names:
+        if name in bmps_a and name in bmps_b:
+            images_a[name] = read_bmp(bmps_a[name])
+            images_b[name] = read_bmp(bmps_b[name])
+    content_failures = check_content_assertions(images_a, images_b, tolerance)
+
     for name in all_names:
         ov = overrides.get(name)
         limit_pct = ov['max_diff'] if ov else max_diff
@@ -577,14 +907,16 @@ def compare_runs(ev_a, ev_b, out, switches=(), tolerance=8, max_diff=2.0, overri
                 state_b=None,
                 state_match=None,
                 state_mismatch_reason=None,
+                content_match=None,
+                content_mismatch_reason=None,
                 status='FAIL',
             )
             lines.append(f'| {name} | - | {limit_pct:.2f}% | FAIL | {reason} | - | - |')
             print(f'{name:24}      - / {limit_pct:5.2f}%  FAIL  [{reason}]', flush=True)
             continue
 
-        img_a = read_bmp(bmps_a[name])
-        img_b = read_bmp(bmps_b[name])
+        img_a = images_a[name]
+        img_b = images_b[name]
         rows, w, h, stats = compare(img_a, img_b, tolerance)
         write_png(out / f'{name}.png', w, h, rows)
         tm = None
@@ -599,7 +931,10 @@ def compare_runs(ev_a, ev_b, out, switches=(), tolerance=8, max_diff=2.0, overri
         state_a = milestone_state(ev_a, name, sum_a, bmp_path=bmps_a[name])
         state_b = milestone_state(ev_b, name, sum_b, bmp_path=bmps_b[name])
         gameplay = is_gameplay_milestone(state_a, state_b)
-        state_match, state_mismatch_reason = (check_gameplay_state(state_a, state_b) if gameplay else (None, None))
+        state_match, state_mismatch_reason = check_milestone_state(name, state_a, state_b, gameplay, exercise=exercise)
+        c_issues = content_failures.get(name, [])
+        content_match = not c_issues
+        content_mismatch_reason = '; '.join(c_issues) if c_issues else None
 
         size_match = True
         size_mismatch_reason = None
@@ -618,9 +953,12 @@ def compare_runs(ev_a, ev_b, out, switches=(), tolerance=8, max_diff=2.0, overri
             milestone_failures.append(size_mismatch_reason)
         if diff_pct > limit_pct:
             milestone_failures.append(f'diff {diff_pct:.2f}% > limit {limit_pct:.2f}%')
-        if gameplay and not state_match:
+        if not state_match:
             state_mismatches += 1
             milestone_failures.append(state_mismatch_reason)
+        if not content_match:
+            content_mismatches += 1
+            milestone_failures.append(content_mismatch_reason)
 
         status = 'FAIL' if milestone_failures else 'PASS'
         if milestone_failures:
@@ -639,6 +977,8 @@ def compare_runs(ev_a, ev_b, out, switches=(), tolerance=8, max_diff=2.0, overri
             state_b=state_b,
             state_match=state_match,
             state_mismatch_reason=state_mismatch_reason,
+            content_match=content_match,
+            content_mismatch_reason=content_mismatch_reason,
             status=status,
         )
         if tm is not None:
@@ -650,11 +990,16 @@ def compare_runs(ev_a, ev_b, out, switches=(), tolerance=8, max_diff=2.0, overri
             notes.append(size_mismatch_reason)
         if override_reason:
             notes.append(f'override: {override_reason}')
-        if gameplay:
-            if state_match:
-                notes.append(f'PT {state_a["pt"]}, sel {len(state_a["selection"])}')
-            else:
-                notes.append(state_mismatch_reason)
+        if not state_match:
+            notes.append(state_mismatch_reason)
+        elif gameplay:
+            notes.append(f'PT {state_a["pt"]}, sel {len(state_a["selection"])}')
+        elif name in EXPECTED_EDITOR_STATE:
+            tab = state_a.get('editor_tab')
+            sub = state_a.get('editor_trigger_sub')
+            notes.append(f'tab {tab}, sub {sub}' if 'editor_trigger_sub' in EXPECTED_EDITOR_STATE[name] else f'tab {tab}')
+        if not content_match:
+            notes.append(content_mismatch_reason)
         notes_text = '; '.join(notes) if notes else '-'
         box = ', '.join(map(str, stats['box'])) if stats['box'] else '-'
         lines.append(
@@ -672,6 +1017,7 @@ def compare_runs(ev_a, ev_b, out, switches=(), tolerance=8, max_diff=2.0, overri
         state_mismatches=state_mismatches,
         size_mismatches=size_mismatches,
         missing_milestones=missing_milestones,
+        content_mismatches=content_mismatches,
     )
 
     if with_mask:
@@ -771,7 +1117,22 @@ def main(argv=None):
         ap.error(str(e))
     need_run = (a.a is None or a.b is None
                 or ((a.text_mask or a.a_blank or a.b_blank) and (a.a_blank is None or a.b_blank is None)))
-    exercise = a.exercise or ('tour' if need_run else None)
+    if a.exercise is not None:
+        if a.exercise not in EXPECTED_MILESTONES:
+            ap.error(f'unknown --exercise {a.exercise!r}; expected one of: {", ".join(sorted(EXPECTED_MILESTONES))}')
+        exercise = a.exercise
+    elif need_run:
+        exercise = 'tour'
+    else:
+        try:
+            exercise = infer_exercise(a.a, a.b)
+        except ValueError as e:
+            ap.error(str(e))
+        if exercise is None:
+            ap.error(
+                '--exercise is required when comparing --a/--b unless the exercise can be unambiguously inferred '
+                f'from summary.json or captured milestones ({", ".join(sorted(EXPECTED_MILESTONES))})'
+            )
     out = a.out or ROOT / 'build' / 'iced_compare' / time.strftime('%Y%m%d-%H%M%S')
     ev_a = a.a or run(exercise, switches, False, a.data, a.extra, a.owner, size=expected_size)
     ev_b = a.b or run(exercise, switches, True, a.data, a.extra, a.owner, size=expected_size)
@@ -781,6 +1142,13 @@ def main(argv=None):
                                       blank=True)
         ev_b_blank = a.b_blank or run(exercise, switches, True, a.data, a.extra, a.owner, size=expected_size,
                                       blank=True)
+    _tools_dir = str(pathlib.Path(__file__).resolve().parent)
+    if _tools_dir not in sys.path:
+        sys.path.insert(0, _tools_dir)
+    import iced_view_coverage
+    cov_errors = iced_view_coverage.check_coverage(expected_milestones=EXPECTED_MILESTONES)
+    if cov_errors:
+        sys.exit('iced view coverage check failed:\n  ' + '\n  '.join(cov_errors))
     try:
         report = compare_runs(ev_a, ev_b, out, switches=switches, tolerance=a.tolerance,
                               max_diff=a.max_diff, overrides=overrides, exercise=exercise,

@@ -776,7 +776,7 @@ fn light_reads() -> ([f32; 3], GeVector, f32) {
     )
 }
 
-/// The sky's lights (the new renderer's sky, render.engine wgpu): the light fade and the clouds' colour.
+/// The sky's lights for the wgpu sky pass: the light fade and the clouds' colour.
 #[cfg(not(test))]
 pub(crate) fn sky_lights() -> (f32, EeGfxColor) {
     let fade = light_reads().2;

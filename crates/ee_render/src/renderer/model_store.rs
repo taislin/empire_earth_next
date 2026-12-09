@@ -7,13 +7,15 @@
 //! material properties directly from [`LoadedNode`] (with instance-level [`ModelDrawState`] and sparse
 //! [`NodeOverride`]s supplied by the caller).
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 use crate::geval::viewport::GeViewport;
 
 use super::gltf_mesh::{LoadedModel, LoadedNode, ModelBounds};
 use super::ids::{Id, Table};
-use super::models::{level_of_detail, AddressMode, MeshKey, MeshTable, ModelDraws, ModelPiece, ModelState, StageOp};
+use super::models::{
+    level_of_detail, AddressMode, MeshId, MeshKey, MeshTable, ModelDraws, ModelPiece, ModelState, StageOp,
+};
 use super::terrain::multiply;
 use super::textures::TextureId;
 
@@ -351,8 +353,9 @@ pub struct ModelStore {
     models: Table<LoadedModel>,
     /// Per-slot metadata `(live_id, is_dynamic)` indexed by `ModelId::index()`.
     /// Static (`false`) entries come from glTF/CEM load; dynamic (`true`) entries are procedural models whose geometry
-    /// may change between draws (e.g. selection rings, farms). Keeping the live `ModelId` also lets [`Self::clear`]
-    /// remove every slot via [`Table::remove`] so generations advance and stale ids never alias new models.
+    /// may change between draws (e.g. selection rings, farms). Keeping the live `ModelId` lets
+    /// [`Self::clear_dynamic`] remove dynamic slots via [`Table::remove`] so generations advance and stale ids never
+    /// alias new models.
     slots: Vec<Option<(ModelId, bool)>>,
 }
 
@@ -379,13 +382,15 @@ impl ModelStore {
         id
     }
 
-    /// Replaces an existing [`ModelId`] in place as dynamic if still live; otherwise inserts a new dynamic entry.
+    /// Replaces an existing dynamic [`ModelId`] in place if still live and dynamic; otherwise inserts a new dynamic
+    /// entry. Never overwrites a static slot or flips it to dynamic.
     pub fn update_dynamic(&mut self, existing: Option<ModelId>, model: LoadedModel) -> ModelId {
         if let Some(id) = existing {
-            if let Some(slot) = self.models.get_mut(id) {
-                *slot = model;
-                self.set_slot(id, true);
-                return id;
+            if self.is_dynamic(id) {
+                if let Some(slot) = self.models.get_mut(id) {
+                    *slot = model;
+                    return id;
+                }
             }
         }
         self.insert_dynamic(model)
@@ -452,14 +457,34 @@ impl ModelStore {
         self.models.is_empty()
     }
 
-    /// Clears all stored models (e.g. when [`MeshTable::clear`] drops cached meshes between games), advancing slot
-    /// generations so previously issued [`ModelId`]s become stale.
-    pub fn clear(&mut self) {
+    /// Clears only dynamic/procedural models (e.g. on map teardown), advancing their slot generations while retaining
+    /// persistent static (glTF/CEM) models across games in the same session.
+    pub fn clear_dynamic(&mut self) {
         for entry in &mut self.slots {
-            if let Some((id, _)) = entry.take() {
+            if let Some((id, true)) = *entry {
+                *entry = None;
                 self.models.remove(id);
             }
         }
+    }
+
+    /// Collects every [`MeshId`] referenced by any live static (glTF/CEM) [`LoadedModel`] in this store.
+    pub fn static_mesh_ids(&self) -> HashSet<MeshId> {
+        fn collect(node: &LoadedNode, out: &mut HashSet<MeshId>) {
+            out.insert(node.mesh);
+            for sub in &node.sub_models {
+                collect(sub, out);
+            }
+        }
+        let mut out = HashSet::new();
+        for entry in &self.slots {
+            if let Some((id, false)) = *entry {
+                if let Some(loaded) = self.models.get(id) {
+                    collect(&loaded.root, &mut out);
+                }
+            }
+        }
+        out
     }
 
     /// Walks `model` directly from this store, emitting [`ModelPiece`]s into `dest` using preloaded [`MeshId`]s

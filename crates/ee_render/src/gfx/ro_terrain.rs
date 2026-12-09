@@ -331,7 +331,7 @@ pub fn frame<R: Raster>(x: &mut R, f: &EeGfxTerrainFrame) -> EeGfxTerrainFrameOu
 /// The scene's facts and the terrain mesh's draws (the C++'s, over the frame's snapshot).
 pub struct EeGfxTerrainScene {
     pub context: *mut c_void,
-    /// whether the classic path draws the sky (false: the new renderer drew it, render.engine wgpu)
+    /// whether the legacy sky callback runs (false: the wgpu renderer draws the sky)
     pub sky: bool,
     /// `gRenderSnapshot.mIsSpaceMap`, `gDrawClouds`, `gOrthographicView`
     pub space_map: bool,

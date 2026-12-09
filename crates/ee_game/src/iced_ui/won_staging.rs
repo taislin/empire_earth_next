@@ -15,7 +15,7 @@
 
 use ee_iced::{Element, ProbeWrap, UiRenderer};
 use iced_core::{alignment, Border, Color, Font, Length, Size};
-use iced_widget::{button, column, container, row, scrollable, text, text_input, Space};
+use iced_widget::{button, column, container, scrollable, text, text_input, Space};
 
 use super::theme::{self, DESIGN};
 use super::toolkit_text::{Face, FontCache};
@@ -133,6 +133,39 @@ const OBS_KICK_KEYS: [&str; MAX_OBSERVER_SLOTS] = ["ws_obs_kick_0", "ws_obs_kick
 const OBS_BAN_KEYS: [&str; MAX_OBSERVER_SLOTS] = ["ws_obs_ban_0", "ws_obs_ban_1"];
 const OBS_READY_KEYS: [&str; MAX_OBSERVER_SLOTS] = ["ws_obs_ready_0", "ws_obs_ready_1"];
 
+/// Bottom tab of the staging room (`GameStagingCtrl.cfg`'s `BottomTabCtrl`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StagingTab {
+    #[default]
+    GameOptions,
+    TeamChat,
+}
+
+impl StagingTab {
+    pub const fn from_index(idx: u8) -> Self {
+        match idx {
+            1 => StagingTab::TeamChat,
+            _ => StagingTab::GameOptions,
+        }
+    }
+
+    pub const fn index(self) -> u8 {
+        match self {
+            StagingTab::GameOptions => 0,
+            StagingTab::TeamChat => 1,
+        }
+    }
+}
+
+/// Design-space (`1024x768`) rectangles for the staging room's `Team Chat` tab and inactive/active tab states.
+const BOTTOM_TAB_0_INACTIVE: [f32; 4] = [16.0, 361.0, 141.0, 387.0];
+const BOTTOM_TAB_1_ACTIVE: [f32; 4] = [139.0, 359.0, 238.0, 388.0];
+const TEAM_CHAT_LOG: [f32; 4] = [19.0, 392.0, 1005.0, 647.0];
+const TEAM_CHAT_INPUT_BOX: [f32; 4] = [19.0, 652.0, 1005.0, 677.0];
+const TEAM_CHAT_INPUT: [f32; 4] = [21.0, 654.0, 941.0, 675.0];
+const TEAM_CHAT_SEND: [f32; 4] = [942.0, 654.0, 1003.0, 676.0];
+const ENTERING_CHAT_COLOR: Color = Color::from_rgb8(0x99, 0x99, 0x99);
+
 /// Palette constants matching WON Lobby's staging room (`_LobbySkin.cfg`).
 const MUTED_TEXT: Color = skin::TEXT_DISABLED;
 const SYSTEM_CHAT_COLOR: Color = Color::from_rgb8(0xAA, 0xAA, 0xFF);
@@ -218,6 +251,8 @@ pub struct Texts {
     pub player_banned: String,
     /// `ChatCtrl.Send`
     pub send: String,
+    /// `ChatCtrl.EnteringRoom` (`"<c9>Entering <c8><s1>"`)
+    pub entering_room: String,
     /// `EELobbyFileDialog.Load`
     pub load: String,
     /// `EELobbyGame.EveryoneOnSameTeam`
@@ -285,6 +320,7 @@ impl Texts {
             player_kicked: get("ChatCtrl", "PlayerKicked"),
             player_banned: get("ChatCtrl", "PlayerBanned"),
             send: get("ChatCtrl", "Send"),
+            entering_room: get("ChatCtrl", "EnteringRoom"),
             load: get("EELobbyFileDialog", "Load"),
             everyone_on_same_team: get("EELobbyGame", "EveryoneOnSameTeam"),
             cancel: get("LobbyGlobal", "Cancel"),
@@ -649,6 +685,7 @@ pub struct ChatEntry {
     pub sender: String,
     pub text: String,
     pub is_system: bool,
+    pub is_team: bool,
 }
 
 /// Why the Host's Launch button is currently blocked, if at all.
@@ -680,6 +717,10 @@ pub trait WonStagingHost {
     fn file_transfer(&mut self) -> Option<FileTransferState>;
     fn chat_log(&mut self) -> Vec<ChatEntry>;
     fn status_banner(&mut self) -> String;
+    /// Active bottom tab (`Game Options` vs `Team Chat`) from the live staging `BottomTabCtrl`.
+    fn active_tab(&mut self) -> StagingTab {
+        StagingTab::GameOptions
+    }
 }
 
 /// Immutable snapshot of the staging room read on the UI thread.
@@ -697,6 +738,7 @@ pub struct Snapshot {
     pub file_transfer: Option<FileTransferState>,
     pub chat: Vec<ChatEntry>,
     pub status_banner: String,
+    pub active_tab: StagingTab,
 }
 
 impl Default for Snapshot {
@@ -714,6 +756,7 @@ impl Default for Snapshot {
             file_transfer: None,
             chat: Vec::new(),
             status_banner: String::new(),
+            active_tab: StagingTab::GameOptions,
         }
     }
 }
@@ -748,6 +791,7 @@ impl Snapshot {
             file_transfer: host.file_transfer(),
             chat: host.chat_log(),
             status_banner: host.status_banner(),
+            active_tab: host.active_tab(),
         }
     }
 
@@ -914,9 +958,12 @@ pub enum Message {
     ToggleVictory,
     // File transfer progress update
     UpdateTransferProgress { player_id: u16, percent: u8, status: TransferStatus },
-    // Chat
+    // Chat & bottom tabs
     ChatInputChanged(String),
     SendChat,
+    TeamChatInputChanged(String),
+    SendTeamChat,
+    SelectTab(StagingTab),
     // Ready & launch
     ToggleReady,
     LaunchGame,
@@ -945,6 +992,8 @@ pub enum Action {
     SetWonders(usize),
     SetFlag { name: &'static str, value: bool },
     SendChat(String),
+    SendTeamChat(String),
+    SelectTab(StagingTab),
     SetReady(bool),
     LaunchGame,
     LeaveGame,
@@ -972,21 +1021,29 @@ pub struct WonStagingScreen {
     assets: Assets,
     snapshot: Snapshot,
     chat_input: String,
+    team_chat_input: String,
     fonts: FontCache,
 }
 
 impl WonStagingScreen {
     pub fn new(assets: Assets, snapshot: Snapshot) -> Self {
-        WonStagingScreen { assets, snapshot, chat_input: String::new(), fonts: FontCache::default() }
+        WonStagingScreen {
+            assets,
+            snapshot,
+            chat_input: String::new(),
+            team_chat_input: String::new(),
+            fonts: FontCache::default(),
+        }
     }
 
     /// Replaces the snapshot on (re)open.
     pub fn set_snapshot(&mut self, snapshot: Snapshot) {
         self.snapshot = snapshot;
         self.chat_input.clear();
+        self.team_chat_input.clear();
     }
 
-    /// Live refresh from the UI thread: preserves local chat draft.
+    /// Live refresh from the UI thread: preserves local chat drafts.
     pub fn refresh_snapshot(&mut self, snapshot: Snapshot) {
         self.snapshot = snapshot;
     }
@@ -999,8 +1056,12 @@ impl WonStagingScreen {
         &self.chat_input
     }
 
+    pub fn team_chat_input(&self) -> &str {
+        &self.team_chat_input
+    }
+
     fn push_system_chat(&mut self, msg: impl Into<String>) {
-        self.snapshot.chat.push(ChatEntry { sender: String::new(), text: msg.into(), is_system: true });
+        self.snapshot.chat.push(ChatEntry { sender: String::new(), text: msg.into(), is_system: true, is_team: false });
     }
 
     fn can_edit_slot(&self, slot_idx: usize) -> bool {
@@ -1289,8 +1350,29 @@ impl WonStagingScreen {
                 }
                 self.chat_input.clear();
                 let sender = self.snapshot.local_player_name.clone();
-                self.snapshot.chat.push(ChatEntry { sender, text: trimmed.clone(), is_system: false });
+                self.snapshot.chat.push(ChatEntry { sender, text: trimmed.clone(), is_system: false, is_team: false });
                 vec![Action::SendChat(trimmed)]
+            }
+            Message::TeamChatInputChanged(text) => {
+                self.team_chat_input = text;
+                Vec::new()
+            }
+            Message::SendTeamChat => {
+                let trimmed = self.team_chat_input.trim().to_owned();
+                if trimmed.is_empty() {
+                    return Vec::new();
+                }
+                self.team_chat_input.clear();
+                let sender = self.snapshot.local_player_name.clone();
+                self.snapshot.chat.push(ChatEntry { sender, text: trimmed.clone(), is_system: false, is_team: true });
+                vec![Action::SendTeamChat(trimmed)]
+            }
+            Message::SelectTab(tab) => {
+                if self.snapshot.active_tab == tab {
+                    return Vec::new();
+                }
+                self.snapshot.active_tab = tab;
+                vec![Action::SelectTab(tab)]
             }
             Message::ToggleReady => {
                 if !self.snapshot.local_can_ready() {
@@ -1401,27 +1483,22 @@ impl WonStagingScreen {
         let font_norm = theme::sans(iced_core::font::Weight::Normal);
         let t = &self.snapshot.texts;
         let won = &self.assets.won;
-        let lbl_px = (11.0 * sy).max(8.0);
-        let btn_px = (11.5 * sy).max(8.0);
+        let lbl_px = (13.0 * sy).max(8.0);
+        let btn_px = (13.5 * sy).max(9.0);
+        let tab_px = (14.0 * sy).max(9.0);
         let tk_px = lbl_px.round() as u32;
 
         let mut layers: Vec<Element<'_, Message, R>> = Vec::new();
 
         let st = &won.layout.staging;
 
-        // 1. GameLabel (`Game: <name>`)
-        layers.push(place_design(
-            st.game_label,
-            size,
-            row![
-                text(format!("{}: ", t.game_prefix)).size(lbl_px).font(font_norm).color(Color::WHITE),
-                text(self.snapshot.settings.game_name.clone()).size(lbl_px).font(font_norm).color(Color::WHITE),
-            ],
-        ));
+        // 1. GameLabel (`Game: <name>`, bold via toolkit_text metrics)
+        let game_title = format!("{}: {}", t.game_prefix, self.snapshot.settings.game_name);
+        layers.push(place_design(st.game_label, size, self.won_label::<R>(&game_title, tk_px, true, Color::WHITE)));
 
         // 2. Top-left GameChat (`GameStagingCtrl.cfg`)
         let mut lines = column![].spacing(1.0 * sy).width(Length::Fill);
-        for entry in &self.snapshot.chat {
+        for entry in self.snapshot.chat.iter().filter(|e| !e.is_team) {
             let (line_str, color) = if entry.is_system {
                 (format!("* {}", entry.text), SYSTEM_CHAT_COLOR)
             } else {
@@ -1467,8 +1544,9 @@ impl WonStagingScreen {
         ));
 
         let send_btn: Element<'_, Message, R> =
-            WonButton::new(won.option_button.clone(), t.send.clone(), lbl_px, sx, sy)
+            WonButton::new(won.option_button.clone(), t.send.clone(), btn_px, sx, sy)
                 .translucent(true)
+                .single_line(true)
                 .on_press(Message::SendChat)
                 .into();
         layers.push(place_design(st.chat_send, size, ProbeWrap::new("ws_chat_send", t.send.clone(), send_btn)));
@@ -1485,6 +1563,7 @@ impl WonStagingScreen {
         let primary_btn: Element<'_, Message, R> =
             WonButton::new(won.option_button.clone(), primary_label.clone(), btn_px, sx, sy)
                 .translucent(true)
+                .single_line(true)
                 .disabled(primary_disabled)
                 .on_press_maybe(primary_msg)
                 .into();
@@ -1494,6 +1573,7 @@ impl WonStagingScreen {
         let leave_btn: Element<'_, Message, R> =
             WonButton::new(won.option_button.clone(), leave_label.clone(), btn_px, sx, sy)
                 .translucent(true)
+                .single_line(true)
                 .on_press(Message::LeaveGame)
                 .into();
         layers.push(place_design(st.leave_btn, size, ProbeWrap::new("ws_leave", leave_label, leave_btn)));
@@ -1526,18 +1606,37 @@ impl WonStagingScreen {
         layers.push(place_design(
             st.kick_btn,
             size,
-            WonButton::new(won.option_button.clone(), t.kick.clone(), lbl_px, sx, sy)
+            WonButton::new(won.option_button.clone(), t.kick.clone(), btn_px, sx, sy)
                 .translucent(true)
+                .single_line(true)
                 .disabled(!can_kick)
                 .on_press_maybe(if can_kick { kick_target.map(Message::KickPlayer) } else { None }),
         ));
 
         // 5. BottomTabCtrl: Game Options / Team Chat tabs + translucent TabBorder frame
-        layers.push(place_design(
-            st.bottom_tab_1,
-            size,
-            WonButton::<Message>::new(won.option_button.clone(), t.team_chat.clone(), lbl_px, sx, sy).translucent(true),
-        ));
+        let team_active = self.snapshot.active_tab == StagingTab::TeamChat;
+        let tab0_rect = if team_active { BOTTOM_TAB_0_INACTIVE } else { st.bottom_tab_0 };
+        let tab1_rect = if team_active { BOTTOM_TAB_1_ACTIVE } else { st.bottom_tab_1 };
+        let tab0_btn: Element<'_, Message, R> =
+            WonButton::<Message>::new(won.option_button.clone(), t.game_options.clone(), tab_px, sx, sy)
+                .translucent(true)
+                .single_line(true)
+                .on_press(Message::SelectTab(StagingTab::GameOptions))
+                .into();
+        let tab1_btn: Element<'_, Message, R> =
+            WonButton::<Message>::new(won.option_button.clone(), t.team_chat.clone(), tab_px, sx, sy)
+                .translucent(true)
+                .single_line(true)
+                .on_press(Message::SelectTab(StagingTab::TeamChat))
+                .into();
+        let tab0_elem =
+            place_design(tab0_rect, size, ProbeWrap::new("ws_tab_game_options", t.game_options.clone(), tab0_btn));
+        let tab1_elem =
+            place_design(tab1_rect, size, ProbeWrap::new("ws_tab_team_chat", t.team_chat.clone(), tab1_btn));
+
+        // Inactive tab renders behind the tab frame; active tab renders in front (raised).
+        let (inactive_tab, active_tab) = if team_active { (tab0_elem, tab1_elem) } else { (tab1_elem, tab0_elem) };
+        layers.push(inactive_tab);
         layers.push(place_design(st.bottom_frame, size, NineSlicePanel::new(won.tab_border.clone(), sx, sy)));
         layers.push(place_design(
             st.bottom_frame,
@@ -1547,18 +1646,15 @@ impl WonStagingScreen {
                 .height(Length::Fill)
                 .style(translucent_box_style),
         ));
-        layers.push(place_design(
-            st.bottom_tab_0,
-            size,
-            WonButton::<Message>::new(won.option_button.clone(), t.game_options.clone(), lbl_px, sx, sy)
-                .translucent(true),
-        ));
-
-        // 6. Bottom-left GameOptionsCtrl (exact 3-column layout matching `GameOptionsCtrl.cfg`)
-        self.push_game_options_layers(&mut layers, size, sx, sy, font_bold);
-
-        // 7. Bottom-right PlayerOptionsCtrl (exact 8-row layout matching `PlayerOptionsCtrl.cfg`)
-        self.push_player_options_layers(&mut layers, size, sx, sy, font_bold, font_norm);
+        layers.push(active_tab);
+        if team_active {
+            self.push_team_chat_layers(&mut layers, size, sx, sy, font_norm);
+        } else {
+            // 6. Bottom-left GameOptionsCtrl (exact 3-column layout matching `GameOptionsCtrl.cfg`)
+            self.push_game_options_layers(&mut layers, size, sx, sy, font_bold);
+            // 7. Bottom-right PlayerOptionsCtrl (exact 8-row layout matching `PlayerOptionsCtrl.cfg`)
+            self.push_player_options_layers(&mut layers, size, sx, sy, font_bold, font_norm);
+        }
 
         skin::won_root_chrome(
             won,
@@ -1573,6 +1669,67 @@ impl WonStagingScreen {
         )
     }
 
+    fn push_team_chat_layers<'a, R: UiRenderer + 'static>(
+        &'a self,
+        layers: &mut Vec<Element<'a, Message, R>>,
+        size: Size,
+        sx: f32,
+        sy: f32,
+        font_norm: Font,
+    ) {
+        let t = &self.snapshot.texts;
+        let won = &self.assets.won;
+        let lbl_px = (13.0 * sy).max(8.0);
+        let btn_px = (13.5 * sy).max(9.0);
+        let tk_px = lbl_px.round() as u32;
+
+        let mut lines = column![].spacing(1.0 * sy).width(Length::Fill);
+        if !self.snapshot.settings.game_name.is_empty() && !t.entering_room.is_empty() {
+            let filled = ee_won_lobby::lobbystrings::fill(&t.entering_room, &[&self.snapshot.settings.game_name]);
+            let entering = chat_text(&filled, "");
+            lines = lines.push(self.won_label::<R>(&entering, tk_px, false, ENTERING_CHAT_COLOR));
+        }
+        for entry in self.snapshot.chat.iter().filter(|e| e.is_team) {
+            let (line_str, color) = if entry.is_system {
+                (format!("* {}", entry.text), SYSTEM_CHAT_COLOR)
+            } else {
+                (format!("{}: {}", entry.sender, entry.text), Color::WHITE)
+            };
+            lines = lines.push(self.won_label::<R>(&line_str, tk_px, false, color));
+        }
+        layers.push(place_design(TEAM_CHAT_LOG, size, SunkenFrame3D { thickness: 2.0, fill: None }));
+        layers.push(place_design(
+            [TEAM_CHAT_LOG[0] + 2.0, TEAM_CHAT_LOG[1] + 2.0, TEAM_CHAT_LOG[2] - 2.0, TEAM_CHAT_LOG[3] - 2.0],
+            size,
+            container(scrollable(lines).width(Length::Fill).height(Length::Fill))
+                .padding([2.0 * sy, 4.0 * sx])
+                .width(Length::Fill)
+                .height(Length::Fill),
+        ));
+
+        layers.push(place_design(TEAM_CHAT_INPUT_BOX, size, SunkenFrame3D { thickness: 2.0, fill: None }));
+        let team_edit = text_input("", &self.team_chat_input)
+            .on_input(Message::TeamChatInputChanged)
+            .on_submit(Message::SendTeamChat)
+            .size(lbl_px)
+            .font(font_norm)
+            .padding([2.0 * sy, 4.0 * sx])
+            .style(transparent_input_style);
+        layers.push(place_design(
+            TEAM_CHAT_INPUT,
+            size,
+            ProbeWrap::new("ws_team_chat_input", self.team_chat_input.clone(), team_edit),
+        ));
+
+        let send_btn: Element<'a, Message, R> =
+            WonButton::new(won.option_button.clone(), t.send.clone(), btn_px, sx, sy)
+                .translucent(true)
+                .single_line(true)
+                .on_press(Message::SendTeamChat)
+                .into();
+        layers.push(place_design(TEAM_CHAT_SEND, size, ProbeWrap::new("ws_team_chat_send", t.send.clone(), send_btn)));
+    }
+
     fn push_game_options_layers<'a, R: UiRenderer + 'static>(
         &'a self,
         layers: &mut Vec<Element<'a, Message, R>>,
@@ -1585,8 +1742,8 @@ impl WonStagingScreen {
         let t = &self.snapshot.texts;
         let won = &self.assets.won;
         let is_host = self.snapshot.is_host;
-        let lbl_px = (11.0 * sy).max(8.0);
-        let val_px = (11.0 * sy).max(8.0);
+        let lbl_px = (13.0 * sy).max(8.0);
+        let val_px = (13.5 * sy).max(8.0);
         let tk_px = lbl_px.round() as u32;
 
         let mut push_combo = |x0: f32,
@@ -1783,8 +1940,8 @@ impl WonStagingScreen {
         let st = &won.layout.staging;
         let is_host = self.snapshot.is_host;
         let is_random_map = self.snapshot.settings.game_mode == GameMode::RandomMap;
-        let hdr_px = (11.0 * sy).max(8.0);
-        let row_px = (11.0 * sy).max(8.0);
+        let hdr_px = (13.0 * sy).max(8.0);
+        let row_px = (13.5 * sy).max(8.0);
         let tk_px = hdr_px.round() as u32;
         let hy = st.player_header_y;
         let name_x0 = 605.0;

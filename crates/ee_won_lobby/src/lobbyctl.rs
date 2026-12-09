@@ -1743,6 +1743,31 @@ pub fn lookup(id: isize) -> Option<LobbyCtlRef> {
     weak.upgrade().map(LobbyCtlRef)
 }
 
+/// The active staging control's `BottomTabCtrl` (`Game Options` / `Team Chat`), if in a game.
+pub(crate) fn active_staging_bottom_tab() -> Option<Arc<ee_won_gui::tabobj::EeWonTabCtrl>> {
+    let staging_ctls: Vec<Arc<EeWonLobbyCtl>> = {
+        let guard = BY_ID.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .as_ref()?
+            .values()
+            .filter_map(Weak::upgrade)
+            .filter(|c| c.kind == Kind::Staging && c.in_game.get())
+            .collect()
+    };
+    for ctl in staging_ctls {
+        let Some(container) = ee_won_gui::registry::lookup_arc::<ee_won_gui::ctobj::EeWonContainer>(ctl.ctl as isize)
+        else {
+            continue;
+        };
+        for child in container.children() {
+            if let Some(tab) = ee_won_gui::registry::lookup_arc::<ee_won_gui::tabobj::EeWonTabCtrl>(child) {
+                return Some(tab);
+            }
+        }
+    }
+    None
+}
+
 impl LobbyCtlRef {
     fn insert(c: EeWonLobbyCtl) -> Self {
         let id = c.id;
@@ -2108,6 +2133,15 @@ impl EeWonLobbyCtl {
     }
 
     // ---- GameBrowserCtrl
+
+    /// The `BrowserComponent` held by a `GameBrowserCtrl` (`0` for any other control kind).
+    pub(crate) fn browser_component(&self) -> isize {
+        if self.kind == Kind::Browser {
+            self.m(B_BROWSER)
+        } else {
+            0
+        }
+    }
 
     fn enable_buttons(&self) {
         let browser = self.m(B_BROWSER);
@@ -3298,6 +3332,11 @@ pub(crate) fn ee_won_lobbyctl_make(kind: EeWonLobbyCtlKind, host: EeWonLobbyCtlH
 pub(crate) fn ee_won_lobbyctl_of(c: *const c_void, kind: u32) -> Option<LobbyCtlRef> {
     let ctl = ee_won_gui::compmade::sub_of_arc::<EeWonLobbyCtl>(c as isize)?;
     (kind == u32::MAX || ctl.kind as u32 == kind).then_some(LobbyCtlRef(ctl))
+}
+
+/// Looks up a Rust-made `EeWonLobbyCtl` by its component handle (`isize`).
+pub(crate) fn lobbyctl_of_handle(comp: isize) -> Option<LobbyCtlRef> {
+    ee_won_gui::compmade::sub_of_arc::<EeWonLobbyCtl>(comp).map(LobbyCtlRef)
 }
 
 /// `new LobbyRustDialogCtrl(kind)`: a Rust-made Dialog with the kind's Rust control over `host`.

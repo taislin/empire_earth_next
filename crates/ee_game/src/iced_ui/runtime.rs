@@ -203,7 +203,12 @@ impl Screen {
                 g.update(msg).map(ScreenAction::PostGameEvent).into_iter().collect()
             }
             (Screen::CivBuilder(c), ScreenMessage::CivBuilder(msg)) => {
-                c.update(msg).into_iter().map(ScreenAction::CivBuilder).collect()
+                let acts = c.update(msg).into_iter().map(ScreenAction::CivBuilder).collect();
+                let syncs = c.take_pending_scroll_syncs();
+                if !syncs.is_empty() {
+                    mailbox(|m| m.civ_scroll_outbox.extend(syncs));
+                }
+                acts
             }
             (Screen::Hud(h), ScreenMessage::Hud(msg)) => h.update(msg).map(ScreenAction::Hud).into_iter().collect(),
             (Screen::SaveGame(s), ScreenMessage::SaveGame(msg)) => s
@@ -275,6 +280,7 @@ impl Screen {
 pub(super) struct Runtime {
     pub(super) overlay: ee_iced::Overlay<ScreenMessage, ScreenId>,
     pub(super) fonts_loaded: bool,
+    pub(super) host_fallback_fonts: Vec<ee_iced::HostFallbackFont>,
     pub(super) main_menu_assets: Option<main_menu::Assets>,
     pub(super) single_player_assets: Option<single_player::Assets>,
     settings_assets: Option<settings::Assets>,
@@ -310,8 +316,9 @@ pub(super) struct Runtime {
 impl Runtime {
     pub(super) fn new() -> Self {
         Runtime {
-            overlay: ee_iced::Overlay::new(iced_core::Font::DEFAULT, 16.0),
+            overlay: ee_iced::Overlay::new(theme::sans(iced_core::font::Weight::Normal), 16.0),
             fonts_loaded: false,
+            host_fallback_fonts: Vec::new(),
             main_menu_assets: None,
             single_player_assets: None,
             settings_assets: None,
@@ -346,12 +353,10 @@ impl Runtime {
 
     fn ensure_fonts(&mut self) {
         if !self.fonts_loaded {
-            theme::load_runtime_fonts();
-            if ee_base::plat_ui::blank_glyphs::enabled() {
-                // Remove host system fonts so cosmic-text cannot resolve Font::DEFAULT or system-installed
-                // Liberation faces to non-blank glyphs during EE_TEST_BLANK_GLYPHS=1 captures.
-                ee_iced::forget_system_fonts();
-            }
+            self.host_fallback_fonts = theme::load_runtime_fonts();
+            // Always drop host/system fonts (in both normal runs and blank-glyph runs) so text shapes identically
+            // on every machine and normal/blank captures share the exact same built-in font set.
+            ee_iced::forget_system_fonts();
             self.fonts_loaded = true;
         }
     }
@@ -886,6 +891,14 @@ impl Runtime {
                 self.install(Screen::WonStaging(Box::new(won_staging::WonStagingScreen::new(assets, *snap))));
                 Ok(())
             }
+        }
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        if !self.host_fallback_fonts.is_empty() {
+            ee_iced::forget_host_fallback_fonts(&self.host_fallback_fonts);
         }
     }
 }

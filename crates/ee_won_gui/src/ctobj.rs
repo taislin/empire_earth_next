@@ -502,7 +502,7 @@ impl EeWonContainer {
     fn modal(&self) -> i32 {
         self.st.borrow().modal
     }
-    fn children(&self) -> Vec<isize> {
+    pub fn children(&self) -> Vec<isize> {
         self.st.borrow().list.all()
     }
     fn is_empty(&self) -> bool {

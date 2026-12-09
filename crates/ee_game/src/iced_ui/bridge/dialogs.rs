@@ -2,15 +2,13 @@
 
 #[cfg(not(test))]
 use ee_ui::direct::{self, Cpp};
-#[cfg(not(test))]
-use ee_ui::formobj::EeUiFormCall;
 
 #[cfg(not(test))]
 use super::super::mailbox::{mailbox, ScreenAction};
 #[cfg(not(test))]
 use super::super::{
     campaign_scenario, chat_input, civ_choice, custom_campaign, diplomacy, file_picker, settings,
-    FORM_CAMPAIGN_SCENARIO, FORM_CIV_CHOICE, FORM_CUSTOM_CAMPAIGN,
+    FORM_CAMPAIGN_SCENARIO, FORM_CUSTOM_CAMPAIGN,
 };
 #[cfg(not(test))]
 use super::editor::{
@@ -52,18 +50,18 @@ pub(super) fn run_action(form: Cpp, action: ScreenAction) {
             }
         }
         ScreenAction::LobbyEvent { control, event } => {
-            let entity = direct::form_call(form, EeUiFormCall::ControlById, control as isize, 0) as Cpp;
+            let entity = direct::form_control_by_id(form, control);
             let mut host = crate::screens::menus_ffi::Form(form, entity);
             crate::screens::lobby_form_ffi::dispatch(&mut host, event);
         }
         ScreenAction::LobbyCombo { control, selection, event } => {
-            let entity = direct::form_call(form, EeUiFormCall::ControlById, control as isize, 0) as Cpp;
+            let entity = direct::form_control_by_id(form, control);
             let mut host = crate::screens::menus_ffi::Form(form, entity);
             host.op(crate::screens::lobby_form::EE_SCREENS_OP_LE_TYPE_SELECT, control, 1, selection, 0);
             crate::screens::lobby_form_ffi::dispatch(&mut host, event);
         }
         ScreenAction::LobbyCheckbox { control, checked, event } => {
-            let entity = direct::form_call(form, EeUiFormCall::ControlById, control as isize, 0) as Cpp;
+            let entity = direct::form_control_by_id(form, control);
             let mut host = crate::screens::menus_ffi::Form(form, entity);
             host.op(crate::screens::settings_form::EE_SCREENS_OP_SET_CHECKBOX, control, checked as u32, 0, 0);
             crate::screens::lobby_form_ffi::dispatch(&mut host, event);
@@ -96,13 +94,13 @@ pub(super) fn run_action(form: Cpp, action: ScreenAction) {
         }
         ScreenAction::Diplomacy(act) => match act {
             diplomacy::Action::ToggleCheckbox { control, checked, event } => {
-                let entity = direct::form_call(form, EeUiFormCall::ControlById, control as isize, 0) as Cpp;
+                let entity = direct::form_control_by_id(form, control);
                 let mut host = crate::screens::menus_ffi::Form(form, entity);
                 host.op(crate::screens::settings_form::EE_SCREENS_OP_SET_CHECKBOX, control, checked as u32, 0, 0);
                 crate::screens::diplomacy_ffi::dispatch(&mut host, event);
             }
             diplomacy::Action::TributeClick { control, event } => {
-                let entity = direct::form_call(form, EeUiFormCall::ControlById, control as isize, 0) as Cpp;
+                let entity = direct::form_control_by_id(form, control);
                 let mut host = crate::screens::menus_ffi::Form(form, entity);
                 crate::screens::diplomacy_ffi::dispatch(&mut host, event);
             }
@@ -154,12 +152,9 @@ pub(super) fn run_action(form: Cpp, action: ScreenAction) {
         },
         ScreenAction::CivChoice(act) => match act {
             civ_choice::Action::SelectCiv(line) => {
-                use crate::screens::civ_whole::{Cb, EE_SCREENS_CBW_L_SELECT};
-                let h = &mut crate::screens::civ_whole_ffi::Host;
-                let list =
-                    crate::screens::civ_whole::upgrade_list(h, FORM_CIV_CHOICE as i64, civ_choice::CTL_CIV_LIST as i64);
-                if list != 0 {
-                    h.v(EE_SCREENS_CBW_L_SELECT, list, line as i64, 0, 0);
+                let ctl = direct::control(form, civ_choice::CTL_CIV_LIST);
+                if !ctl.is_null() {
+                    direct::list_call(ctl, ee_ui::listobj::EeUiListCall::ChangeSelectionIndex, line as isize, 0);
                 }
                 let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
                 crate::screens::civ_choice_ffi::dispatch(&mut host, civ_choice::EVENT_SELECT);

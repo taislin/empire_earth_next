@@ -165,8 +165,10 @@ class Game(fixture_driver.Game):
     def __init__(self, a, out, label=None):
         env = harness_slot.game_env(os.environ, getattr(a, 'slot', None), label)
         for name in ('EE_TEST_TIME_FACTOR', 'EE_TEST_SEED', 'EE_TEST_NO_HUMAN_DEFEAT', 'EE_GX_NULL3D', 'EE_SIM_CAPTURE', 'EE_CONFIG',
-                     'EE_DATA_ROOT'):
+                     'EE_DATA_ROOT', 'EE_RENDER_STATS'):
             env.pop(name, None)   # only this run's switches
+        if getattr(a, 'session', None) and a.session.get('render_stats'):
+            env['EE_RENDER_STATS'] = str(a.session['render_stats'])
         if a.time_factor:
             env['EE_TEST_TIME_FACTOR'] = a.time_factor
         if a.seed is not None:
@@ -231,6 +233,14 @@ def milestone(g, results, name, form, check=None, minimap=False, differ=None):
     row = dict(milestone=name, form=st['form'], command=st['command'])
     if post_st.get('stack'):
         row['stack'] = post_st['stack']
+    if post_st.get('editor_tab') is not None:
+        row['editor_tab'] = post_st['editor_tab']
+    if post_st.get('editor_trigger_sub') is not None:
+        row['editor_trigger_sub'] = post_st['editor_trigger_sub']
+    if post_st.get('iced_editor_tab') is not None:
+        row['iced_editor_tab'] = post_st['iced_editor_tab']
+    if post_st.get('iced_trigger_sub') is not None:
+        row['iced_trigger_sub'] = post_st['iced_trigger_sub']
     if post_tel.get('ticks') is not None:
         row['pt'] = post_tel['ticks']
     if post_box.get('selection') is not None:
@@ -924,7 +934,11 @@ EV = dict(main_single=0x0c02, sp_main=0x0606, sp_campaign=0x0602, sp_random=0x06
 TOUR_HALT_GAMEPLAY_PT = 30
 ICED_HALT_HUD_PT = 30
 ICED_HALT_SELECTED_PT = 500
+ICED_HALT_ONE_UNIT_PT = 700
+ICED_HALT_BUILDING_PT = 1300
+ICED_HALT_TRAINING_PT = 1900
 ICED_FROZEN_MS = 10000
+DIK_C = 46
 
 
 def iced_switches(a):
@@ -986,13 +1000,14 @@ def editor_tab(g, a, coverage, form, tab, keys, what):
     match = [(i, w['key']) for i, w in listing.items() if w['key'] in keys]
     if match:
         seq = g.command(f'iclick {form} {match[0][0]}')
-        g.wait(lambda s: s['command'] >= seq, what, 30)
+        g.wait(lambda s: s['command'] >= seq and s.get('editor_tab') == tab, what, 30)
         if g.verdict(seq) not in (None, 'iced-clicked'):
             raise RuntimeError(f'{what}: the fixture says {g.verdict(seq)!r} for iclick {match[0][1]}')
         seen['clicked'].append(match[0][1])
         g.note(f'UI {what}: iclick {match[0][1]}')
     else:
         editor_step(g, form, f'tab {tab}')
+        g.wait(lambda s: s.get('editor_tab') == tab, what, 30)
     time.sleep(2)
 
 
@@ -1007,14 +1022,35 @@ def editor_trigger_sub(g, a, coverage, form, sub_idx, key, what):
     match = [(i, w['key']) for i, w in listing.items() if w['key'] == key]
     if match:
         seq = g.command(f'iclick {form} {match[0][0]}')
-        g.wait(lambda s: s['command'] >= seq, what, 30)
+        g.wait(lambda s: s['command'] >= seq and s.get('editor_trigger_sub') == sub_idx, what, 30)
         if g.verdict(seq) not in (None, 'iced-clicked'):
             raise RuntimeError(f'{what}: the fixture says {g.verdict(seq)!r} for iclick {match[0][1]}')
         seen['clicked'].append(match[0][1])
         g.note(f'UI {what}: iclick {match[0][1]}')
     else:
         editor_step(g, form, f'trigger {sub_idx}')
+        g.wait(lambda s: s.get('editor_trigger_sub') == sub_idx, what, 30)
     time.sleep(1.5)
+
+
+def editor_trigger_new_entry(g, a, coverage, form, what):
+    """Create a live entry on the active trigger sub-tab so the detail workbench (conditions/effects/areas) renders."""
+    wanted = bool(iced_switches(a) & {'editor_triggers'})
+    listing = iced_listing(g, form, wanted, keys=('et_btn_new',))
+    seen = coverage.setdefault('editor', dict(switch='scenario_editor/editor_subscreens/editor_triggers', keys=[],
+                                              clicked=[]))
+    seen['keys'] = sorted(set(seen['keys']) | {w['key'] for w in listing.values()})
+    match = [(i, w['key']) for i, w in listing.items() if w['key'] == 'et_btn_new']
+    if match:
+        seq = g.command(f'iclick {form} {match[0][0]}')
+        g.wait(lambda s: s['command'] >= seq, what, 30)
+        if g.verdict(seq) not in (None, 'iced-clicked'):
+            raise RuntimeError(f'{what}: the fixture says {g.verdict(seq)!r} for iclick {match[0][1]}')
+        seen['clicked'].append(match[0][1])
+        g.note(f'UI {what}: iclick {match[0][1]}')
+    else:
+        editor_step(g, form, 'newentry')
+    time.sleep(1.0)
 
 
 def iced_tour(g, a, summary):
@@ -1056,18 +1092,24 @@ def iced_tour(g, a, summary):
     form = st['form']
     time.sleep(5)   # the editor's own posted work (its tabs' loads)
     ms('editor', form)
-    for name, tab, keys in (('editor-map-tab', 0, ('se_tab_map', 'esub_tab_map')),
-                            ('editor-players-tab', 5, ('se_tab_players', 'esub_tab_players')),
-                            ('editor-triggers-tab', 4, ('se_tab_triggers', 'et_tab_triggers'))):
-        editor_tab(g, a, cov, form, tab, keys, name)
-        ms(name, form)
+    editor_tab(g, a, cov, form, 5, ('se_tab_players', 'esub_tab_players'), 'editor-players-tab')
+    ms('editor-players-tab', form, differ='editor')
+    editor_tab(g, a, cov, form, 4, ('se_tab_triggers', 'et_tab_triggers'), 'editor-triggers-tab')
+    ms('editor-triggers-tab', form, differ='editor-players-tab')
+    prev_trig = 'editor-triggers-tab'
     for name, sub_idx, key in (('editor-triggers-conditions', 1, 'et_tab_conditions'),
                                ('editor-triggers-effects', 2, 'et_tab_effects'),
                                ('editor-triggers-areas', 4, 'et_tab_areas')):
         editor_trigger_sub(g, a, cov, form, sub_idx, key, name)
-        ms(name, form)
+        editor_trigger_new_entry(g, a, cov, form, f'{name} new entry')
+        ms(name, form, differ=prev_trig)
+        prev_trig = name
     editor_tab(g, a, cov, form, 2, ('se_tab_terrain',), 'editor-terrain-tab')
-    ms('editor-terrain-tab', form)
+    ms('editor-terrain-tab', form, differ=prev_trig)
+    editor_tab(g, a, cov, form, 0, ('se_tab_map', 'esub_tab_map'), 'editor-map-tab')
+    editor_step(g, form, 'blank 40 40 3')
+    time.sleep(1.5)
+    ms('editor-map-tab', form, differ='editor')
     seq = g.command(f'screenevent {form} {EXIT_WITHOUT_SAVING}')
     st = g.wait(lambda s: s['command'] >= seq and s['form'] in (MAIN, EDITORS), 'a menu after the editor', 300)
     if st['form'] == MAIN:
@@ -1182,6 +1224,59 @@ def iced_tour(g, a, summary):
     cmd(f'freeze {GAME} 1 {ICED_FROZEN_MS}', ('frozen',))
     time.sleep(1.0)
     ms('hud-selected', GAME)
+
+    # 1. Single-unit selection (box-select the isolated citizen on the right of the Capitol -> 1 unit selected)
+    win_w, win_h = g.state().get('window') or (1024, 768)
+    cmd(f'freeze {GAME} 0 0', ('frozen',))
+    cmd(f'halt {GAME} 0 {ICED_HALT_ONE_UNIT_PT}', ('halted',))
+    one_box = (left + 0.55 * vw, top + 0.35 * vh, right - 0.25 * vw, bottom - 0.25 * vh)
+    one_step = fixture_driver.box_step(g, GAME, 'iced-select-one', 'select', one_box)
+    one_unit_sel = one_step.get('selection') or []
+    if len(one_unit_sel) != 1:
+        raise RuntimeError(f'iced_tour: hud-one-unit expected 1 selected unit, got {one_unit_sel}')
+    g.wait(lambda s: s['telemetry'].get('ticks', 0) >= ICED_HALT_ONE_UNIT_PT,
+           f'PT {ICED_HALT_ONE_UNIT_PT}', 120)
+    time.sleep(0.5)
+    ticks_now = g.state()['telemetry'].get('ticks')
+    if ticks_now != ICED_HALT_ONE_UNIT_PT:
+        raise RuntimeError(f'iced_tour: halt at PT {ICED_HALT_ONE_UNIT_PT} landed on PT {ticks_now}')
+    fixture_driver.dismiss(g, g.state())
+    cmd(f'freeze {GAME} 1 {ICED_FROZEN_MS}', ('frozen',))
+    time.sleep(1.0)
+    ms('hud-one-unit', GAME)
+
+    # 2. Building selection (left-click the Capitol dome center at (445, 344) -> Capitol selected)
+    cmd(f'freeze {GAME} 0 0', ('frozen',))
+    cmd(f'halt {GAME} 0 {ICED_HALT_BUILDING_PT}', ('halted',))
+    cmd(f'lclick {GAME} {int(win_w * 0.435)} {int(win_h * 0.448)}', ('clicked',))
+    g.wait(lambda s: s['telemetry'].get('ticks', 0) >= ICED_HALT_BUILDING_PT,
+           f'PT {ICED_HALT_BUILDING_PT}', 120)
+    time.sleep(0.5)
+    ticks_now = g.state()['telemetry'].get('ticks')
+    if ticks_now != ICED_HALT_BUILDING_PT:
+        raise RuntimeError(f'iced_tour: halt at PT {ICED_HALT_BUILDING_PT} landed on PT {ticks_now}')
+    bldg_sel = fixture_driver.box_state(g.raw()).get('selection') or []
+    if len(bldg_sel) != 1 or bldg_sel == one_unit_sel:
+        raise RuntimeError(f'iced_tour: hud-building expected Capitol selection != {one_unit_sel}, got {bldg_sel}')
+    fixture_driver.dismiss(g, g.state())
+    cmd(f'freeze {GAME} 1 {ICED_FROZEN_MS}', ('frozen',))
+    time.sleep(1.0)
+    ms('hud-building', GAME)
+
+    # 3. Building training queue (C hotkey on Capitol -> queue a citizen in training)
+    cmd(f'freeze {GAME} 0 0', ('frozen',))
+    cmd(f'halt {GAME} 0 {ICED_HALT_TRAINING_PT}', ('halted',))
+    cmd(f'key {GAME} {DIK_C} 100', ('key-pressed',))
+    g.wait(lambda s: s['telemetry'].get('ticks', 0) >= ICED_HALT_TRAINING_PT,
+           f'PT {ICED_HALT_TRAINING_PT}', 120)
+    time.sleep(0.5)
+    ticks_now = g.state()['telemetry'].get('ticks')
+    if ticks_now != ICED_HALT_TRAINING_PT:
+        raise RuntimeError(f'iced_tour: halt at PT {ICED_HALT_TRAINING_PT} landed on PT {ticks_now}')
+    fixture_driver.dismiss(g, g.state())
+    cmd(f'freeze {GAME} 1 {ICED_FROZEN_MS}', ('frozen',))
+    time.sleep(1.0)
+    ms('hud-training-queue', GAME)
 
     dialogs = (('pause-menu', 'hud_options', EV['mg_options'], PAUSE, 'return_to_game', EV['go_return']),
                ('chat-input', 'hud_chat', EV['mg_chat'], CHAT_INPUT, None, EV['ch_escape']),
@@ -1338,6 +1433,28 @@ def scenes(g, a, summary):
         home = fixture_driver.camera(g)
     summary['home'] = home
     command(f'freeze {form} 1 {rs.FROZEN_MS}', ('frozen',))
+    stats_offset = len(g.game_output())
+    game1_render_stats = None
+
+    def parse_render_stats(offset):
+        import re
+        tail = g.game_output()[offset:]
+        matches = re.findall(r'(\d+) static, (\d+) dynamic, (\d+) dynamic_rebuilds', tail)
+        if not matches:
+            return None
+        rows = [(int(s), int(d), int(r)) for s, d, r in matches]
+        total_static = sum(s for s, _, _ in rows)
+        total_dynamic = sum(d for _, d, _ in rows)
+        total_draws = total_static + total_dynamic
+        return dict(
+            frames=len(rows),
+            max_static=max(s for s, _, _ in rows),
+            min_rebuilds=min(r for _, _, r in rows),
+            total_static=total_static,
+            total_dynamic=total_dynamic,
+            total_rebuilds=sum(r for _, _, r in rows),
+            static_share=(total_static / total_draws) if total_draws > 0 else 0.0,
+        )
 
     def halt_at(pt):
         command(f'halt {form} 0 {pt}', ('halted',))
@@ -1412,6 +1529,56 @@ def scenes(g, a, summary):
             if 'halt' in step:
                 halt_at(step['halt'])
             command(f'freeze {form} 1 {rs.FROZEN_MS}', ('frozen',))
+        elif 'restart_game' in step:
+            game1_render_stats = parse_render_stats(stats_offset)
+            if game1_render_stats is not None:
+                summary['game1_render_stats'] = game1_render_stats
+                g.note(f'SCENE game1 render stats: {game1_render_stats}')
+            command(f'freeze {form} 0 0', ('frozen',))
+            command(f'halt {form} 0 0', ('halted',))
+            seq = g.command(f'screenevent {GAME} {EV["mg_options"]}')
+            g.wait(lambda s: s['command'] >= seq and s['form'] == PAUSE, 'pause menu for restart', 60)
+            seq = g.command(f'screenevent {PAUSE} {EV["go_exit_yes"]}')
+            g.wait(lambda s: s['command'] >= seq and s['form'] == POST_GAME, 'post-game summary', 120)
+            seq = g.command(f'screenevent {POST_GAME} {EV["pgs_exit"]}')
+            st = g.wait(lambda s: s['command'] >= seq and s['form'] in (SINGLE, MAIN), 'menu after post-game', 120)
+            if st['form'] == MAIN:
+                g.click(MAIN, 0, SINGLE, 'single player (game 2)')
+            g.click(SINGLE, 1, LOBBY, 'random map setup (game 2)')
+            summary['lobby_game2'] = fixture_driver.setup_lobby(g, a)
+            first2 = step['restart_game']
+            command(f'halt {LOBBY} 0 {first2}', ('halted',))
+            seq = g.command(f'click {LOBBY} 10')
+            g.wait(lambda s: s['command'] >= seq and s['form'] == GAME, 'the game form (game 2)', 600)
+            g.wait(lambda s: s['telemetry'].get('map') and s['telemetry'].get('ticks', 0) >= first2,
+                   f'PT {first2} (game 2)', 600)
+            summary['civ_preempt_game2'] = fixture_driver.civ_preempt(g)
+            home = fixture_driver.camera(g)
+            summary['home_game2'] = home
+            command(f'freeze {form} 1 {rs.FROZEN_MS}', ('frozen',))
+            stats_offset = len(g.game_output())
+            g.note(f'SCENE restarted game 2 at PT {first2} ({fixture_driver._fmt(home)})')
+        elif 'assert_static_draws' in step:
+            stats_info = parse_render_stats(stats_offset)
+            if stats_info is None:
+                raise RuntimeError('SCENE assert_static_draws: no renderer stats lines recorded in game 2')
+            summary['game2_render_stats'] = stats_info
+            g.note(f'SCENE game2 render stats: {stats_info}')
+            if game1_render_stats is None or game1_render_stats['total_static'] <= 0:
+                raise RuntimeError(
+                    f'SCENE assert_static_draws: expected static_draws > 0 in game 1 baseline, got {game1_render_stats}')
+            if stats_info['total_static'] <= 0 or stats_info['max_static'] <= 0:
+                raise RuntimeError(f'SCENE assert_static_draws: expected static_draws > 0 in game 2, got {stats_info}')
+            if stats_info['min_rebuilds'] != 0:
+                raise RuntimeError(
+                    f'SCENE assert_static_draws: expected steady frame with 0 dynamic_rebuilds in game 2, got {stats_info}')
+            g1_share = game1_render_stats['static_share']
+            g2_share = stats_info['static_share']
+            min_share = 0.9 * g1_share
+            if g2_share < min_share:
+                raise RuntimeError(
+                    f'SCENE assert_static_draws: game 2 static draw share {g2_share:.4f} dropped below '
+                    f'0.9 * game 1 share ({min_share:.4f}; game1={game1_render_stats}, game2={stats_info})')
         elif 'shot' in step:
             if 'zoom' in step:
                 command(f'zoom {form} 0 {step["zoom"]}', ('zoomed',))

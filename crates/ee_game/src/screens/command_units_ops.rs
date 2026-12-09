@@ -29,11 +29,8 @@ pub(crate) fn op<C: Cpp + ?Sized>(c: &mut C, ctl: usize, op: u32, a: i64, b: i64
             c.cu_set_lighting(0, screen);
             c.cu_transform_yaw(f[0]);
             c.cu_transform_position(f[1], f[2], f[3]);
-            c.cu_model_frame(ctl);
             let zoom = c.cu_camera_zoom();
             c.cu_model_scale(ctl, zoom + 0.5);
-            c.cu_model_transform(ctl);
-            c.cu_model_prepare(ctl);
             c.cu_model_draw(ctl, screen);
             c.cu_depth_range(0.0, 1.0);
             c.cu_restore_viewport(screen);

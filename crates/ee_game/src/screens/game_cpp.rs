@@ -2668,11 +2668,8 @@ shims! {
     fn cu_transform_reset() = cu_direct::cu_transform_reset;
     fn cu_transform_yaw(yaw: f32) = cu_direct::cu_transform_yaw;
     fn cu_transform_position(x: f32, y: f32, z: f32) = cu_direct::cu_transform_position;
-    fn cu_model_frame(ctl: usize) = cu_direct::cu_model_frame;
     fn cu_camera_zoom() -> f32 = uit_direct::cu_camera_zoom;
     fn cu_model_scale(ctl: usize, v: f32) = cu_direct::cu_model_scale;
-    fn cu_model_transform(ctl: usize) = cu_direct::cu_model_transform;
-    fn cu_model_prepare(ctl: usize) = cu_direct::cu_model_prepare;
     fn cu_model_draw(ctl: usize, screen: u32) = cu_direct::cu_model_draw;
     fn cu_half_width() -> f32 = cu_direct::cu_half_width;
     fn cu_x_center() -> f32 = cu_direct::cu_x_center;

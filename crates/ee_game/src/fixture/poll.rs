@@ -286,6 +286,29 @@ fn poll(dir: &str, last: &mut u64) {
                 _ => {}
             }
         }
+        #[cfg(not(test))]
+        if form_id == i64::from(crate::iced_ui::FORM_SCENARIO_EDITOR) {
+            let tab = crate::sim_driver::sed_host::slot(crate::screens::editor_form::EE_SCREENS_SEFM_CURRENT_TAB);
+            let trig_tab = crate::sim_driver::sed_host::trigger_tab();
+            let sub = if trig_tab != 0 {
+                let idx = crate::sim_driver::sed_host::ee_screens_sets_control(
+                    trig_tab,
+                    crate::screens::editor_tscreen_ffi::EE_SCREENS_SETS_CURRENT_SCREEN,
+                    0,
+                );
+                if idx < 5 {
+                    idx as i32
+                } else {
+                    -1
+                }
+            } else {
+                -1
+            };
+            out.push_str(&format!(
+                "editor tab {tab} trigger_sub {sub}
+"
+            ));
+        }
         out.push_str(&crate::iced_ui::fixture_lines());
         telemetry(&mut out);
         out.push_str(&selection);

@@ -26,8 +26,74 @@ struct FakeSubscreensHost {
 }
 
 impl FakeSubscreensHost {
-    fn sample(tab: usize) -> Self {
+    /// Populates the string table entries read by [`Snapshot::read`] (matching `ee_base::string_ids`).
+    fn with_strings(tab: usize) -> Self {
         let mut h = Self { active_tab: tab, ..Default::default() };
+        for (id, text) in [
+            (7091, "Up"),
+            (7092, "Down"),
+            (20001, "Map Height"),
+            (20002, "Map Style"),
+            (20005, "Blank"),
+            (20006, "Random"),
+            (20007, "Seed"),
+            (20008, "Default Terrain"),
+            (20012, "Create Map"),
+            (20013, "Map Width"),
+            (20519, "Player Page 1"),
+            (20520, "Player Page 2"),
+            (20521, "Tech Tree"),
+            (20522, "Set All Players"),
+            (20523, "Player"),
+            (20528, "Enable Technologies"),
+            (20529, "Disable Technologies"),
+            (20530, "Unit Types"),
+            (20531, "Units"),
+            (20532, "Buildings"),
+            (20533, "Technologies"),
+            (20534, "Wonders"),
+            (20541, "Sort"),
+            (20543, "Map Image"),
+            (20544, "Movie"),
+            (20545, "Sound Over"),
+            (20546, "Options"),
+            (20547, "Display Epochs"),
+            (20548, "End Epoch"),
+            (20549, "Scenario Instructions"),
+            (20550, "Aftermath"),
+            (20551, "Hints"),
+            (20552, "Human"),
+            (20565, "AI Settings"),
+            (30116, "Food"),
+            (30117, "Wood"),
+            (30118, "Stone"),
+            (30119, "Gold"),
+            (30120, "Iron"),
+            (30304, "New"),
+            (30305, "Duplicate"),
+            (30306, "Delete"),
+            (30307, "Name"),
+            (30325, "Center Camera On Area"),
+            (30455, "CPU"),
+            (30471, "Import"),
+            (30472, "Export"),
+            (30473, "Localization Text File Name"),
+            (30484, "Water Depth"),
+            (30485, "Land Height"),
+            (30700, "Select Rectangular Area"),
+            (30702, "Select Town Tile"),
+            (EE_SCREENS_SEPL_IDS_MAX_PLAYERS, "Max Players"),
+            (EE_SCREENS_SEPL_IDS_ALL_PLAYERS, "All Players"),
+            (EE_SCREENS_SEPL_IDS_LOBBY_RESOURCES, "Resources"),
+            (EE_SCREENS_SEPL_IDS_START_EPOCH, "Start Epoch"),
+        ] {
+            h.strings.insert(id, text.into());
+        }
+        h
+    }
+
+    fn sample(tab: usize) -> Self {
+        let mut h = Self::with_strings(tab);
         h.labels.insert(CTL_LOAD_TEXT, "Scenario: Marathon.scn".into());
         h.labels.insert(CTL_HELP_LABEL, "Edit scenario sub-dialog settings".into());
         h.lists.insert(CTL_PLAYER_COMBO, vec!["Athens".into(), "Persia".into(), "Sparta".into()]);
@@ -50,9 +116,12 @@ impl FakeSubscreensHost {
         h.lists.insert(CTL_AREA_ENTRY_LIST, vec!["Start Camp".into(), "River Crossing".into()]);
         h.selections.insert(CTL_AREA_ENTRY_LIST, 0);
         h.labels.insert(CTL_AREA_NAME_EDIT, "Start Camp".into());
+        h.lists.insert(CTL_UNIT_LIST, vec!["Clubman".into(), "Slinger".into()]);
+        h.selections.insert(CTL_UNIT_LIST, 0);
         h.lists.insert(CTL_TECH_ENABLED_LIST, vec!["Clubman".into(), "Granary".into()]);
         h.selections.insert(CTL_TECH_ENABLED_LIST, 0);
         h.lists.insert(CTL_TECH_DISABLED_LIST, vec!["Catapult".into()]);
+        h.checked.insert(CTL_TECH_UNIT_TYPE_BASE);
         h.player_colors.insert(0, [0, 0, 255]);
         h.player_colors.insert(1, [255, 0, 0]);
         h
@@ -135,7 +204,7 @@ fn snapshot_reads_host_and_maps_form_tabs() {
     assert!(!is_subscreen_tab(2)); // Terrain
 
     // Empty host stays empty (no demo/placeholder data)
-    let mut empty = FakeSubscreensHost::default();
+    let mut empty = FakeSubscreensHost::with_strings(0);
     let snap_empty = Snapshot::read(&mut empty);
     assert_eq!(snap_empty.active_subscreen, SubscreenKind::Map);
     assert!(snap_empty.players.is_empty());
@@ -144,14 +213,23 @@ fn snapshot_reads_host_and_maps_form_tabs() {
     assert_eq!(snap_empty.selected_area, None);
     assert!(snap_empty.groups_tree.is_empty());
     assert_eq!(snap_empty.selected_group, None);
-    assert!(snap_empty.tech_palette.is_empty());
-    assert_eq!(snap_empty.selected_tech, None);
+    assert!(snap_empty.tech_enabled_items.is_empty());
+    assert!(snap_empty.tech_disabled_items.is_empty());
+    assert_eq!(snap_empty.tech_enabled_selection, None);
+    assert_eq!(snap_empty.tech_disabled_selection, None);
     assert!(snap_empty.status_text.is_empty());
     assert!(snap_empty.help_text.is_empty());
     // No hardcoded MAP_SIZES fallback when live map width combo is empty
     assert_eq!(snap_empty.map_props[0].value, PropertyValue::Cycle { options: Vec::new(), selected: 0 });
     // No hardcoded area coords when no area is selected
     assert_eq!(snap_empty.area_props.len(), 1);
+}
+
+#[test]
+#[should_panic(expected = "missing string table entry")]
+fn missing_string_table_entry_panics_in_tests() {
+    let mut empty = FakeSubscreensHost::default();
+    let _ = Snapshot::read(&mut empty);
 }
 
 #[test]
@@ -189,10 +267,10 @@ fn snapshot_reads_live_diplomacy_colors_area_epochs_and_tech_selection() {
     assert_eq!(snap.area_props.len(), 5);
     assert_eq!(snap.area_props[1].value, PropertyValue::Number { value: 10, min: 0, max: 400, step: 1 });
     assert_eq!(snap.area_props[4].value, PropertyValue::Number { value: 90, min: 0, max: 400, step: 1 });
-    assert_eq!(snap.selected_tech, Some(2));
-    assert_eq!(snap.tech_epoch_props[0].label, "Startepoche");
-    assert_eq!(snap.tech_epoch_props[0].value, PropertyValue::Number { value: 3, min: 1, max: 14, step: 1 });
-    assert_eq!(snap.tech_epoch_props[1].value, PropertyValue::Number { value: 10, min: 1, max: 14, step: 1 });
+    assert_eq!(snap.tech_enabled_selection, None);
+    assert_eq!(snap.tech_disabled_selection, Some(0));
+    assert_eq!(snap.start_epoch_label, "Startepoche");
+    assert_eq!(snap.set_all_players_label, "Set All Players");
 }
 
 #[test]
@@ -216,7 +294,6 @@ fn map_subscreen_updates_mode_properties_and_create() {
     assert_eq!(screen.snapshot().map_props[5].value, PropertyValue::Number { value: 20, min: 0, max: 64, step: 1 });
 
     assert_eq!(screen.update(Message::CreateMap), vec![Action::TriggerControl(CTL_MAP_CREATE)]);
-    assert!(screen.snapshot().status_text.contains("Random Map"));
 }
 
 #[test]
@@ -267,27 +344,30 @@ fn players_areas_instructions_groups_tech_dispatch_correctly() {
     assert_eq!(screen.update(Message::ExportText), vec![Action::TriggerControl(CTL_INSTR_EXPORT)]);
     assert_eq!(screen.update(Message::FindText), vec![Action::ScenarioEvent(EE_SCREENS_SE_FIND_TEXT)]);
 
-    // Groups subscreen
+    // Groups (unit list) subscreen
     screen.update(Message::SelectSubscreen(SubscreenKind::Groups));
-    let count = screen.snapshot().groups_tree.len();
-    screen.update(Message::NewGroup);
-    assert_eq!(screen.snapshot().groups_tree.len(), count + 1);
-    screen.update(Message::DeleteGroup);
-    assert_eq!(screen.snapshot().groups_tree.len(), count);
-
-    // Tech subscreen
-    screen.update(Message::SelectSubscreen(SubscreenKind::Tech));
     assert_eq!(
-        screen.update(Message::TechEpochChanged(PropertyChange::Number(1, 3))),
-        vec![Action::ScenarioEvent(EE_SCREENS_SE_DISPLAY_EPOCH)]
+        screen.update(Message::GroupTreeSelect(2)),
+        vec![Action::SelectListLine { control: CTL_UNIT_LIST, line: 1 }]
     );
-    screen.update(Message::SelectTech(0));
-    assert_eq!(screen.update(Message::ToggleSelectedTech), vec![Action::ScenarioEvent(EE_SCREENS_SE_DISPLAY_EPOCH)]);
-    assert!(screen.snapshot().disabled_techs.contains(&0));
-    screen.update(Message::EnableAllTechs);
-    assert!(screen.snapshot().disabled_techs.is_empty());
-    screen.update(Message::DisableAllTechs);
-    assert_eq!(screen.snapshot().disabled_techs.len(), screen.snapshot().tech_palette.len());
+    assert_eq!(screen.snapshot().selected_group, Some(2));
+
+    // Tech subscreen (`screens/editor_players.rs:691-733`)
+    screen.update(Message::SelectSubscreen(SubscreenKind::Tech));
+    assert_eq!(screen.update(Message::SelectTechType(2)), vec![Action::TriggerControl(CTL_TECH_UNIT_TYPE_BASE + 2)]);
+    assert_eq!(screen.snapshot().tech_active_type, 2);
+    assert_eq!(
+        screen.update(Message::SelectEnabledTech(1)),
+        vec![Action::SelectListLine { control: CTL_TECH_ENABLED_LIST, line: 1 }]
+    );
+    assert_eq!(
+        screen.update(Message::SelectDisabledTech(0)),
+        vec![Action::SelectListLine { control: CTL_TECH_DISABLED_LIST, line: 0 }]
+    );
+    assert_eq!(screen.update(Message::TechMoveArrow(0)), vec![Action::TriggerControl(CTL_TECH_SELECT_BASE)]);
+    assert_eq!(screen.update(Message::TechMoveArrow(3)), vec![Action::TriggerControl(CTL_TECH_SELECT_BASE + 3)]);
+    assert_eq!(screen.update(Message::ToggleDisplayEpochs), vec![Action::TriggerControl(CTL_TECH_DISPLAY_EPOCH)]);
+    assert!(screen.snapshot().tech_display_epochs);
     assert_eq!(screen.update(Message::OpenCivBuilder), vec![Action::ScenarioEvent(EE_SCREENS_SE_OPEN_CIV_BUILDER)]);
 
     // Close dialog
@@ -318,13 +398,43 @@ fn simulator_probes_and_clicks_subscreens() {
     let msgs: Vec<Message> = ui.into_messages().collect();
     assert!(msgs.contains(&Message::SelectPlayersPage(PlayersPage::Ai)));
 
-    // Switch to Areas and click Center Camera on Area
+    // Switch to Areas and click Center Camera On Area
     screen.update(Message::SelectSubscreen(SubscreenKind::Areas));
     let mut ui: Simulator<'_, Message, Theme, Cpu> =
         Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
-    ui.click("Center Camera on Area").expect("click Center Camera on Area");
+    ui.click("Center Camera On Area").expect("click Center Camera On Area");
     let msgs: Vec<Message> = ui.into_messages().collect();
     assert!(msgs.contains(&Message::CenterOnArea));
+
+    // Switch to Tech and verify toolkit exact positions (`screens/editor_players.rs:691-733`)
+    screen.update(Message::SelectSubscreen(SubscreenKind::Tech));
+    let probed_tech = ee_iced::probe::probe(screen.view::<Cpu>(SIZE), SIZE, &mut renderer);
+    let find_rect = |key: &str| {
+        probed_tech.iter().find(|p| p.key == key).unwrap_or_else(|| panic!("missing tech probe key {key}")).bounds
+    };
+    let player_lbl = find_rect("esub_tech_player_label");
+    assert_eq!((player_lbl.x, player_lbl.y, player_lbl.width), (5.0, 50.0, 140.0));
+    for i in 0..4 {
+        let r = find_rect(&format!("esub_tech_type_{i}"));
+        assert_eq!((r.x, r.y, r.width, r.height), (5.0, 220.0 + i as f32 * 26.0, 140.0, 24.0));
+    }
+    let enabled = find_rect("esub_tech_enabled_list");
+    assert_eq!((enabled.x, enabled.y, enabled.width, enabled.height), (245.0, 74.0, 250.0, 450.0));
+    let disabled = find_rect("esub_tech_disabled_list");
+    assert_eq!((disabled.x, disabled.y, disabled.width, disabled.height), (545.0, 74.0, 250.0, 450.0));
+    for (k, y) in [240.0, 271.0, 302.0, 333.0].into_iter().enumerate() {
+        let r = find_rect(&format!("esub_tech_arrow_{k}"));
+        assert_eq!((r.x, r.y), (500.0, y));
+    }
+    let display_epochs = find_rect("esub_tech_display_epochs");
+    assert_eq!((display_epochs.x, display_epochs.y), (5.0, 370.0));
+
+    // Switch to Groups and verify the unit list is probed without the removed invented PropertyGrid
+    screen.update(Message::SelectSubscreen(SubscreenKind::Groups));
+    let probed_groups = ee_iced::probe::probe(screen.view::<Cpu>(SIZE), SIZE, &mut renderer);
+    let group_keys: Vec<&str> = probed_groups.iter().map(|p| p.key).collect();
+    assert!(group_keys.contains(&"esub_groups_tree"), "missing esub_groups_tree in {group_keys:?}");
+    assert!(!group_keys.contains(&"esub_group_props"), "invented esub_group_props should be removed");
 }
 
 #[test]

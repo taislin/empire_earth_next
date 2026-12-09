@@ -20,11 +20,11 @@ pub fn end() {
     }
 }
 
-/// Drops cached CPU/GPU meshes and model descriptions on active map/session teardown so content-hashed procedural
-/// meshes do not accumulate across games.
-pub fn clear_meshes() {
+/// Drops dynamic/procedural CPU/GPU meshes and model descriptions on active map teardown so content-hashed procedural
+/// meshes do not accumulate across games while persistent static (glTF/CEM) models stay cached.
+pub fn clear_dynamic_meshes() {
     #[cfg(not(test))]
-    with_renderer(|r| r.clear_meshes());
+    with_renderer(|r| r.clear_dynamic_meshes());
 }
 
 /// Runs `pass` on the wgpu renderer into the current frame's targets.

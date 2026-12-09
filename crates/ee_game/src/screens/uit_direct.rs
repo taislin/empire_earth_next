@@ -16,7 +16,7 @@ use ee_ui::formobj::EeUiFormCall as F;
 use ee_ui::managerobj::EeUiManagerCall as M;
 
 fn ui(p: usize) -> Cpp {
-    p as Cpp
+    core::ptr::with_exposed_provenance_mut(p)
 }
 
 /// The game's manager (`gUIManager`).
@@ -51,14 +51,9 @@ fn ctl_form(c: usize) -> Cpp {
     direct::with_fields(ui(c), |r| r.mForm).unwrap_or(core::ptr::null_mut())
 }
 
-/// The form's mouse location (`GetMouseLocation()`: the address of the Rust form's point), (0, 0) for none.
+/// The form's mouse location (`GetMouseLocation()`), (0, 0) for none.
 fn form_mouse(form: Cpp) -> (f32, f32) {
-    let p = direct::form_call(form, F::MouseLocation, 0, 0) as *const f32;
-    if p.is_null() {
-        return (0.0, 0.0);
-    }
-    // SAFETY: the Rust form's GE2DPoint (two floats), live with the form
-    unsafe { (*p, *p.add(1)) }
+    direct::form_mouse_location(form).unwrap_or((0.0, 0.0))
 }
 
 // ---- the generic background's (ee_screens backgrounds_calls.rs)
@@ -337,6 +332,30 @@ pub(crate) fn hud_portrait_icon_id(ctl: Cpp) -> Option<i32> {
     (!btn.is_null()).then(|| with_rec_ptr!(btn, ButtonObject, ButtonF, |r| r.mID))
 }
 
+/// Reads the live training/research (`mShowFirstBar`) and improvement (`mShowSecondBar`) progress fractions
+/// (`0.0..=1.0`) from an `EEUICPortrait` control and its `hud_draw` bar shapes.
+pub(crate) fn hud_portrait_progress(ctl: Cpp, rect: [f32; 4]) -> (Option<f32>, Option<f32>) {
+    let (show_first, show_second) = with_rec_ptr!(ctl, Portrait, PtF, |r| (r.mShowFirstBar, r.mShowSecondBar));
+    if !show_first && !show_second {
+        return (None, None);
+    }
+    let width = (rect[2] - rect[0]).max(1.0);
+    crate::screens::hud_draw::with(ctl, |draws| {
+        let frac = |idx: usize| -> f32 {
+            draws
+                .shapes
+                .get(idx)
+                .map(|s| {
+                    let r = s.rectangle();
+                    ((r.right - r.left) / width).clamp(0.0, 1.0)
+                })
+                .unwrap_or(0.0)
+        };
+        (show_first.then(|| frac(0)), show_second.then(|| frac(1)))
+    })
+    .unwrap_or((show_first.then_some(0.0), show_second.then_some(0.0)))
+}
+
 /// Reads an `EEUIFMGStatusButton` control's icon ID, availability, and queue count.
 pub(crate) fn hud_status_button_state(ctl: Cpp) -> HudStatusButtonState {
     let (draw_icon, available, show_count, count) =
@@ -444,7 +463,7 @@ use crate::screens::main_form_fields::EeScreensStatusBoxFields as BoxF;
 /// The call record's button (`UPB(call)`: `EEUIBUpgradeCall::mButton`; the pointers are the record's first base).
 pub(crate) fn up_button(call: usize) -> usize {
     // SAFETY: the shim's contract: a live EEUIBUpgradeCall
-    unsafe { (*(call as *const UpCall)).mButton as usize }
+    unsafe { (*ui(call).cast::<UpCall>()).mButton as usize }
 }
 
 /// The status box's control `ctl` (`SBX(call, ctl)`: `GetBoxControl` on the call record's box; the box is its
@@ -452,7 +471,7 @@ pub(crate) fn up_button(call: usize) -> usize {
 pub(crate) fn box_control(call: usize, ctl: i64) -> usize {
     // SAFETY: the shim's contract: a live EEUIFMGStatusBoxCall (its pointers first) of a live box or NULL
     unsafe {
-        let b = (*(call as *const BoxCall)).mBox.cast::<BoxF>();
+        let b = (*ui(call).cast::<BoxCall>()).mBox.cast::<BoxF>();
         if b.is_null() {
             0
         } else {
@@ -560,7 +579,7 @@ use crate::screens::hud_direct::EeScreensFormCallObjects as FormCall;
 
 /// The main game form call record's pointers (`R(rec)`: an `EEUIFMGFormCall`, whose first base they are).
 fn form_call(rec: usize) -> *mut FormCall {
-    rec as *mut FormCall
+    ui(rec).cast::<FormCall>()
 }
 
 /// `SBRB(rec)`: the call record's status button.
@@ -641,7 +660,7 @@ pub(crate) fn uim_icon_bar_posted_clear(ui: usize) {
 /// `SBC(call).mTextures[index] = texture` (an index past the four: nothing).
 pub(crate) fn sb_set_texture(call: usize, index: i64, texture: usize) {
     // SAFETY: the shim's contract: a live EEUIFMGStatusBoxCall (its pointers first)
-    let c = unsafe { &mut *(call as *mut BoxCall) };
+    let c = unsafe { &mut *ui(call).cast::<BoxCall>() };
     if let Some(slot) = usize::try_from(index).ok().and_then(|i| c.mTextures.get_mut(i)) {
         *slot = ui(texture);
     }
@@ -924,7 +943,7 @@ pub(crate) fn with_options<R>(default: R, f: impl FnOnce(&mut EeAppOptionsFields
     let t = token();
     match WorldView::global(&t) {
         // SAFETY: the world's options object, whose plain members are its first base
-        Some(w) => f(unsafe { &mut *(w.game_options_handle() as *mut EeAppOptionsFields) }),
+        Some(w) => f(unsafe { &mut *ui(w.game_options_handle() as usize).cast::<EeAppOptionsFields>() }),
         None => default,
     }
 }
@@ -978,7 +997,7 @@ use crate::screens::hud_direct::EeScreensCursorRead as CursorRead;
 /// The cursor read state `CR(ctx)` over `f`.
 fn with_cursor<R>(ctx: usize, f: impl FnOnce(&CursorRead) -> R) -> R {
     // SAFETY: the shim's contract: a live cursor read state
-    f(unsafe { &*(ctx as *const CursorRead) })
+    f(unsafe { &*ui(ctx).cast::<CursorRead>() })
 }
 
 /// `(int32_t)CR(ctx)->mGroup->mKindFlags` (the selected group's).
@@ -1018,7 +1037,7 @@ pub(crate) fn ghost_type(ghost: u32) -> u32 {
 /// `reinterpret_cast<const UIDbDataForms*>(data)->mFormID` (`uint32_t` of the `int32_t`).
 pub(crate) fn um_form_data_id(data: usize) -> u32 {
     // SAFETY: the shim's contract: a live form record
-    unsafe { (*(data as *const ee_ui::formobj::DbForm)).form_id as u32 }
+    unsafe { (*ui(data).cast::<ee_ui::formobj::DbForm>()).form_id as u32 }
 }
 
 // ---- gWorld's flags and counts, a unit's player and tile node, the form's mouse mode (the world's members the
@@ -1134,12 +1153,12 @@ pub(crate) fn cur_has_target(ctx: usize) -> bool {
 /// `UMCALL(call).mManager` (the pointers are the call record's first base).
 pub(crate) fn um_call_manager(call: usize) -> usize {
     // SAFETY: the shim's contract: a live EEUIManagerCall
-    unsafe { (*(call as *const ManagerCall)).mManager as usize }
+    unsafe { (*ui(call).cast::<ManagerCall>()).mManager as usize }
 }
 /// `MG(group)->mMode` (the record is EEUIFMGMainGroup's only base, at its start: the class has no vtable).
 pub(crate) fn mg_mode(group: usize) -> i64 {
     // SAFETY: the shim's contract: a live main group
-    unsafe { (*(group as *const GroupFields)).mMode as i64 }
+    unsafe { (*ui(group).cast::<GroupFields>()).mMode as i64 }
 }
 /// `MF(rec)->mBuild->mIsQueued = queued` (an `EEABuild`: its `EEARust` record's).
 pub(crate) fn build_set_queued(rec: usize, queued: bool) {
@@ -1458,7 +1477,7 @@ pub(crate) fn sf_slots(control: usize) -> usize {
 /// `mColor = *color` (a `GEColor`: three floats).
 pub(crate) fn gb_set_color(bg: usize, color: usize) {
     // SAFETY: the shim's contract: a live colour
-    let c = unsafe { *(color as *const [f32; 3]) };
+    let c = unsafe { *ui(color).cast::<[f32; 3]>() };
     with_rec!(bg, Background, BgF, |r| r.mColor = c)
 }
 /// `&mColor`.

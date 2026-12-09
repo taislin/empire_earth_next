@@ -271,6 +271,12 @@ impl Textures {
         self.table.is_empty()
     }
 
+    /// Drops all textures and cached name lookups.
+    pub fn clear(&mut self) {
+        self.table = Table::default();
+        self.by_name.clear();
+    }
+
     /// The texture's view on `device`, uploaded at the first call.
     pub fn view(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, id: TextureId) -> Option<&wgpu::TextureView> {
         let texture = self.table.get_mut(id)?;

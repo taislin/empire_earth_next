@@ -261,6 +261,21 @@ pub fn form_by_id(manager: Cpp, id: u32) -> Cpp {
     manager_call(manager, EeUiManagerCall::FormById, id as isize, 0, 0) as Cpp
 }
 
+/// The manager's `GetCurrentForm()`, or null if the stack is empty.
+pub fn manager_current_form(manager: Cpp) -> Cpp {
+    self::manager(manager).map_or(core::ptr::null_mut(), |m| m.current_form_ptr())
+}
+
+/// The manager's `GetStackedForm(index)`, or null if out of bounds.
+pub fn manager_stacked_form(manager: Cpp, index: usize) -> Cpp {
+    self::manager(manager).map_or(core::ptr::null_mut(), |m| m.stacked_form_ptr(index))
+}
+
+/// Whether `form` is currently visible in `manager`.
+pub fn manager_is_form_visible(manager: Cpp, form: Cpp) -> bool {
+    self::manager(manager).is_some_and(|m| m.is_form_visible(form))
+}
+
 /// The Rust `UIForm` for `form`, if registered.
 pub fn form(form: Cpp) -> Option<FormRef> {
     get_ref(Kind::Form, form)
@@ -288,6 +303,26 @@ pub fn form_call(form: Cpp, call: EeUiFormCall, a: isize, b: isize) -> isize {
 /// The form's `GetControl(index)`.
 pub fn control(form: Cpp, index: u32) -> Cpp {
     form_call(form, EeUiFormCall::Control, index as isize, 0) as Cpp
+}
+
+/// The form's `GetControlByID(id)`, or null if not found.
+pub fn form_control_by_id(form: Cpp, id: u32) -> Cpp {
+    self::form(form).map_or(core::ptr::null_mut(), |o| o.control_by_id_ptr(id))
+}
+
+/// The form's `GetBackgroundByID(id)`, or null if not found.
+pub fn form_background_by_id(form: Cpp, id: u32) -> Cpp {
+    self::form(form).map_or(core::ptr::null_mut(), |o| o.background_by_id_ptr(id))
+}
+
+/// The form's `GetEntityGroupById(id)`, or null if not found.
+pub fn form_entity_group_by_id(form: Cpp, id: u32) -> Cpp {
+    self::form(form).map_or(core::ptr::null_mut(), |o| o.entity_group_by_id_ptr(id))
+}
+
+/// The form's current mouse location `(x, y)`, if registered.
+pub fn form_mouse_location(form: Cpp) -> Option<(f32, f32)> {
+    self::form(form).map(|o| o.mouse_location())
 }
 
 /// The Rust `UIHotKey` for `key`, if registered.
@@ -360,6 +395,11 @@ pub fn with_fields<R>(control: Cpp, read: impl FnOnce(&mut EeUiControlFields) ->
 /// One of `UIButton`'s (or a subclass's) methods; `None` when `control` is not a button.
 pub fn button_call(control: Cpp, call: EeUiButtonCall, a: isize, b: isize) -> Option<isize> {
     button_call_f(control, call, a, b, &mut buf())
+}
+
+/// The button's attached `UITextLabel*` (`GetTextLabel()`), or null if none / not a button.
+pub fn button_text_label(control: Cpp) -> Cpp {
+    get_ref::<EeUiButton>(Kind::Button, control).map_or(core::ptr::null_mut(), |b| b.label())
 }
 /// One of `UIComboBox`'s methods; `None` when `control` is not a combo box.
 pub fn combo_call(control: Cpp, call: EeUiComboCall, a: isize, b: isize) -> Option<isize> {

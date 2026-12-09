@@ -1,7 +1,7 @@
 {
   "exercise": "won",
-  "a": "/home/ubuntu/empire_earth_next/.dev/worktree/wise-forest/build/lan_game/20261208-111505-s0",
-  "b": "/home/ubuntu/empire_earth_next/.dev/worktree/wise-forest/build/lan_game/20261208-111546-s0",
+  "a": "/home/ubuntu/empire_earth_next/.dev/worktree/wise-forest/build/lan_game/20261208-202131-s0",
+  "b": "/home/ubuntu/empire_earth_next/.dev/worktree/wise-forest/build/lan_game/20261208-202211-s0",
   "switches": [
     "ui_iced.main_menu",
     "ui_iced.single_player",
@@ -39,12 +39,25 @@
     1024,
     768
   ],
+  "expected_milestones": [
+    "host-create-dialog",
+    "host-lan-screen",
+    "host-lobby-open",
+    "host-staging-host",
+    "host-staging-ready",
+    "joiner-lan-list",
+    "joiner-lan-screen",
+    "joiner-lobby-open",
+    "joiner-staging-joiner"
+  ],
   "overrides": {},
+  "a_blank": "/home/ubuntu/empire_earth_next/.dev/worktree/wise-forest/build/lan_game/20261208-202347-s0",
+  "b_blank": "/home/ubuntu/empire_earth_next/.dev/worktree/wise-forest/build/lan_game/20261208-202531-s0",
   "passed": false,
   "failures": [
-    "host-staging-host: diff 2.74% > limit 2.00%",
-    "host-staging-ready: diff 3.03% > limit 2.00%",
-    "joiner-staging-joiner: diff 2.81% > limit 2.00%"
+    "host-staging-host: diff 2.70% > limit 2.00%",
+    "host-staging-ready: diff 2.97% > limit 2.00%",
+    "joiner-staging-joiner: diff 2.75% > limit 2.00%"
   ],
   "milestones": {
     "host-create-dialog": {
@@ -87,17 +100,19 @@
       "state_match": null,
       "state_mismatch_reason": null,
       "status": "PASS",
-      "text_breakdown": {
+      "text_mask": {
+        "pad": 1,
         "total_pixels": 14782,
-        "thin_pixels": 12118,
-        "solid_pixels": 2664,
-        "high_grad_pixels": 14482,
-        "flat_pixels": 300,
+        "text_pixels": 10643,
+        "non_text_pixels": 4139,
+        "chrome_pixels": 4139,
         "total_pct": 1.8796,
-        "thin_stroke_pct": 1.5409,
-        "solid_block_pct": 0.3387,
-        "high_grad_pct": 1.8415,
-        "flat_region_pct": 0.0381
+        "text_pct": 1.3533,
+        "non_text_pct": 0.5263,
+        "chrome_pct": 0.5263,
+        "mask_pct": 2.4596,
+        "ink_a_pct": 0.8246,
+        "ink_b_pct": 1.0282
       }
     },
     "host-lan-screen": {
@@ -140,17 +155,19 @@
       "state_match": null,
       "state_mismatch_reason": null,
       "status": "PASS",
-      "text_breakdown": {
+      "text_mask": {
+        "pad": 1,
         "total_pixels": 9054,
-        "thin_pixels": 7266,
-        "solid_pixels": 1788,
-        "high_grad_pixels": 8770,
-        "flat_pixels": 284,
+        "text_pixels": 7198,
+        "non_text_pixels": 1856,
+        "chrome_pixels": 1856,
         "total_pct": 1.1513,
-        "thin_stroke_pct": 0.9239,
-        "solid_block_pct": 0.2274,
-        "high_grad_pct": 1.1152,
-        "flat_region_pct": 0.0361
+        "text_pct": 0.9153,
+        "non_text_pct": 0.236,
+        "chrome_pct": 0.236,
+        "mask_pct": 1.6684,
+        "ink_a_pct": 0.5965,
+        "ink_b_pct": 0.7044
       }
     },
     "host-lobby-open": {
@@ -193,23 +210,25 @@
       "state_match": null,
       "state_mismatch_reason": null,
       "status": "PASS",
-      "text_breakdown": {
+      "text_mask": {
+        "pad": 1,
         "total_pixels": 13729,
-        "thin_pixels": 12107,
-        "solid_pixels": 1622,
-        "high_grad_pixels": 13674,
-        "flat_pixels": 55,
+        "text_pixels": 13729,
+        "non_text_pixels": 0,
+        "chrome_pixels": 0,
         "total_pct": 1.7457,
-        "thin_stroke_pct": 1.5395,
-        "solid_block_pct": 0.2062,
-        "high_grad_pct": 1.7387,
-        "flat_region_pct": 0.007
+        "text_pct": 1.7457,
+        "non_text_pct": 0.0,
+        "chrome_pct": 0.0,
+        "mask_pct": 3.4237,
+        "ink_a_pct": 0.9274,
+        "ink_b_pct": 1.3098
       }
     },
     "host-staging-host": {
-      "share": 0.027385711669921875,
-      "diff_pct": 2.7386,
-      "pixels": 21537,
+      "share": 0.026990254720052082,
+      "diff_pct": 2.699,
+      "pixels": 21226,
       "box": [
         11,
         50,
@@ -246,23 +265,25 @@
       "state_match": null,
       "state_mismatch_reason": null,
       "status": "FAIL",
-      "text_breakdown": {
-        "total_pixels": 21537,
-        "thin_pixels": 18893,
-        "solid_pixels": 2644,
-        "high_grad_pixels": 21234,
-        "flat_pixels": 303,
-        "total_pct": 2.7386,
-        "thin_stroke_pct": 2.4024,
-        "solid_block_pct": 0.3362,
-        "high_grad_pct": 2.7,
-        "flat_region_pct": 0.0385
+      "text_mask": {
+        "pad": 1,
+        "total_pixels": 21226,
+        "text_pixels": 19535,
+        "non_text_pixels": 1691,
+        "chrome_pixels": 1691,
+        "total_pct": 2.699,
+        "text_pct": 2.484,
+        "non_text_pct": 0.215,
+        "chrome_pct": 0.215,
+        "mask_pct": 4.6047,
+        "ink_a_pct": 1.587,
+        "ink_b_pct": 1.7934
       }
     },
     "host-staging-ready": {
-      "share": 0.030300140380859375,
-      "diff_pct": 3.03,
-      "pixels": 23829,
+      "share": 0.02970123291015625,
+      "diff_pct": 2.9701,
+      "pixels": 23358,
       "box": [
         11,
         50,
@@ -299,17 +320,19 @@
       "state_match": null,
       "state_mismatch_reason": null,
       "status": "FAIL",
-      "text_breakdown": {
-        "total_pixels": 23829,
-        "thin_pixels": 20726,
-        "solid_pixels": 3103,
-        "high_grad_pixels": 23488,
-        "flat_pixels": 341,
-        "total_pct": 3.03,
-        "thin_stroke_pct": 2.6354,
-        "solid_block_pct": 0.3946,
-        "high_grad_pct": 2.9867,
-        "flat_region_pct": 0.0434
+      "text_mask": {
+        "pad": 1,
+        "total_pixels": 23358,
+        "text_pixels": 20025,
+        "non_text_pixels": 3333,
+        "chrome_pixels": 3380,
+        "total_pct": 2.9701,
+        "text_pct": 2.5463,
+        "non_text_pct": 0.4238,
+        "chrome_pct": 0.4298,
+        "mask_pct": 4.7418,
+        "ink_a_pct": 1.6141,
+        "ink_b_pct": 1.8298
       }
     },
     "joiner-lan-list": {
@@ -352,17 +375,19 @@
       "state_match": null,
       "state_mismatch_reason": null,
       "status": "PASS",
-      "text_breakdown": {
+      "text_mask": {
+        "pad": 1,
         "total_pixels": 10137,
-        "thin_pixels": 8283,
-        "solid_pixels": 1854,
-        "high_grad_pixels": 9824,
-        "flat_pixels": 313,
+        "text_pixels": 7912,
+        "non_text_pixels": 2225,
+        "chrome_pixels": 2241,
         "total_pct": 1.289,
-        "thin_stroke_pct": 1.0532,
-        "solid_block_pct": 0.2357,
-        "high_grad_pct": 1.2492,
-        "flat_region_pct": 0.0398
+        "text_pct": 1.0061,
+        "non_text_pct": 0.2829,
+        "chrome_pct": 0.285,
+        "mask_pct": 1.9431,
+        "ink_a_pct": 0.6407,
+        "ink_b_pct": 0.7581
       }
     },
     "joiner-lan-screen": {
@@ -405,17 +430,19 @@
       "state_match": null,
       "state_mismatch_reason": null,
       "status": "PASS",
-      "text_breakdown": {
+      "text_mask": {
+        "pad": 1,
         "total_pixels": 9054,
-        "thin_pixels": 7266,
-        "solid_pixels": 1788,
-        "high_grad_pixels": 8770,
-        "flat_pixels": 284,
+        "text_pixels": 6988,
+        "non_text_pixels": 2066,
+        "chrome_pixels": 2153,
         "total_pct": 1.1513,
-        "thin_stroke_pct": 0.9239,
-        "solid_block_pct": 0.2274,
-        "high_grad_pct": 1.1152,
-        "flat_region_pct": 0.0361
+        "text_pct": 0.8886,
+        "non_text_pct": 0.2627,
+        "chrome_pct": 0.2738,
+        "mask_pct": 1.6333,
+        "ink_a_pct": 0.5587,
+        "ink_b_pct": 0.7044
       }
     },
     "joiner-lobby-open": {
@@ -458,23 +485,25 @@
       "state_match": null,
       "state_mismatch_reason": null,
       "status": "PASS",
-      "text_breakdown": {
+      "text_mask": {
+        "pad": 1,
         "total_pixels": 13729,
-        "thin_pixels": 12107,
-        "solid_pixels": 1622,
-        "high_grad_pixels": 13674,
-        "flat_pixels": 55,
+        "text_pixels": 13431,
+        "non_text_pixels": 298,
+        "chrome_pixels": 298,
         "total_pct": 1.7457,
-        "thin_stroke_pct": 1.5395,
-        "solid_block_pct": 0.2062,
-        "high_grad_pct": 1.7387,
-        "flat_region_pct": 0.007
+        "text_pct": 1.7078,
+        "non_text_pct": 0.0379,
+        "chrome_pct": 0.0379,
+        "mask_pct": 3.3718,
+        "ink_a_pct": 0.8895,
+        "ink_b_pct": 1.3098
       }
     },
     "joiner-staging-joiner": {
-      "share": 0.02809906005859375,
-      "diff_pct": 2.8099,
-      "pixels": 22098,
+      "share": 0.02745819091796875,
+      "diff_pct": 2.7458,
+      "pixels": 21594,
       "box": [
         11,
         50,
@@ -511,17 +540,19 @@
       "state_match": null,
       "state_mismatch_reason": null,
       "status": "FAIL",
-      "text_breakdown": {
-        "total_pixels": 22098,
-        "thin_pixels": 19352,
-        "solid_pixels": 2746,
-        "high_grad_pixels": 21813,
-        "flat_pixels": 285,
-        "total_pct": 2.8099,
-        "thin_stroke_pct": 2.4607,
-        "solid_block_pct": 0.3492,
-        "high_grad_pct": 2.7737,
-        "flat_region_pct": 0.0362
+      "text_mask": {
+        "pad": 1,
+        "total_pixels": 21594,
+        "text_pixels": 19263,
+        "non_text_pixels": 2331,
+        "chrome_pixels": 2349,
+        "total_pct": 2.7458,
+        "text_pct": 2.4494,
+        "non_text_pct": 0.2964,
+        "chrome_pct": 0.2987,
+        "mask_pct": 4.5879,
+        "ink_a_pct": 1.5504,
+        "ink_b_pct": 1.7751
       }
     }
   },

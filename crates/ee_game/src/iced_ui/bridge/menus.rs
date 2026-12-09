@@ -7,8 +7,9 @@ use ee_ui::direct::{self, Cpp};
 use super::super::mailbox::{mailbox, OpenedTexts};
 #[cfg(not(test))]
 use super::super::{
-    campaign, campaign_scenario, chat_input, chat_log, custom_campaign, diplomacy, file_picker, form_id_of, game_tools,
-    main_menu, pause_menu, post_game, save_game, scenario_intro, settings, single_player, splash, won, ScreenId,
+    campaign, campaign_scenario, chat_input, chat_log, civ_builder, custom_campaign, diplomacy, file_picker,
+    form_id_of, game_tools, main_menu, pause_menu, post_game, save_game, scenario_intro, settings, single_player,
+    splash, ui_manager, won, ScreenId,
 };
 #[cfg(not(test))]
 use super::editor::{read_editor_subscreens_snapshot, read_editor_triggers_snapshot, read_scenario_editor_snapshot};
@@ -47,7 +48,8 @@ pub(crate) fn read_opened(screen: ScreenId, form: Cpp) -> OpenedTexts {
         ScreenId::ChatLog => OpenedTexts::ChatLog(chat_log::Texts::read(&mut host)),
         ScreenId::PostGame => OpenedTexts::PostGame(Box::new(post_game::Texts::read(&mut host))),
         ScreenId::CivBuilder | ScreenId::CivName | ScreenId::CivSave | ScreenId::CivLoad => {
-            let snap = read_civ_builder_snapshot(form_id_of(form));
+            let mut snap = read_civ_builder_snapshot(form_id_of(form));
+            read_civ_builder_scroll_offsets(&mut snap);
             OpenedTexts::CivBuilder(Box::new(snap))
         }
         ScreenId::Hud => {
@@ -147,7 +149,8 @@ pub(crate) fn poll_screen(screen: ScreenId, form: Cpp) {
             }
         });
     } else if screen.is_civ_builder() {
-        let snap = read_civ_builder_snapshot(form_id_of(form));
+        let mut snap = read_civ_builder_snapshot(form_id_of(form));
+        read_civ_builder_scroll_offsets(&mut snap);
         mailbox(|m| {
             if m.last_civ_builder.as_ref() != Some(&snap) {
                 m.last_civ_builder = Some(snap.clone());
@@ -329,7 +332,7 @@ fn read_splash_snapshot(form: Cpp) -> splash::Snapshot {
 #[cfg(not(test))]
 fn read_form_backdrop(form: Cpp) -> Option<super::super::theme::MapBackdrop> {
     const BACKDROP_ID: u32 = 0xffff_fffe;
-    let bg = direct::form_call(form, ee_ui::formobj::EeUiFormCall::BackgroundById, BACKDROP_ID as isize, 0) as Cpp;
+    let bg = direct::form_background_by_id(form, BACKDROP_ID);
     if bg.is_null() {
         return None;
     }
@@ -340,6 +343,40 @@ fn read_form_backdrop(form: Cpp) -> Option<super::super::theme::MapBackdrop> {
         r.mPicture.as_ref()?.downcast_ref::<super::super::theme::MapBackdrop>().cloned()
     })
     .flatten()
+}
+
+/// Reads the live toolkit list scrollbar offsets (`EeUiListCall::DisplayLine` -> `Op::BarValue`)
+/// into `snap.scroll` so iced starts and stays synced with the toolkit's scrollbars.
+#[cfg(not(test))]
+fn read_civ_builder_scroll_offsets(snap: &mut civ_builder::Snapshot) {
+    let mgr = ui_manager();
+    if mgr.is_null() {
+        return;
+    }
+    let read_one = |list: civ_builder::ScrollList| -> usize {
+        let (form_id, control_id) = list.toolkit_target();
+        let form = direct::form_by_id(mgr, form_id);
+        if form.is_null() {
+            return 0;
+        }
+        let ctl = direct::form_control_by_id(form, control_id);
+        if ctl.is_null() {
+            return 0;
+        }
+        direct::list_call(ctl, ee_ui::listobj::EeUiListCall::DisplayLine, 0, 0).unwrap_or(0).max(0) as usize
+    };
+    snap.scroll.available = read_one(civ_builder::ScrollList::Available);
+    snap.scroll.purchased = read_one(civ_builder::ScrollList::Purchased);
+    snap.scroll.save_files = if matches!(snap.dialog, civ_builder::DialogSnapshot::Save { .. }) {
+        read_one(civ_builder::ScrollList::SaveFiles)
+    } else {
+        0
+    };
+    snap.scroll.load_files = if matches!(snap.dialog, civ_builder::DialogSnapshot::Load { .. }) {
+        read_one(civ_builder::ScrollList::LoadFiles)
+    } else {
+        0
+    };
 }
 
 /// Reads the live WON Internet snapshot directly from `ee_won_lobby` logic state.

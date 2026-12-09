@@ -26,8 +26,91 @@ struct FakeTriggersHost {
 }
 
 impl FakeTriggersHost {
-    fn sample() -> Self {
+    /// Populates the string table entries read by [`Snapshot::read`] (matching `ee_base::string_ids`).
+    fn with_strings() -> Self {
         let mut h = Self::default();
+        for (id, text) in [
+            (8538, "Hide UI"),
+            (20523, "Player"),
+            (20569, "Set Int Value 1"),
+            (29300, "Player-Attribute"),
+            (29301, "Player-Technology"),
+            (29302, "Trigger- Attribute"),
+            (29303, "Player-Diplomacy"),
+            (29304, "Game-Attribute"),
+            (29305, "Chat Message Contains"),
+            (29321, "Object"),
+            (29322, "Player"),
+            (29323, "Trigger"),
+            (29324, "Media"),
+            (29325, "Game"),
+            (29326, "AI"),
+            (30299, "Trigger"),
+            (30300, "Condition"),
+            (30301, "Effect"),
+            (30302, "Object"),
+            (30303, "Area"),
+            (30304, "New"),
+            (30305, "Duplicate"),
+            (30306, "Delete"),
+            (30307, "Name"),
+            (30308, "Select On Map"),
+            (30309, "Object Specification"),
+            (30310, "Owner"),
+            (30313, "Min"),
+            (30314, "Max"),
+            (30321, "Object Details"),
+            (30323, "Select Area Type"),
+            (30325, "Center Camera On Area"),
+            (30326, "No Area Selected"),
+            (30328, "The Trigger"),
+            (30329, "Is On"),
+            (30330, "Has Fired"),
+            (30332, "Attribute"),
+            (30335, "Amount"),
+            (30337, "Use Amount"),
+            (30338, "Type Of Condition"),
+            (30341, "Technology"),
+            (30343, "Diplomacy Towards"),
+            (30346, "Difficulty Level at"),
+            (30347, "Elapsed Time is"),
+            (30352, "Type Of Effect"),
+            (30361, "Use Percent"),
+            (30365, "Diplomacy"),
+            (30368, "Message"),
+            (30369, "Duration In Seconds"),
+            (30371, "Clear"),
+            (30376, "Description"),
+            (30379, "seconds"),
+            (30382, "Use Area"),
+            (30384, "State"),
+            (30386, "If"),
+            (30387, "Then"),
+            (30388, "not"),
+            (30390, "And"),
+            (30391, "Or"),
+            (30392, "Trigger Statement"),
+            (30393, "Trigger Is On"),
+            (30394, "Conditions True For"),
+            (30395, "Looping"),
+            (30397, "End"),
+            (30398, "Del"),
+            (30399, "Hour is at least"),
+            (30406, "Game Chat"),
+            (30460, "AI Toggle"),
+            (30700, "Select Rectangular Area"),
+            (30702, "Select Town Tile"),
+            (31231, "Active Ambient Weather"),
+            (31700, "Game Speed"),
+            (31701, "Include in Cinematic"),
+        ] {
+            h.strings.insert(id, text.into());
+        }
+        h
+    }
+
+    fn sample() -> Self {
+        let mut h = Self::with_strings();
         h.lists.insert(CTL_ENTRY_LIST, vec!["Intro Victory".into(), "Spawn Raiders".into(), "Camera Pan".into()]);
         h.selections.insert(CTL_ENTRY_LIST, 0);
         h.labels.insert(CTL_NAME_EDIT, "Intro Victory".into());
@@ -148,7 +231,7 @@ fn snapshot_reads_host_and_detects_active_sub_screen() {
         (CTL_OBJECT_UNITS_RADIO, TriggerSubScreen::Objects),
         (CTL_AREA_MODE_COMBO, TriggerSubScreen::Areas),
     ] {
-        let mut h = FakeTriggersHost::default();
+        let mut h = FakeTriggersHost::with_strings();
         h.visible.insert(ctl);
         let s = Snapshot::read(&mut h);
         assert_eq!(s.active_sub, expected);
@@ -163,7 +246,7 @@ fn snapshot_reads_host_and_detects_active_sub_screen() {
     }
 
     // Hide-UI checkbox reflects live visible + unchecked state
-    let mut hidden_host = FakeTriggersHost::default();
+    let mut hidden_host = FakeTriggersHost::with_strings();
     hidden_host.visible.insert(CTL_HIDE_UI_CHECKBOX);
     assert!(Snapshot::read(&mut hidden_host).ui_hidden);
     hidden_host.checked.insert(CTL_HIDE_UI_CHECKBOX);
@@ -171,9 +254,17 @@ fn snapshot_reads_host_and_detects_active_sub_screen() {
 }
 
 #[test]
+#[should_panic(expected = "missing string table entry")]
+fn missing_string_table_entry_panics_in_tests() {
+    let mut empty = FakeTriggersHost::default();
+    let _ = Snapshot::read(&mut empty);
+}
+
+#[test]
 fn snapshot_reads_live_area_coords_hour_slider_status_and_string_table_labels() {
     // 1. Live area rectangle coords (no hardcoded 0s)
-    let mut h = FakeTriggersHost { area_state: ([12.0, 24.0, 96.0, 128.0], [0.0, 0.0], 1 | 2), ..Default::default() };
+    let mut h = FakeTriggersHost::with_strings();
+    h.area_state = ([12.0, 24.0, 96.0, 128.0], [0.0, 0.0], 1 | 2);
     h.labels.insert(CTL_LOAD_TEXT, "Scenario Ready".into());
     let snap = Snapshot::read(&mut h);
     assert_eq!(snap.status_text, "Scenario Ready");
@@ -192,7 +283,8 @@ fn snapshot_reads_live_area_coords_hour_slider_status_and_string_table_labels() 
     assert_eq!(snap_pt.area_props[1].value, PropertyValue::Number { value: 84, min: 0, max: 400, step: 2 });
 
     // No area selected -> empty area_props and live status from no-area label
-    let mut no_area = FakeTriggersHost { active_sub: Some(4), ..Default::default() };
+    let mut no_area = FakeTriggersHost::with_strings();
+    no_area.active_sub = Some(4);
     no_area.visible.insert(CTL_AREA_NO_SELECTION_LABEL);
     no_area.labels.insert(CTL_AREA_NO_SELECTION_LABEL, "No Area Selected".into());
     let snap_empty = Snapshot::read(&mut no_area);
@@ -200,7 +292,7 @@ fn snapshot_reads_live_area_coords_hour_slider_status_and_string_table_labels() 
     assert_eq!(snap_empty.status_text, "No Area Selected");
 
     // 2. GameAttribute condition reads live hour slider + min/max edits + string table labels
-    let mut g = FakeTriggersHost::default();
+    let mut g = FakeTriggersHost::with_strings();
     g.visible.insert(CTL_CONDITION_TYPE_COMBO);
     g.selections.insert(CTL_CONDITION_TYPE_COMBO, 4); // GameAttribute
     g.checked.insert(CTL_CONDITION_CHECK_2);
@@ -353,9 +445,9 @@ fn update_dispatches_trigger_statement_and_toolbar_events() {
 
     // Back to editor & Hide UI toggle
     assert_eq!(screen.update(Message::BackToEditor), vec![Action::TriggerControl(CTL_TAB_BASE)]);
-    assert!(screen.update(Message::ToggleHideUi).is_empty());
+    assert_eq!(screen.update(Message::ToggleHideUi), vec![Action::TriggerControl(CTL_HIDE_UI_CHECKBOX)]);
     assert!(screen.snapshot().ui_hidden);
-    assert!(screen.update(Message::ToggleHideUi).is_empty());
+    assert_eq!(screen.update(Message::ToggleHideUi), vec![Action::TriggerControl(CTL_HIDE_UI_CHECKBOX)]);
     assert!(!screen.snapshot().ui_hidden);
 }
 
@@ -455,7 +547,7 @@ fn update_dispatches_condition_effect_object_and_area_events() {
 
 #[test]
 fn upper_3d_viewport_is_transparent_in_hit_rects() {
-    let mut empty = FakeTriggersHost::default();
+    let mut empty = FakeTriggersHost::with_strings();
     let mut screen = EditorTriggersScreen::new(synthetic_assets(), Snapshot::read(&mut empty));
 
     for size in [SIZE, Size::new(1920.0, 1080.0)] {
@@ -473,8 +565,14 @@ fn upper_3d_viewport_is_transparent_in_hit_rects() {
     screen.update(Message::ToggleHideUi);
     let hidden = screen.hit_rects(SIZE);
     assert_eq!(hidden.len(), 1);
-    assert!(is_point_over_triggers_ui(Point::new(SIZE.width * 0.95, SIZE.height * 0.02), &hidden));
+    assert!(is_point_over_triggers_ui(Point::new(859.0, 728.0), &hidden));
+    assert!(!is_point_over_triggers_ui(Point::new(SIZE.width * 0.95, SIZE.height * 0.02), &hidden));
     assert!(!is_point_over_triggers_ui(Point::new(SIZE.width * 0.5, SIZE.height * 0.70), &hidden));
+    let mut renderer = Cpu::new(Font::with_name("Fira Sans"), Pixels(16.0));
+    let probed = ee_iced::probe::probe(screen.view::<Cpu>(SIZE), SIZE, &mut renderer);
+    assert_eq!(probed.len(), 1);
+    assert_eq!(probed[0].key, "et_chk_hide_ui");
+    assert_eq!(probed[0].label, "Hide UI");
 }
 
 // =====================================================================================================================
@@ -523,11 +621,18 @@ fn simulator_clicks_tabs_toolbar_and_probes_all_sub_screens() {
         assert!(msgs.contains(&Message::EntryToolbar(EntryToolbarOp::New)), "got {msgs:?}");
     }
 
-    // Switch to Conditions and click Chat Message type
+    // Switch to Conditions, open the Condition Type combo box, and click Chat Message Contains
     screen.update(Message::SelectSubScreen(TriggerSubScreen::Conditions));
     {
         let mut ui = Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
-        let _ = ui.click("Chat Message").expect("Chat Message button");
+        let _ = ui.click("Player-Attribute").expect("Condition Type combo box");
+        let msgs: Vec<Message> = ui.into_messages().collect();
+        assert!(msgs.contains(&Message::ToggleCombo(CTL_CONDITION_TYPE_COMBO)), "got {msgs:?}");
+    }
+    screen.update(Message::ToggleCombo(CTL_CONDITION_TYPE_COMBO));
+    {
+        let mut ui = Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+        let _ = ui.click("Chat Message Contains").expect("Chat Message Contains option");
         let msgs: Vec<Message> = ui.into_messages().collect();
         assert!(msgs.contains(&Message::SelectConditionType(ConditionType::ChatMessage)), "got {msgs:?}");
     }
@@ -539,11 +644,11 @@ fn simulator_clicks_tabs_toolbar_and_probes_all_sub_screens() {
     assert!(eff_keys.contains(&"et_action_palette"));
     assert!(eff_keys.contains(&"et_effect_props"));
 
-    // Switch to Areas and click Center Camera
+    // Switch to Areas and click Center Camera On Area
     screen.update(Message::SelectSubScreen(TriggerSubScreen::Areas));
     {
         let mut ui = Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
-        let _ = ui.click("Center Camera").expect("Center Camera button");
+        let _ = ui.click("Center Camera On Area").expect("Center Camera On Area button");
         let msgs: Vec<Message> = ui.into_messages().collect();
         assert!(msgs.contains(&Message::CenterCameraOnArea), "got {msgs:?}");
     }
@@ -608,4 +713,77 @@ fn layout_fits_viewport_at_800x600_and_1920x1080() {
             );
         }
     }
+}
+
+#[test]
+fn hide_ui_checkbox_dispatches_roundtrips_and_matches_toolkit_checked_state() {
+    use iced_core::renderer::Headless;
+    theme::load_test_fonts();
+    let render_rgba = |s: &EditorTriggersScreen| -> Vec<u8> {
+        let mut r = Cpu::new(Font::with_name("Fira Sans"), Pixels(16.0));
+        let mut elem = s.view::<Cpu>(SIZE);
+        let mut tree = iced_core::widget::Tree::new(&elem);
+        let node = elem.as_widget_mut().layout(&mut tree, &r, &iced_core::layout::Limits::new(Size::ZERO, SIZE));
+        let viewport = Rectangle::with_size(SIZE);
+        elem.as_widget().draw(
+            &tree,
+            &mut r,
+            &Theme::Dark,
+            &iced_core::renderer::Style { text_color: Color::WHITE },
+            iced_core::Layout::new(&node),
+            iced_core::mouse::Cursor::Unavailable,
+            &viewport,
+        );
+        r.screenshot(iced_core::Size::new(SIZE.width as u32, SIZE.height as u32), 1.0, Color::BLACK)
+    };
+
+    let mut host = FakeTriggersHost::sample();
+    let mut assets = synthetic_assets();
+    assets.chrome.controls.checkbox.checked = iced_core::image::Handle::from_rgba(2, 2, [0, 220, 0, 255].repeat(4));
+    assets.chrome.controls.checkbox.unchecked = iced_core::image::Handle::from_rgba(2, 2, [220, 0, 0, 255].repeat(4));
+
+    let mut screen = EditorTriggersScreen::new(assets, Snapshot::read(&mut host));
+    assert!(!screen.snapshot().ui_hidden);
+
+    // 1. Visible mode: checked (green) sprite at (849, 718, 20x20), clicking emits ToggleHideUi.
+    let mut renderer = Cpu::new(Font::with_name("Fira Sans"), Pixels(16.0));
+    let probed_vis = ee_iced::probe::probe(screen.view::<Cpu>(SIZE), SIZE, &mut renderer);
+    let chk_vis = probed_vis.iter().find(|p| p.key == "et_chk_hide_ui").expect("visible mode draws et_chk_hide_ui");
+    assert!((chk_vis.bounds.x - 849.0).abs() < 1.0 && (chk_vis.bounds.y - 718.0).abs() < 1.0);
+    assert!((chk_vis.bounds.width - 20.0).abs() < 1.0 && (chk_vis.bounds.height - 20.0).abs() < 1.0);
+
+    let px_vis = render_rgba(&screen);
+    let idx = (728 * 1024 + 859) * 4;
+    assert!(px_vis[idx + 1] > 180 && px_vis[idx] < 50, "visible Hide UI should render checked (green) sprite");
+
+    let mut ui_vis: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    ui_vis.point_at(chk_vis.bounds.center());
+    ui_vis.simulate(ee_iced::events::click_at(chk_vis.bounds.center()));
+    assert_eq!(ui_vis.into_messages().collect::<Vec<_>>(), vec![Message::ToggleHideUi]);
+
+    // 2. ToggleHideUi emits Action::TriggerControl(CTL_HIDE_UI_CHECKBOX); host unchecks & refresh_snapshot keeps ui_hidden=true.
+    assert_eq!(screen.update(Message::ToggleHideUi), vec![Action::TriggerControl(CTL_HIDE_UI_CHECKBOX)]);
+    assert!(screen.snapshot().ui_hidden);
+    host.checked.remove(&CTL_HIDE_UI_CHECKBOX);
+    screen.refresh_snapshot(Snapshot::read(&mut host));
+    assert!(screen.snapshot().ui_hidden, "refresh_snapshot must keep ui_hidden=true once host unchecks box");
+
+    // 3. Hidden mode: unchecked (red) sprite at (849, 718, 20x20), clicking emits ToggleHideUi.
+    let probed_hid = ee_iced::probe::probe(screen.view::<Cpu>(SIZE), SIZE, &mut renderer);
+    assert_eq!(probed_hid.len(), 1);
+    assert_eq!(probed_hid[0].key, "et_chk_hide_ui");
+    let px_hid = render_rgba(&screen);
+    assert!(px_hid[idx] > 180 && px_hid[idx + 1] < 50, "hidden Hide UI should render unchecked (red) sprite");
+
+    let mut ui_hid: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    ui_hid.point_at(probed_hid[0].bounds.center());
+    ui_hid.simulate(ee_iced::events::click_at(probed_hid[0].bounds.center()));
+    assert_eq!(ui_hid.into_messages().collect::<Vec<_>>(), vec![Message::ToggleHideUi]);
+
+    assert_eq!(screen.update(Message::ToggleHideUi), vec![Action::TriggerControl(CTL_HIDE_UI_CHECKBOX)]);
+    host.checked.insert(CTL_HIDE_UI_CHECKBOX);
+    screen.refresh_snapshot(Snapshot::read(&mut host));
+    assert!(!screen.snapshot().ui_hidden);
 }

@@ -196,6 +196,7 @@ pub struct TreeView<'a, M> {
     selected: Option<u32>,
     on_select: Box<dyn Fn(u32) -> M + 'a>,
     on_toggle: Box<dyn Fn(u32) -> M + 'a>,
+    empty_label: String,
     width: Length,
     height: Length,
 }
@@ -216,9 +217,15 @@ impl<'a, M: Clone + 'a> TreeView<'a, M> {
             selected,
             on_select: Box::new(on_select),
             on_toggle: Box::new(on_toggle),
+            empty_label: String::new(),
             width: Length::Fill,
             height: Length::Fill,
         }
+    }
+
+    pub fn empty_label(mut self, label: impl Into<String>) -> Self {
+        self.empty_label = label.into();
+        self
     }
 
     pub fn width(mut self, width: impl Into<Length>) -> Self {
@@ -241,13 +248,18 @@ impl<'a, M: Clone + 'a> TreeView<'a, M> {
 
         let mut rows: Vec<Element<'a, M, R>> = Vec::with_capacity(flat.len().max(1));
         if flat.is_empty() {
-            rows.push(
-                container(
-                    text("(empty)").font(self.skin.font).size(self.skin.text_size).color(self.skin.muted_text_color),
-                )
-                .padding([4.0, 8.0])
-                .into(),
-            );
+            if !self.empty_label.is_empty() {
+                rows.push(
+                    container(
+                        text(self.empty_label)
+                            .font(self.skin.font)
+                            .size(self.skin.text_size)
+                            .color(self.skin.muted_text_color),
+                    )
+                    .padding([4.0, 8.0])
+                    .into(),
+                );
+            }
         } else {
             for (idx, item) in flat.into_iter().enumerate() {
                 let is_selected = self.selected == Some(item.id);
@@ -372,6 +384,7 @@ pub struct PropertyGrid<'a, M> {
     rows: &'a [PropertyRow],
     on_change: Box<dyn Fn(PropertyChange) -> M + 'a>,
     label_fraction: f32,
+    empty_label: String,
     width: Length,
     height: Length,
 }
@@ -389,9 +402,15 @@ impl<'a, M: Clone + 'a> PropertyGrid<'a, M> {
             rows,
             on_change: Box::new(on_change),
             label_fraction: 0.44,
+            empty_label: String::new(),
             width: Length::Fill,
             height: Length::Fill,
         }
+    }
+
+    pub fn empty_label(mut self, label: impl Into<String>) -> Self {
+        self.empty_label = label.into();
+        self
     }
 
     pub fn label_fraction(mut self, fraction: f32) -> Self {
@@ -418,16 +437,18 @@ impl<'a, M: Clone + 'a> PropertyGrid<'a, M> {
 
         let mut items: Vec<Element<'a, M, R>> = Vec::with_capacity(self.rows.len().max(1));
         if self.rows.is_empty() {
-            items.push(
-                container(
-                    text("(no properties)")
-                        .font(self.skin.font)
-                        .size(self.skin.text_size)
-                        .color(self.skin.muted_text_color),
-                )
-                .padding([4.0, 8.0])
-                .into(),
-            );
+            if !self.empty_label.is_empty() {
+                items.push(
+                    container(
+                        text(self.empty_label)
+                            .font(self.skin.font)
+                            .size(self.skin.text_size)
+                            .color(self.skin.muted_text_color),
+                    )
+                    .padding([4.0, 8.0])
+                    .into(),
+                );
+            }
         } else {
             for (idx, prop) in self.rows.iter().enumerate() {
                 let row_id = prop.id;
@@ -668,6 +689,9 @@ pub struct PaletteList<'a, M> {
     on_select: Box<dyn Fn(u32) -> M + 'a>,
     on_category: Box<dyn Fn(Option<String>) -> M + 'a>,
     on_filter: Box<dyn Fn(String) -> M + 'a>,
+    all_label: String,
+    filter_placeholder: String,
+    empty_label: String,
     width: Length,
     height: Length,
 }
@@ -695,9 +719,27 @@ impl<'a, M: Clone + 'a> PaletteList<'a, M> {
             on_select: Box::new(on_select),
             on_category: Box::new(on_category),
             on_filter: Box::new(on_filter),
+            all_label: String::new(),
+            filter_placeholder: String::new(),
+            empty_label: String::new(),
             width: Length::Fill,
             height: Length::Fill,
         }
+    }
+
+    pub fn all_label(mut self, label: impl Into<String>) -> Self {
+        self.all_label = label.into();
+        self
+    }
+
+    pub fn filter_placeholder(mut self, placeholder: impl Into<String>) -> Self {
+        self.filter_placeholder = placeholder.into();
+        self
+    }
+
+    pub fn empty_label(mut self, label: impl Into<String>) -> Self {
+        self.empty_label = label.into();
+        self
     }
 
     pub fn width(mut self, width: impl Into<Length>) -> Self {
@@ -727,7 +769,7 @@ impl<'a, M: Clone + 'a> PaletteList<'a, M> {
         let muted = self.skin.muted_text_color;
         let sel = self.skin.selected_background;
         let on_filter = self.on_filter;
-        let search = text_input("Filter...", self.filter_query)
+        let search = text_input(&self.filter_placeholder, self.filter_query)
             .font(self.skin.font)
             .size(self.skin.text_size)
             .padding([3.0, 6.0])
@@ -748,16 +790,18 @@ impl<'a, M: Clone + 'a> PaletteList<'a, M> {
                 }
             });
 
-        // Category strip ("All" + discovered categories)
+        // Category strip (optional caller-supplied "All" label + discovered categories)
         let mut cat_btns: Vec<Element<'a, M, R>> = Vec::with_capacity(categories.len() + 1);
         let all_active = self.active_category.is_none();
-        cat_btns.push(
-            button(text("All").font(self.skin.font).size((self.skin.text_size - 1.0).max(10.0)))
-                .padding([2.0, 6.0])
-                .style(flat_btn_style(&self.skin, all_active))
-                .on_press((self.on_category)(None))
-                .into(),
-        );
+        if !self.all_label.is_empty() {
+            cat_btns.push(
+                button(text(self.all_label).font(self.skin.font).size((self.skin.text_size - 1.0).max(10.0)))
+                    .padding([2.0, 6.0])
+                    .style(flat_btn_style(&self.skin, all_active))
+                    .on_press((self.on_category)(None))
+                    .into(),
+            );
+        }
         for cat in &categories {
             let active = self.active_category.is_some_and(|c| c.eq_ignore_ascii_case(cat));
             cat_btns.push(
@@ -773,16 +817,18 @@ impl<'a, M: Clone + 'a> PaletteList<'a, M> {
         // Filtered item list
         let mut list_rows: Vec<Element<'a, M, R>> = Vec::with_capacity(filtered.len().max(1));
         if filtered.is_empty() {
-            list_rows.push(
-                container(
-                    text("(no matching items)")
-                        .font(self.skin.font)
-                        .size(self.skin.text_size)
-                        .color(self.skin.muted_text_color),
-                )
-                .padding([4.0, 8.0])
-                .into(),
-            );
+            if !self.empty_label.is_empty() {
+                list_rows.push(
+                    container(
+                        text(self.empty_label)
+                            .font(self.skin.font)
+                            .size(self.skin.text_size)
+                            .color(self.skin.muted_text_color),
+                    )
+                    .padding([4.0, 8.0])
+                    .into(),
+                );
+            }
         } else {
             for (idx, item) in filtered.into_iter().enumerate() {
                 let is_selected = self.selected == Some(item.id);

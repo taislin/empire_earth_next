@@ -803,6 +803,30 @@ pub(crate) fn ee_won_rootscreen_made_call(screen: *mut c_void, call: EeWonRootSc
     }
 }
 
+/// The active tab id of a game root screen's `TabCtrl` (`None` when not a root screen or no `TabCtrl`).
+pub(crate) fn cur_tab_id(screen: isize) -> Option<i32> {
+    let root = ee_won_gui::compmade::sub_of_arc::<GameRoot>(screen)?;
+    let id =
+        tab(&root, ee_won_gui::tabobj::EeWonTabCall::GetField, ee_won_gui::tabobj::EeWonTabField::CurTabId as isize, 0);
+    Some(id as i32)
+}
+
+/// Switches a game root screen's `TabCtrl` to `tab_id` (`send_event = true`).
+pub(crate) fn set_cur_tab(screen: isize, tab_id: i32) -> bool {
+    let Some(root) = ee_won_gui::compmade::sub_of_arc::<GameRoot>(screen) else {
+        return false;
+    };
+    tab(&root, ee_won_gui::tabobj::EeWonTabCall::SetCurTab, tab_id as isize, 1);
+    true
+}
+
+/// The `HelpTab` (`GameBrowserCtrl`) component of a game root screen (`None` if unset).
+pub(crate) fn help_tab_component(screen: isize) -> Option<isize> {
+    let root = ee_won_gui::compmade::sub_of_arc::<GameRoot>(screen)?;
+    let c = root.help_tab.get();
+    (c != 0).then_some(c)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

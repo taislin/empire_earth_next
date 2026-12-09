@@ -212,14 +212,80 @@ fn a_screen_set_holds_each_screen_once_and_the_civ_builder_as_one() {
     assert_eq!(bits.len(), 29);
 }
 
+fn font_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(())).lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[test]
 fn the_tests_text_uses_only_the_built_in_faces() {
+    use iced_core::{font::Weight, Font};
+
+    let _guard = font_test_lock();
     theme::load_test_fonts();
     let faces = ee_iced::font_faces();
     assert!(faces.iter().all(|(_, from_bytes)| *from_bytes), "no face from the machine: {faces:?}");
     for family in ["Liberation Sans", "Liberation Serif"] {
         assert!(faces.iter().any(|(f, _)| f == family), "{family} is built in (theme::sans / theme::serif)");
     }
+
+    // Font::DEFAULT and every theme font helper must resolve cleanly to a loaded built-in face.
+    assert_eq!(ee_iced::check_builtin_font(Font::DEFAULT).as_deref(), Ok("Liberation Sans"));
+    assert_eq!(ee_iced::check_builtin_font(theme::sans(Weight::Normal)).as_deref(), Ok("Liberation Sans"));
+    assert_eq!(ee_iced::check_builtin_font(theme::sans(Weight::Bold)).as_deref(), Ok("Liberation Sans"));
+    assert_eq!(ee_iced::check_builtin_font(theme::serif(Weight::Normal)).as_deref(), Ok("Liberation Serif"));
+    assert_eq!(ee_iced::check_builtin_font(theme::serif(Weight::Bold)).as_deref(), Ok("Liberation Serif"));
+
+    // Unknown / host-only font families must fail the check rather than silently falling back.
+    for unknown in ["NoSuchFontFamily", "Arial", "Segoe UI", "Tahoma", "Times New Roman"] {
+        assert!(
+            ee_iced::check_builtin_font(Font::with_name(unknown)).is_err(),
+            "unknown family {unknown:?} must fail check_builtin_font"
+        );
+    }
+}
+
+#[test]
+fn runtime_font_init_forgets_system_fonts_unconditionally() {
+    use iced_core::{font::Weight, Font};
+
+    let _guard = font_test_lock();
+    let host_fonts = theme::load_runtime_fonts_for_locale(None);
+    assert!(host_fonts.is_empty(), "non-CJK runtime init must load zero host fallback faces");
+    let faces = ee_iced::font_faces_excluding(&host_fonts);
+    assert!(faces.iter().all(|(_, from_bytes)| *from_bytes), "runtime init must not keep host fonts: {faces:?}");
+    assert_eq!(ee_iced::check_builtin_font(Font::DEFAULT).as_deref(), Ok("Liberation Sans"));
+    assert_eq!(ee_iced::check_builtin_font(theme::sans(Weight::Normal)).as_deref(), Ok("Liberation Sans"));
+    assert_eq!(ee_iced::check_builtin_font(theme::serif(Weight::Normal)).as_deref(), Ok("Liberation Serif"));
+    assert!(ee_iced::check_builtin_font(Font::with_name("UnknownHostFont")).is_err());
+}
+
+#[test]
+fn cjk_host_fallback_fonts_are_explicitly_recorded_and_distinguishable_from_builtins() {
+    let _guard = font_test_lock();
+    assert!(theme::load_runtime_fonts_for_locale(None).is_empty());
+
+    let tmp_dir = std::env::temp_dir().join(format!("ee_cjk_host_font_test_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let font_path = tmp_dir.join("host_cjk_sample.ttf");
+    std::fs::write(&font_path, ee_base::plat_ui::font::builtin_sans()[0]).expect("write temp font");
+
+    let cfg = theme::ThemeConfig { cjk_fallback_fonts: vec!["host_cjk_sample.ttf".to_string()], ..Default::default() };
+    let tracked = theme::load_cjk_fallback_fonts(&tmp_dir, &cfg, Some(theme::CjkLocale::SimplifiedChinese), 1);
+    assert_eq!(tracked.len(), 1);
+    assert!(tracked[0].path.ends_with("host_cjk_sample.ttf"), "unexpected path: {:?}", tracked[0].path);
+    assert!(!tracked[0].families.is_empty());
+    assert!(tracked[0].face_count() >= 1);
+    assert!(
+        ee_iced::font_faces_excluding(&tracked).iter().any(|(_, is_builtin)| !is_builtin),
+        "host fallback face must be distinguished from built-in faces"
+    );
+
+    // Restore clean non-CJK built-in state for any subsequent tests and remove temp file.
+    ee_iced::forget_host_fallback_fonts(&tracked);
+    assert!(ee_iced::font_faces_excluding(&tracked).iter().all(|(_, is_builtin)| *is_builtin));
+    let _ = std::fs::remove_file(&font_path);
+    let _ = std::fs::remove_dir(&tmp_dir);
 }
 
 #[test]
@@ -360,4 +426,1286 @@ fn first_keystroke_after_clicking_text_input_does_not_fire_game_hotkey() {
     update_focus_on_mouse(&click, Point::new(10.0, 10.0), &input_bounds, &mut text_focused);
     assert!(!text_focused);
     assert!(!key_route(true, text_focused, &hotkey_a).consume);
+}
+
+#[test]
+fn probed_editor_state_reports_rendered_tab_and_trigger_sub_independently_of_toolkit() {
+    use ee_iced::probe::probe;
+    use iced_core::{Pixels, Size};
+
+    struct StubEditorHost;
+    impl scenario_editor::ScenarioEditorHost for StubEditorHost {
+        fn string(&mut self, id: u32) -> String {
+            format!("s{id}")
+        }
+        fn label_text(&mut self, _control: u32) -> String {
+            String::new()
+        }
+        fn list_lines(&mut self, _control: u32) -> Vec<String> {
+            Vec::new()
+        }
+        fn active_tab_index(&mut self) -> usize {
+            0
+        }
+        fn ui_hidden(&mut self) -> bool {
+            false
+        }
+    }
+    impl editor_subscreens::EditorSubscreensHost for StubEditorHost {
+        fn string(&mut self, id: u32) -> String {
+            format!("s{id}")
+        }
+        fn label_text(&mut self, _control: u32) -> String {
+            String::new()
+        }
+        fn list_lines(&mut self, _control: u32) -> Vec<String> {
+            Vec::new()
+        }
+        fn active_tab_index(&mut self) -> usize {
+            5
+        }
+    }
+    impl editor_triggers::EditorTriggersHost for StubEditorHost {
+        fn string(&mut self, id: u32) -> String {
+            format!("s{id}")
+        }
+        fn label_text(&mut self, _control: u32) -> String {
+            String::new()
+        }
+        fn list_lines(&mut self, _control: u32) -> Vec<String> {
+            Vec::new()
+        }
+        fn list_selection(&mut self, _control: u32) -> Option<usize> {
+            None
+        }
+        fn is_visible(&mut self, _control: u32) -> bool {
+            false
+        }
+        fn is_checked(&mut self, _control: u32) -> bool {
+            false
+        }
+    }
+
+    let solid = |w: u32, h: u32| ee_iced::Rgba { width: w, height: h, pixels: vec![128; (w * h * 4) as usize] };
+    let chrome = scenario_editor::EditorChromeAssets::from_textures(&solid(16, 16), &solid(256, 256), &solid(256, 256));
+    let size = Size::new(1024.0, 768.0);
+    let mut renderer = iced_tiny_skia::Renderer::new(theme::sans(iced_core::font::Weight::Normal), Pixels(14.0));
+    let mut host = StubEditorHost;
+
+    // ScenarioEditor Map (tab 0) and Terrain (tab 2) — probed directly from rendered widget tree.
+    let mut se_snap = scenario_editor::Snapshot::read(&mut host);
+    se_snap.active_tab = scenario_editor::EditorTab::Map;
+    let se_map =
+        scenario_editor::ScenarioEditorScreen::new(scenario_editor::Assets { chrome: chrome.clone() }, se_snap.clone());
+    let probed_map = probe(se_map.view::<iced_tiny_skia::Renderer>(size), size, &mut renderer);
+    assert_eq!(probed_editor_state(&probed_map), Some((0, -1)));
+
+    se_snap.active_tab = scenario_editor::EditorTab::Terrain;
+    let se_terrain =
+        scenario_editor::ScenarioEditorScreen::new(scenario_editor::Assets { chrome: chrome.clone() }, se_snap);
+    let probed_terrain = probe(se_terrain.view::<iced_tiny_skia::Renderer>(size), size, &mut renderer);
+    assert_eq!(probed_editor_state(&probed_terrain), Some((2, -1)));
+
+    // EditorSubscreens Players (tab 5).
+    let mut esub_snap = editor_subscreens::Snapshot::read(&mut host);
+    esub_snap.active_subscreen = editor_subscreens::SubscreenKind::Players;
+    let esub = editor_subscreens::EditorSubscreensScreen::new(
+        editor_subscreens::Assets { full_bg: chrome.panel_bg.clone(), chrome: chrome.clone() },
+        esub_snap,
+    );
+    let probed_players = probe(esub.view::<iced_tiny_skia::Renderer>(size), size, &mut renderer);
+    assert_eq!(probed_editor_state(&probed_players), Some((5, -1)));
+
+    // EditorTriggers: empty Triggers (4, 0), Conditions with entry (4, 1), Effects (4, 2), Objects (4, 3), Areas (4, 4).
+    let mut et_snap = editor_triggers::Snapshot::read(&mut host);
+    et_snap.active_sub = editor_triggers::TriggerSubScreen::Triggers;
+    et_snap.has_live_entries = false;
+    et_snap.selected_entry = None;
+    let et_trig =
+        editor_triggers::EditorTriggersScreen::new(editor_triggers::Assets { chrome: chrome.clone() }, et_snap.clone());
+    let probed_et_trig = probe(et_trig.view::<iced_tiny_skia::Renderer>(size), size, &mut renderer);
+    assert_eq!(probed_editor_state(&probed_et_trig), Some((4, 0)));
+
+    et_snap.has_live_entries = true;
+    et_snap.selected_entry = Some(1);
+    for (sub, expected_sub) in [
+        (editor_triggers::TriggerSubScreen::Conditions, 1),
+        (editor_triggers::TriggerSubScreen::Effects, 2),
+        (editor_triggers::TriggerSubScreen::Objects, 3),
+        (editor_triggers::TriggerSubScreen::Areas, 4),
+    ] {
+        let mut s = et_snap.clone();
+        s.active_sub = sub;
+        s.condition_type = editor_triggers::ConditionType::PlayerAttribute;
+        let et = editor_triggers::EditorTriggersScreen::new(editor_triggers::Assets { chrome: chrome.clone() }, s);
+        let probed = probe(et.view::<iced_tiny_skia::Renderer>(size), size, &mut renderer);
+        assert_eq!(
+            probed_editor_state(&probed),
+            Some((4, expected_sub)),
+            "expected iced probe to report (4, {expected_sub}) for {sub:?}"
+        );
+    }
+
+    // Non-editor screen (MainMenu) reports None.
+    let menu = main_menu::MainMenu::new(main_menu::Assets::synthetic(), main_menu::Texts::default());
+    let probed_menu = probe(menu.view::<iced_tiny_skia::Renderer>(size), size, &mut renderer);
+    assert_eq!(probed_editor_state(&probed_menu), None);
+}
+
+#[test]
+fn render_time_font_audit_rejects_unknown_families_and_passes_real_screens() {
+    use ee_iced::{audit_rendered_fonts, FontAuditRenderer};
+    use iced_core::{Font, Pixels, Size, Theme};
+
+    type AuditR = FontAuditRenderer<iced_tiny_skia::Renderer>;
+
+    let _guard = font_test_lock();
+    theme::load_runtime_fonts_for_locale(None);
+
+    let size = Size::new(1024.0, 768.0);
+    let make_inner = || iced_tiny_skia::Renderer::new(theme::sans(iced_core::font::Weight::Normal), Pixels(14.0));
+
+    // 1. Rendering a widget with an unknown / host-only family MUST fail the render-time audit.
+    for bad in ["NoSuchFontFamily", "Arial"] {
+        let bad_el: iced_core::Element<'_, (), Theme, AuditR> =
+            iced_widget::text("Bad font").font(Font::with_name(bad)).size(14.0).into();
+        let err = audit_rendered_fonts(bad_el, size, make_inner())
+            .expect_err(&format!("rendering with {bad:?} must fail render-time font audit"));
+        assert!(err.iter().any(|e| e.contains(bad)), "expected {bad:?} in {err:?}");
+    }
+
+    // 2. Real iced screens must pass with 100% compiled-in families.
+    let menu = main_menu::MainMenu::new(main_menu::Assets::synthetic(), main_menu::Texts::default());
+    let menu_fonts = audit_rendered_fonts(menu.view::<AuditR>(size), size, make_inner())
+        .expect("MainMenu must use only built-in font families");
+    assert!(!menu_fonts.is_empty(), "MainMenu must render at least one text widget");
+
+    let sp = single_player::SinglePlayer::new(single_player::Assets::synthetic(), single_player::Texts::default());
+    let sp_fonts = audit_rendered_fonts(sp.view::<AuditR>(size), size, make_inner())
+        .expect("SinglePlayer must use only built-in font families");
+    assert!(!sp_fonts.is_empty(), "SinglePlayer must render at least one text widget");
+
+    let solid = |w: u32, h: u32| ee_iced::Rgba { width: w, height: h, pixels: vec![128; (w * h * 4) as usize] };
+    let chrome = scenario_editor::EditorChromeAssets::from_textures(&solid(16, 16), &solid(256, 256), &solid(256, 256));
+
+    struct StubHost;
+    impl scenario_editor::ScenarioEditorHost for StubHost {
+        fn string(&mut self, id: u32) -> String {
+            format!("s{id}")
+        }
+        fn label_text(&mut self, _control: u32) -> String {
+            "Sample".into()
+        }
+        fn list_lines(&mut self, _control: u32) -> Vec<String> {
+            vec!["Item 1".into()]
+        }
+        fn active_tab_index(&mut self) -> usize {
+            2
+        }
+        fn ui_hidden(&mut self) -> bool {
+            false
+        }
+    }
+    impl editor_subscreens::EditorSubscreensHost for StubHost {
+        fn string(&mut self, id: u32) -> String {
+            format!("s{id}")
+        }
+        fn label_text(&mut self, _control: u32) -> String {
+            "Sample".into()
+        }
+        fn list_lines(&mut self, _control: u32) -> Vec<String> {
+            vec!["Item 1".into()]
+        }
+        fn active_tab_index(&mut self) -> usize {
+            5
+        }
+    }
+    impl editor_triggers::EditorTriggersHost for StubHost {
+        fn string(&mut self, id: u32) -> String {
+            format!("s{id}")
+        }
+        fn label_text(&mut self, _control: u32) -> String {
+            "Sample".into()
+        }
+        fn list_lines(&mut self, _control: u32) -> Vec<String> {
+            vec!["Trigger 1".into()]
+        }
+        fn list_selection(&mut self, _control: u32) -> Option<usize> {
+            Some(0)
+        }
+        fn is_visible(&mut self, _control: u32) -> bool {
+            true
+        }
+        fn is_checked(&mut self, _control: u32) -> bool {
+            false
+        }
+    }
+
+    let mut host = StubHost;
+    let se_snap = scenario_editor::Snapshot::read(&mut host);
+    let se = scenario_editor::ScenarioEditorScreen::new(scenario_editor::Assets { chrome: chrome.clone() }, se_snap);
+    let se_fonts = audit_rendered_fonts(se.view::<AuditR>(size), size, make_inner())
+        .expect("ScenarioEditorScreen must use only built-in font families");
+    assert!(!se_fonts.is_empty());
+
+    let mut esub_snap = editor_subscreens::Snapshot::read(&mut host);
+    esub_snap.active_subscreen = editor_subscreens::SubscreenKind::Players;
+    let esub = editor_subscreens::EditorSubscreensScreen::new(
+        editor_subscreens::Assets { full_bg: chrome.panel_bg.clone(), chrome: chrome.clone() },
+        esub_snap,
+    );
+    let esub_fonts = audit_rendered_fonts(esub.view::<AuditR>(size), size, make_inner())
+        .expect("EditorSubscreensScreen must use only built-in font families");
+    assert!(!esub_fonts.is_empty());
+
+    let mut et_snap = editor_triggers::Snapshot::read(&mut host);
+    et_snap.ui_hidden = false;
+    et_snap.active_sub = editor_triggers::TriggerSubScreen::Conditions;
+    et_snap.has_live_entries = true;
+    et_snap.selected_entry = Some(1);
+    et_snap.condition_type = editor_triggers::ConditionType::PlayerAttribute;
+    let et = editor_triggers::EditorTriggersScreen::new(editor_triggers::Assets { chrome }, et_snap);
+    let et_fonts = audit_rendered_fonts(et.view::<AuditR>(size), size, make_inner())
+        .expect("EditorTriggersScreen must use only built-in font families");
+    assert!(!et_fonts.is_empty());
+}
+
+#[test]
+fn every_iced_screen_string_id_resolves_in_real_string_table() {
+    struct RealStringHost {
+        seen: BTreeSet<u32>,
+        missing: Vec<u32>,
+        active_tab: usize,
+    }
+
+    impl RealStringHost {
+        fn new() -> Self {
+            Self { seen: BTreeSet::new(), missing: Vec::new(), active_tab: 0 }
+        }
+
+        fn resolve(&mut self, id: u32) -> String {
+            self.seen.insert(id);
+            let text = u16::try_from(id).ok().and_then(ee_base::util::strings::resource_string);
+            match text {
+                Some(s) if !s.is_empty() => s.to_string(),
+                _ => {
+                    self.missing.push(id);
+                    String::new()
+                }
+            }
+        }
+    }
+
+    impl scenario_editor::ScenarioEditorHost for RealStringHost {
+        fn string(&mut self, id: u32) -> String {
+            self.resolve(id)
+        }
+        fn label_text(&mut self, _control: u32) -> String {
+            String::new()
+        }
+        fn list_lines(&mut self, _control: u32) -> Vec<String> {
+            Vec::new()
+        }
+        fn list_selection(&mut self, _control: u32) -> Option<usize> {
+            None
+        }
+        fn is_checked(&mut self, _control: u32) -> bool {
+            false
+        }
+        fn active_tab_index(&mut self) -> usize {
+            self.active_tab
+        }
+        fn ui_hidden(&mut self) -> bool {
+            false
+        }
+    }
+
+    impl editor_subscreens::EditorSubscreensHost for RealStringHost {
+        fn string(&mut self, id: u32) -> String {
+            self.resolve(id)
+        }
+        fn label_text(&mut self, _control: u32) -> String {
+            String::new()
+        }
+        fn list_lines(&mut self, _control: u32) -> Vec<String> {
+            Vec::new()
+        }
+        fn active_tab_index(&mut self) -> usize {
+            self.active_tab
+        }
+    }
+
+    impl editor_triggers::EditorTriggersHost for RealStringHost {
+        fn string(&mut self, id: u32) -> String {
+            self.resolve(id)
+        }
+        fn label_text(&mut self, _control: u32) -> String {
+            String::new()
+        }
+        fn list_lines(&mut self, _control: u32) -> Vec<String> {
+            Vec::new()
+        }
+        fn list_selection(&mut self, _control: u32) -> Option<usize> {
+            None
+        }
+        fn is_visible(&mut self, _control: u32) -> bool {
+            false
+        }
+        fn is_checked(&mut self, _control: u32) -> bool {
+            false
+        }
+    }
+
+    impl campaign_editor::CampaignEditorUiHost for RealStringHost {
+        fn string(&mut self, id: u32) -> String {
+            self.resolve(id)
+        }
+        fn edit_text(&mut self, _control: u32) -> String {
+            String::new()
+        }
+        fn list_lines(&mut self, _control: u32) -> Vec<String> {
+            Vec::new()
+        }
+        fn list_selected(&mut self, _control: u32) -> Option<usize> {
+            None
+        }
+        fn combo_lines(&mut self, _control: u32) -> Vec<String> {
+            Vec::new()
+        }
+        fn combo_selected(&mut self, _control: u32) -> Option<usize> {
+            None
+        }
+        fn is_unlocked(&mut self) -> bool {
+            false
+        }
+    }
+
+    impl civ_choice::CivChoiceUiHost for RealStringHost {
+        fn string(&mut self, id: u32) -> String {
+            self.resolve(id)
+        }
+        fn civ_list(&mut self) -> (Vec<Vec<u8>>, Option<usize>) {
+            (Vec::new(), None)
+        }
+        fn stats_list(&mut self) -> Vec<Vec<u8>> {
+            Vec::new()
+        }
+        fn is_power_level(&mut self, _level: u32) -> bool {
+            false
+        }
+        fn is_visible(&mut self, _control: u32) -> bool {
+            false
+        }
+        fn label_text(&mut self, _control: u32) -> String {
+            String::new()
+        }
+    }
+
+    impl civ_builder::CivUiHost for RealStringHost {
+        fn string(&mut self, id: u32) -> String {
+            self.resolve(id)
+        }
+        fn label_text(&mut self, _form: u32, _control: u32) -> String {
+            String::new()
+        }
+        fn edit_text(&mut self, _form: u32, _control: u32) -> String {
+            String::new()
+        }
+        fn is_visible(&mut self, _form: u32, _control: u32) -> bool {
+            false
+        }
+        fn upgrade_list_lines(&mut self, _form: u32, _control: u32) -> (Vec<Vec<u8>>, Option<u32>, bool) {
+            (Vec::new(), None, false)
+        }
+        fn is_power_level(&mut self, _level: u32) -> bool {
+            false
+        }
+        fn file_list(&mut self, _form: u32, _control: u32) -> (Vec<String>, Option<usize>) {
+            (Vec::new(), None)
+        }
+        fn is_locked(&mut self) -> bool {
+            false
+        }
+    }
+
+    impl hud::HudHost for RealStringHost {
+        fn form_size(&mut self) -> (f32, f32) {
+            (1024.0, 768.0)
+        }
+        fn background_state(&mut self, _bg_id: u32) -> Option<(bool, [f32; 4])> {
+            None
+        }
+        fn string(&mut self, id: u32) -> String {
+            self.resolve(id)
+        }
+        fn label_text(&mut self, _control: u32) -> String {
+            String::new()
+        }
+        fn is_visible(&mut self, _control: u32) -> bool {
+            true
+        }
+        fn control_rect(&mut self, _control: u32) -> Option<[f32; 4]> {
+            None
+        }
+        fn is_pressed(&mut self, _control: u32) -> bool {
+            false
+        }
+        fn status_bar(&mut self, _control: u32) -> Option<(i32, i32)> {
+            None
+        }
+        fn control_help_id(&mut self, control: u32) -> u32 {
+            match control {
+                hud::CTL_DIPLOMACY => hud::IDS_HELP_DIPLOMACY,
+                hud::CTL_CHAT => hud::IDS_HELP_CHAT,
+                hud::CTL_OPTIONS => hud::IDS_HELP_OPTIONS,
+                hud::CTL_CIV_BUILDER => hud::IDS_HELP_CIV_BUILDER,
+                hud::CTL_BRIEFING => hud::IDS_HELP_BRIEFING,
+                hud::CTL_PREV_MESSAGES => hud::IDS_HELP_PREV_MESSAGES,
+                _ => 0,
+            }
+        }
+        fn minimap(&mut self, _rect_w: f32, _rect_h: f32) -> hud::MinimapSnapshot {
+            hud::MinimapSnapshot::default()
+        }
+    }
+
+    impl crate::screens::post_game::PostGameHost for RealStringHost {
+        fn call(&mut self, _op: u32, _a: u32, _b: u32, _c: u32, _d: u32) -> u32 {
+            0
+        }
+        fn text(&mut self, which: u32, arg: u32) -> Option<Vec<u8>> {
+            if which == crate::screens::menus::EE_SCREENS_TEXT_STRING {
+                Some(self.resolve(arg).into_bytes())
+            } else {
+                None
+            }
+        }
+        fn put_text(&mut self, _which: u32, _arg: u32, _text: &[u8]) -> u32 {
+            0
+        }
+        fn history(&mut self) -> crate::screens::post_game::EeScreensPgsHistory {
+            crate::screens::post_game::EeScreensPgsHistory {
+                records: 0,
+                start_time: 0,
+                end_time: 0,
+                current_record: -1,
+                tile_count: 0,
+                victory_enabled: false,
+                is_scenario: false,
+                is_campaign: false,
+                current_slot: 0,
+                levels: [0; 5],
+            }
+        }
+        fn record(&mut self, _index: u32) -> crate::screens::post_game::EeScreensPgsRecord {
+            unreachable!("records == 0")
+        }
+    }
+
+    impl crate::screens::menus::MenuHost for RealStringHost {
+        fn push(&mut self, _form: u32) {}
+        fn pop(&mut self) {}
+        fn switch_to(&mut self, _form: u32) {}
+        fn set_open_event(&mut self, _form: u32, _event: u32) {}
+        fn show(&mut self, _control: u32, _mode: u32) {}
+        fn set_label(&mut self, _control: u32, _text: &[u8]) {}
+        fn edit_text(&mut self, _control: u32) -> Vec<u8> {
+            Vec::new()
+        }
+        fn set_edit_text(&mut self, _control: u32, _text: &[u8]) {}
+        fn add_hot_key(&mut self, _key: u32, _m1: u32, _m2: u32, _event: u32) {}
+        fn set_close_event(&mut self, _form: u32, _event: u32) {}
+        fn set_trigger(&mut self, _form: u32, _control: u32, _trigger: u32, _event: u32) {}
+        fn open_form(&mut self, _form: u32) {}
+        fn entity_index(&mut self) -> u32 {
+            0
+        }
+        fn string(&mut self, id: u32) -> Vec<u8> {
+            self.resolve(id).into_bytes()
+        }
+        fn string_checked(&mut self, id: u32) -> Option<Vec<u8>> {
+            let s = self.resolve(id);
+            (!s.is_empty()).then(|| s.into_bytes())
+        }
+        fn message(&mut self, _text: &[u8], _last: bool) {}
+        fn set_label_lines(&mut self, _form: u32, _control: u32, _text: &[u8]) {}
+        fn text(&mut self, _which: u32, _arg: u32) -> Vec<u8> {
+            Vec::new()
+        }
+        fn set_campaign(&mut self, _which: u32, _text: &[u8]) {}
+        fn campaign_info(&mut self, _name: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+            None
+        }
+        fn set_player_name(&mut self, _name: &[u8]) {}
+        fn call_with(&mut self, _op: u32, _arg: u32) {}
+        fn lobby_fill(
+            &mut self,
+            _slots: &[crate::screens::single_player::EeScreensSinglePlayerSlot; 16],
+            _h: &[u8],
+            _c: &[u8],
+        ) {
+        }
+        fn start_local_server(&mut self, _human: &[u8]) {}
+    }
+
+    impl crate::screens::scenario_screens::ScenarioHost for RealStringHost {
+        fn call(&mut self, _form: u32, _op: u32, _a: u32, _b: u32, _c: u32, _d: u32) -> u32 {
+            0
+        }
+        fn text(&mut self, _form: u32, _which: u32, _arg: u32) -> Vec<u8> {
+            Vec::new()
+        }
+        fn put_text(&mut self, _form: u32, _which: u32, _arg: u32, _text: &[u8]) -> u32 {
+            0
+        }
+        fn string(&mut self, id: u32) -> Vec<u8> {
+            self.resolve(id).into_bytes()
+        }
+        fn combo_selection(&mut self, _form: u32, _control: u32) -> u32 {
+            0
+        }
+    }
+
+    impl crate::screens::chat::ChatHost for RealStringHost {
+        fn call(&mut self, _op: u32, _a: u32, _b: u32, _c: u32) -> u32 {
+            0
+        }
+        fn text(&mut self, _which: u32, _arg: u32) -> Vec<u8> {
+            Vec::new()
+        }
+        fn put_text(&mut self, _which: u32, _arg: u32, _text: &[u8]) {}
+        fn string(&mut self, id: u32) -> Vec<u8> {
+            self.resolve(id).into_bytes()
+        }
+    }
+
+    impl crate::screens::custom_campaign::CustomCampaignHost for RealStringHost {
+        fn set_trigger(&mut self, _form: u32, _control: u32, _trigger: u32, _event: u32) {}
+        fn set_open_event(&mut self, _form: u32, _event: u32) {}
+        fn set_close_event(&mut self, _form: u32, _event: u32) {}
+        fn call(&mut self, _op: u32, _a: u32, _b: u32, _c: u32) -> u32 {
+            0
+        }
+        fn text(&mut self, _which: u32, _arg: u32) -> Vec<u8> {
+            Vec::new()
+        }
+        fn put_text(&mut self, _which: u32, _arg: u32, _text: &[u8]) -> u32 {
+            0
+        }
+        fn string(&mut self, id: u32) -> Vec<u8> {
+            self.resolve(id).into_bytes()
+        }
+        fn string_checked(&mut self, id: u32) -> Option<Vec<u8>> {
+            let s = self.resolve(id);
+            (!s.is_empty()).then(|| s.into_bytes())
+        }
+    }
+
+    impl crate::screens::diplomacy::DiplomacyHost for RealStringHost {
+        fn call(&mut self, _op: u32, _a: u32, _b: u32, _c: u32, _d: u32) -> u32 {
+            0
+        }
+        fn player(&mut self, _index: u32) -> Option<crate::screens::diplomacy::EeScreensDiplomacyPlayer> {
+            None
+        }
+        fn text(&mut self, _which: u32, _arg: u32) -> Vec<u8> {
+            Vec::new()
+        }
+        fn put_text(&mut self, _which: u32, _arg: u32, _text: &[u8]) {}
+        fn string(&mut self, id: u32) -> Vec<u8> {
+            self.resolve(id).into_bytes()
+        }
+        fn pay_tribute(&mut self, _to: u32, _amounts: [u32; 5]) {}
+    }
+
+    impl crate::screens::main_game_options::OptionsHost for RealStringHost {
+        fn call(&mut self, op: u32, _a: u32, _b: u32, _c: u32) -> u32 {
+            // Return 1 for paused/editor-test queries so pause_menu resolves IDS_UNPAUSE / IDS_RETURN_TO_EDITOR.
+            if op == crate::screens::main_game_options::EE_SCREENS_GAME_GO_USER_PAUSED
+                || op == crate::screens::save_load::EE_SCREENS_GAME_IN_EDITOR
+            {
+                1
+            } else {
+                0
+            }
+        }
+        fn put_text(&mut self, _which: u32, _arg: u32, _text: &[u8]) {}
+        fn string(&mut self, id: u32) -> Vec<u8> {
+            self.resolve(id).into_bytes()
+        }
+    }
+
+    impl crate::screens::save_load::SaveLoadHost for RealStringHost {
+        fn call(&mut self, _op: u32, _a: u32, _b: u32, _c: u32) -> u32 {
+            0
+        }
+        fn text(&mut self, _which: u32, _arg: u32) -> Vec<u8> {
+            Vec::new()
+        }
+        fn put_text(&mut self, _which: u32, _arg: u32, _text: &[u8]) -> u32 {
+            0
+        }
+        fn string(&mut self, id: u32) -> Vec<u8> {
+            self.resolve(id).into_bytes()
+        }
+    }
+
+    impl crate::screens::lobby_form::LobbyHost for RealStringHost {
+        fn call(&mut self, _form: u32, op: u32, a: u32, _b: u32, _c: u32, _d: u32) -> u32 {
+            if op == crate::screens::lobby_form::EE_SCREENS_GAME_LE_RULE
+                && a == crate::screens::lobby_form::EE_SCREENS_LE_RULE_EPOCH_TITLE
+            {
+                30145
+            } else {
+                0
+            }
+        }
+        fn text(&mut self, _form: u32, _which: u32, _arg: u32) -> Vec<u8> {
+            Vec::new()
+        }
+        fn text_checked(&mut self, _form: u32, _which: u32, _arg: u32) -> Option<Vec<u8>> {
+            None
+        }
+        fn put_text(&mut self, _form: u32, _which: u32, _arg: u32, _text: &[u8]) -> u32 {
+            0
+        }
+        fn string(&mut self, id: u32) -> Vec<u8> {
+            self.resolve(id).into_bytes()
+        }
+        fn selection(&mut self, _form: u32, _control: u32) -> (bool, u32) {
+            (false, 0)
+        }
+        fn player(&mut self, _source: u32, _index: u32) -> crate::screens::lobby_form::LobbyPlayer {
+            crate::screens::lobby_form::LobbyPlayer::default()
+        }
+        fn put_player(&mut self, _source: u32, _index: u32, _player: &crate::screens::lobby_form::LobbyPlayer) {}
+        fn options(&mut self, _source: u32) -> crate::screens::lobby_form::EeScreensLobbyOptionsRecord {
+            crate::screens::lobby_form::EeScreensLobbyOptionsRecord::default()
+        }
+    }
+
+    impl crate::screens::settings_form::SettingsHost for RealStringHost {
+        fn group(&mut self, _form: Option<u32>, _group: u32, _enable: bool) {}
+        fn background(&mut self, _form: Option<u32>, _id: u32, _visible: bool) {}
+        fn checkbox(&mut self, _control: u32) -> bool {
+            false
+        }
+        fn set_checkbox(&mut self, _control: u32, _checked: bool) {}
+        fn radio(&mut self, _control: u32) -> bool {
+            false
+        }
+        fn check_radio(&mut self, _control: u32) {}
+        fn range(&mut self, _control: u32) -> i32 {
+            0
+        }
+        fn set_range(&mut self, _control: u32, _value: i32) {}
+        fn entity_range(&mut self) -> i32 {
+            0
+        }
+        fn combo_selection(&mut self, _control: u32) -> (i32, u32) {
+            (0, 0)
+        }
+        fn list_selection(&mut self, _control: u32) -> (i32, u32) {
+            (0, 0)
+        }
+        fn combo_select(&mut self, _control: u32, _line: u32) {}
+        fn list_select(&mut self, _control: u32, _line: u32) {}
+        fn combo_clear(&mut self, _control: u32) {}
+        fn list_clear(&mut self, _control: u32) {}
+        fn combo_append(&mut self, _control: u32, _text: &[u8]) {}
+        fn combo_insert(&mut self, _control: u32, _line: u32, _text: &[u8]) {}
+        fn list_append(&mut self, _control: u32, _text: &[u8]) {}
+        fn combo_data(&mut self, _control: u32, _line: u32) -> Vec<u8> {
+            Vec::new()
+        }
+        fn list_data(&mut self, _control: u32, _line: u32) -> Vec<u8> {
+            Vec::new()
+        }
+        fn release_mouse(&mut self, _control: u32) {}
+        fn show(&mut self, _control: u32, _mode: u32) {}
+        fn label_number(&mut self, _control: u32, _value: i32) {}
+        fn entity_id(&mut self) -> Option<u32> {
+            None
+        }
+        fn control_id(&mut self, _control: u32) -> u32 {
+            0
+        }
+        fn trigger(&mut self, _control: u32, _trigger: u32, _event: u32) {}
+        fn slider_label(&mut self, _slider: u32, _label: u32, _off: Option<u32>) {}
+        fn music_file(&mut self) -> Vec<u8> {
+            Vec::new()
+        }
+        fn set_music_file(&mut self, _text: &[u8]) {}
+        fn string(&mut self, id: u32) -> Vec<u8> {
+            self.resolve(id).into_bytes()
+        }
+        fn question(&mut self, _text: &[u8]) {}
+        fn pop(&mut self) {}
+        fn call(&mut self, _op: u32) {}
+        fn call_with(&mut self, _op: u32, _a: u32, _b: u32) -> u32 {
+            0
+        }
+        fn settings(&mut self, _defaults: bool) -> crate::screens::settings_form::EeScreensSettingsRecord {
+            crate::screens::settings_form::EeScreensSettingsRecord::default()
+        }
+        fn put_settings(&mut self, _settings: &crate::screens::settings_form::EeScreensSettingsRecord) {}
+        fn text(&mut self, _which: u32, _arg: u32) -> Vec<u8> {
+            Vec::new()
+        }
+        fn put_text(&mut self, _which: u32, _arg: u32, _text: &[u8]) {}
+        fn modes(&mut self, _rasterizer: u32, _screen: u32) -> Vec<crate::screens::settings::EeScreensVideoMode> {
+            Vec::new()
+        }
+        fn current_mode(&mut self, _screen: u32) -> crate::screens::settings::EeScreensVideoMode {
+            crate::screens::settings::EeScreensVideoMode::default()
+        }
+        fn game_size(&mut self, _percent: u32, _windowed: bool) -> (u32, u32) {
+            (1024, 768)
+        }
+    }
+
+    impl splash::SplashUiHost for RealStringHost {
+        fn label_text(&mut self, _control: u32) -> String {
+            String::new()
+        }
+        fn is_visible(&mut self, _control: u32) -> bool {
+            false
+        }
+        fn status_bar(&mut self, _control: u32) -> (i32, i32) {
+            (0, 100)
+        }
+    }
+
+    let mut host = RealStringHost::new();
+
+    // Runtime Snapshot::read / Texts::read across ALL 29 iced screens:
+    // 1. Scenario Editor main shell (all 7 form tabs + EDITOR_TABS & TOOLBAR_BUTTONS help strings)
+    for tab in 0..7 {
+        host.active_tab = tab;
+        let _ = scenario_editor::Snapshot::read(&mut host);
+    }
+    for spec in crate::screens::editor_form::EDITOR_TABS {
+        host.resolve(spec.help);
+    }
+    for spec in crate::screens::editor_form::TOOLBAR_BUTTONS {
+        host.resolve(spec.help);
+    }
+
+    // 2. Scenario Editor sub-screens (Map, Players, Areas, Instructions, Groups, Tech)
+    for tab in 0..7 {
+        host.active_tab = tab;
+        let _ = editor_subscreens::Snapshot::read(&mut host);
+    }
+
+    // 3. Trigger Editor (Triggers, Conditions, Effects, Objects, Areas)
+    let _ = editor_triggers::Snapshot::read(&mut host);
+
+    // 4. Campaign Editor (all 22 string IDs including labels, buttons, and IDS_SE_MAP_NONE)
+    let _ = campaign_editor::Snapshot::read(&mut host);
+
+    // 5. Civ Choice
+    let _ = civ_choice::Snapshot::read(&mut host);
+
+    // 6. Civilization Builder (main form + Name / Save / Load dialogs)
+    for form in [FORM_CIV_BUILDER, FORM_CIV_NAME, FORM_CIV_SAVE, FORM_CIV_LOAD] {
+        let _ = civ_builder::Snapshot::read(&mut host, form);
+    }
+
+    // 7. In-game HUD (form 11 + all hover help IDs)
+    let _ = hud::Snapshot::read(&mut host);
+    for id in [
+        hud::IDS_HELP_DIPLOMACY,
+        hud::IDS_HELP_CHAT,
+        hud::IDS_HELP_OPTIONS,
+        hud::IDS_HELP_CIV_BUILDER,
+        hud::IDS_HELP_BRIEFING,
+        hud::IDS_HELP_PREV_MESSAGES,
+        hud::IDS_HELP_CANCEL_MODE,
+    ] {
+        host.resolve(id);
+    }
+
+    // 8. Post-Game Statistics (all tabs, column headers, timeline series, and UI strings)
+    let _ = post_game::Texts::read(&mut host);
+
+    // 9-12. Campaign Selection, Campaign Scenario, Scenario Intro, Custom Campaign
+    let _ = campaign::Texts::read(&mut host);
+    let _ = campaign_scenario::Snapshot::read(&mut host);
+    let _ = scenario_intro::Snapshot::read(&mut host);
+    let _ = custom_campaign::Snapshot::read(&mut host);
+
+    // 13-16. In-game Chat Input, Chat Log, Diplomacy, Pause Menu
+    let _ = chat_input::Snapshot::read(&mut host);
+    let _ = chat_log::Texts::read(&mut host);
+    let _ = diplomacy::Snapshot::read(&mut host);
+    let _ = pause_menu::Texts::read(&mut host);
+
+    // 17-25. Main Menu, Single Player, Game Tools, Random Map, Settings (menu + in-game),
+    //        Save Game, Load Save, Scenario Picker, Splash
+    let _ = main_menu::Texts::read(&mut host);
+    let _ = single_player::Texts::read(&mut host);
+    let _ = game_tools::Texts::read(&mut host);
+    let _ = random_map::Snapshot::read(&mut host);
+    let _ = settings::Texts::read(&mut host, false);
+    let _ = settings::Texts::read(&mut host, true);
+    let _ = save_game::Snapshot::read(&mut host);
+    let _ = file_picker::Snapshot::read(&mut host, file_picker::FilePickerKind::LoadGame);
+    let _ = file_picker::Snapshot::read(&mut host, file_picker::FilePickerKind::Scenario);
+    let _ = splash::Snapshot::read(&mut host);
+
+    // 26-29. WON / LAN screens (LobbyStrings key lookups: lan_lobby, won_internet, won_staging, won_dialogs)
+    let lobby_keys = std::cell::RefCell::new(BTreeSet::new());
+    {
+        let record = |res: &str, name: &str| {
+            // `won_staging::Texts::read` uses `(1..).map_while(...)` for numbered option lists.
+            let trailing_num: Option<u32> = name
+                .rfind(|c: char| !c.is_ascii_digit())
+                .map(|idx| &name[idx + 1..])
+                .filter(|s| !s.is_empty())
+                .and_then(|s| s.parse().ok());
+            if trailing_num.is_some_and(|n| n > 3) {
+                return None;
+            }
+            lobby_keys.borrow_mut().insert((res.to_string(), name.to_string()));
+            Some(format!("{res}.{name}"))
+        };
+        let _ = lan_lobby::Texts::read(record);
+        let _ = won_internet::Texts::read(record);
+        let _ = won_staging::Texts::read(record);
+        let _ = won_dialogs::Texts::read(record);
+    }
+    let lobby_key_count = lobby_keys.borrow().len();
+    assert!(lobby_key_count >= 100, "expected >= 100 WON/LAN lobby string keys, got {lobby_key_count}");
+
+    // Static source scan across ALL 28 screen modules (covering all 29 screens, including view()/update()
+    // as well as Snapshot::read/Texts::read): extract every `const IDS_*` / `const STR_*` numeric u32 / [u32; N]
+    // and every numeric literal passed to `string(N)`, `tr(host, N)`, `read_str(host, N)`, `ctl_or_str(host, _, N)`.
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let iced_dir = manifest_dir.join("src/iced_ui");
+    const NON_SCREEN_FILES: &[&str] =
+        &["mod.rs", "runtime.rs", "mailbox.rs", "theme.rs", "toolkit_text.rs", "golden.rs"];
+    let mut static_ids = BTreeSet::new();
+    let mut screen_files = 0usize;
+    let mut entries: Vec<_> = std::fs::read_dir(&iced_dir).expect("read src/iced_ui").filter_map(Result::ok).collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        if !name.ends_with(".rs") || name.ends_with("_tests.rs") || NON_SCREEN_FILES.contains(&name) {
+            continue;
+        }
+        screen_files += 1;
+        let src = std::fs::read_to_string(&path).expect("read screen source");
+        let code = match src.find("#[cfg(test)]") {
+            Some(idx) => &src[..idx],
+            None => &src,
+        };
+        for line in code.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            // Strip trailing `//` comments on the line.
+            let line_code = trimmed.split("//").next().unwrap_or("");
+            // 1. `const IDS_*` or `const STR_*` (u32 or [u32; N])
+            let is_id_const = (line_code.contains("const IDS_") || line_code.contains("const STR_"))
+                && !line_code.contains("IDS_HELP_")
+                && line_code.contains('=');
+            if is_id_const || line_code.contains("const IDS_HELP_") {
+                if let Some((_, rhs)) = line_code.split_once('=') {
+                    for tok in rhs.split(|c: char| !c.is_ascii_digit()) {
+                        if tok.len() >= 3 {
+                            if let Ok(id) = tok.parse::<u32>() {
+                                static_ids.insert(id);
+                            }
+                        }
+                    }
+                }
+            }
+            // 2. Direct numeric IDs in `.string(N)`, `tr(host, N)`, `read_str(host, N)`, `ctl_or_str(host, _, N)`
+            for pat in [".string(", "tr(host, ", "read_str(host, "] {
+                let mut rest = line_code;
+                while let Some(pos) = rest.find(pat) {
+                    let after = &rest[pos + pat.len()..];
+                    let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+                    if digits.len() >= 3 {
+                        if let Ok(id) = digits.parse::<u32>() {
+                            static_ids.insert(id);
+                        }
+                    }
+                    rest = after;
+                }
+            }
+            let mut rest = line_code;
+            while let Some(pos) = rest.find("ctl_or_str(") {
+                let after = &rest[pos + "ctl_or_str(".len()..];
+                if let Some(close) = after.find(')') {
+                    let args: Vec<&str> = after[..close].split(',').collect();
+                    if let Some(third) = args.get(2) {
+                        let t = third.trim();
+                        if t.len() >= 3 && t.chars().all(|c| c.is_ascii_digit()) {
+                            if let Ok(id) = t.parse::<u32>() {
+                                static_ids.insert(id);
+                            }
+                        }
+                    }
+                }
+                rest = after;
+            }
+        }
+    }
+    assert_eq!(screen_files, 28, "expected all 28 screen modules (covering all 29 iced screens)");
+    for &id in &static_ids {
+        host.resolve(id);
+    }
+
+    assert!(
+        host.seen.len() >= 350,
+        "expected >= 350 resolved string IDs across all 29 screens, got {}",
+        host.seen.len()
+    );
+    assert!(
+        host.missing.is_empty(),
+        "iced screens reference string table IDs missing from the real English string table: {:?}",
+        host.missing
+    );
+
+    // Read `data/db/dbuicontrols.csv` directly from the repository (never SKIP).
+    let csv_path = manifest_dir.join("../../data/db/dbuicontrols.csv");
+    assert!(csv_path.is_file(), "expected repo dbuicontrols.csv at {}", csv_path.display());
+    let csv = std::fs::read_to_string(&csv_path).expect("read repo data/db/dbuicontrols.csv");
+    assert!(
+        csv.contains("campaign_editor_form") && csv.contains(",30202,") && csv.contains(",7063,"),
+        "dbuicontrols.csv at {} did not contain expected campaign_editor_form string IDs",
+        csv_path.display()
+    );
+    eprintln!(
+        "OK: resolved {} unique iced screen string IDs ({} static + runtime) across all 29 screens ({} modules + {} WON/LAN keys) + verified {}",
+        host.seen.len(),
+        static_ids.len(),
+        screen_files,
+        lobby_key_count,
+        csv_path.display()
+    );
+}
+
+/// Scans `src` (with `#[cfg(test)]` and `//` comments stripped) for hardcoded alphabetic string literals passed
+/// directly — or via `format!("...")`, `.into()`, `.to_string()`, `String::from("...")`, or `if/else` expressions —
+/// to user-facing UI widget constructors (`text(...)`, `text_input(...)`, `checkbox(...)`, `label(...)`,
+/// `make_label(...)`, `tk.button(...)`, `tk.combo(...)`, `flat_btn(...)`, `FlatButton::new(...)`,
+/// `SkinnedButton::new(...)`, `SkinnedCheckbox::new(...)`, `PaletteItem::new(...)`).
+fn find_hardcoded_ui_literals(src: &str) -> Vec<(usize, String)> {
+    let code = match src.find("#[cfg(test)]") {
+        Some(idx) => &src[..idx],
+        None => src,
+    };
+    // Strip `//` line comments while preserving line count.
+    let mut clean = String::with_capacity(code.len());
+    for line in code.lines() {
+        let trimmed = line.trim_start();
+        if !trimmed.starts_with("//") {
+            clean.push_str(line);
+        }
+        clean.push('\n');
+    }
+
+    let bytes = clean.as_bytes();
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let skip_ws = |mut i: usize| -> usize {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        i
+    };
+    // Reads a double-quoted string literal starting at `bytes[i] == b'"'`, returning `(literal, next_index)`.
+    let read_str = |start: usize| -> Option<(String, usize)> {
+        if start >= bytes.len() || bytes[start] != b'"' {
+            return None;
+        }
+        let mut i = start + 1;
+        let mut out = String::new();
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b == b'\\' && i + 1 < bytes.len() {
+                out.push(bytes[i + 1] as char);
+                i += 2;
+            } else if b == b'"' {
+                return Some((out, i + 1));
+            } else {
+                out.push(b as char);
+                i += 1;
+            }
+        }
+        None
+    };
+    // Skips an optional turbofish `::<...>` before `(`.
+    let skip_turbofish = |i: usize| -> usize {
+        let i = skip_ws(i);
+        if i + 3 <= bytes.len() && &bytes[i..i + 3] == b"::<" {
+            let mut j = i + 3;
+            let mut depth = 1i32;
+            while j < bytes.len() && depth > 0 {
+                match bytes[j] {
+                    b'<' => depth += 1,
+                    b'>' => depth -= 1,
+                    _ => {}
+                }
+                j += 1;
+            }
+            return skip_ws(j);
+        }
+        i
+    };
+    // Returns `(arg_end, next_after_comma_if_any)` for one top-level comma-separated argument inside `(...)`.
+    let scan_arg = |mut i: usize| -> Option<(usize, Option<usize>)> {
+        let mut depth = 0i32;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'"' => {
+                    let (_, next) = read_str(i)?;
+                    i = next;
+                }
+                b'(' | b'[' | b'{' => {
+                    depth += 1;
+                    i += 1;
+                }
+                b')' | b']' | b'}' => {
+                    if depth == 0 {
+                        return Some((i, None));
+                    }
+                    depth -= 1;
+                    i += 1;
+                }
+                b',' if depth == 0 => return Some((i, Some(i + 1))),
+                _ => i += 1,
+            }
+        }
+        None
+    };
+    let has_words = |lit: &str| -> bool {
+        // Ignore format placeholders `{...}` and non-alphabetic punctuation/symbols (`""`, `">>"`, `"+"`, `"-"`).
+        let mut depth = 0i32;
+        for c in lit.chars() {
+            match c {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ if depth == 0 && c.is_alphabetic() => return true,
+                _ => {}
+            }
+        }
+        false
+    };
+    // Extracts hardcoded user-facing literals from a caption argument slice `clean[start..end]`:
+    // direct `"..."`, `"..." .into()` / `.to_string()`, `String::from("...")`, `format!("...", ...)`,
+    // and branches inside `if ... { ... } else { ... }`.
+    fn collect_caption_literals(
+        clean: &str,
+        start: usize,
+        end: usize,
+        read_str: &dyn Fn(usize) -> Option<(String, usize)>,
+        out: &mut Vec<(usize, String)>,
+    ) {
+        let bytes = clean.as_bytes();
+        let mut i = start;
+        while i < end && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= end {
+            return;
+        }
+        // Direct string literal (including `"foo".into()`, `"foo".to_string()`, etc.)
+        if bytes[i] == b'"' {
+            if let Some((lit, _)) = read_str(i) {
+                out.push((i, lit));
+            }
+            return;
+        }
+        let rest = &clean[i..end];
+        // `format!("...", ...)` or `String::from("...")`
+        for prefix in ["format!", "String::from", "Cow::Borrowed"] {
+            if let Some(after_prefix) = rest.strip_prefix(prefix) {
+                let mut p = i + prefix.len();
+                let _ = after_prefix;
+                while p < end && bytes[p].is_ascii_whitespace() {
+                    p += 1;
+                }
+                if p < end && bytes[p] == b'(' {
+                    p += 1;
+                    while p < end && bytes[p].is_ascii_whitespace() {
+                        p += 1;
+                    }
+                    if let Some((lit, _)) = read_str(p) {
+                        out.push((p, lit));
+                    }
+                }
+                return;
+            }
+        }
+        // `if <cond> { <branch> } else { <branch> }` — inspect each `{ ... }` branch.
+        if rest.starts_with("if ") || rest.starts_with("if(") {
+            let mut j = i;
+            while j < end {
+                if bytes[j] == b'"' {
+                    if let Some((_, next)) = read_str(j) {
+                        j = next;
+                        continue;
+                    }
+                }
+                if bytes[j] == b'{' {
+                    let b_start = j + 1;
+                    let mut depth = 1i32;
+                    j += 1;
+                    while j < end && depth > 0 {
+                        match bytes[j] {
+                            b'"' => {
+                                if let Some((_, next)) = read_str(j) {
+                                    j = next;
+                                    continue;
+                                }
+                            }
+                            b'{' => depth += 1,
+                            b'}' => depth -= 1,
+                            _ => {}
+                        }
+                        j += 1;
+                    }
+                    let b_end = j.saturating_sub(1);
+                    collect_caption_literals(clean, b_start, b_end, read_str, out);
+                    continue;
+                }
+                j += 1;
+            }
+        }
+    }
+
+    // (callee_suffix, 0-based argument index that carries the user-facing caption)
+    const CALLS: &[(&str, usize)] = &[
+        ("text", 0),
+        ("text_input", 0),
+        ("checkbox", 0),
+        ("label", 0),
+        ("make_label", 0),
+        ("tk.button", 0),
+        ("tk.combo", 0),
+        ("flat_btn", 2),
+        ("FlatButton::new", 2),
+        ("SkinnedButton::new", 2),
+        ("SkinnedCheckbox::new", 2),
+        ("PaletteItem::new", 1),
+        ("PaletteItem::new", 2),
+    ];
+
+    let mut findings = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        for &(callee, arg_idx) in CALLS {
+            if clean[i..].starts_with(callee) {
+                let boundary_before = i == 0 || !is_ident(bytes[i - 1]);
+                let is_string_lookup = callee == "text" && clean[..i].ends_with("lobbystrings::");
+                let after = i + callee.len();
+                let open_pos = skip_turbofish(after);
+                if boundary_before && !is_string_lookup && open_pos < bytes.len() && bytes[open_pos] == b'(' {
+                    let mut pos = skip_ws(open_pos + 1);
+                    let mut ok = true;
+                    for _ in 0..arg_idx {
+                        if let Some((_, Some(next))) = scan_arg(pos) {
+                            pos = skip_ws(next);
+                        } else {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if ok {
+                        if let Some((arg_end, _)) = scan_arg(pos) {
+                            let mut lits = Vec::new();
+                            collect_caption_literals(&clean, pos, arg_end, &read_str, &mut lits);
+                            for (lit_pos, lit) in lits {
+                                if has_words(&lit) {
+                                    let line_no = clean[..lit_pos].bytes().filter(|&b| b == b'\n').count() + 1;
+                                    findings.push((line_no, format!("{callee}(..., {lit:?})")));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    findings
+}
+
+#[test]
+fn all_iced_screen_sources_have_no_hardcoded_user_facing_literals() {
+    // Self-check: verify the scanner catches direct literals, flat_btn turbofish, format!, .into(), and if/else
+    // captions while ignoring comments, pure symbols, and variable captions.
+    let sample_bad = r#"
+        let a = text("Hello World");
+        let b = FlatButton::new(skin, "btn_save", "Save");
+        let c = tk.label("Campaign Name", rect, font, 0.0, align, false, Color::BLACK);
+        let d = flat_btn::<R>(skin, "esub_area_sort", "A-Z", msg, w, h);
+        let e = text(format!("Items: {}", n));
+        let f = PaletteItem::new(0, if i == 0 { human } else { "CPU".into() }, name);
+        let g = text("Direct".into());
+        // let ignored = text("Commented out");
+        let ok1 = text(">>");
+        let ok2 = FlatButton::new(skin, "btn_save", label_var);
+        let ok3 = text(format!("{}: {}", k, v));
+    "#;
+    let self_hits = find_hardcoded_ui_literals(sample_bad);
+    assert_eq!(self_hits.len(), 7, "scanner self-test expected 7 hits, got {self_hits:?}");
+
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let iced_dir = manifest_dir.join("src/iced_ui");
+    const NON_SCREEN_FILES: &[&str] =
+        &["mod.rs", "runtime.rs", "mailbox.rs", "theme.rs", "toolkit_text.rs", "golden.rs"];
+
+    let mut files_to_scan: Vec<(String, std::path::PathBuf)> = Vec::new();
+    // 1. Top-level iced_ui screen modules
+    let mut entries: Vec<_> = std::fs::read_dir(&iced_dir).expect("read src/iced_ui").filter_map(Result::ok).collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        if !name.ends_with(".rs") || name.ends_with("_tests.rs") || NON_SCREEN_FILES.contains(&name) {
+            continue;
+        }
+        files_to_scan.push((name.to_string(), path));
+    }
+    // 2. won/ and bridge/ subdirectories
+    for sub in ["won", "bridge"] {
+        let sub_dir = iced_dir.join(sub);
+        let mut sub_entries: Vec<_> =
+            std::fs::read_dir(&sub_dir).expect("read iced_ui subdir").filter_map(Result::ok).collect();
+        sub_entries.sort_by_key(|e| e.file_name());
+        for entry in sub_entries {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+            if !name.ends_with(".rs") || name.ends_with("_tests.rs") {
+                continue;
+            }
+            files_to_scan.push((format!("{sub}/{name}"), path));
+        }
+    }
+    // 3. Shared editor widgets in crates/ee_iced/src/editor.rs
+    let ee_iced_editor = manifest_dir.join("../ee_iced/src/editor.rs");
+    assert!(ee_iced_editor.is_file(), "missing {}", ee_iced_editor.display());
+    files_to_scan.push(("ee_iced/src/editor.rs".to_string(), ee_iced_editor));
+
+    let mut violations = Vec::new();
+    for (label, path) in &files_to_scan {
+        let src = std::fs::read_to_string(path).expect("read screen source");
+        for (line_no, desc) in find_hardcoded_ui_literals(&src) {
+            violations.push(format!("{label}:{line_no}: {desc}"));
+        }
+    }
+
+    let scanned = files_to_scan.len();
+    assert!(scanned >= 38, "expected to scan >= 38 iced_ui + won/bridge/editor files, scanned {scanned}");
+    assert!(
+        violations.is_empty(),
+        "found hardcoded user-facing literals in iced UI sources (route through string table IDs instead):\n{}",
+        violations.join("\n")
+    );
+    eprintln!("OK: audited {scanned} iced UI source files (screens + won/ + bridge/ + ee_iced/editor.rs) with 0 hardcoded user-facing literals");
 }

@@ -7,22 +7,6 @@ use super::test_gpu;
 use super::*;
 
 #[test]
-fn the_engine_reads_its_config_words() {
-    assert_eq!(Engine::from_word("classic"), Some(Engine::Classic));
-    assert_eq!(Engine::from_word(" WGPU "), Some(Engine::Wgpu));
-    assert_eq!(Engine::from_word("dx7"), None);
-    assert_eq!(Engine::default(), Engine::Wgpu);
-    assert_eq!(Engine::from_index(0), Engine::Classic);
-    assert_eq!(Engine::from_index(1), Engine::Wgpu);
-    for e in Engine::ALL {
-        assert_eq!(Engine::from_word(e.word()), Some(e));
-        assert_eq!(Engine::from_index(e.index()), e);
-    }
-    assert_eq!(Engine::from_index(999), Engine::Wgpu);
-    assert_eq!(Engine::from_index(-1), Engine::Wgpu);
-}
-
-#[test]
 fn pass_order_is_draw_order() {
     let names: Vec<&str> = Pass::ALL.iter().map(|p| p.name()).collect();
     assert_eq!(names, ["sky", "terrain", "water", "shadows", "models", "effects", "world-2d", "overlay", "pointer"]);

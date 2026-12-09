@@ -578,6 +578,18 @@ impl EeUiManager {
         self.with(|s| if (0..BITMAPS as isize).contains(&i) { s.bitmaps[i as usize] } else { 0 })
     }
 
+    pub(crate) fn current_form_ptr(&self) -> crate::direct::Cpp {
+        core::ptr::with_exposed_provenance_mut(self.top() as usize)
+    }
+
+    pub(crate) fn stacked_form_ptr(&self, index: usize) -> crate::direct::Cpp {
+        core::ptr::with_exposed_provenance_mut(self.with(|s| at(&s.stack, index)) as usize)
+    }
+
+    pub(crate) fn is_form_visible(&self, form: crate::direct::Cpp) -> bool {
+        self.with(|s| s.visible.contains(&(form as isize)))
+    }
+
     /// One inward call ([`EeUiManagerCall`]).
     ///
     /// # Safety

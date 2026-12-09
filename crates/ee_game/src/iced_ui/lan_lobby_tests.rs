@@ -30,8 +30,10 @@ fn sample_games() -> Vec<LanGameRow> {
         LanGameRow {
             key: key(10),
             name: "Roman Conquest".into(),
+            address: "192.168.0.10".into(),
             players: 2,
             max_players: 4,
+            ping: Some(12),
             has_password: false,
             in_progress: false,
             joinable: true,
@@ -39,8 +41,10 @@ fn sample_games() -> Vec<LanGameRow> {
         LanGameRow {
             key: key(11),
             name: "Private Tournament".into(),
+            address: "192.168.0.11".into(),
             players: 1,
             max_players: 8,
+            ping: Some(25),
             has_password: true,
             in_progress: false,
             joinable: true,
@@ -48,8 +52,10 @@ fn sample_games() -> Vec<LanGameRow> {
         LanGameRow {
             key: key(12),
             name: "Late Game".into(),
+            address: "192.168.0.12".into(),
             players: 4,
             max_players: 4,
+            ping: Some(40),
             has_password: false,
             in_progress: true,
             joinable: false,
@@ -167,7 +173,11 @@ fn every_text_is_the_lobby_resource_files() {
         &t.name,
         &t.list_summary,
         &t.game_name,
+        &t.game_address,
         &t.players,
+        &t.ping,
+        &t.add,
+        &t.remove,
         &t.status,
         &t.status_open,
         &t.status_full,
@@ -404,6 +414,11 @@ fn the_browser_widgets_send_their_messages() {
             "lan_join",
             "lan_player_name",
             "lan_refresh",
+            "lan_tab_direct",
+            "lan_tab_game",
+            "lan_tab_help",
+            "lan_tab_lan",
+            "lan_tab_options",
         ]
     );
 }
@@ -512,4 +527,287 @@ fn layout_fits_viewport_at_800x600_and_1920x1080() {
     crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080("lan_lobby_browser", |size| s.view::<Cpu>(size));
     let st = LanLobbyScreen::new(Assets::synthetic(), staging(true, true));
     crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080("lan_lobby_staging", |size| st.view::<Cpu>(size));
+}
+
+#[test]
+fn team_chat_simulator_toggles_and_sends_team_message() {
+    theme::load_test_fonts();
+    let mut s = LanLobbyScreen::new(Assets::synthetic(), staging(false, false));
+    assert!(!s.team_chat());
+
+    // Click the Team Chat checkbox through Simulator and apply the emitted ToggleTeamChat message.
+    {
+        let mut ui = simulator(&s);
+        ui.click("Team Chat").expect("Team Chat checkbox");
+        let msgs: Vec<Message> = ui.into_messages().collect();
+        assert_eq!(msgs, vec![Message::ToggleTeamChat]);
+    }
+    assert!(s.update(Message::ToggleTeamChat).is_empty());
+    assert!(s.team_chat());
+
+    // Type a team message and click Send through Simulator; verify Action::SendChat { team: true }.
+    s.update(Message::ChatInputChanged("Attack at dawn".into()));
+    {
+        let mut ui = simulator(&s);
+        ui.click("Send").expect("Send button");
+        let msgs: Vec<Message> = ui.into_messages().collect();
+        assert_eq!(msgs, vec![Message::SendChat]);
+    }
+    assert_eq!(s.update(Message::SendChat), vec![Action::SendChat { text: "Attack at dawn".into(), team: true }]);
+}
+
+fn direct_connect() -> Snapshot {
+    let mut snap = browser();
+    snap.active_tab = LanTab::DirectConnect;
+    snap.direct_games = vec![LanGameRow {
+        key: key(20),
+        name: "Direct Match".into(),
+        address: "10.0.0.20".into(),
+        players: 1,
+        max_players: 4,
+        ping: Some(8),
+        has_password: false,
+        in_progress: false,
+        joinable: true,
+    }];
+    snap.selected_game = Some(key(20));
+    snap
+}
+
+#[test]
+fn direct_connect_tab_switches_and_dispatches_actions() {
+    theme::load_test_fonts();
+    let mut s = LanLobbyScreen::new(Assets::synthetic(), browser());
+    // Clicking Direct Connect tab switches tab and asks the lobby to switch tabs.
+    {
+        let mut ui = simulator(&s);
+        ui.click("Direct Connect").expect("Direct Connect tab");
+        let msgs: Vec<Message> = ui.into_messages().collect();
+        assert_eq!(msgs, vec![Message::SelectTab(LanTab::DirectConnect)]);
+    }
+    assert_eq!(s.update(Message::SelectTab(LanTab::DirectConnect)), vec![Action::SelectTab(LanTab::DirectConnect)]);
+    assert_eq!(s.snapshot().active_tab, LanTab::DirectConnect);
+
+    // Direct Connect view shows Game Address & Ping headers and Add / Remove / Join / Host / Refresh buttons.
+    let dc = LanLobbyScreen::new(Assets::synthetic(), direct_connect());
+    {
+        let mut ui = simulator(&dc);
+        ui.find("Game Address").expect("Game Address header");
+        ui.find("Ping").expect("Ping header");
+        ui.find("10.0.0.20").expect("direct game address");
+        ui.click("Add").expect("Add button");
+        ui.click("Remove").expect("Remove button");
+        ui.click("Join Game").expect("Join Game button");
+        ui.click("Host Game").expect("Host Game button");
+        ui.click("Refresh List").expect("Refresh List button");
+        ui.click("LAN").expect("LAN tab");
+        let msgs: Vec<Message> = ui.into_messages().collect();
+        assert_eq!(
+            msgs,
+            vec![
+                Message::AddDirectConnect,
+                Message::RemoveDirectConnect,
+                Message::JoinSelectedGame,
+                Message::OpenCreateModal,
+                Message::RefreshGames,
+                Message::SelectTab(LanTab::Lan),
+            ]
+        );
+    }
+    let mut dc_mut = LanLobbyScreen::new(Assets::synthetic(), direct_connect());
+    assert_eq!(dc_mut.update(Message::AddDirectConnect), vec![Action::AddDirectConnect]);
+    assert_eq!(dc_mut.update(Message::RemoveDirectConnect), vec![Action::RemoveDirectConnect(key(20))]);
+    assert_eq!(dc_mut.update(Message::SelectTab(LanTab::Lan)), vec![Action::SelectTab(LanTab::Lan)]);
+
+    let keys = probe_keys(&dc);
+    assert!(keys.contains(&"lan_dc_add") && keys.contains(&"lan_dc_remove"));
+    assert!(!keys.contains(&"lan_player_name"), "inline name input must not overlap Direct Connect Add button");
+}
+
+#[test]
+fn pixels_of_direct_connect_tab() {
+    theme::load_test_fonts();
+    let dc = LanLobbyScreen::new(Assets::synthetic(), direct_connect());
+    let b = check(&mut simulator(&LanLobbyScreen::new(Assets::synthetic(), browser())), "lan_lobby_browser");
+    let d = check(&mut simulator(&dc), "lan_lobby_direct_connect");
+    assert_ne!(b, d);
+}
+
+fn options_snapshot() -> Snapshot {
+    let mut snap = browser();
+    snap.active_tab = LanTab::Options;
+    snap.options = LobbyOptionsState {
+        show_banners: true,
+        lobby_sound_effects: true,
+        chat_sound_effects: true,
+        staging_sound_effects: true,
+        lobby_music: true,
+        show_games_in_progress: true,
+        show_confirmations: true,
+        default_tab: "LAN".into(),
+        connection_speed_index: 2,
+        usernames: vec!["Augustus".into(), "Octavian".into()],
+        selected_username: "Augustus".into(),
+        public_address: "255.255.255.255".into(),
+        local_address: "10.0.0.1".into(),
+        lan_broadcast_port: 8601,
+    };
+    snap
+}
+
+#[test]
+fn options_tab_renders_and_dispatches_actions() {
+    theme::load_test_fonts();
+    let mut s = LanLobbyScreen::new(Assets::synthetic(), options_snapshot());
+    {
+        let mut ui = simulator(&s);
+        ui.find("Common Options").expect("Common Options title");
+        ui.find("Advanced Network Options").expect("Network Options title");
+        ui.find("Public Address: 255.255.255.255").expect("Public Address");
+        ui.find("Local Address: 10.0.0.1").expect("Local Address");
+        ui.find("LAN Broadcast Port: 8601").expect("LAN Broadcast Port");
+        ui.click("Show Banners").expect("Show Banners check");
+        ui.click("Sound: Lobby Music").expect("Lobby Music check");
+        ui.click("Add").expect("Add username");
+        ui.click("Remove").expect("Remove username");
+        ui.click("Change").expect("Change port");
+        ui.click("Choose Network Adapter...").expect("Choose Network Adapter");
+        ui.click("Reset Filters").expect("Reset Filters");
+        ui.click("Restore Defaults").expect("Restore Defaults");
+        let msgs: Vec<Message> = ui.into_messages().collect();
+        assert_eq!(
+            msgs,
+            vec![
+                Message::ToggleOptionFlag(LobbyOptionFlag::ShowBanners),
+                Message::ToggleOptionFlag(LobbyOptionFlag::LobbyMusic),
+                Message::AddLanUsername,
+                Message::RemoveLanUsername,
+                Message::ChangeLanBroadcastPort,
+                Message::ChooseNetworkAdapter,
+                Message::ResetFilters,
+                Message::RestoreDefaults,
+            ]
+        );
+    }
+    assert_eq!(
+        s.update(Message::ToggleOptionFlag(LobbyOptionFlag::ShowBanners)),
+        vec![Action::SetOptionFlag { flag: LobbyOptionFlag::ShowBanners, value: false }]
+    );
+    assert_eq!(s.update(Message::CycleDefaultTab), vec![Action::SetDefaultTab("Direct Connect".into())]);
+    assert_eq!(s.update(Message::CycleConnectionSpeed), vec![Action::SetConnectionSpeed(3)]);
+    assert_eq!(s.update(Message::CycleLanUsername), vec![Action::SetPlayerName("Octavian".into())]);
+    assert_eq!(s.update(Message::ChangeLanBroadcastPort), vec![Action::ChangeLanBroadcastPort]);
+    assert_eq!(s.update(Message::ChooseNetworkAdapter), vec![Action::ChooseNetworkAdapter]);
+    assert_eq!(s.update(Message::ResetFilters), vec![Action::ResetFilters]);
+    assert_eq!(s.update(Message::RestoreDefaults), vec![Action::RestoreDefaults]);
+
+    let keys = probe_keys(&s);
+    for k in [
+        "lan_opt_banners",
+        "lan_opt_lobby_sfx",
+        "lan_opt_chat_sfx",
+        "lan_opt_staging_sfx",
+        "lan_opt_music",
+        "lan_opt_in_progress",
+        "lan_opt_confirm",
+        "lan_opt_default_tab",
+        "lan_opt_speed",
+        "lan_opt_username",
+        "lan_opt_user_add",
+        "lan_opt_user_remove",
+        "lan_opt_change_port",
+        "lan_opt_adapter",
+        "lan_opt_reset_filters",
+        "lan_opt_restore_defaults",
+    ] {
+        assert!(keys.contains(&k), "missing probe key {k}");
+    }
+}
+
+#[test]
+fn pixels_of_options_tab() {
+    theme::load_test_fonts();
+    let opt = LanLobbyScreen::new(Assets::synthetic(), options_snapshot());
+    let b = check(&mut simulator(&LanLobbyScreen::new(Assets::synthetic(), browser())), "lan_lobby_browser");
+    let o = check(&mut simulator(&opt), "lan_lobby_options");
+    assert_ne!(b, o);
+    crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080("lan_lobby_options", |size| opt.view::<Cpu>(size));
+}
+
+fn help_snapshot() -> Snapshot {
+    let mut snap = browser();
+    snap.active_tab = LanTab::Help;
+    snap.help = HelpBrowserState {
+        text: "Online Play Help\n\nWelcome to the Online Multiplayer system.".into(),
+        status: String::new(),
+        can_back: false,
+        can_forward: false,
+        can_stop: false,
+    };
+    snap
+}
+
+#[test]
+fn help_tab_renders_and_dispatches_navigation_actions() {
+    theme::load_test_fonts();
+    let mut s = LanLobbyScreen::new(Assets::synthetic(), help_snapshot());
+    {
+        let mut ui = simulator(&s);
+        ui.find("Online Play Help\n\nWelcome to the Online Multiplayer system.").expect("help viewer text");
+        ui.find("Status").expect("Status label");
+        ui.find("Find").expect("Find group label");
+        ui.click("Refresh").expect("Refresh button");
+        ui.click("Home").expect("Home button");
+        ui.click("Case Sensitive").expect("Case Sensitive checkbox");
+        ui.click("Find Next").expect("Find Next button");
+        ui.click("Find Prev").expect("Find Prev button");
+        let msgs: Vec<Message> = ui.into_messages().collect();
+        assert_eq!(
+            msgs,
+            vec![
+                Message::HelpRefresh,
+                Message::HelpHome,
+                Message::HelpToggleCaseSensitive,
+                Message::HelpFindNext,
+                Message::HelpFindPrev,
+            ]
+        );
+    }
+    assert_eq!(s.update(Message::HelpRefresh), vec![Action::HelpAction(HelpAction::Refresh)]);
+    assert_eq!(s.update(Message::HelpHome), vec![Action::HelpAction(HelpAction::Home)]);
+    assert!(s.update(Message::HelpFindChanged("LAN".into())).is_empty());
+    assert!(s.update(Message::HelpToggleCaseSensitive).is_empty());
+    assert_eq!(
+        s.update(Message::HelpFindNext),
+        vec![Action::HelpAction(HelpAction::FindNext { query: "LAN".into(), case_sensitive: true })]
+    );
+    assert_eq!(
+        s.update(Message::HelpFindPrev),
+        vec![Action::HelpAction(HelpAction::FindPrev { query: "LAN".into(), case_sensitive: true })]
+    );
+
+    let keys = probe_keys(&s);
+    for k in [
+        "lan_help_back",
+        "lan_help_forward",
+        "lan_help_stop",
+        "lan_help_refresh",
+        "lan_help_home",
+        "lan_help_find_input",
+        "lan_help_case",
+        "lan_help_find_next",
+        "lan_help_find_prev",
+    ] {
+        assert!(keys.contains(&k), "missing probe key {k}");
+    }
+}
+
+#[test]
+fn pixels_of_help_tab() {
+    theme::load_test_fonts();
+    let hlp = LanLobbyScreen::new(Assets::synthetic(), help_snapshot());
+    let b = check(&mut simulator(&LanLobbyScreen::new(Assets::synthetic(), browser())), "lan_lobby_browser");
+    let h = check(&mut simulator(&hlp), "lan_lobby_help");
+    assert_ne!(b, h);
+    crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080("lan_lobby_help", |size| hlp.view::<Cpu>(size));
 }

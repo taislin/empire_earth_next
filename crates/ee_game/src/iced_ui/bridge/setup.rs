@@ -2,11 +2,9 @@
 
 #[cfg(not(test))]
 use ee_ui::direct::{self, Cpp};
-#[cfg(not(test))]
-use ee_ui::formobj::EeUiFormCall;
 
 #[cfg(not(test))]
-use super::super::{campaign_editor, civ_builder, civ_choice, random_map, ui_manager, FORM_CIV_CHOICE};
+use super::super::{campaign_editor, civ_builder, civ_choice, random_map, ui_manager};
 
 #[cfg(not(test))]
 pub(crate) fn read_random_map_snapshot(host: &mut crate::screens::menus_ffi::Form) -> random_map::Snapshot {
@@ -61,7 +59,7 @@ impl civ_builder::CivUiHost for LiveCivHost {
         if form.is_null() {
             return false;
         }
-        let ctl = direct::form_call(form, EeUiFormCall::ControlById, control_id as isize, 0) as Cpp;
+        let ctl = direct::form_control_by_id(form, control_id);
         if ctl.is_null() {
             return false;
         }
@@ -93,7 +91,7 @@ impl civ_builder::CivUiHost for LiveCivHost {
         if !mgr.is_null() {
             let form = direct::form_by_id(mgr, form_id);
             if !form.is_null() {
-                let ctl = direct::form_call(form, EeUiFormCall::ControlById, control_id as isize, 0) as Cpp;
+                let ctl = direct::form_control_by_id(form, control_id);
                 if !ctl.is_null() {
                     let mut i = 0isize;
                     while let Some(line) = direct::list_line(ctl, i) {
@@ -167,7 +165,7 @@ pub(crate) fn dispatch_civ_builder_action(form: Cpp, action: civ_builder::Action
             if !mgr.is_null() {
                 let target_form = direct::form_by_id(mgr, form_id);
                 if !target_form.is_null() {
-                    let ctl = direct::form_call(target_form, EeUiFormCall::ControlById, control as isize, 0) as Cpp;
+                    let ctl = direct::form_control_by_id(target_form, control);
                     if !ctl.is_null() {
                         direct::list_call(ctl, ee_ui::listobj::EeUiListCall::ChangeSelectionIndex, line as isize, 0);
                     }
@@ -182,6 +180,20 @@ pub(crate) fn dispatch_civ_builder_action(form: Cpp, action: civ_builder::Action
 }
 
 #[cfg(not(test))]
+fn read_list_raw_lines(ctl: Cpp) -> Vec<Vec<u8>> {
+    if ctl.is_null() {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    let mut i = 0isize;
+    while let Some(line) = direct::list_line(ctl, i) {
+        lines.push(line);
+        i += 1;
+    }
+    lines
+}
+
+#[cfg(not(test))]
 struct LiveCivChoiceHost(Cpp);
 
 #[cfg(not(test))]
@@ -192,28 +204,25 @@ impl civ_choice::CivChoiceUiHost for LiveCivChoiceHost {
         String::from_utf8_lossy(&bytes).into_owned()
     }
 
-    fn civ_list(&mut self) -> (Vec<String>, Option<usize>) {
-        let h = &mut crate::screens::civ_whole_ffi::Host;
-        let list = crate::screens::civ_whole::upgrade_list(h, FORM_CIV_CHOICE as i64, civ_choice::CTL_CIV_LIST as i64);
-        if list == 0 {
+    fn civ_list(&mut self) -> (Vec<Vec<u8>>, Option<usize>) {
+        let ctl = direct::control(self.0, civ_choice::CTL_CIV_LIST);
+        if ctl.is_null() {
             return (Vec::new(), None);
         }
-        let lines = crate::screens::civ_list::lines(h, list)
-            .into_iter()
-            .map(|b| String::from_utf8_lossy(&b).into_owned())
-            .collect();
-        let selected = crate::screens::civ_list::current_selection(h, list).map(|s| s as usize);
+        let lines = read_list_raw_lines(ctl);
+        let selected = direct::list_op(ctl, ee_ui::obj::EeUiOp::ListSelection, 0, 0, 0)
+            .and_then(|(r, f)| (r == 0).then(|| f[0].to_bits() as usize));
         (lines, selected)
     }
 
-    fn stats_list(&mut self) -> Vec<String> {
-        let h = &mut crate::screens::civ_whole_ffi::Host;
-        let list =
-            crate::screens::civ_whole::upgrade_list(h, FORM_CIV_CHOICE as i64, civ_choice::CTL_STATS_LIST as i64);
-        if list == 0 {
-            return Vec::new();
-        }
-        crate::screens::civ_list::lines(h, list).into_iter().map(|b| String::from_utf8_lossy(&b).into_owned()).collect()
+    fn stats_list(&mut self) -> Vec<Vec<u8>> {
+        let ctl = direct::control(self.0, civ_choice::CTL_STATS_LIST);
+        read_list_raw_lines(ctl)
+    }
+
+    fn is_power_level(&mut self, level: u32) -> bool {
+        use crate::screens::civ_whole::{Cb, EE_SCREENS_CBW_IS_POWER_LEVEL};
+        crate::screens::civ_whole_ffi::Host.v(EE_SCREENS_CBW_IS_POWER_LEVEL, 0, level as i64, 0, 0) != 0
     }
 
     fn is_visible(&mut self, control: u32) -> bool {

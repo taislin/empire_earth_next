@@ -318,6 +318,8 @@ pub(super) struct Mailbox {
     /// last civ builder snapshot sent from the UI thread (for change detection)
     #[cfg_attr(test, allow(dead_code))]
     pub(super) last_civ_builder: Option<civ_builder::Snapshot>,
+    /// from the civ builder screen: scrollbar offsets to sync back to toolkit list bars (`SetScrollValue`)
+    pub(super) civ_scroll_outbox: Vec<civ_builder::ScrollSync>,
     /// to the HUD screen: live HUD refreshes (resources, selection, command card, clock)
     pub(super) updated_hud: Option<Box<hud::Snapshot>>,
     /// last HUD snapshot sent from the UI thread (for change detection)

@@ -96,9 +96,9 @@ fn an_empty_file_gets_every_default_in_the_rows_order() {
     read(&mut f, &mut t, s.records(), d.records(), false);
     read(&mut f, &mut t, s.records(), d.records(), true);
     assert_eq!(s.settings, EeAppSettingsFields::default());
-    assert_eq!(f.writes.len(), 91 + 17);
+    assert_eq!(f.writes.len(), 90 + 17);
     assert_eq!(&f.writes[..3], &["player.name", "player.computer_difficulty", "display.screen"]);
-    assert_eq!(f.writes[91], "game_options.map.size");
+    assert_eq!(f.writes[90], "game_options.map.size");
     assert_eq!(f.get("display", "window_width").unwrap(), "0");
     assert_eq!(f.get("display", "window_height").unwrap(), "0");
     assert_eq!(f.get("player", "name").unwrap(), "Unknown");
@@ -110,7 +110,7 @@ fn an_empty_file_gets_every_default_in_the_rows_order() {
     assert_eq!(f.get("ui_iced", "single_player").unwrap(), "false");
     assert_eq!(f.get("ui_iced", "settings").unwrap(), "false");
     assert_eq!(f.get("ui_iced", "random_map").unwrap(), "false");
-    assert_eq!(f.get("render", "engine").unwrap(), "wgpu");
+    assert!(f.get("render", "engine").is_none());
     assert_eq!(f.get("ui_iced", "campaign").unwrap(), "false");
     assert_eq!(f.get("ui_iced", "load_save").unwrap(), "false");
     assert_eq!(f.get("ui_iced", "scenario_picker").unwrap(), "false");
@@ -141,33 +141,23 @@ fn an_empty_file_gets_every_default_in_the_rows_order() {
 }
 
 #[test]
-fn the_render_engine_is_a_word_and_an_unknown_one_the_default_written_back() {
+fn legacy_render_engine_key_is_accepted_ignored_and_never_written_back() {
     let mut t = Text::default();
     let mut d = Pair::new();
-    for (word, engine) in [("wgpu", 1), (" Classic ", 0), ("WGPU", 1)] {
+    for word in ["wgpu", " Classic ", "WGPU", "dx7"] {
         let mut f = File::default();
         f.put("render", "engine", word);
         let mut s = Pair::new();
         read(&mut f, &mut t, s.records(), d.records(), false);
-        assert_eq!(s.settings.mRenderEngine, engine, "{word:?}");
-        assert!(!f.writes.contains(&"render.engine".to_string()), "a known word is not written back");
+        assert!(
+            !f.writes.contains(&"render.engine".to_string()),
+            "legacy render.engine={word:?} must be accepted without writing back"
+        );
     }
     let mut f = File::default();
-    f.put("render", "engine", "dx7");
     let mut s = Pair::new();
-    s.settings.mRenderEngine = 0;
-    read(&mut f, &mut t, s.records(), d.records(), false);
-    assert_eq!(s.settings.mRenderEngine, 1);
-    assert_eq!(f.get("render", "engine").unwrap(), "wgpu");
-    s.settings.mRenderEngine = 0;
     assert_eq!(write(&mut f, &mut t, s.records(), false), 0);
-    assert_eq!(f.get("render", "engine").unwrap(), "classic");
-    s.settings.mRenderEngine = 1;
-    assert_eq!(write(&mut f, &mut t, s.records(), false), 0);
-    assert_eq!(f.get("render", "engine").unwrap(), "wgpu");
-    let words: Vec<&str> = ee_render::renderer::Engine::ALL.iter().map(|e| e.word()).collect();
-    assert_eq!(words, RENDER_ENGINES, "the settings' words are the renderer's engines");
-    assert_eq!(ee_render::renderer::Engine::from_index(1), ee_render::renderer::Engine::Wgpu);
+    assert!(f.get("render", "engine").is_none(), "write must not emit legacy render.engine");
 }
 
 #[test]
@@ -222,7 +212,7 @@ fn writes_take_whole_percents_and_flags() {
     // the clamp applies to writes too
     assert_eq!(f.get("audio", "sound_volume").unwrap(), "100");
     assert_eq!(f.get("recent", "game_file").unwrap(), "x.ees");
-    assert_eq!(f.writes.len(), 91);
+    assert_eq!(f.writes.len(), 90);
 }
 
 #[test]

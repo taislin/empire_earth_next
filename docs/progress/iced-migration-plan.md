@@ -194,12 +194,8 @@ Unit tests (the section above) are part of step 3, not a later step.
     runtime.
   - The wide-window scenario editor keeps its right-anchored minimap; parity gating runs deterministically at
     `1024×768` (4:3).
-- **Auditable parity gate reports** (`tools/iced_compare.py --all-switches --tolerance 8 --max-diff 2.0` at
-  `1024×768`, 0 state mismatches across all gameplay milestones):
-  - [`docs/progress/iced-reports/tour/report.md`](iced-reports/tour/report.md) — **1/8 PASS** (`gameplay` 0.64%).
-  - [`docs/progress/iced-reports/iced/report.md`](iced-reports/iced/report.md) — **11/31 PASS** (`hud` 0.64%,
-    `save-game` 0.96%, `scenario-picker` 1.17%, `load-game` 1.18%, `game-tools` 1.59%, `civ-choice` 1.60%,
-    `editor-triggers-tab` 1.67%, `splash` 1.71%, `editor` 1.75%, `editor-map-tab` 1.75%, `hud-selected` 1.81%).
-  - [`docs/progress/iced-reports/won/report.md`](iced-reports/won/report.md) — **4/9 PASS** (`host-lan-screen`
-    1.12%, `joiner-lan-screen` 1.15%, `joiner-lan-list` 1.29%, `host-create-dialog` 1.85%).
+- **Latest single-commit Linux `tools/gates.sh --iced` results at `f8023036d`** (`--all-switches --tolerance 8 --max-diff 2.0 --size 1024x768`, built-in fonts only, universal state + hollow-milestone content checks, 0 state/size/missing/content mismatches; `docs/progress/iced-reports/` awaits replacement from a single-commit **Windows** `tools/gates.sh --iced` run):
+  - `tour` — **1/8 PASS** on Linux (`gameplay` 0.64%; **8/8 PASS** on Windows at `874672d80`).
+  - `iced` — **15/34 PASS** on Linux (`editor-triggers-tab` 0.53%, `hud` 0.65%, `editor` 0.90%, `editor-map-tab` 0.91%, `save-game` 0.96%, `hud-selected` 1.14%, `scenario-picker` 1.17%, `load-game` 1.18%, `editor-triggers-areas` 1.27%, `editor-players-tab` 1.41%, `editor-terrain-tab` 1.53%, `game-tools` 1.59%, `editor-triggers-effects` 1.69%, `splash` 1.71%, `chat-input` 1.75%; **26/34 PASS** on Windows at `874672d80`).
+  - `won` — **6/9 PASS** (`host-lan-screen` 1.15%, `joiner-lan-screen` 1.15%, `joiner-lan-list` 1.29%, `host-lobby-open` 1.75%, `joiner-lobby-open` 1.75%, `host-create-dialog` 1.88%; remaining 3 staging milestones `0.21%–0.42%` non-text).
 - See [iced-followup.md](iced-followup.md) for the full Phase 2 Review breakdown and Phase 3 hand-off.

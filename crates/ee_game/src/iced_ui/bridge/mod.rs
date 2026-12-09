@@ -21,8 +21,20 @@ use super::{debug_out, iced_stack, ui_manager, won, ScreenId};
 /// form, opened another) ends the batch: the actions after it were meant for a form that may be gone.
 #[cfg(not(test))]
 pub(super) fn dispatch_actions(sender: (ScreenId, Cpp)) {
-    let actions = mailbox(|m| std::mem::take(&mut m.outbox));
+    let (actions, civ_scrolls) = mailbox(|m| (std::mem::take(&mut m.outbox), std::mem::take(&mut m.civ_scroll_outbox)));
     let manager = ui_manager();
+    if !civ_scrolls.is_empty() && !manager.is_null() {
+        let _lock = UiLock::take(manager);
+        for sync in civ_scrolls {
+            let target_form = direct::form_by_id(manager, sync.form);
+            if !target_form.is_null() {
+                let ctl = direct::form_control_by_id(target_form, sync.control);
+                if !ctl.is_null() {
+                    direct::list_call(ctl, ee_ui::listobj::EeUiListCall::SetScrollValue, sync.offset as isize, 0);
+                }
+            }
+        }
+    }
     let (_, form) = sender;
     let dropped = run_batch(
         actions,

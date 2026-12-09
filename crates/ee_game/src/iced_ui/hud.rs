@@ -24,8 +24,8 @@ use std::sync::{Arc, Mutex};
 use ee_iced::hud_widgets::{ButtonClick, HudUnitIconBar, MinimapEvent, UnitIconClick, UnitIconSlot};
 use ee_iced::wgpu;
 use ee_iced::{
-    ClippedLabel, Element, FixedCanvas, HudMinimap, HudStatusBar, LayeredQuad, Rgba, SpriteButton, TiledSprite,
-    UiRenderer,
+    ClippedLabel, Element, FixedCanvas, HudMinimap, HudStatusBar, LayeredQuad, PortraitProgressOverlay, Rgba,
+    SpriteButton, TiledSprite, UiRenderer,
 };
 use iced_core::{alignment, image, text as iced_text, Border, Color, Font, Length, Point, Rectangle, Size};
 use iced_widget::{container, text, Space};
@@ -303,6 +303,7 @@ pub struct ControlDef {
     pub border_width: f32,
     pub font_size: f32,
     pub font_bold: bool,
+    pub font_shadow: bool,
     pub text_color: [u8; 4],
     pub align: TextAlign,
     pub blocks_world_clicks: bool,
@@ -315,27 +316,21 @@ pub struct Form11Db {
     pub controls: Vec<ControlDef>,
 }
 
-fn font_spec(font_name: &str) -> (f32, bool) {
-    let lower = font_name.trim().to_ascii_lowercase();
-    let bold = lower.contains("bold");
-    let size = if lower.contains("24") {
-        17.0
-    } else if lower.contains("22") {
-        16.0
-    } else if lower.contains("18") {
-        14.0
-    } else if lower.contains("16") {
-        13.5
-    } else if lower.contains("14") {
-        13.0
-    } else if lower.contains("12") && bold {
-        14.0
-    } else if lower.contains("12") {
-        12.5
-    } else {
-        12.0
+fn font_spec(font_name: &str) -> (f32, bool, bool) {
+    let Some(spec) = super::toolkit_text::dbuifont_spec(font_name) else {
+        return (12.0, false, false);
     };
-    (size, bold)
+    let size = match spec.px {
+        24.. => 17.0,
+        22 => 16.0,
+        18..=21 => 14.0,
+        16..=17 => 13.5,
+        14..=15 => 13.0,
+        12..=13 if spec.bold => 14.0,
+        12..=13 => 12.5,
+        _ => 12.0,
+    };
+    (size, spec.bold, spec.shadow)
 }
 
 fn control_role_for_type(index: u32, control_type: u32) -> Option<ControlRole> {
@@ -504,7 +499,7 @@ impl Form11Db {
                 None
             };
             let border_width = csv_col(&ch, row, "mBorderThickness").parse::<f32>().unwrap_or(0.0);
-            let (font_size, font_bold) = font_spec(csv_col(&ch, row, "mFontTableIndex"));
+            let (font_size, font_bold, font_shadow) = font_spec(csv_col(&ch, row, "mFontTableIndex"));
             let text_color = [
                 csv_col(&ch, row, "mTextForegroundRed").parse().unwrap_or(255),
                 csv_col(&ch, row, "mTextForegroundGreen").parse().unwrap_or(255),
@@ -522,6 +517,7 @@ impl Form11Db {
                 border_width,
                 font_size,
                 font_bold,
+                font_shadow,
                 text_color,
                 align,
                 blocks_world_clicks: blocks_world_clicks(index, role),
@@ -729,6 +725,7 @@ impl Form11Db {
             border_width: 0.0,
             font_size: 11.0,
             font_bold: false,
+            font_shadow: false,
             text_color: [255, 255, 255, 255],
             align: TextAlign::Center,
             blocks_world_clicks: true,
@@ -743,6 +740,7 @@ impl Form11Db {
             border_width: 0.0,
             font_size,
             font_bold,
+            font_shadow: false,
             text_color: [255, 255, 255, 255],
             align,
             blocks_world_clicks: blocks,
@@ -780,6 +778,7 @@ impl Form11Db {
                 border_width: 0.0,
                 font_size: 11.0,
                 font_bold: false,
+                font_shadow: false,
                 text_color: [255, 255, 255, 255],
                 align: TextAlign::Left,
                 blocks_world_clicks: true,
@@ -794,6 +793,7 @@ impl Form11Db {
                 border_width: 1.0,
                 font_size: 11.0,
                 font_bold: false,
+                font_shadow: false,
                 text_color: [255, 255, 255, 255],
                 align: TextAlign::Center,
                 blocks_world_clicks: true,
@@ -808,6 +808,7 @@ impl Form11Db {
                 border_width: 1.0,
                 font_size: 11.0,
                 font_bold: false,
+                font_shadow: false,
                 text_color: [255, 255, 255, 255],
                 align: TextAlign::Center,
                 blocks_world_clicks: true,
@@ -823,6 +824,7 @@ impl Form11Db {
                 border_width: 1.0,
                 font_size: 11.0,
                 font_bold: false,
+                font_shadow: false,
                 text_color: [255, 255, 255, 255],
                 align: TextAlign::Center,
                 blocks_world_clicks: true,
@@ -900,6 +902,7 @@ impl Form11Db {
                 border_width: 0.0,
                 font_size: 11.0,
                 font_bold: false,
+                font_shadow: false,
                 text_color: [255, 255, 255, 255],
                 align: TextAlign::Center,
                 blocks_world_clicks: true,
@@ -943,9 +946,9 @@ impl Form11Db {
 
 /// Clean seam between the HUD minimap widget and its pixel/texture producer.
 ///
-/// Under `render.engine == wgpu`, [`MinimapSource::GpuView`] binds `Renderer::minimap()`'s persistent
+/// In live wgpu rendering, [`MinimapSource::GpuView`] binds `Renderer::minimap()`'s persistent
 /// `wgpu::TextureView` directly into `iced_wgpu`'s render pass with zero GPU readback.
-/// Under `classic` (and CPU `iced_tiny_skia` golden tests), [`MinimapSource::CpuPixels`] or
+/// In CPU `iced_tiny_skia` golden tests (and software fallbacks), [`MinimapSource::CpuPixels`] or
 /// [`MinimapSource::GpuTexture`] provides an `image::Handle`.
 #[derive(Clone, Debug, Default)]
 pub enum MinimapSource {
@@ -1122,6 +1125,10 @@ pub trait HudHost {
     fn unit_icon_bar(&mut self) -> UnitIconBarSnapshot {
         UnitIconBarSnapshot::default()
     }
+    /// Live training/research and improvement progress bars on the selected unit/building portrait (`CTL_PORTRAIT` = 42).
+    fn portrait_progress(&mut self) -> PortraitProgress {
+        PortraitProgress::default()
+    }
     /// Help string id (`mStringTableID`) of control `control`.
     fn control_help_id(&mut self, control: u32) -> u32;
     /// Live minimap pixels/texture and camera viewport trapezoid lines.
@@ -1158,6 +1165,13 @@ pub struct LiveControl {
     pub help: String,
 }
 
+/// Active training/research (green) and unit-improvement (yellow) progress bars on the HUD portrait (`CTL_PORTRAIT`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PortraitProgress {
+    pub training: Option<f32>,
+    pub improvement: Option<f32>,
+}
+
 /// Complete immutable snapshot of live form 11 HUD state read on the UI thread.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
@@ -1165,6 +1179,7 @@ pub struct Snapshot {
     pub controls: Vec<LiveControl>,
     pub minimap: MinimapSnapshot,
     pub unit_icon_bar: UnitIconBarSnapshot,
+    pub portrait_progress: PortraitProgress,
     /// Normalized `[x0, y0, x1, y1]` rectangles of visible dialogs stacked above form 11 (`DrawClippedText`).
     pub text_clip_rects: Vec<[f32; 4]>,
 }
@@ -1193,6 +1208,7 @@ impl Snapshot {
         let mut controls = Vec::new();
         let mut minimap = MinimapSnapshot::default();
         let mut unit_icon_bar = UnitIconBarSnapshot::default();
+        let mut portrait_progress = PortraitProgress::default();
         for ctl in &db.controls {
             if !host.is_visible(ctl.index) {
                 continue;
@@ -1209,6 +1225,9 @@ impl Snapshot {
             }
             if ctl.role == ControlRole::UnitIconBar {
                 unit_icon_bar = host.unit_icon_bar();
+            }
+            if ctl.role == ControlRole::Portrait {
+                portrait_progress = host.portrait_progress();
             }
 
             let text = match ctl.role {
@@ -1263,7 +1282,7 @@ impl Snapshot {
             })
             .collect();
 
-        Snapshot { backgrounds, controls, minimap, unit_icon_bar, text_clip_rects }
+        Snapshot { backgrounds, controls, minimap, unit_icon_bar, portrait_progress, text_clip_rects }
     }
 
     /// Reads the current live HUD state using the built-in form 11 table (convenience for callers/tests).
@@ -1606,7 +1625,7 @@ impl HudScreen {
             .unwrap_or((128.0 / DESIGN.width, 128.0 / DESIGN.height))
     }
 
-    /// Installs a GPU-composited minimap snapshot from Renderer R3.8 (`render.engine == wgpu`).
+    /// Installs a GPU-composited minimap snapshot from Renderer R3.8.
     pub fn set_gpu_minimap(&mut self, revision: u64, snapshot: MinimapSnapshot) {
         self.gpu_minimap = Some((revision, snapshot));
     }
@@ -1805,6 +1824,9 @@ impl HudScreen {
                         btn =
                             btn.label(live_ctl.text.clone(), font, text_size, text_color).align_x(def.align.to_iced());
                     }
+                    if def.font_shadow {
+                        btn = btn.text_shadow(true);
+                    }
                     items.push((rect, btn.into()));
                 }
                 ControlRole::StatusBar => {
@@ -1888,6 +1910,19 @@ impl HudScreen {
                             ..Default::default()
                         });
                         items.push((rect, frame.into()));
+                    }
+                    if def.role == ControlRole::Portrait
+                        && (self.snapshot.portrait_progress.training.is_some()
+                            || self.snapshot.portrait_progress.improvement.is_some())
+                    {
+                        items.push((
+                            rect,
+                            PortraitProgressOverlay::new(
+                                self.snapshot.portrait_progress.training,
+                                self.snapshot.portrait_progress.improvement,
+                            )
+                            .into(),
+                        ));
                     }
                 }
                 ControlRole::Label => {

@@ -97,7 +97,8 @@ impl World {
         self.groups.clear();
         self.patrol_groups.clear();
         let _ = self.units.drain_all();
-        self.collision.clear();
+        // Persistent `EeGeModel`s outlive a single game; `CollisionStore` entries are freed individually
+        // via `CollisionStore::remove` in `EeGeModel::destroy` rather than cleared here.
         self.tick_count = 0;
     }
 

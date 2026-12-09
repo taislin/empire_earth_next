@@ -18,14 +18,96 @@ pub struct GameKey(pub [u8; 6]);
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ClientId(pub u16);
 
-/// One game LAN discovery found.
+/// Active top tab of the WON LAN screen (`LanScreen.cfg` `TabCtrl` order).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LanTab {
+    #[default]
+    Lan = 0,
+    DirectConnect = 1,
+    Game = 2,
+    Options = 3,
+    Help = 4,
+}
+
+impl LanTab {
+    pub fn from_raw(id: i32) -> LanTab {
+        match id {
+            1 => LanTab::DirectConnect,
+            2 => LanTab::Game,
+            3 => LanTab::Options,
+            4 => LanTab::Help,
+            _ => LanTab::Lan,
+        }
+    }
+
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// A toggleable boolean preference in the WON lobby Options tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LobbyOptionFlag {
+    ShowBanners,
+    LobbySoundEffects,
+    ChatSoundEffects,
+    StagingSoundEffects,
+    LobbyMusic,
+    ShowGamesInProgress,
+    ShowConfirmations,
+}
+
+/// Live state of the WON lobby `Options` tab (`LanOptions.cfg` / `CommonOptions.cfg`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LobbyOptionsState {
+    pub show_banners: bool,
+    pub lobby_sound_effects: bool,
+    pub chat_sound_effects: bool,
+    pub staging_sound_effects: bool,
+    pub lobby_music: bool,
+    pub show_games_in_progress: bool,
+    pub show_confirmations: bool,
+    pub default_tab: String,
+    pub connection_speed_index: usize,
+    pub usernames: Vec<String>,
+    pub selected_username: String,
+    pub public_address: String,
+    pub local_address: String,
+    pub lan_broadcast_port: u16,
+}
+
+/// Live state of the WON lobby `Help` tab (`GameBrowserCtrl.cfg` / `BrowserComponent`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HelpBrowserState {
+    pub text: String,
+    pub status: String,
+    pub can_back: bool,
+    pub can_forward: bool,
+    pub can_stop: bool,
+}
+
+/// Navigation or search action on the WON lobby `Help` tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HelpAction {
+    Back,
+    Forward,
+    Stop,
+    Refresh,
+    Home,
+    FindNext { query: String, case_sensitive: bool },
+    FindPrev { query: String, case_sensitive: bool },
+}
+
+/// One game LAN discovery or Direct Connect found.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LanGame {
     pub key: GameKey,
     pub name: String,
+    pub address: String,
     /// players in the game and the slots it has (`GameNumPlayers`, `GameOpenSlots`)
     pub players: u16,
     pub max_players: u16,
+    pub ping: Option<u16>,
     pub has_password: bool,
     pub in_progress: bool,
     /// the game's join status is "can join" (`GameJoinStatus` 0)
@@ -181,6 +263,21 @@ pub fn on_lan_screen() -> bool {
     is_open() && crate::gameprv::ee_won_lobby_on_lan_screen()
 }
 
+/// The active top tab on the WON LAN screen (`LAN`, `Direct Connect`, `Game`, `Options`, `Help`).
+pub fn active_tab() -> LanTab {
+    if !is_open() {
+        return LanTab::Lan;
+    }
+    LanTab::from_raw(crate::gameprv::lan_active_tab())
+}
+
+/// Switches the active top tab on the WON LAN screen.
+pub fn set_active_tab(tab: LanTab) {
+    if is_open() {
+        crate::gameprv::lan_set_active_tab(tab as i32);
+    }
+}
+
 /// The lobby shows its Internet screens (the login or the rooms).
 pub fn on_internet_screen() -> bool {
     is_open() && crate::gameprv::ee_won_lobby_on_internet_screen()
@@ -314,20 +411,26 @@ pub fn game_name() -> String {
     text(modelobj::get(g, MF::GameName))
 }
 
-/// The games LAN discovery found, in the list's order.
-pub fn games() -> Vec<LanGame> {
-    let Some(lan) = crate::gameprv::lan_logic() else { return Vec::new() };
-    let Some(owned) = lan.owned() else { return Vec::new() };
-    modelobj::game_list_games(owned.lan_games())
+fn format_six_addr(six: [u8; 6]) -> String {
+    format!("{}.{}.{}.{}", six[2], six[3], six[4], six[5])
+}
+
+fn read_game_list(list: isize) -> Vec<LanGame> {
+    modelobj::game_list_games(list)
         .into_iter()
         .filter(|&g| g != 0)
         .filter_map(|g| {
             let address = modelobj::game_address(g)?;
+            let six = address.six();
+            let raw_ping = modelobj::get(g, MF::GamePing);
+            let ping = u16::try_from(raw_ping).ok().filter(|&p| p < 0xfffe);
             Some(LanGame {
-                key: GameKey(address.six()),
+                key: GameKey(six),
                 name: text(modelobj::get(g, MF::GameName)),
+                address: format_six_addr(six),
                 players: modelobj::get(g, MF::GameNumPlayers).clamp(0, u16::MAX as isize) as u16,
                 max_players: modelobj::get(g, MF::GameOpenSlots).clamp(0, u16::MAX as isize) as u16,
+                ping,
                 has_password: modelobj::get(g, MF::GameHasPassword) != 0,
                 in_progress: modelobj::get(g, MF::GameInProgress) != 0,
                 joinable: modelobj::call(g, MC::GameJoinStatus, 0, 0, 0) as i16 == 0,
@@ -336,14 +439,54 @@ pub fn games() -> Vec<LanGame> {
         .collect()
 }
 
-/// The discovered game with the key `key` (its shell; 0: gone).
+/// The games LAN discovery found, in the list's order.
+pub fn games() -> Vec<LanGame> {
+    let Some(lan) = crate::gameprv::lan_logic() else { return Vec::new() };
+    let Some(owned) = lan.owned() else { return Vec::new() };
+    read_game_list(owned.lan_games())
+}
+
+/// The games saved in the Direct Connect list, in the list's order.
+pub fn direct_games() -> Vec<LanGame> {
+    let Some(lan) = crate::gameprv::lan_logic() else { return Vec::new() };
+    let Some(owned) = lan.owned() else { return Vec::new() };
+    read_game_list(owned.direct_games())
+}
+
+/// The discovered or direct-connect game with the key `key` (its shell; 0: gone).
 fn find_game(key: GameKey) -> isize {
     let Some(lan) = crate::gameprv::lan_logic() else { return 0 };
     let Some(owned) = lan.owned() else { return 0 };
-    modelobj::game_list_games(owned.lan_games())
+    for list in [owned.lan_games(), owned.direct_games()] {
+        if let Some(g) = modelobj::game_list_games(list)
+            .into_iter()
+            .find(|&g| modelobj::game_address(g).is_some_and(|a| a.six() == key.0))
+        {
+            return g;
+        }
+    }
+    0
+}
+
+/// Opens the lobby's Direct Connect dialog to add a new direct-connect game address.
+pub fn add_direct_connect() {
+    if let Some(lan) = crate::gameprv::lan_logic() {
+        lan.add_direct_connect();
+    }
+}
+
+/// Removes a saved direct-connect game by its key. Returns `true` if the game was found and removed.
+pub fn remove_direct_connect(key: GameKey) -> bool {
+    let Some(lan) = crate::gameprv::lan_logic() else { return false };
+    let Some(owned) = lan.owned() else { return false };
+    let Some(game) = modelobj::game_list_games(owned.direct_games())
         .into_iter()
         .find(|&g| modelobj::game_address(g).is_some_and(|a| a.six() == key.0))
-        .unwrap_or(0)
+    else {
+        return false;
+    };
+    lan.remove_direct_connect(game);
+    true
 }
 
 /// The current game's clients in id order.
@@ -377,6 +520,22 @@ pub fn clients() -> Vec<LanClient> {
 /// The chat lines of the current game, oldest first.
 pub fn chat() -> Vec<LanChatLine> {
     crate::gameprv::lan_logic().map(|l| l.chat_lines()).unwrap_or_default()
+}
+
+/// Active bottom tab index of the live staging room's `BottomTabCtrl` (`0` = Game Options, `1` = Team Chat).
+pub fn staging_bottom_tab() -> u8 {
+    use ee_won_gui::tabobj::{EeWonTabCall as T, EeWonTabField as F};
+    let Some(tab) = crate::lobbyctl::active_staging_bottom_tab() else { return 0 };
+    let id = tab.call(T::GetField, F::CurTabId as isize, 0) as i32;
+    u8::try_from(id).unwrap_or(0)
+}
+
+/// Switches the live staging room's `BottomTabCtrl` to `tab` (`0` = Game Options, `1` = Team Chat).
+pub fn set_staging_bottom_tab(tab: u8) {
+    use ee_won_gui::tabobj::EeWonTabCall as T;
+    if let Some(ctrl) = crate::lobbyctl::active_staging_bottom_tab() {
+        ctrl.call(T::SetCurTab, tab as isize, 1);
+    }
 }
 
 /// The current game's eight slots (empty: no game).
@@ -535,6 +694,196 @@ pub fn set_player_name(name: &str) {
 /// The name this player has on the LAN.
 pub fn player_name() -> String {
     crate::gameprv::lan_player_name()
+}
+
+fn prefs_flag(flag: crate::prefsobj::EeWonPrefsFlag) -> bool {
+    crate::persistobj::game_num(crate::persistobj::EeWonPersistCall::Flag, flag as i64, 0) != 0
+}
+
+fn prefs_text(field: crate::prefsobj::EeWonPrefsText) -> String {
+    let Some(t) = crate::persistobj::game_text_out(crate::persistobj::EeWonPersistCall::Text, field as i64, 0) else {
+        return String::new();
+    };
+    let s = text(t);
+    crate::lobbytext::release(t);
+    s
+}
+
+fn public_address_string() -> String {
+    String::from_utf8_lossy(&crate::lobbyprv::public_addr().host_string(true)).into_owned()
+}
+
+/// Reads the live WON lobby Options tab state from `LobbyPersistentData` and the network layer.
+pub fn lobby_options() -> LobbyOptionsState {
+    use crate::persistobj::EeWonPersistCall as PC;
+    use crate::prefsobj::{EeWonPrefsFlag as F, EeWonPrefsText as T};
+    if !is_open() {
+        return LobbyOptionsState::default();
+    }
+    let speed = crate::persistobj::game_num(PC::ConnectionSpeed, 0, 0) as i32;
+    let speed_idx = crate::lobbyctl::connection_speed_index(speed).clamp(0, 5) as usize;
+    let port = crate::persistobj::game_num(PC::LanBroadcastPort, 0, 0).clamp(0, u16::MAX as isize) as u16;
+    let name_count = crate::persistobj::game_num(PC::LanNameCount, 0, 0).max(0) as usize;
+    let mut usernames = Vec::with_capacity(name_count);
+    for i in 0..name_count {
+        if let Some(p) = crate::persistobj::game_text_out(PC::LanNameAt, i as i64, 0) {
+            usernames.push(text(p));
+            crate::lobbytext::release(p);
+        }
+    }
+    let selected_username = prefs_text(T::LanName);
+    if !selected_username.is_empty() && !usernames.contains(&selected_username) {
+        usernames.insert(0, selected_username.clone());
+    }
+    LobbyOptionsState {
+        show_banners: prefs_flag(F::CrossPromotion),
+        lobby_sound_effects: prefs_flag(F::LobbySoundEffects),
+        chat_sound_effects: prefs_flag(F::ChatSoundEffects),
+        staging_sound_effects: prefs_flag(F::StagingSoundEffects),
+        lobby_music: prefs_flag(F::LobbyMusic),
+        show_games_in_progress: prefs_flag(F::ShowGamesInProgress),
+        show_confirmations: prefs_flag(F::ShowConfirmations),
+        default_tab: prefs_text(T::TabSelect),
+        connection_speed_index: speed_idx,
+        usernames,
+        selected_username,
+        public_address: public_address_string(),
+        local_address: String::from_utf8_lossy(&ee_won_net::ipobj::local_addr().host_string(true)).into_owned(),
+        lan_broadcast_port: port,
+    }
+}
+
+/// Updates a boolean flag in the WON lobby Options tab.
+pub fn set_lobby_option_flag(flag: LobbyOptionFlag, value: bool) {
+    use crate::persistobj::EeWonPersistCall as PC;
+    use crate::prefsobj::EeWonPrefsFlag as F;
+    if !is_open() {
+        return;
+    }
+    let f = match flag {
+        LobbyOptionFlag::ShowBanners => F::CrossPromotion,
+        LobbyOptionFlag::LobbySoundEffects => F::LobbySoundEffects,
+        LobbyOptionFlag::ChatSoundEffects => F::ChatSoundEffects,
+        LobbyOptionFlag::StagingSoundEffects => F::StagingSoundEffects,
+        LobbyOptionFlag::LobbyMusic => F::LobbyMusic,
+        LobbyOptionFlag::ShowGamesInProgress => F::ShowGamesInProgress,
+        LobbyOptionFlag::ShowConfirmations => F::ShowConfirmations,
+    };
+    crate::persistobj::game_num(PC::ChangeFlag, f as i64, i64::from(value));
+}
+
+/// Updates the `Default Tab` preference (`TabSelect`).
+pub fn set_default_tab(name: &str) {
+    if !is_open() {
+        return;
+    }
+    let gstr = crate::gameprv::gstr_from_ascii(name.as_bytes()) as isize;
+    crate::persistobj::game_call_text(crate::persistobj::EeWonPersistCall::ChangeTabSelect, gstr, 0);
+    crate::lobbytext::release(gstr);
+}
+
+/// Updates the `Connection Speed` preference by combo index (`0..6`).
+pub fn set_connection_speed_index(index: usize) {
+    if !is_open() {
+        return;
+    }
+    let speed = crate::lobbyctl::connection_speed(index.min(5) as i32) as i64;
+    crate::persistobj::game_num(crate::persistobj::EeWonPersistCall::ChangeConnectionSpeed, speed, 0);
+}
+
+/// Opens the lobby's `Add` LAN username dialog (`LanLogic` control 1).
+pub fn add_lan_name_dialog() {
+    if is_open() {
+        let _ = crate::lobbyprv::lan_call(crate::lanobj::EeWonLanCall::Control, 1);
+    }
+}
+
+/// Removes the currently selected LAN username (`LobbyRemoveLanName`).
+pub fn remove_lan_name() {
+    if is_open() {
+        crate::persistobj::game_num(crate::persistobj::EeWonPersistCall::RemoveLanName, 0, 0);
+    }
+}
+
+/// Opens the lobby's `LAN Broadcast Port` change dialog (`LanLogic` control 2).
+pub fn change_lan_broadcast_port_dialog() {
+    if is_open() {
+        let _ = crate::lobbyprv::lan_call(crate::lanobj::EeWonLanCall::Control, 2);
+    }
+}
+
+/// Opens the lobby's `Choose Network Adapter...` dialog (`InitLogic` control 3).
+pub fn choose_network_adapter_dialog() {
+    if is_open() {
+        let _ = crate::lobbyprv::logic_call(
+            crate::lobbyprv::Logic::Init,
+            crate::logics::EeWonLogicCall::InitControl,
+            3,
+            0,
+            0,
+        );
+    }
+}
+
+/// Resets server list filters (`LobbyResetFilters`).
+pub fn reset_filters() {
+    if is_open() {
+        crate::persistobj::game_num(crate::persistobj::EeWonPersistCall::ResetFilters, 0, 0);
+    }
+}
+
+/// Restores default lobby options (`LobbyRestoreDefaults`).
+pub fn restore_defaults() {
+    if is_open() {
+        crate::persistobj::game_num(crate::persistobj::EeWonPersistCall::RestoreDefaults, 0, 0);
+    }
+}
+
+/// Reads the live Help tab text and navigation state from `LanScreen`'s `HelpTab` (`GameBrowserCtrl`).
+pub fn help_state() -> HelpBrowserState {
+    if !is_open() {
+        return HelpBrowserState::default();
+    }
+    let help_comp = crate::gameprv::lan_help_tab();
+    if help_comp == 0 {
+        return HelpBrowserState::default();
+    }
+    let Some(ctl) = crate::lobbyctl::lobbyctl_of_handle(help_comp) else {
+        return HelpBrowserState::default();
+    };
+    let browser_comp = ctl.browser_component();
+    let text = ee_won_gui::browserobj::lookup(browser_comp).map(|b| b.page_text()).unwrap_or_default();
+    HelpBrowserState { text, status: String::new(), can_back: false, can_forward: false, can_stop: false }
+}
+
+/// Dispatches a navigation or find action to `LanScreen`'s `HelpTab` (`GameBrowserCtrl` / `BrowserComponent`).
+pub fn help_action(action: HelpAction) {
+    if !is_open() {
+        return;
+    }
+    let help_comp = crate::gameprv::lan_help_tab();
+    if help_comp == 0 {
+        return;
+    }
+    let Some(ctl) = crate::lobbyctl::lobbyctl_of_handle(help_comp) else {
+        return;
+    };
+    match action {
+        HelpAction::Home => {
+            ctl.call(crate::lobbyctl::EeWonLobbyCtlCall::ResetBrowser, 0, 0, 0);
+        }
+        HelpAction::Refresh => {
+            let browser_comp = ctl.browser_component();
+            if let Some(browser) = ee_won_gui::browserobj::lookup(browser_comp) {
+                browser.call(ee_won_gui::browserobj::EeWonBrowserCall::Refresh, 0, 0, 0, 0, 0);
+            }
+        }
+        HelpAction::Back
+        | HelpAction::Forward
+        | HelpAction::Stop
+        | HelpAction::FindNext { .. }
+        | HelpAction::FindPrev { .. } => {}
+    }
 }
 
 /// Which kind of modal dialog `lobbyops.rs` is currently running on the UI thread.

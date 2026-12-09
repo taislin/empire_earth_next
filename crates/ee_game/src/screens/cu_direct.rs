@@ -150,12 +150,9 @@ pub(crate) fn cu_transform_position(x: f32, y: f32, z: f32) {
         s.transform.m[2][3] = z;
     })
 }
-pub(crate) fn cu_model_frame(_ctl: usize) {}
 pub(crate) fn cu_model_scale(_ctl: usize, v: f32) {
     state(|s| s.model_scale = v)
 }
-pub(crate) fn cu_model_transform(_ctl: usize) {}
-pub(crate) fn cu_model_prepare(_ctl: usize) {}
 pub(crate) fn cu_model_draw(ctl: usize, screen: u32) {
     let (m, tex) = with_rec!(ctl, CommandUnits, CuO, |r| (r.mModel, r.mTexture));
     let (t, scale) = state(|s| (s.transform, s.model_scale));

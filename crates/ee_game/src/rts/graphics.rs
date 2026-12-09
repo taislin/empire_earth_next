@@ -546,7 +546,7 @@ pub fn handle_message<C: GraphicsCpp>(c: &mut C, graphics: usize, message: u32, 
 pub fn render<C: GraphicsCpp>(c: &mut C, graphics: usize, draw_mouse: bool, show_scene: bool) {
     // TEST ONLY: the reference scenes' frozen clock (fixture `freeze`; it pins nothing unless asked)
     crate::fixture::scene::pin_render_clock();
-    // the frame through the new renderer (render.engine; docs/progress/renderer-simplification-plan.md)
+    // begin the frame on the wgpu renderer (docs/progress/renderer-simplification-plan.md)
     #[cfg(not(test))]
     super::frame::begin();
     let f = gf(c, graphics);

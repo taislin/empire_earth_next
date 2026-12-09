@@ -279,6 +279,19 @@ pub struct EeUiList {
     /// The string list's two `GEText`s (`UILBString::mText`, `mCopiedText`: GE shells it owns; LLE/UI round 11).
     #[cfg_attr(test, allow(dead_code))]
     texts: SyncCell<Vec<usize>>,
+    /// Per-instance terrain-type list state (`EESEUITerrainTypeLB`'s own members), owned by this list instance.
+    terrain_parts: std::sync::Mutex<Option<TerrainTypeParts>>,
+}
+
+/// Per-instance terrain-type list state (`EESEUITerrainTypeLB`'s `mText`, `mCopyText`, `mBitmap`,
+/// `mIsSelectionFramed`, plus its live `(name, category)` entries).
+#[derive(Debug)]
+pub struct TerrainTypeParts {
+    pub text: usize,
+    pub copy_text: usize,
+    pub bitmap: usize,
+    pub framed: bool,
+    pub entries: Vec<(String, String)>,
 }
 
 /// Typed shared reference to a [`EeUiList`].
@@ -419,7 +432,30 @@ impl EeUiList {
             lines: SyncCell::new(Vec::new()),
             copy: SyncCell::new(Vec::new()),
             texts: SyncCell::new(Vec::new()),
+            terrain_parts: std::sync::Mutex::new(None),
         }
+    }
+
+    /// Stores per-instance terrain-type list state on this list box.
+    pub fn set_terrain_parts(&self, data: TerrainTypeParts) {
+        *self.terrain_parts.lock().unwrap_or_else(|e| e.into_inner()) = Some(data);
+    }
+
+    /// Reads per-instance terrain-type list state if attached.
+    pub fn with_terrain_parts<R>(&self, f: impl FnOnce(&TerrainTypeParts) -> R) -> Option<R> {
+        let g = self.terrain_parts.lock().unwrap_or_else(|e| e.into_inner());
+        g.as_ref().map(f)
+    }
+
+    /// Mutates per-instance terrain-type list state if attached.
+    pub fn with_terrain_parts_mut<R>(&self, f: impl FnOnce(&mut TerrainTypeParts) -> R) -> Option<R> {
+        let mut g = self.terrain_parts.lock().unwrap_or_else(|e| e.into_inner());
+        g.as_mut().map(f)
+    }
+
+    /// Removes and returns per-instance terrain-type list state if attached.
+    pub fn take_terrain_parts(&self) -> Option<TerrainTypeParts> {
+        self.terrain_parts.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
     /// The lines' part of the constructor: `count` lines at `data` (`stride` bytes apart) copied into `mData`, the
@@ -1326,6 +1362,7 @@ pub unsafe fn ee_ui_list_virtual(
 /// The destructor (after `mData.clear()`): the rest of `DeleteAllEntries`, then the parts deleted; unregisters the object.
 pub fn ee_ui_list_free(list: &EeUiList) {
     list.kind.set(EeUiListKind::Plain);
+    *list.terrain_parts.lock().unwrap_or_else(|e| e.into_inner()) = None;
     list.release();
     crate::direct::forget_cpp(crate::direct::Kind::List, list.host.obj_ptr());
 }

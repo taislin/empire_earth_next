@@ -255,6 +255,10 @@ pub struct EeGeTexture {
     /// Made by the C++ (`ee_ge_tex_new`): the other textures it reaches are `GETexture`s, read in place (LLE round 8:
     /// `TexObj`, `TexRefCount` and the non-virtual `Dereference` are answered here, not by the host).
     direct: bool,
+    /// Cached renderer `TextureId` once successfully resolved, so steady-frame model draws resolve textures in O(1)
+    /// without `te_texture_named` string lookups. Never negatively caches `None`; invalidated on frame, surface, mip,
+    /// or reload mutations.
+    cached_render_texture: Option<crate::renderer::textures::TextureId>,
 }
 
 /// A texture's calls on a surface's and a screen's Rust objects (`dx7::surfobj`, `dx7::scrobj`; the store gate's
@@ -522,7 +526,23 @@ impl EeGeTexture {
             is_from_texture_pack: false,
             texture_pack_mip_levels: 0,
             direct: false,
+            cached_render_texture: None,
         }))
+    }
+
+    /// Returns the cached renderer `TextureId` when previously resolved, or `None` on a cache miss.
+    pub fn cached_render_texture(&self) -> Option<crate::renderer::textures::TextureId> {
+        self.cached_render_texture
+    }
+
+    /// Caches a successfully resolved renderer `TextureId` (never negatively caches `None`).
+    pub fn set_cached_render_texture(&mut self, id: crate::renderer::textures::TextureId) {
+        self.cached_render_texture = Some(id);
+    }
+
+    /// Invalidates any cached renderer `TextureId` (called when the backing surface, mip settings, or frame changes).
+    pub fn invalidate_render_texture(&mut self) {
+        self.cached_render_texture = None;
     }
 
     /// The constructor around a surface (after `create`): the surface referenced, its screen, the rasterizer's handle.
@@ -530,6 +550,7 @@ impl EeGeTexture {
     /// # Safety
     /// `p` is live; `surface` a surface.
     pub unsafe fn construct_on_surface(p: *mut Self, surface: usize) {
+        (*p).invalidate_render_texture();
         (*p).surface = surface;
         Self::op(p, EeGeTexOp::SurfReference, surface, 0, 0);
         let screen = Self::op(p, EeGeTexOp::SurfParentScreen, surface, 0, 0) as usize;
@@ -544,6 +565,7 @@ impl EeGeTexture {
     /// # Safety
     /// `p` is live; it is freed.
     pub unsafe fn destroy(p: *mut Self) {
+        (*p).invalidate_render_texture();
         if (*p).frame_format == 0 {
             let mut i: u32 = 1;
             while i < (*p).frame_count {
@@ -685,6 +707,7 @@ impl EeGeTexture {
         (*p).is_promoted = false;
         Self::op(p, EeGeTexOp::RasterCreate, owner, rasterizer(), 0);
         (*p).has_changed = true;
+        (*p).invalidate_render_texture();
         OK
     }
 
@@ -709,7 +732,13 @@ impl EeGeTexture {
         match field {
             EeGeTexVal::FrameData => (*Self::obj(p, (*p).frame_texture)).data = value as usize,
             EeGeTexVal::HasChanged => (*p).has_changed = value != 0,
-            EeGeTexVal::NumMipLevelsToDrop => (*p).num_mip_levels_to_drop = value as u32,
+            EeGeTexVal::NumMipLevelsToDrop => {
+                let next = value as u32;
+                if (*p).num_mip_levels_to_drop != next {
+                    (*p).num_mip_levels_to_drop = next;
+                    (*p).invalidate_render_texture();
+                }
+            }
             EeGeTexVal::IsPromoted => (*p).is_promoted = value != 0,
             EeGeTexVal::IsManaged => (*p).is_managed = value != 0,
             EeGeTexVal::FromPack => (*p).is_from_texture_pack = value != 0,
@@ -777,6 +806,7 @@ pub unsafe fn ee_ge_tex_load(
     frame_format: u32,
 ) -> i32 {
     let (file, description, screen) = (file as usize, &mut *description, screen as usize);
+    (*p).invalidate_render_texture();
     let mut drop_levels = num_mip_levels_to_drop;
     let mut source: EeGeTexRect = [0.0; 4];
     let mut destination: EeGeTexRect = [0.0; 4];
@@ -1004,6 +1034,7 @@ pub unsafe fn ee_ge_tex_load(
 /// # Safety
 /// `p` is live with a surface.
 pub unsafe fn ee_ge_tex_recreate(p: *mut EeGeTexture, screen: *mut c_void) -> i32 {
+    (*p).invalidate_render_texture();
     (*p).screen = screen as usize;
     let mut desc = EeGeSurfaceDescription::default();
     let surface = (*p).surface;
@@ -1073,12 +1104,17 @@ pub unsafe fn ee_ge_tex_set_stage_texture(p: *mut EeGeTexture, texture: *mut c_v
 /// # Safety
 /// `p` is live.
 pub unsafe fn ee_ge_tex_set_frame(p: *mut EeGeTexture, frame: u32) {
+    let prev_frame = (*p).frame;
+    let prev_frame_texture = (*p).frame_texture;
     (*p).frame = frame;
     if (*p).frame_format == 0 {
         (*p).frame_texture = (*p).frame_at(frame);
     } else {
         let (u, v) = texture::frame_corner(frame, (*p).frames_per_row);
         (*p).corner = EeGeTexCoord { u, v };
+    }
+    if frame != prev_frame || (*p).frame_texture != prev_frame_texture {
+        (*p).invalidate_render_texture();
     }
     (*p).has_changed = true;
 }

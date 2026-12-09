@@ -9,7 +9,7 @@
 //! camera's depth; Direct3D 7's pixel centres. The pipeline holds the blending, the depth test and write and the
 //! culling; the viewport the depth range.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use wgpu::util::DeviceExt;
 
@@ -400,9 +400,15 @@ impl ModelPass {
         self.meshes.contains_key(&mesh)
     }
 
-    /// Drops every uploaded mesh from the device (called with [`MeshTable::clear`] between games).
+    /// Drops every uploaded mesh from the device (called with [`MeshTable::clear`]).
     pub fn clear_meshes(&mut self) {
         self.meshes.clear();
+    }
+
+    /// Drops uploaded meshes not in `keep` (called with [`MeshTable::retain_static`] on map teardown so persistent
+    /// static meshes stay uploaded across games).
+    pub fn retain_meshes(&mut self, keep: &HashSet<MeshId>) {
+        self.meshes.retain(|id, _| keep.contains(id));
     }
 
     /// Uploads the meshes of the pieces not yet on the device (their data taken from the table).

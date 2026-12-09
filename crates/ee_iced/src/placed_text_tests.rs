@@ -8,9 +8,8 @@ const W: u32 = 96;
 const H: u32 = 48;
 
 fn sans() -> (&'static [u8], Font) {
+    crate::load_test_fonts();
     let bytes = ee_base::plat_ui::font::builtin_sans()[0];
-    crate::load_font(bytes);
-    crate::forget_system_fonts();
     (bytes, Font::with_name("Liberation Sans"))
 }
 
@@ -91,6 +90,79 @@ fn a_shadow_draws_the_text_again_offset() {
         ink(PlacedText::new(glyphs, font, 20.0, m, Color::WHITE).shadow(Color::BLACK, Vector::new(2.0, 2.0)));
     assert_eq!(shadowed.1.last().map(|x| x - 2), plain.1.last().copied());
     assert_eq!(shadowed.0.last().map(|y| y - 2), plain.0.last().copied());
+}
+
+fn render_pixmap(text: PlacedText, bg: Color) -> tiny_skia::Pixmap {
+    let mut renderer = Cpu::new(Font::DEFAULT, Pixels(16.0));
+    let size = Size::new(W as f32, H as f32);
+    let element: Element<'_, (), iced_core::Theme, Cpu> = text.into();
+    let cache = iced_runtime::user_interface::Cache::default();
+    let mut ui = iced_runtime::UserInterface::build(element, size, cache, &mut renderer);
+    let style = renderer::Style { text_color: Color::WHITE };
+    ui.draw(&mut renderer, &iced_core::Theme::Dark, &style, mouse::Cursor::Unavailable);
+    let mut pixmap = tiny_skia::Pixmap::new(W, H).expect("pixmap");
+    let mut mask = tiny_skia::Mask::new(W, H).expect("mask");
+    let viewport = iced_graphics::Viewport::with_physical_size(Size::new(W, H), 1.0);
+    renderer.draw(&mut pixmap.as_mut(), &mut mask, &viewport, &[Rectangle::with_size(size)], bg);
+    pixmap
+}
+
+#[test]
+fn toolkit_one_px_shadow_draws_shadow_pixels_down_right() {
+    let (bytes, font) = sans();
+    let m = LineMetrics::from_face(bytes).expect("a face");
+    let glyphs =
+        vec![PlacedGlyph { ch: 'H', x: 16.0, baseline: 30.0 }, PlacedGlyph { ch: 'I', x: 32.0, baseline: 30.0 }];
+    let bg = Color::from_rgb8(128, 128, 128);
+
+    let plain_px = render_pixmap(PlacedText::new(glyphs.clone(), font, 16.0, m, Color::WHITE), bg);
+    let shadowed_px = render_pixmap(
+        PlacedText::new(glyphs.clone(), font, 16.0, m, Color::WHITE).shadow(Color::BLACK, Vector::new(1.0, 1.0)),
+        bg,
+    );
+
+    let mut plain_dark = 0usize;
+    let mut shadow_dark_at_offset = 0usize;
+    let mut plain_white = 0usize;
+    for y in 0..H {
+        for x in 0..W {
+            let p = plain_px.pixel(x, y).expect("pixel");
+            if p.red() < 64 && p.green() < 64 && p.blue() < 64 {
+                plain_dark += 1;
+            }
+            if p.red() > 200 && p.green() > 200 && p.blue() > 200 {
+                plain_white += 1;
+                if x + 1 < W && y + 1 < H {
+                    let p_next = plain_px.pixel(x + 1, y + 1).expect("pixel");
+                    let s_next = shadowed_px.pixel(x + 1, y + 1).expect("pixel");
+                    if p_next.red() == 128 && s_next.red() < 64 && s_next.green() < 64 && s_next.blue() < 64 {
+                        shadow_dark_at_offset += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(plain_white > 10, "expected white foreground glyph pixels, got {plain_white}");
+    assert_eq!(plain_dark, 0, "unshadowed white text must not draw black shadow pixels");
+    assert!(
+        shadow_dark_at_offset > 10,
+        "shadowed white text must draw black shadow pixels at (+1, +1), got {shadow_dark_at_offset}"
+    );
+
+    let dark_shadowed_px = render_pixmap(
+        PlacedText::new(glyphs, font, 16.0, m, Color::BLACK).shadow(Color::WHITE, Vector::new(1.0, 1.0)),
+        bg,
+    );
+    let mut white_shadow_pixels = 0usize;
+    for y in 0..H {
+        for x in 0..W {
+            let p = dark_shadowed_px.pixel(x, y).expect("pixel");
+            if p.red() > 192 && p.green() > 192 && p.blue() > 192 {
+                white_shadow_pixels += 1;
+            }
+        }
+    }
+    assert!(white_shadow_pixels > 10, "shadowed black text must draw white shadow pixels, got {white_shadow_pixels}");
 }
 
 #[test]

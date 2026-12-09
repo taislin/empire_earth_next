@@ -209,6 +209,17 @@ pub enum EeGeModXf {
     Internal,
 }
 
+struct CachedMeshKey {
+    va0_handle: usize,
+    va0_rev: u64,
+    pa0_handle: usize,
+    pa0_rev: u64,
+    center: [u32; 3],
+    lod_count: u32,
+    material_count: u32,
+    key: crate::renderer::models::MeshKey,
+}
+
 /// The model.
 pub struct EeGeModel {
     host: EeGeModHostFn,
@@ -259,8 +270,20 @@ pub struct EeGeModel {
     clip: [bool; 6],
     /// Generational handle in `World::collision` (NULL for procedural / unloaded models).
     collision_id: ee_sim::geom::collision::CollisionModelId,
-    /// Generational handle in `Renderer::model_store` (`None` until registered via `store_loaded` or dynamic sync).
+    /// Generational handle in `Renderer::model_store` for static (glTF/CEM) models (`None` until registered).
     render_model_id: Option<crate::renderer::model_store::ModelId>,
+    /// Separate generational handle in `Renderer::model_store` for dynamic/procedural/effect draws, so drawing a
+    /// static model through `RecordTarget::Effects` never overwrites its static `render_model_id`.
+    dynamic_render_model_id: Option<crate::renderer::model_store::ModelId>,
+    /// `true` once a root model has been populated by `store_loaded` (glTF/CEM load). Allows lazy static
+    /// registration on first draw when `store_loaded` ran before DirectDraw/device initialization, without allocating
+    /// renderer meshes in headless `ee-sim`.
+    static_loaded: bool,
+    /// Cached `MeshKey` tagged with the frame-0 vertex array and LOD-0 polygon array write revisions so steady
+    /// dynamic/Effects/`draw_model_with_state` frames reuse the key in O(1) without re-hashing every vertex.
+    cached_mesh_key: Option<CachedMeshKey>,
+    #[cfg(test)]
+    mesh_key_computes: u32,
 }
 
 /// Every access to an object is one short statement: a host call may come back in and use it.
@@ -560,6 +583,11 @@ impl EeGeModel {
             clip: [false; 6],
             collision_id: ee_sim::geom::collision::CollisionModelId::NULL,
             render_model_id: None,
+            dynamic_render_model_id: None,
+            static_loaded: false,
+            cached_mesh_key: None,
+            #[cfg(test)]
+            mesh_key_computes: 0,
         }
     }
 
@@ -615,11 +643,23 @@ impl EeGeModel {
             });
             m.collision_id = ee_sim::geom::collision::CollisionModelId::NULL;
         }
-        #[cfg(not(test))]
-        if let Some(id) = m.render_model_id.take() {
-            crate::gx::ffi::with_active_renderer(|r| {
-                r.unregister_model(id);
-            });
+        // Unconditionally clear both model handles before unregistering. Use `with_initialized_renderer` rather than
+        // `with_active_renderer` so destroying a model after DirectDraw teardown (mode switch / shutdown) still removes
+        // its `ModelId` from `ModelStore` without leaking, while headless `ee-sim` (where GX is never initialized)
+        // remains a no-op.
+        {
+            let static_id = m.render_model_id.take();
+            let dyn_id = m.dynamic_render_model_id.take();
+            if static_id.is_some() || dyn_id.is_some() {
+                with_initialized_renderer(|r| {
+                    if let Some(id) = static_id {
+                        r.unregister_model(id);
+                    }
+                    if let Some(id) = dyn_id {
+                        r.unregister_model(id);
+                    }
+                });
+            }
         }
         for i in 0..m.frame_count {
             if !m.is_shared(i) {
@@ -699,6 +739,7 @@ impl EeGeModel {
     /// # Safety
     /// The model's host is live.
     unsafe fn allocate(&mut self, flags: u32, shared: &[(u32, i32)]) -> i32 {
+        self.invalidate_mesh_key();
         self.current_frame = 0;
         let rasterizer = self.op(EeGeModOp::RasterActive, 0, 0, 0, 0) as usize;
         let frames = self.frame_count;
@@ -775,6 +816,7 @@ impl EeGeModel {
         let Some(c) = model.counts else {
             return model.result;
         };
+        self.invalidate_mesh_key();
         self.polygon_count = c.polygon;
         self.vertex_count = c.vertex;
         self.tag_count = c.tag_point;
@@ -921,20 +963,29 @@ impl EeGeModel {
             crate::openformats::find::cem_to_collision_model(model, shared, self.parent != 0, sub_ids)
         {
             let old = self.collision_id;
-            self.collision_id = ee_sim::world::game_hooks::with_world_mut(|w| {
-                if !old.is_null() {
-                    w.collision_mut().remove(old);
-                }
-                w.collision_mut().insert(collision)
-            });
+            self.collision_id =
+                ee_sim::world::game_hooks::with_world_mut(|w| w.collision_mut().insert_or_replace(old, collision));
         }
-        #[cfg(not(test))]
+        // Mark root glTF/CEM models as statically loaded and register immediately when the graphics device is active.
+        // If loaded before DirectDraw exists, `render_model_id` stays `None` and the first draw registers it lazily as
+        // static via `Renderer::register_static_loaded` (while headless `ee-sim`, which never draws, allocates nothing).
         if self.parent == 0 {
-            let old = self.render_model_id.take();
-            crate::gx::ffi::with_active_renderer(|r| {
-                if let Some(id) = old {
-                    r.unregister_model(id);
-                }
+            self.static_loaded = true;
+        }
+        if self.parent == 0 {
+            let old_static = self.render_model_id.take();
+            let old_dyn = self.dynamic_render_model_id.take();
+            if old_static.is_some() || old_dyn.is_some() {
+                with_initialized_renderer(|r| {
+                    if let Some(id) = old_static {
+                        r.unregister_model(id);
+                    }
+                    if let Some(id) = old_dyn {
+                        r.unregister_model(id);
+                    }
+                });
+            }
+            with_active_renderer(|r| {
                 self.render_model_id = r.register_cem_model(model, shared);
             });
         }
@@ -1000,6 +1051,7 @@ impl EeGeModel {
         }
         let frames = (self.frame_count as usize).min(self.boxes.as_ref().map_or(0, |b| b.len()));
         self.center = model_geom::center(self.boxes.as_ref().map_or(&[][..], |b| &b[..frames]));
+        self.invalidate_mesh_key();
         for i in 0..self.frame_count {
             let array = at(&self.vertices, i);
             let points = self.gather_points(array, self.vertex_count);
@@ -1013,6 +1065,7 @@ impl EeGeModel {
     /// # Safety
     /// `p` is live.
     pub unsafe fn compute_normals(p: *mut Self) {
+        (*p).invalidate_mesh_key();
         let m = &*p;
         let polygons = at(&m.polygons, 0);
         let indices = m.gather_indices(polygons, m.polygon_count);
@@ -1102,6 +1155,7 @@ impl EeGeModel {
         let scale = removal.scale;
         if frame == 0 {
             self.center = scale.apply_point(self.center);
+            self.invalidate_mesh_key();
         }
         if let Some(r) = self.radii.as_mut().and_then(|v| v.get_mut(frame as usize)) {
             *r *= removal.largest;
@@ -1694,6 +1748,14 @@ impl EeGeModel {
     pub fn sub_model_handles(&self) -> &[usize] {
         self.subs.as_deref().unwrap_or(&[])
     }
+    /// Yields `(index, ptr)` for each non-null child `GEModel*` handle without exposing raw integer round-trips to callers.
+    pub fn sub_model_ptrs(&self) -> impl Iterator<Item = (usize, crate::dx7::draw::Handle)> + '_ {
+        self.sub_model_handles()
+            .iter()
+            .enumerate()
+            .filter(|&(_, &addr)| addr != 0)
+            .map(|(i, &addr)| (i, core::ptr::with_exposed_provenance_mut(addr)))
+    }
     pub fn material_handles(&self) -> &[usize] {
         self.materials.as_deref().unwrap_or(&[])
     }
@@ -1712,8 +1774,318 @@ impl EeGeModel {
     pub fn set_render_model_id(&mut self, id: Option<crate::renderer::model_store::ModelId>) {
         self.render_model_id = id;
     }
+    pub fn dynamic_render_model_id(&self) -> Option<crate::renderer::model_store::ModelId> {
+        self.dynamic_render_model_id
+    }
+    pub fn set_dynamic_render_model_id(&mut self, id: Option<crate::renderer::model_store::ModelId>) {
+        self.dynamic_render_model_id = id;
+    }
+    pub fn is_static_loaded(&self) -> bool {
+        self.static_loaded
+    }
+    #[cfg(test)]
+    pub fn has_parent(&self) -> bool {
+        self.parent != 0
+    }
+    #[cfg(test)]
+    pub fn collision_id(&self) -> ee_sim::geom::collision::CollisionModelId {
+        self.collision_id
+    }
+
+    /// Invalidates any cached `MeshKey` on this model.
+    pub fn invalidate_mesh_key(&mut self) {
+        self.cached_mesh_key = None;
+    }
+
+    /// Number of times `mesh_key` performed a full vertex/index hash on this model (test inspection).
+    #[cfg(test)]
+    pub(crate) fn mesh_key_computes(&self) -> u32 {
+        self.mesh_key_computes
+    }
+
+    /// This GE model's mesh key: its name, its sub-model indices from the root, its vertex, frame and polygon counts,
+    /// and a 64-bit content hash over its frame-0 vertices and LOD-0 indices so distinct models with identical node
+    /// names and counts (such as maple vs spruce tree variants) or per-unit coloured rings never collide.
+    ///
+    /// Cached on `self` against the frame-0 vertex array and LOD-0 polygon array write revisions so steady frames
+    /// reuse the key in O(1) without re-hashing every vertex.
+    ///
+    /// # Safety
+    /// The model's name, vertex arrays, and polygon arrays are live.
+    pub unsafe fn mesh_key(&mut self, path: &[u32]) -> crate::renderer::models::MeshKey {
+        use crate::geval::vertarr::{EeGePolygonArray, EeGeVertexArray};
+        use crate::renderer::models::MeshHasher;
+        let va0_handle = self.vertex_array_handle(0);
+        let va0 = if va0_handle != 0 {
+            let arr = &*core::ptr::with_exposed_provenance::<cppobj::CppArray>(va0_handle);
+            arr.rust.cast::<EeGeVertexArray>().as_ref()
+        } else {
+            None
+        };
+        let va0_rev = va0.map_or(0, EeGeVertexArray::revision);
+
+        let pa0_handle = self.polygon_array_handle(0);
+        let pa0 = if pa0_handle != 0 {
+            let arr = &*core::ptr::with_exposed_provenance::<cppobj::CppArray>(pa0_handle);
+            arr.rust.cast::<EeGePolygonArray>().as_ref()
+        } else {
+            None
+        };
+        let pa0_rev = pa0.map_or(0, |a| a.0.revision());
+
+        let name = self.name_handle();
+        let name_bytes = if name == 0 { &[][..] } else { cppobj::ustr(name).text_bytes() };
+        let center_bits = self.center().map(f32::to_bits);
+        let lod_count = self.lod_count();
+        let material_count = self.material_count();
+        let vertex_count = self.vertex_count();
+        let frame_count = self.frame_count();
+        let polygon_count = self.polygon_count();
+
+        if let Some(cached) = self.cached_mesh_key.as_ref() {
+            if cached.va0_handle == va0_handle
+                && cached.va0_rev == va0_rev
+                && cached.pa0_handle == pa0_handle
+                && cached.pa0_rev == pa0_rev
+                && cached.center == center_bits
+                && cached.lod_count == lod_count
+                && cached.material_count == material_count
+                && cached.key.vertices == vertex_count
+                && cached.key.frames == frame_count
+                && cached.key.polygons == polygon_count
+                && cached.key.path.as_slice() == path
+                && cached.key.name.as_slice() == name_bytes
+            {
+                return cached.key.clone();
+            }
+        }
+
+        #[cfg(test)]
+        {
+            self.mesh_key_computes += 1;
+        }
+
+        let mut hasher = MeshHasher::default();
+        for c in self.center() {
+            hasher.write_f32(c);
+        }
+        hasher.write_u32(lod_count);
+        hasher.write_u32(material_count);
+        match va0 {
+            Some(EeGeVertexArray::Standard(a)) => {
+                hasher.write_u32(0);
+                for v in a.vertices() {
+                    hasher.write_f32(v.x);
+                    hasher.write_f32(v.y);
+                    hasher.write_f32(v.z);
+                    hasher.write_f32(v.nx);
+                    hasher.write_f32(v.ny);
+                    hasher.write_f32(v.nz);
+                    hasher.write_f32(v.tu);
+                    hasher.write_f32(v.tv);
+                }
+            }
+            Some(EeGeVertexArray::Color(a)) => {
+                hasher.write_u32(1);
+                for v in a.vertices() {
+                    hasher.write_f32(v.x);
+                    hasher.write_f32(v.y);
+                    hasher.write_f32(v.z);
+                    hasher.write_f32(v.nx);
+                    hasher.write_f32(v.ny);
+                    hasher.write_f32(v.nz);
+                    hasher.write_u32(v.color);
+                    hasher.write_f32(v.tu);
+                    hasher.write_f32(v.tv);
+                }
+            }
+            None => {}
+        }
+        if let Some(a) = pa0 {
+            for &idx in a.0.indices() {
+                hasher.write_u16(idx);
+            }
+        }
+        let key = crate::renderer::models::MeshKey {
+            name: name_bytes.to_vec(),
+            path: path.to_vec(),
+            vertices: vertex_count,
+            frames: frame_count,
+            polygons: polygon_count,
+            content_hash: hasher.finish(),
+        };
+        self.cached_mesh_key = Some(CachedMeshKey {
+            va0_handle,
+            va0_rev,
+            pa0_handle,
+            pa0_rev,
+            center: center_bits,
+            lod_count,
+            material_count,
+            key: key.clone(),
+        });
+        key
+    }
+
+    /// Builds a [`crate::renderer::gltf_mesh::LoadedNode`] for this model node (without sub-models), uploading or
+    /// reusing its mesh in `meshes` under `key` (extracting every frame's vertex array and every LOD's polygon array on
+    /// a `MeshTable` miss) and populating materials (`name`, `texture_filename`, `texture_index`, `lod_ranges`,
+    /// `vertex_start`, `vertex_count`, `diffuse`, `opacity`), bounding volumes, and internal transforms.
+    ///
+    /// # Safety
+    /// The model's vertex/polygon arrays, materials, and texture filename strings are live.
+    pub unsafe fn build_loaded_node(
+        &self,
+        key: &crate::renderer::models::MeshKey,
+        meshes: &mut crate::renderer::models::MeshTable,
+    ) -> crate::renderer::gltf_mesh::LoadedNode {
+        use crate::ge::smallobj::{ee_ge_mat_color, ee_ge_mat_opacity};
+        use crate::geval::vertarr::{EeGePolygonArray, EeGeVertexArray};
+        use crate::renderer::gltf_mesh::{LoadedMaterial, LoadedNode, ModelBounds};
+        use crate::renderer::models::{MeshData, ModelVertex};
+
+        let mesh = meshes.id(key.clone(), || {
+            let vertex_count = self.vertex_count();
+            let frame_count = self.frame_count();
+            let lod_count = self.lod_count();
+            let mut data = MeshData { vertex_count, frame_count, ..MeshData::default() };
+            for frame in 0..frame_count {
+                let array = self.vertex_array_handle(frame);
+                let rust = if array == 0 {
+                    None
+                } else {
+                    let arr = &*core::ptr::with_exposed_provenance::<cppobj::CppArray>(array);
+                    arr.rust.cast::<EeGeVertexArray>().as_ref()
+                };
+                let mut vertices: Vec<ModelVertex> = match rust {
+                    Some(EeGeVertexArray::Standard(a)) => a
+                        .vertices()
+                        .iter()
+                        .map(|v| ModelVertex {
+                            position: [v.x, v.y, v.z],
+                            normal: [v.nx, v.ny, v.nz],
+                            color: 0xffff_ffff,
+                            uv: [v.tu, v.tv],
+                        })
+                        .collect(),
+                    Some(EeGeVertexArray::Color(a)) => a
+                        .vertices()
+                        .iter()
+                        .map(|v| ModelVertex {
+                            position: [v.x, v.y, v.z],
+                            normal: [v.nx, v.ny, v.nz],
+                            color: v.color,
+                            uv: [v.tu, v.tv],
+                        })
+                        .collect(),
+                    None => Vec::new(),
+                };
+                vertices.resize(vertex_count as usize, ModelVertex::default());
+                data.vertices.extend(vertices);
+            }
+            for lod in 0..lod_count {
+                let array = self.polygon_array_handle(lod);
+                let start = data.indices.len() as u32;
+                if array != 0 {
+                    let arr = &*core::ptr::with_exposed_provenance::<cppobj::CppArray>(array);
+                    if let Some(a) = arr.rust.cast::<EeGePolygonArray>().as_ref() {
+                        data.indices.extend_from_slice(a.0.indices());
+                    }
+                }
+                data.lods.push(start..data.indices.len() as u32);
+            }
+            data
+        });
+        let lods = meshes.get(mesh).map(|e| e.lods.clone()).unwrap_or_default();
+        let lod_count = self.lod_count();
+        let mat_handles = self.material_handles();
+        let mut materials = Vec::with_capacity(mat_handles.len());
+        for (mat_idx, &mh) in mat_handles.iter().enumerate() {
+            if mh == 0 {
+                materials.push(LoadedMaterial::default());
+                continue;
+            }
+            let mat: *mut EeGeMat = cppobj::counted(mh);
+            let mat_name_addr = ee_ge_mat_name(&*mat).addr();
+            let name = if mat_name_addr != 0 { cppobj::ustr(mat_name_addr).text_bytes().to_vec() } else { Vec::new() };
+            let texture_filename = if self.texture_filenames != 0 {
+                let slot = cppobj::str_at(self.texture_filenames, mat_idx);
+                if slot != 0 {
+                    cppobj::ustr(slot).text_bytes().to_vec()
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            };
+            let mut lod_ranges = Vec::with_capacity(lod_count as usize);
+            for lod in 0..lod_count {
+                lod_ranges.push((
+                    ee_ge_mat_get(mat, EeGeMatField::PolygonStart, lod),
+                    ee_ge_mat_get(mat, EeGeMatField::PolygonLength, lod),
+                ));
+            }
+            let c = core::slice::from_raw_parts(ee_ge_mat_color(mat), 3);
+            materials.push(LoadedMaterial {
+                name,
+                texture_filename,
+                texture_index: ee_ge_mat_get(mat, EeGeMatField::TextureIndex, 0),
+                lod_ranges,
+                vertex_start: ee_ge_mat_get(mat, EeGeMatField::VertexStart, 0),
+                vertex_count: ee_ge_mat_get(mat, EeGeMatField::VertexLength, 0),
+                diffuse: [c[0], c[1], c[2]],
+                opacity: ee_ge_mat_opacity(mat),
+                ..LoadedMaterial::default()
+            });
+        }
+        let frame_boxes = self
+            .frame_boxes()
+            .iter()
+            .map(|b| ModelBounds {
+                min: [b.bottom_left_front.x, b.bottom_left_front.y, b.bottom_left_front.z],
+                max: [b.top_right_back.x, b.top_right_back.y, b.top_right_back.z],
+            })
+            .collect();
+        let internal_transforms = self.internal_transforms().iter().map(|t| t.m).collect();
+        LoadedNode {
+            mesh,
+            name: key.name.clone(),
+            key: key.clone(),
+            center: self.center(),
+            frame_radii: self.frame_radii().to_vec(),
+            frame_boxes,
+            internal_transforms,
+            lods,
+            materials,
+            frame_count: self.frame_count(),
+            vertex_count: self.vertex_count(),
+            sub_models: Vec::new(),
+        }
+    }
+}
+
+fn with_initialized_renderer<R>(f: impl FnOnce(&mut crate::renderer::Renderer) -> R) -> Option<R> {
+    #[cfg(not(test))]
+    {
+        crate::gx::ffi::with_initialized_renderer(f)
+    }
+    #[cfg(test)]
+    {
+        tests::with_initialized_test_renderer(f)
+    }
+}
+
+fn with_active_renderer<R>(f: impl FnOnce(&mut crate::renderer::Renderer) -> R) -> Option<R> {
+    #[cfg(not(test))]
+    {
+        crate::gx::ffi::with_active_renderer(f)
+    }
+    #[cfg(test)]
+    {
+        tests::with_active_test_renderer(f)
+    }
 }
 
 #[cfg(test)]
 #[path = "modobj_tests.rs"]
-mod tests;
+pub(crate) mod tests;

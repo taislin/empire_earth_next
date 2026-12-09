@@ -128,6 +128,8 @@ struct State {
     have_background: bool,
     /// `mCurLocation`'s units.
     location: Vec<u32>,
+    /// Most recent plain text sent to `mHTMLView` via `SetPageText`.
+    page_text: String,
 }
 
 /// The Rust BrowserComponent.
@@ -488,8 +490,14 @@ impl EeWonBrowser {
         self.op(EeWonBrowserOp::ViewGrabBg, have as isize, 0);
     }
 
+    /// Plain text currently displayed by this browser (`SetPageText`).
+    pub fn page_text(&self) -> String {
+        self.st.borrow().page_text.clone()
+    }
+
     /// `SetPageText`: the text shown from the top.
     pub fn set_page_text(&self, text: &[u32]) {
+        self.st.borrow_mut().page_text = text.iter().filter_map(|&u| char::from_u32(u)).collect();
         self.op(EeWonBrowserOp::ViewClear, 0, 0);
         if !text.is_empty() {
             if self.wchar_size == 2 {

@@ -234,6 +234,8 @@ fn palette_list_filters_selects_probes_and_renders() {
             Msg::PaletteCategory,
             Msg::PaletteFilter,
         )
+        .all_label("All")
+        .filter_placeholder("Filter...")
         .view::<Cpu>()
     };
 

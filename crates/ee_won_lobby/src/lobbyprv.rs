@@ -628,9 +628,14 @@ pub fn set_public_addr(a: &EeWonIpAddr) {
     }
 }
 
+/// LobbyGetPublicAddress (safe Rust copy; an empty address without a lobby).
+pub(crate) fn public_addr() -> EeWonIpAddr {
+    vals().as_ref().map_or_else(EeWonIpAddr::default, |v| v.public_addr.clone())
+}
+
 /// LobbyGetPublicAddress: a new copy (an empty address without a lobby).
 pub fn ee_won_lobbyprv_public_addr() -> *mut EeWonIpAddr {
-    Box::into_raw(Box::new(vals().as_ref().map_or_else(EeWonIpAddr::default, |v| v.public_addr.clone())))
+    Box::into_raw(Box::new(public_addr()))
 }
 
 /// LobbyGetMyAddress: the address to give peers, a new value: the public address unless room spec 1, no valid

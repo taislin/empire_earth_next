@@ -197,8 +197,8 @@ pub struct EeGfxUnitsScene<'a> {
     pub debug_text: &'a [u8],
     /// the effects of render queue 3, batched per texture (`DrawPass5`)
     pub draw_effects: fn(context: *mut c_void),
-    /// the models' block begins (true) or ends (false): the new renderer records the models drawn in between and draws
-    /// them at its end (render.engine wgpu; a no-op under the classic engine)
+    /// the models' block begins (true) or ends (false): the wgpu renderer records the models drawn in between and
+    /// draws them at its end
     pub models: fn(on: bool),
 }
 

@@ -7,7 +7,8 @@
 //! # Coverage & Mutation Invariants
 //!
 //! - **Decoded models only:** `CollisionStore` is populated exclusively from decoded `.cem`/glTF
-//!   models in `EeGeModel::store_loaded` and freed on `EeGeModel::destroy` or `World::clear`.
+//!   models in `EeGeModel::store_loaded` and freed individually on `EeGeModel::destroy`. Persistent
+//!   models outlive a single game, so `World::clear` does not clear `CollisionStore`.
 //! - **Procedural models:** Models constructed in code via `create_with_counts` / `ee_ge_modman_create`
 //!   (volcano, farm ground/stalks, earthquake, weather rain/snow, sky/cloud/star layers, selection and
 //!   area-effect rings, static shadow quad, horizontal effect plane, editor `"Unit Direction Model"`)
@@ -82,8 +83,10 @@ struct Slot {
 
 /// Sim-owned generational registry of loaded [`CollisionModel`]s indexed by [`CollisionModelId`].
 ///
-/// Owned by [`crate::World`] and cleared on game/map teardown (`World::clear`). Stale handles from
-/// removed models or prior worlds fail generation checks and behave as null.
+/// Entries live for the lifetime of their owning `EeGeModel` (`insert` / `insert_or_replace` in
+/// `EeGeModel::store_loaded`, `remove` in `EeGeModel::destroy`) and are retained across `World::clear`
+/// because persistent unit/building models outlive a single game. Stale handles from removed models
+/// fail generation checks and behave as null. [`Self::clear`] is reserved for explicit test resets.
 #[derive(Clone, Debug, Default)]
 pub struct CollisionStore {
     slots: Vec<Slot>,
@@ -110,6 +113,21 @@ impl CollisionStore {
             self.len += 1;
             CollisionModelId { index, generation: 1 }
         }
+    }
+
+    /// Updates `existing` in place if it is still live and its generation matches (keeping the same
+    /// [`CollisionModelId`] so existing unit references never go stale); otherwise inserts `model` as
+    /// a new entry.
+    pub fn insert_or_replace(&mut self, existing: CollisionModelId, model: CollisionModel) -> CollisionModelId {
+        if !existing.is_null() {
+            if let Some(slot) = self.slots.get_mut(existing.index as usize) {
+                if slot.generation == existing.generation && slot.model.is_some() {
+                    slot.model = Some(model);
+                    return existing;
+                }
+            }
+        }
+        self.insert(model)
     }
 
     /// Removes `id` if it is live and its generation matches, invalidating `id` for all future lookups.
@@ -482,5 +500,32 @@ mod tests {
             &mut dist,
             true,
         ));
+    }
+
+    #[test]
+    fn insert_or_replace_preserves_live_id_and_world_clear_retains_entries() {
+        let mut world = crate::World::new();
+        let m1 = unit_cube_model(false, vec![]);
+        let id = world.collision_mut().insert_or_replace(CollisionModelId::NULL, m1);
+        assert!(world.collision().contains(id));
+
+        // Re-running store_loaded updates the live slot in place so existing unit handles stay valid.
+        let mut m2 = unit_cube_model(false, vec![]);
+        m2.center = Ge3DPoint::new(1.0, 2.0, 3.0);
+        let id_replaced = world.collision_mut().insert_or_replace(id, m2);
+        assert_eq!(id_replaced, id);
+        assert_eq!(world.collision().get(id).unwrap().center, Ge3DPoint::new(1.0, 2.0, 3.0));
+        assert_eq!(world.collision().len(), 1);
+
+        // World::clear retains persistent CollisionStore entries (freed individually on EeGeModel::destroy).
+        world.clear();
+        assert!(world.collision().contains(id));
+        assert_eq!(world.collision().len(), 1);
+
+        // Removing frees the entry; a subsequent insert_or_replace with the stale id allocates a fresh generation.
+        assert!(world.collision_mut().remove(id).is_some());
+        let id_fresh = world.collision_mut().insert_or_replace(id, unit_cube_model(false, vec![]));
+        assert_ne!(id_fresh, id);
+        assert!(world.collision().contains(id_fresh));
     }
 }

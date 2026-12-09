@@ -3,6 +3,42 @@
 A plan for MODERNIZATION_PLAN H5 ("our own servers in place of WON's", the "modernized protocol" the iced plan's
 Internet screens wait for). Draft, 2026-12-07. The API is specified in [../lobby/openapi.yaml](../lobby/openapi.yaml).
 
+## Status
+
+- **P0 done (2026-12-09, branch `lobby-p0`).** The crate `crates/ee_lobby_api` (no game crate, no networking, no
+  `unsafe`: `unsafe_code = "forbid"` in its `[lints]`):
+  - `account`, `info`, `lobby`, `game`, `event`, `problem`: the serde types of every operation, camelCase on the wire;
+    `Id` and `Sha256` are validated newtypes; request bodies implement `Validate` (the spec's lengths, ranges and
+    patterns, `validate::limits` and `validate::patterns`); passwords and tokens print as `***` in `Debug`.
+  - `SignIn` (tagged by `grant`) and `Event` (tagged by `type`, `Event::name` is the SSE `event` field) are serde
+    internally tagged enums of named structs; `patch` has RFC 7396 merge patch and the nullable patch field.
+  - `relay`: the frame codec (`[u8 channel][u16 peer, big-endian][payload]`, payload at most 64 KiB), channels
+    game/transfer/control, and the JSON control messages `peerJoined`/`peerLeft`/`keepAlive` (the frame's peer is the
+    peer the message is about).
+  - `config`: the `lobby` block of `config.yaml` (`server`, `allow_insecure_loopback`, `ca_file`) with its defaults
+    (LAN only) and checks: https only; http only to 127.0.0.0/8 or ::1 and only when allowed (a name such as
+    `localhost` is not trusted); no credentials, query or fragment. Not yet wired into the game's settings store (P2).
+  - `openapi`: the document derived with utoipa 6; `tests/openapi_spec.rs` compares it with `docs/lobby/openapi.yaml`
+    as values and lists every difference; `tests/constraints.rs` keeps the schema's literal limits equal to the code's;
+    `cargo run -q -p ee_lobby_api --example openapi` prints the derived document.
+- **What changed in the spec** (to match good Rust types; the intent is kept):
+  - OpenAPI 3.2.0 (the draft already used 3.2's `itemSchema` for the event stream); `info.summary` folded into the
+    description (utoipa has no `summary` there).
+  - Path parameters are per operation; `components/parameters` is gone.
+  - Inline schemas became named components: `ProblemCode`, `NewsItem`, `ReportReason`, `ChatScope`, `GameMode`,
+    `RemovalReason`, `SessionEndReason`, `SetReady` (the ready body), `GameChatText` (was `allOf` `ChatText` +
+    `teamOnly`), `SignIn` (the session body), `Sha256` (also `GameSettings.file`), and `RelayControl` (new, the
+    control messages). `PasswordOnly` is `JoinRoom`.
+  - `Event` is a `oneOf` of named variant schemas (`ChatEvent` ... `SessionEndedEvent`) with a discriminator mapping,
+    as `SignIn` is for `PasswordGrant`/`RefreshGrant`; single-value `enum` in place of `const` (the tags, the
+    `Upgrade` header).
+  - `Launch.hostPeer` (always 0) is gone: `peer` 0 is the host (`relay::HOST_PEER`).
+  - Integers carry their format (`int32`, `int64` for `revision`) and `minimum: 0`; `Problem.status` is 400..599;
+    `Slot.index` is 0..15 like the slot path parameter; emails have `maxLength: 254`; `flags` has `propertyNames`;
+    `joinRoom`'s optional body is `JoinRoom` or null.
+  - Every schema has a description; the relay's description gives the payload limit and the control messages.
+- Next: the owner's review of the spec, then P1.
+
 ## Goal
 
 Internet play through one central service, reached only over HTTPS:
@@ -44,7 +80,7 @@ Internet play through one central service, reached only over HTTPS:
 - **Errors**: RFC 9457 problem details (`application/problem+json`) with a stable `code` the client maps to the
   screens' messages (translated through the lobby string tables).
 - **Spec and code stay one**: the request and response types live in a shared crate (`ee_lobby_api`, serde types),
-  the server derives the OpenAPI document from them (`utoipa`), and a test fails when the committed
+  the crate derives the OpenAPI document from them (`utoipa`), and a test fails when the committed
   `docs/lobby/openapi.yaml` differs from the derived one.
 
 ### Accounts and sessions
@@ -121,8 +157,9 @@ nothing that identifies the player beyond the account.
 
 Each phase is its own merge, with tests; nothing changes LAN play.
 
-1. **P0, the contract.** `ee_lobby_api` (types, problem codes, event and relay frame types), the derived OpenAPI
-   checked against `docs/lobby/openapi.yaml`, the configuration keys. Review the spec with the owner before P1.
+1. **P0, the contract** (done, see Status). `ee_lobby_api` (types, problem codes, event and relay frame types), the
+   derived OpenAPI checked against `docs/lobby/openapi.yaml`, the configuration keys. Review the spec with the owner
+   before P1.
 2. **P1, the server, lobby part.** Accounts, sessions, server info, rooms, chat, presence, friends/ignore, the event
    stream, the game list. Integration tests in-process (axum + a test client).
 3. **P2, the client.** `ee_net::lobby`: an async client on the existing runtime (reqwest + rustls), the event stream
