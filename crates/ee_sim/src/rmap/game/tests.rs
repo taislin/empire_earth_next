@@ -115,6 +115,7 @@ impl Fixture {
                 self.claimed.rows(),
                 self.valid.rows(),
                 lists,
+                [0, -1, 1, 1, 1],
             );
             let r = pass(&mut game, host);
             (r, (game.random.seed, game.random_integers.seed))
@@ -423,6 +424,9 @@ fn aoi_options_read_layout_and_the_other_keys() {
     // the erosion rides above the hills in the land slot: land 2, hills 1, erosion 2
     std::fs::write(&file, "land 2\nhills 1\nerosion 2\n").unwrap();
     assert_eq!(read()[2], 2 + 5 * (1 + 3 * 2), "erosion was not packed");
+    // the start citizens' crescent rides above the swamps
+    std::fs::write(&file, "start_citizens crescent\n").unwrap();
+    assert_eq!(read()[3], 1 + 27, "start_citizens was not packed");
     // an absent file keeps the defaults
     std::fs::remove_file(&file).unwrap();
     assert_eq!(read(), [0, -1, 2, 1, 1]);

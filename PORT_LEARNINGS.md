@@ -46789,3 +46789,10 @@ docs/progress/scenario-rts.md "Round 6" has the round. What cost time or would h
   of the relief that fades to the foot, floored at `sea + 0.02` and never through a start's flat disc. The first
   threshold (30% of the way up) found nothing on the test map: `aoi_highlands` raises only 10% above the sea, so the
   gate has to be under that (5%). Check the map's own heights against a feature's threshold before testing it.
+
+- **The Capitol's crescent replaces the script's citizen ring, one slot at a time.** `aoi_start_slot` puts citizen
+  `k` in front of the Capitol (+x, -y, the camera's side), rows 0.45 apart, 1.7 tiles off its middle, filled from the
+  middle out. The placement tries the slot's tile first (free, its terrain allowed, its area unclaimed) and falls
+  back to the borrowed script's ring search when the slot is blocked, so a crowd on a small island still places. The
+  option rides above the swamps (`climate + 3*zones + 9*swamps + 27*citizens`); `Game` needed an `aoi_opts` field
+  passed through `Game::new`, since the FFI game state carries only `aoi`, not the options.

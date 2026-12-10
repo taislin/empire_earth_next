@@ -1035,6 +1035,7 @@ impl RandomMap {
                 Rows::from_grid(&mut self.claimed_tiles),
                 Rows::from_grid(&mut self.valid_tiles),
                 lists,
+                self.aoi_opts,
             );
             let result = pass(&mut game, &mut host);
             (result, (game.random.seed, game.random_integers.seed))

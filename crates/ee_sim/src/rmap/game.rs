@@ -261,6 +261,8 @@ pub struct Game<'a> {
     pub available_animals: &'a [u32],
     /// The borrowed generator's ambient units and walls are off for "Age of AI": they can be buildings (space walls).
     pub aoi: bool,
+    /// "Age of AI" map options ([layout, rotation, land, climate/zones/swamps/citizens, rivers/lakes/oases/fjords]).
+    pub aoi_opts: [i32; 5],
     /// `mRandom`.
     pub random: URandom,
     /// `mRandomIntegers`.
@@ -275,6 +277,7 @@ impl<'a> Game<'a> {
         claimed_tiles: Rows<'a, u8>,
         valid_tiles: Rows<'a, u8>,
         lists: EeRmapGameLists<'a>,
+        aoi_opts: [i32; 5],
     ) -> Self {
         Game {
             heights,
@@ -293,6 +296,7 @@ impl<'a> Game<'a> {
             forest_tree_types: lists.forest_tree_types,
             available_animals: lists.available_animals,
             aoi: s.aoi != 0,
+            aoi_opts,
             random: URandom { seed: s.random_seed },
             random_integers: URandom { seed: s.random_integers_seed },
         }
@@ -835,6 +839,7 @@ impl<'a> Game<'a> {
         let (mut swamps, mut fjords) = (0i32, 0i32);
         let (mut layout, mut start_resources) = (0i32, -1i32);
         let mut erosion = 0i32;
+        let mut start_citizens = 0i32;
         for line in text.split(|&c| c == b'\n') {
             // a comment starts at ; or #, a key and value are split on spaces, tabs and =
             let line = line.iter().copied().take_while(|&c| c != b'\r' && c != b';' && c != b'#').collect::<Vec<u8>>();
@@ -871,18 +876,25 @@ impl<'a> Game<'a> {
                 b"lakes" | b"map_lakes" => lakes = value.clamp(0, 2),
                 b"oases" | b"map_oases" => oases = value.clamp(0, 2),
                 b"swamps" | b"map_swamps" => swamps = value.clamp(0, 2),
+                b"start_citizens" | b"map_start_citizens" => {
+                    start_citizens = match val.to_ascii_lowercase().as_slice() {
+                        b"script" | b"ring" => 0,
+                        b"crescent" => 1,
+                        _ => value.clamp(0, 1),
+                    }
+                }
                 b"fjords" | b"map_fjords" => fjords = value.clamp(0, 2),
                 _ => {}
             }
         }
         opts[0] = layout + 9 * (start_resources + 1);
         opts[2] = land + 5 * (hills + 3 * erosion);
-        opts[3] = climate + 3 * zones + 9 * swamps;
+        opts[3] = climate + 3 * zones + 9 * swamps + 27 * start_citizens;
         opts[4] = rivers + 3 * lakes + 9 * oases + 27 * fjords;
         #[cfg(not(test))]
         crate::rmap::object::debug_out(&format!(
-            "Age of AI map options: layout {} rotation {} land {} climate {} zones {} rivers {} lakes {} hills {} erosion {} oases {} swamps {} fjords {} start_resources {}\n",
-            layout, opts[1], land, climate, zones, rivers, lakes, hills, erosion, oases, swamps, fjords, start_resources
+            "Age of AI map options: layout {} rotation {} land {} climate {} zones {} rivers {} lakes {} hills {} erosion {} oases {} swamps {} fjords {} start_resources {} start_citizens {}\n",
+            layout, opts[1], land, climate, zones, rivers, lakes, hills, erosion, oases, swamps, fjords, start_resources, start_citizens
         ));
         opts
     }
@@ -990,6 +1002,9 @@ impl<'a> Game<'a> {
     /// random free tiles) and walls, then the herds, owned by nature.
     pub fn place_features(&mut self, host: &mut impl GameHost) {
         let class_count = host.unit_class_count();
+        // "Age of AI": the start citizens in the crescent round the Capitol (upstream mg_start_capitol) instead of the
+        // borrowed script's ring
+        let crescent = self.aoi && crate::rmap::generator::aoi_citizens_opt(self.aoi_opts) > 0;
         for p in self.players {
             if p.is_neutral != 0 {
                 continue;
@@ -1012,45 +1027,65 @@ impl<'a> Game<'a> {
                     }
                 }
                 let Some(class) = class else { continue };
-                let (mut x, mut y);
-                if f.in_ring == 0 {
-                    x = f.position.x + px;
-                    y = f.position.y + py;
-                } else {
-                    x = 0.0;
-                    let mut tries = 0u32;
-                    y = 0.0;
-                    if tries < self.s.max_loop_count {
-                        let range = f.position.y - f.position.x;
-                        loop {
-                            let angle = self.random.generate() * 6.2831855 - 3.1415927;
-                            let radius = self.random.generate() * range + f.position.x;
-                            x = um_cos(angle) * radius + px;
-                            y = um_sin(angle) * radius + py;
-                            let tx = floor(x);
-                            let ty = floor(y);
-                            let size = class.tile_size as u32;
-                            if let Some(tile) = host.tile(tx as u32, ty as u32) {
-                                if !host.is_edge_tile(tx, ty)
-                                    && host.class_allows_terrain(class_index, tile.terrain_type)
-                                    && self.is_area_free(tx as u32, ty as u32, size)
-                                    && !self.is_near_edge(tx as u32, ty as u32, 1)
-                                {
-                                    self.claim_area(tx as u32, ty as u32, size);
-                                    x = tx as f32 + 0.5;
-                                    y = ty as f32 + 0.5;
+                let (mut x, mut y) = (0.0f32, 0.0f32);
+                let mut at_slot = false;
+                if crescent && f.in_ring != 0 && class.is_land_citizen != 0 {
+                    // the crescent: the slot's tile, when it is free (else the ring's own search below)
+                    let slot = crate::rmap::generator::aoi_start_slot(px, py, (citizens - 1) as usize);
+                    let (tx, ty) = (floor(slot.x), floor(slot.y));
+                    let size = class.tile_size as u32;
+                    if host.tile(tx as u32, ty as u32).is_some_and(|tile| {
+                        !host.is_edge_tile(tx, ty)
+                            && host.class_allows_terrain(class_index, tile.terrain_type)
+                            && self.is_area_free(tx as u32, ty as u32, size)
+                            && !self.is_near_edge(tx as u32, ty as u32, 1)
+                    }) {
+                        self.claim_area(tx as u32, ty as u32, size);
+                        x = tx as f32 + 0.5;
+                        y = ty as f32 + 0.5;
+                        at_slot = true;
+                    }
+                }
+                if !at_slot {
+                    if f.in_ring == 0 {
+                        x = f.position.x + px;
+                        y = f.position.y + py;
+                    } else {
+                        x = 0.0;
+                        let mut tries = 0u32;
+                        y = 0.0;
+                        if tries < self.s.max_loop_count {
+                            let range = f.position.y - f.position.x;
+                            loop {
+                                let angle = self.random.generate() * 6.2831855 - 3.1415927;
+                                let radius = self.random.generate() * range + f.position.x;
+                                x = um_cos(angle) * radius + px;
+                                y = um_sin(angle) * radius + py;
+                                let tx = floor(x);
+                                let ty = floor(y);
+                                let size = class.tile_size as u32;
+                                if let Some(tile) = host.tile(tx as u32, ty as u32) {
+                                    if !host.is_edge_tile(tx, ty)
+                                        && host.class_allows_terrain(class_index, tile.terrain_type)
+                                        && self.is_area_free(tx as u32, ty as u32, size)
+                                        && !self.is_near_edge(tx as u32, ty as u32, 1)
+                                    {
+                                        self.claim_area(tx as u32, ty as u32, size);
+                                        x = tx as f32 + 0.5;
+                                        y = ty as f32 + 0.5;
+                                        break;
+                                    }
+                                }
+                                tries += 1;
+                                if tries >= self.s.max_loop_count {
                                     break;
                                 }
                             }
-                            tries += 1;
-                            if tries >= self.s.max_loop_count {
-                                break;
-                            }
                         }
-                    }
-                    if tries == self.s.max_loop_count {
-                        x = -1.0;
-                        y = -1.0;
+                        if tries == self.s.max_loop_count {
+                            x = -1.0;
+                            y = -1.0;
+                        }
                     }
                 }
                 if host.tile(floor(x) as u32, floor(y) as u32).is_none() || host.is_edge_tile(floor(x), floor(y)) {

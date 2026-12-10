@@ -230,6 +230,28 @@ pub(crate) fn aoi_swamps_opt(opts: [i32; 5]) -> i32 {
     (opts[3] / 9).rem_euclid(3)
 }
 
+/// The start citizens' arrangement (0 the borrowed script's ring, 1 the crescent round the Capitol), packed above
+/// the swamps as `climate + 3 * zones + 9 * swamps + 27 * citizens`.
+pub(crate) fn aoi_citizens_opt(opts: [i32; 5]) -> i32 {
+    (opts[3] / 27).rem_euclid(3)
+}
+
+/// A citizen `k`'s place in the crescent round the Capitol at `(px, py)` (upstream `mg_start_capitol`): the camera's
+/// side of the map (+x, -y), rows 0.45 tiles apart, the first 1.7 tiles off the Capitol's middle, the slots as far
+/// apart along a row, filled from the middle out (a thick crescent that widens into the half ring).
+pub(crate) fn aoi_start_slot(px: f32, py: f32, k: usize) -> Point {
+    const PER_ROW: usize = 9;
+    let row = k / PER_ROW;
+    let j = k % PER_ROW;
+    let radius = 1.7 + 0.45 * row as f32;
+    // the camera's side: +x, -y (a half turn centred on it)
+    let base = -0.7853982f32;
+    let spread = 3.1415927f32;
+    let t = if PER_ROW <= 1 { 0.5 } else { j as f32 / (PER_ROW - 1) as f32 };
+    let angle = base + (t - 0.5) * spread;
+    Point::new(px + um_cos(angle) * radius, py + um_sin(angle) * radius)
+}
+
 /// The rivers (0..2, more rivers), the lakes (0..2), the oases (0..2) and the fjords (0..2), packed in `opts[4]` as
 /// `rivers + 3 * lakes + 9 * oases + 27 * fjords`.
 pub(crate) fn aoi_lake_opts(opts: [i32; 5]) -> (i32, i32, i32, i32) {
@@ -2434,6 +2456,25 @@ mod tests {
             found |= made > 0;
         }
         assert!(found, "no seed found high ground to erode");
+    }
+
+    #[test]
+    fn aoi_start_slots_form_a_crescent_in_front_of_the_capitol() {
+        // the camera's side: +x, -y; distinct slots, each row further out
+        let slots: Vec<Point> = (0..9).map(|k| aoi_start_slot(20.0, 20.0, k)).collect();
+        for w in slots.windows(2) {
+            assert!((w[0].x - w[1].x).abs() + (w[0].y - w[1].y).abs() > 0.05, "two slots coincide");
+        }
+        let mean = slots.iter().fold((0.0f32, 0.0f32), |a, p| (a.0 + p.x - 20.0, a.1 + p.y - 20.0));
+        assert!(mean.0 > 0.0 && mean.1 < 0.0, "the crescent does not face the camera: {mean:?}");
+        let near = aoi_start_slot(20.0, 20.0, 0);
+        let far = aoi_start_slot(20.0, 20.0, 9);
+        let r = |p: Point| ((p.x - 20.0) * (p.x - 20.0) + (p.y - 20.0) * (p.y - 20.0)).sqrt();
+        assert!(r(far) > r(near) + 0.3, "the second row is not further out");
+        // the option rides above the swamps
+        assert_eq!(aoi_citizens_opt([0, -1, 2, 1 + 27, 1]), 1);
+        assert_eq!(aoi_citizens_opt([0, -1, 2, 1, 1]), 0);
+        assert_eq!(aoi_swamps_opt([0, -1, 2, 1 + 27, 1]), 0);
     }
 
     #[test]
