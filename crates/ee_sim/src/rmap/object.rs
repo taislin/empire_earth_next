@@ -357,6 +357,13 @@ impl RandomMap {
             s.resource_per_neutral_land[i] = m.resource_per_neutral_land[i] as u32;
             s.kind_spacing[i] = [self.kind_spacing[i][0] as u32, self.kind_spacing[i][1] as u32];
         }
+        if self.aoi {
+            // the start's own resources option (upstream map_start_resources), when the file sets one
+            let level = crate::rmap::generator::aoi_start_resources(self.aoi_opts);
+            if level >= 0 {
+                crate::rmap::generator::aoi_start_resources_apply(&mut s, level);
+            }
+        }
         s
     }
 

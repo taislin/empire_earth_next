@@ -46774,3 +46774,12 @@ docs/progress/scenario-rts.md "Round 6" has the round. What cost time or would h
   opposite way with a turn every four steps, lower a disc of half-width 3.4 -> 1.6 to deep water and stop at a start's
   flat disc or at water. One fjord per 24 tiles of coast keeps the map readable. Tests loop seeds: a random
   hot/wet/shore search must find something in 20/10 seeds, not in every seed.
+
+- **A fifth option above the layout.** The layout is the low digit of `opts[0]`; the start's resource preset rides
+  above it as `layout + 9 * (preset + 1)` (preset -1 = absent, the script's own). `aoi_layout` reads the low digit
+  with `rem_euclid`, so a literal `[5, ...]` still means layout 5 in every test. The preset overwrites the borrowed
+  Continental script's `resource_per_player` and `forests_per_player` in `RandomMap::settings`, which is where the
+  generator reads them: forage 3, herds 4, iron 6 (gold 1, stone 0 are the named constants).
+- **The start resources are the script's counts, not a separate placement.** Changing them in `settings()` makes
+  `PlaceObjectsForPlayer` place more or fewer near each start without a new object pass; the preset table is
+  upstream's own (none, few, normal, many, lots).

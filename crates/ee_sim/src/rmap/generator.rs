@@ -175,11 +175,32 @@ pub(crate) fn aoi_hash(x: i32, y: i32, seed: u32) -> f32 {
 /// new world, 3 the donut, 4 the archipelago, 5 one landmass, 6 land with lakes. 7 (planets) and 8 (a new planet) need
 /// the game's space maps, which place their own bodies, so they fall back to two continents and the new world here.
 pub(crate) fn aoi_layout(opts: [i32; 5]) -> i32 {
-    match opts[0] {
-        0..=6 => opts[0],
+    // the layout is the low digit; the start's resource preset rides above it (`layout + 9 * (preset + 1)`)
+    match opts[0].rem_euclid(9) {
+        0..=6 => opts[0].rem_euclid(9),
         7 => 0,
         _ => 2,
     }
+}
+
+/// The start's own resource preset (`map_start_resources`, -1 when the file sets none): packed in the layout slot as
+/// `layout + 9 * (preset + 1)`, 0 none .. 4 lots.
+pub(crate) fn aoi_start_resources(opts: [i32; 5]) -> i32 {
+    (opts[0] / 9).rem_euclid(6) - 1
+}
+
+/// The start's own resources of the preset `level` (upstream `preset`: forage, gold, iron, stone, herds, forests):
+/// the per-player counts of `resource_per_player` and the start's forests. A level 0 start has none.
+pub(crate) fn aoi_start_resources_apply(s: &mut crate::rmap::map::Settings, level: i32) {
+    const PRESET: [[i32; 6]; 5] =
+        [[0, 0, 0, 0, 0, 0], [1, 0, 0, 0, 1, 3], [2, 1, 1, 0, 1, 3], [2, 2, 2, 1, 1, 3], [2, 3, 3, 2, 1, 3]];
+    let p = PRESET[level.clamp(0, 4) as usize];
+    s.resource_per_player[crate::rmap::map::OBJECT_STONE as usize] = p[3];
+    s.resource_per_player[crate::rmap::map::OBJECT_GOLD as usize] = p[1];
+    s.resource_per_player[6] = p[2]; // iron
+    s.resource_per_player[3] = p[0]; // forage
+    s.resource_per_player[4] = p[4]; // herds
+    s.forests_per_player = p[5] as u32;
 }
 
 /// The land amount (0..4) as upstream's `land` table: 0.6, 0.8, 1, 1.15, 1.3. The hills amount (0..2) rides in
@@ -2274,6 +2295,27 @@ mod tests {
         };
         assert_eq!(run(0), 0, "oases=0 carved water");
         assert!(run(2) > 0, "oases=2 carved no oasis");
+    }
+
+    #[test]
+    fn aoi_start_resources_apply_the_upstream_presets() {
+        let mut s = crate::rmap::map::Settings::default();
+        aoi_start_resources_apply(&mut s, 0);
+        assert_eq!(s.resource_per_player, [0; 7], "none must clear the counts");
+        assert_eq!(s.forests_per_player, 0);
+        aoi_start_resources_apply(&mut s, 3);
+        // stone 1, gold 2, iron 2, forage 2, herds 1, forests 3
+        assert_eq!(s.resource_per_player[1], 2);
+        assert_eq!(s.resource_per_player[6], 2);
+        assert_eq!(s.resource_per_player[0], 1);
+        assert_eq!(s.resource_per_player[3], 2);
+        assert_eq!(s.resource_per_player[4], 1);
+        assert_eq!(s.forests_per_player, 3);
+        // the preset rides in the layout slot and leaves the layout alone
+        let opts = [2 + 9 * (3 + 1), -1, 2, 1, 1];
+        assert_eq!(aoi_layout(opts), 2);
+        assert_eq!(aoi_start_resources(opts), 3);
+        assert_eq!(aoi_start_resources([2, -1, 2, 1, 1]), -1);
     }
 
     #[test]

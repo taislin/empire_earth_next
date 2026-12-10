@@ -24,3 +24,5 @@ hills 0
 oases 0
 swamps 0
 fjords 0
+# start_resources: none, few, normal, many, lots (absent: the script's own counts)
+#start_resources normal
