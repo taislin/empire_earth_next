@@ -9,6 +9,8 @@
 # climate_zones: north_south (cold north, hot south), poles (hot equator, cold ends), mixed
 # rivers: 0 none, 1 normal, 2 more
 # lakes: 0 none, 1 normal, 2 more (the "land with lakes" layout)
+# hills: 0 none, 1 normal, 2 more (small rises over the land)
+# oases: 0 none, 1 normal, 2 more (water in the hot end)
 layout 0
 rotation -1
 land 2
@@ -16,3 +18,5 @@ climate 1
 climate_zones north_south
 rivers 1
 lakes 0
+hills 0
+oases 0

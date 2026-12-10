@@ -182,9 +182,15 @@ pub(crate) fn aoi_layout(opts: [i32; 5]) -> i32 {
     }
 }
 
-/// The land amount (0..4) as upstream's `land` table: 0.6, 0.8, 1, 1.15, 1.3.
+/// The land amount (0..4) as upstream's `land` table: 0.6, 0.8, 1, 1.15, 1.3. The hills amount (0..2) rides in
+/// the same slot as `land + 5 * hills`.
 pub(crate) fn aoi_land_scale(opts: [i32; 5]) -> f32 {
-    [0.6f32, 0.8, 1.0, 1.15, 1.3][opts[2].clamp(0, 4) as usize]
+    [0.6f32, 0.8, 1.0, 1.15, 1.3][opts[2].rem_euclid(5) as usize]
+}
+
+/// The hill lands' amount (0..2), packed in the land slot as `land + 5 * hills`.
+pub(crate) fn aoi_hills_opt(opts: [i32; 5]) -> i32 {
+    (opts[2] / 5).rem_euclid(3)
 }
 
 /// The climate (0 cold .. 2 hot) and its zones (0 north to south, 1 poles, 2 mixed), packed in `opts[3]` as
@@ -193,9 +199,10 @@ pub(crate) fn aoi_climate(opts: [i32; 5]) -> (i32, i32) {
     (opts[3].rem_euclid(3), (opts[3] / 3).rem_euclid(3))
 }
 
-/// The rivers (0..2, more rivers) and the lakes (0..2), packed in `opts[4]` as `rivers + 3 * lakes`.
-pub(crate) fn aoi_lake_opts(opts: [i32; 5]) -> (i32, i32) {
-    (opts[4].rem_euclid(3), (opts[4] / 3).rem_euclid(3))
+/// The rivers (0..2, more rivers), the lakes (0..2) and the oases (0..2), packed in `opts[4]` as
+/// `rivers + 3 * lakes + 9 * oases`.
+pub(crate) fn aoi_lake_opts(opts: [i32; 5]) -> (i32, i32, i32) {
+    (opts[4].rem_euclid(3), (opts[4] / 3).rem_euclid(3), (opts[4] / 9).rem_euclid(3))
 }
 
 /// A continent: an ellipse around a set of starts, its coast warped by [`aoi_noise`].
@@ -493,7 +500,7 @@ pub fn aoi_land(map: &mut Map) {
 /// the water tiles and the shorelines are the map's own; the rest of the map is built on them.
 pub fn aoi_rivers(map: &mut Map) {
     let opts = map.aoi_opts;
-    let (rivers, _lakes) = aoi_lake_opts(opts);
+    let (rivers, _lakes, _oases) = aoi_lake_opts(opts);
     if rivers <= 0 {
         return;
     }
@@ -604,7 +611,7 @@ fn aoi_carve_river(map: &mut Map, start: f32, extent: i32, seed: u32, deep: f32)
 /// is the map's own water like a river is.
 pub fn aoi_lakes(map: &mut Map) {
     let opts = map.aoi_opts;
-    let (_rivers, lakes) = aoi_lake_opts(opts);
+    let (_rivers, lakes, _oases) = aoi_lake_opts(opts);
     if aoi_layout(opts) != 6 {
         return;
     }
@@ -711,6 +718,170 @@ pub fn aoi_lakes(map: &mut Map) {
         }
         placed.push((cx as f32, cy as f32, rf));
         made += 1;
+    }
+}
+
+/// "Age of AI": oases (upstream `mg_oasis`): small water discs in the hot, dry end of the map, clear of the starts
+/// and of the lakes. Carved after the rivers and the lakes, before the mesh, so the water is the map's own.
+pub fn aoi_oases(map: &mut Map) {
+    let opts = map.aoi_opts;
+    let (_rivers, _lakes, oases) = aoi_lake_opts(opts);
+    if oases <= 0 {
+        return;
+    }
+    let extent = map.s.maximum_x as i32;
+    if extent < 32 {
+        return;
+    }
+    let range = (map.s.max_int_elevation.wrapping_sub(map.s.min_int_elevation)) as f32;
+    if range <= 0.0 {
+        return;
+    }
+    let sea = -(map.s.min_int_elevation as f32 / range);
+    let deep = sea - 1.0 / range;
+    // the biome temperature is 1 - y/e: the hot end is the small y
+    let hot = (extent / 3).max(4);
+    let count = 3 + oases * 4;
+    let mut placed: Vec<(f32, f32, f32)> = Vec::new();
+    let mut made = 0;
+    let mut k = 0;
+    while made < count && k < count * 4 {
+        k += 1;
+        let mut at: Option<(i32, i32, i32)> = None;
+        for attempt in 0..10 {
+            let hx = aoi_hash(k, attempt, map.s.seed ^ 0xA01F_05A1);
+            let hy = aoi_hash(attempt, k, map.s.seed ^ 0xA01F_05A2);
+            let cx = (extent as f32 * (0.08 + 0.84 * hx)) as i32;
+            let cy = (hot as f32 * (0.10 + 0.80 * hy)) as i32;
+            let r = 2 + (aoi_hash(k, 50 + attempt, map.s.seed ^ 0xA01F_05A3) * 2.0) as i32;
+            if cx - r < 1 || cy - r < 1 || cx + r >= extent || cy + r >= extent {
+                continue;
+            }
+            if map.tiles.get(cx as u32, cy as u32) & 0x7fff == 0 {
+                continue;
+            }
+            let clear = map.players.iter().all(|p| {
+                let (dx, dy) = (p.position.x - cx as f32, p.position.y - cy as f32);
+                p.is_neutral || (dx * dx + dy * dy).sqrt() >= r as f32 + 6.0
+            });
+            if !clear {
+                continue;
+            }
+            let apart = placed.iter().all(|&(px, py, pr)| {
+                let (dx, dy) = (px - cx as f32, py - cy as f32);
+                (dx * dx + dy * dy).sqrt() >= pr + r as f32 + 8.0
+            });
+            if !apart {
+                continue;
+            }
+            at = Some((cx, cy, r));
+            break;
+        }
+        let Some((cx, cy, r)) = at else { continue };
+        let rf = r as f32;
+        for dy in -r..=r {
+            for dx in -r..=r {
+                let d = ((dx * dx + dy * dy) as f32).sqrt() / rf;
+                if d > 1.0 {
+                    continue;
+                }
+                let (x, y) = (cx + dx, cy + dy);
+                let (ux, uy) = (x as u32, y as u32);
+                if map.valid_tiles.get(ux, uy) == 0 || map.flat_tiles.get(ux, uy) != 0 {
+                    continue;
+                }
+                let t = (1.0 - d).clamp(0.0, 1.0);
+                let smooth = t * t * (3.0 - 2.0 * t);
+                let want = deep + (sea - deep) * (1.0 - smooth);
+                let h = map.heights.get(ux, uy);
+                map.heights.set(ux, uy, h.min(want).max(deep));
+            }
+        }
+        for dy in -r..=r {
+            for dx in -r..=r {
+                let d = ((dx * dx + dy * dy) as f32).sqrt() / rf;
+                if d > 0.7 {
+                    continue;
+                }
+                let (x, y) = (cx + dx, cy + dy);
+                if x < 0 || y < 0 || x > extent || y > extent {
+                    continue;
+                }
+                if map.valid_tiles.get(x as u32, y as u32) == 0 {
+                    continue;
+                }
+                map.tiles.set(x as u32, y as u32, 0);
+                for tx in (x - 1)..=x {
+                    for ty in (y - 1)..=y {
+                        if tx < 0 || ty < 0 || tx > extent || ty > extent {
+                            continue;
+                        }
+                        if map.valid_tiles.get(tx as u32, ty as u32) == 0 {
+                            continue;
+                        }
+                        map.tiles.set(tx as u32, ty as u32, 0);
+                    }
+                }
+            }
+        }
+        placed.push((cx as f32, cy as f32, rf));
+        made += 1;
+    }
+}
+
+/// "Age of AI": the hill lands (upstream `mg_hill_lands`): small rises over the player's land, on top of the
+/// plateaus and away from the start disc. The amount is the land slot's upper digit (`land + 5 * hills`).
+pub fn aoi_hills(map: &mut Map) {
+    let opts = map.aoi_opts;
+    let hills = aoi_hills_opt(opts);
+    if hills <= 0 || aoi_layout(opts) == 4 {
+        return;
+    }
+    let extent = map.s.maximum_x as i32;
+    if extent < 32 {
+        return;
+    }
+    let sea = map.s.land_elevation_threshold;
+    let high = sea + 0.05 * (1.0 - sea).max(0.05);
+    let bumps = hills * 2;
+    for (pi, p) in map.players.iter().enumerate() {
+        if p.is_neutral || p.tiles.is_empty() {
+            continue;
+        }
+        for b in 0..bumps {
+            let ang = aoi_hash(pi as i32, 200 + b, map.s.seed ^ 0xA01F_71B5) * 6.2831853;
+            let (ax, ay) = (um_cos(ang), um_sin(ang));
+            let off = p.radius.max(6.0) * (0.45 + 0.35 * aoi_hash(pi as i32, 300 + b, map.s.seed));
+            let (px, py) = (p.position.x + ax * off, p.position.y + ay * off);
+            let r = (p.radius * 0.10).clamp(1.5, 4.0);
+            let x0 = ((px - r) as i32).max(0);
+            let x1 = ((px + r) as i32).min(extent);
+            let y0 = ((py - r) as i32).max(0);
+            let y1 = ((py + r) as i32).min(extent);
+            for x in x0..=x1 {
+                for y in y0..=y1 {
+                    let (ux, uy) = (x as u32, y as u32);
+                    if map.valid_tiles.get(ux, uy) == 0 || map.flat_tiles.get(ux, uy) != 0 {
+                        continue;
+                    }
+                    if map.tiles.get(ux, uy) & 0x7fff == 0 {
+                        continue;
+                    }
+                    let dx = x as f32 - px;
+                    let dy = y as f32 - py;
+                    let d = (dx * dx + dy * dy).sqrt() / r;
+                    if d > 1.0 {
+                        continue;
+                    }
+                    let t = (1.0 - d).clamp(0.0, 1.0);
+                    let t = t * t * (3.0 - 2.0 * t);
+                    let h = map.heights.get(ux, uy);
+                    if high > h {
+                        map.heights.set(ux, uy, h + (high - h) * t);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1327,7 +1498,9 @@ pub enum Step {
     Shallows,
     AoiRivers,
     AoiLakes,
+    AoiOases,
     AoiHighlands,
+    AoiHills,
     Resources,
     Trees,
 }
@@ -1344,7 +1517,9 @@ pub fn run_step(map: &mut Map, step: Step) {
         Step::Shallows => generate_shallows(map),
         Step::AoiRivers => aoi_rivers(map),
         Step::AoiLakes => aoi_lakes(map),
+        Step::AoiOases => aoi_oases(map),
         Step::AoiHighlands => aoi_highlands(map),
+        Step::AoiHills => aoi_hills(map),
         Step::Resources => generate_resources(map),
         Step::Trees => create_trees(map),
     }
@@ -1806,6 +1981,52 @@ mod tests {
         aoi_land(&mut map);
         let dry = (4..60).filter(|&y| map.tiles.get(32, y) & 0x7fff != 0).count();
         assert!(dry > 40, "the land layout has a channel: only {dry} dry of 56");
+    }
+
+    #[test]
+    fn aoi_oases_carve_water_in_the_hot_lands() {
+        let run = |oases: i32| {
+            let mut map = test_map(64);
+            map.aoi = true;
+            map.s.min_int_elevation = -10;
+            map.s.max_int_elevation = 10;
+            map.s.land_elevation_threshold = 0.5;
+            // layout 5 (one landmass), rivers 0, no lakes, `oases`
+            map.aoi_opts = [5, 0, 2, 1, oases * 9];
+            map.players = vec![Player { position: Point::new(32.0, 48.0), index: 1, ..Player::default() }];
+            aoi_land(&mut map);
+            aoi_oases(&mut map);
+            let sea = -(map.s.min_int_elevation as f32 / 20.0);
+            (0..64)
+                .flat_map(|x| (0..64).map(move |y| (x, y)))
+                .filter(|&(x, y)| map.tiles.get(x, y) & 0x7fff == 0 && map.heights.get(x, y) < sea)
+                .count()
+        };
+        assert_eq!(run(0), 0, "oases=0 carved water");
+        assert!(run(2) > 0, "oases=2 carved no oasis");
+    }
+
+    #[test]
+    fn aoi_hills_raise_land_away_from_the_start() {
+        let run = |hills: i32| {
+            let mut map = test_map(64);
+            map.aoi = true;
+            map.aoi_opts = [1, 0, 2 + 5 * hills, 1, 0];
+            map.s.land_elevation_threshold = 0.5;
+            map.players = vec![Player { position: Point::new(32.0, 32.0), index: 1, ..Player::default() }];
+            aoi_land(&mut map);
+            let before = map.heights.clone();
+            aoi_hills(&mut map);
+            let raised = (0..64)
+                .flat_map(|x| (0..64).map(move |y| (x, y)))
+                .filter(|&(x, y)| map.heights.get(x, y) > before.get(x, y) + 1e-6)
+                .count();
+            (raised, map.flat_tiles.get(32, 32))
+        };
+        assert_eq!(run(0).0, 0, "hills=0 raised land");
+        assert!(run(2).0 > 0, "hills=2 raised nothing");
+        // the start's flat disc is never raised
+        assert_eq!(run(2).1, 1);
     }
 
     #[test]

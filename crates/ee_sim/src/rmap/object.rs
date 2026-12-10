@@ -1091,6 +1091,8 @@ impl RandomMap {
             self.run_step(Step::AoiHighlands);
             self.run_step(Step::AoiRivers);
             self.run_step(Step::AoiLakes);
+            self.run_step(Step::AoiOases);
+            self.run_step(Step::AoiHills);
         }
         h(O::MapSetCliffTexture, c, &[self.sc.cliff_texture as i64]);
         self.pass(world, |g, host| g.apply_heights(host));

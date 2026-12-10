@@ -831,6 +831,7 @@ impl<'a> Game<'a> {
         path.extend_from_slice(b"AgeOfAI Options.txt\0");
         let Some(text) = crate::rmap::object::read_text(&path) else { return opts };
         let (mut climate, mut zones, mut rivers, mut lakes) = (1i32, 0i32, 1i32, 0i32);
+        let (mut land, mut hills, mut oases) = (2i32, 0i32, 0i32);
         for line in text.split(|&c| c == b'\n') {
             // a comment starts at ; or #, a key and value are split on spaces, tabs and =
             let line = line.iter().copied().take_while(|&c| c != b'\r' && c != b';' && c != b'#').collect::<Vec<u8>>();
@@ -841,7 +842,8 @@ impl<'a> Game<'a> {
             match key {
                 b"layout" | b"map_layout" => opts[0] = value.clamp(0, 8),
                 b"rotation" | b"map_rotation" => opts[1] = value.clamp(-1, 3),
-                b"land" | b"map_land" => opts[2] = value.clamp(0, 4),
+                b"land" | b"map_land" => land = value.clamp(0, 4),
+                b"hills" | b"map_hills" => hills = value.clamp(0, 2),
                 b"climate" | b"map_climate" => climate = value.clamp(0, 2),
                 b"climate_zones" | b"map_climate_zones" => {
                     zones = match val.to_ascii_lowercase().as_slice() {
@@ -853,15 +855,17 @@ impl<'a> Game<'a> {
                 }
                 b"rivers" | b"map_rivers" => rivers = value.clamp(0, 2),
                 b"lakes" | b"map_lakes" => lakes = value.clamp(0, 2),
+                b"oases" | b"map_oases" => oases = value.clamp(0, 2),
                 _ => {}
             }
         }
+        opts[2] = land + 5 * hills;
         opts[3] = climate + 3 * zones;
-        opts[4] = rivers + 3 * lakes;
+        opts[4] = rivers + 3 * lakes + 9 * oases;
         #[cfg(not(test))]
         crate::rmap::object::debug_out(&format!(
-            "Age of AI map options: layout {} rotation {} land {} climate {} zones {} rivers {} lakes {}\n",
-            opts[0], opts[1], opts[2], climate, zones, rivers, lakes
+            "Age of AI map options: layout {} rotation {} land {} climate {} zones {} rivers {} lakes {} hills {} oases {}\n",
+            opts[0], opts[1], land, climate, zones, rivers, lakes, hills, oases
         ));
         opts
     }

@@ -864,7 +864,7 @@ defend targets are read but not yet placed (the home guard keeps its own rules).
 
 THE MAPGEN (2026-12-10): the "Age of AI" type's generator is the engine's (ee_sim::rmap, dll/engine/mapgen.c ported so
 far): the two/one continent, old and new world, donut, archipelago, one landmass and land-with-lakes layouts, the
-land amount's five steps, the three climate zones, biomes, rivers and plateau highlands. The options file
-Data/Random Map Scripts/AgeOfAI Options.txt carries them. Not ported: the planet layouts' own bodies (they fall back
-to two continents/the new world off a space map), the fjords, swamps, oases, the erosion and hill lands, the starts'
-own resources presets and the nomad/capitol placement.
+land amount's five steps, the three climate zones, biomes, rivers, lakes, oases, plateau highlands and hill lands.
+The options file Data/Random Map Scripts/AgeOfAI Options.txt carries them. Not ported: the planet layouts' own bodies
+(they fall back to two continents/the new world off a space map), the fjords, the swamps, the erosion, the starts' own
+resources presets and the nomad/capitol placement.

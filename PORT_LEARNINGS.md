@@ -46752,3 +46752,13 @@ docs/progress/scenario-rts.md "Round 6" has the round. What cost time or would h
 - **The Lua side is a list, the AI side is one line.** `ai.scen_targets()` returns `{x, y, attack}` entries; army.lua
   takes the first attack target and sends its next push to the enemy building nearest it (`nearest_building(t.x, t.y,
   40)`), falling back to the nearest to home. A defence use needs the home guard's own decision, not a push.
+
+- **Two more options in the same slots.** The land slot became `land + 5 * hills` and the river slot `rivers + 3 *
+  lakes + 9 * oases`; decode each with `rem_euclid` on its own digit. The defaults (land 2, hills 0, rivers 1, lakes
+  0, oases 0) keep the old array `[0, -1, 2, 1, 1]`, so every test literal still means the map it did.
+- **An oasis is a lake in the hot end.** The biome latitude is `1 - y/e` (hot at y=0), so the oases' search is
+  `y < extent/3`; carve the disc and mark its inner tiles water exactly as the lakes do, else `ApplyHeights` paints
+  land over it. The biome paint skips tiles whose height is below 0, so no sand lands in the water.
+- **The hill lands reuse the plateau falloff at a fifth of the size.** `aoi_hills` raises a small smooth disc at
+  seed angles round each start (outside the flat disc), after the plateaus, so the two heights add; the amount rides
+  in the land slot (`land + 5 * hills`).
