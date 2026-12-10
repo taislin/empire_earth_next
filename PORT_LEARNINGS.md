@@ -46796,3 +46796,11 @@ docs/progress/scenario-rts.md "Round 6" has the round. What cost time or would h
   back to the borrowed script's ring search when the slot is blocked, so a crowd on a small island still places. The
   option rides above the swamps (`climate + 3*zones + 9*swamps + 27*citizens`); `Game` needed an `aoi_opts` field
   passed through `Game::new`, since the FFI game state carries only `aoi`, not the options.
+
+- **A planet is a land mask on a space map.** Our pipeline paints space on every free cell (`apply_heights`:
+`is_tile_free` -> `space_terrain`), so the planet layouts only need a script with `IsSpaceMap=1` and a round land blob
+per body. The Age of AI type borrows `Small Planets.rmv` for layouts 7 and 8 (the media ships it), and layout 7 builds
+one planet round each half's starts (a circle covering their bounding box) with the map's middle left free (space);
+layout 8 builds one around every start. If the space script is missing the settings stay Continental and the layouts
+fall back to the old shapes. The water features (rivers, lakes, oases, swamps, fjords) are skipped on a space map:
+they mark their water by zeroing the tile (space!), not by height alone.

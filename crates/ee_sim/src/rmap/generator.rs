@@ -176,11 +176,7 @@ pub(crate) fn aoi_hash(x: i32, y: i32, seed: u32) -> f32 {
 /// the game's space maps, which place their own bodies, so they fall back to two continents and the new world here.
 pub(crate) fn aoi_layout(opts: [i32; 5]) -> i32 {
     // the layout is the low digit; the start's resource preset rides above it (`layout + 9 * (preset + 1)`)
-    match opts[0].rem_euclid(9) {
-        0..=6 => opts[0].rem_euclid(9),
-        7 => 0,
-        _ => 2,
-    }
+    opts[0].rem_euclid(9)
 }
 
 /// The start's own resource preset (`map_start_resources`, -1 when the file sets none): packed in the layout slot as
@@ -327,10 +323,33 @@ pub fn aoi_land(map: &mut Map) {
         let b = pts.iter().map(|p| p.x).fold(0.0f32, f32::max) + e * 0.04;
         (a.min(plain.0).max(low), b.max(plain.1).min(high))
     };
+    // a planet: a round body round a half's starts (the planet layouts on a space map)
+    let planet_blob = |pts: &[Point]| -> AoiBlob {
+        if pts.is_empty() {
+            return AoiBlob { cx: e * 0.5, cy: e * 0.5, rx: e * 0.30, ry: e * 0.30, bite: false };
+        }
+        let x0 = pts.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
+        let x1 = pts.iter().map(|p| p.x).fold(0.0f32, f32::max);
+        let y0 = pts.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
+        let y1 = pts.iter().map(|p| p.y).fold(0.0f32, f32::max);
+        let r = (((x1 - x0) * 0.5).max((y1 - y0) * 0.5) + e * 0.06).max(e * 0.12);
+        AoiBlob { cx: (x0 + x1) * 0.5, cy: (y0 + y1) * 0.5, rx: r, ry: r, bite: false }
+    };
     let mut blobs: Vec<AoiBlob> = Vec::new();
     let mut hole: Option<AoiBlob> = None;
     if !all.is_empty() {
         match layout {
+            // the planets: two round bodies, each with a half's starts, and space between (a space map's script)
+            7 if map.s.is_space_map != 0 => {
+                if west.is_empty() || east.is_empty() {
+                    blobs.push(planet_blob(&all));
+                } else {
+                    blobs.push(planet_blob(&west));
+                    blobs.push(planet_blob(&east));
+                }
+            }
+            // the new planet: one round body for everyone
+            8 if map.s.is_space_map != 0 => blobs.push(planet_blob(&all)),
             // one continent across the map
             1 => blobs.push(box_blob(&all, e * 0.08, e * 0.92)),
             // the archipelago: one island round each start, deep water between them
@@ -552,6 +571,9 @@ pub fn aoi_land(map: &mut Map) {
 /// and before it reaches the mesh (its depth in elevation units: the sea level is the land threshold), so the water,
 /// the water tiles and the shorelines are the map's own; the rest of the map is built on them.
 pub fn aoi_rivers(map: &mut Map) {
+    if map.s.is_space_map != 0 {
+        return;
+    }
     let opts = map.aoi_opts;
     let (rivers, _lakes, _oases, _fjords) = aoi_lake_opts(opts);
     if rivers <= 0 {
@@ -663,6 +685,9 @@ fn aoi_carve_river(map: &mut Map, start: f32, extent: i32, seed: u32, deep: f32)
 /// lowered below the sea and marked as water, never through a player's start. Called after the rivers, so a lake
 /// is the map's own water like a river is.
 pub fn aoi_lakes(map: &mut Map) {
+    if map.s.is_space_map != 0 {
+        return;
+    }
     let opts = map.aoi_opts;
     let (_rivers, lakes, _oases, _fjords) = aoi_lake_opts(opts);
     if aoi_layout(opts) != 6 {
@@ -777,6 +802,9 @@ pub fn aoi_lakes(map: &mut Map) {
 /// "Age of AI": oases (upstream `mg_oasis`): small water discs in the hot, dry end of the map, clear of the starts
 /// and of the lakes. Carved after the rivers and the lakes, before the mesh, so the water is the map's own.
 pub fn aoi_oases(map: &mut Map) {
+    if map.s.is_space_map != 0 {
+        return;
+    }
     let opts = map.aoi_opts;
     let (_rivers, _lakes, oases, _fjords) = aoi_lake_opts(opts);
     if oases <= 0 {
@@ -886,6 +914,9 @@ pub fn aoi_oases(map: &mut Map) {
 /// over the water and broken by shallow pools (the game wades them), clear of the starts and of the other water. The
 /// biome paint reads the moisture, so the marsh keeps its own ground.
 pub fn aoi_swamps(map: &mut Map) -> usize {
+    if map.s.is_space_map != 0 {
+        return 0;
+    }
     let opts = map.aoi_opts;
     let swamps = aoi_swamps_opt(opts);
     if swamps <= 0 || aoi_layout(opts) == 4 {
@@ -1008,6 +1039,9 @@ pub fn aoi_swamps(map: &mut Map) -> usize {
 /// head, never through a start. Carved after the lakes and oases and before the high ground, so the plateaus and the
 /// hills only meet its banks.
 pub fn aoi_fjords(map: &mut Map) -> usize {
+    if map.s.is_space_map != 0 {
+        return 0;
+    }
     let opts = map.aoi_opts;
     let (_rivers, _lakes, _oases, fjords) = aoi_lake_opts(opts);
     if fjords <= 0 || aoi_layout(opts) == 4 {
@@ -2456,6 +2490,45 @@ mod tests {
             found |= made > 0;
         }
         assert!(found, "no seed found high ground to erode");
+    }
+
+    #[test]
+    fn aoi_planets_make_two_bodies_with_space_between() {
+        let mut map = test_map(96);
+        map.aoi = true;
+        map.s.is_space_map = 1;
+        map.aoi_opts = [7, 0, 2, 1, 0];
+        map.players = vec![
+            Player { position: Point::new(24.0, 48.0), index: 1, ..Player::default() },
+            Player { position: Point::new(72.0, 48.0), index: 2, ..Player::default() },
+        ];
+        aoi_land(&mut map);
+        for p in &map.players {
+            let (x, y) = (p.position.x as u32, p.position.y as u32);
+            assert_ne!(map.tiles.get(x, y) & 0x7fff, 0, "a start is in space");
+            assert!(p.tile_count > 100, "a planet has only {} tiles", p.tile_count);
+        }
+        // the space between the bodies is not land
+        assert_eq!(map.tiles.get(48, 48) & 0x7fff, 0, "no space between the planets");
+    }
+
+    #[test]
+    fn aoi_new_planet_makes_one_body_round_every_start() {
+        let mut map = test_map(96);
+        map.aoi = true;
+        map.s.is_space_map = 1;
+        map.aoi_opts = [8, 0, 2, 1, 0];
+        map.players = vec![
+            Player { position: Point::new(30.0, 48.0), index: 1, ..Player::default() },
+            Player { position: Point::new(66.0, 48.0), index: 2, ..Player::default() },
+        ];
+        aoi_land(&mut map);
+        for p in &map.players {
+            let (x, y) = (p.position.x as u32, p.position.y as u32);
+            assert_ne!(map.tiles.get(x, y) & 0x7fff, 0, "a start is in space");
+        }
+        // one body: the middle is land too
+        assert_ne!(map.tiles.get(48, 48) & 0x7fff, 0, "the new planet is cut in two");
     }
 
     #[test]

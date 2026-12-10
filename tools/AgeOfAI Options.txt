@@ -2,7 +2,8 @@
 #
 # layout: 0 two continents, 1 one continent, 2 old and new world, 3 donut,
 #         4 archipelago, 5 one landmass, 6 land with lakes, 7 planets, 8 new planet
-#         (7 and 8 need the game's space maps; on others they fall back to 0 and 2)
+#         (7 and 8 borrow AoC's "Small Planets" script for the space map; without it they
+#          fall back to two continents and the old/new world)
 # rotation: -1 random, 0..3 quarter turns
 # land: 0 (0.6) .. 4 (1.3); 2 is normal
 # climate: 0 cold, 1 temperate, 2 hot

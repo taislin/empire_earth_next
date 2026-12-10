@@ -934,7 +934,17 @@ impl RandomMap {
         self.aoi = script == b"Age of AI";
         self.aoi_opts =
             if self.aoi { crate::rmap::game::Game::aoi_options(&self.script_directory) } else { [0, -1, 1, 1, 1] };
-        let effective = if self.aoi { b"Continental" } else { script };
+        // "Age of AI": the planet layouts borrow a space map's settings (the space terrain, the bands); every other
+        // layout the Continental script's
+        let effective = if self.aoi {
+            if crate::rmap::generator::aoi_layout(self.aoi_opts) >= 7 {
+                b"Small Planets".as_slice()
+            } else {
+                b"Continental".as_slice()
+            }
+        } else {
+            script
+        };
         self.set_random_map_values(effective);
         self.create_grids(world);
         self.create_valid_map(world);
