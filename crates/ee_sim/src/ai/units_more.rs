@@ -1002,6 +1002,29 @@ pub(super) fn lua_toggle(l: LuaCtx<'_>) -> i32 {
     1
 }
 
+/// `ai.scen_targets()`: this seat's scenario military targets (the trigger's Modify AI Military Target, upstream
+/// scen_targets.c) as a list of `{x =, y =, attack =}`; the attack targets a scenario asks for come first.
+pub(super) fn lua_scen_targets(l: LuaCtx<'_>) -> i32 {
+    let t = read_token();
+    let Some(g) = Game::new(&t, me_of(l)) else {
+        l.new_table();
+        return 1;
+    };
+    let targets = crate::scenario::effect_ai::ai_targets(g.me.id() as u32);
+    l.new_table();
+    for (k, (x, y, attack)) in targets.iter().enumerate() {
+        l.new_table();
+        l.push_integer(*x as i64);
+        l.set_field(-2, c"x");
+        l.push_integer(*y as i64);
+        l.set_field(-2, c"y");
+        l.push_boolean(*attack);
+        l.set_field(-2, c"attack");
+        l.raw_seti(-2, k as i64 + 1);
+    }
+    1
+}
+
 /// `ai.color(r, g, b)` -> whether the player's colour was set (0..1, or 0..255 when any is above 1)
 pub(super) fn lua_color(l: LuaCtx<'_>) -> i32 {
     let me_ptr = me_of(l);

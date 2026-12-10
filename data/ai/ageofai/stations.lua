@@ -75,8 +75,8 @@
 -- A BREACH (the route search ar_route over armies.c's cells), THE CALL, THE RESERVE and THE LOADS (Fortress stashes,
 -- bunker.c), QUARANTINE (the plague, a Hospital/Temple cure), AN ESCORT (holy.c's prophet), A STANDING FORMATION (the
 -- patches' formation move), THE CLEARED GROUND (holding a cleared territory until a building of its claims it; the push
--- ends and the shares say where the soldiers stand), A SCENARIO'S TOGGLES and TARGETS (scen_targets.c: the Explore and
--- Attack toggles are read through ai.toggle; the trigger's target lists are the gap), THROUGH THE TERRITORY (explore.c's
+-- ends and the shares say where the soldiers stand), A SCENARIO'S TOGGLES (the Explore and Attack toggles are read
+-- through ai.toggle; the trigger's target lists are army.lua's ai.scen_targets), THROUGH THE TERRITORY (explore.c's
 -- goals inside a scout's territory), the anti-air pool
 -- and THE SQUADRON AHEAD (squadrons.c: not ported; the ferry's waves log it).
 --

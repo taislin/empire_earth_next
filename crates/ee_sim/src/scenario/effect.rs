@@ -1206,7 +1206,7 @@ pub fn script_camera<H: Host>(h: &mut H, e: &EeScenarioEffectFields) {
 
 /// A set, on-map area's centre tile as a camera point (its middle, at the tile's height), `None` for no map tile.
 /// (The original read through a missing area; none gives no point.)
-fn area_point<H: Host>(h: &mut H, area: u32) -> Option<(f32, f32, f32)> {
+pub(crate) fn area_point<H: Host>(h: &mut H, area: u32) -> Option<(f32, f32, f32)> {
     if !area_usable(h, area) {
         return None;
     }

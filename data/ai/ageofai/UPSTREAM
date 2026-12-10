@@ -856,10 +856,11 @@ Settings: settings.lua carries the [ai_base] defaults of config/ageofai.ini at t
 deviations noted there (each marked why: an engine difference, or a measured call of the owner's). The keys of the
 port forward are there too, each marked with the module that reads it or "not read yet".
 
-THE SCENARIO'S TOGGLES (2026-12-10): ai.toggle(kind) reads the trigger's Set AI Toggle on the seat (upstream
-player_ai_toggle): active, cheat, attack, defend, build, explore, ignore, gather. explore.lua and stations.lua read
-Explore and Attack; the trigger's attack/defend TARGET lists (scen_targets.c) are still the gap: this engine's combat
-manager keeps no such list for a script.
+THE SCENARIO'S TOGGLES AND TARGETS (2026-12-10): ai.toggle(kind) reads the trigger's Set AI Toggle on the seat
+(upstream player_ai_toggle): active, cheat, attack, defend, build, explore, ignore, gather; explore.lua and
+stations.lua read Explore and Attack. ai.scen_targets() reads the trigger's Modify AI Military Target lists (upstream
+scen_targets.c) as the target tiles; army.lua sends its next push to the enemy building nearest an attack target. The
+defend targets are read but not yet placed (the home guard keeps its own rules).
 
 THE MAPGEN (2026-12-10): the "Age of AI" type's generator is the engine's (ee_sim::rmap, dll/engine/mapgen.c ported so
 far): the two/one continent, old and new world, donut, archipelago, one landmass and land-with-lakes layouts, the

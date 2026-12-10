@@ -815,6 +815,8 @@ fn start_teams(w: P) {
 /// minimap, calamities, music, media), the load progress reported; in multiplayer the local player found by name.
 pub fn ee_gamecpp_world_start_game(w: *mut c_void, st: *mut c_void, locked: bool) {
     let (w, st) = (w as P, st as P);
+    // a new game: the scenario's military targets of the last one are gone (the triggers set this game's)
+    ee_sim::scenario::effect_ai::clear_targets();
     let progress_obj = super::campaign_progress_new();
     let mut local: u32 = 0;
     let loaded = sf(st).mIsLoadedGame;

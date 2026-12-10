@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
+use crate::scenario::effect_ai;
 use crate::scenario::fields::{effect_defaults, EeScenarioObjectFields};
 use crate::scenario::placement::EE_SCENARIO_READ_OBJECT_UNIT_COUNT;
 use crate::scenario::task::*;
@@ -170,6 +171,27 @@ fn victory_ends_the_chosen_players_game_and_stops_their_ai() {
     let a = EE_SCENARIO_WORLD_COMPUTER_SET_ACTIVE;
     assert_eq!(of(&w, r), vec![format!("{r} 2 1"), format!("{r} 3 1")]);
     assert_eq!(of(&w, a), vec![format!("{a} 2"), format!("{a} 3")]);
+}
+
+#[test]
+fn a_military_target_is_stored_for_the_computers_and_removed_by_its_off() {
+    effect_ai::clear_targets();
+    let mut w = World::new(4).object(5, &[7]).unit(7, living(2, 12, 34));
+    let mut e = effect(6);
+    e.mAIAction = 0; // Modify AI Military Target
+    e.mPlayer = 4; // every computer player: 2 and 3
+    e.mTargetObject = 5;
+    e.mIsAttack = true;
+    e.mIsAddTarget = true;
+    execute(&mut w, &e, false);
+    assert_eq!(effect_ai::ai_targets(2), vec![(12, 34, true)]);
+    assert_eq!(effect_ai::ai_targets(3), vec![(12, 34, true)]);
+    // the same effect as an "off" takes it back
+    e.mIsAddTarget = false;
+    execute(&mut w, &e, false);
+    assert!(effect_ai::ai_targets(2).is_empty());
+    assert!(effect_ai::ai_targets(3).is_empty());
+    effect_ai::clear_targets();
 }
 
 #[test]
@@ -370,9 +392,10 @@ fn task_area_with_no_tiles_does_nothing_more() {
 }
 
 #[test]
-fn the_ai_military_effects_do_nothing() {
-    // main's stage 5 deleted the C++ attack groups these effects raised and aimed
-    for action in 0..3 {
+fn the_ai_group_and_build_effects_do_nothing() {
+    // main's stage 5 deleted the C++ attack groups these effects raised; action 0 (the military target) is kept
+    // (a_military_target_is_stored_for_the_computers_and_removed_by_its_off), 1 and 2 still do nothing
+    for action in 1..3 {
         let mut w = World::new(4).object(5, &[30]).unit(30, living(1, 3, 3));
         w.answers.insert(EE_SCENARIO_WORLD_PLAYER_IS_COMPUTER, 1);
         let mut e = effect(6);

@@ -46738,3 +46738,17 @@ docs/progress/scenario-rts.md "Round 6" has the round. What cost time or would h
 - **A Lua syntax check is a 30-line test.** `LuaHost::new` + `LuaCtx::load_buffer_text` over every `data/ai/**/*.lua`
   catches a syntax error the Rust build never sees, with the parser's message. It loads the chunk, it does not run it,
   so the requires and the `ai` globals stay the game's.
+
+## Age of AI: the scenario's military targets (branch ageofai, 2026-12-10)
+
+- **A stub with a test that asserts it does nothing is not done.** `effect_ai.rs`'s three AI effects were empty and
+  `the_ai_military_effects_do_nothing` pinned that; the trigger's Modify AI Military Target is the one a scenario
+  uses to aim its computer players, so it got a store (a process-wide `Mutex<Vec<AiTarget>>`, keyed by player, the
+  tile and attack/defend) and the old test now covers only actions 1 and 2. Read the effect's fields before trusting
+  the comment: `mUsesTargetArea`, `mTargetArea`/`mTargetObject`, `mIsAttack`, `mIsAddTarget` were all there.
+- **The target resolves at trigger time.** `area_point` (an area's middle) or `unit_at` + `tile` (a unit's tile) run
+  in the effect's `Host`; a unit that moves afterwards leaves the tile where it was, which is what a scenario marker
+  mostly is. `clear_targets` runs at `EEWorld::StartGame` so a random map after a scenario does not inherit its aim.
+- **The Lua side is a list, the AI side is one line.** `ai.scen_targets()` returns `{x, y, attack}` entries; army.lua
+  takes the first attack target and sends its next push to the enemy building nearest it (`nearest_building(t.x, t.y,
+  40)`), falling back to the nearest to home. A defence use needs the home guard's own decision, not a push.

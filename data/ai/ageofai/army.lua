@@ -787,7 +787,18 @@ local function force_step(view, memory, mem, order)
     end
     -- the push at the attack time: the enemy building known nearest home, when the force beats what is there
     if asked ~= nil or (now >= mem.next_attack and #force.units >= S.ar_min_launch) then
-        local target = asked or nearest_building(hx, hy, 200)
+        -- a scenario's attack target (the trigger's Modify AI Military Target, upstream scen_targets.c) is where the
+        -- push goes first: the enemy building it knows nearest the target, else the usual nearest to home
+        local scen = nil
+        if ai.scen_targets ~= nil then
+            for _, t in ipairs(ai.scen_targets()) do
+                if t.attack then
+                    scen = t
+                    break
+                end
+            end
+        end
+        local target = asked or (scen ~= nil and nearest_building(scen.x, scen.y, 40)) or nearest_building(hx, hy, 200)
         if target == nil then
             mem.next_attack = now + 60000   -- nothing known yet: the scouts first
             return
