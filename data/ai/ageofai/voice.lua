@@ -80,6 +80,10 @@ function M.step(view, memory)
                 end
                 say_predefined(memory, flavour.situation, flavour.them)
             elseif ans ~= v.line then
+                if not kept(ans, flavour.need) then
+                    -- the model dropped a number or the player's name: the fixed line stands
+                    ans = flavour.stock or ans
+                end
                 v.line = ans
                 v.answered = (v.answered or 0) + 1
                 v.fails = 0
@@ -321,22 +325,58 @@ local function fill_them(text, them)
     return (t:gsub("^(%l)", string.upper))
 end
 
+-- the persona's raw line on a situation (not filled in), or nil.
+local function predefined_text(memory, situation)
+    local id = (memory.persona or {}).id or "balanced"
+    local list = PS.lines(id, situation)
+    if list == nil or #list == 0 then
+        return nil
+    end
+    local k = 1
+    if ai ~= nil and ai.random ~= nil then
+        k = ai.random(1, #list)
+    end
+    return list[k]
+end
+
+-- the numbers of a line (`llm.c`'s rule for a fixed line the model rewrote: 100, 1.5, 1,200)
+local function numbers_in(text)
+    local out = {}
+    for n in tostring(text):gmatch("%d[%d%.,]*") do
+        out[#out + 1] = n
+    end
+    return out
+end
+
+-- Grille's rule (llm.c): the model's rewrite of a fixed line keeps every number and the player it names, else the
+-- fixed line is shown instead.
+local function kept(text, need)
+    if need == nil then
+        return true
+    end
+    for _, n in ipairs(need.nums) do
+        if not tostring(text):find(n, 1, true) then
+            return false
+        end
+    end
+    return need.name == nil or need.name == "" or tostring(text):find(need.name, 1, true) ~= nil
+end
+
+-- TEST ONLY: the fixed-line rule's two helpers (the Rust test `the_fixed_line_rule_keeps_a_lines_numbers_and_name`).
+M._kept = kept
+M._numbers_in = numbers_in
+
 -- a persona's line on a situation (war, peace, alliance, betrayal, capitulation, push, greeting, and more): the
 -- game's chat through ai.say, else the AI trace. Independent of the LLM (settings.ai_lines).
 say_predefined = function(memory, situation, them)
     if memory == nil or S.ai_lines == false or situation == nil then
         return false
     end
-    local id = (memory.persona or {}).id or "balanced"
-    local list = PS.lines(id, situation)
-    if list == nil or #list == 0 then
+    local raw = predefined_text(memory, situation)
+    if raw == nil then
         return false
     end
-    local k = 1
-    if ai ~= nil and ai.random ~= nil then
-        k = ai.random(1, #list)
-    end
-    local text = fill_them(list[k], them)
+    local text = fill_them(raw, them)
     memory.voice = memory.voice or {}
     memory.voice.said = (memory.voice.said or 0) + 1
     local said = false
@@ -401,15 +441,27 @@ function M.say(memory, situation, them)
         if mem > 0 and v.flavour_history ~= nil and #v.flavour_history > 0 then
             hist = "Recent lines:\n" .. table.concat(v.flavour_history, "\n") .. "\n"
         end
+        -- the fixed line the model improves: its numbers and the player it names must survive (llm.c's rule)
+        local raw = predefined_text(memory, situation)
+        local stock = raw ~= nil and fill_them(raw, them) or nil
+        local guidance = ""
+        if stock ~= nil then
+            guidance = " A stock line for it: \"" .. stock ..
+                "\" - rewrite it; keep every number and any player's name."
+        end
         local prompt = hist ..
-            (SITUATION_PROMPT[situation] or ("The game situation is: " .. tostring(situation) .. ".")) ..
+            (SITUATION_PROMPT[situation] or ("The game situation is: " .. tostring(situation) .. ".")) .. guidance ..
             " Say one short in-character line, at most 20 words, no quotes and no stage directions."
         local seq = ai.llm(prompt, system_prompt(memory))
         if seq ~= nil and seq ~= 0 then
             if S.llm_log then
                 print(string.format("voice: ask %s", prompt))
             end
-            PENDING[memory] = {seq = seq, situation = situation, them = them, t = now}
+            local need = nil
+            if stock ~= nil then
+                need = {nums = numbers_in(stock), name = them_name(them)}
+            end
+            PENDING[memory] = {seq = seq, situation = situation, them = them, t = now, stock = stock, need = need}
             return true
         end
     end

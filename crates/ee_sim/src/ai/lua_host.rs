@@ -1775,6 +1775,48 @@ mod tests {
     }
 
     #[test]
+    fn the_fixed_line_rule_keeps_a_lines_numbers_and_name() {
+        // Grille's llm.c rule in voice.lua: the model's rewrite of a fixed line must keep every number and the player
+        // it names; else the fixed line is shown. The rule's helpers are exercised directly (no game state).
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 4_000_000,
+            memory_limit: 32 << 20,
+            check_memory: false,
+            // the game asks for `Data/ai/...` (its data root); the checkout has `data/ai/...`
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: Some(capture),
+            write_context: ptr::null_mut(),
+            open: Some(open_test),
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            local V = require("ageofai.voice")
+            local nums = V._numbers_in("Cosimo pays 1,200 gold and 99 to {them}")
+            local need = {nums = nums, name = "Ann"}
+            local keeps = V._kept("He pays 1,200 and 99 to Ann", need)
+            local loses_number = V._kept("He pays 1,200 to Ann", need)
+            local loses_name = V._kept("He pays 1,200 and 99 to Bob", need)
+            local none = V._kept("anything", nil)
+            return (keeps and not loses_number and not loses_name and none) and "kept" or "BROKEN"
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"fixed_line", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        assert_eq!(r, Value::Str(b"kept".to_vec()), "the fixed-line rule: {r:?}");
+    }
+
+    #[test]
     fn module_names_and_paths() {
         assert!(module_name(b"lib.util") && module_name(&[b'a'; 96]) && !module_name(&[b'a'; 97]));
         for bad in [&b""[..], b".a", b"a.", b"a..b", b"a/b", b"a\\b", b"C:", b"a-b"] {
