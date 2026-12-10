@@ -413,9 +413,10 @@ fn aoi_options_read_layout_and_the_other_keys() {
     // the lakes layout, a climate zone by name, and the land amount
     std::fs::write(&file, "layout 6\nland 4\nclimate_zones poles\nlakes 2\n").unwrap();
     assert_eq!(read(), [6, -1, 4, 4, 7], "the newer keys were not read");
-    // the hill lands and the oases ride in the land and river slots
-    std::fs::write(&file, "land 1\nhills 2\nrivers 0\noases 2\n").unwrap();
-    assert_eq!(read(), [0, -1, 1 + 10, 1, 18], "hills/oases were not packed");
+    // the hill lands and the oases ride in the land and river slots; the swamps above the climate zones and the
+    // fjords above the oases
+    std::fs::write(&file, "land 1\nhills 2\nrivers 0\noases 2\nswamps 2\nfjords 1\n").unwrap();
+    assert_eq!(read(), [0, -1, 1 + 10, 1 + 18, 9 * 2 + 27], "hills/oases/swamps/fjords were not packed");
     // an absent file keeps the defaults
     std::fs::remove_file(&file).unwrap();
     assert_eq!(read(), [0, -1, 2, 1, 1]);

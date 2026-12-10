@@ -46762,3 +46762,15 @@ docs/progress/scenario-rts.md "Round 6" has the round. What cost time or would h
 - **The hill lands reuse the plateau falloff at a fifth of the size.** `aoi_hills` raises a small smooth disc at
   seed angles round each start (outside the flat disc), after the plateaus, so the two heights add; the amount rides
   in the land slot (`land + 5 * hills`).
+
+- **The options' digits are a stack.** Climate: `climate + 3 * zones + 9 * swamps`; water: `rivers + 3 * lakes +
+  9 * oases + 27 * fjords`. Each decoder takes its own digit by division and `rem_euclid`, so adding one more is a
+  constant and a key, not a new array slot. The defaults keep `[0, -1, 2, 1, 1]`.
+- **A swamp is a shallow basin, a fjord a deep one.** The swamp lowers the ground toward `sea + 0.1/range` and digs
+  2x2 pools to `sea - 0.35/range` (under the game's 0.75 shallows line, so units wade them); it needs the hot (small
+  y) and the wet (the biome moisture noise) and plain land all round. Both mark the tiles water only below the sea,
+  or the mesh and the tile owner disagree.
+- **A fjord walks from a shore against the water's side.** Take a land tile with a water 4-neighbour, walk the
+  opposite way with a turn every four steps, lower a disc of half-width 3.4 -> 1.6 to deep water and stop at a start's
+  flat disc or at water. One fjord per 24 tiles of coast keeps the map readable. Tests loop seeds: a random
+  hot/wet/shore search must find something in 20/10 seeds, not in every seed.

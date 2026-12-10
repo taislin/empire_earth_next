@@ -832,6 +832,7 @@ impl<'a> Game<'a> {
         let Some(text) = crate::rmap::object::read_text(&path) else { return opts };
         let (mut climate, mut zones, mut rivers, mut lakes) = (1i32, 0i32, 1i32, 0i32);
         let (mut land, mut hills, mut oases) = (2i32, 0i32, 0i32);
+        let (mut swamps, mut fjords) = (0i32, 0i32);
         for line in text.split(|&c| c == b'\n') {
             // a comment starts at ; or #, a key and value are split on spaces, tabs and =
             let line = line.iter().copied().take_while(|&c| c != b'\r' && c != b';' && c != b'#').collect::<Vec<u8>>();
@@ -856,16 +857,18 @@ impl<'a> Game<'a> {
                 b"rivers" | b"map_rivers" => rivers = value.clamp(0, 2),
                 b"lakes" | b"map_lakes" => lakes = value.clamp(0, 2),
                 b"oases" | b"map_oases" => oases = value.clamp(0, 2),
+                b"swamps" | b"map_swamps" => swamps = value.clamp(0, 2),
+                b"fjords" | b"map_fjords" => fjords = value.clamp(0, 2),
                 _ => {}
             }
         }
         opts[2] = land + 5 * hills;
-        opts[3] = climate + 3 * zones;
-        opts[4] = rivers + 3 * lakes + 9 * oases;
+        opts[3] = climate + 3 * zones + 9 * swamps;
+        opts[4] = rivers + 3 * lakes + 9 * oases + 27 * fjords;
         #[cfg(not(test))]
         crate::rmap::object::debug_out(&format!(
-            "Age of AI map options: layout {} rotation {} land {} climate {} zones {} rivers {} lakes {} hills {} oases {}\n",
-            opts[0], opts[1], land, climate, zones, rivers, lakes, hills, oases
+            "Age of AI map options: layout {} rotation {} land {} climate {} zones {} rivers {} lakes {} hills {} oases {} swamps {} fjords {}\n",
+            opts[0], opts[1], land, climate, zones, rivers, lakes, hills, oases, swamps, fjords
         ));
         opts
     }

@@ -11,6 +11,8 @@
 # lakes: 0 none, 1 normal, 2 more (the "land with lakes" layout)
 # hills: 0 none, 1 normal, 2 more (small rises over the land)
 # oases: 0 none, 1 normal, 2 more (water in the hot end)
+# swamps: 0 none, 1 normal, 2 more (marsh in the hot, wet lands)
+# fjords: 0 none, 1 normal, 2 more (inlets from the shore)
 layout 0
 rotation -1
 land 2
@@ -20,3 +22,5 @@ rivers 1
 lakes 0
 hills 0
 oases 0
+swamps 0
+fjords 0
