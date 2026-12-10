@@ -420,6 +420,9 @@ fn aoi_options_read_layout_and_the_other_keys() {
     // the start's resource preset rides above the layout: layout 2, many
     std::fs::write(&file, "layout 2\nstart_resources many\n").unwrap();
     assert_eq!(read()[0], 2 + 9 * (3 + 1), "start_resources were not packed");
+    // the erosion rides above the hills in the land slot: land 2, hills 1, erosion 2
+    std::fs::write(&file, "land 2\nhills 1\nerosion 2\n").unwrap();
+    assert_eq!(read()[2], 2 + 5 * (1 + 3 * 2), "erosion was not packed");
     // an absent file keeps the defaults
     std::fs::remove_file(&file).unwrap();
     assert_eq!(read(), [0, -1, 2, 1, 1]);

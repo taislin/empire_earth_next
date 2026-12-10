@@ -834,6 +834,7 @@ impl<'a> Game<'a> {
         let (mut land, mut hills, mut oases) = (2i32, 0i32, 0i32);
         let (mut swamps, mut fjords) = (0i32, 0i32);
         let (mut layout, mut start_resources) = (0i32, -1i32);
+        let mut erosion = 0i32;
         for line in text.split(|&c| c == b'\n') {
             // a comment starts at ; or #, a key and value are split on spaces, tabs and =
             let line = line.iter().copied().take_while(|&c| c != b'\r' && c != b';' && c != b'#').collect::<Vec<u8>>();
@@ -856,6 +857,7 @@ impl<'a> Game<'a> {
                 b"rotation" | b"map_rotation" => opts[1] = value.clamp(-1, 3),
                 b"land" | b"map_land" => land = value.clamp(0, 4),
                 b"hills" | b"map_hills" => hills = value.clamp(0, 2),
+                b"erosion" | b"map_erosion" => erosion = value.clamp(0, 2),
                 b"climate" | b"map_climate" => climate = value.clamp(0, 2),
                 b"climate_zones" | b"map_climate_zones" => {
                     zones = match val.to_ascii_lowercase().as_slice() {
@@ -874,13 +876,13 @@ impl<'a> Game<'a> {
             }
         }
         opts[0] = layout + 9 * (start_resources + 1);
-        opts[2] = land + 5 * hills;
+        opts[2] = land + 5 * (hills + 3 * erosion);
         opts[3] = climate + 3 * zones + 9 * swamps;
         opts[4] = rivers + 3 * lakes + 9 * oases + 27 * fjords;
         #[cfg(not(test))]
         crate::rmap::object::debug_out(&format!(
-            "Age of AI map options: layout {} rotation {} land {} climate {} zones {} rivers {} lakes {} hills {} oases {} swamps {} fjords {} start_resources {}\n",
-            layout, opts[1], land, climate, zones, rivers, lakes, hills, oases, swamps, fjords, start_resources
+            "Age of AI map options: layout {} rotation {} land {} climate {} zones {} rivers {} lakes {} hills {} erosion {} oases {} swamps {} fjords {} start_resources {}\n",
+            layout, opts[1], land, climate, zones, rivers, lakes, hills, erosion, oases, swamps, fjords, start_resources
         ));
         opts
     }

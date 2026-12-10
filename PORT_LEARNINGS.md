@@ -46783,3 +46783,9 @@ docs/progress/scenario-rts.md "Round 6" has the round. What cost time or would h
 - **The start resources are the script's counts, not a separate placement.** Changing them in `settings()` makes
   `PlaceObjectsForPlayer` place more or fewer near each start without a new object pass; the preset table is
   upstream's own (none, few, normal, many, lots).
+
+- **Erosion follows the heights, not a field.** `aoi_erosion` starts on a grid over the high ground, takes the
+  steepest of the 8 neighbours until the foot or the water (64 steps at most), and lowers each path cell by a share
+  of the relief that fades to the foot, floored at `sea + 0.02` and never through a start's flat disc. The first
+  threshold (30% of the way up) found nothing on the test map: `aoi_highlands` raises only 10% above the sea, so the
+  gate has to be under that (5%). Check the map's own heights against a feature's threshold before testing it.

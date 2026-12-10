@@ -866,5 +866,5 @@ THE MAPGEN (2026-12-10): the "Age of AI" type's generator is the engine's (ee_si
 far): the two/one continent, old and new world, donut, archipelago, one landmass and land-with-lakes layouts, the
 land amount's five steps, the three climate zones, biomes, rivers, lakes, oases, swamps, fjords, plateau highlands
 and hill lands. The options file Data/Random Map Scripts/AgeOfAI Options.txt carries them. Not ported: the planet
-layouts' own bodies (they fall back to two continents/the new world off a space map), the erosion, and the
-nomad/capitol citizen placement. The starts' own resources presets are in (`start_resources`, the per-player counts).
+layouts' own bodies (they fall back to two continents/the new world off a space map) and the nomad/capitol citizen
+placement. Erosion's gullies and the starts' own resource presets are in (`erosion`, `start_resources`).

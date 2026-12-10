@@ -214,6 +214,11 @@ pub(crate) fn aoi_hills_opt(opts: [i32; 5]) -> i32 {
     (opts[2] / 5).rem_euclid(3)
 }
 
+/// The erosion's amount (0..2), packed above the hills as `land + 5 * (hills + 3 * erosion)`.
+pub(crate) fn aoi_erosion_opt(opts: [i32; 5]) -> i32 {
+    (opts[2] / 15).rem_euclid(3)
+}
+
 /// The climate (0 cold .. 2 hot) and its zones (0 north to south, 1 poles, 2 mixed), packed in `opts[3]` as
 /// `climate + 3 * zones`.
 pub(crate) fn aoi_climate(opts: [i32; 5]) -> (i32, i32) {
@@ -1112,6 +1117,104 @@ pub fn aoi_fjords(map: &mut Map) -> usize {
     made as usize
 }
 
+/// "Age of AI": erosion (upstream `mg_erosion`): from starts on a grid over the high ground, the steepest way down
+/// the flank, dug as a gully one corner wide - deeper at the top, fading at the foot, never under the water. The
+/// gullies break a range's even slope into the spurs between them.
+pub fn aoi_erosion(map: &mut Map) -> usize {
+    let opts = map.aoi_opts;
+    let erosion = aoi_erosion_opt(opts);
+    if erosion <= 0 || aoi_layout(opts) == 4 {
+        return 0;
+    }
+    let extent = map.s.maximum_x as i32;
+    if extent < 32 {
+        return 0;
+    }
+    let sea = map.s.land_elevation_threshold;
+    let cell = 5.0 / (erosion as f32).sqrt();
+    let cells = (extent as f32 / cell) as i32 + 1;
+    let high = sea + 0.05 * (1.0 - sea).max(0.05);
+    let mut made = 0;
+    for cy in 0..cells {
+        for cx in 0..cells {
+            let hx = (cx as f32 + aoi_hash(cx, cy, map.s.seed ^ 0xA01F_E0A1)) * cell;
+            let hy = (cy as f32 + aoi_hash(cx, cy, map.s.seed ^ 0xA01F_E0A2)) * cell;
+            let (sx, sy) = (hx as i32, hy as i32);
+            if sx < 2 || sy < 2 || sx >= extent - 1 || sy >= extent - 1 {
+                continue;
+            }
+            let (ux, uy) = (sx as u32, sy as u32);
+            if map.valid_tiles.get(ux, uy) == 0 || map.tiles.get(ux, uy) & 0x7fff == 0 {
+                continue;
+            }
+            if map.flat_tiles.get(ux, uy) != 0 {
+                continue;
+            }
+            let h0 = map.heights.get(ux, uy);
+            if h0 < high {
+                continue;
+            }
+            // the steepest way down, corner by corner, to the foot or the water
+            let (mut x, mut y) = (sx, sy);
+            let mut path: Vec<(i32, i32)> = Vec::new();
+            let mut steps = 0;
+            while steps < 64 {
+                steps += 1;
+                let mut best = map.heights.get(x as u32, y as u32);
+                let (mut bx, mut by) = (x, y);
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let (nx, ny) = (x + dx, y + dy);
+                        if nx < 1 || ny < 1 || nx >= extent - 1 || ny >= extent - 1 {
+                            continue;
+                        }
+                        if map.valid_tiles.get(nx as u32, ny as u32) == 0 {
+                            continue;
+                        }
+                        let h = map.heights.get(nx as u32, ny as u32);
+                        if h < best {
+                            best = h;
+                            bx = nx;
+                            by = ny;
+                        }
+                    }
+                }
+                if bx == x && by == y {
+                    break;
+                }
+                if best < sea {
+                    break;
+                }
+                x = bx;
+                y = by;
+                path.push((x, y));
+            }
+            if path.len() < 3 {
+                continue;
+            }
+            let len = path.len() as f32;
+            let depth = 0.15 * (h0 - sea);
+            let floor = sea + 0.02;
+            for (i, &(px, py)) in path.iter().enumerate() {
+                let (ux, uy) = (px as u32, py as u32);
+                if map.flat_tiles.get(ux, uy) != 0 {
+                    break;
+                }
+                let h = map.heights.get(ux, uy);
+                let bed = (h - depth * (1.0 - i as f32 / len)).max(floor);
+                if bed < h {
+                    map.heights.set(ux, uy, bed);
+                }
+            }
+            made += 1;
+        }
+    }
+    made as usize
+}
+
 /// "Age of AI": the hill lands (upstream `mg_hill_lands`): small rises over the player's land, on top of the
 /// plateaus and away from the start disc. The amount is the land slot's upper digit (`land + 5 * hills`).
 pub fn aoi_hills(map: &mut Map) {
@@ -1786,6 +1889,7 @@ pub enum Step {
     AoiFjords,
     AoiHighlands,
     AoiHills,
+    AoiErosion,
     Resources,
     Trees,
 }
@@ -1811,6 +1915,9 @@ pub fn run_step(map: &mut Map, step: Step) {
         }
         Step::AoiHighlands => aoi_highlands(map),
         Step::AoiHills => aoi_hills(map),
+        Step::AoiErosion => {
+            aoi_erosion(map);
+        }
         Step::Resources => generate_resources(map),
         Step::Trees => create_trees(map),
     }
@@ -2295,6 +2402,38 @@ mod tests {
         };
         assert_eq!(run(0), 0, "oases=0 carved water");
         assert!(run(2) > 0, "oases=2 carved no oasis");
+    }
+
+    #[test]
+    fn aoi_erosion_digs_gullies_down_the_high_ground() {
+        let run = |erosion: i32, seed: u32| {
+            let mut map = test_map(96);
+            map.aoi = true;
+            map.s.seed = seed;
+            map.s.land_elevation_threshold = 0.5;
+            // layout 1, hills 0, `erosion`
+            map.aoi_opts = [1, 0, 2 + 5 * (3 * erosion), 1, 0];
+            map.players = vec![Player { position: Point::new(48.0, 48.0), index: 1, ..Player::default() }];
+            aoi_land(&mut map);
+            aoi_highlands(&mut map);
+            let start = map.heights.get(48, 48);
+            let made = aoi_erosion(&mut map);
+            // a gully never digs land under the water
+            let sea = map.s.land_elevation_threshold;
+            let low = (0..96)
+                .flat_map(|x| (0..96).map(move |y| (x, y)))
+                .filter(|&(x, y)| map.tiles.get(x, y) & 0x7fff != 0 && map.heights.get(x, y) < sea)
+                .count();
+            (made, map.heights.get(48, 48) != start, low)
+        };
+        assert_eq!(run(0, 1), (0, false, 0), "erosion=0 changed the ground");
+        let mut found = false;
+        for seed in 1..=10 {
+            let (made, _, low) = run(2, seed);
+            assert_eq!(low, 0, "a gully dug under the water");
+            found |= made > 0;
+        }
+        assert!(found, "no seed found high ground to erode");
     }
 
     #[test]

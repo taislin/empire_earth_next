@@ -13,6 +13,7 @@
 # oases: 0 none, 1 normal, 2 more (water in the hot end)
 # swamps: 0 none, 1 normal, 2 more (marsh in the hot, wet lands)
 # fjords: 0 none, 1 normal, 2 more (inlets from the shore)
+# erosion: 0 none, 1 normal, 2 more (gullies down the high ground)
 layout 0
 rotation -1
 land 2
@@ -24,5 +25,6 @@ hills 0
 oases 0
 swamps 0
 fjords 0
+erosion 0
 # start_resources: none, few, normal, many, lots (absent: the script's own counts)
 #start_resources normal
