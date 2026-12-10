@@ -1059,6 +1059,32 @@ pub fn aoi_fjords(map: &mut Map) -> usize {
                 }
             }
         }
+        // the tail: a dry gully notched on up the slope, one corner wide, so the inlet does not end round in the water
+        let tail = 10 + (aoi_hash(attempt, 200, map.s.seed ^ 0xA01F_F10B) * 8.0) as i32;
+        let gully = sea + 0.05 / range;
+        for step in 0..tail {
+            if step % 3 == 0 {
+                let turn = (aoi_hash(attempt, 300 + step, map.s.seed ^ 0xA01F_F10C) - 0.5) * 0.9;
+                let (c, s) = (um_cos(turn), um_sin(turn));
+                let (nx, ny) = (dx * c - dy * s, dx * s + dy * c);
+                dx = nx;
+                dy = ny;
+            }
+            x += dx;
+            y += dy;
+            let (ix, iy) = (x.round() as i32, y.round() as i32);
+            if ix < 1 || iy < 1 || ix >= extent - 1 || iy >= extent - 1 {
+                break;
+            }
+            let (ux, uy) = (ix as u32, iy as u32);
+            if map.valid_tiles.get(ux, uy) == 0 || map.flat_tiles.get(ux, uy) != 0 {
+                break;
+            }
+            let h = map.heights.get(ux, uy);
+            if h > gully {
+                map.heights.set(ux, uy, gully);
+            }
+        }
         mouths.push((sx, sy));
         made += 1;
     }
