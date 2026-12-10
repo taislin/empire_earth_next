@@ -10,21 +10,6 @@ pub const EE_CP_LEGACY_LAST_VERSION: u32 = 250;
 
 // ---- the influence table (cp::influence; ee/EEInfluenceTable.h is its shim)
 
-/// `EEInfluenceTable(map, players)`: the table over a map of `map_size` tiles a side in regions of `region_size`.
-pub fn ee_cp_influence_new(map_size: u32, region_size: i32, players: u32) -> *mut EeCpInfluence {
-    Box::into_raw(Box::new(EeCpInfluence::new(map_size, region_size, players)))
-}
-
-/// `~EEInfluenceTable`.
-///
-/// # Safety
-/// `t` is null or a table of [`ee_cp_influence_new`], not used after.
-pub unsafe fn ee_cp_influence_free(t: *mut EeCpInfluence) {
-    if !t.is_null() {
-        drop(Box::from_raw(t));
-    }
-}
-
 /// `AddUnit` (`add`) or `RemoveUnit`: the unit's class influence for its owner at tile (x, y).
 pub fn ee_cp_influence_unit(t: &mut EeCpInfluence, add: bool, unit: u64, x: i32, y: i32) {
     if let Some((player, value)) = influence::unit_influence(unit) {

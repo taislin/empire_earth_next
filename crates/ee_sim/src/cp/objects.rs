@@ -2,7 +2,6 @@
 
 #![allow(non_snake_case)]
 
-use std::ffi::c_void;
 use std::sync::Arc;
 
 use super::placement::EeCpPlacementObj;
@@ -15,8 +14,6 @@ pub struct EeCxxCpNextState {
 crate::units::player_objects::define_player_handle! {
     /// Opaque handle to `EECPNextState`.
     CpNextStateHandle => EeCxxCpNextState;
-    /// Opaque handle to the per-unit Lua interface state.
-    CpUnitsStateHandle => c_void;
 }
 
 /// Computer-player runtime object handles and engine kind.
@@ -28,19 +25,15 @@ pub struct EeCpObjects {
     pub mEngine: u8,
     /// the next engine's state (null until made)
     pub mNextState: CpNextStateHandle,
-    /// the per-unit Lua interface's state (null until used)
-    pub mUnitsState: CpUnitsStateHandle,
+    /// the per-unit Lua interface's state in [`World::ai_units_states`](crate::world::World::ai_units_states) (none
+    /// until used)
+    pub mUnitsState: Option<crate::ai::units_state::UnitsStateId>,
 }
 
 impl Default for EeCpObjects {
     /// default values: null handles, the next engine
     fn default() -> Self {
-        EeCpObjects {
-            placement: None,
-            mEngine: 1,
-            mNextState: CpNextStateHandle::NONE,
-            mUnitsState: CpUnitsStateHandle::NONE,
-        }
+        EeCpObjects { placement: None, mEngine: 1, mNextState: CpNextStateHandle::NONE, mUnitsState: None }
     }
 }
 
@@ -67,6 +60,6 @@ mod tests {
         assert_eq!(o.mEngine, 1);
         assert!(o.placement.is_none());
         assert!(o.mNextState.is_null());
-        assert!(o.mUnitsState.is_null());
+        assert!(o.mUnitsState.is_none());
     }
 }

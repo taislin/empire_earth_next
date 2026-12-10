@@ -370,7 +370,7 @@ fn turn_turrets_toward<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64, aim
         scale: s.float(EE_UNITS_UC_STATS_SCALE, 0, 0),
         ..Default::default()
     };
-    s.ab(EE_UNITS_UC_LOCATION_MATRIX, unit, addr(&mut i.location) as i64);
+    s.location_matrix(EE_UNITS_UC_LOCATION_MATRIX, unit, &mut i.location);
     i.target_x = x;
     i.target_y = y;
     let count = s.s(EE_UNITS_UC_TURRET_PART_COUNT) as u32 as usize;
@@ -486,7 +486,7 @@ pub fn create_ripples<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
     if tags == 0 || s.a(EE_UNITS_UC_TAGS_SIZE, tags) == 0 || s.s(EE_UNITS_UC_SEEN_BY_CURRENT) == 0 {
         return;
     }
-    s.ab(EE_UNITS_UC_LOCATION_MATRIX, unit, addr(&mut model.m) as i64);
+    s.location_matrix(EE_UNITS_UC_LOCATION_MATRIX, unit, &mut model.m);
     s.ab(EE_UNITS_UC_TAGS_SCALE, tags, addr(&mut model.m) as i64);
     let mut i = 0i64;
     while (i as u64) < s.a(EE_UNITS_UC_TAGS_SIZE, tags) as u64 {

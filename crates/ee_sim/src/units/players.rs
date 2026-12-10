@@ -9,7 +9,6 @@
 //! Determinism: a `BTreeMap` by the object's address, read by key only; plain stores of the C++ values.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 
 /// The player ids (`gWorld.mPlayers`, `mEnemies`: 17 entries).
 pub const EE_UNITS_PLAYER_COUNT: usize = 17;
@@ -24,7 +23,7 @@ pub struct PlayerRecord {
 }
 
 /// The tables by player object.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Players {
     players: BTreeMap<u64, PlayerRecord>,
 }
@@ -68,13 +67,9 @@ impl Players {
     }
 }
 
-/// The process's tables (written under the world's write lock, as the unit store).
-pub static PLAYERS: Mutex<Players> = Mutex::new(Players::new());
-
-/// Runs `f` over the process's tables (a poisoned lock is taken over: plain values only).
+/// Runs `f` over the world's diplomacy tables.
 pub fn with_players<R>(f: impl FnOnce(&mut Players) -> R) -> R {
-    let mut guard = PLAYERS.lock().unwrap_or_else(|e| e.into_inner());
-    f(&mut guard)
+    crate::world::game_hooks::with_world_mut(|w| f(&mut w.unit_players))
 }
 
 /// Stores a player's diplomacy table: its id and 17 enemy stances.

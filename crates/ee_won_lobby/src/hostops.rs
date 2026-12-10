@@ -210,6 +210,10 @@ pub(crate) fn ctl_op(op: Op, a: isize, b: isize, c: isize, out: Out) -> Option<i
             }
             out(Op::AddRef, dialog, 0, 0);
             out(Op::FileDialogListSaves, dialog, 0, 0);
+            let _guard = crate::lanview::push_dialog_on(
+                crate::lanview::LobbyDialogKind::LobbyFile,
+                crate::lobbytext::dialog_rust(dialog),
+            );
             let result = out(Op::DoDialog, dialog, 0, 0);
             out(Op::Release, dialog, 0, 0);
             Some(result as i32 as isize)

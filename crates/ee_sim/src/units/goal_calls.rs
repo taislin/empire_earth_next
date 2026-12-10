@@ -66,28 +66,6 @@ pub fn ee_units_goal_new_point(kind: u8, arg: bool, op: i32, x: f32, y: f32, z: 
     goal
 }
 
-/// `EEUGRust::NewLoad(kind, container, units, arg)` (units round 22: was EEUnitAI.cpp's): the units sorted by id
-/// as MSVC's `std::sort` did (ties in its order) and the duplicates dropped, in the caller's vector; the goal made,
-/// its `EE_UNITS_GOAL_NEW_LOAD` with the container and the units' handles.
-///
-/// # Safety
-/// `units` a live `std::vector<EEComplexUnit*>`; the handles live.
-#[cfg(not(test))]
-pub unsafe fn ee_units_goal_new_load(
-    kind: u8,
-    arg: bool,
-    container: u64,
-    units: *mut core::ffi::c_void,
-) -> *mut EeUnitsGoalBase {
-    let w = units as *const usize;
-    let (begin, end) = (*w, *w.add(1));
-    let n = (end - begin) / std::mem::size_of::<usize>();
-    let mut handles: Vec<u64> = (0..n).map(|i| *(begin as *const usize).add(i) as u64).collect();
-    sort_load_units(&mut handles);
-    crate::units::uu_host::set_units_handle(units as usize as u64, &handles);
-    new_load(kind, arg, container, &handles)
-}
-
 /// `NewLoad`'s order of the units: `std::sort` by `mUnitID`, then `std::unique`.
 pub fn sort_load_units(handles: &mut Vec<u64>) {
     let id = |u: &u64| crate::units::rec::with_unit(*u, |unit| unit.rts.mUnitID).unwrap_or(0);

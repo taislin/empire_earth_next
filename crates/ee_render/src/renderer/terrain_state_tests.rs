@@ -1,8 +1,7 @@
 //! `terrain_state.rs`'s rules, each pinned (they were `ge/tmobj_tests.rs`'s, over the GE object and a mock host):
-//! the references it counts, in order, the water state and animation, the frame's materials and the colours. The
-//! visible plan itself is `terrain_visible.rs`'s, pinned by `ge/golden_visible.rs`.
+//! the texture sets, the water state and animation, the frame's materials and the colours. The visible plan itself
+//! is `terrain_visible.rs`'s, pinned by `ge/golden_visible.rs`.
 
-use std::cell::RefCell;
 use std::sync::Mutex;
 
 use super::*;
@@ -12,32 +11,19 @@ use ee_sim::terrain::TerrainField;
 /// Held by the tests that move the shared water clock (`WATER_LAST_TIME`).
 static WATER_CLOCK: Mutex<()> = Mutex::new(());
 
-thread_local! {
-    static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+/// The texture of raw id `raw` (the tests' textures are ids of no table).
+fn tex(raw: u64) -> Option<AnimatedTextureId> {
+    AnimatedTextureId::from_raw(raw)
 }
 
-fn log(s: String) {
-    LOG.with(|l| l.borrow_mut().push(s));
-}
-
-fn take_log() -> Vec<String> {
-    LOG.with(|l| std::mem::take(&mut *l.borrow_mut()))
-}
-
-/// The references, logged ("ref 100", "deref 100"); the textures are small integers.
-const REFS: TextureRefs =
-    TextureRefs { reference: |t| log(format!("ref {t}")), dereference: |t| log(format!("deref {t}")) };
-
-/// A w x h set (coverage 1) holding texture `100 + 10 x + y` at column x, row y (its references not logged).
+/// A w x h set (coverage 1) holding texture `100 + 10 x + y` at column x, row y.
 fn texture_set(w: u32, h: u32) -> TerrainTextureSet {
-    let mut set = TerrainTextureSet::new(w, h, 1, REFS);
+    let mut set = TerrainTextureSet::new(w, h, 1);
     for x in 0..w {
         for y in 0..h {
-            // SAFETY: the tests' textures are integers their references only log
-            unsafe { set.set(x, y, (100 + 10 * x + y) as usize) };
+            set.set(x, y, tex(u64::from(100 + 10 * x + y)));
         }
     }
-    take_log();
     set
 }
 
@@ -45,8 +31,7 @@ fn texture_set(w: u32, h: u32) -> TerrainTextureSet {
 fn render(w: i32, h: i32) -> (TerrainRender, TerrainField) {
     let mut terrain = TerrainField::default();
     terrain.create_flat_mesh(w, h);
-    take_log();
-    (TerrainRender::new(REFS), terrain)
+    (TerrainRender::new(), terrain)
 }
 
 fn valid_points(t: &TerrainField, side: u32) -> Vec<(u32, u32)> {
@@ -62,37 +47,38 @@ fn valid_points(t: &TerrainField, side: u32) -> Vec<(u32, u32)> {
 }
 
 #[test]
-fn a_texture_set_references_and_releases_its_textures() {
-    let mut set = TerrainTextureSet::new(2, 3, 4, REFS);
-    assert_eq!((set.size(), set.texture_at(1, 2)), ((2, 3), 0));
-    // SAFETY: integer textures, their references only logged
-    unsafe {
-        set.set(1, 2, 7);
-        set.set(1, 2, 8);
-        set.set(0, 0, 7);
-    }
-    assert_eq!(set.texture_at(1, 2), 8);
+fn a_texture_set_holds_its_textures_by_slot() {
+    let mut set = TerrainTextureSet::new(2, 3, 4);
+    assert_eq!((set.size(), set.texture_at(1, 2)), ((2, 3), None));
+    set.set(1, 2, tex(7));
+    set.set(1, 2, tex(8));
+    set.set(0, 0, tex(7));
+    assert_eq!(set.texture_at(1, 2), tex(8));
     // GetTexture is the tile's slot: (x / coverage) % width, (y / coverage) % height
-    assert_eq!(set.texture(9, 8), set.texture_at(0, 2));
-    assert_eq!(take_log(), ["ref 7", "deref 7", "ref 8", "ref 7"]);
-    drop(set);
-    assert_eq!(take_log(), ["deref 7", "deref 8"], "column by column");
+    assert_eq!(texture_of_key(set.texture(9, 8)), set.texture_at(0, 2));
+    set.set(0, 0, None);
+    assert_eq!(set.texture_at(0, 0), None);
 }
 
 #[test]
-fn creation_is_quiet_and_destruction_releases_in_order() {
-    let mut r = TerrainRender::new(REFS);
-    assert!(take_log().is_empty(), "the clock and the fractal are the terrain's");
+fn a_texture_key_is_its_raw_id_and_none_is_zero() {
+    assert_eq!(texture_key(None), 0);
+    assert_eq!(texture_key(tex(42)), 42);
+    assert_eq!(texture_of_key(42), tex(42));
+    assert_eq!(texture_of_key(0), None);
+}
+
+#[test]
+fn a_new_state_has_the_default_water_and_its_registered_sets() {
+    let mut r = TerrainRender::new();
     assert_eq!(r.water_animation_period, 80);
     assert_eq!(r.water_color(), [1.0; 3]);
     assert_eq!(r.register_texture_set(Some(texture_set(1, 1))), TextureSetId(0));
     assert_eq!(r.register_texture_set(None), TextureSetId(1));
-    assert_eq!(r.texture_set(TextureSetId(0)).map(|s| s.texture_at(0, 0)), Some(100));
+    assert_eq!(r.texture_set(TextureSetId(0)).map(|s| s.texture_at(0, 0)), Some(tex(100)));
     assert!(r.texture_set(TextureSetId(1)).is_none() && r.texture_set(TextureSetId(9)).is_none());
     assert_eq!(r.valid_texture_sets()[..3], [1, 0, 0]);
     assert_eq!((r.visible_bottom_left(), r.visible_tile_size(), r.visible_rows().len()), ((0, 0), (0, 0), 0));
-    drop(r);
-    assert_eq!(take_log(), ["deref 100"], "the sets deleted with their textures");
 }
 
 #[test]
@@ -137,7 +123,7 @@ fn viewport() -> GeViewport {
 }
 
 #[test]
-fn a_frame_references_its_textures_and_the_next_releases_them() {
+fn a_frame_lists_its_materials_by_texture() {
     let (mut r, mut terrain) = render(6, 6);
     let v = viewport();
     r.register_texture_set(Some(texture_set(2, 2)));
@@ -147,30 +133,27 @@ fn a_frame_references_its_textures_and_the_next_releases_them() {
         }
     }
     r.update_visible_terrain(&terrain, &v, false);
-    let refs: Vec<String> = take_log().into_iter().filter(|l| l.starts_with("ref")).collect();
     assert!(!r.terrain_materials.is_empty() && r.plan().num_visible_tiles > 0);
-    assert_eq!(refs.len(), r.terrain_materials.iter().filter(|&&t| t != 0).count());
+    assert_eq!(r.terrain_materials, r.plan().materials);
     assert_eq!(r.visible_rows().len(), r.plan().rows.len() / 3);
     assert!(!r.visible_rows().is_empty());
     assert_eq!(r.visible_bottom_left(), (r.plan().bottom_left_x, r.plan().bottom_left_y));
-    // the map: one entry per texture, in address order, at its first index
+    // the map: one entry per texture, in key order, at its first index
     let entries = r.material_map_in_order();
-    assert!(!entries.is_empty() && entries.windows(2).all(|w| w[0].0 < w[1].0));
+    let keys: Vec<usize> = entries.iter().map(|&(t, _)| texture_key(t)).collect();
+    assert!(!entries.is_empty() && keys.windows(2).all(|w| w[0] < w[1]));
+    for &(t, i) in &entries {
+        assert_eq!(r.terrain_materials.iter().position(|&m| m == texture_key(t)), Some(i as usize));
+    }
     // the fog of war writes the visible points' visibility
     r.update_fog_of_war(&terrain, true);
     assert!(r.terrain_visibility.contains(&1.0));
     let [y, first, _] = r.visible_rows()[0];
     let (x0, y0) = r.visible_bottom_left();
     assert_eq!(r.point_visibility(first as u32 - x0, y as u32 - y0), Some(1.0));
-    // the next frame releases each texture of the map once (not the untextured material's NULL)
-    let n = entries.iter().filter(|&&(t, _)| t != 0).count();
+    // the next frame rebuilds the lists
     r.update_visible_terrain(&terrain, &v, false);
-    let derefs = take_log().into_iter().filter(|l| l.starts_with("deref")).count();
-    assert_eq!(derefs, n);
-    drop(r);
-    // the set's four textures, then the materials' each once
-    let last = take_log();
-    assert_eq!(last.iter().filter(|l| l.starts_with("deref")).count(), 4 + n);
+    assert_eq!(r.material_map_in_order(), entries);
 }
 
 #[test]
@@ -188,7 +171,7 @@ fn the_water_animation_steps_by_whole_periods() {
     assert_eq!(r.water_animation_frame, 1, "three periods over two frames");
     assert_eq!(WATER_LAST_TIME.load(Ordering::Relaxed), 1300);
     // each material shows frame (frame + i) % 2 of the set's row 1 (its slot: row 1 % height 1)
-    assert_eq!(r.water_textures(), [110, 100]);
+    assert_eq!(r.water_textures(), [tex(110), tex(100)]);
     assert_eq!(r.water_animation, [110, 100]);
 }
 
@@ -212,9 +195,18 @@ fn a_restarted_water_animation_runs_from_time_and_frame_zero() {
 
 #[test]
 fn space_cliff_textures_are_kept_until_replaced() {
-    let mut r = TerrainRender::new(REFS);
-    // SAFETY: integer textures, their references only logged
-    unsafe { r.set_space_cliff_textures(&[5, 6]) };
+    let mut r = TerrainRender::new();
+    r.set_space_cliff_textures(&[tex(5), tex(6)]);
     assert_eq!(r.space_cliff_texture_count(), 2);
-    assert!(take_log().is_empty(), "a frame references the ones it draws");
+    assert_eq!(r.space_cliff_textures, [5, 6]);
+    r.set_space_cliff_textures(&[tex(7)]);
+    assert_eq!(r.space_cliff_textures, [7]);
+}
+
+/// A tile's texture slot tiles the set's grid by its coverage.
+#[test]
+fn texture_set_slots_tile_the_grid() {
+    assert_eq!(texture_set_slot(0, 0, 4, 2, 3), (0, 0));
+    assert_eq!(texture_set_slot(5, 13, 4, 2, 3), (1, 0));
+    assert_eq!(texture_set_slot(9, 9, 4, 2, 3), (0, 2));
 }

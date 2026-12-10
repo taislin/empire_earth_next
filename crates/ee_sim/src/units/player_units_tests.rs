@@ -32,14 +32,12 @@ struct World {
 }
 
 impl PlayerHost for World {
+    fn unit_info(&mut self, unit: u64) -> EeUnitsPlayerUnit {
+        self.units[unit as usize - 1]
+    }
     fn call(&mut self, op: i32, io: &mut EeUnitsPlayerIo) -> i64 {
         let a = io.i;
         match op {
-            EE_UNITS_PLAYER_UNIT_INFO => {
-                // SAFETY: the record the caller passed
-                unsafe { *(a[1] as *mut EeUnitsPlayerUnit) = self.units[a[0] as usize - 1] };
-                0
-            }
             EE_UNITS_PLAYER_NEXT_UNIT | EE_UNITS_PLAYER_NEXT_COMPLEX => {
                 let at = self.order.iter().position(|&u| u == a[0]).map_or(0, |p| p + 1);
                 let mut rest = self.order.iter().skip(if a[0] == 0 { 0 } else { at });
@@ -146,8 +144,20 @@ impl Records {
         Records { saved: Box::default(), fields: Box::default(), stats: EeUnitsPlayerStats::default() }
     }
     fn run<R>(&mut self, w: &mut World, body: impl FnOnce(&mut Player<World>) -> R) -> R {
-        let mut p = Player { h: w, saved: &mut *self.saved, fields: &mut *self.fields, stats: &self.stats };
-        body(&mut p)
+        let saved = std::rc::Rc::new(std::cell::RefCell::new(std::mem::take(&mut *self.saved)));
+        let fields = std::rc::Rc::new(std::cell::RefCell::new(std::mem::take(&mut *self.fields)));
+        let mut p = Player {
+            h: w,
+            backing: crate::units::player::PlayerBacking::Test {
+                saved: std::rc::Rc::clone(&saved),
+                fields: std::rc::Rc::clone(&fields),
+                stats: Some(&self.stats),
+            },
+        };
+        let res = body(&mut p);
+        *self.saved = saved.take();
+        *self.fields = fields.take();
+        res
     }
 }
 
@@ -457,22 +467,11 @@ fn the_share_bonus_entry_changes_every_present_player() {
     a.saved.mEnemies[2] = 0;
     b.saved.mEnemies[1] = 0;
     a.fields.mShareBonus = 1;
-    fn none(_: crate::units::player::PlayerHostCtx, _: i32, _: &mut EeUnitsPlayerIo) -> i64 {
-        0
-    }
-    let refs = |r: &mut Records| EeUnitsPlayerRefs {
-        player: std::ptr::null_mut(),
-        host: none,
-        saved: &mut *r.saved,
-        fields: &mut *r.fields,
-        stats: &r.stats,
-    };
-    let mut gaia = refs(&mut Records::new());
-    gaia.fields = std::ptr::null_mut();
-    let players = [gaia, refs(&mut a), refs(&mut b)];
-    ee_units_player_share_bonus(&players, false, 0.25, 0.5, 100);
+    let mut players = [None, Some((&*a.saved, &mut *a.fields)), Some((&*b.saved, &mut *b.fields))];
+    share_bonus_records(&mut players, false, 0.25, 0.5, 100);
     assert_eq!((a.fields.mShareBonus, b.fields.mShareBonus), (26, 25));
-    ee_units_player_share_bonus(&players, true, 0.25, 0.5, 100);
+    let mut players = [None, Some((&*a.saved, &mut *a.fields)), Some((&*b.saved, &mut *b.fields))];
+    share_bonus_records(&mut players, true, 0.25, 0.5, 100);
     assert_eq!((a.fields.mShareBonus, b.fields.mShareBonus), (1, 0));
     assert_eq!(ee_units_wonders_count(&a.fields.mWonderState, 4), 1);
 }
@@ -524,6 +523,9 @@ fn the_slavery_power_makes_a_citizen_every_interval() {
     assert_eq!(r.saved.mFreeUnitCounter, 0);
     struct Slavery(World);
     impl PlayerHost for Slavery {
+        fn unit_info(&mut self, unit: u64) -> EeUnitsPlayerUnit {
+            self.0.unit_info(unit)
+        }
         fn call(&mut self, op: i32, io: &mut EeUnitsPlayerIo) -> i64 {
             if op == EE_UNITS_PLAYER_CIV_POWER {
                 return i64::from(io.i[0] == POWER_SLAVERY);
@@ -532,9 +534,20 @@ fn the_slavery_power_makes_a_citizen_every_interval() {
         }
     }
     let mut h = Slavery(w);
-    let mut p = Player { h: &mut h, saved: &mut *r.saved, fields: &mut *r.fields, stats: &r.stats };
+    let saved = std::rc::Rc::new(std::cell::RefCell::new(std::mem::take(&mut *r.saved)));
+    let fields = std::rc::Rc::new(std::cell::RefCell::new(std::mem::take(&mut *r.fields)));
+    let mut p = Player {
+        h: &mut h,
+        backing: crate::units::player::PlayerBacking::Test {
+            saved: std::rc::Rc::clone(&saved),
+            fields: std::rc::Rc::clone(&fields),
+            stats: Some(&r.stats),
+        },
+    };
     p.update_free_unit_power();
     p.update_free_unit_power();
+    *r.saved = saved.take();
+    *r.fields = fields.take();
     // the capitol first (a male citizen: refused), then the town center (a female one)
     assert_eq!(r.saved.mFreeUnitCounter, 0);
     assert_eq!(r.saved.mFreeUnitInterval, 3);

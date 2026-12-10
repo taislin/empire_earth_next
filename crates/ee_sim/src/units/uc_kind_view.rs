@@ -124,7 +124,7 @@ fn air(x: &Ctx<'_>, op: i32, f: &mut [f32; 4]) -> Option<i64> {
         EE_UNITS_UCA_TILE_SIZE_OF => o()?.class()?.tile_size(),
         EE_UNITS_UCA_TILE_X_OF => o()?.tile_xy().0,
         EE_UNITS_UCA_TILE_Y_OF => o()?.tile_xy().1,
-        EE_UNITS_UCA_ATC => air_traffic(&u()?)? as i64,
+        EE_UNITS_UCA_ATC => air_traffic(&u()?).map_or(0, |id| id.to_raw() as i64),
         EE_UNITS_UCA_HOME_BASE => u()?.home_base_handle() as i64,
         EE_UNITS_UCA_CONTAINER => u()?.container_handle() as i64,
         EE_UNITS_UCA_PARATROOPER_BOMBER => i64::from(x.cls()?.unit_class().fields.mIsParatrooperBomber),
@@ -586,14 +586,13 @@ fn kinds_call(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<
     use crate::units::ucs_shots::game::ee_units_ucs_call;
     use crate::units::ucx_transports::game::ee_units_ucx_call;
     use std::os::raw::c_void;
-    use std::ptr::{null_mut, with_exposed_provenance, with_exposed_provenance_mut};
+    use std::ptr::{null_mut, with_exposed_provenance_mut};
     let (class, unit, a) = (x.class, x.unit, x.a);
     let p = |h: u64| with_exposed_provenance_mut::<c_void>(h as usize);
     let (k, u, n) = (p(class), p(unit), null_mut::<c_void>());
     // `(long)inB`, `(long)inC`, `inC != 0`, `(long)(inC >> 1)` and `inC & 1`, as the members took them
     let (lb, lc, bc) = (b as i32 as i64, c as i32 as i64, i64::from(c != 0));
     let (player, found) = ((c >> 1) as i32 as i64, c & 1);
-    let m = with_exposed_provenance::<[[f32; 4]; 4]>(b as usize);
     let flag = |v: i64| i64::from(v != 0);
     // the Rust entry points the C++ members called, with the live class, unit and objects the body handed
     // over, as the members passed them on
@@ -692,15 +691,6 @@ fn kinds_call(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<
             EE_UNITS_UCK_D_POPULATION_SUB | EE_UNITS_UCK_D_POPULATION_ADD => {
                 population(x, op == EE_UNITS_UCK_D_POPULATION_ADD)?
             }
-            EE_UNITS_UCK_BOARDING_LOCATION => {
-                // SAFETY: a live record (host contract, unverified: census-laundering.md)
-                let at = *unsafe { crate::world::unit_arrays::ref_at::<[f32; 3]>(b as usize) };
-                return Some(i64::from(crate::units::ucx_transports::game::ee_units_ucx_boarding(
-                    [class, unit, a],
-                    at,
-                    c as u64,
-                )));
-            }
             EE_UNITS_UCK_D_BASE_SIMPLE_CREATED => {
                 let max = x.o()?.stats()?.max_hit_points();
                 crate::units::eu_body::game::ee_units_eu_body(
@@ -763,53 +753,6 @@ fn kinds_call(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<
                 let w = EE_UNITS_UC_DO_BASE_CREATE_UNIT;
                 return Some(uc_call(w, [class, 0, a], [b, player * 2 + found], None, None));
             }
-            // b the transformation
-            EE_UNITS_UCK_D_MINING_CREATE_UNIT_AT => {
-                // SAFETY: a live record (host contract, unverified: census-laundering.md)
-                let mat =
-                    (!m.is_null()).then(|| *unsafe { crate::world::unit_arrays::ref_at::<[[f32; 4]; 4]>(m as usize) });
-                return Some(ee_units_ucb_call(
-                    EE_UNITS_UCB_DO_MINING_CREATE_UNIT_AT,
-                    [class, 0, a],
-                    [player, found],
-                    mat,
-                ));
-            }
-            EE_UNITS_UCK_D_NAVAL_PRIEST_CREATE_UNIT_AT => {
-                let w = EE_UNITS_UCG_DO_NAVAL_PRIEST_CREATE_UNIT_AT;
-                // SAFETY: a live record (host contract, unverified: census-laundering.md)
-                let mat = unsafe { crate::world::unit_arrays::ref_at::<[[f32; 4]; 4]>(m as usize) };
-                return Some(sea_call(w, [class, 0, a], [player * 2 + found, 0], SeaArg::Matrix(mat)));
-            }
-            EE_UNITS_UCK_D_SPACE_BUILDING_CREATE_UNIT_AT => {
-                // SAFETY: a live record (host contract, unverified: census-laundering.md)
-                let mat =
-                    (!m.is_null()).then(|| *unsafe { crate::world::unit_arrays::ref_at::<[[f32; 4]; 4]>(m as usize) });
-                return Some(ee_units_ucb_call(
-                    EE_UNITS_UCB_DO_SPACE_CREATE_UNIT_AT,
-                    [class, 0, a],
-                    [player, found],
-                    mat,
-                ));
-            }
-            EE_UNITS_UCK_D_BUILDING_CREATE_UNIT_AT => {
-                // SAFETY: a live record (host contract, unverified: census-laundering.md)
-                let mat =
-                    (!m.is_null()).then(|| *unsafe { crate::world::unit_arrays::ref_at::<[[f32; 4]; 4]>(m as usize) });
-                return Some(ee_units_ucb_call(EE_UNITS_UCB_DO_CREATE_UNIT_AT, [class, 0, a], [player, found], mat));
-            }
-            EE_UNITS_UCK_D_SUBMERGED_CREATE_UNIT_AT => {
-                let w = EE_UNITS_UCG_DO_SUBMERGED_CREATE_UNIT_AT;
-                // SAFETY: a live record (host contract, unverified: census-laundering.md)
-                let mat = unsafe { crate::world::unit_arrays::ref_at::<[[f32; 4]; 4]>(m as usize) };
-                return Some(sea_call(w, [class, 0, a], [player * 2 + found, 0], SeaArg::Matrix(mat)));
-            }
-            EE_UNITS_UCK_D_BASE_CREATE_UNIT_AT => {
-                // SAFETY: a live record (host contract, unverified: census-laundering.md)
-                let mat =
-                    (!m.is_null()).then(|| *unsafe { crate::world::unit_arrays::ref_at::<[[f32; 4]; 4]>(m as usize) });
-                return Some(uc_call(EE_UNITS_UC_DO_BASE_CREATE_UNIT_AT, [class, 0, a], [player, found], None, mat));
-            }
             EE_UNITS_UCK_D_GATE_GATE_REPLACED => {
                 ee_units_ucb_gate(EE_UNITS_UCB_DO_GATE_REPLACED, (k as usize as u64, a), (b as u64, 0, 0), 0.0, None);
             }
@@ -840,33 +783,13 @@ fn kinds_call(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<
                 )))
             }
             EE_UNITS_UCK_D_PROJECTILE_LAUNCH => {
-                let at = with_exposed_provenance::<[f32; 3]>(a as usize);
+                let pt = [f[0], f[1], f[2]];
                 return Some(flag(ee_units_ucs_call(
                     EE_UNITS_UCS_DO_PROJECTILE_LAUNCH,
                     (k as usize as u64, u as usize as u64),
                     0,
-                    // SAFETY: a live record (host contract, unverified: census-laundering.md)
-                    (!at.is_null()).then(|| unsafe { crate::world::unit_arrays::ref_at(at as usize) }),
+                    (a != 0).then_some(&pt),
                 )));
-            }
-            // a the location, b and c the tile's x and y outputs
-            EE_UNITS_UCK_D_NAVAL_CITIZEN_TO_TILE
-            | EE_UNITS_UCK_D_SPACE_BUILDING_TO_TILE
-            | EE_UNITS_UCK_D_AMBIENT_TO_TILE
-            | EE_UNITS_UCK_D_SUBMERGED_TO_TILE => {
-                let w = match op {
-                    EE_UNITS_UCK_D_NAVAL_CITIZEN_TO_TILE => EE_UNITS_UCG_DO_NAVAL_CITIZEN_LOCATION_TO_TILE,
-                    EE_UNITS_UCK_D_SPACE_BUILDING_TO_TILE => EE_UNITS_UCG_DO_SPACE_BUILDING_LOCATION_TO_TILE,
-                    EE_UNITS_UCK_D_AMBIENT_TO_TILE => EE_UNITS_UCG_DO_AMBIENT_LOCATION_TO_TILE,
-                    _ => EE_UNITS_UCG_DO_SUBMERGED_LOCATION_TO_TILE,
-                };
-                // SAFETY: a live record (host contract, unverified: census-laundering.md)
-                let point = *unsafe { crate::world::unit_arrays::ref_at::<[f32; 3]>(a as usize) };
-                // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-                let tx = unsafe { crate::world::unit_arrays::mut_at::<i32>(b as usize) };
-                // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-                let ty = unsafe { crate::world::unit_arrays::mut_at::<i32>(c as usize) };
-                sea_call(w, [class, 0, 0], [0, 0], SeaArg::ToTile { point, x: tx, y: ty });
             }
             EE_UNITS_UCK_D_BASE_REMOVE_FROM_REGION => {
                 uc_call(EE_UNITS_UC_DO_REMOVE_FROM_REGION, [class, 0, a], [0, 0], None, None);

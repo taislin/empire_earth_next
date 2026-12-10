@@ -119,8 +119,7 @@ fn manager<C: Cpp + ?Sized>(c: &mut C, commit: &mut impl FnMut(u32, &[u8])) {
     let mut r = Record::default();
     r.0.extend_from_slice(&ee_sim::tech::capture_rec::capture_civ_manager());
     let civs: Vec<EeTechCivEntry> = (0..ee_sim::tech::civ::ee_tech_civ_civilization_count())
-        // SAFETY: a premade civilization in place
-        .map(|i| unsafe { *ee_sim::tech::civ::ee_tech_civ_civilization(i) })
+        .filter_map(ee_sim::tech::civ::ee_tech_civ_civilization)
         .collect();
     for civ in &civs {
         // SAFETY: the entry's NUL-terminated file name
@@ -172,9 +171,7 @@ pub(crate) fn apply_begin<C: Cpp + ?Sized>(
     let p = player_of(c, player);
     player_fields(c, &mut a.record, p);
     if p != 0 {
-        let category = ee_sim::tech::civ::ee_tech_civ_category(upgrade >> LEVEL_BITS);
-        // SAFETY: a category in place, read before any C++ call
-        let set = if category.is_null() { None } else { Some(unsafe { (*category).mUnitSet }) };
+        let set = ee_sim::tech::civ::ee_tech_civ_category(upgrade >> LEVEL_BITS).map(|c| c.mUnitSet);
         if let Some(set) = set {
             if c.civh_set_exists(set as i64) {
                 c.civc_types_clear();

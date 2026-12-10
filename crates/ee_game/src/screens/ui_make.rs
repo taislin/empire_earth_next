@@ -285,11 +285,10 @@ pub(crate) fn rec_offset(kind: Rec) -> isize {
         Rec::MainFormStrings => offset_of!(RustMainGameForm, strings) as isize,
         Rec::Action => offset_of!(RustEeActionHead, fields) as isize,
         Rec::CommandUnits => offset_of!(RustCommandUnits, objects) as isize,
-        Rec::UserInterface | Rec::ButtonObject | Rec::DialogMessage | Rec::SelectedGroup | Rec::Ghost => 0,
+        Rec::UserInterface | Rec::ButtonObject | Rec::SelectedGroup => 0,
         Rec::ShellSlots => offset_of!(RustShellControl, slots) as isize,
         Rec::SelectUnits => offset_of!(RustSelectUnits, objects) as isize,
         Rec::ClassName => ee_sim::world::UnitClass::NAME_REC_OFFSET as isize,
-        Rec::UpgradeName => ee_sim::world::UnitClassUpgrade::NAME_REC_OFFSET as isize,
     }
 }
 
@@ -1407,8 +1406,6 @@ pub(crate) unsafe fn drop_form(form: *mut c_void) {
             EeUiFormKind::ScenarioEditor => {
                 let mut boxed = Box::from_raw(form as *mut RustScenarioEditorForm);
                 ee_sim::units::player_civ::ee_civ_free(&mut boxed.civ);
-                boxed.civ.mName.as_obj().free();
-                boxed.civ.mName = ee_sim::units::player_objects::UWideStringHandle::NONE;
             }
         }
     }
@@ -1506,7 +1503,7 @@ pub(crate) fn um_new_editor(manager: usize) {
     }));
     // SAFETY: `form` and `manager` are live
     unsafe {
-        (*form).civ.mName = ee_sim::units::player_objects::UWideStringHandle::from_ptr(ee_uwstring_new());
+        (*form).civ.mName = ee_sim::wide_text::WideText::new();
         let rust = ee_ui_form_new(
             form.cast(),
             Some(ee_ui_form_host),

@@ -133,7 +133,13 @@ fn base(c: &EeUnitsUnitClassFields, attribute: i64) -> f32 {
 
 /// The world operation `op` (`EE_SCENARIO_WORLD_CA_*`) composed of the C++ statements `cpp` runs, or `None` for the
 /// other operations.
-pub fn compose(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: [i64; 6]) -> Option<i64> {
+pub fn compose(
+    cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64,
+    mut with_class_fields: impl FnMut(i64, &mut dyn FnMut(&EeUnitsUnitClassFields)),
+    mut with_upgrade_fields: impl FnMut(i64, &mut dyn FnMut(&mut EeUnitsUnitClassUpgradeFields)),
+    op: u32,
+    a: [i64; 6],
+) -> Option<i64> {
     if !(EE_SCENARIO_WORLD_CA_UPGRADE..=EE_SCENARIO_WORLD_CA_CAPTURE).contains(&op) {
         return None;
     }
@@ -147,33 +153,23 @@ pub fn compose(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: [i64; 6]) 
     if op == EE_SCENARIO_WORLD_CA_UPGRADE {
         return Some((upgrade != 0) as i64);
     }
-    let with_upgrade = |w: &mut dyn FnMut(u32, &[i64]) -> i64,
-                        f: &mut dyn FnMut(&mut EeUnitsUnitClassUpgradeFields)| {
-        let h = w(EE_SCENARIO_WK_UPGRADE_FIELDS, &[upgrade]) as usize;
-        // SAFETY: live unit class upgrade fields from `ee_sim::units`
-        f(unsafe { crate::world::unit_arrays::mut_at::<EeUnitsUnitClassUpgradeFields>(h) });
-    };
-    let with_class = |w: &mut dyn FnMut(u32, &[i64]) -> i64, class: i64, f: &mut dyn FnMut(&EeUnitsUnitClassFields)| {
-        let h = w(EE_SCENARIO_WK_CLASS_FIELDS, &[class]) as usize;
-        // SAFETY: live unit class fields from `ee_sim::units`
-        f(unsafe { crate::world::unit_arrays::mut_at::<EeUnitsUnitClassFields>(h) });
-    };
     if op == EE_SCENARIO_WORLD_CA_CAPTURE {
         // TEST ONLY: SMCU (ee/EEScenarioCapture.h)
         let id = if player != 0 { w(EE_SCENARIO_WK_PLAYER_ID, &[player]) as i32 } else { -1 };
         let mut unit_type = -1;
         if upgrade != 0 {
             let class = w(EE_SCENARIO_WK_CLASS, &[upgrade]);
-            with_class(&mut w, class, &mut |c| unit_type = c.mUnitType as i32);
+            with_class_fields(class, &mut |c| unit_type = c.mUnitType as i32);
         }
-        let args: [i32; 7] = [a[2] as u32 as i32, (a[2] >> 32) as i32, id, unit_type, a[3] as i32, a[4] as i32, 0];
-        w(EE_SCENARIO_WK_CAPTURE, &[args.as_ptr() as usize as i64, player, upgrade, a[5] as u32 as i64]);
+        let p_id_type = (id as u32 as i64) | ((unit_type as u32 as i64) << 32);
+        let p_a3_a4 = (a[3] as u32 as i64) | ((a[4] as u32 as i64) << 32);
+        w(EE_SCENARIO_WK_CAPTURE, &[a[2], p_id_type, p_a3_a4, player, upgrade, a[5] as u32 as i64]);
         return Some(0);
     }
     if op == EE_SCENARIO_WORLD_CA_PENDING {
         let class = w(EE_SCENARIO_WK_CLASS, &[upgrade]);
         let mut unit_type = 0;
-        with_class(&mut w, class, &mut |c| unit_type = c.mUnitType);
+        with_class_fields(class, &mut |c| unit_type = c.mUnitType);
         let id = w(EE_SCENARIO_WK_PLAYER_ID, &[player]) as i32;
         let effect = w(EE_SCENARIO_WK_EFFECT_NEW, &[]);
         let eid = crate::ids::ScenarioElementId::from_raw(w(EE_SCENARIO_WK_EFFECT_FIELDS, &[effect]) as u64)
@@ -199,7 +195,7 @@ pub fn compose(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: [i64; 6]) 
     let f = field(a[2]);
     if op == EE_SCENARIO_WORLD_CA_VALUE {
         let mut out = 0;
-        with_upgrade(&mut w, &mut |u| {
+        with_upgrade_fields(upgrade, &mut |u| {
             out = match f {
                 Some(Field::Armor(k)) => bits(u.mArmor[k]),
                 Some(Field::Long(get)) => *get(u) as i64,
@@ -211,7 +207,7 @@ pub fn compose(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: [i64; 6]) 
     }
     if op == EE_SCENARIO_WORLD_CA_BASE {
         let mut out = 0.0;
-        with_class(&mut w, class, &mut |c| out = base(c, a[2]));
+        with_class_fields(class, &mut |c| out = base(c, a[2]));
         return Some(bits(out));
     }
     // EE_SCENARIO_WORLD_CA_SET
@@ -233,28 +229,28 @@ pub fn compose(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: [i64; 6]) 
                 }
                 node = w(EE_SCENARIO_WK_NEXT_UNIT, &[node]);
             }
-            with_upgrade(&mut w, &mut |u| u.mLineOfSight = float(a[3]));
+            with_upgrade_fields(upgrade, &mut |u| u.mLineOfSight = float(a[3]));
             for unit in units {
                 w(EE_SCENARIO_WK_SIGHT_ON, &[unit]);
             }
         }
         ANIMAL_AI_ACTIVE_PLUS => {
-            with_upgrade(&mut w, &mut |u| u.mIsInitialized = a[3] != 0);
+            with_upgrade_fields(upgrade, &mut |u| u.mIsInitialized = a[3] != 0);
             w(EE_SCENARIO_WK_HERDS_CLEAR, &[]);
             let mut unit_type = 0;
-            with_class(&mut w, class, &mut |c| unit_type = c.mUnitType as i32);
+            with_class_fields(class, &mut |c| unit_type = c.mUnitType as i32);
             w(EE_SCENARIO_WK_HERDS, &[player, unit_type as i64]);
             let mut j = w(EE_SCENARIO_WK_HERD_COUNT, &[]) as i32 - 1;
             while j >= 0 {
                 let herd = w(EE_SCENARIO_WK_HERD_AT, &[j as i64]);
                 let mut active = false;
-                with_upgrade(&mut w, &mut |u| active = u.mIsInitialized);
+                with_upgrade_fields(upgrade, &mut |u| active = u.mIsInitialized);
                 w(EE_SCENARIO_WK_HERD_ACTIVE, &[herd, active as i64]);
                 j -= 1;
             }
         }
         _ => {
-            with_upgrade(&mut w, &mut |u| match f {
+            with_upgrade_fields(upgrade, &mut |u| match f {
                 Some(Field::Armor(k)) => u.mArmor[k] = float(a[3]),
                 Some(Field::Long(get)) => *get(u) = a[3] as i32,
                 Some(Field::Float(get)) => *get(u) = float(a[3]),

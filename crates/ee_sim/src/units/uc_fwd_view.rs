@@ -63,10 +63,6 @@ fn ptr_ref<T>(h: u64) -> *const T {
     std::ptr::with_exposed_provenance(h as usize)
 }
 
-fn ptr_mut<T>(h: u64) -> *mut T {
-    std::ptr::with_exposed_provenance_mut(h as usize)
-}
-
 /// A statement's answer: 0 (the member returned nothing, or its answer was dropped).
 fn done(_: i64) -> i64 {
     0
@@ -97,9 +93,9 @@ fn set_transformation(unit: u64, m: u64) -> i64 {
     0
 }
 
-/// `player->mAirTraffic[kind - 1]` (an `EeUnitsAtc*`).
-fn player_atc(player: u64, kind: i64) -> *mut crate::units::atc::EeUnitsAtc {
-    ptr_mut(crate::units::uc_view::player_atc(player, kind))
+/// `player->mAirTraffic[kind - 1]` (None for no control).
+fn player_atc(player: u64, kind: i64) -> Option<crate::ids::AtcId> {
+    crate::units::uc_view::player_atc(player, kind)
 }
 
 /// `ee_units_uca_call(EE_UNITS_UCA_DO_CARRIER_AIRCRAFT, NULL, carrier, 0, player, 0, NULL)`.
@@ -119,17 +115,6 @@ fn dispatch_create(row: usize, objs: [u64; 2], arg: i64, player: i64, foundation
 /// `class->CreateUnit(tile, player, foundation, creator)` (`ee_units_uck_dispatch`: the member's one call).
 pub(crate) fn create_unit(class: u64, creator: u64, tile: i64, player: i64, foundation: bool) -> i64 {
     dispatch_create(crate::units::cls_dispatch::EE_UNITS_BODY_CREATE_UNIT, [class, creator], tile, player, foundation)
-}
-
-/// `class->CreateUnitAt(*m, player, foundation, creator)`.
-pub(crate) fn create_unit_at(class: u64, creator: u64, m: u64, player: i64, foundation: bool) -> i64 {
-    dispatch_create(
-        crate::units::cls_dispatch::EE_UNITS_BODY_CREATE_UNIT_AT,
-        [class, creator],
-        m as i64,
-        player,
-        foundation,
-    )
 }
 
 /// The new unit's `mComplexUnit` (`GetComplexUnit()`, the member read; 0 for no unit).
@@ -158,8 +143,9 @@ fn unit_of<'t>(x: &Ctx<'t>, h: u64) -> Option<crate::world::view::UnitView<'t>> 
 pub(crate) fn fwd_view(kind: Kind, x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
     let (class, unit, a) = (x.class, x.unit, x.a);
     let (k, u, o, n) = (p(class), p(unit), p(a), null_mut::<c_void>());
+    // an air traffic control crosses `a` as its id (`EE_UNITS_UCA_ATC`'s `to_raw`)
+    let control = || crate::ids::AtcId::from_raw(a);
     {
-        use crate::world::unit_arrays::{mut_at, ref_at};
         let v = match (kind, op) {
             // the class host's (every kind's host passes them on)
             (_, EE_UNITS_UC_DROP_PATH) => {
@@ -359,9 +345,6 @@ pub(crate) fn fwd_view(kind: Kind, x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut
             (Kind::Buildings, EE_UNITS_UCB_FIND_PASSENGER) => {
                 ee_units_cu_body(EE_UNITS_CU_DO_FIND_PASSENGER, u, b as u32 as i64, 0, 0)
             }
-            (Kind::Buildings, EE_UNITS_UCB_UNLOAD_BY_ID) => {
-                ee_units_cu_body(EE_UNITS_CU_DO_UNLOAD_CARGO_BY_ID, u, b as u32 as i64, a as i64, 0)
-            }
             (Kind::Buildings, EE_UNITS_UCB_LOAD_CARGO) => {
                 done(ee_units_cu_body(EE_UNITS_CU_DO_LOAD_CARGO, u, a as i64, 0, 0))
             }
@@ -391,12 +374,6 @@ pub(crate) fn fwd_view(kind: Kind, x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut
             }
             // the ground classes'
             (Kind::Ground, EE_UNITS_UCG_SET_TRANSFORMATION) => set_transformation(unit, a),
-            (Kind::Ground, EE_UNITS_UCG_BASE_CREATE_AT) => {
-                // SAFETY: a live record (host contract, unverified: census-laundering.md)
-                let m = *unsafe { ref_at::<[[f32; 4]; 4]>(a as usize) };
-                let w = EE_UNITS_UC_DO_BASE_CREATE_UNIT_AT;
-                uc_call(w, [class, 0, c as u64], [long(b >> 1), b & 1], None, Some(m))
-            }
             (Kind::Ground, EE_UNITS_UCG_SET_LOCATION_OF) => {
                 done(ee_units_cu_tiny(EE_UNITS_CU_T_DO_SET_LOCATION, o, null(), 1, 0, f[0], f[1], f[2]))
             }
@@ -441,12 +418,11 @@ pub(crate) fn fwd_view(kind: Kind, x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut
             // the one-call statements of the class, ground, buildings and air hosts (units round 16, fork C)
             (_, EE_UNITS_UC_REGISTER_CLASS) => done(uc_rest_call(EE_UNITS_UC_DO_R_REGISTER_CLASS, (0, 0), (a, 0, 0))),
             (_, EE_UNITS_UC_ATC_CARGO) => {
-                // SAFETY: a live record (host contract, unverified: census-laundering.md)
-                unsafe { ref_at::<crate::units::atc::EeUnitsAtc>(player_atc(x.u()?.player()?.handle(), b) as usize) }
-                    .cargo(c as i32) as i64
+                let control = player_atc(x.u()?.player()?.handle(), b)?;
+                crate::units::atc::with_atc(control, |atc| atc.cargo(c as i32) as i64)?
             }
             (_, EE_UNITS_UC_ATC_FREE_WEIGHT) => {
-                crate::units::atc::host_free_cargo_weight(player_atc(x.u()?.player()?.handle(), b), u) as i64
+                crate::units::atc::host_free_cargo_weight(player_atc(x.u()?.player()?.handle(), b)?, u) as i64
             }
             (_, EE_UNITS_UC_CARRIER_AIRCRAFT) => carrier_aircraft(a, -1),
             (_, EE_UNITS_UCG_CARRIER_AIRCRAFT) => carrier_aircraft(a, i64::from(x.u()?.player()?.id())),
@@ -457,16 +433,17 @@ pub(crate) fn fwd_view(kind: Kind, x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut
                 0
             }
             (_, EE_UNITS_UC_R_UPGRADE_INIT) | (_, EE_UNITS_UC_R_UPGRADE_INIT_FINISH) => {
-                let s = crate::world::view::StatsView::of(x.t, a)?;
-                // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-                let (sf, cf) = (unsafe { mut_at(s.fields().ptr() as usize) }, unsafe {
-                    ref_at(s.class()?.fields().ptr() as usize)
-                });
-                if op == EE_UNITS_UC_R_UPGRADE_INIT {
-                    crate::units::stats::init(sf, cf);
-                } else {
-                    crate::units::stats::init_finish(sf, cf);
-                }
+                let cf = crate::world::game_hooks::with_world(|w| {
+                    let cid = w.upgrade(a)?.class_id()?;
+                    Some(w.class(cid)?.fields)
+                })?;
+                crate::world::unit_class_upgrade::with_upgrade_mut(a, |u| {
+                    if op == EE_UNITS_UC_R_UPGRADE_INIT {
+                        crate::units::stats::init(&mut u.fields, &cf);
+                    } else {
+                        crate::units::stats::init_finish(&mut u.fields, &cf);
+                    }
+                })?;
                 0
             }
             (_, EE_UNITS_UCB_WALL_GATE_FIT) => i64::from(crate::units::ucn_noted::ee_units_ucn_wall_gate_fit(
@@ -476,17 +453,13 @@ pub(crate) fn fwd_view(kind: Kind, x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut
                 (c >> 32) as u32,
                 a,
             )),
-            (_, EE_UNITS_UCB_TURN_GATE_PART) => {
-                // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-                crate::units::ucn_noted::turn_gate_part(unsafe { mut_at(a as usize) }, b as i32, c as i32) as i64
-            }
             (_, EE_UNITS_UCB_LINK_PART) => {
                 let (from, to) = (x.o()?.complex_unit_handle(), unit_of(x, b as u64)?.complex_unit_handle());
                 done(ee_units_cu_body(EE_UNITS_CU_DO_LINK_PART, p(from), to as i64, 0, 0))
             }
             (_, EE_UNITS_UCB_ATC_REMOVE_TAKEOFF) => {
                 let atc = crate::units::uc_view::air_traffic(&x.o()?)?;
-                crate::units::atc::host_remove_from_takeoff_queues(p(atc).cast(), o);
+                crate::units::atc::host_remove_from_takeoff_queues(atc, o);
                 0
             }
             (_, EE_UNITS_UCB_NAVY_YARD_FACING) => {
@@ -505,27 +478,23 @@ pub(crate) fn fwd_view(kind: Kind, x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut
             }
             (_, EE_UNITS_UCA_ATC_REMOVE_PLANE) => {
                 let home = p(x.u()?.home_base_handle());
-                crate::units::atc::host_remove_plane(o.cast(), home, u);
+                crate::units::atc::host_remove_plane(control()?, home, u);
                 0
             }
             (_, EE_UNITS_UCA_FIND_NEAREST_AIRPORT) => {
-                crate::units::atc::host_find_nearest_airport(o.cast(), u) as usize as i64
+                crate::units::atc::host_find_nearest_airport(control()?, u) as usize as i64
             }
-            // SAFETY: a live record (host contract, unverified: census-laundering.md)
-            (_, EE_UNITS_UCA_ATC_SLOT_COUNT) => {
-                unsafe { ref_at::<crate::units::atc::EeUnitsAtc>(o as usize) }.slot_count() as i64
-            }
+            (_, EE_UNITS_UCA_ATC_SLOT_COUNT) => crate::units::atc::with_atc(control()?, |atc| atc.slot_count() as i64)?,
             (_, EE_UNITS_UCA_ATC_SLOT_AIRPORT) => {
-                // SAFETY: a live record (host contract, unverified: census-laundering.md)
-                unsafe { ref_at::<crate::units::atc::EeUnitsAtc>(o as usize) }.slot_airport(b as u32) as usize as i64
+                crate::units::atc::with_atc(control()?, |atc| atc.slot_airport(b as u32) as usize as i64)?
             }
             (_, EE_UNITS_UCA_ATC_QUEUE_LANDING) => {
                 let home = p(x.u()?.home_base_handle());
-                crate::units::atc::host_queue_request(o.cast(), home, u, 1) as i64
+                crate::units::atc::host_queue_request(control()?, home, u, 1) as i64
             }
             (_, EE_UNITS_UCA_ATC_ADD_WEIGHT) => {
                 let atc = crate::units::uc_view::air_traffic(&x.u()?)?;
-                crate::units::atc::host_add_cargo_weight(p(atc).cast(), u);
+                crate::units::atc::host_add_cargo_weight(atc, u);
                 0
             }
             // the one-call statements of round 17 (fork B): the members' Rust bodies, as the members called them
@@ -550,10 +519,6 @@ pub(crate) fn fwd_view(kind: Kind, x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut
             }
             (_, EE_UNITS_UC_CREATE_UNIT_FOR) => create_unit(a, 0, b, long(c), false),
             (_, EE_UNITS_UC_CREATE_UNIT_BY) => create_unit(a, unit, b, long(c), false),
-            (_, EE_UNITS_UC_CREATE_AT_FOR) => create_unit_at(a, 0, b as u64, long(c), false),
-            (_, EE_UNITS_UC_CREATE_AT_BY) => create_unit_at(a, unit, b as u64, long(c), false),
-            (_, EE_UNITS_UCG_CREATE_PLANE) => complex_of(create_unit_at(a, unit, b as u64, 0, false)),
-            (_, EE_UNITS_UCA_CREATE_CARRIED) => complex_of(create_unit_at(a, unit, b as u64, long(c), false)),
             (_, EE_UNITS_UCG_BASE_SIMPLE_CREATED) => {
                 let max = x.o()?.stats()?.max_hit_points();
                 done(ee_units_eu_body(EE_UNITS_EU_DO_SET_HIT_POINTS, o, max, 0, 0))
@@ -591,12 +556,7 @@ pub(crate) fn fwd_view(kind: Kind, x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut
             }
             (_, EE_UNITS_UCA_COMPUTE_ROLL) => {
                 let model = physics_model(x)?;
-                if model.is_null() {
-                    return None;
-                }
-                // EEPhysicsModel's one member, its kind (a long)
-                // SAFETY: a live record (host contract, unverified: census-laundering.md)
-                let kind = *unsafe { ref_at::<i32>(model.as_ptr() as usize) };
+                let kind = crate::units::uc_view::physics_model_kind(model.raw())?;
                 let roll = crate::units::pm::ee_units_pm_compute_roll(kind, u, f[0]);
                 crate::units::rec::with_unit_mut(unit, |me| {
                     if me.complex.mF220 != roll {

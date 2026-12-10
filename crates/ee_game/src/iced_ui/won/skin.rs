@@ -15,8 +15,10 @@ use iced_core::{
 };
 use iced_widget::{container, Stack};
 
+use super::fonts::LobbyFont;
 use super::layout::WonLayout;
 use crate::iced_ui::theme;
+use crate::iced_ui::toolkit_text::FontCache;
 
 /// WON Lobby standard palette (`_LobbySkin.cfg`).
 pub const TEXT_NORMAL: Color = Color::WHITE;
@@ -282,6 +284,20 @@ pub struct WonSkinAssets {
     pub combo_button: WonSimpleFrames,
     pub close_button: WonSimpleFrames,
     pub password_icon: image::Handle,
+    /// `ServerListCtrl.GameNotExpanded` / `GameExpanded` (Icons/GameClosed.png, Icons/GameOpen.png, 16 x 16): the
+    /// game list's details arrow
+    pub game_closed_icon: image::Handle,
+    pub game_open_icon: image::Handle,
+    /// `ServerListCtrl.SkillNovice` .. `SkillExpert` (Icons/Skill*.png, 16 x 16): the Skill column's skills 1 to 4
+    /// (`SkillOpen`, skill 0, is blank)
+    pub skill_icons: [image::Handle; 4],
+    /// `GameUserListCtrl.Ready` (Icons/BlueCheck.png), `LobbyGlobal.Searching` (Icons/Flashlight.png) and
+    /// `ServerListCtrl.PingFailed` (Icons/Tombstone.png): the connect dialog's lines
+    /// `HeaderButton` (Skin/Header.png, `HeaderButtonBorders` 2,2,2,2): a list control's column headers
+    pub list_header: WonButtonFrames,
+    pub ready_icon: image::Handle,
+    pub searching_icon: image::Handle,
+    pub failed_icon: image::Handle,
 }
 
 impl WonSkinAssets {
@@ -487,6 +503,13 @@ impl WonSkinAssets {
             combo_button: WonSimpleFrames::cut_strip(&strip4([75, 75, 82, 255])),
             close_button: WonSimpleFrames::cut_strip(&strip4([120, 52, 46, 255])),
             password_icon: solid_rgba(16, 16, [235, 200, 70, 255]).handle(),
+            game_closed_icon: solid_rgba(16, 16, [206, 8, 8, 255]).handle(),
+            game_open_icon: solid_rgba(16, 16, [8, 206, 8, 255]).handle(),
+            skill_icons: std::array::from_fn(|i| solid_rgba(16, 16, [40 * i as u8, 200, 200, 255]).handle()),
+            list_header: WonButtonFrames::cut_strip(&solid_rgba(10, 4, [124, 136, 154, 255]), [2, 2, 2, 2]),
+            ready_icon: solid_rgba(16, 16, [60, 110, 230, 255]).handle(),
+            searching_icon: solid_rgba(16, 16, [230, 220, 120, 255]).handle(),
+            failed_icon: solid_rgba(16, 16, [150, 150, 150, 255]).handle(),
         }
     }
 
@@ -514,6 +537,18 @@ impl WonSkinAssets {
 
         let password_icon =
             load_won_handle("Icons/Password.png").unwrap_or_else(|_| solid_rgba(16, 16, [235, 200, 70, 255]).handle());
+        let game_closed_icon = load_won_handle("Icons/GameClosed.png")?;
+        let game_open_icon = load_won_handle("Icons/GameOpen.png")?;
+        let skill_icons = [
+            load_won_handle("Icons/SkillNovice.png")?,
+            load_won_handle("Icons/SkillIntermediate.png")?,
+            load_won_handle("Icons/SkillAdvanced.png")?,
+            load_won_handle("Icons/SkillExpert.png")?,
+        ];
+        let list_header = WonButtonFrames::cut_strip(&load_won_png("Skin/Header.png")?, [2, 2, 2, 2]);
+        let ready_icon = load_won_handle("Icons/BlueCheck.png")?;
+        let searching_icon = load_won_handle("Icons/Flashlight.png")?;
+        let failed_icon = load_won_handle("Icons/Tombstone.png")?;
 
         let tab_border = WonNineSlice::cut_tiled(
             &tab_border_img,
@@ -555,6 +590,13 @@ impl WonSkinAssets {
             combo_button,
             close_button: WonSimpleFrames::cut_strip(&close_img),
             password_icon,
+            game_closed_icon,
+            game_open_icon,
+            skill_icons,
+            list_header,
+            ready_icon,
+            searching_icon,
+            failed_icon,
         })
     }
 }
@@ -662,9 +704,13 @@ pub struct WonButton<M> {
     sx: f32,
     sy: f32,
     active: bool,
+    default: bool,
     disabled: bool,
     translucent: bool,
     on_press: Option<M>,
+    /// the label laid out by the lobby's font (`won::fonts::lobby_label`) and its size: drawn centred on whole
+    /// pixels instead of `label`
+    placed: Option<(ee_iced::PlacedText, Size)>,
 }
 
 #[derive(Default)]
@@ -683,10 +729,36 @@ impl<M> WonButton<M> {
             sx,
             sy,
             active: false,
+            default: false,
             disabled: false,
             translucent: false,
             on_press: None,
+            placed: None,
         }
+    }
+
+    /// Draws `label` (laid out by the lobby's font, `size` its text width and line height) centred, the lobby's
+    /// `Button` text placement (whole pixels), instead of the label text.
+    pub fn placed(mut self, label: Option<(ee_iced::PlacedText, Size)>) -> Self {
+        self.placed = label;
+        self
+    }
+
+    /// Draws the label in the lobby's `font` (`won::fonts::lobby_label`: whole pixels on or off where the lobby is
+    /// drawn 1:1) when it fits on one line `max_width` wide; else as before, iced's text in `font`'s size.
+    pub fn lobby_font(mut self, cache: &FontCache, font: LobbyFont, scale: f32, max_width: f32) -> Self {
+        self.text_size = font.px(scale) as f32;
+        self.font =
+            theme::sans(if font.bold { iced_core::font::Weight::Bold } else { iced_core::font::Weight::Normal });
+        let label = super::fonts::lobby_label(cache, font, scale, &self.label, TEXT_NORMAL);
+        self.placed = label.filter(|(_, size)| size.width <= max_width);
+        self
+    }
+
+    /// The dialog's default button (`ButtonState: Default`, the skin's fifth frame: a gold border, white text).
+    pub fn default_button(mut self, default: bool) -> Self {
+        self.default = default;
+        self
     }
 
     pub fn active(mut self, active: bool) -> Self {
@@ -799,6 +871,8 @@ impl<M: Clone, R: UiRenderer> Widget<M, iced_core::Theme, R> for WonButton<M> {
             (1, TEXT_ACTIVE)
         } else if hovered {
             (3, TEXT_ACTIVE)
+        } else if self.default {
+            (4, TEXT_NORMAL)
         } else {
             (0, TEXT_NORMAL)
         };
@@ -810,6 +884,14 @@ impl<M: Clone, R: UiRenderer> Widget<M, iced_core::Theme, R> for WonButton<M> {
         }
         self.frames.frames[frame_idx].draw(renderer, bounds, self.sx, self.sy, viewport);
 
+        if let Some((placed, text_size)) = &self.placed {
+            let origin = Point::new(
+                (bounds.x + (bounds.width - text_size.width) / 2.0).floor(),
+                (bounds.y + (bounds.height - text_size.height) / 2.0).floor(),
+            );
+            placed.draw_at(renderer, origin, color, *viewport);
+            return;
+        }
         let pad_x = if self.single_line {
             (4.0 * self.sx).round()
         } else if bounds.width > 96.0 * self.sx {
@@ -853,9 +935,19 @@ pub struct WonCheck<M> {
     sx: f32,
     sy: f32,
     on_press: Option<M>,
+    /// the label in the lobby's font (`won::fonts::lobby_label`) and its size, drawn instead of `label`
+    placed: Option<(ee_iced::PlacedText, Size)>,
 }
 
 impl<M> WonCheck<M> {
+    /// Draws the label in the lobby's `font` (`won::fonts::lobby_label`: whole pixels on or off where the lobby is
+    /// drawn 1:1), centred on the box's row beside it.
+    pub fn lobby_font(mut self, cache: &FontCache, font: LobbyFont, scale: f32) -> Self {
+        self.text_size = font.px(scale) as f32;
+        self.placed = super::fonts::lobby_label(cache, font, scale, &self.label, TEXT_NORMAL);
+        self
+    }
+
     pub fn new(
         frames: WonCheckFrames,
         checked: bool,
@@ -864,7 +956,17 @@ impl<M> WonCheck<M> {
         sx: f32,
         sy: f32,
     ) -> Self {
-        WonCheck { frames, checked, disabled: false, label: label.into(), text_size, sx, sy, on_press: None }
+        WonCheck {
+            frames,
+            checked,
+            disabled: false,
+            label: label.into(),
+            text_size,
+            sx,
+            sy,
+            on_press: None,
+            placed: None,
+        }
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -971,7 +1073,11 @@ impl<M: Clone, R: UiRenderer> Widget<M, iced_core::Theme, R> for WonCheck<M> {
             .snap(false);
         renderer.draw_image(pic, icon_rect, clip);
 
-        if !self.label.is_empty() {
+        if let Some((placed, size)) = &self.placed {
+            let text_x = icon_rect.x + icon_rect.width + (4.0 * self.sx).round();
+            let text_y = (bounds.y + (bounds.height - size.height) / 2.0).floor();
+            placed.draw_at(renderer, Point::new(text_x, text_y), TEXT_NORMAL, *viewport);
+        } else if !self.label.is_empty() {
             let text_x = icon_rect.x + icon_rect.width + (4.0 * self.sx).round();
             let text_w = (bounds.x + bounds.width - text_x).max(1.0);
             renderer.fill_text(
@@ -1008,6 +1114,8 @@ pub struct WonCombo<M> {
     sx: f32,
     show_button: bool,
     on_press: Option<M>,
+    /// the text in the lobby's font (`won::fonts::lobby_label`) and its size, drawn instead of `label`
+    placed: Option<(ee_iced::PlacedText, Size)>,
 }
 
 impl<M> WonCombo<M> {
@@ -1019,7 +1127,14 @@ impl<M> WonCombo<M> {
         _sy: f32,
         show_button: bool,
     ) -> Self {
-        WonCombo { combo_btn, label: label.into(), text_size, sx, show_button, on_press: None }
+        WonCombo { combo_btn, label: label.into(), text_size, sx, show_button, on_press: None, placed: None }
+    }
+
+    /// Draws the text in the lobby's `font` (`won::fonts::lobby_label`), centred on the box's height.
+    pub fn lobby_font(mut self, cache: &FontCache, font: LobbyFont, scale: f32) -> Self {
+        self.text_size = font.px(scale) as f32;
+        self.placed = super::fonts::lobby_label(cache, font, scale, &self.label, TEXT_NORMAL);
+        self
     }
 
     pub fn on_press_maybe(mut self, msg: Option<M>) -> Self {
@@ -1127,22 +1242,30 @@ impl<M: Clone, R: UiRenderer> Widget<M, iced_core::Theme, R> for WonCombo<M> {
         }
 
         let pad_x = (4.0 * self.sx).round();
-        renderer.fill_text(
-            text::Text {
-                content: self.label.clone(),
-                bounds: Size::new((box_rect.width - pad_x * 2.0).max(1.0), box_rect.height.max(1.0)),
-                size: Pixels(self.text_size.max(8.0)),
-                line_height: text::LineHeight::Relative(1.05),
-                font: theme::sans(iced_core::font::Weight::Normal),
-                align_x: text::Alignment::Left,
-                align_y: alignment::Vertical::Center,
-                shaping: text::Shaping::Advanced,
-                wrapping: text::Wrapping::None,
-            },
-            Point::new(box_rect.x + pad_x, box_rect.center_y() - 0.5),
-            TEXT_NORMAL,
-            clip,
-        );
+        if let Some((placed, size)) = &self.placed {
+            let origin = Point::new(box_rect.x + pad_x, (box_rect.y + (box_rect.height - size.height) / 2.0).floor());
+            let text_clip = Rectangle { width: (box_rect.width - pad_x).max(0.0), ..box_rect }.intersection(&clip);
+            if let Some(text_clip) = text_clip {
+                placed.draw_at(renderer, origin, TEXT_NORMAL, text_clip);
+            }
+        } else {
+            renderer.fill_text(
+                text::Text {
+                    content: self.label.clone(),
+                    bounds: Size::new((box_rect.width - pad_x * 2.0).max(1.0), box_rect.height.max(1.0)),
+                    size: Pixels(self.text_size.max(8.0)),
+                    line_height: text::LineHeight::Relative(1.05),
+                    font: theme::sans(iced_core::font::Weight::Normal),
+                    align_x: text::Alignment::Left,
+                    align_y: alignment::Vertical::Center,
+                    shaping: text::Shaping::Advanced,
+                    wrapping: text::Wrapping::None,
+                },
+                Point::new(box_rect.x + pad_x, box_rect.center_y() - 0.5),
+                TEXT_NORMAL,
+                clip,
+            );
+        }
 
         if self.show_button && btn_w > 0.0 {
             let btn_rect =

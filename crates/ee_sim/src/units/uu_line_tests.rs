@@ -15,30 +15,43 @@ struct Mock {
 }
 
 impl LfHost for Mock {
-    fn lf(&mut self, op: i32, a: u64, b: u64, c: i64, d: i64, f: &mut [f32; 4]) -> i64 {
+    fn lf(&mut self, op: i32, a: u64, b: u64, c: i64, _d: i64, f: &mut [f32; 4]) -> i64 {
         self.log.push((op, a, b, c));
         if let Some(v) = self.floats.get(&op) {
             f[0] = *v;
         }
-        match op {
-            EE_UNITS_LF_LOCATION => {
-                // SAFETY: the body's 16 floats
-                let m = unsafe { &mut *(c as usize as *mut [f32; 16]) };
-                m[11] = 2.0;
-            }
-            EE_UNITS_LF_POINT_LOCAL | EE_UNITS_LF_BOX_TOP => {
-                // SAFETY: the body's point
-                unsafe { *(d as usize as *mut [f32; 3]) = [0.5, 0.25, 1.5] };
-            }
-            EE_UNITS_LF_INTERNAL_TRANSFORM => {
-                // SAFETY: the body's 16 floats
-                let m = unsafe { &mut *(d as usize as *mut [f32; 16]) };
-                *m = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
-            }
-            EE_UNITS_LF_UNIT_ID => return a as i64 * 10,
-            _ => {}
+        if op == EE_UNITS_LF_UNIT_ID {
+            return a as i64 * 10;
         }
         self.by_object.get(&(op, a)).or_else(|| self.by_op.get(&op)).copied().unwrap_or(0)
+    }
+    fn location_matrix(&mut self, complex: u64) -> [f32; 16] {
+        self.log.push((EE_UNITS_LF_LOCATION, complex, 0, 0));
+        let mut m = [0.0; 16];
+        m[11] = 2.0;
+        m
+    }
+    fn find_turret(&mut self, q: LfTurretQuery) -> (i32, u32) {
+        self.log.push((EE_UNITS_LF_FIND_TURRET, q.model, q.list, q.index as i64));
+        let status = self
+            .by_object
+            .get(&(EE_UNITS_LF_FIND_TURRET, q.model))
+            .or_else(|| self.by_op.get(&EE_UNITS_LF_FIND_TURRET))
+            .copied()
+            .unwrap_or(0) as i32;
+        (status, 0)
+    }
+    fn box_top(&mut self, q: LfBoxTopQuery) -> [f32; 3] {
+        self.log.push((EE_UNITS_LF_BOX_TOP, q.model, q.complex, q.frame as i64));
+        [0.5, 0.25, 1.5]
+    }
+    fn point_local(&mut self, point: u64, frame: u32) -> [f32; 3] {
+        self.log.push((EE_UNITS_LF_POINT_LOCAL, point, 0, frame as i64));
+        [0.5, 0.25, 1.5]
+    }
+    fn internal_transform(&mut self, link: u64, frame: u32) -> [f32; 16] {
+        self.log.push((EE_UNITS_LF_INTERNAL_TRANSFORM, link, 0, frame as i64));
+        [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
     }
     fn tile_top_above(&mut self, x: i32, y: i32, _height: f32, _bare: bool) -> (bool, u64) {
         self.walls.push((x, y));

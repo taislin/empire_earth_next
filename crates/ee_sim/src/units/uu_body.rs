@@ -522,6 +522,24 @@ pub trait UbHost {
     /// one statement (`EE_UNITS_UB_*`)
     #[allow(clippy::too_many_arguments)]
     fn ub(&mut self, op: i32, a: u64, b: u64, c: i64, d: i64, e: i64, f: &mut [f32; 4]) -> i64;
+    /// `unit->mPhysicalModel.GetLocation()` (default forwards to `ub` for test mocks).
+    fn location_matrix(&mut self, unit: u64) -> [[f32; 4]; 4] {
+        let mut m = [[0.0f32; 4]; 4];
+        self.ub(EE_UNITS_UB_LOCATION_MATRIX, unit, 0, std::ptr::from_mut(&mut m) as usize as i64, 0, 0, &mut [0.0; 4]);
+        m
+    }
+    /// `EEFindDropLocation(unit, target, out)` (default forwards to `ub` for test mocks).
+    fn find_drop_location(&mut self, unit: u64, target: u64, out: &mut [f32; 3]) -> i64 {
+        self.ub(
+            EE_UNITS_UB_FIND_DROP_LOCATION,
+            unit,
+            target,
+            std::ptr::from_mut(out) as usize as i64,
+            0,
+            0,
+            &mut [0.0; 4],
+        )
+    }
     /// `EEUUApproachAttachPoint(unit, out)`
     fn approach_attach_point(&mut self, unit: u64, out: &mut [f32; 3]) -> bool {
         yes(sab(self, EE_UNITS_UB_APPROACH_ATTACH_POINT, unit, out as *mut [f32; 3] as usize as u64))
@@ -1149,7 +1167,7 @@ pub fn update_unit_tile<H: UbHost + ?Sized>(h: &mut H, transformation: u64, unit
         }
     }
     if note.on() {
-        note.i(x).i(y).m(&matrix(h, EE_UNITS_UB_LOCATION_MATRIX, unit));
+        note.i(x).i(y).m(&h.location_matrix(unit));
     }
 }
 
@@ -1364,11 +1382,10 @@ pub fn can_ballistic_hit<H: UbHost + ?Sized>(h: &mut H, unit: u64, target: u64) 
     let mut b = 0i32;
     let mut c = 0i32;
     let mut angle = 0.0f32;
-    let at = |p: &mut [f32; 3]| p as *mut _ as usize as u64;
     h.approach_attach_point(unit, &mut tag);
     let mut result = !yes(sab(h, EE_UNITS_UB_OTHER_CONTINENT, unit, target));
     if result {
-        sabc(h, EE_UNITS_UB_FIND_DROP_LOCATION, unit, target, at(&mut drop) as i64);
+        h.find_drop_location(unit, target, &mut drop);
         result = h.ballistic_pitch(unit, &tag, &drop, &mut angle);
         let class = obj(h, EE_UNITS_UB_UNIT_CLASS, unit);
         if result && !yes(sa(h, EE_UNITS_UB_SHOOTS_HIGH, class)) && !yes(sa(h, EE_UNITS_UB_FIRES_OVER_WALLS, unit)) {
@@ -1531,6 +1548,12 @@ pub mod game {
                         .unwrap_or_else(|| (crate::host::game().ee_units_ub_host)(op, a, b, c, d, e, Some(f)))
                 }
             }
+        }
+        fn location_matrix(&mut self, unit: u64) -> [[f32; 4]; 4] {
+            crate::units::host_fwd::unit_transform(unit)
+        }
+        fn find_drop_location(&mut self, unit: u64, target: u64, out: &mut [f32; 3]) -> i64 {
+            crate::combat::cg_query::ee_units_cgq_find_drop_location(unit, target, out) as i64
         }
         fn approach_attach_point(&mut self, unit: u64, out: &mut [f32; 3]) -> bool {
             crate::units::uu_fill::game::ee_units_lf_attach_point(unit, out) != 0

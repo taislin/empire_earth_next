@@ -1147,9 +1147,10 @@ pub mod game {
         }
         fn off_map(&mut self, player: u64, what: u32) {
             use crate::units::player_lists::OffMapOp;
-            crate::units::player_lists::with_lists_mut(player, |lists| {
-                lists.off_map(if what == 2 { OffMapOp::Clear } else { OffMapOp::Repair });
-            });
+            crate::units::player_lists::player_off_map(
+                player,
+                if what == 2 { OffMapOp::Clear } else { OffMapOp::Repair },
+            );
         }
         fn patrol_repair(&mut self, group: u64) {
             crate::units::patrol_group::game_repair(group);

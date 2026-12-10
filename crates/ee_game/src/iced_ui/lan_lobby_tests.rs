@@ -37,6 +37,10 @@ fn sample_games() -> Vec<LanGameRow> {
             has_password: false,
             in_progress: false,
             joinable: true,
+            skill: 0,
+            show_details: false,
+            starting_epoch: "Prehistoric Age".into(),
+            map_type: "Continental".into(),
         },
         LanGameRow {
             key: key(11),
@@ -48,6 +52,10 @@ fn sample_games() -> Vec<LanGameRow> {
             has_password: true,
             in_progress: false,
             joinable: true,
+            skill: 2,
+            show_details: false,
+            starting_epoch: "Stone Age".into(),
+            map_type: "Highlands".into(),
         },
         LanGameRow {
             key: key(12),
@@ -59,6 +67,10 @@ fn sample_games() -> Vec<LanGameRow> {
             has_password: false,
             in_progress: true,
             joinable: false,
+            skill: 0,
+            show_details: false,
+            starting_epoch: "Imperial Age".into(),
+            map_type: "Scenario".into(),
         },
     ]
 }
@@ -255,7 +267,8 @@ fn snapshots_read_the_browser_and_the_game_room() {
     let b = browser();
     assert_eq!(b.mode, ViewMode::Browser);
     assert_eq!(b.games.len(), 3);
-    assert_eq!(b.selected_game, Some(key(10)));
+    // no game selected until one is clicked (the lobby's list shows none)
+    assert_eq!(b.selected_game, None);
     let s = staging(true, false);
     assert_eq!(s.mode, ViewMode::Staging);
     assert!(s.is_host);
@@ -281,7 +294,9 @@ fn the_browser_asks_the_lobby() {
     assert_eq!(s.snapshot().player_name, "");
     assert_eq!(s.update(Message::RefreshGames), vec![Action::RefreshGames]);
     assert_eq!(s.update(Message::Back), vec![Action::ExitLobby]);
-    // an open game joins at once
+    // nothing selected: Join does nothing; an open game joins at once
+    assert!(s.update(Message::JoinSelectedGame).is_empty());
+    s.update(Message::SelectGame(key(10)));
     assert_eq!(s.update(Message::JoinSelectedGame), vec![Action::JoinGame { key: key(10), password: String::new() }]);
     // a game in progress does not
     assert!(s.update(Message::SelectGame(key(12))).is_empty());
@@ -381,10 +396,15 @@ fn the_room_chat_sends_lines_and_team_lines() {
 #[test]
 fn the_browser_widgets_send_their_messages() {
     theme::load_test_fonts();
-    let s = LanLobbyScreen::new(Assets::synthetic(), browser());
+    let mut s = LanLobbyScreen::new(Assets::synthetic(), browser());
+    s.update(Message::SelectGame(key(10)));
     let mut ui = simulator(&s);
     ui.find("Games: 3 (3)").expect("the list summary");
-    ui.find("The game is already in progress.").expect("a status");
+    // the rows' columns are the lobby's: starting epoch and map type, not a status
+    ui.find("Prehistoric Age").expect("a starting epoch");
+    ui.find("Highlands").expect("a map type");
+    ui.find("4/4").expect("a game's players");
+    assert!(ui.find("The game is already in progress.").is_err(), "the list shows no status column");
     ui.click("Private Tournament").expect("a game row");
     ui.click("Refresh List").expect("Refresh List");
     ui.click("Join Game").expect("Join Game");
@@ -575,6 +595,10 @@ fn direct_connect() -> Snapshot {
         has_password: false,
         in_progress: false,
         joinable: true,
+        skill: 1,
+        show_details: true,
+        starting_epoch: "Copper Age".into(),
+        map_type: "Mediterranean".into(),
     }];
     snap.selected_game = Some(key(20));
     snap
@@ -759,7 +783,9 @@ fn help_tab_renders_and_dispatches_navigation_actions() {
     let mut s = LanLobbyScreen::new(Assets::synthetic(), help_snapshot());
     {
         let mut ui = simulator(&s);
-        ui.find("Online Play Help\n\nWelcome to the Online Multiplayer system.").expect("help viewer text");
+        // the page a line at a time, as the lobby's browser lays it out (paragraphs, an empty line between)
+        ui.find("Online Play Help").expect("help viewer title line");
+        ui.find("Welcome to the Online Multiplayer system.").expect("help viewer text line");
         ui.find("Status").expect("Status label");
         ui.find("Find").expect("Find group label");
         ui.click("Refresh").expect("Refresh button");
@@ -816,4 +842,21 @@ fn pixels_of_help_tab() {
     let h = check(&mut simulator(&hlp), "lan_lobby_help");
     assert_ne!(b, h);
     crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080("lan_lobby_help", |size| hlp.view::<Cpu>(size));
+}
+
+#[test]
+fn the_list_rows_stand_where_the_lobby_paints_them() {
+    theme::load_test_fonts();
+    let s = LanLobbyScreen::new(Assets::synthetic(), browser());
+    let mut renderer = Cpu::new(iced_core::Font::DEFAULT, iced_core::Pixels(16.0));
+    let probed = ee_iced::probe::probe(s.view::<Cpu>(SIZE), SIZE, &mut renderer);
+    let row = |i: usize| probed.iter().find(|p| p.key == GAME_ROW_KEYS[i]).expect("a row").bounds;
+    // the list area's top-left 2 pixels in, rows the list font's line (or the details arrow's 16) plus 2 tall, from
+    // the list's left to its right less the header's end
+    let lan = &WonSkinAssets::synthetic().layout.lan;
+    let (r0, r1) = (row(0), row(1));
+    assert_eq!((r0.x, r0.y), (lan.list_body[0] + 2.0, lan.list_body[1] + 2.0));
+    assert_eq!(r1.y, r0.y + r0.height);
+    assert!(r0.height >= 18.0);
+    assert_eq!(r0.x + r0.width, lan.list_body[2]);
 }

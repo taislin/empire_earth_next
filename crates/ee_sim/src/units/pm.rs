@@ -43,7 +43,7 @@ use ee_base::math::types::{Ge2DPoint, Ge3DLine, Ge3DPlane, Ge3DPoint, GeOrientat
 use ee_base::math::um::{floor, um_arccos, um_arctan2};
 
 use crate::units::physics::{self, EeUnitsPitchIn, EeUnitsSpeedIn, EeUnitsTurnIn};
-use crate::units::unit_fields::{EeUnitsComplexUnitFields, EeUnitsRtsUnitFields, EeUnitsUnitFields};
+use crate::units::unit_fields::EeUnitsComplexUnitFields;
 
 /// The kinds, as `gPhysicsModels[]` holds them (`EEInitPhysicsModels`).
 pub const EE_UNITS_PM_LAND: i32 = 0;
@@ -101,14 +101,11 @@ impl Kind {
     }
 }
 
-/// A complex unit: the object and its three records (the C++ object's bases; `static_cast`s of one pointer).
+/// A complex unit handle (`EEComplexUnit*`; its `EEUnit` and `RTSUnit` bases at the same address).
 #[derive(Clone, Copy, Debug)]
 pub struct EeUnitsPmUnit {
     /// the `EEComplexUnit*` (its `EEUnit` and `RTSUnit` bases at the same address)
     pub obj: u64,
-    pub rts: *mut EeUnitsRtsUnitFields,
-    pub unit: *mut EeUnitsUnitFields,
-    pub cx: *mut EeUnitsComplexUnitFields,
 }
 
 /// The tick's values (`gPhysics`'s, `gWorld`'s and the unit's globals), read once per call from the C++.
@@ -186,6 +183,12 @@ pub trait PmHost {
     fn noting(&mut self) -> bool;
     fn note(&mut self, kind: u32, id: u32, words: &[u32]);
     fn view(&mut self, obj: u64) -> EeUnitsPmUnit;
+    fn with_cx(&mut self, obj: u64, f: &mut dyn FnMut(&EeUnitsComplexUnitFields));
+    fn with_cx_mut(&mut self, obj: u64, f: &mut dyn FnMut(&mut EeUnitsComplexUnitFields));
+    /// `(mUnitID, mTileX, mTileY)` from `RTSUnit`.
+    fn rts_summary(&mut self, obj: u64) -> (u32, i32, i32);
+    /// `mHitPoints` from `EEUnit`.
+    fn hit_points(&mut self, obj: u64) -> i64;
     fn class(&mut self, obj: u64) -> EeUnitsPmClass;
     fn stats(&mut self, obj: u64) -> EeUnitsPmStats;
     /// `mPhysicalModel.GetLocation()`
@@ -323,63 +326,61 @@ pub trait PmHost {
     fn missile_step0(&mut self, obj: u64);
 }
 
-// ---- the records, read and written in place
+// ---- the records, read and written via PmHost
 
-pub(crate) fn cx_mut<'a>(u: EeUnitsPmUnit) -> &'a mut crate::world::unit_fields::EeUnitsComplexUnitFields {
-    // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-    unsafe { crate::world::unit_arrays::mut_at(u.cx as usize) }
+pub(crate) fn read_cx<R: Default>(
+    c: &mut Ctx,
+    u: EeUnitsPmUnit,
+    mut f: impl FnMut(&EeUnitsComplexUnitFields) -> R,
+) -> R {
+    let mut out = R::default();
+    c.h.with_cx(u.obj, &mut |cx| out = f(cx));
+    out
+}
+
+pub(crate) fn write_cx(c: &mut Ctx, u: EeUnitsPmUnit, mut f: impl FnMut(&mut EeUnitsComplexUnitFields)) {
+    c.h.with_cx_mut(u.obj, &mut f);
 }
 
 macro_rules! rd {
-    ($u:expr, $f:ident) => {
-        crate::units::pm::cx_mut($u).$f
+    ($c:expr, $u:expr, $f:ident) => {
+        crate::units::pm::read_cx($c, $u, |cx| cx.$f)
     };
 }
 macro_rules! wr {
-    ($u:expr, $f:ident, $v:expr) => {{
+    ($c:expr, $u:expr, $f:ident, $v:expr) => {{
         let value = $v;
-        crate::units::pm::cx_mut($u).$f = value
+        crate::units::pm::write_cx($c, $u, |cx| cx.$f = value);
     }};
 }
 /// a `bool` member read as its byte (a byte other than 0 or 1 is a C++ `true`)
 macro_rules! rb {
-    ($u:expr, $f:ident) => {
-        crate::units::pm::cx_mut($u).$f
+    ($c:expr, $u:expr, $f:ident) => {
+        crate::units::pm::read_cx($c, $u, |cx| cx.$f)
     };
 }
 pub(crate) use {rb, rd, wr};
 
-fn rts(u: EeUnitsPmUnit) -> &'static crate::world::unit_fields::EeUnitsRtsUnitFields {
-    // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
-    unsafe {
-        crate::world::view::Record::<crate::world::unit_fields::EeUnitsRtsUnitFields>::at_offset(u.rts as usize, 0)
-    }
-    .get()
+pub(crate) fn hit_points(c: &mut Ctx, u: EeUnitsPmUnit) -> i64 {
+    c.h.hit_points(u.obj)
 }
 
-pub(crate) fn hit_points(u: EeUnitsPmUnit) -> i64 {
-    // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
-    unsafe { crate::world::view::Record::<crate::world::unit_fields::EeUnitsUnitFields>::at_offset(u.unit as usize, 0) }
-        .get()
-        .mHitPoints as i64
+pub(crate) fn tile_x(c: &mut Ctx, u: EeUnitsPmUnit) -> i32 {
+    c.h.rts_summary(u.obj).1
 }
 
-pub(crate) fn tile_x(u: EeUnitsPmUnit) -> i32 {
-    rts(u).mTileX as i32
+pub(crate) fn tile_y(c: &mut Ctx, u: EeUnitsPmUnit) -> i32 {
+    c.h.rts_summary(u.obj).2
 }
 
-pub(crate) fn tile_y(u: EeUnitsPmUnit) -> i32 {
-    rts(u).mTileY as i32
-}
-
-pub(crate) fn unit_id(u: EeUnitsPmUnit) -> u32 {
-    rts(u).mUnitID as u32
+pub(crate) fn unit_id(c: &mut Ctx, u: EeUnitsPmUnit) -> u32 {
+    c.h.rts_summary(u.obj).0
 }
 
 /// `SetVelocity` (written only when it differs: the same value either way)
-pub(crate) fn set_velocity(u: EeUnitsPmUnit, v: f32) {
-    if v != rd!(u, mVelocity) {
-        wr!(u, mVelocity, v);
+pub(crate) fn set_velocity(c: &mut Ctx, u: EeUnitsPmUnit, v: f32) {
+    if v != rd!(c, u, mVelocity) {
+        wr!(c, u, mVelocity, v);
     }
 }
 
@@ -506,14 +507,15 @@ pub struct Ctx<'a> {
 impl Ctx<'_> {
     pub(crate) fn note(&mut self, kind: u32, u: EeUnitsPmUnit, words: &[u32]) {
         if self.h.noting() {
-            self.h.note(kind, unit_id(u), words);
+            let id = unit_id(self, u);
+            self.h.note(kind, id, words);
         }
     }
 
     pub(crate) fn set_has_arrived(&mut self, u: EeUnitsPmUnit, distance: f32) {
         let flag = self.h.has_arrived(u.obj, distance);
-        if rb!(u, mHasArrived) != flag {
-            wr!(u, mHasArrived, flag);
+        if rb!(self, u, mHasArrived) != flag {
+            wr!(self, u, mHasArrived, flag);
         }
     }
 
@@ -527,7 +529,7 @@ impl Ctx<'_> {
 /// `EEPhysicsModel::Step`: the step of the unit's physics action, then the after-step work (not after action 2,
 /// nor for a dead unit in another action).
 pub fn step(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit) {
-    match rd!(u, mCurrentPhysicsAction) {
+    match rd!(c, u, mCurrentPhysicsAction) {
         0 => step0(c, k, u),
         1 => step1(c, k, u),
         2 => {
@@ -538,7 +540,7 @@ pub fn step(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit) {
         4 => step4(c, k, u),
         5 => step5(c, k, u),
         _ => {
-            if hit_points(u) <= 0 {
+            if hit_points(c, u) <= 0 {
                 return;
             }
         }
@@ -577,7 +579,7 @@ pub(crate) fn step1(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit) {
 pub(crate) fn step2(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit) {
     match k {
         Kind::Land | Kind::Hovercraft => {
-            set_velocity(u, 0.0);
+            set_velocity(c, u, 0.0);
             c.set_angular(u, 0.0, 0.0, 0.0);
         }
         Kind::Naval => crate::units::pm_ground::naval_step2(c, k, u),
@@ -593,7 +595,7 @@ pub(crate) fn step2(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit) {
 /// `EEPhysicsModel::Step3` (no override): re-bobs a unit that stands still (not under the helicopter model), else
 /// brakes it as `Step4`.
 pub(crate) fn step3(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit) {
-    if rd!(u, mVelocity) == 0.0 && c.h.angular_velocity(u.obj).yaw == 0.0 && k != Kind::Helicopter {
+    if rd!(c, u, mVelocity) == 0.0 && c.h.angular_velocity(u.obj).yaw == 0.0 && k != Kind::Helicopter {
         remove_bob(c, k, u);
         apply_bob(c, k, u);
     } else {
@@ -698,7 +700,7 @@ pub(crate) fn turn_toward(
 ) -> (f32, f32, f32) {
     match k {
         Kind::Airplane | Kind::Spaceship => {
-            if rd!(u, mCurrentPhysicsOrder) == 5 {
+            if rd!(c, u, mCurrentPhysicsOrder) == 5 {
                 turn_toward_base(c, u, from, to, facing)
             } else {
                 steady_turn(c, u)
@@ -724,7 +726,7 @@ pub(crate) fn accelerate(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit, distance: f32, 
     if k == Kind::SeaAnimal {
         return crate::units::pm_ground::sea_animal_accelerate(c, k, u, distance, turn);
     }
-    let speed = rd!(u, mVelocity);
+    let speed = rd!(c, u, mVelocity);
     let max_speed = c.h.max_velocity(u.obj);
     let accel = c.h.acceleration(u.obj);
     let mode = speed_mode(c, k, u, distance, turn);
@@ -830,7 +832,7 @@ pub(crate) fn steady_turn(c: &mut Ctx, u: EeUnitsPmUnit) -> (f32, f32, f32) {
     let step = c.t.tick_seconds;
     let stats = c.h.stats(u.obj);
     let rate = c.h.angular_velocity(u.obj).yaw;
-    let state = rd!(u, mCurrentPhysicsOrder);
+    let state = rd!(c, u, mCurrentPhysicsOrder);
     let command = c.h.command_type(u.obj);
     let location = c.h.location(u.obj);
     let current = heading(&location);
@@ -996,7 +998,7 @@ pub(crate) fn speed_mode_with(c: &mut Ctx, u: EeUnitsPmUnit, helicopter: bool, d
     let mut i = EeUnitsSpeedIn {
         tick_seconds: c.t.tick_seconds,
         ticks_per_second: c.t.ticks_per_second,
-        speed: rd!(u, mVelocity),
+        speed: rd!(c, u, mVelocity),
         max_speed: c.h.max_velocity(u.obj),
         accel: c.h.acceleration(u.obj),
         inverse_accel: c.h.inverse_acceleration(u.obj),
@@ -1042,15 +1044,15 @@ pub(crate) fn speed_mode_with(c: &mut Ctx, u: EeUnitsPmUnit, helicopter: bool, d
 pub(crate) fn push_step(c: &mut Ctx, u: EeUnitsPmUnit, speed: f32) -> crate::units::motion::EeUnitsPush {
     let location = c.h.location(u.obj);
     let input = crate::units::motion::EeUnitsPushIn {
-        push_x: rd!(u, mPushVelocityX),
-        push_y: rd!(u, mPushVelocityY),
+        push_x: rd!(c, u, mPushVelocityX),
+        push_y: rd!(c, u, mPushVelocityY),
         loc_x: location.x(),
         loc_y: location.y(),
         period: c.t.collision_period,
         max_velocity: speed,
         tick_seconds: c.t.tick_seconds,
     };
-    let id = unit_id(u);
+    let id = unit_id(c, u);
     let p = crate::units::store::with_store(|s| {
         crate::units::step::with_reads(|reads| crate::units::motion::step_push(s, reads, id, u.obj, &input))
     });
@@ -1095,46 +1097,47 @@ pub(crate) fn move_by_push(c: &mut Ctx, u: EeUnitsPmUnit, on_ground: bool) {
         let ty = floor(p.y);
         let tx = floor(p.x);
         let mut free = c.h.can_stand_on(u.obj, tx, ty);
+        let (ux, uy) = (tile_x(c, u), tile_y(c, u));
         if free
-            && (tile_x(u) as i64 - tx as i64).abs() == 1
-            && (tile_y(u) as i64 - ty as i64).abs() == 1
-            && !c.h.can_stand_on(u.obj, tx, tile_y(u))
-            && !c.h.can_stand_on(u.obj, tile_x(u), ty)
+            && (ux as i64 - tx as i64).abs() == 1
+            && (uy as i64 - ty as i64).abs() == 1
+            && !c.h.can_stand_on(u.obj, tx, uy)
+            && !c.h.can_stand_on(u.obj, ux, ty)
         {
             free = false;
         }
         if free {
-            let mut time = rd!(u, mCollisionResolutionCount);
-            if (tx != tile_x(u) || ty != tile_y(u)) && time == 0.0 && rd!(u, mF24C) != 0.0 {
-                time = c.t.tick_time + rd!(u, mF24C);
+            let mut time = rd!(c, u, mCollisionResolutionCount);
+            if (tx != tile_x(c, u) || ty != tile_y(c, u)) && time == 0.0 && rd!(c, u, mF24C) != 0.0 {
+                time = c.t.tick_time + rd!(c, u, mF24C);
             }
             c.h.set_location_xy(u.obj, p.x, p.y);
-            wr!(u, mCollisionResolutionCount, time);
-            let action = rd!(u, mCurrentPhysicsAction);
-            if action == 5 && rd!(u, mCollisionRadius) >= MINIMUM_SPEED {
+            wr!(c, u, mCollisionResolutionCount, time);
+            let action = rd!(c, u, mCurrentPhysicsAction);
+            if action == 5 && rd!(c, u, mCollisionRadius) >= MINIMUM_SPEED {
                 c.set_angular(u, 0.0, 0.0, 0.0);
             }
-            let action = rd!(u, mCurrentPhysicsAction);
+            let action = rd!(c, u, mCurrentPhysicsAction);
             if action != 5 && action != 0 {
                 if p.past_move != 0 {
-                    let animation = rd!(u, mAnimation);
+                    let animation = rd!(c, u, mAnimation);
                     if c.h.command_type(u.obj) == ACTION_IDLE && (animation == 0 || animation == 7 || animation == 8) {
                         c.h.set_animation(u.obj, 0xd, -1, true);
-                        if rb!(u, mIsAnimationPaused) {
-                            wr!(u, mIsAnimationPaused, false);
+                        if rb!(c, u, mIsAnimationPaused) {
+                            wr!(c, u, mIsAnimationPaused, false);
                         }
                         let frame = c.h.frame_time(u.obj, 13);
-                        if rd!(u, mAnimationTime) as u32 != frame {
-                            wr!(u, mAnimationTime, frame as u32);
+                        if rd!(c, u, mAnimationTime) as u32 != frame {
+                            wr!(c, u, mAnimationTime, frame as u32);
                         }
-                    } else if rd!(u, mAnimation) == 0xd && rb!(u, mIsAnimationPaused) {
-                        wr!(u, mIsAnimationPaused, false);
+                    } else if rd!(c, u, mAnimation) == 0xd && rb!(c, u, mIsAnimationPaused) {
+                        wr!(c, u, mIsAnimationPaused, false);
                     }
                 } else {
                     stopped = true;
                 }
             }
-            wr!(u, mCollisionResolutionCount, c.t.tick_time + rd!(u, mCollisionResolutionCount));
+            wr!(c, u, mCollisionResolutionCount, c.t.tick_time + rd!(c, u, mCollisionResolutionCount));
             if on_ground && !c.h.is_swimming(u.obj) {
                 let location = c.h.location(u.obj);
                 c.h.place_on_ground(u.obj, position(&location));
@@ -1146,46 +1149,48 @@ pub(crate) fn move_by_push(c: &mut Ctx, u: EeUnitsPmUnit, on_ground: bool) {
     } else {
         stopped = true;
     }
-    if stopped && c.h.command_type(u.obj) == ACTION_IDLE && rd!(u, mAnimation) == 0xd {
+    if stopped && c.h.command_type(u.obj) == ACTION_IDLE && rd!(c, u, mAnimation) == 0xd {
         c.h.set_animation(u.obj, 7, -1, true);
     }
-    if rd!(u, mPushVelocityX) != 0.0 {
-        wr!(u, mPushVelocityX, 0.0);
+    if rd!(c, u, mPushVelocityX) != 0.0 {
+        wr!(c, u, mPushVelocityX, 0.0);
     }
-    if rd!(u, mPushVelocityY) != 0.0 {
-        wr!(u, mPushVelocityY, 0.0);
+    if rd!(c, u, mPushVelocityY) != 0.0 {
+        wr!(c, u, mPushVelocityY, 0.0);
     }
 }
 
 /// `EEPhysicsModel::AfterStep`: the roll levelled (motion.rs over the store), then the collisions resolved
 /// (`Collide`, `Move`) unless the unit rests with no push; a resting or non-collidable unit's collision time cleared.
 pub(crate) fn after_step_base(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit) {
-    let before = rd!(u, mRoll);
+    let before = rd!(c, u, mRoll);
     if before != 0.0 {
-        let id = unit_id(u);
+        let id = unit_id(c, u);
         let step = c.t.tick_seconds;
         let roll = crate::units::store::with_store(|s| {
             crate::units::step::with_reads(|reads| crate::units::motion::step_roll(s, reads, id, u.obj, before, step))
         });
-        wr!(u, mRoll, roll);
+        wr!(c, u, mRoll, roll);
         if c.h.noting() {
-            c.note(NOTE_ROLL, u, &[bits(before), bits(step), bits(rd!(u, mRoll))]);
+            let after = rd!(c, u, mRoll);
+            c.note(NOTE_ROLL, u, &[bits(before), bits(step), bits(after)]);
         }
     }
-    let collidable = rd!(u, mIsCollidable) != 0;
-    if (!collidable || !(c.h.contact_count(u.obj) > 0)) && rd!(u, mCollisionResolutionCount) == 0.0 {
+    let collidable = rd!(c, u, mIsCollidable) != 0;
+    if (!collidable || !(c.h.contact_count(u.obj) > 0)) && rd!(c, u, mCollisionResolutionCount) == 0.0 {
         return;
     }
     if collidable {
         let class = c.h.class(u.obj);
-        if rd!(u, mVelocity) == 0.0
+        if rd!(c, u, mVelocity) == 0.0
             && c.h.angular_velocity(u.obj).yaw == 0.0
             && (class.max_velocity <= 0.0
-                || (um_abs(rd!(u, mPushVelocityX)) < TURN_EPSILON && um_abs(rd!(u, mPushVelocityY)) < TURN_EPSILON))
+                || (um_abs(rd!(c, u, mPushVelocityX)) < TURN_EPSILON
+                    && um_abs(rd!(c, u, mPushVelocityY)) < TURN_EPSILON))
             && !(class.is_melee != 0 && c.h.goal_kind(u.obj) == GOAL_ATTACK_UNIT)
         {
-            wr!(u, mCollisionResolutionCount, 0.0);
-            if c.h.command_type(u.obj) == ACTION_IDLE && rd!(u, mAnimation) == 0xd {
+            wr!(c, u, mCollisionResolutionCount, 0.0);
+            if c.h.command_type(u.obj) == ACTION_IDLE && rd!(c, u, mAnimation) == 0xd {
                 c.h.set_animation(u.obj, 7, -1, true);
             }
         } else {
@@ -1193,24 +1198,24 @@ pub(crate) fn after_step_base(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit) {
             move_unit(c, k, u);
         }
     } else {
-        wr!(u, mCollisionResolutionCount, 0.0);
+        wr!(c, u, mCollisionResolutionCount, 0.0);
     }
 }
 
 /// `EEPhysicsModel::Collide`: the unit pushed against each unit it touches (`PushMoving` for two large mobile units,
 /// else `Push`) until one is handled; closed gates and citizens working elsewhere skipped.
 pub(crate) fn collide_base(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit) {
-    let speed = rd!(u, mCollisionRadius);
+    let speed = rd!(c, u, mCollisionRadius);
     let mut node = c.h.contact_first(u.obj);
     while node != 0 {
         let other = c.h.contact_unit(node);
         let o = c.h.view(other);
         // each contact is judged on its own
         let mut collides = true;
-        if rb!(o, mIsCitizen) {
+        if rb!(c, o, mIsCitizen) {
             let kind = c.h.goal_kind(other);
             if kind == GOAL_GATHER || kind == GOAL_BUILD_REPAIR {
-                if !rb!(u, mIsCitizen) {
+                if !rb!(c, u, mIsCitizen) {
                     collides = false;
                 } else {
                     let own = c.h.goal_kind(u.obj);
@@ -1233,7 +1238,7 @@ pub(crate) fn collide_base(c: &mut Ctx, k: Kind, u: EeUnitsPmUnit) {
             _ => {}
         }
         if collides {
-            if speed >= MINIMUM_SPEED && rd!(o, mCollisionRadius) >= MINIMUM_SPEED && c.h.max_velocity(other) > 0.0 {
+            if speed >= MINIMUM_SPEED && rd!(c, o, mCollisionRadius) >= MINIMUM_SPEED && c.h.max_velocity(other) > 0.0 {
                 if push_moving(c, k, u, o) {
                     return;
                 }
@@ -1261,8 +1266,8 @@ pub(crate) fn intersect_2d(a: &Ge3DLine, b: &Ge3DLine, t: &mut f32, ot: &mut f32
 /// stopped, slowed or backed off (a stuck one sent idle); true when it gave up its goals.
 pub(crate) fn push_moving_base(c: &mut Ctx, u: EeUnitsPmUnit, o: EeUnitsPmUnit) -> bool {
     let mut result = false;
-    let speed = rd!(u, mCollisionRadius);
-    let other_speed = rd!(o, mCollisionRadius);
+    let speed = rd!(c, u, mCollisionRadius);
+    let other_speed = rd!(c, o, mCollisionRadius);
     let mut slow = 0.75f32;
     let mut t = 0.0f32;
     let mut ot = 0.0f32;
@@ -1299,7 +1304,7 @@ pub(crate) fn push_moving_base(c: &mut Ctx, u: EeUnitsPmUnit, o: EeUnitsPmUnit) 
     let (mut cross_t, mut cross_ot) = (0.0f32, 0.0f32);
     let near = if intersect_2d(&line, &cross_line, &mut cross_t, &mut cross_ot)
         && um_abs(cross_ot) * other_speed <= 0.5
-        && ((cross_t > 0.0 && cross_t <= (other_speed + speed) * 0.5) || rd!(u, mVelocity) == 0.0)
+        && ((cross_t > 0.0 && cross_t <= (other_speed + speed) * 0.5) || rd!(c, u, mVelocity) == 0.0)
         && angle <= FIVE_DEGREES
     {
         t = if cross_t > 0.0 { 0.5 } else { -0.5 };
@@ -1325,33 +1330,34 @@ pub(crate) fn push_moving_base(c: &mut Ctx, u: EeUnitsPmUnit, o: EeUnitsPmUnit) 
     }
     if near || (crossing && t < 0.75 && ot < 0.75) {
         if other_speed <= speed && !near && c.h.max_velocity(o.obj) > 0.0 {
-            if rd!(u, mVelocity) > 0.0 && rd!(o, mVelocity) > 0.0 && other_speed == speed {
+            if rd!(c, u, mVelocity) > 0.0 && rd!(c, o, mVelocity) > 0.0 && other_speed == speed {
                 if c.h.waypoint_count(o.obj) > 0 {
                     c.h.path_length(o.obj, &mut other_left);
                 }
                 if c.h.waypoint_count(u.obj) > 0 {
                     c.h.path_length(u.obj, &mut left);
                 }
-                if left > other_left || (other_left == left && unit_id(o) < unit_id(u)) {
-                    set_velocity(u, rd!(u, mVelocity) * 0.25);
-                    wr!(u, mCollisionResolutionCount, 0.0);
+                if left > other_left || (other_left == left && unit_id(c, o) < unit_id(c, u)) {
+                    let v = rd!(c, u, mVelocity) * 0.25;
+                    set_velocity(c, u, v);
+                    wr!(c, u, mCollisionResolutionCount, 0.0);
                 }
             }
             let dx = other_line.direction.x;
             let dx = c.h.max_velocity(o.obj) * (1.25 - t) * dx * other_sign;
             let dir_y = other_line.direction.y;
             let dy = c.h.max_velocity(o.obj) * (1.25 - t) * dir_y * other_sign;
-            wr!(o, mPushVelocityX, rd!(o, mPushVelocityX) + dx);
-            wr!(o, mPushVelocityY, rd!(o, mPushVelocityY) + dy);
+            wr!(c, o, mPushVelocityX, rd!(c, o, mPushVelocityX) + dx);
+            wr!(c, o, mPushVelocityY, rd!(c, o, mPushVelocityY) + dy);
         } else {
-            if rd!(u, mVelocity) > 0.0 && near {
-                if rd!(u, mCollisionState) == 2 {
+            if rd!(c, u, mVelocity) > 0.0 && near {
+                if rd!(c, u, mCollisionState) == 2 {
                     give_up(c, u);
                     result = true;
-                } else if rd!(u, mCollisionState) == 0 && rd!(o, mVelocity) == 0.0 {
+                } else if rd!(c, u, mCollisionState) == 0 && rd!(c, o, mVelocity) == 0.0 {
                     c.h.set_blocking_unit(u.obj, o.obj);
                 } else {
-                    let v = rd!(u, mVelocity);
+                    let v = rd!(c, u, mVelocity);
                     slow = (if v < t { t } else { v }) - 0.5;
                 }
             }
@@ -1360,17 +1366,18 @@ pub(crate) fn push_moving_base(c: &mut Ctx, u: EeUnitsPmUnit, o: EeUnitsPmUnit) 
             let dx = c.h.max_velocity(u.obj) * (speed_next - t) * dx * sign;
             let dir_y = line.direction.y;
             let dy = c.h.max_velocity(u.obj) * (speed_next - t) * dir_y * sign;
-            wr!(u, mPushVelocityX, rd!(u, mPushVelocityX) + dx);
-            wr!(u, mPushVelocityY, rd!(u, mPushVelocityY) + dy);
+            wr!(c, u, mPushVelocityX, rd!(c, u, mPushVelocityX) + dx);
+            wr!(c, u, mPushVelocityY, rd!(c, u, mPushVelocityY) + dy);
             if slow > 0.0 {
-                set_velocity(u, rd!(u, mVelocity) * 0.5);
+                let v = rd!(c, u, mVelocity) * 0.5;
+                set_velocity(c, u, v);
             } else {
-                set_velocity(u, 0.0);
-                wr!(u, mCollisionResolutionCount, rd!(u, mCollisionResolutionCount) + c.t.tick_time);
+                set_velocity(c, u, 0.0);
+                wr!(c, u, mCollisionResolutionCount, rd!(c, u, mCollisionResolutionCount) + c.t.tick_time);
             }
-            if um_abs(rd!(o, mPushVelocityX)) < TURN_EPSILON && um_abs(rd!(o, mPushVelocityY)) < TURN_EPSILON {
-                wr!(o, mPushVelocityX, TURN_EPSILON);
-                wr!(o, mPushVelocityY, TURN_EPSILON);
+            if um_abs(rd!(c, o, mPushVelocityX)) < TURN_EPSILON && um_abs(rd!(c, o, mPushVelocityY)) < TURN_EPSILON {
+                wr!(c, o, mPushVelocityX, TURN_EPSILON);
+                wr!(c, o, mPushVelocityY, TURN_EPSILON);
             }
         }
     }
@@ -1381,14 +1388,14 @@ pub(crate) fn push_moving_base(c: &mut Ctx, u: EeUnitsPmUnit, o: EeUnitsPmUnit) 
 /// cleared, then idle (or, a wood gatherer, looking for new wood) and `ActionChanged`.
 pub(crate) fn give_up(c: &mut Ctx, u: EeUnitsPmUnit) {
     c.h.set_blocking_unit(u.obj, 0);
-    wr!(u, mCollisionResolutionCount, 0.0);
-    set_velocity(u, 0.0);
-    if rd!(u, mCurrentPhysicsAction) != 6 {
-        wr!(u, mCurrentPhysicsAction, 6);
+    wr!(c, u, mCollisionResolutionCount, 0.0);
+    set_velocity(c, u, 0.0);
+    if rd!(c, u, mCurrentPhysicsAction) != 6 {
+        wr!(c, u, mCurrentPhysicsAction, 6);
     }
     c.h.clear_goal_queue(u.obj);
-    if rd!(u, mCollisionState) != 0 {
-        wr!(u, mCollisionState, 0);
+    if rd!(c, u, mCollisionState) != 0 {
+        wr!(c, u, mCollisionState, 0);
     }
     let mut wood = false;
     if c.h.goal_kind(u.obj) == GOAL_GATHER {
@@ -1402,8 +1409,8 @@ pub(crate) fn give_up(c: &mut Ctx, u: EeUnitsPmUnit) {
 /// `EEPhysicsModel::Push`: the other unit pushed off an overlapping one; the unit stopped at its last waypoint under
 /// the other; a large enemy tramples a small one (world flag 2). Always false.
 pub(crate) fn push(c: &mut Ctx, u: EeUnitsPmUnit, o: EeUnitsPmUnit) -> bool {
-    let radius = rd!(u, mCollisionRadius);
-    let other_radius = rd!(o, mCollisionRadius);
+    let radius = rd!(c, u, mCollisionRadius);
+    let other_radius = rd!(c, o, mCollisionRadius);
     let location = c.h.location(u.obj);
     let other_location = c.h.location(o.obj);
     let dx = location.x() - other_location.x();
@@ -1431,9 +1438,9 @@ pub(crate) fn push(c: &mut Ctx, u: EeUnitsPmUnit, o: EeUnitsPmUnit) -> bool {
         let next_2d = Ge2DPoint { x: next.x, y: next.y };
         let half = other_radius * 0.5;
         if next_2d.distance_to_squared(other_2d) < half * half {
-            set_velocity(u, 0.0);
-            if rd!(u, mCollisionState) != 8 {
-                wr!(u, mCollisionState, 8);
+            set_velocity(c, u, 0.0);
+            if rd!(c, u, mCollisionState) != 8 {
+                wr!(c, u, mCollisionState, 8);
             }
         }
     }
@@ -1441,8 +1448,8 @@ pub(crate) fn push(c: &mut Ctx, u: EeUnitsPmUnit, o: EeUnitsPmUnit) -> bool {
         if other_radius == radius
             && c.h.class(u.obj).is_melee != 0
             && c.h.friendly(u.obj, o.obj)
-            && rd!(u, mVelocity) > 0.0
-            && rd!(o, mReloadTimer) != 0
+            && rd!(c, u, mVelocity) > 0.0
+            && rd!(c, o, mReloadTimer) != 0
             && c.h.goal_kind(o.obj) == GOAL_ATTACK_UNIT
             && c.h.goal_kind(u.obj) == GOAL_ATTACK_UNIT
         {
@@ -1456,19 +1463,19 @@ pub(crate) fn push(c: &mut Ctx, u: EeUnitsPmUnit, o: EeUnitsPmUnit) -> bool {
                 to_other.normalize();
                 let mut ahead = forward(&location);
                 ahead.normalize();
-                let speed = rd!(u, mVelocity);
+                let speed = rd!(c, u, mVelocity);
                 ahead.x = speed * ahead.x;
                 ahead.y = speed * ahead.y;
                 ahead.z = speed * ahead.z;
                 let dot = to_other.x * ahead.x + to_other.z * ahead.z + to_other.y * ahead.y;
                 if dot > 0.0 {
                     let turn = rotation(um_arctan2(location.m[1][0], location.m[0][0]), 0.0, 0.0);
-                    let velocity = turn.apply_vector(GeVector { x: 0.0, y: rd!(u, mVelocity), z: 0.0 });
-                    wr!(u, mPushVelocityX, rd!(u, mPushVelocityX) - velocity.x);
-                    wr!(u, mPushVelocityY, rd!(u, mPushVelocityY) - velocity.y);
+                    let velocity = turn.apply_vector(GeVector { x: 0.0, y: rd!(c, u, mVelocity), z: 0.0 });
+                    wr!(c, u, mPushVelocityX, rd!(c, u, mPushVelocityX) - velocity.x);
+                    wr!(c, u, mPushVelocityY, rd!(c, u, mPushVelocityY) - velocity.y);
                     let scale = dot / (to_other.x * to_other.x + to_other.z * to_other.z + to_other.y * to_other.y);
-                    wr!(u, mPushVelocityX, rd!(u, mPushVelocityX) - to_other.x * scale);
-                    wr!(u, mPushVelocityY, rd!(u, mPushVelocityY) - to_other.y * scale);
+                    wr!(c, u, mPushVelocityX, rd!(c, u, mPushVelocityX) - to_other.x * scale);
+                    wr!(c, u, mPushVelocityY, rd!(c, u, mPushVelocityY) - to_other.y * scale);
                 }
             }
         }
@@ -1478,19 +1485,19 @@ pub(crate) fn push(c: &mut Ctx, u: EeUnitsPmUnit, o: EeUnitsPmUnit) -> bool {
             other_move_x = move_x * 0.25;
             other_move_y = move_y * 0.25;
         }
-        wr!(o, mPushVelocityX, rd!(o, mPushVelocityX) + other_move_x);
-        wr!(o, mPushVelocityY, rd!(o, mPushVelocityY) + other_move_y);
-    } else if um_abs(rd!(o, mPushVelocityX)) < TURN_EPSILON && um_abs(rd!(o, mPushVelocityY)) < TURN_EPSILON {
-        wr!(o, mPushVelocityX, TURN_EPSILON);
-        wr!(o, mPushVelocityY, TURN_EPSILON);
+        wr!(c, o, mPushVelocityX, rd!(c, o, mPushVelocityX) + other_move_x);
+        wr!(c, o, mPushVelocityY, rd!(c, o, mPushVelocityY) + other_move_y);
+    } else if um_abs(rd!(c, o, mPushVelocityX)) < TURN_EPSILON && um_abs(rd!(c, o, mPushVelocityY)) < TURN_EPSILON {
+        wr!(c, o, mPushVelocityX, TURN_EPSILON);
+        wr!(c, o, mPushVelocityY, TURN_EPSILON);
     }
-    if rd!(o, mVelocity) == 0.0 && (other_radius > radius || c.h.max_velocity(o.obj) == 0.0) {
-        wr!(u, mPushVelocityX, rd!(u, mPushVelocityX) - (move_x + move_x));
-        wr!(u, mPushVelocityY, rd!(u, mPushVelocityY) - (move_y + move_y));
+    if rd!(c, o, mVelocity) == 0.0 && (other_radius > radius || c.h.max_velocity(o.obj) == 0.0) {
+        wr!(c, u, mPushVelocityX, rd!(c, u, mPushVelocityX) - (move_x + move_x));
+        wr!(c, u, mPushVelocityY, rd!(c, u, mPushVelocityY) - (move_y + move_y));
     }
     if (c.t.detection_flags & 2) == 0
-        || !(rd!(u, mVelocity) > 0.0)
-        || rd!(o, mVelocity) != 0.0
+        || !(rd!(c, u, mVelocity) > 0.0)
+        || rd!(c, o, mVelocity) != 0.0
         || c.h.class(o.obj).tile_size != 1
         || !(other_radius < radius)
         || !(distance_squared > c.t.trample_min)
@@ -1573,18 +1580,16 @@ fn with_game_host<R>(f: impl FnOnce(&mut dyn PmHost) -> R) -> R {
 }
 
 /// `EEPhysicsModel::Step(unit)` of the kind's model, then (TEST ONLY) its PMST note while the capture runs.
-///
-/// # Safety
-/// `obj` is a live complex unit; the call runs on the physics thread under the world lock.
 #[cfg(not(test))]
 pub fn ee_units_pm_step(kind: i32, obj: *mut std::ffi::c_void) {
     let obj = obj as u64;
     let Some(k) = Kind::from_index(kind) else { return };
     let action = with_game_host(|h| {
         let unit = h.view(obj);
-        let action = rd!(unit, mCurrentPhysicsAction);
         let t = h.tick();
-        step(&mut Ctx { h, t }, k, unit);
+        let mut ctx = Ctx { h, t };
+        let action = rd!(&mut ctx, unit, mCurrentPhysicsAction);
+        step(&mut ctx, k, unit);
         action
     });
     if crate::app::capture_record::active() {
@@ -1593,9 +1598,6 @@ pub fn ee_units_pm_step(kind: i32, obj: *mut std::ffi::c_void) {
 }
 
 /// The kind's `Step0(unit)` alone (EE-SIM's missile sweep).
-///
-/// # Safety
-/// As [`ee_units_pm_step`].
 #[cfg(not(test))]
 pub fn ee_units_pm_step0(kind: i32, obj: *mut std::ffi::c_void) {
     let Some(k) = Kind::from_index(kind) else { return };
@@ -1627,14 +1629,23 @@ pub fn ee_units_pm_model(kind: i32) -> *mut std::ffi::c_void {
     MODELS.get(kind as usize).map_or(std::ptr::null_mut(), |m| m as *const i32 as *mut std::ffi::c_void)
 }
 
+/// Resolves a physics model singleton address (`ee_units_pm_model`) back to its kind index without dereferencing.
+pub fn model_kind_of_raw(raw: usize) -> Option<i32> {
+    let base = MODELS.as_ptr() as usize;
+    let offset = raw.checked_sub(base)?;
+    let stride = std::mem::size_of::<i32>();
+    if offset % stride != 0 {
+        return None;
+    }
+    MODELS.get(offset / stride).copied()
+}
+
 /// `class->mPhysicsModel->Step(unit)`: the step of the class's model (its kind, the singleton's member).
-///
-/// # Safety
-/// `class` is a live unit class with a model, `unit` a live complex unit; as [`ee_units_pm_step`].
 #[cfg(not(test))]
-pub unsafe fn step_of_class(class: u64, unit: u64) {
+pub fn step_of_class(class: u64, unit: u64) {
     let model = crate::units::rec::with_class_ref(class, |c| c.links.mPhysicsModel.raw()).unwrap_or(0);
-    // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
-    let kind = *unsafe { crate::world::view::Record::<i32>::at_offset(model, 0) }.get();
+    let Some(kind) = model_kind_of_raw(model) else {
+        return;
+    };
     ee_units_pm_step(kind, unit as usize as *mut std::ffi::c_void)
 }

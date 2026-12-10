@@ -244,9 +244,8 @@ fn first_generator(o: P) {
     let map_type = o + gobj::OPT_MAP_TYPE;
     if ee_sim::rmap::object::ee_rmap_generator_count() >= 1 {
         // `EERMGetGeneratorName(0)`: a string of the name, assigned
-        // SAFETY: the list's C string, copied at once
-        let name = super::cstr_bytes(ee_sim::rmap::object::ee_rmap_generator_text(0, false));
-        wstr::assign_from(map_type, WStr::from_text(name).0);
+        let name = ee_sim::rmap::object::generator_text(0, false);
+        wstr::assign_from(map_type, WStr::from_text(name.as_bytes()).0);
     } else {
         set_text(map_type, true, b"");
     }

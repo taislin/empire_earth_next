@@ -302,3 +302,25 @@ pub fn ee_screens_cbl_draw_text(list: *mut c_void) -> i32 {
 pub fn ee_screens_cbl_tabbed_to(list: *mut c_void) {
     civ_list::tabbed_to(&mut Host, list as usize)
 }
+
+#[cfg(test)]
+mod civ_file_reply_tests {
+    use super::*;
+    use ee_sim::tech::civ_file::CivFileHost as _;
+
+    /// The file's state as the application reads it (EE_TECH_CIVF_OP_STATE): the context's name (its bytes and
+    /// characters) and its upgrades, owned in the reply.
+    #[test]
+    fn the_state_hands_the_contexts_name_and_upgrades() {
+        let mut host = CivFileHost(crate::screens::civ_file_calls::CivFileContext {
+            unused: 0,
+            player: 0,
+            name: ee_base::ustring::EeUWideStringObj::from_bytes(b"Rome"),
+            upgrades: vec![0x20003, 0x30001],
+            file: b"Rome.civ".to_vec(),
+        });
+        let r = host.call(ee_sim::tech::civ_file::EE_TECH_CIVF_OP_STATE, 0);
+        assert_eq!((r.text.as_slice(), r.characters), (&b"Rome"[..], 4));
+        assert_eq!(r.upgrades, [0x20003, 0x30001]);
+    }
+}

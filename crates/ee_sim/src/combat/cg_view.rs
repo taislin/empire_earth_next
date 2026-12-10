@@ -86,8 +86,7 @@ pub(crate) fn cg_plain(op: i32, unit: u64, a: u64, b: i64, c: i64, f: &mut [f32;
             }
             EE_UNITS_CG_SOUND_FRAME => {
                 let model = crate::units::host_fwd::unit_model(unit);
-                // SAFETY: a live graphic object handle (host contract, unverified: census-laundering.md)
-                unsafe { crate::units::rec::with_graphic(model, |g| g.mSound1Frames[b as usize] as i32 as i64) }
+                crate::units::rec::with_graphic_fields(model, |g| g.mSound1Frames[b as usize] as i32 as i64)
                     .unwrap_or(0)
             }
             EE_UNITS_CG_FACES_POINT => {
@@ -197,17 +196,7 @@ pub(crate) fn cg_location(unit: u64) -> [[f32; 4]; 4] {
 
 /// `unit->SetTransformation(*m, true)` (its x and y are its last column).
 pub(crate) fn cg_set_transformation(unit: u64, m: &ee_base::math::types::GeTransformation) {
-    let w = crate::units::u12a_small::EE_UNITS_CU_T_DO_SET_TRANSFORMATION;
-    crate::units::u12a_small::game::ee_units_cu_tiny(
-        w,
-        p(unit),
-        core::ptr::from_ref(m).cast(),
-        1,
-        0,
-        m.m[0][3],
-        m.m[1][3],
-        0.0,
-    );
+    crate::units::u12a_small::game::set_transformation_of(unit, &m.m, true);
 }
 
 /// `EEQueryRead`'s plain reads of `object`.
@@ -510,9 +499,8 @@ pub(crate) fn query_plain_handle(code: i32, object: u64) -> Option<u64> {
             // the unit's `mTileNode->mPrev` (a unit or the chain's head) and `->mNext`; its active (attack) goal's
             // target (units round 14)
             EE_COMBAT_H_TILE_PREV | EE_COMBAT_H_TILE_NEXT => {
-                let node = read_unit(object, |u| crate::ids::TileNodeHandle::opt_raw(u.rts.mTileNode))?;
-                // SAFETY: a live tile node (host contract, unverified: census-laundering.md)
-                let (next, prev) = unsafe { crate::units::rec::tile_node_links(node as u64) };
+                let (next, prev) =
+                    read_unit(object, |u| u.tile_node.map_or((0, 0), |l| (l.next as u64, l.prev as u64)))?;
                 if code == EE_COMBAT_H_TILE_NEXT {
                     next
                 } else {

@@ -228,8 +228,8 @@ fn replace_piece<H: UcHost + ?Sized>(
 ) -> u64 {
     let piece = s.abc(EE_UNITS_UCB_REPLACE_UNIT, old, player, class as i64) as u64;
     let mut t = GeTransformation::IDENTITY;
-    s.ab(EE_UNITS_UCB_LOCATION_MATRIX_OF, piece, addr(&mut t.m) as i64);
-    let action = s.abc(EE_UNITS_UCB_TURN_GATE_PART, addr(&mut t.m), direction, index);
+    s.location_matrix(EE_UNITS_UCB_LOCATION_MATRIX_OF, piece, &mut t.m);
+    let action = s.h.uc_typed(UcTypedOp::TurnGatePart { class: s.class, unit: s.unit, m: &mut t.m, direction, index });
     s.ab(EE_UNITS_UCB_SET_TRANSFORMATION_OF, piece, addr(&mut t.m) as i64);
     s.ab(EE_UNITS_UCB_SET_ANIMATION_OF, piece, action);
     s.ab(EE_UNITS_UCB_SET_GATE_DIRECTION_OF, piece, direction);
@@ -608,6 +608,9 @@ pub mod game {
             }
             // SAFETY: the body runs inside the C++ function that handed over its live objects
             uc_host(op, [class, unit, a], [b, c], f)
+        }
+        fn uc_typed(&mut self, op: UcTypedOp<'_>) -> i64 {
+            crate::units::uc_scratch_view::run_typed(op)
         }
     }
 

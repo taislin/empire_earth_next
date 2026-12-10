@@ -440,3 +440,16 @@ fn a_surrounding_herd_attacks_when_its_follow_time_is_up() {
     assert_eq!(f.mState, 3);
     free(&f);
 }
+
+/// As the town's: a herd body's changed members are written back, a nested write to another member kept.
+#[test]
+fn a_herd_bodys_changes_merge_over_a_nested_write() {
+    let before = EeHerdFields { mState: 2, ..Default::default() };
+    let mut after = before.clone();
+    after.mState = 7;
+    after.mLists.units.push(42);
+    let mut stored = before.clone();
+    stored.mIsActive = !before.mIsActive;
+    stored.merge_changed(&before, after);
+    assert_eq!((stored.mState, stored.mIsActive, stored.mLists.units.as_slice()), (7, !before.mIsActive, &[42][..]));
+}

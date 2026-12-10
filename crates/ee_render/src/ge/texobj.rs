@@ -25,9 +25,10 @@ use std::collections::BTreeMap;
 use std::ffi::{c_char, c_void};
 
 use crate::ge::cppobj;
-use crate::ge::managers::{self, with_pack, NOT_FOUND, OK};
+use crate::ge::managers::{self, NOT_FOUND, OK};
 use crate::ge::manobj::{c_bytes, c_string, dump_line, next_after, EeGeManHostFn, EeGeManOp};
 use crate::ge::texobj_tex::{self as tex, EeGeTexStageField, EeGeTexVal, EeGeTexture};
+use crate::renderer::texture_files::{texture_stem, with_pack};
 
 /// The original's buffer for a made texture's name (`char theName[64]`).
 const MADE_NAME_CAPACITY: usize = 64;
@@ -525,7 +526,7 @@ pub unsafe fn ee_ge_texman_load(
     let t = &*description;
     mgr.op(EeGeManOp::LockEnter, mgr.lock, 0, 0, 0);
     let name = c_bytes(name);
-    let stem = name[..managers::texture_stem(name)].to_vec();
+    let stem = name[..texture_stem(name)].to_vec();
     let mut tex = mgr.textures.get(&stem).copied().unwrap_or(0);
     if tex == 0 {
         let mut file: usize = 0;

@@ -16,9 +16,7 @@ mod stubs {
     use core::ffi::{c_char, c_void};
 
     use super::super::P;
-    use ee_base::math::types::{Ge3DPoint, GeColor, GeRectangle, GeTransformation, GeVector};
-    use ee_render::ge::smallobj::EeGeMatField;
-    use ee_render::gfx::mesh::{EeGfxMeshTriangle, EeGfxMeshVertex};
+    use ee_base::math::types::{Ge3DPoint, GeColor, GeRectangle, GeVector};
     use ee_render::gfx::scene::EeGfxSceneFade;
 
     pub(crate) fn light_set_attenuation(_: u8, _: f32) {}
@@ -42,7 +40,6 @@ mod stubs {
     pub(crate) fn draw_screen_line(_: f32, _: f32, _: f32, _: f32, _: f32, _: f32) -> i32 {
         0
     }
-    pub(crate) fn mat_set(_: P, _: EeGeMatField, _: u32) {}
     pub(crate) fn window_size(_: bool) -> u32 {
         0
     }
@@ -73,7 +70,6 @@ mod stubs {
     pub(crate) fn surface_load_png(_: P, _: P) -> i32 {
         0
     }
-    pub(crate) fn store_mesh(_: P, _: &[EeGfxMeshVertex], _: &[EeGfxMeshTriangle]) {}
     pub(crate) fn area_effect(_: P, _: i32, _: u32, _: f32, _: f32) -> bool {
         false
     }
@@ -83,16 +79,6 @@ mod stubs {
     pub(crate) fn gobj_frame_count(_: P, _: usize) -> u32 {
         0
     }
-    pub(crate) fn load_texture(_: *const c_char, _: *const c_void) -> P {
-        0
-    }
-    pub(crate) fn create_model(_: u32, _: u32, _: u32, _: *const c_char, _: u32, _: Option<P>) -> P {
-        0
-    }
-    pub(crate) fn volcano_model_prepare(_: P, _: &GeTransformation) -> Ge3DPoint {
-        Ge3DPoint::default()
-    }
-    pub(crate) fn model_set_texture(_: P, _: P) {}
     pub(crate) fn weapon_point(_: P, _: i32, _: P, _: P, _: bool) -> Ge3DPoint {
         Ge3DPoint::default()
     }
@@ -141,20 +127,11 @@ mod imp {
     use ee_render::ge::light::{
         ee_ge_light_set_color, ee_ge_light_set_direction, ee_ge_light_set_intensity, EeGeLight,
     };
-    use ee_render::ge::manobj::{ee_ge_modman_create, ee_ge_modman_create_sub};
-    use ee_render::ge::modobj::{
-        ee_ge_mod_compute_bounding_volumes, ee_ge_mod_get, ee_ge_mod_ptr, EeGeModPtr, EeGeModVal, EeGeModel,
-    };
+    use ee_render::ge::modobj::{ee_ge_mod_get, ee_ge_mod_ptr, EeGeModPtr, EeGeModVal, EeGeModel};
     use ee_render::ge::prim::{ee_ge_prim_destroy, ee_ge_prim_set_opacities, ee_ge_prim_set_xy, EeGePrimKind};
-    use ee_render::ge::smallobj::{ee_ge_mat_set, ee_ge_mat_set_texture, ee_ge_win_size, EeGeMat, EeGeMatField};
-    use ee_render::ge::texobj::ee_ge_texman_load;
-    use ee_render::geval::vertarr::{ee_ge_pa_set_index, ee_ge_va_set, EeGePolygonArray, EeGeVaField, EeGeVertexArray};
+    use ee_render::ge::smallobj::ee_ge_win_size;
     use ee_render::geval::viewport_ffi::ee_ge_viewport_set_orthographic_rectangle;
     use ee_render::gfx::effect_reads::Gobj;
-    use ee_render::gfx::mesh::{
-        EeGfxMeshTriangle, EeGfxMeshVertex, EE_GFX_MESH_COLOR, EE_GFX_MESH_COORD, EE_GFX_MESH_NORMAL,
-        EE_GFX_MESH_OPACITY, EE_GFX_MESH_POINT,
-    };
     use ee_render::gfx::scene::EeGfxSceneFade;
     use ee_render::gfx::tags::EeGfxTagList;
     use ee_sim::combat::captured::effect_weapon_point;
@@ -267,53 +244,8 @@ mod imp {
         rec::with_unit(cx, |u| u.physical_model.scale)
     }
 
-    fn array<T>(a: usize) -> *mut T {
-        rec::at_head_mut::<cppobj::CppArray>(a, 0).rust.cast()
-    }
-
-    fn model_arrays(m: P) -> (*mut EeGeVertexArray, *mut EeGePolygonArray) {
-        let va_ptr = *rec::at_head_mut::<usize>(super::super::mod_ptr(m, EeGeModPtr::VertexArrays) as usize, 0);
-        let pa_ptr = *rec::at_head_mut::<usize>(super::super::mod_ptr(m, EeGeModPtr::PolygonArrays) as usize, 0);
-        (array(va_ptr), array(pa_ptr))
-    }
-
-    pub(crate) fn store_mesh(m: P, vertices: &[EeGfxMeshVertex], triangles: &[EeGfxMeshTriangle]) {
-        let (va, pa) = model_arrays(m);
-        let (va, pa) =
-            (rec::at_head_mut::<EeGeVertexArray>(va as usize, 0), rec::at_head_mut::<EeGePolygonArray>(pa as usize, 0));
-        for (i, v) in vertices.iter().enumerate() {
-            let i = i as u32;
-            if v.set & EE_GFX_MESH_POINT != 0 {
-                ee_ge_va_set(va, EeGeVaField::Point, i, &[v.point.x, v.point.y, v.point.z]);
-            }
-            if v.set & EE_GFX_MESH_NORMAL != 0 {
-                ee_ge_va_set(va, EeGeVaField::Normal, i, &[v.normal.x, v.normal.y, v.normal.z]);
-            }
-            if v.set & EE_GFX_MESH_COORD != 0 {
-                ee_ge_va_set(va, EeGeVaField::Uv, i, &[v.coord.u, v.coord.v]);
-            }
-            if v.set & EE_GFX_MESH_COLOR != 0 {
-                ee_ge_va_set(va, EeGeVaField::Color, i, &[v.color.red, v.color.green, v.color.blue]);
-            }
-            if v.set & EE_GFX_MESH_OPACITY != 0 {
-                ee_ge_va_set(va, EeGeVaField::Opacity, i, &[v.opacity]);
-            }
-        }
-        for (i, t) in triangles.iter().enumerate() {
-            if t.set != 0 {
-                for (corner, &index) in t.v.iter().enumerate() {
-                    ee_ge_pa_set_index(pa, i as u32, corner as u32, index);
-                }
-            }
-        }
-    }
-
     fn texture_manager() -> usize {
         globals::get!(gTextureManager) as usize
-    }
-
-    fn model_manager() -> usize {
-        globals::get!(gModelManager) as usize
     }
 
     fn game_window() -> usize {
@@ -330,11 +262,6 @@ mod imp {
 
     fn model(m: P) -> *mut EeGeModel {
         super::super::cppobj_counted(m)
-    }
-
-    fn material0(m: P) -> *mut EeGeMat {
-        let first = *rec::at_head_mut::<usize>(super::super::mod_ptr(m, EeGeModPtr::Materials) as usize, 0);
-        super::super::cppobj_counted(first)
     }
 
     pub(crate) fn show_all_backgrounds(show: bool) {
@@ -392,16 +319,11 @@ mod imp {
     enum GfxCmd<'a> {
         RastLight(bool),
         ScreenLine(f32, f32, f32, f32, f32, f32),
-        MatSet(P, EeGeMatField, u32),
         WindowSize(bool),
         TargetSize(bool),
         SurfaceLock(P, bool),
         SurfaceLoadPng(P, P),
         GobjFrameCount(P, usize),
-        LoadTexture(*const c_char, *const c_void),
-        CreateModel(u32, u32, u32, *const c_char, u32, Option<P>),
-        VolcanoPrepare(P, &'a GeTransformation, &'a mut Ge3DPoint),
-        ModelSetTexture(P, P),
         ScreenInfo(
             *mut ee_render::dx7::scrobj::EeDx7Screen,
             &'a mut (Vec<u8>, bool, Vec<(u32, super::super::utilities::EeGamecppVideoMode)>),
@@ -455,10 +377,6 @@ mod imp {
                     ee_ge_prim_destroy(prim);
                     r as i64
                 }
-                GfxCmd::MatSet(p, field, value) => {
-                    ee_ge_mat_set(material0(p), field, 0, value);
-                    0
-                }
                 GfxCmd::WindowSize(height) => ee_ge_win_size(plain(game_window()), height) as i64,
                 GfxCmd::TargetSize(height) => {
                     cppobj::surface_logical_size(render_target(screen_index()), height) as i64
@@ -478,50 +396,6 @@ mod imp {
                 ) as i64,
                 GfxCmd::GobjFrameCount(gobj, idx) => {
                     ee_ge_mod_get(model(Gobj(gobj).model(idx)), EeGeModVal::FrameCount) as i64
-                }
-                GfxCmd::LoadTexture(name, desc) => {
-                    ee_ge_texman_load(plain(texture_manager()), name, desc.cast()) as i64
-                }
-                GfxCmd::CreateModel(polygons, vertices, sub_models, name, flags, parent) => {
-                    if let Some(parent) = parent {
-                        ee_ge_modman_create_sub(
-                            plain(model_manager()),
-                            polygons,
-                            vertices,
-                            1,
-                            0,
-                            1,
-                            0,
-                            0,
-                            0,
-                            core::ptr::with_exposed_provenance_mut(parent),
-                        ) as i64
-                    } else {
-                        ee_ge_modman_create(
-                            plain(model_manager()),
-                            polygons,
-                            vertices,
-                            1,
-                            0,
-                            1,
-                            sub_models,
-                            name,
-                            flags,
-                        ) as i64
-                    }
-                }
-                GfxCmd::VolcanoPrepare(m, xf, out_center) => {
-                    let mm = model(m);
-                    ee_render::ge::modobj::EeGeModel::compute_normals(mm);
-                    ee_ge_mod_compute_bounding_volumes(mm);
-                    let post = xf.m;
-                    EeGeModel::with_root_draw(mm, |d, path| d.set_post(path, post));
-                    *out_center = *(ee_ge_mod_ptr(mm, EeGeModPtr::Center) as *const Ge3DPoint);
-                    0
-                }
-                GfxCmd::ModelSetTexture(m, gobj) => {
-                    ee_ge_mat_set_texture(material0(m), Gobj(gobj).texture(0) as *mut c_void, screen_index());
-                    0
                 }
                 GfxCmd::ScreenInfo(dx7, out) => {
                     use ee_render::dx7::scrobj::{ee_dx7sc_flag, ee_dx7sc_mode, ee_dx7sc_mode_count, ee_dx7sc_name};
@@ -579,9 +453,6 @@ mod imp {
     pub(crate) fn draw_screen_line(x0: f32, y0: f32, x1: f32, y1: f32, op0: f32, op1: f32) -> i32 {
         exec(GfxCmd::ScreenLine(x0, y0, x1, y1, op0, op1)) as i32
     }
-    pub(crate) fn mat_set(p: P, field: EeGeMatField, value: u32) {
-        exec(GfxCmd::MatSet(p, field, value));
-    }
     pub(crate) fn window_size(height: bool) -> u32 {
         exec(GfxCmd::WindowSize(height)) as u32
     }
@@ -609,27 +480,6 @@ mod imp {
     }
     pub(crate) fn gobj_frame_count(gobj: P, idx: usize) -> u32 {
         exec(GfxCmd::GobjFrameCount(gobj, idx)) as u32
-    }
-    pub(crate) fn load_texture(name: *const c_char, desc: *const c_void) -> P {
-        exec(GfxCmd::LoadTexture(name, desc)) as P
-    }
-    pub(crate) fn create_model(
-        polygons: u32,
-        vertices: u32,
-        sub_models: u32,
-        name: *const c_char,
-        flags: u32,
-        parent: Option<P>,
-    ) -> P {
-        exec(GfxCmd::CreateModel(polygons, vertices, sub_models, name, flags, parent)) as P
-    }
-    pub(crate) fn volcano_model_prepare(m: P, xf: &GeTransformation) -> Ge3DPoint {
-        let mut center = Ge3DPoint::default();
-        exec(GfxCmd::VolcanoPrepare(m, xf, &mut center));
-        center
-    }
-    pub(crate) fn model_set_texture(m: P, gobj: P) {
-        exec(GfxCmd::ModelSetTexture(m, gobj));
     }
     pub(crate) fn dx7_screen_info(
         dx7: *mut ee_render::dx7::scrobj::EeDx7Screen,

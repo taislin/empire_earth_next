@@ -80,7 +80,7 @@ pub(crate) const TERRAIN_DEEP_WATER: i64 = 1;
 pub(crate) const TERRAIN_SHALLOW_WATER: i64 = 10;
 
 /// Two longs as one read: x low, y high (`SMPack`).
-fn pack(x: i32, y: i32) -> i64 {
+pub(crate) fn pack(x: i32, y: i32) -> i64 {
     (x as u32 as i64) | ((y as u32 as u64) << 32) as i64
 }
 
@@ -147,12 +147,9 @@ pub fn compose(w: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: i32, b: i32,
             x(EE_SCENARIO_WZ_FOOTPRINT_DISTANCE, &[unit, b, c])
         }
         EE_SCENARIO_READ_UNIT_NEAREST_TILE => {
-            let (mut tx, mut ty): (i32, i32) = (0, 0);
             let unit = x(EE_SCENARIO_WZ_UNIT, &[a]);
             let other = x(EE_SCENARIO_WZ_UNIT, &[b]);
-            let (px, py) = (core::ptr::from_mut(&mut tx) as usize as i64, core::ptr::from_mut(&mut ty) as usize as i64);
-            x(EE_SCENARIO_WZ_NEAREST_TILE, &[unit, other, px, py]);
-            pack(tx, ty)
+            x(EE_SCENARIO_WZ_NEAREST_TILE, &[unit, other])
         }
         EE_SCENARIO_READ_CHAT_CONTAINS => {
             x(EE_SCENARIO_WZ_CHAT_TEXT, &[]);
@@ -388,16 +385,10 @@ mod tests {
 
     #[test]
     fn points_and_the_chat_test() {
-        let at = |op: u32, v: &[i64; 6]| match op {
+        let at = |op: u32, _v: &[i64; 6]| match op {
             EE_SCENARIO_WZ_POINT_X | EE_SCENARIO_WZ_PREVIOUS_X => Some(-3),
             EE_SCENARIO_WZ_POINT_Y | EE_SCENARIO_WZ_PREVIOUS_Y => Some(4),
-            EE_SCENARIO_WZ_NEAREST_TILE => {
-                // SAFETY: stack-local `out_x` and `out_y` passed by `compose`
-                *unsafe { crate::world::unit_arrays::mut_at::<i32>(v[2] as usize) } = 6;
-                // SAFETY: stack-local `out_x` and `out_y` passed by `compose`
-                *unsafe { crate::world::unit_arrays::mut_at::<i32>(v[3] as usize) } = 7;
-                Some(0)
-            }
+            EE_SCENARIO_WZ_NEAREST_TILE => Some(pack(6, 7)),
             _ => None,
         };
         assert_eq!(run(EE_SCENARIO_READ_CONTINENT_CENTER, 1, 0, &at).0, Some(pack(-3, 4)));

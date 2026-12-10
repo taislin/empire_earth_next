@@ -91,7 +91,15 @@ pub(crate) fn query(
                 EE_UNITS_UNIT_SAVE_MAX_HIT_POINTS => u.stats()?.upgrade().fields.mMaxHitPoints as i64,
                 EE_UNITS_UNIT_SAVE_MAX_FLIGHT_TIME => u.stats()?.upgrade().fields.mFlightTime as i64,
                 EE_UNITS_UNIT_SAVE_MAX_POWER => u.stats()?.upgrade().fields.mPower as i64,
-                _ => u.class()?.unit_class().fields.mGarrisonCapacity as i64,
+                _ => {
+                    match world {
+                        Some(w) => u.class_in(w)?,
+                        None => u.class()?,
+                    }
+                    .unit_class()
+                    .fields
+                    .mGarrisonCapacity as i64
+                }
             }
         }
         EE_UNITS_UNIT_SAVE_FLOAT if u.is_complex() => {
@@ -128,7 +136,18 @@ pub(crate) fn query(
                 EE_UNITS_UNIT_SAVE_ID_NEXT_PART => unit_id_or_none_by_id(world, u.next_part_id()),
                 EE_UNITS_UNIT_SAVE_ID_HOME_BASE => unit_id_or_none_by_id(world, u.home_base_id()),
                 EE_UNITS_UNIT_SAVE_ID_CONTAINER => match unit_view_by_id(t, world, u.container_id()) {
-                    Some(c) if c.class()?.unit_class().fields.mTransportCapacity != 0 => id_of(&c),
+                    Some(c)
+                        if match world {
+                            Some(w) => c.class_in(w),
+                            None => c.class(),
+                        }?
+                        .unit_class()
+                        .fields
+                        .mTransportCapacity
+                            != 0 =>
+                    {
+                        id_of(&c)
+                    }
                     _ => NONE,
                 },
                 EE_UNITS_UNIT_SAVE_ID_COMMAND => u.command_type() as u32,

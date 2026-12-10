@@ -36,7 +36,7 @@ use crate::gfx::effect_vent::EeGfxFrames;
 use crate::gfx::effect_views;
 use crate::gfx::effect_vortex::{vortex, vortex_file};
 use crate::gfx::ffi_effect::EeGfxParticleGround;
-use crate::gfx::raster::{EeGfxModel, Raster};
+use crate::gfx::raster::{EeGfxGeTexture, EeGfxModel, EeGfxTexture, Raster};
 
 /// The C++'s answers for an `EEE2DRust`.
 pub struct EeGfxEffect2DHost {
@@ -80,7 +80,7 @@ pub struct EeGfxEffect2DHost {
     pub part: fn(context: *mut c_void, index: u32) -> EeGfx2DPart,
     pub set_part: fn(context: *mut c_void, index: u32, part: *const EeGfx2DPart),
     pub part_frames: fn(context: *mut c_void, index: u32) -> EeGfxFrames,
-    pub part_texture: fn(context: *mut c_void, index: u32) -> EeGfxModel,
+    pub part_texture: fn(context: *mut c_void, index: u32) -> EeGfxGeTexture,
     /// every part's frame copied for the draw
     pub parts_snapshot: fn(context: *mut c_void),
     /// part `index` on the unit's current frame: its model's tag point (the unit itself for tag 10000) under the
@@ -126,7 +126,7 @@ pub trait Effect2DHost {
     fn confirm_unit(&mut self) -> EeGfxConfirmUnit;
     fn unit_location(&mut self) -> GeTransformation;
     fn terrain_z(&mut self, x: f32, y: f32) -> f32;
-    fn command_texture(&mut self, index: u32) -> EeGfxModel;
+    fn command_texture(&mut self, index: u32) -> EeGfxTexture;
     /// the tests' hosts that make no shockwave answer the origin, no media and no texture
     fn spawn_point(&mut self, _kind: u32) -> Ge3DPoint {
         Ge3DPoint::default()
@@ -134,8 +134,8 @@ pub trait Effect2DHost {
     fn object_media(&mut self) -> i32 {
         0
     }
-    fn object_texture(&mut self, _index: u32) -> EeGfxModel {
-        std::ptr::null_mut()
+    fn object_texture(&mut self, _index: u32) -> EeGfxTexture {
+        EeGfxTexture::NONE
     }
     /// the sprites' (the tests' other hosts answer nothing)
     fn tag_count(&mut self, _kind: u32) -> i32 {
@@ -179,8 +179,8 @@ pub trait Effect2DHost {
     fn part_frames(&mut self, _index: u32) -> EeGfxFrames {
         EeGfxFrames::default()
     }
-    fn part_texture(&mut self, _index: u32) -> EeGfxModel {
-        std::ptr::null_mut()
+    fn part_texture(&mut self, _index: u32) -> EeGfxTexture {
+        EeGfxTexture::NONE
     }
     fn parts_snapshot(&mut self) {}
     fn part_follow(&mut self, _index: u32) -> EeGfx2DPoint {
@@ -193,13 +193,13 @@ pub trait Effect2DHost {
         Ge3DPoint::default()
     }
     fn object_model(&mut self) -> EeGfxModel {
-        std::ptr::null_mut()
+        EeGfxModel::NULL
     }
     fn orbital_count(&mut self) -> u32 {
         0
     }
     fn orbital(&mut self, _index: u32) -> EeGfxOrbital {
-        EeGfxOrbital { model: std::ptr::null_mut(), speed: 0.0, angle: 0.0 }
+        EeGfxOrbital { model: EeGfxModel::NULL, speed: 0.0, angle: 0.0 }
     }
     /// the marching icons' (the tests' other hosts answer no unit)
     fn icon_unit(&mut self) -> EeGfxIconUnit {
@@ -302,7 +302,7 @@ impl Effect2DHost for &EeGfxEffect2DHost {
     fn terrain_z(&mut self, x: f32, y: f32) -> f32 {
         (self.terrain_z)(self.context, x, y)
     }
-    fn command_texture(&mut self, index: u32) -> EeGfxModel {
+    fn command_texture(&mut self, index: u32) -> EeGfxTexture {
         crate::gfx::ro_units::command_texture(index)
     }
     fn spawn_point(&mut self, kind: u32) -> Ge3DPoint {
@@ -311,8 +311,9 @@ impl Effect2DHost for &EeGfxEffect2DHost {
     fn object_media(&mut self) -> i32 {
         (self.object_media)(self.context)
     }
-    fn object_texture(&mut self, index: u32) -> EeGfxModel {
-        self.ask().texture_at(index)
+    fn object_texture(&mut self, index: u32) -> EeGfxTexture {
+        // SAFETY: the effect's graphic object's texture, kept by the object while the effect lives
+        unsafe { (crate::gfx::effect_obj::world().ge_texture)(self.ask().texture_at(index)) }
     }
     fn tag_count(&mut self, kind: u32) -> i32 {
         self.ask().tag_count(kind)
@@ -359,8 +360,9 @@ impl Effect2DHost for &EeGfxEffect2DHost {
     fn part_frames(&mut self, index: u32) -> EeGfxFrames {
         (self.part_frames)(self.context, index)
     }
-    fn part_texture(&mut self, index: u32) -> EeGfxModel {
-        (self.part_texture)(self.context, index)
+    fn part_texture(&mut self, index: u32) -> EeGfxTexture {
+        // SAFETY: a part's graphic object's texture, kept by the object while the part lives
+        unsafe { (crate::gfx::effect_obj::world().ge_texture)((self.part_texture)(self.context, index)) }
     }
     fn parts_snapshot(&mut self) {
         (self.parts_snapshot)(self.context)

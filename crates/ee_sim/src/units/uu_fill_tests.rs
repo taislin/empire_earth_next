@@ -20,6 +20,26 @@ impl LfHost for Mock {
         }
         self.by_object.get(&(op, a)).or_else(|| self.by_op.get(&op)).copied().unwrap_or(0)
     }
+    fn location_matrix(&mut self, complex: u64) -> [f32; 16] {
+        self.log.push((EE_UNITS_LF_LOCATION, complex, 0, 0));
+        [0.0; 16]
+    }
+    fn find_turret(&mut self, q: crate::units::uu_line::LfTurretQuery) -> (i32, u32) {
+        self.log.push((EE_UNITS_LF_FIND_TURRET, q.model, q.list, q.index as i64));
+        (0, 0)
+    }
+    fn box_top(&mut self, q: crate::units::uu_line::LfBoxTopQuery) -> [f32; 3] {
+        self.log.push((EE_UNITS_LF_BOX_TOP, q.model, q.complex, q.frame as i64));
+        [0.0; 3]
+    }
+    fn point_local(&mut self, point: u64, frame: u32) -> [f32; 3] {
+        self.log.push((EE_UNITS_LF_POINT_LOCAL, point, 0, frame as i64));
+        [0.0; 3]
+    }
+    fn internal_transform(&mut self, link: u64, frame: u32) -> [f32; 16] {
+        self.log.push((EE_UNITS_LF_INTERNAL_TRANSFORM, link, 0, frame as i64));
+        [0.0; 16]
+    }
     fn tile_top_above(&mut self, _x: i32, _y: i32, _height: f32, _bare: bool) -> (bool, u64) {
         (false, 0)
     }

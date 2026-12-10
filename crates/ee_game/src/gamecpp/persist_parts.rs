@@ -581,14 +581,25 @@ fn load_header(header: P, file: Pf) -> i64 {
     r
 }
 
-/// `mMediaStrings.Load` / `Save` (ee_scenario entry.rs).
+/// `mMediaStrings.Load` / `Save` (ee_scenario entry.rs): the header's seven strings through a scenario media
+/// record (copied in, and back after a load).
 fn media_io(header: P, file: Pf, save: bool) -> i64 {
     #[cfg(not(test))]
-    return ee_sim::scenario::entry::ee_scenario_en_media_io(
-        super::records::at_head_mut::<ee_sim::scenario::elements::EESMMediaStrings>(hdr_media(header), 0),
-        file.0 as *mut c_void,
-        save,
-    ) as i64;
+    {
+        use ee_sim::wide_text::WideText;
+        let strings = super::slice_from_raw_mut(hdr_media(header) as *mut EeUWideStringObj, 7);
+        let mut media = ee_sim::scenario::elements::EESMMediaStrings::new();
+        for (k, src) in strings.iter().enumerate() {
+            *media.string(k) = if src.rec.is_null() { WideText::null() } else { WideText::from_bytes(src.bytes()) };
+        }
+        let r = ee_sim::scenario::entry::ee_scenario_en_media_io(&mut media, file.0 as *mut c_void, save);
+        if !save {
+            for (src, dst) in media.as_array().into_iter().zip(strings.iter_mut()) {
+                dst.assign_bytes(src.bytes());
+            }
+        }
+        r as i64
+    }
     #[cfg(test)]
     {
         let _ = (header, file, save);

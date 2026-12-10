@@ -162,7 +162,7 @@ fn forward(t: &GeTransformation) -> (GeVector, f32) {
 pub fn projectile_launch<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64, location: [f32; 3]) -> bool {
     let mut s = S { h, class, unit };
     let mut t = GeTransformation::IDENTITY;
-    s.ab(EE_UNITS_UC_LOCATION_MATRIX, unit, addr(&mut t.m) as i64);
+    s.location_matrix(EE_UNITS_UC_LOCATION_MATRIX, unit, &mut t.m);
     let mut from = position(&t);
     let mut to = location;
     let mut f = [0.0f32; 4];
@@ -179,7 +179,7 @@ pub fn projectile_launch<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64, l
 pub fn bomb_launch<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) -> bool {
     let mut s = S { h, class, unit };
     let mut t = GeTransformation::IDENTITY;
-    s.ab(EE_UNITS_UC_LOCATION_MATRIX, unit, addr(&mut t.m) as i64);
+    s.location_matrix(EE_UNITS_UC_LOCATION_MATRIX, unit, &mut t.m);
     let speed = s.float(EE_UNITS_UCS_UPGRADE_LAUNCH_SPEED, 0, 0);
     let (direction, yaw) = forward(&t);
     let tilt = s.float(EE_UNITS_UCS_LAUNCH_PITCH, 0, 0);
@@ -197,7 +197,7 @@ pub fn missile_launch<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) -> b
     let pitch = s.float(EE_UNITS_UCS_LAUNCH_PITCH, 0, 0);
     rotation.set_orientation(RotationOrder::Ypr, 0.0, pitch, 0.0);
     let mut here = GeTransformation::IDENTITY;
-    s.ab(EE_UNITS_UC_LOCATION_MATRIX, unit, addr(&mut here.m) as i64);
+    s.location_matrix(EE_UNITS_UC_LOCATION_MATRIX, unit, &mut here.m);
     let mut t = here.compose(&rotation);
     s.a(EE_UNITS_UC_UPDATE_UNIT_TILE, addr(&mut t.m));
     s.s(EE_UNITS_UCS_SET_LAUNCH_DELAY);
@@ -345,6 +345,9 @@ pub(crate) mod game {
                 return v;
             }
             uc_host(op, [class, unit, a], [b, c], f)
+        }
+        fn uc_typed(&mut self, op: UcTypedOp<'_>) -> i64 {
+            crate::units::uc_scratch_view::run_typed(op)
         }
     }
 

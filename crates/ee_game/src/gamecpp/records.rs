@@ -8,7 +8,6 @@
 use crate::rts::physics::EeRtsPhysicsFields;
 use ee_sim::app::options_fields::{EeAppOptionsFields, EeAppOptionsPlayerFields};
 use ee_sim::cp::town::EeTownFields;
-use ee_sim::units::obj_fields::EeUnitsGhostFields;
 use ee_sim::units::physics_save::EeUnitsPhysicsSaved;
 use ee_sim::world::heads::{
     CalamityHead, ClientHead, EnvironmentManagerHead, GameOptionsHead, GameOptionsPlayerHead, GameStateHead, ServerHead,
@@ -250,12 +249,6 @@ pub fn pl_fields(pl: P) -> *mut EeUnitsPlayerFields {
     at_head(pl, core::mem::offset_of!(Player, fields))
 }
 
-/// An `EEGhostUnit`'s record (its first base, at offset 0 since units round 19 took its vtable: EEComplexUnit.cpp
-/// checks the offset).
-pub fn ghost_fields(g: P) -> *mut EeUnitsGhostFields {
-    g as *mut EeUnitsGhostFields
-}
-
 /// A computer player's record (`EeCpFields`).
 ///
 /// # Safety
@@ -481,9 +474,17 @@ pub fn unit_next(u: P) -> P {
 
 /// `unit->mTileNode->mNext` (`which` 0) or `->mPrev` (1): the unit's neighbours in the world's chain.
 fn tile_link(u: P, which: usize) -> P {
-    let node = ee_sim::ids::TileNodeHandle::opt_raw(rts(u).mTileNode) as *const P;
-    // SAFETY: a chained unit's live node (RTSUnitLink: mNext, mPrev)
-    *at_head_mut::<P>(node as P, which * core::mem::size_of::<P>())
+    try_with_unit(u, |unit| {
+        let Some(link) = unit.tile_node else {
+            return 0;
+        };
+        if which == 0 {
+            link.next
+        } else {
+            link.prev
+        }
+    })
+    .unwrap_or(0)
 }
 
 /// `static_cast<EEUnit*>(unit->mTileNode->mNext)`
@@ -556,9 +557,10 @@ pub fn saved<'a>(pl: P) -> &'a mut EeUnitsPlayerSaved {
     at_head_mut(pl, core::mem::offset_of!(Player, saved))
 }
 
-/// An `EEGhostUnit`'s record (its first base, at offset 0: [`ghost_fields`]).
-pub fn ghost<'a>(g: P) -> &'a EeUnitsGhostFields {
-    at_head_mut(g, 0)
+/// The `EEGhostUnit` an integer handle names (its [`ee_sim::ids::GhostId`]'s `to_raw`), read by value (None when
+/// it is gone).
+pub fn ghost(g: u64) -> Option<ee_sim::units::obj_fields::GhostObj> {
+    ee_sim::units::obj_fields::with_ghost(g, |o| *o)
 }
 
 /// An `EETown`'s record (`EeTownFields`).
@@ -727,7 +729,6 @@ mod tests {
         let cp_addr = &mut cp_player as *mut Player as P;
         let expected_cp = &mut cp_player.computer_mut().unwrap().fields as *mut _ as P;
         assert_eq!(cp_fields(cp_addr) as P, expected_cp);
-        assert_eq!(ghost_fields(o) as P, 0x1000);
     }
 
     #[test]
@@ -743,96 +744,101 @@ mod tests {
 
 /// A doppelganger's getters over its records (units round 20: were the graphics, minimap and tile hosts'
 /// `RoDoppel*`, `MmDopp*`, `TlImage*` and `FxDoppelgangerIsBuilt` cases, ee/EEComplexDoppelganger.h's inline
-/// bodies): `d` is a live `EEDoppelganger` (its record at offset 0; a complex one's second record after it).
+/// bodies): each reads the doppelganger `d` in the world's arena and answers a value (a gone one reads as empty).
 pub mod dop {
     use super::P;
     use ee_base::math::types::GeTransformation;
-    use ee_sim::units::obj_fields::{EeUnitsComplexDopFields, EeUnitsDopFields};
+    use ee_sim::ids::DoppelgangerId;
+    use ee_sim::units::obj_fields::{DoppelgangerObj, EeUnitsComplexDopFields, EeUnitsDopFields};
 
-    fn fields(d: P) -> &'static EeUnitsDopFields {
-        super::at_head_mut(EeUnitsDopFields::of(d as u64) as P, 0)
+    fn read<R>(d: DoppelgangerId, f: impl FnOnce(&DoppelgangerObj) -> R) -> Option<R> {
+        ee_sim::units::obj_fields::with_doppelganger(d.to_raw(), f)
+    }
+
+    fn fields<R: Default>(d: DoppelgangerId, f: impl FnOnce(&EeUnitsDopFields) -> R) -> R {
+        read(d, |o| f(&o.base)).unwrap_or_default()
     }
 
     /// The complex doppelganger's record (`GetComplexDoppelganger()`), None for a simple one.
-    fn complex(d: P) -> Option<&'static EeUnitsComplexDopFields> {
-        fields(d).mIsComplex.then(|| &*super::at_head_mut(EeUnitsComplexDopFields::of(d as u64) as P, 0))
+    fn complex(d: DoppelgangerId) -> Option<EeUnitsComplexDopFields> {
+        read(d, |o| o.base.mIsComplex.then_some(o.complex)).flatten()
     }
 
     /// `mUnit`
-    pub fn unit(d: P) -> P {
-        fields(d).mUnit as P
+    pub fn unit(d: DoppelgangerId) -> P {
+        fields(d, |f| f.mUnit.raw())
     }
 
     /// `mPlayer` (the viewing player)
-    pub fn viewer(d: P) -> P {
-        fields(d).mPlayer as P
+    pub fn viewer(d: DoppelgangerId) -> P {
+        fields(d, |f| f.mPlayer.raw())
     }
 
     /// `mTile`
-    pub fn tile(d: P) -> P {
-        fields(d).mTile as P
+    pub fn tile(d: DoppelgangerId) -> P {
+        read(d, |o| o.base).map_or(0, |base| base.tile_handle()) as P
     }
 
     /// `IsComplex()`
-    pub fn is_complex(d: P) -> bool {
-        fields(d).mIsComplex
+    pub fn is_complex(d: DoppelgangerId) -> bool {
+        fields(d, |f| f.mIsComplex)
     }
 
     /// `GetAnimation()`
-    pub fn animation(d: P) -> i32 {
+    pub fn animation(d: DoppelgangerId) -> i32 {
         complex(d).map_or(0, |c| c.mAnimation as i32)
     }
 
     /// `GetFrame()`
-    pub fn frame(d: P) -> i32 {
+    pub fn frame(d: DoppelgangerId) -> i32 {
         complex(d).map_or(0, |c| c.mFrame as i32)
     }
 
     /// `GetHitPoints()` (-1: a simple one)
-    pub fn hit_points(d: P) -> i32 {
+    pub fn hit_points(d: DoppelgangerId) -> i32 {
         complex(d).map_or(-1, |c| c.mPackedHitPoints & 0x7fff_ffff)
     }
 
     /// `IsBuilt()` (a simple one counts as built)
-    pub fn is_built(d: P) -> bool {
+    pub fn is_built(d: DoppelgangerId) -> bool {
         complex(d).is_none_or(|c| (c.mPackedHitPoints as u32) & 0x8000_0000 != 0)
     }
 
     /// `IsFoundation()`
-    pub fn is_foundation(d: P) -> bool {
+    pub fn is_foundation(d: DoppelgangerId) -> bool {
         complex(d).is_some_and(|c| c.mIsFoundation)
     }
 
     /// `GetTransformation(out)`: a complex one's (a simple one leaves `out`)
-    pub fn transformation(d: P, out: &mut GeTransformation) {
+    pub fn transformation(d: DoppelgangerId, out: &mut GeTransformation) {
         if let Some(c) = complex(d) {
             *out = c.mTransformation;
         }
     }
 
     /// `GetIsValid()`: the unit's `mIsValid`
-    pub fn is_valid(d: P) -> bool {
+    pub fn is_valid(d: DoppelgangerId) -> bool {
         super::with_unit(unit(d), |u| u.rts.mIsValid)
     }
 
     /// `GetPlayer()`: the unit's owner
-    pub fn player(d: P) -> P {
+    pub fn player(d: DoppelgangerId) -> P {
         super::unit_player(unit(d))
     }
 
     /// The owner's upgrade of the unit's class (`GetPlayer()->GetUpgrade(type)`)
-    pub fn upgrade(d: P) -> P {
+    pub fn upgrade(d: DoppelgangerId) -> P {
         let cls = super::unit_class(unit(d));
         super::player_upgrade(player(d), super::uc(cls).mUnitType)
     }
 
     /// `GetModel()`: a complex one's, else the owner's model of the unit's class
-    pub fn model(d: P) -> P {
-        complex(d).map_or_else(|| super::stats_links(upgrade(d)).mModel.raw(), |c| c.mModel as P)
+    pub fn model(d: DoppelgangerId) -> P {
+        complex(d).map_or_else(|| super::stats_links(upgrade(d)).mModel.raw(), |c| c.mModel.raw())
     }
 
     /// `GetScale()`: a complex one's, else the unit class's
-    pub fn scale(d: P) -> f32 {
+    pub fn scale(d: DoppelgangerId) -> f32 {
         complex(d).map_or_else(|| super::uc(super::unit_class(unit(d))).mScale, |c| c.mScale)
     }
 }

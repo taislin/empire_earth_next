@@ -8,7 +8,7 @@
 use crate::plat_sys::constants::*;
 use crate::plat_sys::last_error::{self, fail, fail_errno, set as set_last_error, *};
 use crate::plat_sys::native_path::{to_game_form, to_native_bytes};
-use crate::plat_sys::text_mode::{translate_mode, CrLfFilter};
+use crate::plat_sys::text_mode::{filter_crlf, translate_mode};
 use crate::plat_sys::wildcard::{compare_no_case, wildcard_match};
 use std::collections::BTreeMap;
 use std::ffi::{c_int, c_void, CStr, CString, OsStr};
@@ -381,19 +381,21 @@ pub fn file_open(path: &CStr, access: u32) -> *mut PlatFile {
 // The whole file is filtered once into an unlinked tmpfile so stdio seeks it natively (rewind, ftell, SEEK_END,
 // relative readahead backup) with zero custom cookie callbacks.
 
-fn filter_crlf(raw: &[u8]) -> Vec<u8> {
-    let mut iter = raw.iter().copied();
-    let mut filter = CrLfFilter::default();
-    let mut data = Vec::with_capacity(raw.len());
-    let mut buf = [0u8; 4096];
-    loop {
-        let n = filter.read(&mut buf, || iter.next());
-        if n == 0 {
-            break;
-        }
-        data.extend_from_slice(&buf[..n]);
-    }
-    data
+/// Reads a game path as raw bytes (resolving Windows-style paths on POSIX), returning `None` on failure.
+pub fn read_bytes(path: &[u8]) -> Option<Vec<u8>> {
+    let native = to_native_bytes(path)?;
+    std::fs::read(Path::new(OsStr::from_bytes(native.as_bytes()))).ok()
+}
+
+/// Reads a game path in CRT text mode (CR LF collapsed to LF), returning `None` on failure.
+pub fn read_text(path: &[u8]) -> Option<Vec<u8>> {
+    read_bytes(path).map(|raw| filter_crlf(&raw))
+}
+
+/// Returns whether a game path can be opened for reading.
+pub fn file_exists(path: &[u8]) -> bool {
+    let Some(native) = to_native_bytes(path) else { return false };
+    std::fs::File::open(Path::new(OsStr::from_bytes(native.as_bytes()))).is_ok()
 }
 
 pub fn fopen(path: &CStr, mode: &CStr) -> *mut c_void {

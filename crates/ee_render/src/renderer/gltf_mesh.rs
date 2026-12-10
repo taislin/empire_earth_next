@@ -11,8 +11,8 @@ use std::ops::Range;
 
 use ee_base::png::Failure;
 
-use super::models::{AddressMode, MeshData, MeshHasher, MeshId, MeshKey, MeshTable, ModelVertex, StageOp};
-use super::textures::TextureId;
+use super::models::{MeshData, MeshHasher, MeshId, MeshKey, MeshTable, ModelVertex};
+use super::textures::MaterialTexture;
 use crate::ge::model_store::{CemModel, SharedFrames};
 use crate::openformats::find::{find_model, OpenFormatHost};
 use crate::openformats::{gltf_to_model, Resolver};
@@ -49,8 +49,9 @@ pub struct LoadedMaterial {
     pub lod_ranges: Vec<(u32, u32)>,
     pub vertex_start: u32,
     pub vertex_count: u32,
-    /// Optional default texture resolved in [`super::textures::Textures`].
-    pub texture: Option<TextureId>,
+    /// The texture the material shows unless a draw sets another (an animated texture of
+    /// [`super::textures::AnimatedTextures`], sampled with its own stage).
+    pub texture: Option<MaterialTexture>,
     /// Material diffuse & ambient RGB colour (default white `[1.0; 3]`).
     pub diffuse: [f32; 3],
     /// Material opacity (default `1.0`).
@@ -59,14 +60,6 @@ pub struct LoadedMaterial {
     pub specular: [f32; 3],
     /// Material specular power (default `0.0`).
     pub specular_power: f32,
-    /// Texture stage MIP-map LOD bias (default `0.0`).
-    pub mip_map_bias: f32,
-    /// Texture addressing mode (default `AddressMode::Wrap`).
-    pub address_mode: AddressMode,
-    /// Texture stage colour combiner operation (default `StageOp::Modulate`).
-    pub color_mode: StageOp,
-    /// Texture stage alpha combiner operation (default `StageOp::Modulate`).
-    pub alpha_mode: StageOp,
 }
 
 impl Default for LoadedMaterial {
@@ -83,10 +76,6 @@ impl Default for LoadedMaterial {
             opacity: 1.0,
             specular: [0.0; 3],
             specular_power: 0.0,
-            mip_map_bias: 0.0,
-            address_mode: AddressMode::Wrap,
-            color_mode: StageOp::Modulate,
-            alpha_mode: StageOp::Modulate,
         }
     }
 }
@@ -124,6 +113,15 @@ impl LoadedNode {
         let mut cur = self;
         for &idx in path {
             cur = cur.sub_models.get(idx as usize)?;
+        }
+        Some(cur)
+    }
+
+    /// [`LoadedNode::node_at`], mutable.
+    pub fn node_at_mut(&mut self, path: &[u32]) -> Option<&mut LoadedNode> {
+        let mut cur = self;
+        for &idx in path {
+            cur = cur.sub_models.get_mut(idx as usize)?;
         }
         Some(cur)
     }

@@ -491,6 +491,11 @@ pub fn status_call(control: Cpp, call: EeUiStatusBarCall, a: isize, b: isize, f:
     Some(crate::statusobj::ee_ui_status_bar_call_f(&o, call, a, b, f))
 }
 
+/// The status bar `control`'s bar colour (`SetStatusBarColor`'s); `None` when `control` is not a status bar.
+pub fn status_bar_color(control: Cpp) -> Option<[f32; 3]> {
+    get_ref::<EeUiStatusBar>(Kind::StatusBar, control).map(|o| o.bar_color())
+}
+
 /// One of `UIEditBox`'s methods; `None` when `control` is not an edit box.
 pub fn edit_call(control: Cpp, call: EeUiEditCall, a: isize, b: isize) -> Option<isize> {
     let o = get_ref::<EeUiEdit>(Kind::Edit, control)?;

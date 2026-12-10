@@ -143,7 +143,7 @@ impl Replay {
             b"ext" => match t[1] {
                 b"ref" => self.t(id(t[2])).refs += 1,
                 b"deref" => self.t(id(t[2])).refs -= 1,
-                b"made" => managers::set_numbers_for_test(Some(unum(t[2]) as u32), None),
+                b"made" => managers::set_texture_number_for_test(unum(t[2]) as u32),
                 b"pack" => {
                     let (_, dir, after) = split_named(line);
                     let dir = if dir == b"(null)" { Vec::new() } else { dir };

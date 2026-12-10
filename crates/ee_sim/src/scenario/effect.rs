@@ -695,8 +695,11 @@ fn graphic_effect<H: Host>(h: &mut H, e: &EeScenarioEffectFields) {
         if area_usable(h, e.mPlaceArea) {
             let mut tiles = h.tiles(EE_SCENARIO_TILES_AREA, e.mPlaceArea as i32, 0, 0);
             if kind & EE_SCENARIO_GFX_WEATHER != 0 {
-                let flat: Vec<i32> = tiles.iter().flat_map(|&(x, y)| [x, y]).collect();
-                w(h, EE_SCENARIO_WORLD_GFX_WEATHER, &[flat.as_ptr() as i64, tiles.len() as i64]);
+                w(h, EE_SCENARIO_WORLD_GFX_WEATHER, &[0, 0, 0]);
+                for &(x, y) in &tiles {
+                    w(h, EE_SCENARIO_WORLD_GFX_WEATHER, &[1, x as i64, y as i64]);
+                }
+                w(h, EE_SCENARIO_WORLD_GFX_WEATHER, &[2, 0, 0]);
             } else {
                 shuffle(h, &mut tiles);
                 if let Some(&(x, y)) = tiles.first() {

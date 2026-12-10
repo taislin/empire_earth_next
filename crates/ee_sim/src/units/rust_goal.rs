@@ -109,31 +109,21 @@ pub fn base_condition(event: i64) -> bool {
 }
 
 // ---- the C++ host: one operation callback
-/// The argument block of one operation (ints, floats, text, a list sink, a list of handles).
-#[repr(C)]
+/// The argument block of one operation (ints, floats, text, a tile sink, a list of handles).
 pub struct EeUnitsGoalIo {
     pub i: [i64; 8],
     pub f: [f32; 8],
     pub text: *const u8,
     pub len: usize,
-    /// a `Vec<(i32, i32)>` the host pushes tiles onto (`ee_units_goal_push_tile`)
-    pub sink: *mut c_void,
-    /// handles (units) handed with the operation: the load goals' units
-    pub list: *const u64,
-    pub list_len: usize,
+    /// Tiles collected by `EE_UNITS_GOAL_HOST_SURROUNDING_TILES`.
+    pub tiles: Vec<(i32, i32)>,
+    /// Handles (units) handed with the operation: the load goals' units.
+    pub list: Vec<u64>,
 }
 
 impl Default for EeUnitsGoalIo {
     fn default() -> Self {
-        EeUnitsGoalIo {
-            i: [0; 8],
-            f: [0.0; 8],
-            text: std::ptr::null(),
-            len: 0,
-            sink: std::ptr::null_mut(),
-            list: std::ptr::null(),
-            list_len: 0,
-        }
+        EeUnitsGoalIo { i: [0; 8], f: [0.0; 8], text: std::ptr::null(), len: 0, tiles: Vec::new(), list: Vec::new() }
     }
 }
 
@@ -141,31 +131,23 @@ impl Default for EeUnitsGoalIo {
 /// C++ `FSFile*` of a Load or Save (Rust reads and writes it: goal_obj.rs), the `UWideString*` of a debug line and
 /// the `FILE*` of an out-of-synch dump (the C++ appends to those).
 /// Context carried into `EeUnitsGoalHost::op` (pure Rust).
+#[derive(Clone, Copy, Debug)]
 pub struct EeUnitsGoalContext {
     pub file: *mut c_void,
     pub text: *mut c_void,
     pub dump: *mut c_void,
 }
 
-/// Opaque context handle passed to [`EeUnitsGoalHost::op`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct GoalHostCtx(pub usize);
-
-impl GoalHostCtx {
-    #[inline]
-    pub fn from_ptr<T>(p: *mut T) -> Self {
-        Self(p as usize)
-    }
-    #[inline]
-    pub fn as_ptr<T>(self) -> *mut T {
-        core::ptr::with_exposed_provenance_mut(self.0)
+impl Default for EeUnitsGoalContext {
+    fn default() -> Self {
+        Self { file: std::ptr::null_mut(), text: std::ptr::null_mut(), dump: std::ptr::null_mut() }
     }
 }
 
 /// The host: `op(context, operation, [a, b], io)` (`EE_UNITS_GOAL_HOST_*`).
 pub struct EeUnitsGoalHost {
-    pub context: *mut c_void,
-    pub op: fn(GoalHostCtx, i32, [u64; 2], &mut EeUnitsGoalIo) -> i64,
+    pub context: EeUnitsGoalContext,
+    pub op: fn(&EeUnitsGoalContext, i32, [u64; 2], &mut EeUnitsGoalIo) -> i64,
 }
 
 // the operations: the common ones
@@ -660,7 +642,7 @@ impl OpHost<'_> {
         if let Some(v) = crate::units::goal_view::goal_view(op, a, b, io) {
             return v;
         }
-        (self.0.op)(GoalHostCtx::from_ptr(self.0.context), op, [a, b], io)
+        crate::units::goal_obj::base_host_op(self.0, op, [a, b], io)
     }
     fn op(&mut self, op: i32, a: u64, b: u64) -> i64 {
         let mut io = EeUnitsGoalIo::default();
@@ -803,7 +785,7 @@ impl GoalHost for OpHost<'_> {
 #[cfg(not(test))]
 impl PatrolHost for OpHost<'_> {
     fn new_group(&mut self) -> u64 {
-        pg::ee_units_pg_new() as usize as u64
+        pg::ee_units_pg_new()
     }
     fn group_next(&mut self, group: u64, unit: u64) -> u64 {
         pg::game_next(group, unit)
@@ -818,7 +800,7 @@ impl PatrolHost for OpHost<'_> {
         pg::group_id(group)
     }
     fn group_nearest(&mut self, group: u64, x: i64, y: i64) -> u64 {
-        pg::ee_units_pg_nearest(pg_of(group), x as i32, y as i32) as usize as u64
+        pg::ee_units_pg_nearest(group, (x as i32, y as i32))
     }
     fn player_group(&mut self, unit: u64, id: u32) -> u64 {
         self.op(EE_UNITS_GOAL_HOST_PLAYER_GROUP, unit, u64::from(id)) as u64
@@ -861,11 +843,6 @@ impl PatrolHost for OpHost<'_> {
     fn group_point(&mut self, group: u64, index: u32) -> u64 {
         self.op(EE_UNITS_GOAL_HOST_GROUP_POINT, group, u64::from(index)) as u64
     }
-}
-
-#[cfg(not(test))]
-fn pg_of(group: u64) -> *mut pg::EeUnitsPatrolGroup {
-    std::ptr::with_exposed_provenance_mut(group as usize)
 }
 
 impl CalamityHost for OpHost<'_> {
@@ -1275,7 +1252,7 @@ impl LoadHost for OpHost<'_> {
         crate::units::uu_direct::pick_tile_near(&tiles, unit, container, false, out)
     }
     fn rendezvous_tiles(&mut self, container: u64, units: &[u64], base: bool, tiles: &mut [(i32, i32); 2]) {
-        let mut io = EeUnitsGoalIo { list: units.as_ptr(), list_len: units.len(), ..Default::default() };
+        let mut io = EeUnitsGoalIo { list: units.to_vec(), ..Default::default() };
         tiles_in(&mut io, tiles);
         io.i[4] = i64::from(base);
         self.call(EE_UNITS_GOAL_HOST_RENDEZVOUS, container, 0, &mut io);
@@ -1403,10 +1380,9 @@ impl BuildHost for OpHost<'_> {
         self.op(EE_UNITS_GOAL_HOST_IN_WORK_REACH, unit, target) != 0
     }
     fn surrounding_tiles(&mut self, target: u64) -> Vec<(i32, i32)> {
-        let mut tiles: Vec<(i32, i32)> = Vec::new();
-        let mut io = EeUnitsGoalIo { sink: std::ptr::from_mut(&mut tiles).cast(), ..Default::default() };
+        let mut io = EeUnitsGoalIo::default();
         self.call(EE_UNITS_GOAL_HOST_SURROUNDING_TILES, target, 0, &mut io);
-        tiles
+        io.tiles
     }
     fn complete_building(&mut self, worker: u64, outer: u64, target_type: i32) {
         self.op_ints(EE_UNITS_GOAL_HOST_COMPLETE_BUILDING, worker, outer, &[i64::from(target_type)]);
@@ -1589,7 +1565,7 @@ impl GatherHost for OpHost<'_> {
         crate::units::uu_direct::spot(1, unit, resource, out)
     }
     fn next_resource(&mut self, unit: u64, resource: u64, kind: i32, passed: &[u64]) -> u64 {
-        let mut io = EeUnitsGoalIo { list: passed.as_ptr(), list_len: passed.len(), ..Default::default() };
+        let mut io = EeUnitsGoalIo { list: passed.to_vec(), ..Default::default() };
         io.i[0] = i64::from(kind);
         self.call(EE_UNITS_GOAL_HOST_NEXT_RESOURCE, unit, resource, &mut io) as u64
     }
@@ -1834,7 +1810,7 @@ pub const GOAL_CAST_CALAMITY: u8 = 11;
 /// the operation takes them); its result (a handle, a status, a checksum or a flag; 0 otherwise).
 ///
 /// Safe internal dispatch for all Rust goal kinds (units + combat).
-pub(crate) fn run_goal(
+pub fn run_goal(
     dispatch: (i32, u8),
     goal: u64,
     targets: (u64, u64),
@@ -1843,20 +1819,7 @@ pub(crate) fn run_goal(
 ) -> i64 {
     let (op, kind) = dispatch;
     let (a, b) = targets;
-    // the base goal's fields are Rust's (goal_obj.rs): every table is wrapped once in their operations
-    let wrapped;
-    let table = {
-        let base_op = [host.op, crate::units::goal_obj::base_host_op][1];
-        if std::ptr::fn_addr_eq(host.op, base_op) {
-            host
-        } else {
-            wrapped = EeUnitsGoalHost {
-                context: std::ptr::from_ref(host).cast_mut().cast(),
-                op: crate::units::goal_obj::base_host_op,
-            };
-            &wrapped
-        }
-    };
+    let table = host;
     // the base goal's record first (EEUnitGoal's Save and Load; not the heal goal's), for every kind
     if (op == EE_UNITS_GOAL_LOAD || op == EE_UNITS_GOAL_SAVE) && kind != GOAL_HEAL_UNIT {
         let result = OpHost(table).base_record(op, goal, a, b);
@@ -1908,23 +1871,6 @@ pub(crate) fn run_goal(
     }
 }
 
-/// # Safety
-/// `host` points to a valid table for the call, `io` to a valid block.
-pub unsafe fn ee_units_rust_goal(
-    op: i32,
-    kind: u8,
-    goal: u64,
-    a: u64,
-    b: u64,
-    io: *mut EeUnitsGoalIo,
-    host: *const EeUnitsGoalHost,
-) -> i64 {
-    run_goal((op, kind), goal, (a, b), &mut *io, &*host)
-}
-
-/// No-op compatibility shim: combat goal kinds are now dispatched directly in [`run_goal`].
-pub fn register_other_goal_kinds(_f: unsafe fn(i32, u8, u64, u64, u64, *mut c_void, *const c_void) -> i64) {}
-
 /// `%08lx` of an `unsigned long`
 pub fn hex8(value: u32) -> String {
     format!("{value:08x}")
@@ -1951,7 +1897,7 @@ impl crate::units::gather_world::GatherWorldHost for OpHost<'_> {
         taken: &[u64],
         farms: bool,
     ) -> u64 {
-        let mut io = EeUnitsGoalIo { list: taken.as_ptr(), list_len: taken.len(), ..Default::default() };
+        let mut io = EeUnitsGoalIo { list: taken.to_vec(), ..Default::default() };
         io.i[0] = i64::from(range);
         io.i[1] = i64::from(kind);
         io.i[2] = i64::from(farms);

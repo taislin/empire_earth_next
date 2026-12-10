@@ -610,54 +610,49 @@ pub mod game {
             match op {
                 // units round 19: the doppelganger's kind tag (was the virtual IsComplex) and the calls by kind
                 // (dop_calls.rs; were the hosts' virtual calls)
-                // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
-                EE_UNITS_DM_IS_COMPLEX => return i64::from(unsafe { crate::units::dop_calls::is_complex(a) }),
+                EE_UNITS_DM_IS_COMPLEX => {
+                    return i64::from(
+                        crate::units::obj_fields::with_doppelganger(a, |d| d.base.mIsComplex).unwrap_or(false),
+                    );
+                }
                 EE_UNITS_DM_COMPLEX_OF => {
-                    // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
-                    return if unsafe { crate::units::dop_calls::is_complex(a) } { a as i64 } else { 0 };
+                    return if crate::units::obj_fields::with_doppelganger(a, |d| d.base.mIsComplex).unwrap_or(false) {
+                        a as i64
+                    } else {
+                        0
+                    };
                 }
                 EE_UNITS_DM_CLEAR | EE_UNITS_DM_COMPLEX_CLEAR => {
-                    let d = a as usize as *mut c_void;
-                    // SAFETY: the statement on the objects its body handed in (host contract, unverified: census-laundering.md)
-                    unsafe {
-                        crate::units::dop_calls::ee_units_dop_call(
-                            crate::units::dop_calls::EE_UNITS_DC_CLEAR,
-                            d,
-                            std::ptr::null_mut(),
-                            0,
-                            0,
-                        )
-                    };
+                    crate::units::dop_calls::ee_units_dop_call(
+                        crate::units::dop_calls::EE_UNITS_DC_CLEAR,
+                        a,
+                        std::ptr::null_mut(),
+                        0,
+                        0,
+                    );
                     return 0;
                 }
                 EE_UNITS_DM_INITIALIZE => {
                     // Initialize(unit b, player c, b's tile)
                     let tile = crate::units::rec::unit_tile_handle(b as u64) as i64;
-                    let d = a as usize as *mut c_void;
-                    // SAFETY: the statement on the objects its body handed in (host contract, unverified: census-laundering.md)
-                    unsafe {
-                        crate::units::dop_calls::ee_units_dop_call(
-                            crate::units::dop_calls::EE_UNITS_DC_INITIALIZE,
-                            d,
-                            b as usize as *mut c_void,
-                            c,
-                            tile,
-                        )
-                    };
+                    crate::units::dop_calls::ee_units_dop_call(
+                        crate::units::dop_calls::EE_UNITS_DC_INITIALIZE,
+                        a,
+                        b as usize as *mut c_void,
+                        c,
+                        tile,
+                    );
                     return 0;
                 }
                 EE_UNITS_DM_LOAD => {
                     // the doppelganger's Load by its kind (dop_calls.rs)
-                    // SAFETY: the statement on the objects its body handed in (host contract, unverified: census-laundering.md)
-                    unsafe {
-                        crate::units::dop_calls::ee_units_dop_call(
-                            crate::units::dop_calls::EE_UNITS_DC_LOAD,
-                            a as usize as *mut c_void,
-                            file.0,
-                            b,
-                            c,
-                        )
-                    };
+                    crate::units::dop_calls::ee_units_dop_call(
+                        crate::units::dop_calls::EE_UNITS_DC_LOAD,
+                        a,
+                        file.0,
+                        b,
+                        c,
+                    );
                     return 0;
                 }
                 EE_UNITS_DM_IS_FOUNDATION => {
@@ -675,39 +670,17 @@ pub mod game {
                     return 0;
                 }
                 EE_UNITS_DM_DG_SAVED_PLAYER => {
-                    let ptr = crate::units::obj_fields::EeUnitsDopFields::of(a);
-                    // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
-                    let p = unsafe {
-                        crate::world::view::Record::<crate::units::obj_fields::EeUnitsDopFields>::at_offset(
-                            ptr as usize,
-                            0,
-                        )
-                    }
-                    .get()
-                    .mPlayer;
-                    return i64::from(p as usize as u32 as i32);
+                    let p = crate::units::obj_fields::with_doppelganger(a, |d| d.base.mPlayer.raw()).unwrap_or(0);
+                    return i64::from(p as u32 as i32);
                 }
                 EE_UNITS_DM_DG_SAVED_UNIT => {
-                    let ptr = crate::units::obj_fields::EeUnitsDopFields::of(a);
-                    // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
-                    let id = unsafe {
-                        crate::world::view::Record::<crate::units::obj_fields::EeUnitsDopFields>::at_offset(
-                            ptr as usize,
-                            0,
-                        )
-                    }
-                    .get()
-                    .mUnit as usize as u32;
+                    let id = crate::units::obj_fields::with_doppelganger(a, |d| d.base.mUnit.raw() as u32).unwrap_or(0);
                     return crate::world::game_hooks::world_unit(id) as i64;
                 }
                 _ => {}
             }
-            // SAFETY: the manager's objects, live for the body (the C++ member's caller holds them)
-            {
-                // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
-                unsafe { crate::units::host_fwd::dm(op, a, b, c) }
-                    .unwrap_or_else(|| (crate::host::game().ee_units_dm_host)(op, a, b, c))
-            }
+            crate::units::host_fwd::dm(op, a, b, c)
+                .unwrap_or_else(|| (crate::host::game().ee_units_dm_host)(op, a, b, c))
         }
     }
 
@@ -717,9 +690,6 @@ pub mod game {
     }
 
     /// `EEDoppelgangerManager`'s body `what` (`EE_UNITS_DM_DO_*`).
-    ///
-    /// # Safety
-    /// The objects named are live, on the simulation thread.
     pub fn ee_units_dm_body(what: i32, a: *mut c_void, b: i64, c: i64, d: i64) -> i64 {
         run(&mut Game, what, a as usize as u64, b, c, d)
     }

@@ -314,21 +314,12 @@ fn view<'t>(t: &'t WorldRead, u: u64) -> Option<UnitView<'t>> {
 
 /// A store on group `g`'s record (`EeUnitsActiveGroupFields`).
 fn group_fields(g: u64, f: impl FnOnce(&mut EeUnitsActiveGroupFields)) {
-    #[cfg(not(test))]
     crate::units::group_obj::with_fields_mut(g, f);
-    #[cfg(test)]
-    let _ = (g, f);
 }
 
 /// Player `player`'s first town patrol group with a last point (0: none).
 fn find_patrol(h: &mut dyn SweepHost, player: u64) -> u64 {
-    #[cfg(not(test))]
     let towns = crate::units::player_lists::player_list(player, crate::units::player_lists::EE_UNITS_LISTS_TOWNS);
-    #[cfg(test)]
-    let towns: Vec<u64> = {
-        let _ = player;
-        Vec::new()
-    };
     for town in towns {
         if town == 0 {
             continue;

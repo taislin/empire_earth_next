@@ -128,9 +128,9 @@ pub const EE_AI_NEXT_HOST_AREAS: i32 = 60;
 /// shared random seed, the inputs processed
 pub const EE_AI_NEXT_HOST_SIM_HASH: i32 = 62;
 
-/// Computer player `me`'s per-unit state (`mUnitsState`, null: none), read in place.
-pub(crate) fn units_state_of(me: CpHandle) -> *mut c_void {
-    crate::cp::objects::with_objects(me.0, |o| o.mUnitsState.as_ptr())
+/// Computer player `me`'s per-unit state (`mUnitsState`; None: none).
+pub(crate) fn units_state_of(me: CpHandle) -> Option<crate::ai::units_state::UnitsStateId> {
+    crate::cp::objects::with_objects(me.0, |o| o.mUnitsState)
 }
 
 /// `EECPNextGetState`: computer player `me`'s next state, made when missing.
@@ -183,29 +183,9 @@ fn host(op: i32, me: CpHandle, a: i64, b: i64, c: i64) -> i64 {
     host_raw(op, me, [a, b, c], std::ptr::null_mut())
 }
 
-fn host_out<T>(op: i32, me: CpHandle, a: i64, b: i64, c: i64, out: &mut T) -> i64 {
-    host_raw(op, me, [a, b, c], std::ptr::from_mut(out).cast())
-}
-
 // the host's operations whose bodies are Rust (AI Thread cluster round 7; were EECPNext.cpp's)
 #[path = "next_host.rs"]
 pub mod next_host;
-
-/// Appends bytes to a `Vec<u8>` the host was given (`out` of the byte ops).
-///
-/// # Safety
-/// `out` is a live `Vec<u8>`, `data` holds `len` bytes.
-pub unsafe fn ee_ai_next_append(out: *mut c_void, data: *const u8, len: usize) {
-    if len > 0 {
-        (*out.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(data, len));
-    }
-}
-
-fn host_bytes(op: i32, me: CpHandle, a: i64) -> (i64, Vec<u8>) {
-    let mut v: Vec<u8> = Vec::new();
-    let r = host_out(op, me, a, 0, 0, &mut v);
-    (r, v)
-}
 
 /// A C string for the host (cut at an interior NUL, as `c_str()` reads it).
 fn cstr(b: &[u8]) -> CString {
@@ -1485,7 +1465,7 @@ fn trace_sites(g: &G<'_>, v: &View) {
 // ---------------------------------------------------------------------------------------------------------------
 // The citizens' losses (the AI trace only: nothing here is read by the game)
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 struct LossHit {
     first: i32,
     last: i32,
@@ -1493,7 +1473,7 @@ struct LossHit {
     incident: i32,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 struct Incident {
     id: i32,
     x: i32,
@@ -1512,36 +1492,36 @@ struct Incident {
     guard_at: i32,
 }
 
-#[derive(Default)]
-struct Losses {
+#[derive(Debug, Default)]
+pub(crate) struct Losses {
     hits: BTreeMap<i32, LossHit>,
     incidents: Vec<Incident>,
     next_id: i32,
     time: i32,
 }
 
-static LOSSES: Mutex<Vec<Losses>> = Mutex::new(Vec::new());
-
 fn with_losses<R>(id: usize, now: i32, f: impl FnOnce(&mut Losses) -> R) -> R {
-    let mut all = LOSSES.lock().unwrap_or_else(|e| e.into_inner());
-    if all.len() < 64 {
-        all.resize_with(64, Losses::default);
-    }
-    let l = &mut all[id];
-    if now < l.time {
-        // a new game in the same process
-        l.hits.clear();
-        l.incidents.clear();
-        l.next_id = 0;
-    }
-    l.time = now;
-    f(l)
+    crate::ai::ai_world_mut(|w| {
+        let all = &mut w.ai_losses;
+        if all.len() < 64 {
+            all.resize_with(64, Losses::default);
+        }
+        let l = &mut all[id];
+        if now < l.time {
+            // a new game in the same process
+            l.hits.clear();
+            l.incidents.clear();
+            l.next_id = 0;
+        }
+        l.time = now;
+        f(l)
+    })
 }
 
 /// `EECPNextArmyNewGame` (EECPNewGame, at each new world): every player's loss hits and incidents, next incident id and
 /// last loss time cleared, as at the process's start (`with_losses` makes the 64 defaults again)
 fn new_game_losses() {
-    LOSSES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    crate::ai::ai_world_mut(|w| w.ai_losses.clear());
 }
 
 const DOING: [&str; 14] = [
@@ -1962,12 +1942,10 @@ fn choose_script(id: u32, s: &mut NextState) -> Vec<u8> {
     let mut script = script_override(id);
     if script.is_empty() {
         if s.ai.is_empty() {
-            let (found, classic) = host_bytes(EE_AI_NEXT_HOST_CLASSIC_AI, CpHandle::NULL, 0);
-            s.ai = if found != 0 { classic } else { b"none".to_vec() };
+            s.ai = (crate::host::game().ee_ai_next_catalog)(None).unwrap_or_else(|| b"none".to_vec());
         }
-        let c = cstr(&s.ai);
-        let (found, v) = host_bytes(EE_AI_NEXT_HOST_AI_SCRIPT, CpHandle::NULL, c.as_ptr() as i64);
-        if found != 0 {
+        let end = s.ai.iter().position(|&c| c == 0).unwrap_or(s.ai.len());
+        if let Some(v) = (crate::host::game().ee_ai_next_catalog)(Some(&s.ai[..end])) {
             script = v;
         }
     }

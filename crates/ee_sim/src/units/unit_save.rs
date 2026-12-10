@@ -110,6 +110,7 @@ pub struct EeUnitsUnitSaveIn {
 /// The host as a Rust value (the game's callback, a recording mock in the tests).
 pub trait SaveHost {
     fn op(&mut self, op: i32, index: u32, io: &mut EeUnitsUnitSaveIo) -> i32;
+    fn register_live_state(&mut self, _state: crate::units::dop_load::EeUnitsLiveState) {}
 }
 
 /// The game's host: the callback and unit handle.
@@ -135,6 +136,13 @@ impl SaveHost for CallbackHost<'_> {
             }
         }
         (self.f)(op, index, io)
+    }
+
+    #[cfg(not(test))]
+    fn register_live_state(&mut self, state: crate::units::dop_load::EeUnitsLiveState) {
+        if self.unit != 0 {
+            crate::units::dop_contacts::register_live_state(self.unit, state);
+        }
     }
 }
 

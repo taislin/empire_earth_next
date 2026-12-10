@@ -885,10 +885,6 @@ impl<T> PtrVec<T> {
         }
     }
 
-    pub(crate) fn clear(&mut self) {
-        self.with_vec(|v| v.clear());
-    }
-
     pub(crate) fn as_slice(&self) -> &[T] {
         if self.begin.is_null() || self.end <= self.begin {
             &[]
@@ -1077,17 +1073,9 @@ pub fn hf(op: O, p: P, a: &[i64], _f: &[f32]) -> i64 {
     }
 }
 
-/// An operation answering a pointer.
-/// `&player->mName` (its `UWideString` handle in the record `EeUnitsPlayerNames`; 0 for no player).
-pub fn player_name(pl: P) -> P {
-    if pl == 0 {
-        return 0;
-    }
-    let names = records::at_head_mut::<ee_sim::units::player_objects::EeUnitsPlayerNames>(
-        ee_sim::units::player_objects::names_of(pl as u64) as P,
-        0,
-    );
-    std::ptr::addr_of!(names.mName) as P
+/// `player->GetName()`: the player's name (empty for no player).
+pub fn player_name(pl: P) -> Vec<u8> {
+    ee_sim::units::player_objects::player_name(pl as u64)
 }
 
 pub fn hp(op: O, p: P, a: &[i64]) -> P {
@@ -1845,7 +1833,7 @@ pub(crate) fn ui_editor_clear_selection() {
 /// Sets a player's civilization name from a `UWideString` handle and marks it modified.
 pub(crate) fn pl_civ_set_name(pl: P, name: P) {
     let civ = crate::civilization::fields(ee_sim::units::player_objects::civilization_of(pl as u64) as P);
-    civ.mName.as_obj().assign(wstr::obj(name));
+    civ.mName.assign_bytes(&wstr::bytes(name));
     civ.mUnchanged = false;
 }
 
@@ -1855,7 +1843,7 @@ pub(crate) fn human_get_name(pl: P, dst: P) {
         ee_sim::units::player_objects::names_of(pl as u64) as P,
         0,
     );
-    records::at_head_mut::<ee_base::ustring::EeUWideStringObj>(dst, 0).assign(&names.mHumanName.as_obj());
+    wstr::assign(dst, names.mHumanName.bytes());
 }
 
 /// Assigns a player's `mHumanName` from `src` (`UWideString` handle).
@@ -1864,7 +1852,7 @@ pub(crate) fn human_set_name(pl: P, src: P) {
         ee_sim::units::player_objects::names_of(pl as u64) as P,
         0,
     );
-    names.mHumanName.as_obj().assign(wstr::obj(src));
+    names.mHumanName.assign_bytes(&wstr::bytes(src));
 }
 
 /// Reads a NUL-terminated C string as bytes (empty slice for null).

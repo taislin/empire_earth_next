@@ -86,7 +86,7 @@ fn floor_unsigned(v: f32) -> u32 {
 
 /// `EERandomMap::CreateRandomMap` for `options`, `players`, `local_index`, `generator`, `seed`, `map`.
 pub(crate) fn create_random_map(
-    options: usize,
+    start_epoch: i32,
     players: &[usize],
     local_index: u32,
     generator: *const c_char,
@@ -97,7 +97,7 @@ pub(crate) fn create_random_map(
     let mut world = RmapWorld { map, players_ptr: players.as_ptr(), players_len: players.len() };
     // SAFETY: live generator C string
     let generator_bytes = super::cstr_bytes(generator);
-    let world_arg = ee_sim::rmap::object::World { context: core::ptr::from_mut(&mut world) as usize, map, options };
+    let world_arg = ee_sim::rmap::object::World { context: core::ptr::from_mut(&mut world) as usize, map, start_epoch };
     ee_sim::rmap::object::create_random_map_by_name(world_arg, local_index, generator_bytes, seed, out_location)
 }
 
@@ -236,6 +236,7 @@ pub(crate) fn answer(op: O, p: usize, a: &[i64; 6], f: &[f32; 4]) -> Option<i64>
             *super::records::at_head_mut::<i32>(classes as P, (a[0] as u32 as usize) * core::mem::size_of::<i32>())
                 as i64
         }
+        O::TerrainAmbientChance => db_media::terrain_ambient_chance(a[0] as u32 as i32) as i64,
         O::CliffCount => db_media::cliff_count() as i64,
         O::Cliff => db_media::cliff_get(a[0] as u32) as i64,
         O::CliffName => {

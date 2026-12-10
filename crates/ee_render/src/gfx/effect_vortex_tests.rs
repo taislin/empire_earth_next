@@ -5,7 +5,7 @@ use crate::gfx::effect_2d::{effect2d, effect2d_file};
 use crate::gfx::effect_confirm::{EeGfxConfirmGoal, EeGfxConfirmUnit};
 use crate::gfx::effect_orbit::EeGfxOrbital;
 use crate::gfx::effect_vent::EeGfxFrames;
-use crate::gfx::raster::{EeGfxModel, LogRaster};
+use crate::gfx::raster::{EeGfxModel, EeGfxTexture, LogRaster};
 
 #[derive(Default)]
 struct Host {
@@ -29,7 +29,7 @@ impl Effect2DHost for Host {
         self.calls.push("move".into());
     }
     fn model(&mut self) -> EeGfxModel {
-        std::ptr::null_mut()
+        EeGfxModel::NULL
     }
     fn selection_size(&mut self) -> f32 {
         0.0
@@ -49,8 +49,8 @@ impl Effect2DHost for Host {
     fn terrain_z(&mut self, _x: f32, _y: f32) -> f32 {
         0.0
     }
-    fn command_texture(&mut self, _index: u32) -> EeGfxModel {
-        std::ptr::null_mut()
+    fn command_texture(&mut self, _index: u32) -> EeGfxTexture {
+        EeGfxTexture::NONE
     }
     fn object_media(&mut self) -> i32 {
         self.calls.push("media".into());
@@ -60,7 +60,7 @@ impl Effect2DHost for Host {
         2
     }
     fn orbital(&mut self, i: u32) -> EeGfxOrbital {
-        EeGfxOrbital { model: std::ptr::null_mut(), speed: 1.0 + i as f32, angle: 0.5 }
+        EeGfxOrbital { model: EeGfxModel::NULL, speed: 1.0 + i as f32, angle: 0.5 }
     }
 }
 

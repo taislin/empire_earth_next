@@ -223,8 +223,7 @@ pub mod game {
 
     impl UsHost for Game {
         fn us(&mut self, op: i32, a: u64, b: i64, c: u64, out: Option<&mut EeUnitRecord>) -> i64 {
-            // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
-            unsafe { crate::units::cu_view::us_view(op, a, b, c, out) }.unwrap_or(0)
+            crate::units::cu_view::us_view(op, a, b, c, out).unwrap_or(0)
         }
         fn store_check(&mut self, objects: &[EeUnitRecord]) -> EeUnitStoreCheck {
             store_check(objects)

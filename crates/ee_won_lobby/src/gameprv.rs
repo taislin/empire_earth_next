@@ -1755,6 +1755,12 @@ pub(crate) fn dlg_op(dialog: isize, op: crate::lobbydlg::EeWonLobbyDlgOp, a: isi
             // SAFETY: static C string names in `eeresource.rs`
             let title = crate::eeresource::named(c"gEELobbyFileDialog_DeleteTitle");
             let details = crate::eeresource::named(c"gEELobbyFileDialog_DeleteDetails");
+            // the question as the lobby's YesNo (an external UI draws it over the file dialog)
+            let _guard = crate::lanview::push_dialog_texts(
+                crate::lanview::LobbyDialogKind::YesNo,
+                crate::eeresource::named_text(c"gEELobbyFileDialog_DeleteTitle"),
+                crate::eeresource::named_text(c"gEELobbyFileDialog_DeleteDetails"),
+            );
             ee_won_lobby_message_box_yes_no(title, details, true) as isize
         }
         _ => return None,

@@ -179,7 +179,14 @@ pub fn call_paratroop_plane<H: UcHost + UcgRust + ?Sized>(h: &mut H, class: u64,
     t.m[1][3] = y.wrapping_sub(1) as f32;
     t.m[2][3] = s.float(EE_UNITS_UCG_CRUISE_ALTITUDE_OF, plane_class, 0);
     t.set_orientation(RotationOrder::Ypr, YAW_PI, 0.0, 0.0);
-    let plane = s.ab(EE_UNITS_UCG_CREATE_PLANE, plane_class, addr(&mut t.m) as i64) as u64;
+    let plane = s.h.uc_typed(crate::units::uc_body::UcTypedOp::CreateUnitAt {
+        op: EE_UNITS_UCG_CREATE_PLANE,
+        class: s.class,
+        unit: s.unit,
+        target_class: plane_class,
+        m: t.m,
+        player: 0,
+    }) as u64;
     s.a(EE_UNITS_UCG_CARRIER_AIRCRAFT, plane);
     let mut f = [YAW_PI, 0.0, 0.0, 0.0];
     s.f(EE_UNITS_UC_SET_ORIENTATION, plane, 0, 0, &mut f);
@@ -199,7 +206,7 @@ pub fn call_paratroop_plane<H: UcHost + UcgRust + ?Sized>(h: &mut H, class: u64,
 /// `NavalUnitCreated(unit)`: a new ship at sea level (z 0), with the class's resource type and amount.
 pub fn naval_created<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
     let mut t = GeTransformation::IDENTITY;
-    h.uc(EE_UNITS_UC_LOCATION_MATRIX, class, unit, unit, addr(&mut t.m) as i64, 0, &mut [0.0; 4]);
+    h.uc_typed(UcTypedOp::LocationMatrix { op: EE_UNITS_UC_LOCATION_MATRIX, class, unit, target: unit, out: &mut t.m });
     base_unit_created(&mut *h, class, unit);
     let mut s = S { h, class, unit };
     t.m[2][3] = 0.0;
@@ -285,6 +292,9 @@ pub(crate) mod game {
                 return v;
             }
             uc_host(op, [class, unit, a], [b, c], f)
+        }
+        fn uc_typed(&mut self, op: UcTypedOp<'_>) -> i64 {
+            crate::units::uc_scratch_view::run_typed(op)
         }
     }
 

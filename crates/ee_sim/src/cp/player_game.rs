@@ -13,7 +13,6 @@
 #![allow(clippy::unnecessary_cast)]
 
 use std::ffi::{c_void, CStr};
-use std::sync::Mutex;
 
 use super::fields::EeCpFields;
 use super::lists::EeCpDangerZone;
@@ -209,7 +208,7 @@ impl Cp {
         self.with_view(|p| p.units().map(|u| u.handle()).collect()).unwrap_or_default()
     }
     fn has_tree(&self) -> bool {
-        self.with_player(|p| !p.objects.mTechnologies.is_null())
+        self.with_player(|p| p.objects.mTechnologies.is_some())
     }
     fn current_epoch(&self) -> Option<i64> {
         self.with_view(|p| p.tech_tree().map(|tree| tree.current_epoch())).flatten()
@@ -236,8 +235,8 @@ impl Cp {
     fn next_state(&self) -> *mut c_void {
         self.cp_objects().mNextState.cast()
     }
-    fn units_state(&self) -> *mut c_void {
-        self.cp_objects().mUnitsState.as_ptr()
+    fn units_state(&self) -> Option<crate::ai::units_state::UnitsStateId> {
+        self.cp_objects().mUnitsState
     }
     fn trace_on(&self) -> bool {
         crate::ai::personality::trace_on()
@@ -254,7 +253,7 @@ impl Cp {
     }
     /// `EECPUnitsHolds(player, unit)` (`unit` the complex unit; 0: none)
     fn holds(&self, unit: u64) -> bool {
-        if unit == 0 || self.units_state().is_null() {
+        if unit == 0 || self.units_state().is_none() {
             return false;
         }
         self.holds_id(crate::cp::unit_id_of(unit))
@@ -743,8 +742,7 @@ pub fn ee_cp_pl_units_swapped(player: u64, swaps: &[EeCpUnitSwap], vector: u64) 
     let cp = Cp::of(player);
     let s = cp.scope(cpev::UNITS_SWAPPED);
     s.i(swaps.len() as i64);
-    let units = cp.units_state();
-    if !units.is_null() {
+    if cp.units_state().is_some() {
         let now = cp.now() as i32;
         let resolved: Vec<(crate::ids::UnitId, crate::ids::UnitId)> = crate::cp::cp_world(|world| {
             swaps
@@ -809,7 +807,7 @@ pub fn ee_cp_pl_flare(player: u64, from: u64, x: i32, y: i32) {
     if cp.observer() {
         return;
     }
-    if !cp.units_state().is_null() {
+    if !cp.units_state().is_none() {
         let id = with_player_view(from, |p| p.id()).unwrap_or(0) as i32;
         crate::ai::units_bind::on_flare(cp.cp_handle(), id, (x, y));
     }
@@ -1325,9 +1323,6 @@ pub fn ee_cp_pl_clear(player: u64) {
 // ---------------------------------------------------------------------------------------------------------------
 // RepairPointers and the deferred restores
 
-/// The computer players repaired while `gDeferComputerPlayerRestore` was set, with EEPlayer::RepairPointers' result.
-static DEFERRED: Mutex<Vec<(u64, i32)>> = Mutex::new(Vec::new());
-
 /// `RepairPointers`: the player's, then the managers' restore (deferred while EEWorld::CreatePlayers repairs every
 /// player of a 0.260-or-later save).
 ///
@@ -1337,7 +1332,7 @@ pub fn ee_cp_pl_repair_pointers(player: u64, major: u32, minor: u32) -> i32 {
     let cp = Cp::of(player);
     let r = pk::own_repair_pointers(player, major, minor);
     if cp.on(EE_CP_PLAYER_DEFER_RESTORE) {
-        DEFERRED.lock().unwrap_or_else(|e| e.into_inner()).push((player, r));
+        crate::world::game_hooks::with_world_mut(|w| w.cp_deferred_restores.push((player, r)));
         return r;
     }
     restore_managers(&cp, major, minor, r)
@@ -1348,7 +1343,7 @@ pub fn ee_cp_pl_repair_pointers(player: u64, major: u32, minor: u32) -> i32 {
 /// # Safety
 /// The deferred players are live.
 pub fn ee_cp_pl_restore_deferred(major: u32, minor: u32) {
-    let list = std::mem::take(&mut *DEFERRED.lock().unwrap_or_else(|e| e.into_inner()));
+    let list = crate::world::game_hooks::with_world_mut(|w| std::mem::take(&mut w.cp_deferred_restores));
     for (player, r) in list {
         restore_managers(&Cp::of(player), major, minor, r);
     }

@@ -143,6 +143,20 @@ const OFF_MAP: i64 = -10000;
 pub trait EuHost {
     /// one statement (`EE_UNITS_EU_*`) on the unit `unit`
     fn eu(&mut self, op: i32, unit: u64, a: u64, b: i64, c: i64) -> i64;
+    /// `previous->TakeHit(args[0], args[1], args[2], args[3])`
+    fn part_take_hit(&mut self, units: (u64, u64), args: &[i64; 4]) {
+        self.eu(EE_UNITS_EU_PART_TAKE_HIT, units.0, units.1, args.as_ptr() as usize as i64, 0);
+    }
+    /// `ee_units_uck_sound(mUnitClass, this, mStats->mDeathSound, &out[0], &out[1], &out[2])`
+    fn death_sound_parameters(&mut self, unit: u64, out: &mut [f32; 3]) {
+        self.eu(
+            crate::units::eu_body::EE_UNITS_EU_DEATH_SOUND_PARAMETERS,
+            unit,
+            out.as_mut_ptr() as usize as u64,
+            0,
+            0,
+        );
+    }
 }
 
 struct S<'h, H: EuHost + ?Sized> {
@@ -190,7 +204,7 @@ pub fn take_hit<H: EuHost + ?Sized>(h: &mut H, unit: u64, attacker: u64, damage_
         let previous = s.q(EE_UNITS_EU_PREVIOUS_PART) as u64;
         if previous != 0 {
             let args = [attacker as i64, damage_in, player, mode];
-            s.qab(EE_UNITS_EU_PART_TAKE_HIT, previous, args.as_ptr() as usize as i64);
+            s.h.part_take_hit((s.unit, previous), &args);
             return;
         }
     }
@@ -208,10 +222,8 @@ pub fn take_hit<H: EuHost + ?Sized>(h: &mut H, unit: u64, attacker: u64, damage_
     let mut suppress = false;
     if complex != 0 {
         if mode != 2 {
-            // the modifiers' input and the area damage (units round 14: the body's, were C++ scratch statics)
-            let mut v: [i32; 2] = [damage_in as i32; 2];
-            s.qa(EE_UNITS_EU_APPLY_MODIFIERS, v.as_mut_ptr() as usize as u64);
-            damage = s.qb(EE_UNITS_EU_APPLY_MORALE, i64::from(v[1]));
+            let area_damage = s.qb(EE_UNITS_EU_APPLY_MODIFIERS, damage_in);
+            damage = s.qb(EE_UNITS_EU_APPLY_MORALE, area_damage);
         }
         if attacker != 0 && s.qa(EE_UNITS_EU_ON_MAP, attacker) != 0 && s.qa(EE_UNITS_EU_IS_ENEMY, attacker) != 0 {
             let mut target = 0u64;
@@ -352,11 +364,31 @@ pub mod game {
             if let Some(v) = unsafe { crate::units::cu_fwd_view::eu_fwd(op, unit, a, b, c) } {
                 return v;
             }
-            // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
-            if let Some(v) = unsafe { crate::units::cu_view::eu_view(op, unit, a, b, c) } {
+            if let Some(v) = crate::units::cu_view::eu_view(op, unit, a, b, c) {
                 return v;
             }
             (crate::host::game().ee_units_eu_host)(op, unit)
+        }
+
+        fn part_take_hit(&mut self, units: (u64, u64), args: &[i64; 4]) {
+            run_take_hit((units.1, args[0] as u64), args[1] as i32 as i64, args[2] as u32, args[3] as i32 as i64);
+        }
+
+        fn death_sound_parameters(&mut self, unit: u64, out: &mut [f32; 3]) {
+            let death_sound = crate::units::rec::with_read(|t| {
+                crate::units::rec::unit_view(t, unit)
+                    .and_then(|u| u.stats())
+                    .map_or(std::ptr::null_mut(), |s| s.links().mDeathSound.as_ptr().cast())
+            });
+            let [f0, f1, f2] = out;
+            crate::units::uck_dispatch::game::ee_units_uck_sound(
+                crate::units::cu_fwd_view::p(crate::units::cu_fwd_view::class(unit)),
+                crate::units::cu_fwd_view::p(unit),
+                death_sound,
+                f0,
+                f1,
+                f2,
+            );
         }
     }
 

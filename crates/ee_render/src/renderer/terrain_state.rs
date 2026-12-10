@@ -4,83 +4,81 @@
 //! the map's render slot); the terrain itself, the height field the simulation reads, is `ee_sim::terrain::TerrainField`,
 //! passed in.
 //!
-//! The textures are the GE textures' addresses (`GETexture*`, opaque keys here: the classic's draw order compares
-//! them) until GE's texture objects retire; the state counts its references to them through [`TextureRefs`].
+//! The textures are the renderer's animated textures (`AnimatedTextureId`, loaded by the renderer: R4.5b step 5
+//! part 2). The visible plan keys them by their raw id ([`texture_key`]; 0: none), where the classic compared the
+//! `GETexture*` addresses (a tile's base layer, the material map's draw order): the allocation order either way. The
+//! renderer keeps its textures for the session: the state holds no reference to them.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::ge::texture::texture_set_slot;
-use crate::ge::viewport::GeViewport;
+use crate::geval::viewport::GeViewport;
 use crate::renderer::terrain::{PointFacts, PointRect, Ripple, TerrainPoints, WindowUpload};
 use crate::renderer::terrain_visible::{self, GeTextureSetView, GeVisibleInput, TextureOrder, VisiblePlan};
 use crate::renderer::terrain_water::{self, WATER_GRID};
+use crate::renderer::textures::AnimatedTextureId;
 use ee_sim::terrain::mesh::{self as terrain_mesh, GeTerrainFog};
 use ee_sim::terrain::TerrainField;
+
+/// `GETextureSet::GetTexture`'s and `GetTextureIndices`' slot of tile (x, y): the texture column and row.
+pub fn texture_set_slot(x: u32, y: u32, coverage: u32, width: u32, height: u32) -> (u32, u32) {
+    ((x / coverage) % width, (y / coverage) % height)
+}
 
 /// `GETM_VISIBLE_POINTS`: the side of the visible point arrays.
 pub const VISIBLE_SIDE: usize = 257;
 const SIDE: usize = VISIBLE_SIDE;
 const WHITE: [f32; 3] = [1.0, 1.0, 1.0];
 
-/// How the terrain counts its references to its textures (`GETexture::Reference` / `Dereference`; a test counts
-/// them itself). Each is called only with a texture the terrain was given ([`TerrainTextureSet::set`],
-/// [`TerrainRender::set_space_cliff_textures`]) and holds a reference to.
-#[derive(Clone, Copy)]
-pub struct TextureRefs {
-    pub reference: fn(usize),
-    pub dereference: fn(usize),
+/// A texture's key in the visible plan (`terrain_visible`): its raw id (`Id::to_raw`), 0 for none.
+pub fn texture_key(texture: Option<AnimatedTextureId>) -> usize {
+    texture.map_or(0, |t| t.to_raw() as usize)
+}
+
+/// The texture a plan key is ([`texture_key`]).
+pub fn texture_of_key(key: usize) -> Option<AnimatedTextureId> {
+    AnimatedTextureId::from_raw(key as u64)
 }
 
 /// A registered texture set's id (`RegisterTextureSet`'s: the order of registration).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TextureSetId(pub u32);
 
-/// `GETextureSet`: a width x height grid of a terrain's textures, each referenced while it is in the grid.
+/// `GETextureSet`: a width x height grid of a terrain's textures.
 pub struct TerrainTextureSet {
-    /// `mTextures[x][y]` (`x * height + y`); 0: none.
+    /// `mTextures[x][y]` (`x * height + y`), as plan keys ([`texture_key`]); 0: none.
     textures: Vec<usize>,
     width: u32,
     height: u32,
     coverage: u32,
-    refs: TextureRefs,
 }
 
 impl TerrainTextureSet {
     /// `GETextureSet(width, height, coverage)`: every slot empty.
-    pub fn new(width: u32, height: u32, coverage: u32, refs: TextureRefs) -> Self {
+    pub fn new(width: u32, height: u32, coverage: u32) -> Self {
         let textures = vec![0; width as usize * height as usize];
-        TerrainTextureSet { textures, width, height, coverage, refs }
+        TerrainTextureSet { textures, width, height, coverage }
     }
 
     fn at(&self, x: u32, y: u32) -> usize {
         x as usize * self.height as usize + y as usize
     }
 
-    /// `SetTexture(x, y, texture)`: the old texture released, the new one (0: none) referenced.
-    ///
-    /// # Safety
-    /// `texture` is 0 or a live texture the set's [`TextureRefs`] count; the slot is inside the grid.
-    pub unsafe fn set(&mut self, x: u32, y: u32, texture: usize) {
+    /// `SetTexture(x, y, texture)` (None: none). The slot is inside the grid.
+    pub fn set(&mut self, x: u32, y: u32, texture: Option<AnimatedTextureId>) {
         let i = self.at(x, y);
-        if self.textures[i] != 0 {
-            (self.refs.dereference)(self.textures[i]);
-        }
-        self.textures[i] = texture;
-        if texture != 0 {
-            (self.refs.reference)(texture);
-        }
+        self.textures[i] = texture_key(texture);
     }
 
-    /// `GetTexture(x, y)`: tile (x, y)'s texture (its slot in the grid by the coverage).
-    pub fn texture(&self, x: u32, y: u32) -> usize {
+    /// `GetTexture(x, y)`: tile (x, y)'s texture's plan key (its slot in the grid by the coverage).
+    fn texture(&self, x: u32, y: u32) -> usize {
         let (x, y) = texture_set_slot(x, y, self.coverage, self.width, self.height);
         self.textures[self.at(x, y)]
     }
 
     /// `GetTextureAt(column, row)`.
-    pub fn texture_at(&self, column: u32, row: u32) -> usize {
-        self.textures[self.at(column, row)]
+    pub fn texture_at(&self, column: u32, row: u32) -> Option<AnimatedTextureId> {
+        texture_of_key(self.textures[self.at(column, row)])
     }
 
     /// `GetNumTexturesInWidth()`, `GetNumTexturesInHeight()`.
@@ -90,15 +88,6 @@ impl TerrainTextureSet {
 
     fn view(&self) -> GeTextureSetView<'_> {
         GeTextureSetView { textures: &self.textures, width: self.width, height: self.height, coverage: self.coverage }
-    }
-}
-
-impl Drop for TerrainTextureSet {
-    /// `~GETextureSet`: every texture in the grid released, column by column.
-    fn drop(&mut self) {
-        for &t in self.textures.iter().filter(|&&t| t != 0) {
-            (self.refs.dereference)(t);
-        }
     }
 }
 
@@ -115,7 +104,6 @@ const WATER_RESTART: u64 = u64::MAX;
 
 /// The terrain's render state.
 pub struct TerrainRender {
-    refs: TextureRefs,
     /// `mRegisteredTextureSets` (None: a NULL registered for a missing terrain).
     texture_sets: Vec<Option<TerrainTextureSet>>,
     color_table: Box<[[f32; 3]; 256]>,
@@ -148,9 +136,8 @@ pub struct TerrainRender {
 impl TerrainRender {
     /// `GETerrainMesh()`'s drawing half: no texture set, a white colour table, no frame, the default water animation
     /// (period 80).
-    pub fn new(refs: TextureRefs) -> Self {
+    pub fn new() -> Self {
         TerrainRender {
-            refs,
             texture_sets: Vec::new(),
             color_table: Box::new([WHITE; 256]),
             water_color: WHITE,
@@ -201,12 +188,8 @@ impl TerrainRender {
     }
 
     /// `SetSpaceCliffTextures(textures)`.
-    ///
-    /// # Safety
-    /// Each texture is 0 or a live texture the state's [`TextureRefs`] count, live while it is set (a frame
-    /// references the ones it draws).
-    pub unsafe fn set_space_cliff_textures(&mut self, textures: &[usize]) {
-        self.space_cliff_textures = textures.to_vec();
+    pub fn set_space_cliff_textures(&mut self, textures: &[Option<AnimatedTextureId>]) {
+        self.space_cliff_textures = textures.iter().map(|&t| texture_key(t)).collect();
     }
 
     /// `NumSpaceCliffTextures`.
@@ -302,8 +285,8 @@ impl TerrainRender {
     }
 
     /// The water materials' textures, in list order (material i shows the water animation's frame after i).
-    pub fn water_textures(&self) -> &[usize] {
-        &self.water_materials
+    pub fn water_textures(&self) -> Vec<Option<AnimatedTextureId>> {
+        self.water_materials.iter().map(|&t| texture_of_key(t)).collect()
     }
 
     // ---- the frame
@@ -338,28 +321,16 @@ impl TerrainRender {
         let plan = terrain_visible::update_visible_terrain(&input, viewport, orthographic);
         self.texture_ranks = ranks;
         terrain.set_visible_tile_count(plan.num_visible_tiles);
-        // the last frame's materials released, the lists rebuilt (the water list from the animation frames)
-        self.release_terrain_textures();
+        // the lists rebuilt (the water list from the animation frames)
         self.terrain_map.clear();
         self.terrain_materials.clear();
         self.water_materials = self.water_animation.clone();
-        // the terrain materials: the plan's textures in order (the map keeps a repeated texture's first index),
-        // each referenced once per entry
+        // the terrain materials: the plan's textures in order (the map keeps a repeated texture's first index)
         for (k, &texture) in plan.materials.iter().enumerate() {
             self.terrain_map.entry(texture).or_insert(k as u32);
             self.terrain_materials.push(texture);
-            if texture != 0 {
-                (self.refs.reference)(texture);
-            }
         }
         self.plan = plan;
-    }
-
-    /// Every texture of the terrain material map released, in the map's order (the water map was always empty).
-    fn release_terrain_textures(&mut self) {
-        for &texture in self.terrain_map.keys().filter(|&&t| t != 0) {
-            (self.refs.dereference)(texture);
-        }
     }
 
     /// The last frame's plan.
@@ -424,15 +395,15 @@ impl TerrainRender {
             .then(|| self.terrain_visibility[i])
     }
 
-    /// `mTerrainMaterialMap` in its order (the draw order): (texture, first material index), by address, or by
-    /// rank when the order is pinned.
-    pub fn material_map_in_order(&self) -> Vec<(usize, u32)> {
+    /// `mTerrainMaterialMap` in its order (the draw order): (texture, first material index), by key, or by rank
+    /// when the order is pinned.
+    pub fn material_map_in_order(&self) -> Vec<(Option<AnimatedTextureId>, u32)> {
         let mut entries: Vec<(usize, u32)> = self.terrain_map.iter().map(|(&t, &i)| (t, i)).collect();
         if self.pinned_texture_order {
             let order = TextureOrder::Ranked(&self.texture_ranks);
             entries.sort_by_key(|&(texture, _)| (order.key(texture), texture));
         }
-        entries
+        entries.into_iter().map(|(t, i)| (texture_of_key(t), i)).collect()
     }
 
     /// The map's points as the new renderer's terrain reads them.
@@ -465,12 +436,9 @@ impl TerrainRender {
     }
 }
 
-impl Drop for TerrainRender {
-    /// `~GETerrainMesh`: the texture sets deleted (each releases its textures), then every texture of the terrain
-    /// materials released.
-    fn drop(&mut self) {
-        self.texture_sets.clear();
-        self.release_terrain_textures();
+impl Default for TerrainRender {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

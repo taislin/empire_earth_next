@@ -130,10 +130,10 @@ impl UuHost for World {
         let u = self.u(obj);
         EeUnitsUuUnit {
             obj,
-            rts: &*u.rts,
-            unit: &*u.unit,
-            cx: &*u.cx,
-            class_fields: &*u.class,
+            rts: *u.rts,
+            unit: *u.unit,
+            cx: Some(crate::units::uu::UuComplexFields::from_fields(&u.cx)),
+            class_fields: Some(*u.class),
             class_obj: obj + 1,
             complex: obj,
             player: u.player,
@@ -149,13 +149,13 @@ impl UuHost for World {
     fn class_of_type(&mut self, unit_type: i32) -> EeUnitsUuClass {
         match self.units.iter().position(|u| u.class.mUnitType as i32 == unit_type) {
             Some(i) => {
-                EeUnitsUuClass { obj: (i as u64 + 1) * 0x100 + 1, fields: &*self.units[i].class, ..Default::default() }
+                EeUnitsUuClass { obj: (i as u64 + 1) * 0x100 + 1, fields: *self.units[i].class, ..Default::default() }
             }
             None => EeUnitsUuClass::default(),
         }
     }
     fn class(&mut self, class_obj: u64) -> EeUnitsUuClass {
-        EeUnitsUuClass { obj: class_obj, fields: &*self.u(class_obj - 1).class, ..Default::default() }
+        EeUnitsUuClass { obj: class_obj, fields: *self.u(class_obj - 1).class, ..Default::default() }
     }
     fn position(&mut self, obj: u64) -> [f32; 3] {
         self.u(obj).location

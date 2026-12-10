@@ -22,7 +22,7 @@ use crate::units::dop_file::{
 };
 use crate::units::dop_more::game::ee_units_dop_more;
 use crate::units::dop_more::{EE_UNITS_DOPX_DO_CLEAR, EE_UNITS_DOPX_DO_REPAIR_POINTERS};
-use crate::units::obj_fields::EeUnitsDopFields;
+use crate::units::obj_fields::with_doppelganger;
 
 /// `Load(b, c, *a)` (`a` the `FSFile*`, `b`, `c` the versions)
 pub const EE_UNITS_DC_LOAD: i32 = 1;
@@ -38,45 +38,29 @@ pub const EE_UNITS_DC_INITIALIZE_COPY: i32 = 5;
 pub const EE_UNITS_DC_CLEAR: i32 = 6;
 
 /// Whether the doppelganger `d` is an `EEComplexDoppelganger` (its record's kind tag).
-///
-/// # Safety
-/// `d` is a live doppelganger.
-pub unsafe fn is_complex(d: u64) -> bool {
-    let ptr = EeUnitsDopFields::of(d);
-    // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
-    unsafe { crate::world::view::Record::<EeUnitsDopFields>::at_offset(ptr as usize, 0) }.get().mIsComplex
+pub fn is_complex(d: u64) -> bool {
+    with_doppelganger(d, |dop| dop.base.mIsComplex).unwrap_or(false)
 }
 
 /// The call `what` (`EE_UNITS_DC_*`) on the doppelganger `dop` with the arguments `a`..`c`, by its kind; its answer
 /// (0 for a call without one).
-///
-/// # Safety
-/// `dop` is a live doppelganger; the arguments are what the call's C++ member takes.
-pub unsafe fn ee_units_dop_call(what: i32, dop: *mut c_void, a: *mut c_void, b: i64, c: i64) -> i64 {
+pub fn ee_units_dop_call(what: i32, dop: u64, a: *mut c_void, b: i64, c: i64) -> i64 {
     let p = |v: i64| v as usize as *mut c_void;
-    // SAFETY: the caller's contract; each body's own
-    {
-        // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
-        match (what, unsafe { is_complex(dop as usize as u64) }) {
-            (EE_UNITS_DC_LOAD, true) => ee_units_dop_body(EE_UNITS_DOP_DO_LOAD, dop, a, b, c),
-            (EE_UNITS_DC_LOAD, false) => ee_units_dm_dop(EE_UNITS_DM_DG_DO_LOAD, dop, a, null_mut(), null_mut()),
-            (EE_UNITS_DC_SAVE, true) => ee_units_dop_body(EE_UNITS_DOP_DO_SAVE, dop, a, b, c),
-            (EE_UNITS_DC_SAVE, false) => ee_units_dm_dop(EE_UNITS_DM_DG_DO_SAVE, dop, a, null_mut(), null_mut()),
-            (EE_UNITS_DC_REPAIR_POINTERS, true) => ee_units_dop_more(EE_UNITS_DOPX_DO_REPAIR_POINTERS, dop, b, c),
-            (EE_UNITS_DC_REPAIR_POINTERS, false) => {
-                ee_units_dm_dop(EE_UNITS_DM_DG_DO_REPAIR_POINTERS, dop, null_mut(), null_mut(), null_mut())
-            }
-            (EE_UNITS_DC_INITIALIZE, true) => ee_units_dop_body(EE_UNITS_DOP_DO_INITIALIZE, dop, a, b, c),
-            (EE_UNITS_DC_INITIALIZE, false) => ee_units_dm_dop(EE_UNITS_DM_DG_DO_INITIALIZE, dop, a, p(b), p(c)),
-            (EE_UNITS_DC_INITIALIZE_COPY, true) => ee_units_dop_body(EE_UNITS_DOP_DO_INITIALIZE_COPY, dop, a, b, c),
-            (EE_UNITS_DC_INITIALIZE_COPY, false) => {
-                ee_units_dm_dop(EE_UNITS_DM_DG_DO_INITIALIZE_COPY, dop, a, p(b), p(c))
-            }
-            (EE_UNITS_DC_CLEAR, true) => ee_units_dop_more(EE_UNITS_DOPX_DO_CLEAR, dop, 0, 0),
-            (EE_UNITS_DC_CLEAR, false) => {
-                ee_units_dm_dop(EE_UNITS_DM_DG_DO_CLEAR, dop, null_mut(), null_mut(), null_mut())
-            }
-            _ => 0,
+    match (what, is_complex(dop)) {
+        (EE_UNITS_DC_LOAD, true) => ee_units_dop_body(EE_UNITS_DOP_DO_LOAD, dop, a, b, c),
+        (EE_UNITS_DC_LOAD, false) => ee_units_dm_dop(EE_UNITS_DM_DG_DO_LOAD, dop, a, null_mut(), null_mut()),
+        (EE_UNITS_DC_SAVE, true) => ee_units_dop_body(EE_UNITS_DOP_DO_SAVE, dop, a, b, c),
+        (EE_UNITS_DC_SAVE, false) => ee_units_dm_dop(EE_UNITS_DM_DG_DO_SAVE, dop, a, null_mut(), null_mut()),
+        (EE_UNITS_DC_REPAIR_POINTERS, true) => ee_units_dop_more(EE_UNITS_DOPX_DO_REPAIR_POINTERS, dop, b, c),
+        (EE_UNITS_DC_REPAIR_POINTERS, false) => {
+            ee_units_dm_dop(EE_UNITS_DM_DG_DO_REPAIR_POINTERS, dop, null_mut(), null_mut(), null_mut())
         }
+        (EE_UNITS_DC_INITIALIZE, true) => ee_units_dop_body(EE_UNITS_DOP_DO_INITIALIZE, dop, a, b, c),
+        (EE_UNITS_DC_INITIALIZE, false) => ee_units_dm_dop(EE_UNITS_DM_DG_DO_INITIALIZE, dop, a, p(b), p(c)),
+        (EE_UNITS_DC_INITIALIZE_COPY, true) => ee_units_dop_body(EE_UNITS_DOP_DO_INITIALIZE_COPY, dop, a, b, c),
+        (EE_UNITS_DC_INITIALIZE_COPY, false) => ee_units_dm_dop(EE_UNITS_DM_DG_DO_INITIALIZE_COPY, dop, a, p(b), p(c)),
+        (EE_UNITS_DC_CLEAR, true) => ee_units_dop_more(EE_UNITS_DOPX_DO_CLEAR, dop, 0, 0),
+        (EE_UNITS_DC_CLEAR, false) => ee_units_dm_dop(EE_UNITS_DM_DG_DO_CLEAR, dop, null_mut(), null_mut(), null_mut()),
+        _ => 0,
     }
 }

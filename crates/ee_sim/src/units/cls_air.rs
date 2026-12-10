@@ -16,12 +16,10 @@
 //! Determinism (RUST_PLAN 2.1): the C++'s float operations in order (the corners in the C++'s order, each compared
 //! as it comes), `UMFloor` for the tiles.
 
-// `c_long` is 32 bits on Windows and 64 on LP64 (the casts are needed there); the class records the entry points take
-// are live objects the C++ hands over (as every unit record read in place); the C++'s statements as written (its
+// `c_long` is 32 bits on Windows and 64 on LP64 (the casts are needed there); the C++'s statements as written (its
 // float constants' bits, `x = a + x`, a default point set field by field).
 #![allow(
     clippy::unnecessary_cast,
-    clippy::not_unsafe_ptr_arg_deref,
     clippy::approx_constant,
     clippy::assign_op_pattern,
     clippy::field_reassign_with_default

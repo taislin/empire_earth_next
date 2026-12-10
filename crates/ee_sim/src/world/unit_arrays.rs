@@ -15,49 +15,15 @@ pub(crate) unsafe fn slice_at<'a, T>(addr: usize, count: usize) -> &'a [T] {
     unsafe { std::slice::from_raw_parts(std::ptr::with_exposed_provenance(addr), count) }
 }
 
-/// Mutably borrows `count` initialized elements starting at `addr` (empty if `addr == 0` or `count == 0`).
-///
-/// # Safety
-/// `addr` is 0 or the exposed address of `count` initialized `T`s that stay live for `'a` and are reached through
-/// no other reference meanwhile.
-pub(crate) unsafe fn slice_at_mut<'a, T>(addr: usize, count: usize) -> &'a mut [T] {
-    if addr == 0 || count == 0 {
-        return &mut [];
-    }
-    // SAFETY: caller guarantees `count` exclusively-borrowed `T`s at `addr` for `'a`.
-    unsafe { std::slice::from_raw_parts_mut(std::ptr::with_exposed_provenance_mut(addr), count) }
-}
-
-/// Borrows a single initialized `T` at non-zero `addr`.
-///
-/// # Safety
-/// As [`slice_at`] for one `T`; `addr` is not 0.
-#[inline]
-pub(crate) unsafe fn ref_at<'a, T>(addr: usize) -> &'a T {
-    // SAFETY: the caller's contract
-    &(unsafe { slice_at::<T>(addr, 1) })[0]
-}
-
 /// Mutably borrows a single initialized `T` at non-zero `addr`.
 ///
 /// # Safety
-/// As [`slice_at_mut`] for one `T`; `addr` is not 0.
+/// `addr` is the exposed address of an initialized `T` that stays live for `'a` and is reached through no other
+/// reference meanwhile.
 #[inline]
 pub(crate) unsafe fn mut_at<'a, T>(addr: usize) -> &'a mut T {
     // SAFETY: the caller's contract
-    &mut (unsafe { slice_at_mut::<T>(addr, 1) })[0]
-}
-
-/// Copies the bytes of a NUL-terminated C string at `addr` (empty if `addr == 0`).
-///
-/// # Safety
-/// `addr` is 0 or the exposed address of a live NUL-terminated C string.
-pub(crate) unsafe fn cstr_bytes_at(addr: usize) -> Vec<u8> {
-    if addr == 0 {
-        return Vec::new();
-    }
-    // SAFETY: caller guarantees a live NUL-terminated C string at `addr`.
-    unsafe { std::ffi::CStr::from_ptr(std::ptr::with_exposed_provenance(addr)) }.to_bytes().to_vec()
+    unsafe { &mut *std::ptr::with_exposed_provenance_mut(addr) }
 }
 
 /// An array member of a record: a `Vec` the record owns (were raw `Vec` parts until the census-laundering fix).

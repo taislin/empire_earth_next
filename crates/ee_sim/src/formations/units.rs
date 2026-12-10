@@ -5,7 +5,6 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::{LazyLock, Mutex};
 
 use ee_base::math::transform::RotationOrder;
 use ee_base::math::types::GeTransformation;
@@ -110,6 +109,7 @@ fn place_into(kind: i32, min_radius: f32, frame: &EeFormationFrame, units: &[u64
 
 /// `EEFormation`'s members (the original's from `mOrientation` on; ee/EEFormation.h until units round 21: the groups'
 /// and the herds' formation statements read and write them here).
+#[derive(Debug)]
 #[allow(non_snake_case)]
 pub struct EeFormationFields {
     /// `mOrientation` (a `GETransformation`: its `mMatrix`)
@@ -126,18 +126,23 @@ pub struct EeFormationFields {
 /// A group formation (RTTI EEFormation > UReferenceCounter, vtable 0x43f838; units round 21: Rust's): its members and
 /// its reference count, the object deleted at the last [`formation_dereference`]. The original's eight subclasses only
 /// gave a type its constructor's members (capture.rs `shape_of`).
+#[derive(Debug)]
 struct Formation {
     fields: EeFormationFields,
     references: u32,
 }
 
-struct FormationStore {
+#[derive(Debug)]
+pub(crate) struct FormationStore {
     next_id: u64,
     entries: HashMap<u64, Formation>,
 }
 
-static FORMATIONS: LazyLock<Mutex<FormationStore>> =
-    LazyLock::new(|| Mutex::new(FormationStore { next_id: 1, entries: HashMap::new() }));
+impl FormationStore {
+    pub(crate) fn new() -> Self {
+        Self { next_id: 1, entries: HashMap::new() }
+    }
+}
 
 /// `EEFormation::Create(kind)`: types 0-3 short, long, loose, staggered line; 4-5 deep, shallow wedge; 6-7 inward,
 /// outward circle (one reference; the identity orientation, centre 0, heading 0, `mB5C` set, a circle's minimum
@@ -154,11 +159,13 @@ pub fn formation_new(kind: i32) -> u64 {
         mB5C: true,
         mMinRadius: 0.5,
     };
-    let mut store = FORMATIONS.lock().unwrap_or_else(|e| e.into_inner());
-    let id = store.next_id;
-    store.next_id += 1;
-    store.entries.insert(id, Formation { fields, references: 1 });
-    id
+    crate::world::game_hooks::with_world_mut(|w| {
+        let store = &mut w.formations;
+        let id = store.next_id;
+        store.next_id += 1;
+        store.entries.insert(id, Formation { fields, references: 1 });
+        id
+    })
 }
 
 /// `formation->Reference()`.
@@ -166,10 +173,11 @@ pub fn formation_reference(formation: u64) {
     if formation == 0 {
         return;
     }
-    let mut store = FORMATIONS.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(f) = store.entries.get_mut(&formation) {
-        f.references += 1;
-    }
+    crate::world::game_hooks::with_world_mut(|w| {
+        if let Some(f) = w.formations.entries.get_mut(&formation) {
+            f.references += 1;
+        }
+    });
 }
 
 /// `formation->Dereference()`: the formation deleted with its last reference.
@@ -177,23 +185,26 @@ pub fn formation_dereference(formation: u64) {
     if formation == 0 {
         return;
     }
-    let mut store = FORMATIONS.lock().unwrap_or_else(|e| e.into_inner());
-    let remove = if let Some(f) = store.entries.get_mut(&formation) {
-        f.references -= 1;
-        f.references == 0
-    } else {
-        false
-    };
-    if remove {
-        store.entries.remove(&formation);
-    }
+    crate::world::game_hooks::with_world_mut(|w| {
+        let store = &mut w.formations;
+        let remove = if let Some(f) = store.entries.get_mut(&formation) {
+            f.references -= 1;
+            f.references == 0
+        } else {
+            false
+        };
+        if remove {
+            store.entries.remove(&formation);
+        }
+    });
 }
 
 /// Runs `f` on the fields of the live formation `formation` (a [`formation_new`] handle).
 pub fn with_formation_fields<R>(formation: u64, f: impl FnOnce(&mut EeFormationFields) -> R) -> R {
-    let mut store = FORMATIONS.lock().unwrap_or_else(|e| e.into_inner());
-    let entry = store.entries.get_mut(&formation).expect("live formation handle");
-    f(&mut entry.fields)
+    crate::world::game_hooks::with_world_mut(|w| {
+        let entry = w.formations.entries.get_mut(&formation).expect("live formation handle");
+        f(&mut entry.fields)
+    })
 }
 
 /// `EEFormation::Place(units, slots)` into a fresh slot list (one slot per unit; a circle's appending is the

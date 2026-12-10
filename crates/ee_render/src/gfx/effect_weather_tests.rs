@@ -6,7 +6,7 @@ use crate::gfx::effect_rising::{effect3d, effect3d_file};
 use crate::gfx::effect_state::{random_seed, set_random_seed, RANDOM_TESTS};
 use crate::gfx::effect_storm::EeGfxStormDrop;
 use crate::gfx::ffi_effect::{ee_gfx_effect_record_free, ee_gfx_effect_record_new, ee_gfx_storm_new};
-use crate::gfx::raster::{EeGfxModel, LogRaster};
+use crate::gfx::raster::{EeGfxModel, EeGfxTexture, LogRaster};
 use ee_base::math::types::GeVector;
 
 /// A map of land tiles 0..20 square at height x + y (water where x is 7); steps go one tile in x towards the target.
@@ -37,14 +37,14 @@ impl Effect3DHost for Host {
         0
     }
     fn model(&mut self) -> EeGfxModel {
-        std::ptr::null_mut()
+        EeGfxModel::NULL
     }
-    fn texture(&mut self) -> EeGfxModel {
-        std::ptr::null_mut()
+    fn texture(&mut self) -> EeGfxTexture {
+        EeGfxTexture::NONE
     }
     fn follow_unit(&mut self, _r: &mut EeGfxEffectRecord) {}
     fn model_at(&mut self, _index: u32) -> EeGfxModel {
-        std::ptr::null_mut()
+        EeGfxModel::NULL
     }
     fn shot_hit(&mut self, _at: Ge3DPoint) {}
     fn beam_start(&mut self) -> Ge3DPoint {
@@ -147,14 +147,14 @@ fn the_set_up_reads_the_settings_and_builds_the_raindrop_once() {
     let s = unsafe { (*r).storm };
     assert_eq!((s.fall_speed, s.spawn_height, s.density, s.duration), (2.0, 8.0, 1.0, 1000));
     assert_eq!(s.sounds, [11, 12, 13]);
-    assert_eq!(s.model as usize, 1);
+    assert_eq!(crate::gfx::raster::log_id(s.model), 1);
     // SAFETY: as above
     assert_eq!(unsafe { (*r).bounding_radius }, 1.5);
     assert_eq!(h.calls, vec!["rain media", "move"]);
     assert_eq!(
         x.calls,
         vec![
-            "texture textures\\raindrop 16 true 1 1 0 false",
+            "texture textures\\raindrop 16 true 1 1 0",
             "create EEE3DRainDropModel 1 3 0 1",
             "store 1 3 1",
             "ranges 1 1 3",
@@ -165,8 +165,8 @@ fn the_set_up_reads_the_settings_and_builds_the_raindrop_once() {
             "bounds",
         ]
     );
-    assert_eq!(x.models[0].points[2], Ge3DPoint { x: 0.0, y: 0.0, z: 0.6 });
-    assert_eq!(x.models[0].triangles[0], [0, 1, 2]);
+    assert_eq!(x.model(x.made[0]).points[2], Ge3DPoint { x: 0.0, y: 0.0, z: 0.6 });
+    assert_eq!(x.model(x.made[0]).triangles[0], [0, 1, 2]);
     let mut x = LogRaster::default();
     call(EeGfxEffect3DOp::SetUp, r, &facts(), &mut h, &mut x);
     assert!(!x.calls.iter().any(|c| c.starts_with("create")));
@@ -184,7 +184,7 @@ fn the_snowflake_is_a_quad_without_a_tint_or_sounds() {
     assert!(x.calls.contains(&"create EEE3DSnowFlakeModel 2 4 0 1".to_string()));
     assert!(x.calls.contains(&"material opacity 0.8".to_string()));
     assert!(!x.calls.iter().any(|c| c.starts_with("color")));
-    assert_eq!(x.models[0].triangles, vec![[0, 1, 2], [0, 2, 3]]);
+    assert_eq!(x.model(x.made[0]).triangles, vec![[0, 1, 2], [0, 2, 3]]);
     // SAFETY: a live record
     assert_eq!(unsafe { (*r).storm.sounds }, [0; 3]);
     free(r);

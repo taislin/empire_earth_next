@@ -181,15 +181,7 @@ pub fn compose(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: [i64; 6]) 
             0
         }
         EE_SCENARIO_WORLD_CAL_CLASS => w(EE_SCENARIO_WY_CAL_CLASS, &[a[0]]),
-        EE_SCENARIO_WORLD_CAL_TYPE => {
-            let mut kind: i32 = 0;
-            let found = w(EE_SCENARIO_WY_CAL_TYPE, &[a[0], core::ptr::from_mut(&mut kind) as usize as i64]);
-            if found != 0 {
-                kind as i64
-            } else {
-                -1
-            }
-        }
+        EE_SCENARIO_WORLD_CAL_TYPE => w(EE_SCENARIO_WY_CAL_TYPE, &[a[0]]),
         EE_SCENARIO_WORLD_CAL_TARGET_KIND => {
             if w(EE_SCENARIO_WY_CAL_CLASS, &[a[0]]) != 0 {
                 w(EE_SCENARIO_WY_CAL_TARGET_KIND, &[])

@@ -64,13 +64,6 @@ pub fn tiles_in_radius(x: i32, y: i32, radius: u32, inclusive: bool, tiles: &mut
     n.t(tiles);
 }
 
-/// `EEGetTilesNearPoint` (34) (appended to `io`).
-pub fn ee_units_uu_get_tiles_near_point(point: [f32; 3], distance: f32, io: u64) {
-    let mut tiles = tiles_of_handle(io);
-    tiles_near_point(point, distance, &mut tiles);
-    set_tiles_handle(io, &tiles);
-}
-
 /// `EEGetTilesNearPoint` (34): appended to `tiles`.
 pub fn tiles_near_point(p: [f32; 3], distance: f32, tiles: &mut Vec<Tile>) {
     let n = Note::begin(34);
@@ -318,8 +311,8 @@ pub fn find_free_farm(unit: u64, free_only: bool, ring: &mut i32) -> u64 {
 }
 
 /// `EEPickWallPieces`: one piece per tile into `out`.
-pub fn ee_units_uu_pick_wall_pieces(map: u64, tiles: u64, out: &mut [i32]) {
-    let pieces = uu::pick_wall_pieces(&mut Game, map, &tiles_of_handle(tiles));
+pub fn ee_units_uu_pick_wall_pieces(map: u64, tiles: &[Tile], out: &mut [i32]) {
+    let pieces = uu::pick_wall_pieces(&mut Game, map, tiles);
     for (dst, &src) in out.iter_mut().zip(&pieces) {
         *dst = src;
     }

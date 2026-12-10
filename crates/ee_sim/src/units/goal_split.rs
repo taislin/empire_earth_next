@@ -274,21 +274,9 @@ fn op_ints<H: GoalSplitHost + ?Sized>(h: &mut H, op: i32, a: u64, b: u64, ints: 
     h.raw(op, a, b, &mut io)
 }
 
-/// A call over tiles handed in place: `io.i[2k], io.i[2k + 1]` in and out through a `U2DPoint<long>` buffer.
-fn with_tiles<H: GoalSplitHost + ?Sized>(h: &mut H, op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo, n: usize) -> i64 {
-    let mut tiles = [[0_i32; 2]; 4];
-    for (k, t) in tiles.iter_mut().enumerate().take(n) {
-        *t = [io.i[2 * k] as i32, io.i[2 * k + 1] as i32];
-    }
-    let saved = io.text;
-    io.text = tiles.as_mut_ptr() as *const u8;
-    let result = h.raw(op, a, b, io);
-    io.text = saved;
-    for (k, t) in tiles.iter().enumerate().take(n) {
-        io.i[2 * k] = t[0] as i64;
-        io.i[2 * k + 1] = t[1] as i64;
-    }
-    result
+/// A call over tiles handed in place via `io.i[2k], io.i[2k + 1]`.
+fn with_tiles<H: GoalSplitHost + ?Sized>(h: &mut H, op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo, _n: usize) -> i64 {
+    h.raw(op, a, b, io)
 }
 
 /// `GetSoundParameters` then `Play` of sound `sound` for unit `unit` (nothing for no sound).
@@ -672,7 +660,7 @@ impl GoalSplitHost for FfiSplit<'_> {
         if let Some(v) = crate::units::goal_view::goal_view(op, a, b, io) {
             return v;
         }
-        (self.0.op)(crate::units::rust_goal::GoalHostCtx::from_ptr(self.0.context), op, [a, b], io)
+        (self.0.op)(&self.0.context, op, [a, b], io)
     }
     fn read(&mut self, unit: u64, what: UnitRead) -> i64 {
         crate::units::goal_obj::with_world_read(|token| {

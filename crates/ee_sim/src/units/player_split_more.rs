@@ -13,7 +13,7 @@ use crate::units::player::{
 use crate::units::player_areas::{
     EE_UNITS_PLAYER_AREA_ADD, EE_UNITS_PLAYER_AREA_AT, EE_UNITS_PLAYER_AREA_COUNT, EE_UNITS_PLAYER_AREA_DROP,
     EE_UNITS_PLAYER_AREA_NEW, EE_UNITS_PLAYER_AREA_REMOVE_UNIT, EE_UNITS_PLAYER_AREA_TILE, EE_UNITS_PLAYER_ASSIGN_TILE,
-    EE_UNITS_PLAYER_TOWNS, EE_UNITS_PLAYER_TOWN_MERGE, EE_UNITS_PLAYER_TOWN_PATROL, EE_UNITS_PLAYER_TOWN_REPATROL,
+    EE_UNITS_PLAYER_TOWNS, EE_UNITS_PLAYER_TOWN_MERGE, EE_UNITS_PLAYER_TOWN_PATROL,
 };
 use crate::units::player_split::{
     EE_UNITS_PLAYER_X_FIRST_UNIT, EE_UNITS_PLAYER_X_NEXT_UNIT, EE_UNITS_PLAYER_X_UPGRADE_AT,
@@ -143,6 +143,29 @@ fn class_at(f: Call, t: i64) -> i64 {
 
 fn unpack(v: i64) -> (i64, i64) {
     ((v >> 32) as i32 as i64, v as i32 as i64)
+}
+
+/// Moves patrol goals referencing any group in `old` onto `town`'s patrol group, then dereferences `old`.
+pub(crate) fn town_repatrol(town: i64, old: &[i64], f: Call) {
+    let group = ask(f, EE_UNITS_PLAYER_X_TOWN_PATROL_OF, &[town]);
+    if group == 0 {
+        return;
+    }
+    let mut u = ask(f, EE_UNITS_PLAYER_X_FIRST_UNIT, &[0]);
+    while u != 0 {
+        let complex = ask(f, EE_UNITS_PLAYER_X_COMPLEX, &[u]);
+        let goal = if complex != 0 { ask(f, EE_UNITS_PLAYER_X_PATROL_GOAL, &[complex]) } else { 0 };
+        if goal != 0 {
+            let g = ask(f, EE_UNITS_PLAYER_X_GOAL_PATROL_GROUP, &[goal]);
+            if g != 0 && old.contains(&g) {
+                ask(f, EE_UNITS_PLAYER_X_GOAL_SET_PATROL, &[goal, group]);
+            }
+        }
+        u = ask(f, EE_UNITS_PLAYER_X_NEXT_UNIT, &[u]);
+    }
+    for &g in old {
+        ask(f, EE_UNITS_PLAYER_X_PG_DEREFERENCE, &[g]);
+    }
 }
 
 /// The compound operation `op`'s statements (None: not one of these).
@@ -296,35 +319,6 @@ pub(crate) fn split(op: i32, io: &mut EeUnitsPlayerIo, f: Call) -> Option<i64> {
             }
             ask(f, EE_UNITS_PLAYER_X_TOWN_DELETE, &[old]);
             Some(group)
-        }
-        EE_UNITS_PLAYER_TOWN_REPATROL => {
-            let group = ask(f, EE_UNITS_PLAYER_X_TOWN_PATROL_OF, &[a[0]]);
-            if group == 0 {
-                return Some(0);
-            }
-            // the old groups (addresses as int64_t: 64-bit pointers)
-            let old: Vec<i64> = if a[2] > 0 && a[1] != 0 {
-                // SAFETY: a live record (host contract, unverified: census-laundering.md)
-                unsafe { crate::world::unit_arrays::slice_at(a[1] as usize, a[2] as usize) }.to_vec()
-            } else {
-                Vec::new()
-            };
-            let mut u = ask(f, EE_UNITS_PLAYER_X_FIRST_UNIT, &[0]);
-            while u != 0 {
-                let complex = ask(f, EE_UNITS_PLAYER_X_COMPLEX, &[u]);
-                let goal = if complex != 0 { ask(f, EE_UNITS_PLAYER_X_PATROL_GOAL, &[complex]) } else { 0 };
-                if goal != 0 {
-                    let g = ask(f, EE_UNITS_PLAYER_X_GOAL_PATROL_GROUP, &[goal]);
-                    if g != 0 && old.contains(&g) {
-                        ask(f, EE_UNITS_PLAYER_X_GOAL_SET_PATROL, &[goal, group]);
-                    }
-                }
-                u = ask(f, EE_UNITS_PLAYER_X_NEXT_UNIT, &[u]);
-            }
-            for g in old {
-                ask(f, EE_UNITS_PLAYER_X_PG_DEREFERENCE, &[g]);
-            }
-            Some(0)
         }
         EE_UNITS_PLAYER_AREA_TILE => {
             let (x, y) = unpack(ask(f, EE_UNITS_PLAYER_X_FIND_AREA_TILE, &[a[0]]));

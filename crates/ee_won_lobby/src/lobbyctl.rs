@@ -1743,6 +1743,24 @@ pub fn lookup(id: isize) -> Option<LobbyCtlRef> {
     weak.upgrade().map(LobbyCtlRef)
 }
 
+/// The game room's Game Type set to `selection` as its combo box sets it (`ChangeGameType`: a saved game through
+/// the file dialog), on the options panel of the game this player is in.
+pub(crate) fn choose_game_type(selection: isize) {
+    let panels: Vec<Arc<EeWonLobbyCtl>> = {
+        let guard = BY_ID.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(map) = guard.as_ref() else { return };
+        map.values().filter_map(Weak::upgrade).filter(|c| c.kind == Kind::GameOptions && c.in_game.get()).collect()
+    };
+    for panel in panels {
+        let combo = panel.option_combo(0);
+        if combo != 0 {
+            panel.op(Op::ComboSetSel, combo, selection, 0);
+            panel.change_game_type();
+            return;
+        }
+    }
+}
+
 /// The active staging control's `BottomTabCtrl` (`Game Options` / `Team Chat`), if in a game.
 pub(crate) fn active_staging_bottom_tab() -> Option<Arc<ee_won_gui::tabobj::EeWonTabCtrl>> {
     let staging_ctls: Vec<Arc<EeWonLobbyCtl>> = {
@@ -1766,6 +1784,42 @@ pub(crate) fn active_staging_bottom_tab() -> Option<Arc<ee_won_gui::tabobj::EeWo
         }
     }
     None
+}
+
+/// A lobby options button's control id (LobbyOptionsCtrl.cpp's InitComponent) and the member that shows it.
+const OPTION_BUTTONS: [(isize, usize); 11] = [
+    (1, O_AUTO_PING),
+    (2, O_CHAT_SFX),
+    (3, O_CROSS),
+    (4, O_AUTO_AFK),
+    (5, O_MUSIC),
+    (6, O_LOBBY_SFX),
+    (10, O_CONFIRM),
+    (11, O_IN_PROGRESS),
+    (12, O_STAGING_SFX),
+    (0x30d55, O_DIRTY_WORDS),
+    (0x30d56, O_ANONYMOUS),
+];
+
+/// An option set as a person's click on its check box does (`LobbyOptionsCtrl::HandleButton` of the button with
+/// control id `id`, through a live options tab, the LAN one first): the option saved and applied, the tab's check
+/// box showing it (set without its event, as the tab's own refresh sets it). False when no options tab is up or
+/// `id` is none of its check boxes.
+pub(crate) fn apply_lobby_option(id: isize, checked: bool) -> bool {
+    let Some(&(_, member)) = OPTION_BUTTONS.iter().find(|b| b.0 == id) else { return false };
+    let ctl = {
+        let guard = BY_ID.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(all) = guard.as_ref() else { return false };
+        let live: Vec<Arc<EeWonLobbyCtl>> = all.values().filter_map(Weak::upgrade).collect();
+        live.iter()
+            .find(|c| c.kind == Kind::LanOptions)
+            .or_else(|| live.iter().find(|c| c.kind == Kind::NetOptions))
+            .cloned()
+    };
+    let Some(ctl) = ctl else { return false };
+    ctl.apply_option(id, checked as isize);
+    ctl.op(Op::ButtonSetCheck, ctl.m(member), checked as isize, 0);
+    true
 }
 
 impl LobbyCtlRef {
@@ -2333,7 +2387,6 @@ impl EeWonLobbyCtl {
     /// LobbyOptionsCtrl::HandleButton: a toggled option saved and applied; false for the cross promotion, the
     /// dirty-word filter, the anonymity and an unknown button, so the base sees them too.
     fn handle_button(&self, component: isize) -> bool {
-        use EeWonLobbyCtlPref as P;
         if component == 0 {
             return false;
         }
@@ -2342,7 +2395,15 @@ impl EeWonLobbyCtl {
             return false;
         }
         let checked = self.op(Op::ButtonIsChecked, button, 0, 0);
-        match self.op(Op::ControlId, component, 0, 0) {
+        self.apply_option(self.op(Op::ControlId, component, 0, 0), checked)
+    }
+
+    /// HandleButton's effect of the option button `id` (its control id) set to `checked`: the option saved and
+    /// applied (the music stopped or resumed, the click sound muted ...); false for the cross promotion, the
+    /// dirty-word filter, the anonymity and an unknown button, so the base sees them too.
+    fn apply_option(&self, id: isize, checked: isize) -> bool {
+        use EeWonLobbyCtlPref as P;
+        match id {
             3 => self.set_pref(P::CrossPromotion, checked),
             4 => {
                 self.set_pref(P::DoAutoAfk, checked);

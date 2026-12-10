@@ -302,6 +302,13 @@ pub(crate) fn poll_screen(screen: ScreenId, form: Cpp) {
     }
 }
 
+/// Whether the toolkit `form`'s control `control` is shown (its display mode 1).
+#[cfg(not(test))]
+pub(crate) fn control_shown(form: Cpp, control: u32) -> bool {
+    let ctl = direct::control(form, control);
+    !ctl.is_null() && direct::with_fields(ctl, |f| f.mDisplayMode == 1).unwrap_or(false)
+}
+
 #[cfg(not(test))]
 struct LiveSplashHost(Cpp);
 
@@ -335,10 +342,19 @@ impl splash::SplashUiHost for LiveSplashHost {
             direct::status_call(ctl, ee_ui::statusobj::EeUiStatusBarCall::MaxRange, 0, 0, &mut f).unwrap_or(100) as i32;
         (cur, max)
     }
+
+    fn bar_color(&mut self, control: u32) -> [u8; 3] {
+        let ctl = direct::control(self.0, control);
+        if ctl.is_null() {
+            return [0; 3];
+        }
+        let c = ee_ui::direct::status_bar_color(ctl).unwrap_or([0.0; 3]);
+        c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+    }
 }
 
 #[cfg(not(test))]
-fn read_splash_snapshot(form: Cpp) -> splash::Snapshot {
+pub(in crate::iced_ui) fn read_splash_snapshot(form: Cpp) -> splash::Snapshot {
     splash::Snapshot::read(&mut LiveSplashHost(form))
 }
 

@@ -71,11 +71,11 @@ pub const EE_ASTAR_CM_AI_VALUE: i32 = 6;
 /// tile (`i0`, `i1`)'s `mAIValue = i2` (nothing off the map)
 pub const EE_ASTAR_CM_SET_AI_VALUE: i32 = 7;
 
-static HOST_FN: std::sync::Mutex<Option<EeAStarCmHostFn>> = std::sync::Mutex::new(None);
+static HOST_FN: std::sync::OnceLock<EeAStarCmHostFn> = std::sync::OnceLock::new();
 
 /// The host the state's readers and writers call.
 pub fn ee_astar_cm_set_host(f: EeAStarCmHostFn) {
-    *HOST_FN.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+    let _ = HOST_FN.set(f);
 }
 
 /// A host call (the other modules' questions to the C++).
@@ -84,7 +84,7 @@ pub(crate) fn call_host(op: i32, io: &mut EeAStarCmIo) -> i64 {
 }
 
 fn host(op: i32, io: &mut EeAStarCmIo) -> i64 {
-    let Some(f) = *HOST_FN.lock().unwrap_or_else(|e| e.into_inner()) else {
+    let Some(&f) = HOST_FN.get() else {
         return 0;
     };
     if let Some(v) = crate::astar::cm_host::answer(op, io) {

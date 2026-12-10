@@ -92,28 +92,22 @@ pub type EeScenarioNames = Vec<Vec<u8>>;
 
 // ------------------------------------------------------------------------------------------- the C++ answers
 // the members (`ee_scenariocpp_entry(op, object, a, 0)`: an address, a the slot of a string)
-/// `static_cast<EeScenarioEffectFields*>(effect)`.
-pub const EE_SCENARIO_EN_EFFECT_FIELDS: u32 = 0;
+// (0, 3, 5, 8, 11, 15 and 17, an element's fields record, went: the elements are the scenario store's, read by id
+// through `store::with_*`)
 // (1 and 2, an effect's strings and objects, went: the effect is a Rust record, elements.rs)
-pub const EE_SCENARIO_EN_CONDITION_FIELDS: u32 = 3;
 // (4, a condition's string, went: the condition is a Rust record, elements.rs)
-pub const EE_SCENARIO_EN_OBJECT_FIELDS: u32 = 5;
 // (6 and 7, an object's name and units, went: the object is a Rust record, elements.rs)
-pub const EE_SCENARIO_EN_TRIGGER_FIELDS: u32 = 8;
 // (9, a trigger's string, went: the trigger is a Rust record, elements.rs)
 /// The media strings' string `a` (aftermath, hints, history, movie file, sound file, instructions, map file).
 pub const EE_SCENARIO_EN_MEDIA_STRING: u32 = 10;
-pub const EE_SCENARIO_EN_MANAGER_FIELDS: u32 = 11;
 /// `manager->mTimedEffects` (its record's, scenario/RTS round 5).
 pub const EE_SCENARIO_EN_MANAGER_TIMED: u32 = 12;
 /// `&manager->mData` (its strings and lists, a Rust record: elements.rs `EeScenarioManagerData`).
 pub const EE_SCENARIO_EN_MANAGER_DATA: u32 = 13;
 /// `&manager->mMediaStrings`.
 pub const EE_SCENARIO_EN_MANAGER_MEDIA: u32 = 14;
-pub const EE_SCENARIO_EN_MESSAGE_FIELDS: u32 = 15;
 /// `&manager->mMessages` (the dialog messages, a Rust array: elements.rs `EeScenarioMessages`).
 pub const EE_SCENARIO_EN_MANAGER_MESSAGES: u32 = 16;
-pub const EE_SCENARIO_EN_AREA_FIELDS: u32 = 17;
 // (18 and 19, an area's strings and tiles, went: the area is a Rust record, elements.rs)
 // the single statements
 /// `gWorld.mScenarioManager`.
@@ -311,20 +305,6 @@ pub mod game {
         use crate::world::view::WorldView;
         if entry_id == EE_SCENARIO_EN_UNIT_ID {
             return crate::scenario::world_views::read_unit(p as usize as u64, |u| u.rts.mUnitID as i64).unwrap_or(0);
-        }
-        // an element's numbers: the EESM* classes have no vtable (scenario/RTS round 3), so each record is its
-        // class's first base, at the object's own address
-        if matches!(
-            entry_id,
-            EE_SCENARIO_EN_EFFECT_FIELDS
-                | EE_SCENARIO_EN_CONDITION_FIELDS
-                | EE_SCENARIO_EN_OBJECT_FIELDS
-                | EE_SCENARIO_EN_TRIGGER_FIELDS
-                | EE_SCENARIO_EN_MESSAGE_FIELDS
-                | EE_SCENARIO_EN_AREA_FIELDS
-                | EE_SCENARIO_EN_MANAGER_FIELDS
-        ) {
-            return p as usize as i64;
         }
         // the manager's areas and pending effects: its lists are Rust's
         match entry_id {
@@ -684,8 +664,8 @@ pub mod game {
         }
     }
 
-    /// The record `EE_SCENARIO_EN_*_FIELDS` operation `op` names of the element `element` (sm_capture_game.rs, the
-    /// editor's object screen).
+    /// The answer of the member `op` (`EE_SCENARIO_EN_*`, e.g. [`EE_SCENARIO_EN_MANAGER`]'s packed manager id) on
+    /// `element` (the editor screens).
     pub fn element_record(op: u32, element: u64) -> u64 {
         en(op, core::ptr::with_exposed_provenance_mut(element as usize), 0) as u64
     }
@@ -1079,9 +1059,6 @@ pub mod game {
     ) -> *mut c_void {
         use crate::scenario::lists::*;
         let element: *mut c_void = core::ptr::with_exposed_provenance_mut(element_h);
-        if op == EE_SCENARIO_LIST_OP_FIELDS {
-            return element;
-        }
         if op <= EE_SCENARIO_LIST_OP_PUSH {
             return crate::scenario::store::with_manager_mut(mid, |mgr| {
                 let l = mgr.lists.list_mut(list);
@@ -1142,9 +1119,7 @@ pub mod game {
                 }
                 EE_SCENARIO_LIST_OP_SET_NAME if list == EE_SCENARIO_LIST_OBJECTS => {
                     let bytes = text.map_or(&[][..], std::ffi::CStr::to_bytes);
-                    let mut name = crate::units::player_objects::UWideStringHandle::from_bytes(bytes);
-                    ee_scenario_en_object_set_name(element, &name.as_obj());
-                    elements::free_wide(&mut name);
+                    ee_scenario_en_object_set_name(element, bytes);
                 }
                 EE_SCENARIO_LIST_OP_SET_NAME => {
                     let bytes = text.map_or(&[][..], std::ffi::CStr::to_bytes);
@@ -1212,17 +1187,16 @@ pub mod game {
         use crate::scenario::ids::EE_SCENARIO_SM_CONDITION_OBJECT;
         use crate::scenario::manager_compose::*;
         use crate::scenario::stream::*;
-        use crate::units::player_objects::UWideStringHandle;
+        use crate::wide_text::WideText;
         use ee_base::fs::CppFile;
-        use ee_base::ustring::{uwstring_load, uwstring_save};
         match (op, value) {
             (EE_SCENARIO_IO_LOAD_STRING | EE_SCENARIO_IO_SAVE_STRING, _) => {
                 let mut file = CppFile(c.file);
-                let io_str = |s: &mut UWideStringHandle, file: &mut CppFile| {
+                let io_str = |s: &mut WideText, file: &mut CppFile| {
                     if op == EE_SCENARIO_IO_LOAD_STRING {
-                        s.with_record_mut(|r| uwstring_load(r, file)).unwrap_or(0)
+                        s.load(file)
                     } else {
-                        s.with_record(|r| uwstring_save(r, file)).unwrap_or(0)
+                        s.save(file)
                     }
                 };
                 return Some(match &mut c.target {
@@ -1338,10 +1312,6 @@ pub mod game {
             EE_SCENARIO_CAP_SAVE_AREA => {
                 ee_scenario_en_area_io(e, core::ptr::with_exposed_provenance_mut(a as usize), true) as i64
             }
-            EE_SCENARIO_CAP_LAST_CHAT => {
-                crate::scenario::store::with_manager(mgr_id(e), |mgr| mgr.data.mLastChatText.string() as i64)
-                    .unwrap_or(0)
-            }
             EE_SCENARIO_CAP_SAVE_TRIGGER => {
                 ee_scenario_en_trigger_io(e, core::ptr::with_exposed_provenance_mut(a as usize), true) as i64
             }
@@ -1363,9 +1333,6 @@ pub mod game {
             }
             EE_SCENARIO_CAP_OBJECT_UNITS => with_object(e, |o| o.mUnits.len() as i64),
             EE_SCENARIO_CAP_OBJECT_UNIT => with_object(e, |o| o.mUnits.as_slice()[a as usize] as u32 as i64),
-            EE_SCENARIO_CAP_CONDITION_CHAT => {
-                crate::scenario::store::with_condition(elem_id(e), |c| c.mChatText.string() as i64).unwrap_or(0)
-            }
             _ => return None,
         })
     }
@@ -1692,8 +1659,8 @@ pub mod game {
     }
 
     /// `EESMObject::SetName` (the manager renames the conditions that use the object).
-    pub fn ee_scenario_en_object_set_name(o: *mut c_void, name: &ee_base::ustring::EeUWideStringObj) {
-        with_object(o, |obj| obj.mName.assign_obj(name));
+    pub fn ee_scenario_en_object_set_name(o: *mut c_void, name: &[u8]) {
+        with_object(o, |obj| obj.mName.assign_bytes(name));
         let manager = en_ptr(EE_SCENARIO_EN_MANAGER, null(), 0);
         if !manager.is_null() {
             ee_scenario_en_list(manager, EE_SCENARIO_LS_OBJECT_CHANGED, 0, 0, 0, o);

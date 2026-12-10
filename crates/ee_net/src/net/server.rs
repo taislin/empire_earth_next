@@ -189,6 +189,13 @@ pub trait ServerHost: QHost {
     fn is_player_present(&self, player: u8) -> bool;
     fn report_laggers(&self, slots: &[u8], warning: bool);
     fn process_system_message(&self, m: Msg);
+
+    /// TEST ONLY (the test profile's fixture, `commhold`): the physics tick the communications ticks are to let the
+    /// physics run no further than, the server standing at `pt` (a tick past it goes out with its inputs and fewer
+    /// or no PTs); `None` in a production game.
+    fn test_physics_tick_hold(&self, _pt: u32) -> Option<u32> {
+        None
+    }
 }
 
 /// A weak pointer back to the server for the objects it owns (it frees them first)
@@ -1208,7 +1215,11 @@ impl<H: ServerHost> Server<H> {
             && !self.processing_s2aw.load(SeqCst)
             && (!self.host.server_slot28() || !self.multiplayer())
         {
-            pts = self.pts_per_ct.load(SeqCst);
+            let now = self.current_physics_tick.load(SeqCst);
+            pts = match self.host.test_physics_tick_hold(now) {
+                Some(hold) => self.pts_per_ct.load(SeqCst).min(hold.saturating_sub(now).min(0xff) as u8),
+                None => self.pts_per_ct.load(SeqCst),
+            };
             self.current_physics_tick.fetch_add(pts as u32, SeqCst);
         } else {
             pts = 0;

@@ -9,10 +9,11 @@
 //!
 //! Determinism: vectors in the deques' order and a `BTreeSet` (`std::map`'s order by id); nothing hashes.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::sync::Mutex;
 
-use crate::units::order::{UpdateOrder, ORDER};
+use crate::units::order::UpdateOrder;
+use crate::world::game_hooks::with_world_mut;
 
 /// The queues and the stepped set.
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
@@ -31,26 +32,31 @@ impl ActiveLists {
     }
 }
 
-/// The process's lists.
-pub static LISTS: Mutex<ActiveLists> = Mutex::new(ActiveLists::new());
-
 /// The lists and the stepped list an operation works on (the process's: [`Lists::world`]; a test's own).
 #[derive(Clone, Copy)]
-pub struct Lists<'a> {
-    pub lists: &'a Mutex<ActiveLists>,
-    pub order: &'a Mutex<UpdateOrder>,
+pub enum Lists<'a> {
+    /// The simulation world's lists (`World::active_lists` and `World::update_order`).
+    World,
+    /// A test's own lists (no global `World` touched).
+    Local { lists: &'a RefCell<ActiveLists>, order: &'a RefCell<UpdateOrder> },
 }
 
 impl<'a> Lists<'a> {
     pub fn world() -> Lists<'static> {
-        Lists { lists: &LISTS, order: &ORDER }
+        Lists::World
     }
-    /// Runs `f` over the lists (a poisoned lock is taken over: they hold plain ids).
+    /// Runs `f` over the lists.
     fn with_lists<R>(&self, f: impl FnOnce(&mut ActiveLists) -> R) -> R {
-        f(&mut self.lists.lock().unwrap_or_else(|e| e.into_inner()))
+        match self {
+            Lists::World => with_world_mut(|w| f(&mut w.active_lists)),
+            Lists::Local { lists, .. } => f(&mut lists.borrow_mut()),
+        }
     }
     fn with_order<R>(&self, f: impl FnOnce(&mut UpdateOrder) -> R) -> R {
-        f(&mut self.order.lock().unwrap_or_else(|e| e.into_inner()))
+        match self {
+            Lists::World => with_world_mut(|w| f(&mut w.update_order)),
+            Lists::Local { order, .. } => f(&mut order.borrow_mut()),
+        }
     }
 
     /// `ActivateUnit` after its checks: queued unless already queued -> true when queued (the C++ takes a reference).

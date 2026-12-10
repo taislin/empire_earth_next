@@ -13,7 +13,6 @@ use ee_base::math::types::{Ge2DPoint, Ge3DPoint, GeTransformation};
 use crate::tech::calamity_record::EeCxxCalamityClass;
 use crate::units::goal_obj::EeUnitsGoalBase;
 use crate::units::group_obj::EeUnitsGroup;
-use crate::units::patrol_group::EeUnitsPatrolGroup;
 use crate::world::unit_fields::{EeCxxRtsTile, EeCxxTileUnitNode};
 
 use crate::scenario::effect::EE_SCENARIO_WORLD_CAMERA_POINT;
@@ -55,7 +54,7 @@ pub struct EeScenarioRunState {
     pub mGroupGoal: *mut EeUnitsGoalBase,
     pub mUnitGoal: *mut EeUnitsGoalBase,
     pub mTown: *mut c_void,
-    pub mPatrol: *mut EeUnitsPatrolGroup,
+    pub mPatrol: Option<crate::ids::PatrolGroupId>,
     pub mPatrolTarget: *mut c_void,
     /// the run's Rust lists (allocated lazily on first use)
     lists: Option<Box<EeScenarioRunLists>>,
@@ -111,7 +110,7 @@ impl Default for EeScenarioRunState {
             mGroupGoal: std::ptr::null_mut(),
             mUnitGoal: std::ptr::null_mut(),
             mTown: std::ptr::null_mut(),
-            mPatrol: std::ptr::null_mut(),
+            mPatrol: None,
             mPatrolTarget: std::ptr::null_mut(),
             lists: None,
         }
@@ -128,7 +127,7 @@ pub fn ee_scenario_run_state_new() -> EeScenarioRunState {
 pub struct EeScenarioRun {
     pub ctx: crate::scenario::entry::EeScenarioHostContext,
     pub state: EeScenarioRunState,
-    pub text: crate::units::player_objects::UWideStringHandle,
+    pub text: crate::wide_text::WideText,
     pub wall_pieces: Vec<u64>,
 }
 
@@ -138,7 +137,7 @@ impl EeScenarioRun {
         Self {
             ctx: crate::scenario::entry::EeScenarioHostContext { effect, ..Default::default() },
             state: ee_scenario_run_state_new(),
-            text: crate::units::player_objects::UWideStringHandle::new(),
+            text: crate::wide_text::WideText::new(),
             wall_pieces: Vec::new(),
         }
     }

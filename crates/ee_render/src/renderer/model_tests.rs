@@ -10,7 +10,7 @@ use super::sky_tests::{clear_depth, pixel};
 use super::targets::FrameTargets;
 use super::terrain::{DirectionalLight, Fog, TerrainSampler};
 use super::test_gpu;
-use super::textures::Textures;
+use super::textures::{AnimatedTextures, MaterialTexture, TextureStage, Textures};
 
 const IDENTITY: [[f32; 4]; 4] =
     [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
@@ -1085,7 +1085,16 @@ fn model_store_multi_node_hierarchy_walk_composes_transforms_and_culls_without_g
 
     // Walk using internal_transforms directly (world_transform: None) — zero GEModel!
     let emitted = store
-        .record_model(model_id, &ModelDrawState::default(), &view, 1.0, ModelState::default(), &meshes, &mut dest)
+        .record_model(
+            model_id,
+            &ModelDrawState::default(),
+            &view,
+            1.0,
+            ModelState::default(),
+            &meshes,
+            &AnimatedTextures::default(),
+            &mut dest,
+        )
         .expect("model registered");
     assert_eq!(emitted, 3, "root mat0, grandchild (through invisible child 0), sibling");
     assert_eq!(dest.pieces[0].mesh, m_root);
@@ -1150,7 +1159,16 @@ fn model_store_lod_selection_and_orthographic_culling() {
     near_xf[1][3] = 20.0;
     let mut draws = ModelDraws::default();
     let draw_near = ModelDrawState { world_transform: Some(near_xf), ..ModelDrawState::default() };
-    store.record_model(id, &draw_near, &view, 100.0, ModelState::default(), &meshes, &mut draws);
+    store.record_model(
+        id,
+        &draw_near,
+        &view,
+        100.0,
+        ModelState::default(),
+        &meshes,
+        &AnimatedTextures::default(),
+        &mut draws,
+    );
     assert_eq!(draws.pieces.len(), 2);
     assert_eq!(draws.pieces[0].indices, l_root[0].start..l_root[0].start + 12, "near root picks LOD 0");
     assert_eq!(draws.pieces[1].indices, 0..9, "sub-model always draws LOD 0");
@@ -1160,7 +1178,16 @@ fn model_store_lod_selection_and_orthographic_culling() {
     far_xf[1][3] = 5000.0;
     let mut far_draws = ModelDraws::default();
     let draw_far = ModelDrawState { world_transform: Some(far_xf), ..ModelDrawState::default() };
-    store.record_model(id, &draw_far, &view, 1000.0, ModelState::default(), &meshes, &mut far_draws);
+    store.record_model(
+        id,
+        &draw_far,
+        &view,
+        1000.0,
+        ModelState::default(),
+        &meshes,
+        &AnimatedTextures::default(),
+        &mut far_draws,
+    );
     assert_eq!(far_draws.pieces.len(), 2);
     assert_eq!(far_draws.pieces[0].indices, l_root[2].start..l_root[2].start + 3, "far root picks LOD 2");
     assert_eq!(far_draws.pieces[1].indices, 0..9, "sub-model still draws LOD 0");
@@ -1168,7 +1195,16 @@ fn model_store_lod_selection_and_orthographic_culling() {
     // Orthographic culling: inside vs outside ortho_rect [-100..100]
     let ortho_view = ModelView { orthographic: true, ..ModelView::default() };
     let mut ortho_in = ModelDraws::default();
-    store.record_model(id, &draw_near, &ortho_view, 1.0, ModelState::default(), &meshes, &mut ortho_in);
+    store.record_model(
+        id,
+        &draw_near,
+        &ortho_view,
+        1.0,
+        ModelState::default(),
+        &meshes,
+        &AnimatedTextures::default(),
+        &mut ortho_in,
+    );
     assert_eq!(ortho_in.pieces.len(), 2, "inside ortho rect is visible");
 
     let mut outside_xf = IDENTITY;
@@ -1176,7 +1212,16 @@ fn model_store_lod_selection_and_orthographic_culling() {
     outside_xf[1][3] = 20.0;
     let mut ortho_out = ModelDraws::default();
     let draw_out = ModelDrawState { world_transform: Some(outside_xf), ..ModelDrawState::default() };
-    store.record_model(id, &draw_out, &ortho_view, 1.0, ModelState::default(), &meshes, &mut ortho_out);
+    store.record_model(
+        id,
+        &draw_out,
+        &ortho_view,
+        1.0,
+        ModelState::default(),
+        &meshes,
+        &AnimatedTextures::default(),
+        &mut ortho_out,
+    );
     assert_eq!(ortho_out.pieces.len(), 0, "outside ortho rect is culled");
 }
 
@@ -1196,6 +1241,17 @@ fn model_store_material_overrides_specular_and_handle_lifecycle() {
         super::textures::TextureLoad::default(),
     );
 
+    let mut animated = AnimatedTextures::default();
+    let stage = TextureStage {
+        mip_map_bias: -1.0,
+        address_mode: AddressMode::Clamp,
+        color_mode: StageOp::Modulate,
+        alpha_mode: StageOp::Texture,
+    };
+    let anim_default = MaterialTexture::current(animated.insert(vec![Some(tex_default)], 0, stage));
+    let mirror = TextureStage { address_mode: AddressMode::Mirror, ..TextureStage::default() };
+    let anim_override = MaterialTexture::current(animated.insert(vec![Some(tex_override)], 0, mirror));
+
     let (mesh, key, lods) = unit_quad_mesh(&mut meshes, b"mat_test", &[2]);
     let root = LoadedNode {
         mesh,
@@ -1212,15 +1268,11 @@ fn model_store_material_overrides_specular_and_handle_lifecycle() {
         lods,
         materials: vec![LoadedMaterial {
             lod_ranges: vec![(0, 2)],
-            texture: Some(tex_default),
+            texture: Some(anim_default),
             diffuse: [0.8, 0.6, 0.4],
             opacity: 0.5,
             specular: [0.9, 0.9, 1.0],
             specular_power: 16.0,
-            mip_map_bias: -1.0,
-            address_mode: AddressMode::Clamp,
-            color_mode: StageOp::Modulate,
-            alpha_mode: StageOp::Texture,
             ..LoadedMaterial::default()
         }],
         frame_count: 1,
@@ -1236,7 +1288,7 @@ fn model_store_material_overrides_specular_and_handle_lifecycle() {
     let view = ModelView::default();
     let mut draws = ModelDraws::default();
     let draw = ModelDrawState { opacity: 0.5, ..ModelDrawState::default() };
-    store.record_model(id, &draw, &view, 1.0, ModelState::default(), &meshes, &mut draws);
+    store.record_model(id, &draw, &view, 1.0, ModelState::default(), &meshes, &animated, &mut draws);
     let p = &draws.pieces[0];
     assert_eq!(p.texture, Some(tex_default));
     assert_eq!(p.diffuse, [0.8, 0.6, 0.4, 0.25], "material opacity * model opacity");
@@ -1251,18 +1303,18 @@ fn model_store_material_overrides_specular_and_handle_lifecycle() {
     let mut ov_draws = ModelDraws::default();
     let ov_draw = ModelDrawState {
         materials: vec![MaterialDrawOverride {
-            texture: Some(Some(tex_override)),
+            texture: Some(Some(anim_override)),
             diffuse: Some([0.1, 0.2, 0.3]),
             specular: Some([1.0, 0.5, 0.0]),
             specular_power: Some(32.0),
-            address_mode: Some(AddressMode::Mirror),
             ..MaterialDrawOverride::default()
         }],
         ..ModelDrawState::default()
     };
-    store.record_model(id, &ov_draw, &view, 1.0, ModelState::default(), &meshes, &mut ov_draws);
+    store.record_model(id, &ov_draw, &view, 1.0, ModelState::default(), &meshes, &animated, &mut ov_draws);
     let q = &ov_draws.pieces[0];
     assert_eq!(q.texture, Some(tex_override));
+    assert_eq!(q.mip_map_bias, 0.0, "the override texture's own stage");
     assert_eq!(q.diffuse, [0.1, 0.2, 0.3, 0.5]);
     assert_eq!(q.specular, [1.0, 0.5, 0.0]);
     assert_eq!(q.specular_power, 32.0);
@@ -1592,7 +1644,19 @@ fn model_draw_state_propagates_animation_and_composes_sparse_overrides() {
         ..ModelDrawState::default()
     };
     let mut draws = ModelDraws::default();
-    assert_eq!(store.record_model(id, &draw, &view, 1.0, ModelState::default(), &meshes, &mut draws), Some(3));
+    assert_eq!(
+        store.record_model(
+            id,
+            &draw,
+            &view,
+            1.0,
+            ModelState::default(),
+            &meshes,
+            &AnimatedTextures::default(),
+            &mut draws
+        ),
+        Some(3)
+    );
 
     // All three nodes inherit current_frame=1, next_frame=2, fraction=0.25, opacity=0.5
     for p in &draws.pieces {
@@ -1677,7 +1741,9 @@ fn draw_state_setters_keep_the_originals_semantics_through_the_walk() {
     let view = ModelView::default();
     let walk = |d: &ModelDrawState| {
         let mut draws = ModelDraws::default();
-        store.record_model(id, d, &view, 1.0, ModelState::default(), &meshes, &mut draws).unwrap();
+        store
+            .record_model(id, d, &view, 1.0, ModelState::default(), &meshes, &AnimatedTextures::default(), &mut draws)
+            .unwrap();
         draws.pieces
     };
 
@@ -1701,32 +1767,25 @@ fn draw_state_setters_keep_the_originals_semantics_through_the_walk() {
     assert_eq!(walk(&d)[3].world[0][3], 1.0 + 1.0, "the stretch given back");
 }
 
-/// R4.5b step 2: the player colour and the material colours and opacities the draws set lie over the GE materials'
-/// (textures, stages, loaded colours) field by field, the earlier materials made when a later one is set.
+/// R4.5b step 2: the player colour, the material colours, opacities and textures the draws set are kept per material
+/// (the earlier materials made when a later one is set) and lie over the loaded ones in the walk.
 #[test]
-fn draw_state_materials_lie_over_the_loaded_ones() {
-    use super::model_store::{lay_materials, MaterialDrawOverride, ModelDrawState};
+fn draw_state_materials_are_kept_per_material() {
+    use super::model_store::{MaterialDrawOverride, ModelDrawState};
 
+    let mut animated = AnimatedTextures::default();
+    let fire = MaterialTexture::current(animated.insert(vec![None], 0, TextureStage::default()));
     let mut d = ModelDrawState::default();
     d.set_material_color(&[], 2, [1.0, 0.0, 0.0]);
     d.set_material_opacity(&[], 0, 0.5);
     d.set_material_color(&[0, 1], 0, [0.0, 0.0, 1.0]);
+    d.set_material_texture(&[0, 1], 1, Some(fire));
+    d.set_material_texture(&[], 1, None);
     assert_eq!(d.materials.len(), 3);
-    assert_eq!(d.materials[1], MaterialDrawOverride::default());
-    assert_eq!(d.node(&[0, 1]).unwrap().materials[0].diffuse, Some([0.0, 0.0, 1.0]));
-
-    let loaded = |c: f32| MaterialDrawOverride {
-        diffuse: Some([c; 3]),
-        opacity: Some(1.0),
-        mip_map_bias: Some(-1.0),
-        ..MaterialDrawOverride::default()
-    };
-    let mut base = vec![loaded(0.1), loaded(0.2)];
-    lay_materials(&mut base, &d.materials);
-    assert_eq!(base[0], MaterialDrawOverride { opacity: Some(0.5), ..loaded(0.1) });
-    assert_eq!(base[1], loaded(0.2), "a material the draws never set keeps the loaded one");
-    assert_eq!(base[2].diffuse, Some([1.0, 0.0, 0.0]), "a set material past the loaded ones is kept");
-    assert_eq!(base[2].mip_map_bias, None);
+    assert_eq!(d.materials[1], MaterialDrawOverride { texture: Some(None), ..MaterialDrawOverride::default() });
+    let sub = &d.node(&[0, 1]).unwrap().materials;
+    assert_eq!(sub[0].diffuse, Some([0.0, 0.0, 1.0]));
+    assert_eq!(sub[1].texture, Some(Some(fire)));
 }
 
 #[test]
@@ -1971,6 +2030,10 @@ fn effects_draw_never_mutates_static_model_store_or_models_pass_pieces() {
         ren.textures_mut().insert(Image { width: 1, height: 1, rgba: vec![255, 64, 0, 255] }, TextureLoad::default()),
     );
     assert_ne!(tex_static, tex_effect);
+    let held = |ren: &mut Renderer, tex| {
+        Some(MaterialTexture::current(ren.animated_textures_mut().insert(vec![tex], 0, TextureStage::default())))
+    };
+    let (held_static, held_effect) = (held(&mut ren, tex_static), held(&mut ren, tex_effect));
 
     let snapshot_static = {
         let m = ren.model_store().get(static_id).unwrap();
@@ -1983,8 +2046,8 @@ fn effects_draw_never_mutates_static_model_store_or_models_pass_pieces() {
     let baseline_draw = ModelDrawState {
         world_transform: Some(world),
         materials: vec![
-            MaterialDrawOverride { diffuse: Some([0.8, 0.7, 0.6]), texture: Some(tex_static), ..Default::default() },
-            MaterialDrawOverride { diffuse: Some([0.4, 0.5, 0.6]), texture: Some(tex_static), ..Default::default() },
+            MaterialDrawOverride { diffuse: Some([0.8, 0.7, 0.6]), texture: Some(held_static), ..Default::default() },
+            MaterialDrawOverride { diffuse: Some([0.4, 0.5, 0.6]), texture: Some(held_static), ..Default::default() },
         ],
         ..ModelDrawState::default()
     };
@@ -2042,7 +2105,7 @@ fn effects_draw_never_mutates_static_model_store_or_models_pass_pieces() {
         opacity: 0.5,
         materials: vec![MaterialDrawOverride {
             diffuse: Some([1.0, 0.1, 0.0]),
-            texture: Some(tex_effect),
+            texture: Some(held_effect),
             ..Default::default()
         }],
         ..ModelDrawState::default()

@@ -192,9 +192,11 @@ pub(crate) fn op<C: Cpp + ?Sized>(
         }
         EE_SCREENS_CBW_RESERVED => {
             let name = c_str(text);
-            let reserved = civ::tables().civilizations.iter().any(|entry| {
-                let file: Vec<u8> = entry.mFileName.iter().take_while(|&&b| b != 0).map(|&b| b as u8).collect();
-                file.eq_ignore_ascii_case(name)
+            let reserved = civ::with_tables(|t| {
+                t.civilizations.iter().any(|entry| {
+                    let file: Vec<u8> = entry.mFileName.iter().take_while(|&&b| b != 0).map(|&b| b as u8).collect();
+                    file.eq_ignore_ascii_case(name)
+                })
             });
             if !reserved {
                 return 0;
@@ -206,27 +208,27 @@ pub(crate) fn op<C: Cpp + ?Sized>(
         }
         EE_SCREENS_CBW_LOOKUP_LEVEL => {
             let upgrade = a as u32;
-            let level = civ::tables().category_level(upgrade >> 16, upgrade & 0xffff);
+            let level = civ::with_tables(|t| t.category_level(upgrade >> 16, upgrade & 0xffff));
             let (value, bonus) = level.as_ref().map_or((0.0f32, 0.0f32), |l| (l.mValue, l.mBonus));
             out.values.push(value.to_bits() as i64);
             out.values.push(bonus.to_bits() as i64);
             level.is_some() as i64
         }
-        EE_SCREENS_CBW_EXTRA_COST => civ::tables().extra_cost(a as u32) as i64,
+        EE_SCREENS_CBW_EXTRA_COST => civ::with_tables(|t| t.extra_cost(a as u32)) as i64,
         EE_SCREENS_CBW_CATEGORY_NAME_ID => {
-            let id = civ::tables().category(a as u32).map(|category| category.mNameID);
+            let id = civ::with_tables(|t| t.category(a as u32).map(|category| category.mNameID));
             out.values.push(id.unwrap_or(0) as i64);
             id.is_some() as i64
         }
         EE_SCREENS_CBW_LEVEL_NAME_ID => civ::ee_tech_civ_level_name_id(a as u32) as i64,
         EE_SCREENS_CBW_IS_POWER_LEVEL => civ::ee_tech_civ_is_power_level(a as u32) as i64,
         EE_SCREENS_CBW_ALL_UPGRADES => {
-            let upgrades = civ::tables().upgrades();
+            let upgrades = civ::with_tables(civ::CivTables::upgrades);
             out.values.extend(upgrades.into_iter().map(|u| u as i64));
             0
         }
         EE_SCREENS_CBW_UPGRADE_KEY => {
-            let key = civ::tables().upgrade_key(&civ::rules(), a as u32);
+            let key = civ::with_tables(|t| t.upgrade_key(&civ::rules(), a as u32));
             out.text.extend_from_slice(key.as_deref().unwrap_or_default());
             key.is_some() as i64
         }

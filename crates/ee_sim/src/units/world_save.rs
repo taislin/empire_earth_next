@@ -24,26 +24,19 @@ use crate::units::player_save::{
     EeUnitsPlayerSaveIo, PlayerSaveHost, EE_UNITS_PLAYER_SAVE_READ_BOOL, EE_UNITS_PLAYER_SAVE_READ_FLOAT,
     EE_UNITS_PLAYER_SAVE_READ_LONG, EE_UNITS_PLAYER_SAVE_READ_ULONG,
 };
-use std::ffi::{c_void, CString};
-use std::sync::Mutex;
+use std::ffi::c_void;
 
-/// One host operation's values: numbers, a placement, and a list the host fills (up to `cap`, answering the full
-/// count) or reads (`cap` entries).
-#[derive(Clone, Copy, Debug)]
+/// One host operation's values: numbers, a placement, a list the host fills (all of it) or reads, and a debug
+/// line's text.
+#[derive(Clone, Debug, Default)]
 pub struct EeUnitsWorldIo {
     pub a: i64,
     pub b: i64,
     pub f: f32,
     pub v: [i64; 8],
     pub m: [f32; 16],
-    pub list: *mut u64,
-    pub cap: usize,
-}
-
-impl Default for EeUnitsWorldIo {
-    fn default() -> Self {
-        EeUnitsWorldIo { a: 0, b: 0, f: 0.0, v: [0; 8], m: [0.0; 16], list: std::ptr::null_mut(), cap: 0 }
-    }
+    pub list: Vec<u64>,
+    pub text: Vec<u8>,
 }
 
 /// Opaque context handle passed to [`EeUnitsWorldFn`].
@@ -193,35 +186,41 @@ pub trait WorldHost {
     fn ask(&mut self, op: i32, a: i64, b: i64) -> i64 {
         self.call(op, &mut EeUnitsWorldIo { a, b, ..Default::default() })
     }
-    /// A list the host fills: asked with room for 64, again with room for all when longer.
+    /// A list the host fills (all of it, answering its length).
     fn list(&mut self, op: i32, a: i64, b: i64) -> Vec<u64> {
-        let mut out = vec![0u64; 64];
-        let mut io = EeUnitsWorldIo { a, b, list: out.as_mut_ptr(), cap: out.len(), ..Default::default() };
+        let mut io = EeUnitsWorldIo { a, b, ..Default::default() };
         let n = self.call(op, &mut io).max(0) as usize;
-        if n > out.len() {
-            out = vec![0u64; n];
-            let mut io = EeUnitsWorldIo { a, b, list: out.as_mut_ptr(), cap: out.len(), ..Default::default() };
-            self.call(op, &mut io);
-        }
-        out.truncate(n);
+        let mut out = io.list;
+        out.resize(n, 0);
         out
     }
     /// The host reads `items`.
     fn give(&mut self, op: i32, a: i64, b: i64, items: &[u64]) -> i64 {
-        let mut copy = items.to_vec();
-        let mut io = EeUnitsWorldIo { a, b, list: copy.as_mut_ptr(), cap: copy.len(), ..Default::default() };
+        let mut io = EeUnitsWorldIo { a, b, list: items.to_vec(), ..Default::default() };
         self.call(op, &mut io)
     }
     fn has(&mut self, which: i64) -> bool {
         self.ask(EE_UNITS_WORLD_HAS, which, 0) != 0
     }
     fn debug(&mut self, text: &str) {
-        let c = CString::new(text).unwrap_or_default();
-        let mut io = EeUnitsWorldIo { list: c.as_ptr() as *mut u64, ..Default::default() };
+        let mut io = EeUnitsWorldIo { text: text.as_bytes().to_vec(), ..Default::default() };
         self.call(EE_UNITS_WORLD_DEBUG, &mut io);
     }
     fn unit_id(&mut self, unit: u64) -> u32 {
         self.ask(EE_UNITS_WORLD_UNIT_ID, unit as i64, 0) as u32
+    }
+    /// The ghost units and how many at the front are complex (`EE_UNITS_WORLD_GHOSTS`).
+    fn ghosts(&mut self) -> (Vec<u64>, usize) {
+        let mut io = EeUnitsWorldIo::default();
+        let n = self.call(EE_UNITS_WORLD_GHOSTS, &mut io).max(0) as usize;
+        let mut units = std::mem::take(&mut io.list);
+        units.resize(n, 0);
+        (units, io.a.max(0) as usize)
+    }
+    /// Schedules `pending` for the first tick (`EEAfterLoad`).
+    fn after_load(&mut self, pending: Pending) {
+        let p = Box::into_raw(Box::new(pending));
+        self.ask(EE_UNITS_WORLD_AFTER_LOAD, p as usize as i64, 0);
     }
 }
 
@@ -285,20 +284,14 @@ pub enum Pending {
 }
 
 /// The loaded ghosts' records and the units made from them, until the first tick.
-struct Ghosts {
+#[derive(Debug, Default)]
+pub(crate) struct Ghosts {
     records: Vec<EeUnitsWorldGhost>,
     made: Vec<usize>,
 }
 
-static GHOSTS: Mutex<Ghosts> = Mutex::new(Ghosts { records: Vec::new(), made: Vec::new() });
-
-fn ghosts() -> std::sync::MutexGuard<'static, Ghosts> {
-    GHOSTS.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 fn after_load<H: WorldHost + ?Sized>(h: &mut H, pending: Pending) {
-    let p = Box::into_raw(Box::new(pending));
-    h.ask(EE_UNITS_WORLD_AFTER_LOAD, p as usize as i64, 0);
+    h.after_load(pending);
 }
 
 // ---- the load
@@ -463,7 +456,7 @@ fn load_ghosts<H: WorldHost + ?Sized>(h: &mut H, has_resources: bool, has_kinds:
         i += 1;
     }
     if result == OK {
-        ghosts().records = records;
+        crate::world::game_hooks::with_world_mut(|w| w.world_save_ghosts.records = records);
         after_load(h, Pending::Ghosts);
     }
     result
@@ -672,19 +665,7 @@ fn save_region_order<H: WorldHost + ?Sized>(h: &mut H) {
 
 /// `SaveGhosts`: each unit's record (a simple unit: no placement, not built); the writes' results ignored.
 fn save_ghosts<H: WorldHost + ?Sized>(h: &mut H) {
-    let mut io = EeUnitsWorldIo::default();
-    let mut units = vec![0u64; 64];
-    io.list = units.as_mut_ptr();
-    io.cap = units.len();
-    let n = h.call(EE_UNITS_WORLD_GHOSTS, &mut io).max(0) as usize;
-    if n > units.len() {
-        units = vec![0u64; n];
-        io.list = units.as_mut_ptr();
-        io.cap = n;
-        h.call(EE_UNITS_WORLD_GHOSTS, &mut io);
-    }
-    units.truncate(n);
-    let complex = io.a.max(0) as usize;
+    let (units, complex) = h.ghosts();
     File(h).write_ulong(units.len() as u32);
     for (i, &unit) in units.iter().enumerate() {
         let is_complex = i < complex;
@@ -976,11 +957,11 @@ fn restore_player_unit_order<H: WorldHost + ?Sized>(h: &mut H, player: u32, ids:
 /// The ghosts made from the records are dereferenced (the loaded units' references keep them from here on) and the
 /// records dropped.
 fn restore_ghosts<H: WorldHost + ?Sized>(h: &mut H) {
-    let made = std::mem::take(&mut ghosts().made);
+    let made = crate::world::game_hooks::with_world_mut(|w| std::mem::take(&mut w.world_save_ghosts.made));
     for unit in made {
         h.ask(EE_UNITS_WORLD_DEREFERENCE, unit as i64, 0);
     }
-    ghosts().records.clear();
+    crate::world::game_hooks::with_world_mut(|w| w.world_save_ghosts.records.clear());
 }
 
 /// One part put back at the first tick.
@@ -1011,39 +992,27 @@ impl WorldHost for FfiHost {
     fn call(&mut self, op: i32, io: &mut EeUnitsWorldIo) -> i64 {
         (self.f)(WorldSaveCtx::from_ptr(self.ctx), op, io)
     }
+    fn after_load(&mut self, pending: Pending) {
+        let f = self.f;
+        crate::world::game_hooks::after_load(Box::new(move || {
+            restore(&mut FfiHost { ctx: std::ptr::null_mut(), f }, &pending);
+        }));
+    }
 }
 
 /// `EEPWorldHelper::Load`'s running state over the host.
-///
-/// # Safety
-/// `f` is valid with `ctx` for the call.
 pub fn ee_units_world_load_live(ctx: *mut c_void, f: EeUnitsWorldFn) {
     load_live(&mut FfiHost { ctx, f });
 }
 
 /// `EEPWorldHelper::Save`'s running state over the host.
-///
-/// # Safety
-/// As [`ee_units_world_load_live`].
 pub fn ee_units_world_save_live(ctx: *mut c_void, f: EeUnitsWorldFn) {
     save_live(&mut FfiHost { ctx, f });
 }
 
-/// The part `pending` (an `EE_UNITS_WORLD_AFTER_LOAD`'s `a`) put back, then freed.
-///
-/// # Safety
-/// `pending` is an `EE_UNITS_WORLD_AFTER_LOAD` record not restored before; `f` is valid with `ctx`.
-pub unsafe fn ee_units_world_restore(pending: *mut c_void, ctx: *mut c_void, f: EeUnitsWorldFn) {
-    if pending.is_null() {
-        return;
-    }
-    let pending = Box::from_raw(pending as *mut Pending);
-    restore(&mut FfiHost { ctx, f }, &pending);
-}
-
 /// The loaded ghost of id `id`, if any.
 pub(crate) fn ghost_find(id: u32) -> Option<EeUnitsWorldGhost> {
-    ghosts().records.iter().find(|r| r.id == id).copied()
+    crate::world::game_hooks::with_world(|w| w.world_save_ghosts.records.iter().find(|r| r.id == id).copied())
 }
 
 /// The loaded ghost of id `id`, if any.
@@ -1053,12 +1022,12 @@ pub fn ee_units_world_ghost_find(id: u32) -> Option<EeUnitsWorldGhost> {
 
 /// A unit made from a loaded ghost (one reference, dropped at the first tick).
 pub fn ee_units_world_ghost_made(unit: *mut c_void) {
-    ghosts().made.push(unit as usize);
+    crate::world::game_hooks::with_world_mut(|w| w.world_save_ghosts.made.push(unit as usize));
 }
 
 /// The made ghost unit whose id `unit_id` answers `id`, or null.
 pub fn ee_units_world_ghost_made_find(id: u32, unit_id: fn(*mut c_void) -> u32) -> *mut c_void {
-    let made = ghosts().made.clone();
+    let made = crate::world::game_hooks::with_world(|w| w.world_save_ghosts.made.clone());
     for unit in made {
         if unit_id(unit as *mut c_void) == id {
             return unit as *mut c_void;

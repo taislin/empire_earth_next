@@ -19,7 +19,7 @@ use crate::gfx::ffi_effect::{on_storm, put_storm, take_storm};
 use crate::gfx::lighting::EeGfxLighting;
 use crate::gfx::mesh::{EeGfxMeshTriangle, EeGfxMeshVertex, EE_GFX_MESH_COORD, EE_GFX_MESH_POINT};
 use crate::gfx::raster::{
-    EeGfxTextureLoad, Raster, ADDRESSING_CLAMP, BLEND_INV_SRC_ALPHA, BLEND_SRC_ALPHA, ZBUFFER_TEST_ONLY,
+    EeGfxModel, EeGfxTextureLoad, Raster, ADDRESSING_CLAMP, BLEND_INV_SRC_ALPHA, BLEND_SRC_ALPHA, ZBUFFER_TEST_ONLY,
 };
 
 const OK: i32 = 0;
@@ -130,7 +130,7 @@ fn triangle(a: u32, b: u32, c: u32) -> EeGfxMeshTriangle {
 
 /// The raindrop (`EEE3DRain::Virtual64`, 0xf7792): one triangle standing up, 0.04 wide and 0.6 long, light blue at
 /// 0.47, with textures\raindrop.
-fn rain_model<R: Raster>(x: &mut R) -> *mut std::ffi::c_void {
+fn rain_model<R: Raster>(x: &mut R) -> EeGfxModel {
     let texture = x.load_texture("textures\\raindrop", &EeGfxTextureLoad::effect(ADDRESSING_CLAMP));
     let model = x.create_model(1, 3, 0, "EEE3DRainDropModel", 1);
     let v = [
@@ -150,7 +150,7 @@ fn rain_model<R: Raster>(x: &mut R) -> *mut std::ffi::c_void {
 
 /// The snowflake (`EEE3DSnow::Virtual64`, 0xf9ef5): a quad standing up, 0.054 wide and 0.047 high, at 0.8, with
 /// textures\snowflake.
-fn snow_model<R: Raster>(x: &mut R) -> *mut std::ffi::c_void {
+fn snow_model<R: Raster>(x: &mut R) -> EeGfxModel {
     let texture = x.load_texture("textures\\snowflake", &EeGfxTextureLoad::effect(ADDRESSING_CLAMP));
     let model = x.create_model(2, 4, 0, "EEE3DSnowFlakeModel", 1);
     let (w, hgt) = (SNOW_FLAKE_WIDTH, SNOW_FLAKE_HEIGHT);

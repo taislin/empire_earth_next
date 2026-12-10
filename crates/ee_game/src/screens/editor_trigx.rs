@@ -126,11 +126,10 @@ pub const EE_SCREENS_SEETX_CLASS_NAME_ID: u32 = 67;
 /// The editor form's `TriggerCall(i0)`, its `GetTriggerBox(i0 != 0)` (found).
 pub const EE_SCREENS_SEETX_TRIGGER_CALL: u32 = 68;
 pub const EE_SCREENS_SEETX_TRIGGER_BOX: u32 = 69;
-/// The scenario's effect i0 (found) and an effect p0's `EeScenarioEffectFields` (found); the condition's.
+/// The scenario's effect i0 (found, its packed store id); the condition's. (71 and 73, an entry's record, went: the
+/// screens read it in the scenario store by id)
 pub const EE_SCREENS_SEETX_EFFECT_ENTRY: u32 = 70;
-pub const EE_SCREENS_SEETX_EFFECT_FIELDS: u32 = 71;
 pub const EE_SCREENS_SEETX_CONDITION_ENTRY: u32 = 72;
-pub const EE_SCREENS_SEETX_CONDITION_FIELDS: u32 = 73;
 /// The effect p0's text (`EE_SCREENS_SEETX_EFFECT_TEXT + k`, k 0..5: mNewName, mMessage, mFileName, mDescription,
 /// mText, mName) and its setter (`_SET_EFFECT_TEXT + k`); the condition's (k 0..2: mChatText, mText, mName).
 pub const EE_SCREENS_SEETX_EFFECT_TEXT: u32 = 74;
@@ -169,9 +168,8 @@ pub const EE_SCREENS_SEOBX_TYPES_PUSH: u32 = 207;
 pub const EE_SCREENS_SEOBX_TYPES_SORT: u32 = 208;
 pub const EE_SCREENS_SEOBX_TYPES_COUNT: u32 = 209;
 pub const EE_SCREENS_SEOBX_TYPES_AT: u32 = 210;
-/// The object p0's record (`EeScenarioObjectFields`, found: answered in Rust by the live adapter), its
-/// `SetParent(i1)`.
-pub const EE_SCREENS_SEOBX_RECORD: u32 = 211;
+// (211, the object p0's record, went: the editor reads and writes it in the scenario store by id)
+/// The object p0's `SetParent(i1)`.
 pub const EE_SCREENS_SEOBX_SET_PARENT: u32 = 214;
 /// The object p0's `SetName(the text)`, `SetUnits(p1's i0 ids)`.
 pub const EE_SCREENS_SEOBX_SET_NAME: u32 = 216;
@@ -960,19 +958,10 @@ pub fn seet(x: &mut Trgx, condition: bool, op: u32, p: [usize; 3], i: &mut [i32;
         }
         // ---- the entry's ops (ee_screenscpp_seet's and ee_screenscpp_sect's own)
         EE_SCREENS_SEET_OP_ENTRY => {
-            let (get, fields) = if condition {
-                (EE_SCREENS_SEETX_CONDITION_ENTRY, EE_SCREENS_SEETX_CONDITION_FIELDS)
-            } else {
-                (EE_SCREENS_SEETX_EFFECT_ENTRY, EE_SCREENS_SEETX_EFFECT_FIELDS)
-            };
+            let get = if condition { EE_SCREENS_SEETX_CONDITION_ENTRY } else { EE_SCREENS_SEETX_EFFECT_ENTRY };
             let e = find(x, get, 0, 0, [i[2], 0, 0, 0]);
-            let r = if e != 0 { find(x, fields, e, 0, [0; 4]) } else { 0 };
-            // SAFETY: p2 holds two out words (the op's contract)
-            unsafe {
-                let w = p[2] as *mut usize;
-                *w = e;
-                *w.add(1) = r;
-            }
+            // SAFETY: p2 holds an out word (the op's contract)
+            unsafe { *(p[2] as *mut usize) = e };
             0
         }
         EE_SCREENS_SEET_OP_LIST => {
@@ -1160,28 +1149,20 @@ pub fn seob(x: &mut Trgx, op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32
             }
             0
         }
-        EE_SCREENS_SEOB_OP_OBJ_GET => {
-            let r = find(x, EE_SCREENS_SEOBX_RECORD, o, 0, [0; 4]) as *mut EeScenarioObjectFields;
-            // SAFETY: the live object's record
-            let r = unsafe { &mut *r };
-            match seob_flag(r, i[1]) {
-                Some(b) => *b as i32,
-                None => *seob_field(r, i[1]) as i32,
-            }
-        }
+        EE_SCREENS_SEOB_OP_OBJ_GET => object_fields(o, |r| match seob_flag(r, i[1]) {
+            Some(b) => *b as i32,
+            None => *seob_field(r, i[1]) as i32,
+        }),
         EE_SCREENS_SEOB_OP_OBJ_SET if i[1] == EE_SCREENS_SEOB_F_PARENT => {
             st(x, EE_SCREENS_SEOBX_SET_PARENT, [o, 0, 0], [i[1], i[2], 0, 0]);
             0
         }
         EE_SCREENS_SEOB_OP_OBJ_SET => {
-            let r = find(x, EE_SCREENS_SEOBX_RECORD, o, 0, [0; 4]) as *mut EeScenarioObjectFields;
-            // SAFETY: the live object's record
-            let r = unsafe { &mut *r };
-            match seob_flag(r, i[1]) {
+            object_fields(o, |r| match seob_flag(r, i[1]) {
                 Some(b) => *b = i[2] != 0,
                 // (a none selection is all ones, as the original's unsigned long)
                 None => *seob_field(r, i[1]) = i[2] as i32 as u32,
-            }
+            });
             0
         }
         EE_SCREENS_SEOB_OP_OBJ_NAME_FROM_SCREEN => {
@@ -1262,6 +1243,15 @@ pub fn seob(x: &mut Trgx, op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32
         }
         _ => return None,
     })
+}
+
+/// Runs `f` on the record of the scenario object `o` (`EE_SCREENS_SEETX_OBJECT`'s answer, a packed
+/// [`ee_sim::ids::ScenarioElementId`]) in the scenario store. An object no longer in the store reads 0 and takes no
+/// write, as a missing object does (the C++'s: nothing for a missing one).
+fn object_fields<R: Default>(o: usize, f: impl FnOnce(&mut EeScenarioObjectFields) -> R) -> R {
+    ee_sim::ids::ScenarioElementId::from_raw(o as u64)
+        .and_then(|id| ee_sim::scenario::store::with_object_mut(id, |obj| f(&mut obj.mFields)))
+        .unwrap_or_default()
 }
 
 /// The object's flag `field` (`EE_SCREENS_SEOB_F_*`), `None` for a number field.

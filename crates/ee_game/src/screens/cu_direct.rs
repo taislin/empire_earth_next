@@ -1,7 +1,7 @@
 //! The command units control's host calls answered in Rust (LLE/UI round 12): `EEUICCommandUnits`' one-statement
 //! shims of `EEUserInterface.cpp` (the facing arrow's draw over the rasterizer's states, the ground point under the
-//! mouse, the unit or tile under a point, the selected group's centre, the click's `Execute`, the arrow model's
-//! build). The C++ kept the computation's values between the calls in scratch slots; they are [`State`] here, the
+//! mouse, the unit or tile under a point, the selected group's centre, the click's `Execute`; the arrow model is
+//! built in Rust, `ui15a_direct::cu_model_new`). The C++ kept the computation's values between the calls in scratch slots; they are [`State`] here, the
 //! UI thread's alone. The logic over [`Cpp`](crate::screens::game_cpp::Cpp) and its tests are unchanged.
 
 // (`c_ulong` is `u32` on Windows and `u64` on LP64: the casts between it and the calls' numbers stay)
@@ -12,8 +12,6 @@ use core::ffi::c_void;
 use std::sync::Mutex;
 
 use ee_base::math::types::{Ge2DPoint, Ge3DLine, Ge3DPoint, GeRectangle, GeTransformation, GeVector};
-use ee_render::ge::cppobj;
-use ee_render::ge::modobj::{ee_ge_mod_compute_bounding_volumes, EeGeModel};
 use ee_render::geval::viewport::GeViewport;
 
 use crate::gamecpp::rast::{self, Rast, COMPARE_LESS, Z_BUFFER_TEST_ONLY};
@@ -64,13 +62,6 @@ fn on(screen: u32) -> Rast {
 /// The frame's viewport (`gU4E8F08`).
 fn view<'a>() -> &'a mut GeViewport {
     rast::frame_viewport_mut()
-}
-
-/// The control's arrow model's Rust object (`static_cast<GEModel*>(CU(ctl)->mModel)->mRust`).
-fn model(ctl: usize) -> *mut EeGeModel {
-    let m = with_rec!(ctl, CommandUnits, CuO, |r| r.mModel as usize);
-    // SAFETY: the control's live model
-    unsafe { cppobj::counted(m) }
 }
 
 // ---- the facing arrow's draw
@@ -154,12 +145,12 @@ pub(crate) fn cu_model_scale(_ctl: usize, v: f32) {
     state(|s| s.model_scale = v)
 }
 pub(crate) fn cu_model_draw(ctl: usize, screen: u32) {
-    let (m, tex) = with_rec!(ctl, CommandUnits, CuO, |r| (r.mModel, r.mTexture));
+    let (m, tex) = (crate::screens::obj_direct::arrow_model(ctl), with_rec!(ctl, CommandUnits, CuO, |r| r.mTexture));
     let (t, scale) = state(|s| (s.transform, s.model_scale));
     let ortho = cu_ortho();
     let draw =
         ee_render::renderer::model_store::ModelDrawState { world_transform: Some(t.m), scale, ..Default::default() };
-    crate::gamecpp::ro_models::draw_model_with_state(m, draw, tex as usize, 1.0, screen, ortho);
+    crate::gamecpp::ro_models::draw_model_with_state(m, draw, tex, 1.0, screen, ortho);
 }
 
 // ---- the ground point under the mouse
@@ -297,75 +288,4 @@ pub(crate) fn cu_execute(
             dragged,
         )
     }
-}
-pub(crate) fn cu_bounds(cu: usize) {
-    // SAFETY: the control's live model
-    unsafe { ee_ge_mod_compute_bounding_volumes(model(cu)) }
-}
-
-// ---- the arrow model's build (the constructor's quad: four vertices, two triangles, one material)
-
-/// The arrow model's `GetVertexArrays()[0]` / `GetPolygonArrays()[0]` / `GetMaterials()[0]` (C++ objects).
-fn model_part(cu: usize, which: ee_render::ge::modobj::EeGeModPtr) -> usize {
-    // SAFETY: the control's live model's arrays (their first entry live with it)
-    unsafe { *(ee_render::ge::modobj::ee_ge_mod_ptr(model(cu), which) as *const usize) }
-}
-/// An array's Rust object (`GEVertexArray`'s, `GEPolygonArray`'s `mRust`: after the vtable and the data).
-fn array_rust(array: usize) -> *mut c_void {
-    // SAFETY: a live array of that layout (cppobj.rs CppArray, checked by the C++)
-    unsafe { (*(array as *const cppobj::CppArray)).rust }
-}
-fn vertex_set(cu: usize, field: ee_render::geval::vertarr::EeGeVaField, index: u32, value: &[f32]) {
-    let va = array_rust(model_part(cu, ee_render::ge::modobj::EeGeModPtr::VertexArrays));
-    // SAFETY: the model's live vertex array; the value's floats
-    ee_render::geval::vertarr::ee_ge_va_set(unsafe { &mut *va.cast() }, field, index, value)
-}
-pub(crate) fn cu_point(cu: usize, index: u32, x: f32, y: f32, z: f32) {
-    vertex_set(cu, ee_render::geval::vertarr::EeGeVaField::Point, index, &[x, y, z])
-}
-pub(crate) fn cu_normal(cu: usize, index: u32) {
-    vertex_set(cu, ee_render::geval::vertarr::EeGeVaField::Normal, index, &[0.0, 0.0, 1.0])
-}
-pub(crate) fn cu_coordinate(cu: usize, index: u32, u: f32, v: f32) {
-    vertex_set(cu, ee_render::geval::vertarr::EeGeVaField::Uv, index, &[u, v])
-}
-fn polygon_index(cu: usize, polygon: u32, corner: u32, vertex: u32) {
-    let pa = array_rust(model_part(cu, ee_render::ge::modobj::EeGeModPtr::PolygonArrays));
-    // SAFETY: the model's live polygon array
-    ee_render::geval::vertarr::ee_ge_pa_set_index(unsafe { &mut *pa.cast() }, polygon, corner, vertex)
-}
-pub(crate) fn cu_vertex1(cu: usize, polygon: u32, vertex: u32) {
-    polygon_index(cu, polygon, 0, vertex)
-}
-pub(crate) fn cu_vertex2(cu: usize, polygon: u32, vertex: u32) {
-    polygon_index(cu, polygon, 1, vertex)
-}
-pub(crate) fn cu_vertex3(cu: usize, polygon: u32, vertex: u32) {
-    polygon_index(cu, polygon, 2, vertex)
-}
-fn material(cu: usize) -> *mut ee_render::ge::smallobj::EeGeMat {
-    // SAFETY: the model's live material
-    unsafe { cppobj::counted(model_part(cu, ee_render::ge::modobj::EeGeModPtr::Materials)) }
-}
-fn material_set(cu: usize, field: ee_render::ge::smallobj::EeGeMatField, value: u32) {
-    // SAFETY: the model's live material
-    unsafe { ee_render::ge::smallobj::ee_ge_mat_set(material(cu), field, 0, value) }
-}
-pub(crate) fn cu_polygon_start(cu: usize) {
-    material_set(cu, ee_render::ge::smallobj::EeGeMatField::PolygonStart, 0)
-}
-pub(crate) fn cu_polygon_length(cu: usize) {
-    material_set(cu, ee_render::ge::smallobj::EeGeMatField::PolygonLength, 2)
-}
-pub(crate) fn cu_vertex_start(cu: usize) {
-    material_set(cu, ee_render::ge::smallobj::EeGeMatField::VertexStart, 0)
-}
-pub(crate) fn cu_vertex_length(cu: usize) {
-    material_set(cu, ee_render::ge::smallobj::EeGeMatField::VertexLength, 4)
-}
-/// `GetMaterial(0)->SetTexture(mTexture, gScreenIndex)`.
-pub(crate) fn cu_material_texture(cu: usize) {
-    let t = with_rec!(cu, CommandUnits, CuO, |r| r.mTexture);
-    // SAFETY: the model's live material and the control's texture
-    unsafe { ee_render::ge::smallobj::ee_ge_mat_set_texture(material(cu), t, rast::screen_index()) }
 }

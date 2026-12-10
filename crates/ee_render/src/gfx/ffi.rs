@@ -12,7 +12,7 @@ use crate::ge::viewport::GeViewport;
 use crate::gfx::effect_batch;
 use crate::gfx::minimap::{self, EeGfxMiniMapView};
 use crate::gfx::mouse::{self};
-use crate::gfx::raster::EeGfxRaster;
+use crate::gfx::raster::{EeGfxRaster, EeGfxTexture};
 use crate::gfx::terrain::{self};
 use crate::gfx::units::{self};
 use crate::gfx::view;
@@ -76,19 +76,14 @@ pub fn ee_gfx_terrain_grid_mode_step(mode: i32, backwards: bool) -> i32 {
 
 // ---- the effects' quad batches and plane models (effect_batch.rs, EEEffect.cpp)
 
-/// `BeginEffectBatches`: both batches empty with `texture` (`GETexture*`, may be null), referenced for each.
-pub fn ee_gfx_effect_batches_begin(mut raster: &EeGfxRaster, texture: *mut c_void) {
-    effect_batch::begin(&mut raster, texture)
+/// `BeginEffectBatches`: both batches empty with `texture`.
+pub fn ee_gfx_effect_batches_begin(texture: EeGfxTexture) {
+    effect_batch::begin(texture)
 }
 
 /// `FlushEffectBatches`: what the ground batch and then the camera batch still hold, drawn.
 pub fn ee_gfx_effect_batches_flush(mut raster: &EeGfxRaster) {
     effect_batch::flush_all(&mut raster)
-}
-
-/// `EndEffectBatches`: the references `begin` took dropped.
-pub fn ee_gfx_effect_batches_end(mut raster: &EeGfxRaster) {
-    effect_batch::end(&mut raster)
 }
 
 /// `CreatePlaneModels`, `ReleasePlaneModels` (the shared plane models).

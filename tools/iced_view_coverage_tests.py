@@ -202,6 +202,31 @@ pub enum WonDialog {
         errors = self._repo_inventory(bare)
         self.assertTrue(any('"code" must be a non-empty list' in e for e in errors), errors)
 
+    def _repo_inventory_whole(self, edit):
+        inv = json.loads(iced_view_coverage.DEFAULT_INVENTORY.read_text(encoding='utf-8'))
+        edit(inv)
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        path = pathlib.Path(td.name) / 'iced-views.json'
+        path.write_text(json.dumps(inv), encoding='utf-8')
+        return iced_view_coverage.check_coverage(inventory_path=path)
+
+    def test_a_view_not_in_the_original_is_gone_and_has_its_evidence(self):
+        self.assertTrue(any(n['id'] == 'won_dialog_lobby_options_chat'
+                            for n in json.loads(iced_view_coverage.DEFAULT_INVENTORY.read_text(
+                                encoding='utf-8'))['not_in_original']))
+
+        def still_a_view(inv):
+            inv['not_in_original'].append(dict(id='editor_units_tab', view='v', evidence='e', removed='r'))
+        errors = self._repo_inventory_whole(still_a_view)
+        self.assertTrue(any('not_in_original editor_units_tab: still an inventory view' in e for e in errors), errors)
+
+        def no_evidence(inv):
+            inv['not_in_original'][0]['evidence'] = ''
+        errors = self._repo_inventory_whole(no_evidence)
+        self.assertTrue(any('needs an id, a view, the evidence' in e for e in errors), errors)
+        self.assertIn('## Not In The Original (removed)', iced_view_coverage.render_markdown())
+
     def test_deferred_is_not_a_reason(self):
         for reason in ('Deferred: tracked for next coverage wave', 'verified via Simulator golden',
                        'Covered by unit/Simulator tests and pixel golden'):

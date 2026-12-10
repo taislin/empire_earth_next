@@ -241,7 +241,7 @@ pub trait RestHost {
     fn player_id(&mut self, p: u64) -> u32;
     /// unit `u`'s `mPlayer`
     fn unit_player(&mut self, u: u64) -> u64;
-    fn c_string(&mut self, text: u64) -> Vec<u8>;
+    fn class_name(&mut self, p: u64, class: i32) -> Vec<u8>;
     /// the player's `mName` and its civilization's `mName` (`EEPlayer::mCivilization`)
     fn names(&mut self, p: u64) -> (Vec<u8>, Vec<u8>);
 }
@@ -655,8 +655,7 @@ pub fn media_check<H: RestHost + ?Sized>(h: &mut H, p: u64, class: i32, buttons:
     if loads != 0 {
         return;
     }
-    let name = h.body(EE_UNITS_PLAYER_BODY_CLASS_NAME, p, 0, class as i64, 0) as u64;
-    let name = h.c_string(name);
+    let name = h.class_name(p, class);
     let text = media_warning(&name, buttons, h.player_id(p));
     h.media_warning(p, text);
 }
@@ -946,12 +945,12 @@ pub mod game {
             crate::units::rec::with_player_ref(p, |pl| (pl.names.mName.bytes_vec(), pl.civilization.mName.bytes_vec()))
                 .unwrap_or_else(|| (Vec::new(), Vec::new()))
         }
-        fn c_string(&mut self, text: u64) -> Vec<u8> {
-            if text == 0 {
-                return Vec::new();
-            }
-            // SAFETY: a live C string (host contract, unverified: census-laundering.md)
-            unsafe { crate::world::unit_arrays::cstr_bytes_at(text as usize) }
+        fn class_name(&mut self, _p: u64, class: i32) -> Vec<u8> {
+            let Ok(id) = u16::try_from(class) else { return Vec::new() };
+            crate::world::game_hooks::with_world(|w| {
+                w.class(crate::ids::ClassId::new(id)).map(|c| c.name_str().as_bytes().to_vec())
+            })
+            .unwrap_or_default()
         }
         fn refresh_upgrades(&mut self, p: u64) {
             crate::units::group_host::selection_call(p, 10, (0, 0), &[], (false, false));

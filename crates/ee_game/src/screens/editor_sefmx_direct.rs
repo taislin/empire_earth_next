@@ -1117,9 +1117,9 @@ fn sempx_objects(op: u32, p: [usize; 3], i: &mut [i32; 4]) -> Option<i32> {
             EE_SCREENS_SEMPX_TERRAIN_NAME => return Some({ (*t()).mNameID } as i32),
             EE_SCREENS_SEMPX_GENERATORS => return Some(ee_sim::rmap::object::ee_rmap_generator_count() as i32),
             EE_SCREENS_SEMPX_PUSH_GENERATOR => {
-                let name = ee_sim::rmap::object::ee_rmap_generator_text(i[0] as u32, true);
-                // SAFETY: the generator's C string
-                crate::screens::editor_shells::ee_screens_sepl_line_push(name);
+                let name = ee_sim::rmap::object::generator_text(i[0] as u32, true);
+                // SAFETY: the generator's C string, owned here
+                crate::screens::editor_shells::ee_screens_sepl_line_push(name.as_ptr());
             }
             EE_SCREENS_SEMPX_ELEVATION_DIRECTORY => {
                 let tail = crate::screens::game_cpp::EeScreensShimText::of(b"data\\Scenarios\\Elevation Maps\\");

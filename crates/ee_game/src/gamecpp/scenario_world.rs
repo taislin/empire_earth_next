@@ -119,11 +119,7 @@ pub(crate) fn answer(ctx: *mut c_void, op: u32, a: &[i64]) -> Option<i64> {
                 return Some(!class.is_null() as i64);
             }
             EE_SCENARIO_WY_CAL_TYPE => {
-                let Some(kind) = cal::calamity_type(manager as P, a[0] as i32 as u32) else {
-                    return Some(0);
-                };
-                *core::ptr::with_exposed_provenance_mut::<i32>(a[1] as usize) = kind;
-                return Some(1);
+                return Some(cal::calamity_type(manager as P, a[0] as i32 as u32).map_or(-1, i64::from));
             }
             EE_SCENARIO_WORLD_CAMERA_START => super::camera_io::start_path(),
             // the cinematic's camera key (a0 the key, a Rust allocation: `new EECameraKey` .. `delete`)

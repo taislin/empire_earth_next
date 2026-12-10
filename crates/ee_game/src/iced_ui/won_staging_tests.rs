@@ -319,10 +319,10 @@ fn host_vs_client_permissions_for_slots_and_settings() {
         vec![Action::SetFlag { name: "custom_civs_allowed", value: false }]
     );
 
-    // Host switches to Scenario mode (the lobby's third game type) and requests file browse
+    // Host switches to Scenario mode (the lobby's third game type): the lobby's Game Type choice (no button of its
+    // own: a saved game is chosen in the lobby's file dialog the choice opens)
     assert_eq!(host.update(Message::GameModeSelected(2)), vec![Action::SetGameMode(GameMode::Scenario)]);
     assert_eq!(host.snapshot().game_type_label(), "Scenario");
-    assert_eq!(host.update(Message::RequestLoadFile), vec![Action::BrowseGameFile(GameMode::Scenario)]);
 
     // Client cannot edit any game setting, slot kind, other player's slot, kick, ban, or launch
     let mut client = WonStagingScreen::new(Assets::synthetic(), sample_client_snapshot(false, None));
@@ -529,7 +529,6 @@ fn texts_are_the_lobbys_by_the_old_guis_ids() {
         &t.player_kicked,
         &t.player_banned,
         &t.send,
-        &t.load,
         &t.everyone_on_same_team,
         &t.cancel,
     ];
@@ -624,23 +623,14 @@ fn host_view_interaction_and_probes() {
     ui.find("Game: Mediterranean Conquest 2v2").expect("the game's name");
     ui.find("Battle_of_Zama.scn").expect("the transfer's file");
     ui.find("Game Options").expect("the options' title");
-    ui.click("Load").expect("Load button");
+    assert!(ui.find("Load").is_err(), "the game room has no Load button (the Game Type choice opens the file dialog)");
     ui.click("Reveal Map").expect("Reveal Map checkbox");
     ui.click("Lock Teams").expect("Lock Teams checkbox");
     ui.click("Send").expect("Send chat button");
     ui.click("Dissolve Game").expect("the host's Dissolve Game button");
 
     let msgs: Vec<Message> = ui.into_messages().collect();
-    assert_eq!(
-        msgs,
-        vec![
-            Message::RequestLoadFile,
-            Message::ToggleRevealMap,
-            Message::ToggleLockTeams,
-            Message::SendChat,
-            Message::LeaveGame,
-        ]
-    );
+    assert_eq!(msgs, vec![Message::ToggleRevealMap, Message::ToggleLockTeams, Message::SendChat, Message::LeaveGame,]);
 
     let mut renderer = Cpu::new(iced_core::Font::DEFAULT, iced_core::Pixels(16.0));
     let keys: Vec<&str> = ee_iced::probe::probe(host.view::<Cpu>(SIZE_1024), SIZE_1024, &mut renderer)
@@ -655,7 +645,6 @@ fn host_view_interaction_and_probes() {
         "ws_slot_ban_1",
         "ws_slot_kind_3",
         "ws_game_mode",
-        "ws_load_file",
         "ws_map_type",
         "ws_map_size",
         "ws_epoch_start",

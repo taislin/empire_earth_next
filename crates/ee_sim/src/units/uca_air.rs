@@ -601,7 +601,7 @@ pub fn air_animal_created<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) 
 pub fn bomb_on_target<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) -> bool {
     let mut s = S { h, class, unit };
     let mut t = GeTransformation::IDENTITY;
-    s.a(EE_UNITS_UCA_LOCATION_MATRIX, addr(&mut t.m));
+    s.location_matrix(EE_UNITS_UCA_LOCATION_MATRIX, unit, &mut t.m);
     let tags = s.s(EE_UNITS_UCA_TAG_LIST) as u64;
     let goal = s.s(EE_UNITS_UCA_GOAL_STATE) as u64;
     let attack = s.ab(EE_UNITS_UCA_GOAL_CAST, goal, GOAL_ATTACK_UNIT);
@@ -690,7 +690,14 @@ pub fn carrier_aircraft<H: UcHost + ?Sized>(h: &mut H, unit: u64, player: i32) {
     t.m[1][3] = -10000.0;
     let mut i = s.s(EE_UNITS_UCA_CARGO_COUNT) as i32;
     while i < s.s(EE_UNITS_UCA_CAPACITY) as i32 {
-        let aircraft = s.abc(EE_UNITS_UCA_CREATE_CARRIED, class, addr(&mut t.m) as i64, i64::from(id)) as u64;
+        let aircraft = s.h.uc_typed(crate::units::uc_body::UcTypedOp::CreateUnitAt {
+            op: EE_UNITS_UCA_CREATE_CARRIED,
+            class: s.class,
+            unit: s.unit,
+            target_class: class,
+            m: t.m,
+            player: i64::from(id),
+        }) as u64;
         s.a(EE_UNITS_UCA_LOAD_CARGO, aircraft);
         i = i.wrapping_add(1);
     }
@@ -728,7 +735,7 @@ pub fn fly_off_map<H: UcHost + UcaRust + ?Sized>(h: &mut H, class: u64, unit: u6
 pub fn air_animal_return<H: UcHost + UcaRust + ?Sized>(h: &mut H, class: u64, unit: u64) -> bool {
     let mut s = S { h: &mut *h, class, unit };
     let mut t = GeTransformation::IDENTITY;
-    s.a(EE_UNITS_UCA_LOCATION_MATRIX, addr(&mut t.m));
+    s.location_matrix(EE_UNITS_UCA_LOCATION_MATRIX, unit, &mut t.m);
     if unit == 0 || s.s(EE_UNITS_UCA_ATC) == 0 {
         return true;
     }
@@ -892,6 +899,9 @@ pub(crate) mod game {
             }
             // SAFETY: the body runs inside the C++ member that handed over its live class and unit
             uc_host(op, [class, unit, a], [b, c], f)
+        }
+        fn uc_typed(&mut self, op: UcTypedOp<'_>) -> i64 {
+            crate::units::uc_scratch_view::run_typed(op)
         }
     }
 

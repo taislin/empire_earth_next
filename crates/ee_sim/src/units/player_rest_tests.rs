@@ -135,7 +135,7 @@ impl RestHost for World {
     fn unit_player(&mut self, u: u64) -> u64 {
         u & 0xff
     }
-    fn c_string(&mut self, _: u64) -> Vec<u8> {
+    fn class_name(&mut self, _: u64, _: i32) -> Vec<u8> {
         b"Archer".to_vec()
     }
     fn names(&mut self, _: u64) -> (Vec<u8>, Vec<u8>) {

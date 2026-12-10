@@ -49,18 +49,44 @@ pub mod k {
 }
 use k::*;
 
-/// A unit as the utilities read it: its object (`EEUnit*`, its records' addresses) and the pointer members and
-/// virtuals' answers the host reads once (`ee_units_uu_host_unit`). The records are null for a missing part (no
-/// complex unit, no class); `obj` 0 is no unit.
+/// The plain `EEComplexUnit` fields read by [`UuView`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UuComplexFields {
+    pub garrison_count: i32,
+    pub animation: u32,
+    pub water_state: i32,
+    pub physics_action: u32,
+    pub launch_yaw: f32,
+    pub num_builders: i32,
+    pub is_built: bool,
+}
+
+impl UuComplexFields {
+    pub fn from_fields(f: &EeUnitsComplexUnitFields) -> Self {
+        Self {
+            garrison_count: f.mGarrisonCount as i32,
+            animation: f.mAnimation as u32,
+            water_state: f.mWaterState as i32,
+            physics_action: f.mCurrentPhysicsAction as u32,
+            launch_yaw: f.mLaunchYaw,
+            num_builders: f.mNumBuilders as i32,
+            is_built: f.mIsBuilt,
+        }
+    }
+}
+
+/// A unit as the utilities read it: its object (`EEUnit*`), owned snapshots of its plain records, and the pointer
+/// members and virtuals' answers the host reads once. `cx` / `class_fields` are `None` for a missing part; `obj` 0 is
+/// no unit.
 #[derive(Clone, Copy, Debug)]
 pub struct EeUnitsUuUnit {
     pub obj: u64,
-    pub rts: *const EeUnitsRtsUnitFields,
-    pub unit: *const EeUnitsUnitFields,
-    /// `mComplexUnit`'s record
-    pub cx: *const EeUnitsComplexUnitFields,
-    /// `mUnitClass`'s record
-    pub class_fields: *const EeUnitsUnitClassFields,
+    pub rts: EeUnitsRtsUnitFields,
+    pub unit: EeUnitsUnitFields,
+    /// `mComplexUnit`'s record snapshot
+    pub cx: Option<UuComplexFields>,
+    /// `mUnitClass`'s record snapshot
+    pub class_fields: Option<EeUnitsUnitClassFields>,
     pub class_obj: u64,
     pub complex: u64,
     pub player: u64,
@@ -89,10 +115,10 @@ impl Default for EeUnitsUuUnit {
     fn default() -> Self {
         EeUnitsUuUnit {
             obj: 0,
-            rts: std::ptr::null(),
-            unit: std::ptr::null(),
-            cx: std::ptr::null(),
-            class_fields: std::ptr::null(),
+            rts: EeUnitsRtsUnitFields::default(),
+            unit: EeUnitsUnitFields::default(),
+            cx: None,
+            class_fields: None,
             class_obj: 0,
             complex: 0,
             player: 0,
@@ -111,25 +137,19 @@ impl Default for EeUnitsUuUnit {
     }
 }
 
-/// A unit class as the utilities read it: its record and its two virtuals' answers (`ee_units_uu_host_class`).
-#[derive(Clone, Copy, Debug)]
+/// A unit class as the utilities read it: its owned record snapshot and its two virtuals' answers.
+#[derive(Clone, Copy, Debug, Default)]
 pub struct EeUnitsUuClass {
     pub obj: u64,
-    pub fields: *const EeUnitsUnitClassFields,
+    pub fields: EeUnitsUnitClassFields,
     pub land_building: u8,
     pub flies_over: u8,
 }
 
-impl Default for EeUnitsUuClass {
-    fn default() -> Self {
-        EeUnitsUuClass { obj: 0, fields: std::ptr::null(), land_building: 0, flies_over: 0 }
-    }
-}
-
-/// A unit class record's members, read in place.
+/// A unit class record's members.
 /// cbindgen:ignore
 #[derive(Clone, Copy, Debug)]
-pub struct UuClassView(pub *const EeUnitsUnitClassFields, pub u64);
+pub struct UuClassView(pub EeUnitsUnitClassFields, pub u64);
 
 macro_rules! class_field {
     ($name:ident, $field:ident, $ty:ty) => {
@@ -148,8 +168,7 @@ macro_rules! class_flag {
 
 impl UuClassView {
     fn fields(&self) -> &EeUnitsUnitClassFields {
-        // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
-        unsafe { crate::world::view::Record::<EeUnitsUnitClassFields>::at_offset(self.0 as usize, 0) }.get()
+        &self.0
     }
     class_field!(unit_type, mUnitType, u32);
     class_field!(category, mCategory, u32);
@@ -194,11 +213,10 @@ impl UuView {
         self.0.obj
     }
     pub fn class(&self) -> UuClassView {
-        UuClassView(self.0.class_fields, self.0.class_obj)
+        UuClassView(self.0.class_fields.unwrap_or_default(), self.0.class_obj)
     }
     fn rts(&self) -> &EeUnitsRtsUnitFields {
-        // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
-        unsafe { crate::world::view::Record::<EeUnitsRtsUnitFields>::at_offset(self.0.rts as usize, 0) }.get()
+        &self.0.rts
     }
     pub fn id(&self) -> u32 {
         self.rts().mUnitID as u32
@@ -213,8 +231,7 @@ impl UuView {
         self.rts().mIsValid
     }
     fn unit_fields(&self) -> &EeUnitsUnitFields {
-        // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
-        unsafe { crate::world::view::Record::<EeUnitsUnitFields>::at_offset(self.0.unit as usize, 0) }.get()
+        &self.0.unit
     }
     pub fn hit_points(&self) -> i32 {
         self.unit_fields().mHitPoints as i32
@@ -226,37 +243,36 @@ impl UuView {
         self.unit_fields().mResourceAmount as i32
     }
     pub fn has_complex(&self) -> bool {
-        !self.0.cx.is_null()
+        self.0.cx.is_some()
     }
     /// the complex unit's fields (the caller checked `has_complex`)
-    fn cx(&self) -> &EeUnitsComplexUnitFields {
-        // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
-        unsafe { crate::world::view::Record::<EeUnitsComplexUnitFields>::at_offset(self.0.cx as usize, 0) }.get()
+    fn cx(&self) -> UuComplexFields {
+        self.0.cx.unwrap_or_default()
     }
     pub fn garrison_count(&self) -> i32 {
         if self.has_complex() {
-            self.cx().mGarrisonCount as i32
+            self.cx().garrison_count
         } else {
             0
         }
     }
     pub fn animation(&self) -> u32 {
-        self.cx().mAnimation as u32
+        self.cx().animation
     }
     pub fn water_state(&self) -> i32 {
-        self.cx().mWaterState as i32
+        self.cx().water_state
     }
     pub fn physics_action(&self) -> u32 {
-        self.cx().mCurrentPhysicsAction as u32
+        self.cx().physics_action
     }
     pub fn launch_yaw(&self) -> f32 {
-        self.cx().mLaunchYaw
+        self.cx().launch_yaw
     }
     pub fn num_builders(&self) -> i32 {
-        self.cx().mNumBuilders as i32
+        self.cx().num_builders
     }
     pub fn is_built(&self) -> bool {
-        self.cx().mIsBuilt
+        self.cx().is_built
     }
     pub fn on_map(&self) -> bool {
         self.0.on_map != 0

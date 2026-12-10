@@ -411,7 +411,7 @@ pub fn release_unit<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
     let mut s = st(h, class, unit);
     let mut position = [0.0f32; 3];
     let mut t = GeTransformation::IDENTITY;
-    s.ab(EE_UNITS_UC_LOCATION_MATRIX, unit, addr(&mut t.m) as i64);
+    s.location_matrix(EE_UNITS_UC_LOCATION_MATRIX, unit, &mut t.m);
     let mut queue = 0i64;
     let cargo_id = s.s(EE_UNITS_UCB_EXITING_ID) as u32;
     if cargo_id == u32::MAX {
@@ -445,7 +445,12 @@ pub fn release_unit<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
     t.m[1][3] = position[1];
     t.m[2][3] = position[2];
     t.set_orientation(RotationOrder::Ypr, yaw, 0.0, 0.0);
-    let cargo = s.ab(EE_UNITS_UCB_UNLOAD_BY_ID, addr(&mut t.m), i64::from(cargo_id)) as u64;
+    let cargo = s.h.uc_typed(crate::units::uc_body::UcTypedOp::UnloadById {
+        class,
+        unit,
+        m: &t.m,
+        cargo_id: i64::from(cargo_id),
+    }) as u64;
     let mut f = [yaw, 0.0, 0.0, 0.0];
     s.f(EE_UNITS_UC_SET_ORIENTATION, cargo, 0, 0, &mut f);
     s.a(EE_UNITS_UC_SET_PLANET, cargo);
@@ -542,7 +547,7 @@ pub fn unit_created<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
     let unit_type = s.s(EE_UNITS_UC_THIS_UNIT_TYPE);
     if unit_type == UNIT_TYPE_AIRPORT {
         let mut t = GeTransformation::IDENTITY;
-        s.ab(EE_UNITS_UC_LOCATION_MATRIX, unit, addr(&mut t.m) as i64);
+        s.location_matrix(EE_UNITS_UC_LOCATION_MATRIX, unit, &mut t.m);
         let quarter = s.s(EE_UNITS_UCB_FACING_QUARTER);
         s.b(EE_UNITS_UCB_SET_FACING, quarter);
         let yaw = FACING_YAWS[quarter as usize];
@@ -553,7 +558,7 @@ pub fn unit_created<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
         s.b(EE_UNITS_UCB_SET_FACING, facing);
     } else if unit_type == UNIT_TYPE_SPACE_DOCK {
         let mut t = GeTransformation::IDENTITY;
-        s.ab(EE_UNITS_UC_LOCATION_MATRIX, unit, addr(&mut t.m) as i64);
+        s.location_matrix(EE_UNITS_UC_LOCATION_MATRIX, unit, &mut t.m);
         let yaw = s.float(EE_UNITS_UCB_SPACE_DOCK_YAW, 0, 0);
         t.set_orientation(RotationOrder::Ypr, yaw, 0.0, 0.0);
         s.ab(EE_UNITS_UC_SET_PHYSICAL_LOCATION, unit, addr(&mut t.m) as i64);
@@ -954,6 +959,9 @@ pub(crate) mod game {
             }
             // SAFETY: the body runs inside the C++ member that handed over its live class and unit
             uc_host(op, [class, unit, a], [b, c], f)
+        }
+        fn uc_typed(&mut self, op: UcTypedOp<'_>) -> i64 {
+            crate::units::uc_scratch_view::run_typed(op)
         }
     }
 

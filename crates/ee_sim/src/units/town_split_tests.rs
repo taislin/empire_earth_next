@@ -30,8 +30,8 @@ impl FilePrims for NoFile {
     fn read_u16(&mut self, _: &mut u16) -> i32 {
         7
     }
-    fn read_bytes(&mut self, _: *mut u8, len: u32, read: &mut u32) -> i32 {
-        *read = len;
+    fn read_bytes(&mut self, data: &mut [u8], read: &mut u32) -> i32 {
+        *read = data.len() as u32;
         0
     }
     fn write_u32(&mut self, _: u32) -> i32 {
@@ -49,7 +49,7 @@ impl FilePrims for NoFile {
     fn write_u16(&mut self, _: u16) -> i32 {
         0
     }
-    fn write_bytes(&mut self, _: *const u8, _: u32, _: &mut u32) -> i32 {
+    fn write_bytes(&mut self, _: &[u8], _: &mut u32) -> i32 {
         0
     }
 }
@@ -132,8 +132,7 @@ fn the_order_is_the_slots_and_the_primitives_are_the_file() {
     assert_eq!(s.h.towns, vec![0x30, 0x10]);
     let mut io = EeUnitsTownIo::default();
     assert_eq!(s.call(crate::units::player_save::EE_UNITS_PLAYER_SAVE_READ_LONG, 0, 0, &mut io), 7);
-    let mut buffer = [0u8; 4];
-    let mut io = EeUnitsTownIo { bytes: buffer.as_mut_ptr(), len: 4, ..Default::default() };
+    let mut io = EeUnitsTownIo { bytes: vec![0u8; 4], ..Default::default() };
     assert_eq!(s.call(EE_UNITS_TOWN_READ_BYTES, 0, 0, &mut io), 0);
     assert_eq!(io.prim.i, 4);
 }

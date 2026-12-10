@@ -108,27 +108,27 @@ fn order_move(c: &UnitView<'_>, x: i32, y: i32) {
     next_host::order_move(c.complex_unit_handle(), [x, y]);
 }
 
-/// The per-player timers of the militia and the naval flight (`sLast[64]`)
-static MILITIA_LAST: Mutex<[u32; 64]> = Mutex::new([0; 64]);
-static NAVAL_LAST: Mutex<[u32; 64]> = Mutex::new([0; 64]);
-
 /// `EECPReflexesNewGame` (EECPNewGame, at each new world): the militia and naval flight cool-downs cleared, so a
 /// cool-down from the last game in the process never blocks a reflex in the next
 pub(super) fn new_game() {
-    *MILITIA_LAST.lock().unwrap_or_else(|e| e.into_inner()) = [0; 64];
-    *NAVAL_LAST.lock().unwrap_or_else(|e| e.into_inner()) = [0; 64];
+    crate::ai::ai_world_mut(|w| {
+        w.ai_militia_last = [0; 64];
+        w.ai_naval_last = [0; 64];
+    });
 }
 
 /// `sLast[id] != 0 && now >= sLast[id] && now - sLast[id] < ms`: too soon; else the time is taken
-fn too_soon(last: &Mutex<[u32; 64]>, id: u32, ms: u32) -> bool {
+fn too_soon(militia: bool, id: u32, ms: u32) -> bool {
     let k = if id < 64 { id as usize } else { 63 };
     let now = now();
-    let mut l = last.lock().unwrap_or_else(|e| e.into_inner());
-    if l[k] != 0 && now >= l[k] && now - l[k] < ms {
-        return true;
-    }
-    l[k] = now;
-    false
+    crate::ai::ai_world_mut(|w| {
+        let l = if militia { &mut w.ai_militia_last } else { &mut w.ai_naval_last };
+        if l[k] != 0 && now >= l[k] && now - l[k] < ms {
+            return true;
+        }
+        l[k] = now;
+        false
+    })
 }
 
 fn format_f2(v: f32) -> String {
@@ -138,7 +138,7 @@ fn format_f2(v: f32) -> String {
 /// `EECPRMMilitia`: the town's answer to an attack group on its citizens when no army does it
 fn militia(g: &G<'_>, citizen: &UnitView<'_>, attacker: &PlayerView<'_>) {
     let me = g.me_ptr;
-    if too_soon(&MILITIA_LAST, g.id(), MILITIA_MS) {
+    if too_soon(true, g.id(), MILITIA_MS) {
         return;
     }
     let (x, y) = xy(citizen);
@@ -389,7 +389,7 @@ pub(crate) fn ee_ai_next_naval_flee(me: CpHandle, victim: u64, attacker: u64) {
         if hp(&attacker) <= 0 || attacker.class().map(|k| k.category()) != Some(CAT_NAVAL) {
             return; // warships only (not boats, not land units on the shore)
         }
-        if too_soon(&NAVAL_LAST, g.id(), NAVAL_FLEE_MS) {
+        if too_soon(false, g.id(), NAVAL_FLEE_MS) {
             return;
         }
         let (x, y) = xy(&victim);
@@ -505,10 +505,14 @@ mod tests {
 
     #[test]
     fn new_game_clears_the_cool_downs() {
-        MILITIA_LAST.lock().unwrap()[3] = 5000;
-        NAVAL_LAST.lock().unwrap()[63] = 7000;
+        crate::ai::ai_world_mut(|w| {
+            w.ai_militia_last[3] = 5000;
+            w.ai_naval_last[63] = 7000;
+        });
         new_game();
-        assert_eq!(*MILITIA_LAST.lock().unwrap(), [0; 64]);
-        assert_eq!(*NAVAL_LAST.lock().unwrap(), [0; 64]);
+        crate::ai::ai_world(|w| {
+            assert_eq!(w.ai_militia_last, [0; 64]);
+            assert_eq!(w.ai_naval_last, [0; 64]);
+        });
     }
 }

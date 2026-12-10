@@ -65,7 +65,7 @@ impl TableHost<'_> {
         if let Some(v) = crate::units::goal_view::goal_view(code, a, b, io) {
             return v;
         }
-        (self.0.op)(crate::units::rust_goal::GoalHostCtx::from_ptr(self.0.context), code, [a, b], io)
+        crate::units::goal_obj::base_host_op(self.0, code, [a, b], io)
     }
 }
 

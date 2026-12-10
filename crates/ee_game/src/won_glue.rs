@@ -635,10 +635,8 @@ fn game_host(op: Op, a: isize, b: isize, _out: Out) -> Option<isize> {
             }
             // the map type: a generator's name, a name's generator
             Op::OptionMapTypeGenerator => {
-                let name = ee_sim::rmap::object::ee_rmap_generator_text(a as u32, false);
-                // SAFETY: the generator's NUL-ended name ("" past the table)
-                let name = { std::ffi::CStr::from_ptr(name) }.to_bytes();
-                crate::gamecpp::preferences::set_text(lobby_options_ptr() + gobj::OPT_MAP_TYPE, true, name);
+                let name = ee_sim::rmap::object::generator_text(a as u32, false);
+                crate::gamecpp::preferences::set_text(lobby_options_ptr() + gobj::OPT_MAP_TYPE, true, name.as_bytes());
                 0
             }
             Op::MapIndexClear => {
@@ -1114,11 +1112,8 @@ fn host(op: Op, a: isize, b: isize, c: isize) -> Option<isize> {
         };
         let game_form = || direct::form_by_id(ui(), 30) as isize;
         let mouse = || get!(gMouse) as usize;
-        let map_name = |i: isize| {
-            let p = ee_sim::rmap::object::ee_rmap_generator_text(i as u32, true);
-            // SAFETY: the generator's live NUL-ended name (NULL past the table)
-            lobby_game::held_utf8(if p.is_null() { &[] } else { { std::ffi::CStr::from_ptr(p) }.to_bytes() })
-        };
+        let map_name =
+            |i: isize| lobby_game::held_utf8(ee_sim::rmap::object::generator_text(i as u32, true).as_bytes());
         let w = |x: isize| x as *mut c_void;
         Some(match op {
             // the server list's columns, the lobby's resources and the glue's entry points

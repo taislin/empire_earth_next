@@ -11,7 +11,7 @@
 use crate::netmsg::execute::ffi as decide;
 use crate::netmsg::records::{record_member, EE_NETMSG_RECORD_FIELD_NONE};
 use crate::netmsg::units;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 /// One world call: the message (`EEMRecord*`), two objects (a player, a group, a unit: their addresses), integers
 /// and floats; the operation's answer is the host's return value (an object's address, a fact).
@@ -716,10 +716,6 @@ fn is_granary(unit_type: i64) -> bool {
 fn is_aircraft(category: i64) -> bool {
     category == CATEGORY_AIRPLANE || category == CATEGORY_PLANET_SPACESHIP
 }
-
-/// The two server tallies of the loading (the original's function statics: the slots that answered).
-static LOAD_MAIN_SCREEN: Mutex<(Vec<u8>, u8)> = Mutex::new((Vec::new(), 0));
-static START_LOADING: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
 /// `EEMessage::ExecuteSelectionMessage` (0x4b8cf7, `selection`) and `ExecuteMessage` (0x4b8e86): the physics' two
 /// ways to run a message. A selection runs under the fast-selection lock, marked local on a client for the local
@@ -1579,23 +1575,26 @@ fn players<H: MsgHost + ?Sized>(b: &mut Body<'_, '_, H>, message_type: u8) {
                 return;
             }
             let slot = b.m.u8(1);
-            let start = {
-                let mut s = LOAD_MAIN_SCREEN.lock().unwrap();
+            let count_this = b.m.u8(2) != 0xff;
+            let Some(start) = crate::world::game_hooks::with_world_mut(|w| {
+                let s = &mut w.netmsg_load_main_screen;
                 if s.1 == 0 {
                     s.0.clear();
                 }
                 if s.0.contains(&slot) {
-                    return;
+                    return None;
                 }
                 s.0.push(slot);
-                if b.m.u8(2) != 0xff {
+                if count_this {
                     s.1 = s.1.wrapping_add(1);
                 }
-                s.1
+                Some(s.1)
+            }) else {
+                return;
             };
             if start as i64 == b.world(EE_NETMSG_WORLD_LOADED_HUMANS) {
                 b.wact(EE_NETMSG_WACT_START_GAME, &[], &[]);
-                LOAD_MAIN_SCREEN.lock().unwrap().1 = 0;
+                crate::world::game_hooks::with_world_mut(|w| w.netmsg_load_main_screen.1 = 0);
             }
         }
         t::START_LOADING_RESPONSE => {
@@ -1604,16 +1603,20 @@ fn players<H: MsgHost + ?Sized>(b: &mut Body<'_, '_, H>, message_type: u8) {
             }
             let n = b.world(EE_NETMSG_WORLD_LOAD_RESPONSES);
             if n == 0 {
-                START_LOADING.lock().unwrap().clear();
+                crate::world::game_hooks::with_world_mut(|w| w.netmsg_start_loading.clear());
                 b.wact(EE_NETMSG_WACT_CLEAR_SEND_TO_SLOTS, &[], &[]);
             }
             let slot = b.m.u8(1);
-            {
-                let mut s = START_LOADING.lock().unwrap();
+            let dup = crate::world::game_hooks::with_world_mut(|w| {
+                let s = &mut w.netmsg_start_loading;
                 if s.contains(&slot) {
-                    return;
+                    return true;
                 }
                 s.push(slot);
+                false
+            });
+            if dup {
+                return;
             }
             b.wact(EE_NETMSG_WACT_LOAD_RESPONSES, &[(n + 1) & 0xff], &[]);
             if b.m.u8(2) != 0xff {
@@ -2012,7 +2015,7 @@ mod tests {
         let mut h = script();
         run(&mut h, t::LOAD_MAIN_SCREEN_RESPONSE, &mut r, &[]);
         assert!(started(&h));
-        assert_eq!(LOAD_MAIN_SCREEN.lock().unwrap().1, 0);
+        assert_eq!(crate::world::game_hooks::with_world(|w| w.netmsg_load_main_screen.1), 0);
     }
 
     #[test]

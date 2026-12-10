@@ -12,7 +12,7 @@ use crate::tech::nodes::EeTechNodeFields;
 use crate::world::stats_fields::EeUnitsUnitClassUpgradeFields;
 use crate::world::unit::Unit;
 use crate::world::unit_class_fields::EeUnitsUnitClassFields;
-use crate::world::unit_fields::{EeUnitsComplexUnitFields, EeUnitsRtsUnitFields, EeUnitsUnitFields};
+use crate::world::unit_fields::{EeUnitsRtsUnitFields, EeUnitsUnitFields};
 use crate::world::{UnitView, WorldRead, WorldView};
 use ee_data::tables::EeDataGraphicObjectFields;
 
@@ -225,12 +225,6 @@ pub fn unit(unit: u64) -> *mut EeUnitsUnitFields {
         .unwrap_or_else(|| at(unit as usize, std::mem::offset_of!(Unit, unit) as u64))
 }
 
-/// `EEComplexUnit`'s record.
-pub(crate) fn complex(unit: u64) -> *mut EeUnitsComplexUnitFields {
-    with_unit_mut(unit, |u| std::ptr::addr_of_mut!(u.complex))
-        .unwrap_or_else(|| at(unit as usize, std::mem::offset_of!(Unit, complex) as u64))
-}
-
 /// `mUnitClass`'s record.
 pub fn class(u: u64) -> *mut EeUnitsUnitClassFields {
     let cls = unit_class_handle(u) as usize;
@@ -242,11 +236,11 @@ pub fn class(u: u64) -> *mut EeUnitsUnitClassFields {
 
 /// `mStats`' record.
 pub fn stats(u: u64) -> *mut EeUnitsUnitClassUpgradeFields {
-    let st = with_unit(u, |unit| crate::ids::StatsHandle::opt_raw(unit.unit.mStats)).unwrap_or(0);
-    if st == 0 {
-        return std::ptr::null_mut();
-    }
-    at(st, std::mem::offset_of!(crate::world::UnitClassUpgrade, fields) as u64)
+    crate::world::game_hooks::with_world_mut(|w| {
+        let st = crate::ids::StatsHandle::opt_u64(unit_in(w, u)?.unit.mStats);
+        w.upgrade_mut(st).map(|upg| std::ptr::addr_of_mut!(upg.fields))
+    })
+    .unwrap_or(std::ptr::null_mut())
 }
 
 pub(crate) fn read_token() -> WorldRead {
@@ -271,17 +265,13 @@ pub(crate) fn tile_view<'t>(t: &'t WorldRead, tile: u64) -> Option<crate::world:
     }
 }
 
-/// Reads `(mNext, mPrev)` from a live `RTSUnitLink` tile node handle (`0` returns `(0, 0)`).
-///
-/// # Safety
-/// `node` is 0 or the address of a live `RTSUnitLink` (two words).
-pub(crate) unsafe fn tile_node_links(node: u64) -> (u64, u64) {
-    if node == 0 {
+/// Reads `(mNext, mPrev)` from a unit's owned [`RtsUnitLink`](crate::world::unit::RtsUnitLink) via its encoded
+/// [`UnitId`](crate::ids::UnitId) tile-node handle (`0` or stale id returns `(0, 0)`).
+pub(crate) fn tile_node_links(node: u64) -> (u64, u64) {
+    let Some(id) = crate::ids::UnitId::from_raw(node) else {
         return (0, 0);
-    }
-    // SAFETY: the caller's contract
-    let pair = *unsafe { crate::world::view::Record::<[usize; 2]>::at_offset(node as usize, 0) }.get();
-    (pair[0] as u64, pair[1] as u64)
+    };
+    with_units(|units| units.get(id).and_then(|u| u.tile_node).map_or((0, 0), |l| (l.next as u64, l.prev as u64)))
 }
 
 /// Safe view of a live player handle (returns `None` when `player == 0`).
@@ -425,15 +415,25 @@ pub(crate) fn tick_random() -> i64 {
 /// Runs `f` on `handle`'s `mStats` (`EeUnitsUnitClassUpgradeFields`), returning `None` if absent.
 #[inline]
 pub(crate) fn with_unit_stats<R>(handle: u64, f: impl FnOnce(&EeUnitsUnitClassUpgradeFields) -> R) -> Option<R> {
-    let st = with_unit(handle, |u| crate::ids::StatsHandle::opt_u64(u.unit.mStats)).unwrap_or(0);
-    with_stats(st, |sv| f(sv.fields().get()))
+    crate::world::game_hooks::with_world(|w| {
+        let st = crate::ids::StatsHandle::opt_u64(unit_in(w, handle)?.unit.mStats);
+        Some(f(&w.upgrade(st)?.fields))
+    })
+}
+
+/// Runs `f` on `handle`'s `mStats` (`UnitClassUpgrade`), returning `None` if absent.
+#[inline]
+pub(crate) fn with_unit_upgrade<R>(handle: u64, f: impl FnOnce(&crate::world::UnitClassUpgrade) -> R) -> Option<R> {
+    crate::world::game_hooks::with_world(|w| {
+        let st = crate::ids::StatsHandle::opt_u64(unit_in(w, handle)?.unit.mStats);
+        Some(f(w.upgrade(st)?))
+    })
 }
 
 /// Runs `f` on the [`UnitClass`](crate::world::UnitClass) for `class_handle`, returning `None` if absent.
 #[inline]
 pub(crate) fn with_class_ref<R>(class_handle: u64, f: impl FnOnce(&crate::world::UnitClass) -> R) -> Option<R> {
-    let id = crate::world::unit_class::class_id_of_handle(class_handle)?;
-    crate::world::game_hooks::with_world(|w| w.class(id).map(f))
+    crate::world::game_hooks::with_world(|w| w.class(w.unit_classes().id_of_handle(class_handle)?).map(f))
 }
 
 /// Changes the record of the tech node a host call names by its handle (`TechNodeId::to_raw`; panics for none:
@@ -449,47 +449,12 @@ pub(crate) fn with_node_data<R>(n: u64, f: impl FnOnce(&crate::tech::store::Tech
     crate::tech::tree_objects::with_node_data(crate::tech::tree_objects::from_handle(n as i64)?, f)
 }
 
-/// An `EEGraphicObject`'s (an `EEModel`'s) record (units round 16).
-pub(crate) fn graphic(object: u64) -> *mut EeDataGraphicObjectFields {
-    crate::world::game_hooks::graphic_object_fields(object)
-}
-
-/// Runs `f` on an `EEGraphicObject`'s fields record, returning `None` if null.
-///
-/// # Safety
-/// `object` is 0 or a live `EEGraphicObject` handle (the host adds its record's offset to it unchecked).
+/// Runs `f` on a validated `EEGraphicObject`'s fields snapshot, returning `None` if `object` is 0 or not registered.
 #[inline]
-pub(crate) unsafe fn with_graphic<R>(object: u64, f: impl FnOnce(&EeDataGraphicObjectFields) -> R) -> Option<R> {
-    let ptr = graphic(object);
-    if ptr.is_null() {
+pub(crate) fn with_graphic_fields<R>(object: u64, f: impl FnOnce(&EeDataGraphicObjectFields) -> R) -> Option<R> {
+    if object == 0 {
         return None;
     }
-    // SAFETY: the caller's contract: the host's record of a live graphic object
-    with_read(|_| {
-        Some(f(unsafe { crate::world::view::Record::<EeDataGraphicObjectFields>::at_offset(ptr as usize, 0) }.get()))
-    })
-}
-
-/// Runs `f` on an `EECalamityClass`'s fields record, returning `None` if `calamity == 0`.
-///
-/// # Safety
-/// `calamity` is 0 or the address of a live `EECalamityClass` record.
-#[inline]
-pub(crate) unsafe fn with_calamity_class<R>(
-    calamity: u64,
-    f: impl FnOnce(&crate::tech::calamity_class::EeCalamityClassFields) -> R,
-) -> Option<R> {
-    if calamity == 0 {
-        return None;
-    }
-    with_read(|_| {
-        // SAFETY: the caller's contract
-        Some(f(unsafe {
-            crate::world::view::Record::<crate::tech::calamity_class::EeCalamityClassFields>::at_offset(
-                calamity as usize,
-                0,
-            )
-        }
-        .get()))
-    })
+    let fields = (crate::host::game().ee_units_gobj_fields)(object)?;
+    Some(f(&fields))
 }

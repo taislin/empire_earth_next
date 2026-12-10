@@ -2,8 +2,9 @@
 //! over the farm's tiles on the terrain's heights and normals (`farm.rs`'s mesh), crop rows as its sub-model once the
 //! farm is built, their tops swaying around a shared circle in the simulation tick, and two draw copies (ground and
 //! crops) the queue refreshes and the draw renders at the farm unit's opacity. The models are made, filled and placed
-//! through the raster table (`create_model`, `create_sub_model`, `store_mesh`, `material_ranges`, `copy_vertices`);
-//! the record keeps their handles (`farm`), the C++ releases them with the effect. The C++ keeps `IsTileVisible` (the
+//! through the raster table (`create_model`, `create_sub_model`, `store_mesh`, `material_ranges`, `copy_vertices`),
+//! all built in Rust; the record keeps their handles (`farm`), released with the effect. The unit's physical model
+//! takes the ground's bounding volumes (`set_scaled_volumes`), not the model. The C++ keeps `IsTileVisible` (the
 //! farm's tiles or a doppelganger) and `ElevationChanged`'s rectangle test (then `Rebuild`).
 //!
 //! Step, Load, Save and the builds are simulation-side (`Step` builds the crops, sways them and hands the ground model
@@ -74,9 +75,9 @@ impl Default for EeGfxEffectFarm {
     fn default() -> EeGfxEffectFarm {
         EeGfxEffectFarm {
             area: EeGfxVolcanoArea::default(),
-            ground: std::ptr::null_mut(),
-            ground_copy: std::ptr::null_mut(),
-            crops_copy: std::ptr::null_mut(),
+            ground: EeGfxModel::NULL,
+            ground_copy: EeGfxModel::NULL,
+            crops_copy: EeGfxModel::NULL,
             phase: 0.0,
             sway_a: 0,
             sway_b: 0,
@@ -383,9 +384,9 @@ pub fn farm_effect<H: Effect3DHost, R: Raster>(
             let u = h.farm_unit();
             let a = f(r);
             place_area(a, &u);
-            a.ground = std::ptr::null_mut();
-            a.ground_copy = std::ptr::null_mut();
-            a.crops_copy = std::ptr::null_mut();
+            a.ground = EeGfxModel::NULL;
+            a.ground_copy = EeGfxModel::NULL;
+            a.crops_copy = EeGfxModel::NULL;
             a.bb4 = false;
             a.rebuild = true;
             a.has_crops = false;
@@ -484,7 +485,8 @@ pub fn farm_effect<H: Effect3DHost, R: Raster>(
             x.set_shading_source(1);
             result
         }
-        // 0x4f1043: 7 for a dead farm without a doppelganger; the crops built and swayed; the ground to the unit
+        // 0x4f1043: 7 for a dead farm without a doppelganger; the crops built and swayed; the ground to the unit (its
+        // bounding volumes: the ground is a built model, the unit's physical model keeps what its readers take of it)
         EeGfxEffect3DOp::Step => {
             let u = h.farm_unit();
             {
@@ -536,7 +538,8 @@ pub fn farm_effect<H: Effect3DHost, R: Raster>(
                     }
                 }
             }
-            h.set_scaled_model(f(r).ground);
+            let volumes = x.bounding_volumes(f(r).ground);
+            h.set_scaled_volumes(volumes);
             OK
         }
         _ => 0,

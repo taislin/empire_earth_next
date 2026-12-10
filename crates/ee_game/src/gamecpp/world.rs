@@ -610,23 +610,20 @@ fn world_remove_all_units(w: P) {
 pub fn ee_gamecpp_world_clear_ghosts(w: *mut c_void) {
     let w = w as P;
     crate::gamecpp::app_direct::ghost_lock(w, true);
-    loop {
-        let ghost = ee_sim::app::ghosts::ee_app_ghost_pop() as P;
-        if ghost == 0 {
-            break;
-        }
+    while let Some(ghost) = ee_sim::app::ghosts::pop() {
         #[cfg(not(test))]
-        if ghost != 0 {
-            let obj = core::ptr::with_exposed_provenance_mut::<super::unit_ai_host::EeGhostUnitObj>(ghost);
+        if crate::gamecpp::records::ghost(ghost.to_raw()).is_some() {
             ee_sim::units::ghost_more::ee_units_ghost_more(
                 ee_sim::units::ghost_more::EE_UNITS_GHOST_M_DO_DESTROY,
-                obj.cast(),
+                ghost.to_raw(),
                 core::ptr::null_mut(),
                 0,
                 0,
             );
-            drop(super::take_boxed::<super::unit_ai_host::EeGhostUnitObj>(ghost));
+            let _ = ee_sim::units::obj_fields::remove_ghost(ghost.to_raw());
         }
+        #[cfg(test)]
+        let _ = ghost;
     }
     crate::gamecpp::app_direct::ghost_lock(w, false);
 }

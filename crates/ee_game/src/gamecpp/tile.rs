@@ -35,12 +35,12 @@ const TL_SHALLOW_WATER: i32 = 10;
 const TL_SPACE: i32 = 12;
 
 /// The tile's building images.
-fn images(tile: P) -> Vec<P> {
-    super::map::tile_doppelgangers(tile).to_vec()
+fn images(tile: P) -> Vec<ee_sim::ids::DoppelgangerId> {
+    super::map::tile_doppelgangers(tile)
 }
 
 /// A building image's unit's id.
-fn image_unit_id(d: P) -> u32 {
+fn image_unit_id(d: ee_sim::ids::DoppelgangerId) -> u32 {
     // SAFETY: the unit's record
     crate::gamecpp::records::un_rts_mut(crate::gamecpp::records::dop::unit(d)).mUnitID
 }
@@ -74,10 +74,8 @@ pub fn tile_load(t: P, major: u32, minor: u32, file: P, players: u32) -> i32 {
                 let _ = (major, minor);
                 0
             };
-            if d != 0 {
-                // SAFETY: live doppelganger and tile
-                super::records::at_head_mut::<ee_sim::units::obj_fields::EeUnitsDopFields>(d, 0).mTile = t as *mut _;
-            }
+            // the loaded doppelganger crosses the manager's integer answer as its id (`to_raw`)
+            ee_sim::units::obj_fields::set_doppelganger_tile(d as u64, t as u64);
         }
     }
     result
@@ -93,9 +91,9 @@ pub fn tile_dump(t: P, file: P, players: u32) {
 }
 
 /// EETile::RemoveDoppelganger: the image removed from the tile, if it is there.
-pub fn ee_gamecpp_tile_remove_image(tile: *mut c_void, image: *mut c_void) {
+pub fn ee_gamecpp_tile_remove_image(tile: *mut c_void, image: ee_sim::ids::DoppelgangerId) {
     let t = tile as P;
-    if let Some(i) = images(t).iter().position(|&d| d == image as P) {
+    if let Some(i) = images(t).iter().position(|&d| d == image) {
         // SAFETY: live tile
         super::records::at_head_mut::<ee_sim::world::Tile>(t, 0).remove_doppelganger_at(i);
     }
@@ -105,7 +103,7 @@ pub fn ee_gamecpp_tile_remove_image(tile: *mut c_void, image: *mut c_void) {
 pub fn tile_save(t: P, file: P, players: u32) -> i32 {
     let mut result = base(|c| rts_tile::save(c, t as usize, file, players));
     if result == 0 {
-        let kept: Vec<P> = images(t)
+        let kept: Vec<ee_sim::ids::DoppelgangerId> = images(t)
             .into_iter()
             .filter(|&d| {
                 crate::gamecpp::records::dop::is_valid(d)
@@ -116,20 +114,13 @@ pub fn tile_save(t: P, file: P, players: u32) -> i32 {
         if result == 0 {
             let mut j = 0;
             while j < kept.len() && result == 0 {
-                // SAFETY: a live doppelganger and the open file
-                let dop = kept[j] as *mut c_void;
-                result = {
-                    // SAFETY: the statement on the objects its body handed in (host contract, unverified: census-laundering.md)
-                    unsafe {
-                        ee_units_dop_call(
-                            EE_UNITS_DC_SAVE,
-                            dop,
-                            core::ptr::with_exposed_provenance_mut::<c_void>(file),
-                            0,
-                            0,
-                        )
-                    }
-                } as i32;
+                result = ee_units_dop_call(
+                    EE_UNITS_DC_SAVE,
+                    kept[j].to_raw(),
+                    core::ptr::with_exposed_provenance_mut::<c_void>(file),
+                    0,
+                    0,
+                ) as i32;
                 j += 1;
             }
         }

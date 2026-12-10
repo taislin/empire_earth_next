@@ -43,9 +43,6 @@ pub const EE_UNITS_LF_SET_CONTAINS: i32 = 41;
 pub const EE_UNITS_LF_SOUND_FRAME0: i32 = 42;
 /// tag point list `a`'s `GetNumTagPoints()`
 pub const EE_UNITS_LF_TAG_POINT_COUNT: i32 = 43;
-/// the 16 floats at `c` = complex unit `a`'s `mPhysicalModel.GetLocation().mMatrix` (EE_UNITS_LF_LOCATION's
-/// pointer in `c` too)
-const LOCATION: i32 = EE_UNITS_LF_LOCATION;
 
 pub(crate) const TAG_CBBP: u32 = u32::from_le_bytes(*b"CBBP");
 pub(crate) const TAG_CBCH: u32 = u32::from_le_bytes(*b"CBCH");
@@ -193,17 +190,16 @@ pub fn approach_attach_point<H: LfHost + ?Sized>(h: &mut H, unit: u64) -> (bool,
     let mut chain: Vec<[f32; 16]> = Vec::new();
     i.point_count = if list != 0 { op(h, EE_UNITS_LF_TAG_POINT_COUNT, list) as u32 as i32 } else { 0 };
     i.weapon_index = op(h, EE_UNITS_LF_WEAPON_INDEX, unit) as u32 as i32;
-    h.lf(LOCATION, unit, 0, i.location.as_mut_ptr() as i64, 0, &mut [0.0; 4]);
+    i.location = h.location_matrix(unit);
     i.scale = opf(h, EE_UNITS_LF_STATS_SCALE, unit);
     if i.point_count != 0 {
         let index = op(h, EE_UNITS_LF_WEAPON_INDEX, unit);
         let point = h.lf(EE_UNITS_LF_LIST_TAG_POINT, list, 0, index, 0, &mut [0.0; 4]) as u64;
         let frame = op(h, EE_UNITS_LF_SOUND_FRAME0, unit) as u32;
-        h.lf(EE_UNITS_LF_POINT_LOCAL, point, 0, frame as i64, i.point.as_mut_ptr() as i64, &mut [0.0; 4]);
+        i.point = h.point_local(point, frame);
         let mut link = op(h, EE_UNITS_LF_POINT_MODEL, point) as u64;
         while link != 0 {
-            let mut step = [0.0f32; 16];
-            h.lf(EE_UNITS_LF_INTERNAL_TRANSFORM, link, 0, frame as i64, step.as_mut_ptr() as i64, &mut [0.0; 4]);
+            let step = h.internal_transform(link, frame);
             chain.push(step);
             i.chain += 1;
             link = op(h, EE_UNITS_LF_PARENT, link) as u64;

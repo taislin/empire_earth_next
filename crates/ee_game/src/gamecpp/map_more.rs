@@ -475,25 +475,15 @@ fn context(map: P, file: P, major: u32, minor: u32) -> EeGamecppMxSaveContext {
 pub fn ee_gamecpp_mx_load(map: *mut c_void, file: *mut c_void, major: u32, minor: u32) -> i32 {
     let m = map as P;
     let mut c = context(m, file as P, major, minor);
-    // SAFETY: the context and the map's records for the call
-    {
-        ee_units_map_load(
-            ptr(&mut c) as usize as *mut c_void,
-            ee_gamecpp_mx_save_op,
-            rts(m),
-            fields(m),
-            major as u32,
-            minor as u32,
-        ) as i32
-    }
+    ee_units_map_load(ptr(&mut c) as usize as *mut c_void, ee_gamecpp_mx_save_op, m as u64, major as u32, minor as u32)
+        as i32
 }
 
 /// EEMap::Save: the map, its base terrain, characteristics and cliff terrain; the first error.
 pub fn ee_gamecpp_mx_save(map: *mut c_void, file: *mut c_void, major: u32, minor: u32) -> i32 {
     let m = map as P;
     let mut c = context(m, file as P, major, minor);
-    // SAFETY: as ee_gamecpp_mx_load
-    ee_units_map_save(ptr(&mut c) as usize as *mut c_void, ee_gamecpp_mx_save_op, rts(m), fields(m)) as i32
+    ee_units_map_save(ptr(&mut c) as usize as *mut c_void, ee_gamecpp_mx_save_op, m as u64) as i32
 }
 
 /// `EEMapSaveOperation`: the C++ parts of the maps' Load and Save (the file's primitives, the tiles, the mesh and the

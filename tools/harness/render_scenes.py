@@ -144,6 +144,29 @@ SETS = {
             dict(shot='trilinear-home-far', at=(0, 0), zoom=FAR),
         ]),
     ],
+    # the procedural models (R4.5b step 3, built in Rust since): the earthquake's mesh, the hurricane's rain, the
+    # computer's base later, and placed farms (their ground and crops); the selection rings are the extended set's
+    'procmodels': [
+        dict(name='procmodels', lobby={}, lobby_check={215: 1}, ai_players=1, steps=[
+            dict(halt=60),
+            dict(cast='earthquake', offset=4),
+            dict(halt=140),
+            dict(shot='pm-quake', at=(4, 0), zoom=MID),
+            dict(cast='hurricane', offset=4),
+            dict(halt=220),
+            dict(shot='pm-hurricane', at=(4, 0), zoom=MID),
+            dict(halt=3600),
+            dict(shot='pm-overview', abs=(58, 58), zoom=FARTHEST),
+            dict(shot='pm-overview-far', abs=(30, 60), zoom=FAR),
+        ]),
+        # farms up close (their ground and crops: R4.5b step 3 rest, built in Rust): the computer builds none in the
+        # games above, so two are placed in the scenario editor on a blank map
+        dict(name='farms', editor=True, steps=[
+            dict(edit=['tab 0', 'blank 40 40 3', 'place 1 42 40 40 0', 'place 1 42 44 37 0']),
+            dict(shot='pm-farm-near', abs=(41, 39), zoom=NEAR),
+            dict(shot='pm-farm-mid', abs=(41, 39), zoom=MID),
+        ]),
+    ],
     # a first look: where things are (the home, the zooms) for a new seed or map type
     'survey': [
         dict(name='survey', lobby={}, ai_players=1, steps=[

@@ -127,8 +127,9 @@ pub mod imp {
 /// Safe Rust wrappers over `PlatFile` path operations (slice / `&CStr` inputs instead of raw pointers).
 pub mod safe {
     pub use super::platform::{
-        copy_file, create_directory, create_temp_file, delete_file, file_create_new, file_open, find_first, fopen,
-        get_current_directory, get_temp_directory, path_get_attributes, path_set_attributes, remove_directory,
+        copy_file, create_directory, create_temp_file, delete_file, file_create_new, file_exists, file_open,
+        find_first, fopen, get_current_directory, get_temp_directory, path_get_attributes, path_set_attributes,
+        read_bytes, read_text, remove_directory,
     };
 }
 

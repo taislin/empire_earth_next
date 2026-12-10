@@ -8,15 +8,11 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::RwLock;
 
 /// The original's epoch count (`kTechEpochAll`).
 pub const EE_TECH_DEFAULT_EPOCH_COUNT: i32 = 15;
 
 static EPOCH_COUNT: AtomicI32 = AtomicI32::new(EE_TECH_DEFAULT_EPOCH_COUNT);
-static NODE_EPOCHS: RwLock<BTreeMap<i32, i32>> = RwLock::new(BTreeMap::new());
-/// gTechTree's epochs' title strings by epoch (0: none; were read from `gTechTree.mEpochs[e].mTitleID`)
-static TITLES: RwLock<Vec<i32>> = RwLock::new(Vec::new());
 
 /// `IDS_EPOCH_NAME_FIRST` (ee/EEStringIDs.h): "Prehistoric Age", then one per epoch
 const IDS_EPOCH_NAME_FIRST: i32 = 30145;
@@ -33,13 +29,20 @@ pub fn is_epoch_id(id: i32) -> bool {
     id >= 0 && id < epoch_count()
 }
 
+/// `EETechTreeEpochOf` using an already-borrowed `World::tech_node_epochs` map.
+pub(crate) fn epoch_of_in(node_epochs: &BTreeMap<i32, i32>, id: i32) -> i32 {
+    if is_epoch_id(id) {
+        return id;
+    }
+    node_epochs.get(&id).copied().unwrap_or(-1)
+}
+
 /// `EETechTreeEpochOf`: an epoch's own id, else the block the node was loaded in, else -1.
 pub fn epoch_of(id: i32) -> i32 {
     if is_epoch_id(id) {
         return id;
     }
-    let map = NODE_EPOCHS.read().unwrap_or_else(|e| e.into_inner());
-    map.get(&id).copied().unwrap_or(-1)
+    crate::world::game_hooks::with_world(|w| w.tech_node_epochs.get(&id).copied().unwrap_or(-1))
 }
 
 /// The epoch count (`gEpochCount`).
@@ -59,8 +62,10 @@ pub fn ee_tech_epoch_of(id: i32) -> i32 {
 
 /// Forgets every node's epoch and every epoch's title (a new tech tree file).
 pub fn ee_tech_clear_node_epochs() {
-    NODE_EPOCHS.write().unwrap_or_else(|e| e.into_inner()).clear();
-    TITLES.write().unwrap_or_else(|e| e.into_inner()).clear();
+    crate::world::game_hooks::with_world_mut(|w| {
+        w.tech_node_epochs.clear();
+        w.tech_titles.clear();
+    });
 }
 
 /// Records gTechTree's epoch `epoch`'s title string (the file's record, `EETechTreeEpoch::Load`).
@@ -68,22 +73,22 @@ pub fn ee_tech_set_epoch_title(epoch: i32, title: i32) {
     if epoch < 0 {
         return;
     }
-    let mut t = TITLES.write().unwrap_or_else(|e| e.into_inner());
-    if t.len() <= epoch as usize {
-        t.resize(epoch as usize + 1, 0);
-    }
-    t[epoch as usize] = title;
+    crate::world::game_hooks::with_world_mut(|w| {
+        let t = &mut w.tech_titles;
+        if t.len() <= epoch as usize {
+            t.resize(epoch as usize + 1, 0);
+        }
+        t[epoch as usize] = title;
+    });
 }
 
 /// `EEEpochTitleID`: the epoch's title string ("Bronze Age"; epochs.yaml), else the epoch's default name; for the
 /// epoch count, the game options' "Random Epoch".
 pub fn ee_tech_epoch_title_id(epoch: i32) -> i32 {
     if is_epoch_id(epoch) {
-        let t = TITLES.read().unwrap_or_else(|e| e.into_inner());
-        if let Some(&title) = t.get(epoch as usize) {
-            if title != 0 {
-                return title;
-            }
+        let title = crate::world::game_hooks::with_world(|w| w.tech_titles.get(epoch as usize).copied().unwrap_or(0));
+        if title != 0 {
+            return title;
         }
     }
     if epoch == epoch_count() {
@@ -94,7 +99,9 @@ pub fn ee_tech_epoch_title_id(epoch: i32) -> i32 {
 
 /// Records the epoch block a node was loaded in (`EERegisterTechNode`).
 pub fn ee_tech_register_node(id: i32, epoch: i32) {
-    NODE_EPOCHS.write().unwrap_or_else(|e| e.into_inner()).insert(id, epoch);
+    crate::world::game_hooks::with_world_mut(|w| {
+        w.tech_node_epochs.insert(id, epoch);
+    });
 }
 
 #[cfg(test)]

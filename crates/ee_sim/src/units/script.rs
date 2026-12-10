@@ -15,7 +15,6 @@
 //! name tables keep the first registration of a name and of an id (`std::map::insert`): two triggers share 12007.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 
 use crate::units::ai::EeUnitsTrigger;
 
@@ -73,12 +72,11 @@ pub struct Script {
     pub actions: BTreeMap<i32, Box<Action>>,
 }
 
-struct Scripts {
+#[derive(Debug, Default)]
+pub(crate) struct Scripts {
     by_name: BTreeMap<Vec<u8>, Box<Script>>,
     by_action: BTreeMap<u64, (Vec<u8>, i32)>,
 }
-
-static SCRIPTS: Mutex<Scripts> = Mutex::new(Scripts { by_name: BTreeMap::new(), by_action: BTreeMap::new() });
 
 /// `EEStripScript`: the comments (a slash to the line's end) out, white space folded into single blanks (none
 /// leading), a comma before the closing bracket of each `anyof(`/`allof(` list.
@@ -320,21 +318,27 @@ pub fn link(script: &mut Script) {
 /// `EEUnitAction::GetScript`: the named script, loaded, linked and kept on first use (an idle action added when it
 /// has none). The handle is the script's address.
 pub fn get_script(name: &[u8], source: &mut dyn ScriptSource) -> u64 {
-    let mut scripts = SCRIPTS.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(s) = scripts.by_name.get(name) {
-        return std::ptr::from_ref(s.as_ref()) as u64;
+    if let Some(handle) = crate::world::game_hooks::with_world(|w| {
+        w.scripts.by_name.get(name).map(|s| std::ptr::from_ref(s.as_ref()) as u64)
+    }) {
+        return handle;
     }
     let mut script = Box::new(Script::default());
     load(name, &mut script, source);
     link(&mut script);
     script.actions.entry(ACTION_IDLE).or_insert_with(|| new_action(ACTION_IDLE));
-    let handle = std::ptr::from_ref(script.as_ref()) as u64;
-    let key = name.to_vec();
-    for (&id, act) in &script.actions {
-        scripts.by_action.insert(action_addr(act), (key.clone(), id));
-    }
-    scripts.by_name.insert(key, script);
-    handle
+    crate::world::game_hooks::with_world_mut(|w| {
+        if let Some(s) = w.scripts.by_name.get(name) {
+            return std::ptr::from_ref(s.as_ref()) as u64;
+        }
+        let handle = std::ptr::from_ref(script.as_ref()) as u64;
+        let key = name.to_vec();
+        for (&id, act) in &script.actions {
+            w.scripts.by_action.insert(action_addr(act), (key.clone(), id));
+        }
+        w.scripts.by_name.insert(key, script);
+        handle
+    })
 }
 
 /// `EEUnitClass::FindAction`'s lookup: the script's action of an id (0: none).
@@ -342,13 +346,30 @@ pub fn find_action(script: u64, id: i32) -> u64 {
     if script == 0 {
         return 0;
     }
-    let scripts = SCRIPTS.lock().unwrap_or_else(|e| e.into_inner());
-    scripts
-        .by_name
-        .values()
-        .find(|s| std::ptr::from_ref(s.as_ref()) as u64 == script)
-        .and_then(|s| s.actions.get(&id))
-        .map_or(0, |a| action_addr(a))
+    crate::world::game_hooks::with_world(|w| {
+        w.scripts
+            .by_name
+            .values()
+            .find(|s| std::ptr::from_ref(s.as_ref()) as u64 == script)
+            .and_then(|s| s.actions.get(&id))
+            .map_or(0, |a| action_addr(a))
+    })
+}
+
+/// The kind (`mType`) of a registered action handle (`None` for 0 or unknown), using a borrowed [`Scripts`].
+pub(crate) fn action_kind_in(scripts: &Scripts, action: u64) -> Option<u32> {
+    if action == 0 {
+        return None;
+    }
+    scripts.by_action.get(&action).map(|(_, id)| *id as u32)
+}
+
+/// The kind (`mType`) of a registered action handle (`None` for 0 or unknown).
+pub fn action_kind(action: u64) -> Option<u32> {
+    if action == 0 {
+        return None;
+    }
+    crate::world::game_hooks::with_world(|w| action_kind_in(&w.scripts, action))
 }
 
 /// The trigger `index` of an action as the AI step reads it.
@@ -356,28 +377,30 @@ pub fn trigger_view(action: u64, index: u32) -> Option<(EeUnitsTrigger, Vec<i64>
     if action == 0 {
         return None;
     }
-    let scripts = SCRIPTS.lock().unwrap_or_else(|e| e.into_inner());
-    let (name, id) = scripts.by_action.get(&action)?;
-    let a = scripts.by_name.get(name)?.actions.get(id)?;
-    let t = a.triggers.get(index as usize)?;
-    let view = EeUnitsTrigger {
-        conditions: std::ptr::null(),
-        count: t.conditions.len() as u32,
-        all_of: u8::from(t.all_of),
-        any_of: u8::from(t.any_of),
-        true_id: i64::from(t.true_id),
-        false_id: i64::from(t.false_id),
-        true_action: t.true_action,
-        false_action: t.false_action,
-    };
-    Some((view, t.conditions.clone()))
+    crate::world::game_hooks::with_world(|w| {
+        let (name, id) = w.scripts.by_action.get(&action)?;
+        let a = w.scripts.by_name.get(name)?.actions.get(id)?;
+        let t = a.triggers.get(index as usize)?;
+        let view = EeUnitsTrigger {
+            conditions: std::ptr::null(),
+            count: t.conditions.len() as u32,
+            all_of: u8::from(t.all_of),
+            any_of: u8::from(t.any_of),
+            true_id: i64::from(t.true_id),
+            false_id: i64::from(t.false_id),
+            true_action: t.true_action,
+            false_action: t.false_action,
+        };
+        Some((view, t.conditions.clone()))
+    })
 }
 
 /// `EEUnitAction::DeleteScripts`: every script and its actions freed.
 pub fn delete_all() {
-    let mut scripts = SCRIPTS.lock().unwrap_or_else(|e| e.into_inner());
-    scripts.by_name.clear();
-    scripts.by_action.clear();
+    crate::world::game_hooks::with_world_mut(|w| {
+        w.scripts.by_name.clear();
+        w.scripts.by_action.clear();
+    });
 }
 
 // ---- the C++ seam
@@ -386,6 +409,7 @@ pub fn delete_all() {
 /// `a` a pointer, `b` a length), the round 9 replacement of the reader callback: the operations below.
 pub trait ScriptOps {
     fn script(&mut self, op: i32, a: u64, b: i64) -> i64;
+    fn read_bytes(&mut self, buf: &mut [u8]) -> i64;
 }
 
 /// `theName.Copy(the name's `b` bytes at `a`)` (the read's locals are the host's)
@@ -423,7 +447,7 @@ impl<O: ScriptOps + ?Sized> ScriptSource for OpSource<'_, O> {
             h.script(EE_UNITS_SCRIPT_H_GET_LENGTH, 0, 0);
             let length = h.script(EE_UNITS_SCRIPT_H_LENGTH, 0, 0) as u32 as usize;
             let mut buffer = vec![0u8; length + 1];
-            h.script(EE_UNITS_SCRIPT_H_READ, buffer.as_mut_ptr() as usize as u64, length as i64);
+            h.read_bytes(&mut buffer[..length]);
             buffer.truncate(length);
             bytes = Some(buffer);
         }
@@ -463,13 +487,20 @@ pub mod game {
                     host(op, self.file, &mut self.length as *mut _ as usize as u64, 0, 0)
                 }
                 EE_UNITS_SCRIPT_H_LENGTH => self.length as i64,
-                EE_UNITS_SCRIPT_H_READ => {
-                    let mut count: u32 = 0;
-                    host(op, self.file, a, b, &mut count as *mut u32 as usize as i64)
-                }
                 EE_UNITS_SCRIPT_H_NAME => host(op, a, b as u64, 0, 0),
                 _ => host(op, self.file, 0, 0, 0),
             }
+        }
+        fn read_bytes(&mut self, buf: &mut [u8]) -> i64 {
+            let mut count: u32 = 0;
+            ee_units_cls_cond_host(
+                EE_UNITS_SCRIPT_H_READ,
+                self.file,
+                buf.as_mut_ptr() as usize as u64,
+                buf.len() as i64,
+                &mut count as *mut u32 as usize as i64,
+                None,
+            )
         }
     }
 
@@ -506,13 +537,8 @@ mod tests {
         }
     }
 
-    fn kind(action: u64) -> u32 {
-        if action == 0 {
-            0
-        } else {
-            // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
-            unsafe { crate::world::view::Record::<Action>::at_offset(action as usize, 0) }.get().kind
-        }
+    fn script_action_kind(script: &Script, action: u64) -> u32 {
+        script.actions.values().find(|a| action_addr(a) == action).map_or(0, |a| a.kind)
     }
 
     fn triggers(script: &Script, id: i32) -> Vec<Trigger> {
@@ -580,8 +606,8 @@ mod tests {
         assert_eq!(idle.len(), 2);
         assert!(idle[0].all_of && !idle[0].any_of);
         assert_eq!(idle[0].conditions, [2001, i64::from(trigger_id(b"AlwaysTrue"))]);
-        assert_eq!((idle[0].true_id, kind(idle[0].true_action)), (8017, 8017));
-        assert_eq!((idle[1].false_id, kind(idle[1].false_action)), (4002, 4002));
+        assert_eq!((idle[0].true_id, script_action_kind(&s, idle[0].true_action)), (8017, 8017));
+        assert_eq!((idle[1].false_id, script_action_kind(&s, idle[1].false_action)), (4002, 4002));
         // the include's BuildingDestroyed trigger: "remove()" is skipped, so the next trigger closes it with no
         // actions and removes it; BuildingRepaired with no actions removes the include's too
         let repair = triggers(&s, 4002);
@@ -610,7 +636,7 @@ mod tests {
         let h = get_script(b"cached test script", &mut files);
         assert_eq!(get_script(b"cached test script", &mut Files(vec![])), h);
         let idle = find_action(h, 5000);
-        assert_eq!(kind(idle), 5000);
+        assert_eq!(action_kind(idle), Some(5000));
         let (view, ids) = trigger_view(idle, 0).unwrap();
         assert_eq!((view.true_action, view.any_of, ids.len()), (idle, 1, 1));
         assert!(trigger_view(idle, 1).is_none());
@@ -634,21 +660,20 @@ mod op_source_tests {
     }
 
     impl ScriptOps for Rec {
-        fn script(&mut self, op: i32, a: u64, b: i64) -> i64 {
+        fn script(&mut self, op: i32, _a: u64, _b: i64) -> i64 {
             self.log.push(op);
             match op {
                 EE_UNITS_SCRIPT_H_FIND => self.find,
                 EE_UNITS_SCRIPT_H_HAS_FILE => 1,
                 EE_UNITS_SCRIPT_H_OPEN => self.open,
                 EE_UNITS_SCRIPT_H_LENGTH => self.length,
-                EE_UNITS_SCRIPT_H_READ => {
-                    // SAFETY: the source's buffer of b + 1 bytes
-                    let out = unsafe { crate::world::unit_arrays::slice_at_mut::<u8>(a as usize, b as usize + 1) };
-                    out[..b as usize].copy_from_slice(&b"abcdef"[..b as usize]);
-                    0
-                }
                 _ => 0,
             }
+        }
+        fn read_bytes(&mut self, buf: &mut [u8]) -> i64 {
+            self.log.push(EE_UNITS_SCRIPT_H_READ);
+            buf.copy_from_slice(&b"abcdef"[..buf.len()]);
+            0
         }
     }
 

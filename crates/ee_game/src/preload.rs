@@ -244,6 +244,9 @@ fn load_game(p: P, skip_game_media: bool, clear_world: bool) {
             crate::screens::ui_objects::ui_set_loading_text(IDS_WAITING_FOR_PLAYERS);
         }
         crate::screens::ui_objects::ui_set_load_progress(1.0);
+        // TEST ONLY: the fixture's load hold (every end on its loading screen, loaded, before it tells the server)
+        #[cfg(feature = "test_profile")]
+        crate::fixture::scene::wait_load_hold();
         // kMessageStartLoadingResponse {the client's send-to slot (the server's 0xfe), the local player's id, 0}
         let slot = if net.is_client() {
             ee_net::net::ffi_client::ee_net_cl_my_send_to_slot(crate::gamecpp::net::global().client) as i64

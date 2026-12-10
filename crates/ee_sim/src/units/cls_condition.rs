@@ -20,9 +20,8 @@
 //! boat's 0x618664, the priest ship's 0x618942, the spaceship's 0x61a59e and 0x61ab3b, the submarine's 0x61b010.
 
 // the original's statements as written (a flag set in a match arm, its float constants' bits)
-// `c_long` is 32 bits on Windows and 64 on LP64 (the casts are needed there); the class records the entry points take
-// are live objects the C++ hands over (as every unit record read in place)
-#![allow(clippy::float_cmp, clippy::unnecessary_cast, clippy::not_unsafe_ptr_arg_deref)]
+// `c_long` is 32 bits on Windows and 64 on LP64 (the casts are needed there)
+#![allow(clippy::float_cmp, clippy::unnecessary_cast)]
 
 use crate::units::kinds::*;
 use crate::units::unit_class_fields::EeUnitsUnitClassFields;

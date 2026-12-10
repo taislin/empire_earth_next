@@ -128,14 +128,14 @@ pub fn boarding_location<H: UcHost + UcRust + ?Sized>(
     transport: u64,
     cargo: u64,
     location: [f32; 3],
-    out: u64,
+    out: &mut [f32; 3],
 ) -> bool {
     let mut s = S { h: &mut *h, class, unit: transport };
     let allow_water = s.a(EE_UNITS_UCX_DOMAINS_OF, cargo) & MOVEMENT_LAND == 0;
     if s.float(EE_UNITS_UCX_MAX_VELOCITY_OF, cargo, 0) <= 0.0 {
         s.s(EE_UNITS_UCX_TILES_CLEAR);
         s.a(EE_UNITS_UCX_TILES_AROUND, cargo);
-        return s.ab(EE_UNITS_UCX_PICK_TILE_NEAR, cargo, out as i64) != 0;
+        return s.point(EE_UNITS_UCX_PICK_TILE_NEAR, cargo, 0, 0, out) != 0;
     }
     let mut position = [0.0f32; 3];
     s.point(EE_UNITS_UC_POSITION, transport, 0, 0, &mut position);
@@ -155,9 +155,7 @@ pub fn boarding_location<H: UcHost + UcRust + ?Sized>(
         target: 0,
     };
     let found = h.find_placement(&p, &mut t.m);
-    let mut s = S { h, class, unit: transport };
-    let mut point = if found { [t.m[0][3], t.m[1][3], t.m[2][3]] } else { location };
-    s.point(EE_UNITS_UCX_SET_POINT, 0, out as i64, 0, &mut point);
+    *out = if found { [t.m[0][3], t.m[1][3], t.m[2][3]] } else { location };
     found
 }
 
@@ -210,7 +208,7 @@ fn lift<H: UcHost + ?Sized>(s: &mut S<'_, H>, t: &mut GeTransformation) {
 /// height.
 pub fn helicopter_created<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
     let mut t = GeTransformation::IDENTITY;
-    h.uc(EE_UNITS_UC_LOCATION_MATRIX, class, unit, unit, addr(&mut t.m) as i64, 0, &mut [0.0; 4]);
+    h.uc_typed(UcTypedOp::LocationMatrix { op: EE_UNITS_UC_LOCATION_MATRIX, class, unit, target: unit, out: &mut t.m });
     transport_created(&mut *h, class, unit);
     lift(&mut S { h, class, unit }, &mut t);
 }
@@ -218,7 +216,7 @@ pub fn helicopter_created<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) 
 /// `SpaceshipVirtual78(unit)`: a new spaceship set up as any unit, lifted to its flying height.
 pub fn spaceship_created<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) {
     let mut t = GeTransformation::IDENTITY;
-    h.uc(EE_UNITS_UC_LOCATION_MATRIX, class, unit, unit, addr(&mut t.m) as i64, 0, &mut [0.0; 4]);
+    h.uc_typed(UcTypedOp::LocationMatrix { op: EE_UNITS_UC_LOCATION_MATRIX, class, unit, target: unit, out: &mut t.m });
     base_unit_created(&mut *h, class, unit);
     lift(&mut S { h, class, unit }, &mut t);
 }
@@ -347,6 +345,9 @@ pub(crate) mod game {
             // SAFETY: the body runs inside the C++ member that handed over its live class and unit
             uc_host(op, [class, unit, a], [b, c], f)
         }
+        fn uc_typed(&mut self, op: UcTypedOp<'_>) -> i64 {
+            crate::units::uc_scratch_view::run_typed(op)
+        }
     }
 
     impl UcRust for GameX {
@@ -398,7 +399,7 @@ pub(crate) mod game {
     }
 
     /// `TransportFindBoardingLocation(transport, cargo, location, out)` of `class`.
-    pub fn ee_units_ucx_boarding(objs: [u64; 3], at: [f32; 3], out: u64) -> bool {
+    pub fn ee_units_ucx_boarding(objs: [u64; 3], at: [f32; 3], out: &mut [f32; 3]) -> bool {
         boarding_location(&mut GameX, objs[0], objs[1], objs[2], at, out)
     }
 }

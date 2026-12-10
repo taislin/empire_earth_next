@@ -16,13 +16,12 @@ use ee_sim::world::unit::Unit;
 mod runtime {
     use super::*;
 
-    use crate::gamecpp::unit_ai_host::rtsucpp_link_delete as ee_rtsucpp_link_delete;
     use crate::gamecpp::unit_complex_host::cu_leaked_push as ee_units_cu_leaked_push;
     use crate::rts::units::ffi::ee_rts_unit_construct;
     use crate::screens::area_effect_ffi::ee_screens_ael_clear;
     use ee_render::ge::modobj::ee_ge_pm_set_model;
     use ee_sim::units::eu_more::game::ee_units_eu_more;
-    use ee_sim::units::goals::{ee_units_gq_copy, ee_units_gq_free, ee_units_gq_new};
+    use ee_sim::units::goals::{clear_unit_goal_queues, resize_unit_goal_queues};
     use ee_sim::units::unit_calls::game::ee_units_unit_call;
     use ee_sim::units::us_fill::game::ee_units_store_remove_object;
     use ee_sim::world::heads::ee_world_record_bases_check;
@@ -49,9 +48,8 @@ mod runtime {
             ee_base::error::verify("Empire Earth.cpp", 62, "this->mIsValid == false");
         }
         ee_units_store_remove_object(p as usize as u64);
-        if let Some(node) = u.rts.mTileNode.take() {
-            ee_rtsucpp_link_delete(node.raw());
-        }
+        u.rts.mTileNode = None;
+        u.tile_node = None;
     }
 
     /// In-place `EEComplexUnit::EEComplexUnit` on a freshly allocated arena [`Unit`].
@@ -63,12 +61,10 @@ mod runtime {
 
     enum UoCmd<'a> {
         DropComplex(&'a mut Unit),
-        GqFree(*mut ee_sim::units::goals::EeUnitsGoalQueue),
-        GqCopy(*mut ee_sim::units::goals::EeUnitsGoalQueue),
     }
 
     fn exec_uo(cmd: UoCmd<'_>) -> usize {
-        // SAFETY: live complex unit or goal queue owned by unit arena
+        // SAFETY: live complex unit owned by unit arena
         unsafe {
             match cmd {
                 UoCmd::DropComplex(u) => {
@@ -78,13 +74,9 @@ mod runtime {
                     u.waypoints = None;
                     ee_ge_pm_set_model(addr_of_mut!(u.physical_model.model).cast(), null_mut());
                     u.physical_model.collision_model = ee_sim::geom::collision::CollisionModelId::NULL;
+                    u.physical_model.built_volumes = None;
                     0
                 }
-                UoCmd::GqFree(q) => {
-                    ee_units_gq_free(q);
-                    0
-                }
-                UoCmd::GqCopy(proto) => ee_units_gq_copy(proto) as usize,
             }
         }
     }
@@ -99,31 +91,12 @@ mod runtime {
         drop_unit(u);
     }
 
-    fn gq_free(q: *mut ee_sim::units::goals::EeUnitsGoalQueue) {
-        exec_uo(UoCmd::GqFree(q));
-    }
-
     fn clear_goal_queues(u: &mut Unit) {
-        for q in u.drain_goal_queues() {
-            gq_free(q as *mut ee_sim::units::goals::EeUnitsGoalQueue);
-        }
+        clear_unit_goal_queues(u);
     }
 
     fn resize_goal_queues(u: &mut Unit, new_len: usize) {
-        let cur = u.goal_queues().len();
-        if new_len < cur {
-            for _ in new_len..cur {
-                if let Some(q) = u.pop_goal_queue() {
-                    gq_free(q as *mut ee_sim::units::goals::EeUnitsGoalQueue);
-                }
-            }
-        } else if new_len > cur {
-            let proto = ee_units_gq_new(u as *mut Unit as usize as u64);
-            for _ in cur..new_len {
-                u.push_goal_queue(exec_uo(UoCmd::GqCopy(proto)));
-            }
-            gq_free(proto);
-        }
+        resize_unit_goal_queues(u, new_len);
     }
 
     fn alloc_unit(complex: bool, pooled: bool) -> u64 {

@@ -232,6 +232,13 @@ pub struct Assets {
 }
 
 impl Assets {
+    /// The pictures the overlay uploads before the menu's first frame (its parchment: iced_wgpu would upload it on
+    /// a worker and draw nothing of the menu for some frames, which in a halted multiplayer game, drawing a frame
+    /// or two a second, lasted seconds; held while the menu is up, it is not uploaded again).
+    pub fn preload_images(&self) -> Vec<iced_core::image::Handle> {
+        vec![self.background.clone()]
+    }
+
     #[cfg(test)]
     pub(crate) fn synthetic() -> Assets {
         Assets {
@@ -288,6 +295,11 @@ impl PauseMenu {
     /// depends on it.
     pub fn set_render_scale(&mut self, scale: f32) {
         self.fonts.set_render_scale(scale);
+    }
+
+    /// The menu's pictures to upload before its first frame ([`Assets::preload_images`]).
+    pub fn preload_images(&self) -> Vec<iced_core::image::Handle> {
+        self.assets.preload_images()
     }
 
     pub fn new(assets: Assets, texts: Texts) -> PauseMenu {

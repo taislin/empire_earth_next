@@ -99,12 +99,11 @@ pub(crate) fn cls_mv_view(op: i32, a: u64, b: u64, c: i64, d: i64, io: &mut EeUn
             EE_UNITS_CLS_MV_ACTIVE_GOAL => u()?.active_goal_handle() as i64,
             EE_UNITS_CLS_MV_LAST_ATTACKER => u()?.last_attacker_handle() as i64,
             EE_UNITS_CLS_MV_RESOURCE_IS_WOOD => i64::from(o()?.resource_type() == RESOURCE_WOOD),
-            EE_UNITS_CLS_CR_HAS_AIR_TRAFFIC => i64::from(air_traffic(&u()?)? != 0),
-            EE_UNITS_CLS_R_ATC => air_traffic(&u()?)? as i64,
+            EE_UNITS_CLS_CR_HAS_AIR_TRAFFIC => i64::from(air_traffic(&u()?).is_some()),
+            EE_UNITS_CLS_R_ATC => air_traffic(&u()?).map_or(0, |id| id.to_raw() as i64),
             EE_UNITS_CLS_CR_ATC_SLOTS => {
                 let atc = air_traffic(&u()?)?;
-                crate::units::atc::AtcRef(atc as usize as *mut crate::units::atc::EeUnitsAtc)
-                    .with(|a| a.slot_count() as u64 as i64)
+                crate::units::atc::AtcRef::new(atc).with(|a| a.slot_count() as u64 as i64)
             }
             EE_UNITS_CLS_ST_CINEMATIC_INTERVAL => i64::from(WorldView::global(t)?.in_cinematic()),
             EE_UNITS_CLS_ST_CLOAKED_ENEMY => {
@@ -185,8 +184,7 @@ fn calls(op: i32, a: u64, b: u64, c: i64, d: i64, io: &mut EeUnitsClsIo) -> Opti
             let t = WorldRead::begin();
             let atc = air_traffic(&crate::units::rec::unit_view(&t, a)?)?;
             drop(t);
-            let airport = crate::units::atc::AtcRef(atc as usize as *mut crate::units::atc::EeUnitsAtc)
-                .with(|a| a.slot_airport(0));
+            let airport = crate::units::atc::AtcRef::new(atc).with(|a| a.slot_airport(0));
             ee_units_cu_body(EE_UNITS_CU_DO_SET_HOME_BASE, u, airport as usize as i64, 0, 0);
         }
         EE_UNITS_CLS_LV_LINK_PART => {

@@ -19,7 +19,7 @@ use crate::units::player_split_more::{
 use crate::units::player_units::{
     EeUnitsPlayerUnit, EE_UNITS_PLAYER_AT, EE_UNITS_PLAYER_BUILD_QUEUE_TECH, EE_UNITS_PLAYER_COMPLEX_VALUES,
     EE_UNITS_PLAYER_CONTAINER_CATEGORY, EE_UNITS_PLAYER_ID, EE_UNITS_PLAYER_NEXT_UNIT, EE_UNITS_PLAYER_NUM_PLAYERS,
-    EE_UNITS_PLAYER_PENDING_COUNT, EE_UNITS_PLAYER_PENDING_POPULATION, EE_UNITS_PLAYER_UNIT_INFO,
+    EE_UNITS_PLAYER_PENDING_COUNT, EE_UNITS_PLAYER_PENDING_POPULATION,
 };
 use crate::world::{ClassView, UnitView, WorldView};
 
@@ -39,7 +39,7 @@ pub(crate) fn land_building(c: &ClassView<'_>) -> bool {
 }
 
 /// `EE_UNITS_PLAYER_UNIT_INFO`'s record of unit `u` (the C++ read the class, then the unit, then its complex unit)
-fn unit_info(u: &UnitView<'_>) -> EeUnitsPlayerUnit {
+pub(crate) fn unit_info(u: &UnitView<'_>) -> EeUnitsPlayerUnit {
     let mut r = EeUnitsPlayerUnit::default();
     let x = u.complex_unit();
     r.complex = u.complex_unit_handle();
@@ -71,11 +71,7 @@ fn unit_info(u: &UnitView<'_>) -> EeUnitsPlayerUnit {
 }
 
 /// The answer of a plain operation `op` of player `player`'s host (None: the C++ answers it).
-///
-/// # Safety
-/// `player` is a live `EEPlayer` and the operation's handles are the live objects the C++ host would have read; the
-/// caller holds the world (a call from the simulation into the player's Rust).
-pub unsafe fn answer(player: u64, op: i32, io: &mut EeUnitsPlayerIo) -> Option<i64> {
+pub fn answer(player: u64, op: i32, io: &mut EeUnitsPlayerIo) -> Option<i64> {
     // no game hooks yet (a unit test's host never gets here: its hosts answer every operation)
     if !crate::world::game_hooks::is_installed() {
         return None;
@@ -107,12 +103,6 @@ pub unsafe fn answer(player: u64, op: i32, io: &mut EeUnitsPlayerIo) -> Option<i
                 let flight: i32 = x.complex_fields().mFlightTime;
                 a[0] = flight as i64;
                 a[1] = x.power();
-                0
-            }
-            EE_UNITS_PLAYER_UNIT_INFO => {
-                let r = unit_info(&unit(a0)?);
-                // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-                *unsafe { crate::world::unit_arrays::mut_at::<EeUnitsPlayerUnit>(a1 as usize) } = r;
                 0
             }
             EE_UNITS_PLAYER_IS_LOCAL => i64::from(player == current),
@@ -159,7 +149,7 @@ pub unsafe fn answer(player: u64, op: i32, io: &mut EeUnitsPlayerIo) -> Option<i
                 0
             }
             EE_UNITS_PLAYER_X_EXPLORATION_AMOUNT => {
-                io.f[0] = crate::tech::civ::tables().power(POWER_EXPLORATION).map_or(0.0, |p| p.mAmount);
+                io.f[0] = crate::tech::civ::with_tables(|t| t.power(POWER_EXPLORATION).map_or(0.0, |p| p.mAmount));
                 0
             }
             // the patrol groups (patrol_group.rs)

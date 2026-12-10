@@ -14,7 +14,7 @@
 use std::ffi::c_void;
 
 use crate::units::player::{with_ref, EeUnitsPlayerRefs, Player, PlayerHost};
-use crate::units::player_units::{EE_UNITS_PLAYER_NEXT_UNIT, EE_UNITS_PLAYER_UNIT_INFO};
+use crate::units::player_units::EE_UNITS_PLAYER_NEXT_UNIT;
 
 /// `kind` of the area operations: the towns (`mTowns`) or the herds (`mHerds`)
 pub const EE_UNITS_PLAYER_TOWNS: i64 = 0;
@@ -95,9 +95,7 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
     }
     /// unit `x`'s complex unit (0: none)
     fn complex_of(&mut self, x: i64) -> crate::units::player_units::EeUnitsPlayerUnit {
-        let mut u = crate::units::player_units::EeUnitsPlayerUnit::default();
-        self.h.ask(EE_UNITS_PLAYER_UNIT_INFO, &[x, &mut u as *mut _ as i64]);
-        u
+        self.h.unit_info(x as u64)
     }
 
     /// `EEPlayer::AddUnitToTown`: a town building joins the only town that can take it, a new town when none can,
@@ -141,10 +139,7 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
                 }
                 let result = self.area_add(EE_UNITS_PLAYER_TOWNS, town, unit);
                 if !old_groups.is_empty() {
-                    self.h.ask(
-                        EE_UNITS_PLAYER_TOWN_REPATROL,
-                        &[town, old_groups.as_ptr() as i64, old_groups.len() as i64],
-                    );
+                    self.h.town_repatrol(town, &old_groups);
                 }
                 result
             }
@@ -298,13 +293,9 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
 // ---- the C ABI
 /// The towns and herds on `unit`: `what` 0 `AddUnitToTown`, 1 `AddUnitToHerd` (the result: whether it was added),
 /// 2 `RemoveUnitFromTown`, 3 `RemoveUnitFromHerd`, 4 `AssignTowns`, 5 `AssignHerds`.
-///
-/// # Safety
-/// As player.rs's `with`.
-pub unsafe fn ee_units_player_areas(refs: *const EeUnitsPlayerRefs, what: u32, unit: *mut c_void) -> bool {
+pub fn ee_units_player_areas(refs: &EeUnitsPlayerRefs, what: u32, unit: *mut c_void) -> bool {
     let x = unit as i64;
-    let r = *refs;
-    with_ref(&r, |p| match what {
+    with_ref(refs, |p| match what {
         0 => p.add_unit_to_town(x),
         1 => p.add_unit_to_herd(x),
         2 => {

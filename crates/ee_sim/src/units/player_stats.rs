@@ -58,7 +58,7 @@ impl Default for Series {
     }
 }
 
-use crate::units::player_objects::UWideStringHandle;
+use crate::wide_text::WideText;
 
 crate::units::player_objects::define_player_handle! {
     /// `Send`-safe opaque handle to [`EeUnitsPlayerStats`].
@@ -71,13 +71,13 @@ crate::units::player_objects::define_player_handle! {
 pub struct EeUnitsPlayerStatistics {
     pub mStats: PlayerStatsHandle,
     pub mEndTime: u32,
-    pub mName: UWideStringHandle,
+    pub mName: WideText,
 }
 
 impl Default for EeUnitsPlayerStatistics {
     /// no series, a null name handle (the test fakes' state; the constructor makes them)
     fn default() -> Self {
-        EeUnitsPlayerStatistics { mStats: PlayerStatsHandle::NONE, mEndTime: 0, mName: UWideStringHandle::null() }
+        EeUnitsPlayerStatistics { mStats: PlayerStatsHandle::NONE, mEndTime: 0, mName: WideText::null() }
     }
 }
 
@@ -281,19 +281,6 @@ fn index(series: i32) -> usize {
     usize::try_from(series).unwrap_or(usize::MAX)
 }
 
-/// A new player's statistics (cleared).
-pub fn ee_units_stats_new() -> *mut EeUnitsPlayerStats {
-    Box::into_raw(Box::default())
-}
-
-/// # Safety
-/// `s` came from [`ee_units_stats_new`] (or is null) and is not used after.
-pub unsafe fn ee_units_stats_free(s: *mut EeUnitsPlayerStats) {
-    if !s.is_null() {
-        drop(Box::from_raw(s));
-    }
-}
-
 /// `Set(series, value)` (`op` 0), `Reset(series, value)` (1: raised by it) or `Lower(series, value)` (2) at `time`
 /// under `flags` (`EE_UNITS_STATS_*`).
 pub fn ee_units_stats_set(s: &mut EeUnitsPlayerStats, op: u32, series: i32, value: i32, time: u32, flags: u32) {
@@ -305,11 +292,11 @@ pub fn ee_units_stats_set(s: &mut EeUnitsPlayerStats, op: u32, series: i32, valu
     }
 }
 
-/// `EEPlayerStatistics::Record` (`Set` 0, `Reset` 1, `Lower` 2 of `series` by `value`) of statistics `s`: Set's gate
-/// (a shutdown, a saved game loading, the scenario editor outside the game screen) and the game time
-/// (`gPhysics->mGameTime`, 0 without the physics), then [`ee_units_stats_set`].
+/// `EEPlayerStatistics::Record` (`Set` 0, `Reset` 1, `Lower` 2 of `series` by `value`) on player `player`'s
+/// statistics (`mSavedGroups`): Set's gate (a shutdown, a saved game loading, the scenario editor outside the game
+/// screen) and the game time (`gPhysics->mGameTime`, 0 without the physics), then [`ee_units_stats_set`].
 #[cfg(not(test))]
-pub fn ee_units_stats_record(s: &EeUnitsPlayerStatistics, op: u32, series: i32, value: i32) {
+pub fn player_record(player: u64, op: u32, series: i64, value: i64) {
     let in_editor = || (crate::host::game().ee_screens_ui_in_scenario_editor)();
     let (time, loading, active) = if crate::world::game_hooks::is_installed() {
         crate::units::rec::with_read(|t| {
@@ -328,19 +315,8 @@ pub fn ee_units_stats_record(s: &EeUnitsPlayerStatistics, op: u32, series: i32, 
     } else {
         0
     };
-    let stats_ptr = s.mStats.as_ptr();
-    if !stats_ptr.is_null() {
-        // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-        let stats = unsafe { crate::world::unit_arrays::mut_at::<EeUnitsPlayerStats>(stats_ptr as usize) };
-        ee_units_stats_set(stats, op, series, value, time as i32 as u32, flags);
-    }
-}
-
-/// [`ee_units_stats_record`] on player `player`'s statistics (`mSavedGroups`).
-#[cfg(not(test))]
-pub fn player_record(player: u64, op: u32, series: i64, value: i64) {
-    crate::units::player::with_player(player, |pl| {
-        ee_units_stats_record(&pl.statistics, op, series as i32, value as i32);
+    crate::units::player::with_player_mut(player, |pl| {
+        ee_units_stats_set(&mut pl.stats_store, op, series as i32, value as i32, time as i32 as u32, flags);
     });
 }
 

@@ -219,6 +219,7 @@ pub fn ee_gamecpp_picker_add_unit(picker: *mut c_void, unit: *mut c_void, loc: &
     if complex != 0 {
         let pm = &super::records::at_head_mut::<ee_sim::world::unit::Unit>(complex, 0).physical_model;
         let _ = set_entry_model(&mut entry.model, pm.model as *mut _);
+        entry.volumes = pm.built_volumes;
         entry.collision_model = pm.collision_model;
         entry.scale = pm.scale;
         entry.frame = pm.frame;
@@ -229,6 +230,7 @@ pub fn ee_gamecpp_picker_add_unit(picker: *mut c_void, unit: *mut c_void, loc: &
             ee_render::gfx::effect_reads::Gobj(crate::gamecpp::gameops_direct::un_get_model(unit, &[], &[]) as usize)
                 .model(0);
         entry.collision_model = set_entry_model(&mut entry.model, core::ptr::with_exposed_provenance_mut(model));
+        entry.volumes = None;
         let scale = rec::scale(unit);
         entry.location = *loc;
         entry.scale = scale;
@@ -318,6 +320,15 @@ fn pick_pixel_size(picker: *mut c_void, index: u32) -> f32 {
     let k = picker_mut(picker as P);
     let rast_p = super::globals::get!(gRasterizer) as usize;
     let entry = entry_at(k as *const _ as P, index as usize);
+    if let Some(volumes) = &entry.volumes {
+        return ee_render::ge::rastobj::volumes_pixel_size(
+            &entry.location,
+            entry.scale,
+            volumes,
+            &k.viewport,
+            k.orthographic,
+        );
+    }
     let placed = PlacedModel {
         location: entry.location,
         model: entry.model as *mut c_void,
@@ -355,11 +366,11 @@ fn pick_box_unit(_: *mut c_void, unit: *mut c_void) -> EeGfxPickBoxUnit {
             .map_or(std::ptr::null(), |p| std::ptr::with_exposed_provenance::<c_void>(p.as_handle() as usize));
         (
             u.unit.mComplexUnit.is_some(),
-            crate::gamecpp::records::class_handle(u.unit.mUnitClass),
+            u.unit.mUnitClass.and_then(|c| w.class(c)).map_or(0, |c| c.as_handle() as P),
             u.unit.mHitPoints > 0,
             player_ptr,
             ou.rts.mUnitID,
-            crate::gamecpp::records::class_handle(ou.unit.mUnitClass),
+            ou.unit.mUnitClass.and_then(|c| w.class(c)).map_or(0, |c| c.as_handle() as P),
         )
     });
     EeGfxPickBoxUnit {
@@ -425,6 +436,7 @@ pub fn unit_picker() -> P {
         let empty = EeGfxPickEntry {
             location: GeTransformation::IDENTITY,
             model: std::ptr::null(),
+            volumes: None,
             collision_model: CollisionModelId::NULL,
             scale: 1.0,
             frame: 0,

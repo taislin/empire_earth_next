@@ -28,6 +28,7 @@ use ee_render::gfx::raster::EeGfxTextureLoad;
 use ee_render::gfx::rfil::{EeGfxListGhost, EeGfxListLine, EeGfxListUnit};
 use ee_render::gfx::scene::{self, EeGfxSceneClocks, EeGfxSceneFade};
 use ee_render::gfx::walk::EeGfxDrawnHost;
+use ee_render::renderer::textures::AnimatedTextureId;
 
 use ee_render::geval::values::ee_ge_viewport_copy;
 use ee_render::geval::viewport_ffi::{
@@ -36,8 +37,7 @@ use ee_render::geval::viewport_ffi::{
 
 use super::music_io::EeGamecppMusicMembers;
 use super::rast::{
-    game_viewport, rast, rear_clipping, tex_mip_bias, tex_reference, tex_stage, view_rectangle, world_render_terrain,
-    world_render_terrain_mut, world_terrain, TexStage,
+    game_viewport, rast, rear_clipping, view_rectangle, world_render_terrain, world_render_terrain_mut, world_terrain,
 };
 use super::records::dop;
 use super::ro_lists::{object_at, object_count, set_object_count, set_unit_count, unit_at, unit_count, with_pools};
@@ -144,9 +144,9 @@ static FRAME_COUNTER: Mutex<u32> = Mutex::new(0);
 /// Fn10C036's and Fn10E8D1's `static unsigned long sLastTime = TMGetTime()`
 static SCENE_LAST: Mutex<Option<u32>> = Mutex::new(None);
 static TERRAIN_LAST: Mutex<Option<u32>> = Mutex::new(None);
-/// The space-cliff textures (was gU4E8EF0, 0x4e8ef0; loaded once by LoadCliffTextures, referenced, handed to the
-/// terrain mesh; dereferenced at the graphics shutdown).
-pub(crate) static CLIFF_TEXTURES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+/// The space-cliff textures (was gU4E8EF0, 0x4e8ef0; the renderer's, loaded once by LoadCliffTextures and kept for
+/// the session, handed to the terrain mesh).
+pub(crate) static CLIFF_TEXTURES: Mutex<Vec<Option<AnimatedTextureId>>> = Mutex::new(Vec::new());
 /// `sSceneInitialised` (0x529064) and the scene's bitmap `sU529060`
 static SCENE_INITIALISED: AtomicBool = AtomicBool::new(false);
 static SCENE_BITMAP: AtomicUsize = AtomicUsize::new(0);
@@ -183,20 +183,6 @@ struct FrameInfo {
     fighting: f32,
     frame: u32,
     ambient: bool,
-}
-
-/// `GETextureDescription` (lle/GETextureManager.h), member for member.
-#[repr(C)]
-struct TextureDescription {
-    surface_volatility: u32,
-    frame_format: u32,
-    pixel_depth: u32,
-    mip_levels_to_drop: i32,
-    is_3d_renderable: bool,
-    transparency: bool,
-    has_alpha: bool,
-    mip_maps: bool,
-    use_texture_pack: bool,
 }
 
 fn now() -> u32 {
@@ -299,6 +285,13 @@ fn camera_direction() -> GeVector {
 
 enum RoCmd<'a> {
     PmVisible(*const c_void, *mut ee_render::geval::viewport::GeViewport, bool),
+    VolumesVisible(
+        &'a GeTransformation,
+        f32,
+        &'a ee_sim::world::unit::ModelVolumes,
+        *mut ee_render::geval::viewport::GeViewport,
+        bool,
+    ),
     EffectQueuesClear(bool),
     EffectQueuesFill(*const i64, usize),
     StartupGameView(&'a GeRectangle),
@@ -327,6 +320,9 @@ fn exec_ro(cmd: RoCmd<'_>) -> usize {
     unsafe {
         match cmd {
             RoCmd::PmVisible(placed, vp, ortho) => ee_render::ge::modobj::ee_ge_pm_visible(placed, vp, ortho) as usize,
+            RoCmd::VolumesVisible(location, scale, volumes, vp, ortho) => {
+                ee_render::ge::physical::volumes_visible(location, scale, volumes, &*vp, ortho) as usize
+            }
             RoCmd::EffectQueuesClear(all) => {
                 ee_render::gfx::effect_obj::ee_gfx_effect_queues_clear(all);
                 0
@@ -632,8 +628,7 @@ pub fn ee_gamecpp_ro_fn10e8d1(ro: *mut c_void) {
             && world_render_terrain().space_cliff_texture_count() < 1;
         let render = world_render_terrain_mut();
         if need_cliffs {
-            // SAFETY: the loaded space-cliff textures, live GE textures held for the game (`CLIFF_TEXTURES`)
-            unsafe { render.set_space_cliff_textures(&CLIFF_TEXTURES.lock().unwrap()) };
+            render.set_space_cliff_textures(&CLIFF_TEXTURES.lock().unwrap());
         }
         render.update_visible_terrain(world_terrain(), super::records::ref_of(viewport), orthographic());
         apply_lighting(EeGfxLighting::Terrain);
@@ -649,57 +644,28 @@ pub fn ee_gamecpp_ro_fn10e8d1(ro: *mut c_void) {
     super::globals::set!(gCameraFollowing, true);
 }
 
-/// LoadCliffTextures: the space-cliff and cliff-edge textures loaded into gU4E8EF0 (modulated, referenced).
+/// LoadCliffTextures: the space-cliff and cliff-edge textures loaded into gU4E8EF0 (16 bits with alpha and MIP
+/// levels, modulated; the renderer's: R4.5b step 5 part 2).
 fn load_cliff_textures() {
-    let description = TextureDescription {
-        surface_volatility: 1,
-        frame_format: 0,
+    let load = EeGfxTextureLoad {
         pixel_depth: 16,
         mip_levels_to_drop: 0,
-        is_3d_renderable: false,
-        transparency: false,
+        frame_format: 0,
+        volatility: 1,
         has_alpha: true,
         mip_maps: true,
-        use_texture_pack: true,
+        alpha_mode: RO_STAGE_MODULATE as u32,
+        color_mode: RO_STAGE_MODULATE as u32,
+        min_filter: 0,
+        mag_filter: 0,
+        mip_filter: 1,
+        mip_bias: 0.0,
+        addressing: 0,
     };
+    let mut textures = CLIFF_TEXTURES.lock().unwrap();
     for name in RO_CLIFF_TEXTURES {
-        let texture =
-            super::gfxops_direct::load_texture(name.as_ptr().cast(), core::ptr::from_ref(&description).cast());
-        tex_stage(texture, TexStage::AlphaMode, RO_STAGE_MODULATE);
-        tex_stage(texture, TexStage::ColorMode, RO_STAGE_MODULATE);
-        tex_reference(texture);
-        CLIFF_TEXTURES.lock().unwrap().push(texture);
+        textures.push(super::ro_models::load_animated(&name.to_string_lossy(), &load));
     }
-}
-
-/// The raster table's load_texture (ee_gfx raster.rs): a texture loaded with its stage settings.
-///
-/// # Safety
-/// `name` is a NUL-terminated path, `load` a readable `EeGfxTextureLoad`.
-pub fn ee_gamecpp_ro_load_texture(name: *const u8, l: &EeGfxTextureLoad) -> *mut c_void {
-    let description = TextureDescription {
-        surface_volatility: l.volatility as u32,
-        frame_format: l.frame_format as u32,
-        pixel_depth: l.pixel_depth as u32,
-        mip_levels_to_drop: l.mip_levels_to_drop as i32,
-        is_3d_renderable: false,
-        transparency: false,
-        has_alpha: l.has_alpha,
-        mip_maps: l.mip_maps,
-        use_texture_pack: true,
-    };
-    let texture = super::gfxops_direct::load_texture(name.cast(), core::ptr::from_ref(&description).cast());
-    if l.reference {
-        tex_reference(texture);
-    }
-    tex_stage(texture, TexStage::AlphaMode, l.alpha_mode as i64);
-    tex_stage(texture, TexStage::ColorMode, l.color_mode as i64);
-    tex_stage(texture, TexStage::MinFilterMode, l.min_filter as i64);
-    tex_stage(texture, TexStage::MagFilterMode, l.mag_filter as i64);
-    tex_stage(texture, TexStage::MipFilterMode, l.mip_filter as i64);
-    tex_mip_bias(texture, l.mip_bias);
-    tex_stage(texture, TexStage::TextureAddressingMode, l.addressing as i64);
-    texture as *mut c_void
 }
 
 /// EERenderObject::QueueEffects: the effect render queues rebuilt over the visible tile rows (ee_gfx effect_obj.rs).
@@ -1012,8 +978,10 @@ impl FillHost for GameFill<'_> {
         list_unit(out).set_name(&[]);
     }
     fn name_from_stats(&mut self, out: *mut EeGfxFillUnit, unit: u64) {
-        let stats = ee_sim::ids::StatsHandle::opt_raw(self.unit_rec(unit).unit.mStats);
-        list_unit(out).set_name(&super::wstr::bytes(stats + ee_sim::world::UnitClassUpgrade::NAME_REC_OFFSET));
+        let stats = ee_sim::ids::StatsHandle::opt_u64(self.unit_rec(unit).unit.mStats);
+        // the held World's upgrade (no second World access from inside the fill)
+        let name = self.0.upgrade(stats).map_or(&[][..], |u| u.name().bytes());
+        list_unit(out).set_name(name);
     }
     fn select(&mut self, out: *mut EeGfxFillUnit) {
         super::ro_lists::select_unit(std::ptr::from_mut(list_unit(out)) as usize);
@@ -1024,7 +992,7 @@ impl FillHost for GameFill<'_> {
     fn label(&mut self, out: *mut EeGfxFillUnit, player: u64) {
         let Some(p) = self.player_rec(player) else { return };
         let bytes = if !p.is_human() && !p.civilization.mUnchanged {
-            p.civilization.mName.as_obj().bytes().to_vec()
+            p.civilization.mName.bytes_vec()
         } else {
             p.names.mName.bytes_vec()
         };
@@ -1201,7 +1169,7 @@ fn tile_has_tree(tile: P) -> bool {
 
 /// EERenderObject::FillDoppelgangerObject: a render object for a remembered map object on a tile the current player
 /// cannot see, when the pool has room and the model is in the view.
-fn fill_doppelganger_object(d: P, out: P, x: i32, y: i32, info: &FrameInfo) {
+fn fill_doppelganger_object(d: ee_sim::ids::DoppelgangerId, out: P, x: i32, y: i32, info: &FrameInfo) {
     let unit = crate::gamecpp::records::dop::unit(d);
     let class = crate::gamecpp::records::unit_class(unit);
     let scale = crate::gamecpp::records::uc(class).mScale;
@@ -1264,7 +1232,7 @@ fn fill_doppelganger_object(d: P, out: P, x: i32, y: i32, info: &FrameInfo) {
 /// see, when the pool has room and the model is in the view: the remembered location (or the tile's centre on the
 /// ground), the class's orientation flag and the model; the render unit's fields, the ground height (0 over water) and
 /// the build progress scale.
-fn fill_doppelganger_unit(d: P, out: P, map: i64, x: i32, y: i32, info: &FrameInfo) {
+fn fill_doppelganger_unit(d: ee_sim::ids::DoppelgangerId, out: P, map: i64, x: i32, y: i32, info: &FrameInfo) {
     let unit = crate::gamecpp::records::dop::unit(d);
     let class = crate::gamecpp::records::unit_class(unit);
     let scale = dop::scale(d);
@@ -1358,19 +1326,16 @@ fn fill_ghost_records() {
     super::ghost_lock(true);
     if super::globals::get!(gGhostUnitsChanged) {
         for i in 0..ee_sim::app::ghosts::count() {
-            let ghost = ee_sim::app::ghosts::at(i);
-            let g = crate::gamecpp::records::ghost(ghost);
-            let upgrade = super::records::player_upgrade(
-                g.mPlayer as P,
-                crate::gamecpp::records::uc(g.mUnitClass as P).mUnitType,
-            );
+            let Some(ghost) = ee_sim::app::ghosts::at(i) else { continue };
+            let Some(obj) = crate::gamecpp::records::ghost(ghost.to_raw()) else { continue };
+            let g = &obj.fields;
+            let class = g.class_handle() as P;
+            let upgrade = super::records::player_upgrade(g.mPlayer.raw(), crate::gamecpp::records::uc(class).mUnitType);
             let source = super::records::stats_links(upgrade).mModel.raw();
             record.unit.head.source = source as u64;
             super::media_load(source, true);
-            let class = super::records::ghost(ghost).mUnitClass as P;
-            let player_color = player_color(g.mPlayer as P);
-            // SAFETY: EEGhostUnit's mTransformation, right after its record (EEGraphics.cpp asserts it)
-            let mut t = *super::records::at_head_mut::<GeTransformation>(ghost, std::mem::size_of_val(g));
+            let player_color = player_color(g.mPlayer.raw());
+            let mut t = obj.transformation;
             t.m[2][3] += 0.001;
             let unit_type = super::records::uc(class).mUnitType as i32 as i64;
             if unit_type == RO_TYPE_SPACE_TURRET {
@@ -1378,15 +1343,15 @@ fn fill_ghost_records() {
             } else if unit_type == RO_TYPE_ORBITAL_STATION {
                 t.m[2][3] += super::globals::get!(gSpaceStationHeight);
             }
-            let frame = (crate::gamecpp::records::ghost(ghost).mFrame as i64) as u32;
+            let frame = (g.mFrame as i64) as u32;
             record.unit.head.fraction = 0.0;
             record.unit.head.current_frame = frame;
             record.unit.head.next_frame = frame;
-            record.unit.head.animation = (crate::gamecpp::records::ghost(ghost).mAnimation as i64) as i32;
+            record.unit.head.animation = (g.mAnimation as i64) as i32;
             record.unit.head.source2 = 0;
             record.unit.head.is_fogged = false;
             record.unit.head.scale = super::records::stats(upgrade).mScale;
-            record.unit.head.can_place = (crate::gamecpp::records::ghost(ghost).mCanPlace as i64) != 0;
+            record.unit.head.can_place = (g.mCanPlace as i64) != 0;
             record.unit.head.grid_size = (crate::gamecpp::records::uc(class).mTileSize as i64) as i32;
             record.unit.head.player_color = player_color;
             record.unit.head.info = class as u64;
@@ -1394,7 +1359,6 @@ fn fill_ghost_records() {
             record.unit.head.is_tinted = false;
             record.unit.head.has_sub_model_offset = false;
             record.unit.head.transformation = t;
-            let g = crate::gamecpp::records::ghost(ghost);
             (record.tile_x, record.tile_y) = (g.mTileX, g.mTileY);
             for (x, row) in g.mFootprint.iter().enumerate() {
                 for (y, &cell) in row.iter().enumerate() {
@@ -1426,16 +1390,25 @@ fn drawn_first(ask: *mut c_void) -> bool {
 
 fn drawn_complex(ask: *mut c_void) -> bool {
     let cx = super::records::complex_of(drawn_ask(ask).unit);
-    let placed = super::records::with_unit(cx, |u| {
+    let (placed, volumes) = super::records::with_unit(cx, |u| {
         let pm = &u.physical_model;
-        ee_render::ge::modobj::PlacedModel {
+        let placed = ee_render::ge::modobj::PlacedModel {
             location: pm.location,
             model: pm.model as *mut _,
             scale: pm.scale,
             frame: pm.frame,
-        }
+        };
+        (placed, pm.built_volumes)
     });
-    placed_visible(&placed)
+    match volumes {
+        // a built model's (the farm's ground)
+        Some(volumes) => {
+            let viewport = super::rast::game_viewport();
+            let cmd = RoCmd::VolumesVisible(&placed.location, placed.scale, &volumes, viewport, orthographic());
+            exec_ro(cmd) != 0
+        }
+        None => placed_visible(&placed),
+    }
 }
 
 fn drawn_model(ask: *mut c_void, x: f32, y: f32) -> bool {
@@ -1478,7 +1451,7 @@ fn select_units_of(control: *mut c_void) -> P {
 /// walked (units, map objects, remembered ones), the ghost units, then the music intensity and the ambient sounds.
 pub fn ee_gamecpp_ro_fill_render_lists(ro: *mut c_void) {
     let mut drawn: BTreeSet<P> = BTreeSet::new();
-    let mut doppelgangers: BTreeSet<P> = BTreeSet::new();
+    let mut doppelgangers: BTreeSet<ee_sim::ids::DoppelgangerId> = BTreeSet::new();
     let player = crate::gamecpp::gameops_direct::world_current_player(0, &[], &[]) as usize;
     let selection = select_units_of(ee_ui::direct::control(crate::screens::ui_objects::main_game_form(), 28)); // kMainGameSelectUnits
     let mut info = FrameInfo { picked_unit: 0, yaw: 0.0, fighting: 0.0, frame: 0, ambient: false };
@@ -1496,10 +1469,7 @@ pub fn ee_gamecpp_ro_fill_render_lists(ro: *mut c_void) {
     ee_gamecpp_ro_fn10e8d1(ro);
     unload_render_objects();
     unload_render_units();
-    for line in with_pools(|p| std::mem::take(&mut p.lines)) {
-        // SAFETY: the line's referenced texture
-        super::release_counted(line.texture as P);
-    }
+    with_pools(|p| p.lines.clear());
     clear_lists();
     unload_ghost_records();
     with_pools(|p| p.label_unit = 0);
@@ -1617,7 +1587,7 @@ pub fn ee_gamecpp_ro_fill_render_lists(ro: *mut c_void) {
                 node = super::map::node_next(node);
             }
             if !super::map::tile_seen_by(tile, player) && !free_camera {
-                for &d in super::map::tile_doppelgangers(tile) {
+                for d in super::map::tile_doppelgangers(tile) {
                     if crate::gamecpp::records::dop::viewer(d) != player {
                         continue;
                     }
@@ -1693,7 +1663,6 @@ fn draw_ground_circle(location: &GeTransformation, radius: f32, mode: i32) {
         return;
     }
     let texture = super::ro_views::area_effect_texture();
-    super::rast::tex_reference(texture);
     // the 50 points on the ground and the first again, the strip's width: ee_gfx capture.rs
     let mut points = [Ge3DPoint::default(); RO_RING_POINTS];
     let ground = ee_render::gfx::effect_obj::ee_gfx_particle_ground();
@@ -1806,12 +1775,10 @@ mod tests {
     }
 
     #[test]
-    fn the_frame_info_and_texture_description_mirror_the_cpp() {
+    fn the_frame_info_mirrors_the_cpp() {
         assert_eq!(offset_of!(FrameInfo, yaw), size_of::<usize>());
         assert_eq!(offset_of!(FrameInfo, frame), size_of::<usize>() + 8);
         assert_eq!(offset_of!(FrameInfo, ambient), size_of::<usize>() + 8 + size_of::<u32>());
-        assert_eq!(offset_of!(TextureDescription, is_3d_renderable), 4 * size_of::<i32>());
-        assert_eq!(offset_of!(TextureDescription, use_texture_pack), 4 * size_of::<i32>() + 4);
     }
 
     #[test]

@@ -6,8 +6,7 @@ use crate::tech::nodes::{EeTechNodeDataFields, EeTechNodeFields};
 /// A fake player whose `mTechnologies` is `tree` and whose computer-player fields are `cp`.
 fn fake_player(tree: Option<TechTreeId>, cp: EeCpFields) -> Box<crate::world::player::Player> {
     let mut player = Box::new(crate::world::player::Player::new_computer());
-    player.objects.mTechnologies =
-        crate::units::player_objects::TechTreeHandle::from_raw(tree.map_or(0, |t| t.to_raw() as usize));
+    player.objects.mTechnologies = tree;
     player.computer_mut().unwrap().fields = cp;
     player
 }

@@ -124,11 +124,7 @@ fn fill_header(name: P, header: P, list: &[P]) {
     }
     empty.free_buffer();
     for i in 1..players {
-        let wide = super::records::at_head_mut::<us::EeUWideStringObj>(
-            super::player_name(super::records::g_player(i as usize)),
-            0,
-        );
-        f.mPlayerNames.append_bytes(wide.bytes());
+        f.mPlayerNames.append_bytes(&super::player_name(super::records::g_player(i as usize)));
         if i + 1 < players {
             f.mPlayerNames.append_str(" ");
         }
@@ -144,7 +140,7 @@ fn fill_header(name: P, header: P, list: &[P]) {
         let to = super::slice_from_raw_mut(super::persist_parts::hdr_media(header) as *mut us::EeUWideStringObj, 7);
         ee_sim::scenario::store::with_manager(mid, |mgr| {
             for (dst, src) in to.iter_mut().zip(mgr.media_strings.as_array().iter()) {
-                dst.assign(&src.as_obj());
+                dst.assign_bytes(src.bytes());
             }
         });
     }

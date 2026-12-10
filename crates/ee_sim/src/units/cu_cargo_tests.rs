@@ -212,7 +212,7 @@ fn unload_cargo_at_answers_a_still_referenced_cargo() {
         .answer(EE_UNITS_CU_UNIT_TILE_X, 9, 4)
         .answer(EE_UNITS_CU_UNIT_REFERENCE_COUNT, 9, 2);
     let m = [[0.0f32; 4]; 4];
-    assert_eq!(unload_cargo_at(&mut h, 1, 0, m.as_ptr() as u64), 9);
+    assert_eq!(unload_cargo_at(&mut h, 1, 0, &m), 9);
     assert!(h.log.contains(&(EE_UNITS_CU_ACTIVATE_UNIT, 9, 0, 0)));
     assert!(h.log.contains(&(EE_UNITS_CU_UNIT_START_ACTION, 9, 5000, 0)));
     assert_eq!(h.count(EE_UNITS_CU_UNIT_CLEAR_CONTAINER), 1);

@@ -55,7 +55,7 @@ pub(crate) fn load_civilization<C: Cpp + ?Sized>(
                 c.civl_buffer(EeScreensShimOut::of(&mut bytes));
             }
         }
-        let read = ee_sim::tech::civ_file::read_file(&ee_sim::tech::civ::tables(), &bytes, &file_name);
+        let read = ee_sim::tech::civ::with_tables(|t| ee_sim::tech::civ_file::read_file(t, &bytes, &file_name));
         result = read.result as i32;
         if let Some(text) = &read.name {
             c.civl_set_name(out_name, EeScreensShimText::of(text));

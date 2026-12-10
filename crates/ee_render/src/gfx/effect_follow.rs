@@ -135,7 +135,8 @@ pub(crate) fn follow<H: Effect3DHost, R: Raster>(
             x.set_blending(BLEND_ONE, BLEND_ONE);
             x.set_shading_source(0);
             x.lighting(EeGfxLighting::White);
-            x.model_texture(model, h.texture());
+            let texture = h.texture();
+            x.model_texture(model, texture);
             let location = Ge3DPoint { x: t.m[0][3], y: t.m[1][3], z: t.m[2][3] };
             let value = x.fog_factor(&location, fog);
             x.model_transform(model, &t);
@@ -163,7 +164,8 @@ pub(crate) fn follow<H: Effect3DHost, R: Raster>(
             x.model_scale(model, g.size);
             x.model_scroll_v(model, s.draw_scroll);
             x.model_prepare(model);
-            x.model_texture(model, h.texture());
+            let texture = h.texture();
+            x.model_texture(model, texture);
             x.model_opacity(model, if draw_age >= 0.9 { (1.0 - draw_age) * 10.0 } else { s.draw_opacity });
             let result = x.model_draw(model, 1.0);
             x.model_opacity(model, 1.0);

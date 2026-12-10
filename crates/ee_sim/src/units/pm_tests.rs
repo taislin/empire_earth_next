@@ -112,7 +112,8 @@ impl World {
 
     fn view_of(&mut self, obj: u64) -> EeUnitsPmUnit {
         let u = self.u(obj);
-        EeUnitsPmUnit { obj, rts: &mut u.rts, unit: &mut u.unit, cx: &mut u.cx }
+        let _ = u;
+        EeUnitsPmUnit { obj }
     }
 
     fn floor_tiles(&mut self, x0: i32, x1: i32, y0: i32, y1: i32) {
@@ -145,6 +146,19 @@ impl PmHost for World {
     }
     fn view(&mut self, obj: u64) -> EeUnitsPmUnit {
         self.view_of(obj)
+    }
+    fn with_cx(&mut self, obj: u64, f: &mut dyn FnMut(&crate::units::unit_fields::EeUnitsComplexUnitFields)) {
+        f(&self.u(obj).cx);
+    }
+    fn with_cx_mut(&mut self, obj: u64, f: &mut dyn FnMut(&mut crate::units::unit_fields::EeUnitsComplexUnitFields)) {
+        f(&mut self.u(obj).cx);
+    }
+    fn rts_summary(&mut self, obj: u64) -> (u32, i32, i32) {
+        let u = self.u(obj);
+        (u.rts.mUnitID as u32, u.rts.mTileX as i32, u.rts.mTileY as i32)
+    }
+    fn hit_points(&mut self, obj: u64) -> i64 {
+        self.u(obj).unit.mHitPoints as i64
     }
     fn class(&mut self, obj: u64) -> EeUnitsPmClass {
         self.u(obj).class
@@ -612,12 +626,9 @@ fn a_collapsing_building_draws_twice_and_sinks() {
     let b = w.add(at(7.5, 8.5, 0.2, 0.0), 2.0);
     w.u(b).class.unit_type = 0x10;
     w.randoms = vec![0.25, 0.75];
+    w.u(b).cx.mCurrentPhysicsAction = 2;
     let view = w.view_of(b);
-    step(&mut w.ctx(), Kind::Building, {
-        let v = view;
-        unsafe { (*v.cx).mCurrentPhysicsAction = 2 };
-        v
-    });
+    step(&mut w.ctx(), Kind::Building, view);
     assert_eq!(w.draws, 2);
     let l = w.u(b).location;
     assert_eq!(l.x().to_bits(), (7.5f32 + (0.5 - 0.25) * 0.01).to_bits());

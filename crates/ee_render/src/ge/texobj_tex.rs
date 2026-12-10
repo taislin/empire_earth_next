@@ -19,6 +19,7 @@ use crate::ge::pixel;
 use crate::ge::texobj::EeGeSurfaceDescription;
 use crate::ge::texture;
 use crate::openformats::{EeOfTextureFrame, EeOfTextureInfo};
+use crate::renderer::textures::{MaterialTexture, TextureStage};
 use ee_base::math::types::GeRectangle;
 
 /// `kErrorOK`, `kErrorAlreadyExists`, `kErrorOutOfMemory` (lle/LowLevelEngineCore.h).
@@ -52,6 +53,13 @@ pub struct EeGeTStage {
     pub mag_filter_mode: u32,
     pub mip_filter_mode: u32,
     pub mip_map_bias: f32,
+}
+
+impl EeGeTStage {
+    /// The stage as the renderer samples a material's texture with it (the MIP bias clamped as GX clamped it).
+    pub fn render_stage(&self) -> TextureStage {
+        TextureStage::from_ge(self.color_mode, self.alpha_mode, self.texture_addressing_mode, self.mip_map_bias)
+    }
 }
 
 /// `GETextureCoordinate`: u, v.
@@ -255,10 +263,11 @@ pub struct EeGeTexture {
     /// Made by the C++ (`ee_ge_tex_new`): the other textures it reaches are `GETexture`s, read in place (LLE round 8:
     /// `TexObj`, `TexRefCount` and the non-virtual `Dereference` are answered here, not by the host).
     direct: bool,
-    /// Cached renderer `TextureId` once successfully resolved, so steady-frame model draws resolve textures in O(1)
-    /// without `te_texture_named` string lookups. Never negatively caches `None`; invalidated on frame, surface, mip,
-    /// or reload mutations.
-    cached_render_texture: Option<crate::renderer::textures::TextureId>,
+    /// The renderer's animated texture this texture is (its own frames, `frame` None) or a frame of (`Some(k)`), once
+    /// resolved (never `None` cached). Its frame and stage follow `SetFrame` and the stage setters.
+    render_texture: Option<MaterialTexture>,
+    /// The texture was reloaded since (surface, MIP levels): its frames are made again, into the same id.
+    render_texture_stale: bool,
 }
 
 /// A texture's calls on a surface's and a screen's Rust objects (`dx7::surfobj`, `dx7::scrobj`; the store gate's
@@ -526,23 +535,49 @@ impl EeGeTexture {
             is_from_texture_pack: false,
             texture_pack_mip_levels: 0,
             direct: false,
-            cached_render_texture: None,
+            render_texture: None,
+            render_texture_stale: false,
         }))
     }
 
-    /// Returns the cached renderer `TextureId` when previously resolved, or `None` on a cache miss.
-    pub fn cached_render_texture(&self) -> Option<crate::renderer::textures::TextureId> {
-        self.cached_render_texture
+    /// The renderer's texture this texture is, when resolved and not reloaded since.
+    pub fn render_texture(&self) -> Option<MaterialTexture> {
+        self.render_texture.filter(|_| !self.render_texture_stale)
     }
 
-    /// Caches a successfully resolved renderer `TextureId` (never negatively caches `None`).
-    pub fn set_cached_render_texture(&mut self, id: crate::renderer::textures::TextureId) {
-        self.cached_render_texture = Some(id);
+    /// The renderer's texture this texture was resolved to, reloaded since or not (its frames are made again into it).
+    pub fn held_render_texture(&self) -> Option<MaterialTexture> {
+        self.render_texture
     }
 
-    /// Invalidates any cached renderer `TextureId` (called when the backing surface, mip settings, or frame changes).
+    /// The renderer's texture this texture is (resolved now).
+    pub fn set_render_texture(&mut self, texture: MaterialTexture) {
+        self.render_texture = Some(texture);
+        self.render_texture_stale = false;
+    }
+
+    /// The texture's frames changed (surface, MIP levels, reload): they are made again at the next resolve.
     pub fn invalidate_render_texture(&mut self) {
-        self.cached_render_texture = None;
+        self.render_texture_stale = true;
+    }
+
+    /// The frame and stage given to the renderer's texture (after `SetFrame` and the stage setters): the draws pick
+    /// the frame there, not here. Only this texture's own animation follows its frame (a frame's texture is a
+    /// fixed frame of its owner's).
+    fn push_render_texture(&self) {
+        let Some(held) = self.render_texture else { return };
+        let (frame, stage) = (self.frame, self.stage.render_stage());
+        // (the test builds have no GX: no renderer to give it to)
+        #[cfg(not(test))]
+        crate::gx::ffi::with_initialized_renderer(|r| {
+            let textures = r.animated_textures_mut();
+            if held.frame.is_none() {
+                textures.set_frame(held.texture, frame);
+            }
+            textures.set_stage(held.texture, stage);
+        });
+        #[cfg(test)]
+        let _ = (held, frame, stage);
     }
 
     /// The constructor around a surface (after `create`): the surface referenced, its screen, the rasterizer's handle.
@@ -683,6 +718,7 @@ impl EeGeTexture {
                 (*p).has_changed = true;
             }
         }
+        (*p).push_render_texture();
     }
 
     /// `SetSurface`: a new surface (referenced; the old one's handle destroyed and the surface released, the new
@@ -1114,7 +1150,7 @@ pub unsafe fn ee_ge_tex_set_frame(p: *mut EeGeTexture, frame: u32) {
         (*p).corner = EeGeTexCoord { u, v };
     }
     if frame != prev_frame || (*p).frame_texture != prev_frame_texture {
-        (*p).invalidate_render_texture();
+        (*p).push_render_texture();
     }
     (*p).has_changed = true;
 }

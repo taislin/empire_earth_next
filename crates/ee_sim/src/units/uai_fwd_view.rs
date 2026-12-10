@@ -200,13 +200,10 @@ pub(crate) fn cond_fwd(op: i32, a: u64, b: u64, c: i64, d: i64, mut io: Option<&
         // units round 22 (were the C++ host's): the computer player's and the default attack response range
         crate::units::uai_cond::EE_UNITS_UAI_CP_RESPONSE_RANGE => {
             let player = crate::units::rec::unit_player_handle(a);
-            let t = crate::world::WorldRead::begin();
-            let cp = crate::world::view::PlayerView::of(&t, player)?.computer_player_handle();
-            // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
-            io.as_mut()?.f =
-                unsafe { crate::world::view::Record::from_ptr(crate::cp::player_game::ee_cp_pl_fields(cp)) }
-                    .get()
-                    .mMaxAttackResponseRange;
+            io.as_mut()?.f = crate::units::host_fwd::with_player(player, |pl| {
+                pl.computer.as_deref().map(|cp| cp.fields.mMaxAttackResponseRange)
+            })
+            .flatten()?;
             0
         }
         crate::units::uai_cond::EE_UNITS_UAI_DEFAULT_RESPONSE_RANGE => {
@@ -227,28 +224,9 @@ pub(crate) fn cond_fwd(op: i32, a: u64, b: u64, c: i64, d: i64, mut io: Option<&
             i64::from(m.tile(c as i32 as i64, d as i32 as i64).is_some_and(|t| t.terrain_type() == 12))
         }),
         // units round 21 (fork G): `((EEHerd*)b)->GetAnimal()`'s group attack, parental vengeance, group flee
-        crate::units::uai_cond::EE_UNITS_UAI_HERD_GROUP_ATTACK => {
-            // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
-            i64::from(
-                unsafe { crate::world::view::Record::from_ptr(crate::cp::herd_world::herd_animal(b)) }
-                    .get()
-                    .mHasGroupAttack,
-            )
-        }
-        crate::units::uai_cond::EE_UNITS_UAI_HERD_PARENTAL => i64::from(
-            // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
-            unsafe { crate::world::view::Record::from_ptr(crate::cp::herd_world::herd_animal(b)) }
-                .get()
-                .mHasParentalVengeance,
-        ),
-        crate::units::uai_cond::EE_UNITS_UAI_HERD_GROUP_FLEE => {
-            // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
-            i64::from(
-                unsafe { crate::world::view::Record::from_ptr(crate::cp::herd_world::herd_animal(b)) }
-                    .get()
-                    .mHasGroupFlee,
-            )
-        }
+        crate::units::uai_cond::EE_UNITS_UAI_HERD_GROUP_ATTACK => i64::from(herd_animal_fields(b).mHasGroupAttack),
+        crate::units::uai_cond::EE_UNITS_UAI_HERD_PARENTAL => i64::from(herd_animal_fields(b).mHasParentalVengeance),
+        crate::units::uai_cond::EE_UNITS_UAI_HERD_GROUP_FLEE => i64::from(herd_animal_fields(b).mHasGroupFlee),
         // units round 21 (fork G): `gUnitAIWaitScale` (0x4c2374: 4000, which nothing writes)
         crate::units::uai_cond::EE_UNITS_UAI_WAIT_SCALE => 4000,
         // units round 21 (fork G): `EEGetConversionCost(a)` (uc_host_fwd.rs)
@@ -264,11 +242,7 @@ pub(crate) fn cond_fwd(op: i32, a: u64, b: u64, c: i64, d: i64, mut io: Option<&
         ),
         // units round 21 (fork B): the trigger host's one-call statements
         EE_UNITS_COND_CAN_BE_ATTACKED => {
-            // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
-            let class = &unsafe { crate::world::view::Record::<crate::world::UnitClass>::at_offset(b as usize, 0) }
-                .get()
-                .fields;
-            i64::from(!class.mIsFlare)
+            i64::from(crate::units::host_fwd::with_class(b, |c| !c.fields.mIsFlare).unwrap_or(false))
         }
         EE_UNITS_COND_DAMAGE_FACTOR => {
             io.as_mut()?.f = damage_factor(c as i32 as i32, d as i32 as i32);
@@ -328,8 +302,7 @@ pub(crate) fn cond_fwd(op: i32, a: u64, b: u64, c: i64, d: i64, mut io: Option<&
         crate::units::cls_condition::EE_UNITS_COND_FRAME_COUNT => {
             let model = crate::units::host_fwd::unit_model(a);
             let anim = with_unit(a, |u| u.complex.mAnimation as usize).unwrap_or(0);
-            // SAFETY: a live graphic object handle (host contract, unverified: census-laundering.md)
-            unsafe { crate::units::rec::with_graphic(model, |g| g.mFrameCounts[anim] as i64) }.unwrap_or(0)
+            crate::units::rec::with_graphic_fields(model, |g| g.mFrameCounts[anim] as i64).unwrap_or(0)
         }
         crate::units::cls_condition::EE_UNITS_COND_SUNK_POSITION => {
             let pos = crate::units::host_fwd::unit_position(a);
@@ -397,6 +370,12 @@ pub(crate) fn cond_fwd(op: i32, a: u64, b: u64, c: i64, d: i64, mut io: Option<&
     })
 }
 
+/// `herd->GetAnimal()`'s fields copied by value from the animal table.
+fn herd_animal_fields(herd: u64) -> ee_data::tables::EeDataAnimalFields {
+    let animal = crate::astar::objects::with_herd_fields(herd, |f| f.mAnimal).unwrap_or(0);
+    (crate::host::game().ee_cp_animal_fields)(animal)
+}
+
 /// `unit->mGoalState->Call(op, unit)` (`Work`, `Step`, the face-yaw call)
 fn goal_state_call(unit: u64, op: i32) -> i64 {
     let goal = with_unit(unit, |u| u.complex.mGoalState.map_or(0, crate::ids::GoalId::to_raw)).unwrap_or(0);
@@ -428,8 +407,7 @@ pub(crate) fn upd_read_fwd(ctx: &EeUnitsUpdateContext, code: i32) -> Option<i64>
 ///
 /// # Safety
 /// `ctx` is a sequence's live `EEUpdateContext`; `a` the case's object or value.
-pub(crate) unsafe fn upd_act_fwd(ctx: &mut EeUnitsUpdateContext, code: i32, a: i64, b: i64) -> Option<i64> {
-    use crate::world::unit_arrays::{mut_at, ref_at, slice_at};
+pub(crate) fn upd_act_fwd(ctx: &mut EeUnitsUpdateContext, code: i32, a: i64, b: i64) -> Option<i64> {
     let (class, unit) = (ctx.mClass as usize as u64, ctx.mUnit as usize as u64);
     Some(match code {
         crate::units::actions::EE_UNITS_ACT_PLACE_TRACK_DECAL => {
@@ -444,28 +422,16 @@ pub(crate) unsafe fn upd_act_fwd(ctx: &mut EeUnitsUpdateContext, code: i32, a: i
         EE_UNITS_UPD_X_QUEUE_TAKEOFF => {
             let airport = a as u64;
             let player = crate::units::rec::unit_player_handle(airport);
-            // SAFETY: a live record (host contract, unverified: census-laundering.md)
-            let idx = unsafe {
-                ref_at::<crate::world::unit_class_fields::EeUnitsUnitClassFields>(
-                    crate::units::rec::class(airport) as usize
-                )
-            }
-            .mAirTrafficType as usize
+            let idx = crate::units::host_fwd::with_class(class_of(airport), |c| c.fields.mAirTrafficType as usize)
+                .unwrap_or(1)
                 - 1;
-            // SAFETY: a live record (host contract, unverified: census-laundering.md)
-            let atc = unsafe {
-                ref_at::<crate::units::player_objects::EeUnitsPlayerObjects>(crate::units::player_objects::objects_of(
-                    player,
-                ) as usize)
+            if let Some(atc) = crate::units::host_fwd::with_player(player, |pl| pl.objects.mAirTraffic[idx]).flatten() {
+                crate::units::atc::host_queue_request(atc, p(unit), p(airport), 0);
             }
-            .mAirTraffic[idx]
-                .as_ptr();
-            crate::units::atc::host_queue_request(atc, p(unit), p(airport), 0);
             0
         }
         EE_UNITS_UPD_X_PLAY_SAMPLE => {
-            // SAFETY: a live record (host contract, unverified: census-laundering.md)
-            let fp = unsafe { slice_at::<f32>(b as usize, 3) };
+            let fp = ctx.sound_params;
             (crate::host::game().ee_units_snd_play_sample)(a as u64, fp[0], fp[1], fp[2], false, true);
             0
         }
@@ -473,16 +439,14 @@ pub(crate) unsafe fn upd_act_fwd(ctx: &mut EeUnitsUpdateContext, code: i32, a: i
             (crate::host::game().ee_units_snd_get)(crate::game_ids::EESoundID::kSoundGate as u32) as usize as i64
         }
         EE_UNITS_UPD_X_PLAY_SOUND => {
-            // SAFETY: a live record (host contract, unverified: census-laundering.md)
-            let fp = unsafe { slice_at::<f32>(b as usize, 3) };
+            let fp = ctx.sound_params;
             (crate::host::game().ee_units_snd_play)(a as u64, fp[0], fp[1], fp[2]);
             0
         }
         crate::units::actions::EE_UNITS_ACT_RANDOM_ANIMATION_TIME => {
             let model = crate::units::host_fwd::unit_stats_model(unit) as u64;
             let anim = with_unit(unit, |u| u.complex.mAnimation as usize).unwrap_or(0);
-            // SAFETY: a live graphic object handle (host contract, unverified: census-laundering.md)
-            let hold = unsafe { crate::units::rec::with_graphic(model, |g| g.mHoldTimes[anim] as i32) }.unwrap_or(0);
+            let hold = crate::units::rec::with_graphic_fields(model, |g| g.mHoldTimes[anim] as i32).unwrap_or(0);
             let t = crate::units::uc_view::physics_random_range(0, hold) as u32;
             with_unit_mut(unit, |u| u.complex.mAnimationTime = t);
             0
@@ -536,12 +500,18 @@ pub(crate) unsafe fn upd_act_fwd(ctx: &mut EeUnitsUpdateContext, code: i32, a: i
             let exiting = with_unit(unit, |u| u.complex.mExitingUnitID as u32).unwrap_or(0);
             find_passenger(unit, exiting)
         }
-        // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-        EE_UNITS_UPD_X_NEXT_WAYPOINT_POINT => next_waypoint_point(unit, unsafe { mut_at::<[f32; 3]>(a as usize) }),
-        // `unit->SetHeight(class->GetHeightAt(unit, *a))`
+        EE_UNITS_UPD_X_NEXT_WAYPOINT_POINT => {
+            let mut pt = [0.0f32; 3];
+            let r = next_waypoint_point(unit, &mut pt);
+            ctx.waypoint_point = (r == 0).then_some(pt);
+            r
+        }
+        // `unit->SetHeight(class->GetHeightAt(unit, q))`
         EE_UNITS_UPD_X_SET_HEIGHT_AT => {
-            // SAFETY: a live record (host contract, unverified: census-laundering.md)
-            let q = *unsafe { ref_at::<[f32; 3]>(a as usize) };
+            let q = ctx.waypoint_point.take().unwrap_or_else(|| {
+                let xy = a as u64;
+                [f32::from_bits(xy as u32), f32::from_bits((xy >> 32) as u32), f32::from_bits(b as u32)]
+            });
             let h = crate::units::ucn_noted::ee_units_ucn_height_at(class, unit, q[0], q[1], q[2]);
             with_unit_mut(unit, |u| {
                 if u.complex.mHeight != h {
@@ -661,10 +631,9 @@ pub(crate) unsafe fn upd_act_fwd(ctx: &mut EeUnitsUpdateContext, code: i32, a: i
             crate::units::goal_obj::ee_units_goal_call(op, ptr_const(a as u64), b as u64, 0, null_mut());
             0
         }
-        // `ee_units_uck_sound(class, unit, sound a, &b[0], &b[1], &b[2])`
+        // `ee_units_uck_sound(class, unit, sound a, &sound_params[0..3])`
         EE_UNITS_UPD_X_SOUND_PARAMETERS => {
-            // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-            let [f0, f1, f2] = unsafe { mut_at::<[f32; 3]>(b as usize) };
+            let [f0, f1, f2] = &mut ctx.sound_params;
             crate::units::uck_dispatch::game::ee_units_uck_sound(p(class), p(unit), p(a as u64), f0, f1, f2);
             0
         }

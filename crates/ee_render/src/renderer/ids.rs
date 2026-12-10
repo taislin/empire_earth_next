@@ -13,6 +13,17 @@ impl<T> Id<T> {
     pub fn index(self) -> u32 {
         self.index
     }
+
+    /// The id as an integer for a record that keeps it as one (never 0: 0 is no id). [`Id::from_raw`] decodes it.
+    pub fn to_raw(self) -> u64 {
+        ((u64::from(self.generation) << 32) | u64::from(self.index)).wrapping_add(1)
+    }
+
+    /// The id [`Id::to_raw`] gave (None for 0). A stale id finds nothing in its table.
+    pub fn from_raw(raw: u64) -> Option<Id<T>> {
+        let raw = raw.checked_sub(1)?;
+        Some(Id { index: raw as u32, generation: (raw >> 32) as u32, kind: PhantomData })
+    }
 }
 
 impl<T> Clone for Id<T> {

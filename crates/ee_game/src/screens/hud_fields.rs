@@ -153,7 +153,8 @@ pub struct EeScreensSelectUnitsObjects {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeScreensCommandUnitsObjects {
     pub mListener: *mut c_void,
-    pub mModel: *mut c_void,
+    /// the arrow's model, built in Rust: its id (`BuiltModelId::to_raw`; 0 none, as the zeroed record has it)
+    pub mModel: u64,
     pub mTexture: *mut c_void,
     /// The editor's rotation action (`EESEARust*`; NULL in the game), dereferenced by the kind's destructor.
     pub mRotateAction: *mut c_void,

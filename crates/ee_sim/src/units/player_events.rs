@@ -483,34 +483,33 @@ pub fn save<F: FnMut(i32, &mut EeUnitsPlayerSaveIo) -> i32>(list: &EeUnitsPlayer
 
 // ---- the C ABI
 crate::units::player_objects::define_player_handle! {
-    /// `Send`-safe opaque handle to [`EeUnitsPlayerEvents`].
-    PlayerEventsHandle => EeUnitsPlayerEvents;
     /// `Send`-safe opaque handle to [`EeCxxSoundInstance`].
     EventSoundInstHandle => EeCxxSoundInstance;
 }
 
-/// `EEPPlayerEventList`'s members: the events, the alert playing and the one just played (referenced), and the five
-/// alert sounds (loaded with the list).
-#[repr(C)]
+/// `EEPPlayerEventList`'s members: the owned events queue, the alert playing and the one just played (referenced),
+/// and the five alert sounds (loaded with the list).
 #[allow(non_snake_case)]
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Default)]
 pub struct EeUnitsPlayerEventList {
-    pub mList: PlayerEventsHandle,
+    pub events: Option<Box<EeUnitsPlayerEvents>>,
     pub mSound: EventSoundInstHandle,
     pub mPlayed: EventSoundInstHandle,
     pub mSounds: [SoundObjectHandle; EE_UNITS_EVENTS_SOUNDS as usize],
+    /// Set on the World's placeholder while the list itself is out of the World ([`with_list_out`]): the adds made
+    /// meanwhile, made on the list once it is back (in order).
+    pub deferred: Option<Vec<DeferredAdd>>,
 }
 
-impl Default for EeUnitsPlayerEventList {
-    /// nulls (the test fakes' state; the constructor makes the list)
-    fn default() -> Self {
-        EeUnitsPlayerEventList {
-            mList: PlayerEventsHandle::NONE,
-            mSound: EventSoundInstHandle::NONE,
-            mPlayed: EventSoundInstHandle::NONE,
-            mSounds: [SoundObjectHandle::NONE; EE_UNITS_EVENTS_SOUNDS as usize],
-        }
-    }
+/// An add made while the player's list was out of the World ([`EeUnitsPlayerEventList::deferred`]).
+#[derive(Debug, Clone, Copy)]
+pub struct DeferredAdd {
+    tile: (i32, i32),
+    from: (i32, i32),
+    kind: i32,
+    player: u64,
+    text: i32,
+    force: bool,
 }
 
 /// The host callback: `(list, player, op, event) -> the answer`.
@@ -607,12 +606,13 @@ fn shared_sight(player: u64) -> bool {
 /// `EEPPlayerEventList`'s constructor: a new, empty list of events, no alert playing, the alert sounds got and
 /// loaded.
 pub fn ee_units_events_init(list: &mut EeUnitsPlayerEventList, f: EeUnitsEventsFn) {
-    *EVENTS_HOST.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+    let _ = EVENTS_HOST.set(f);
     *list = EeUnitsPlayerEventList {
-        mList: PlayerEventsHandle::from_ptr(Box::into_raw(Box::default())),
+        events: Some(Box::default()),
         mSound: EventSoundInstHandle::NONE,
         mPlayed: EventSoundInstHandle::NONE,
         mSounds: [SoundObjectHandle::NONE; EE_UNITS_EVENTS_SOUNDS as usize],
+        deferred: None,
     };
     let mut call = |op: i32, e: &EeUnitsPlayerEvent| {
         list_call_inner(0, op, e).unwrap_or_else(|| list_op(list, op, e).unwrap_or_else(|| f(list, 0, op, e)))
@@ -622,11 +622,7 @@ pub fn ee_units_events_init(list: &mut EeUnitsPlayerEventList, f: EeUnitsEventsF
 
 /// `EEPPlayerEventList`'s destructor: the events freed, then the alert sounds unloaded and the one playing released.
 pub fn ee_units_events_destroy(list: &mut EeUnitsPlayerEventList, f: EeUnitsEventsFn) {
-    let events = std::mem::replace(&mut list.mList, PlayerEventsHandle::NONE);
-    if !events.is_null() {
-        // SAFETY: `mList` was created by `Box::into_raw` in `ee_units_events_init` and replaced with NONE above.
-        unsafe { drop(Box::from_raw(events.as_ptr())) };
-    }
+    list.events = None;
     let mut call = |op: i32, e: &EeUnitsPlayerEvent| {
         list_call_inner(0, op, e).unwrap_or_else(|| list_op(list, op, e).unwrap_or_else(|| f(list, 0, op, e)))
     };
@@ -642,15 +638,6 @@ pub const EE_UNITS_EVENTS_TICK: u32 = 4;
 
 /// `AddPlayerEvent` (see [`EeUnitsPlayerEvents::add`]) with the host on `list` and `player`.
 #[allow(clippy::too_many_arguments)]
-fn with_events_ptr<R>(ptr: *mut EeUnitsPlayerEvents, f: impl FnOnce(&mut EeUnitsPlayerEvents) -> R) -> Option<R> {
-    if ptr.is_null() {
-        return None;
-    }
-    // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-    Some(f(unsafe { crate::world::unit_arrays::mut_at(ptr as usize) }))
-}
-
-#[allow(clippy::too_many_arguments)]
 pub fn ee_units_events_add(
     list: &mut EeUnitsPlayerEventList,
     player: u64,
@@ -663,26 +650,72 @@ pub fn ee_units_events_add(
     text: i32,
     force: bool,
 ) {
-    with_events_ptr(list.mList.as_ptr(), |events| {
-        events.add(&mut FnHost { list, player, f }, (tile_x, tile_y), (from_x, from_y), kind, text, force);
-    });
+    let Some(mut events) = list.events.take() else {
+        return;
+    };
+    events.add(&mut FnHost { list, player, f }, (tile_x, tile_y), (from_x, from_y), kind, text, force);
+    list.events = Some(events);
 }
 
 /// The lists' host (`EEPPlayerEventList::Host`), kept by [`ee_units_events_init`]: the player's own calls on
 /// its list ([`player_call`]) need no C++ statement (player/tech round 10).
-static EVENTS_HOST: std::sync::Mutex<Option<EeUnitsEventsFn>> = std::sync::Mutex::new(None);
+static EVENTS_HOST: std::sync::OnceLock<EeUnitsEventsFn> = std::sync::OnceLock::new();
 
 fn events_host() -> Option<EeUnitsEventsFn> {
-    *EVENTS_HOST.lock().unwrap_or_else(|e| e.into_inner())
+    EVENTS_HOST.get().copied()
+}
+
+/// Runs `body` on player `p`'s event list taken out of the World: the body runs host calls that take the World
+/// themselves, so the list cannot stay borrowed from it. The World keeps a placeholder meanwhile; an add on `p` made
+/// during the body (a host call's) is queued on it and made once the list is back, so none is lost. None for no
+/// such player, or when `p`'s list is already out (a nested list operation, which the original never made).
+fn with_list_out<R>(p: u64, body: impl FnOnce(&mut EeUnitsPlayerEventList) -> R) -> Option<R> {
+    let mut list = crate::units::player::with_player_mut(p, |pl| {
+        if pl.events.deferred.is_some() {
+            return None;
+        }
+        let list = std::mem::take(&mut pl.events);
+        pl.events.deferred = Some(Vec::new());
+        Some(list)
+    })??;
+    let r = body(&mut list);
+    let deferred = crate::units::player::with_player_mut(p, |pl| {
+        let deferred = pl.events.deferred.take();
+        pl.events = list;
+        deferred
+    })
+    .flatten()
+    .unwrap_or_default();
+    for add in deferred {
+        add_event(p, add);
+    }
+    Some(r)
+}
+
+/// An add on player `p`'s list: made now, or queued when the list is out of the World ([`with_list_out`]).
+fn add_event(p: u64, add: DeferredAdd) -> Option<()> {
+    let f = events_host()?;
+    let queued = crate::units::player::with_player_mut(p, |pl| match pl.events.deferred.as_mut() {
+        Some(queue) => {
+            queue.push(add);
+            true
+        }
+        None => false,
+    })?;
+    if queued {
+        return Some(());
+    }
+    let DeferredAdd { tile, from, kind, player, text, force } = add;
+    with_list_out(p, |list| ee_units_events_add(list, player, f, tile.0, tile.1, from.0, from.1, kind, text, force))
 }
 
 /// `mEvents.Clear(player)` .. `mEvents.TickEvents(elapsed)` of player `p`'s
 /// list (the player's `mEvents`) with `player` the host's player (0: NULL); None before a list was made.
 pub fn player_call(p: u64, player: u64, what: u32, elapsed: f32) -> Option<()> {
     let f = events_host()?;
-    crate::units::player::with_player_mut(p, |pl| {
-        with_events_ptr(pl.events.mList.as_ptr(), |events| {
-            let mut h = FnHost { list: &mut pl.events, player, f };
+    with_list_out(p, |list| {
+        if let Some(mut events) = list.events.take() {
+            let mut h = FnHost { list: &mut *list, player, f };
             match what {
                 EE_UNITS_EVENTS_CLEAR => events.clear(&mut h),
                 EE_UNITS_EVENTS_SHOW_ALL => events.show(&mut h, true),
@@ -690,26 +723,21 @@ pub fn player_call(p: u64, player: u64, what: u32, elapsed: f32) -> Option<()> {
                 EE_UNITS_EVENTS_REPAIR => events.repair(&mut h),
                 _ => events.tick(&mut h, elapsed),
             }
-        });
+            list.events = Some(events);
+        }
     })
 }
 
 /// `p->mEvents.AddEvent(tile, kind, player, text, force)` (`AddPlayerEvent` from no location) on player `p`'s list;
 /// None before a list was made (game core round 26: was Empire Earth.cpp's PlAddEvent).
 pub fn player_add(p: u64, tile: (i32, i32), kind: i32, player: u64, text: i32, force: bool) -> Option<()> {
-    let f = events_host()?;
-    crate::units::player::with_player_mut(p, |pl| {
-        ee_units_events_add(&mut pl.events, player, f, tile.0, tile.1, -10000, -10000, kind, text, force);
-    })
+    add_event(p, DeferredAdd { tile, from: (-10000, -10000), kind, player, text, force })
 }
 
 /// `ee_gamecpp_player_add_event(&p->mEvents, p, tile, from, kind, text, false)` on player `p`'s own list (the unit
 /// hosts' events: sim round 1); None before a list was made.
 pub fn player_add_from(p: u64, tile: (i32, i32), from: (i32, i32), kind: i32, text: i32) -> Option<()> {
-    let f = events_host()?;
-    crate::units::player::with_player_mut(p, |pl| {
-        ee_units_events_add(&mut pl.events, p, f, tile.0, tile.1, from.0, from.1, kind, text, false);
-    })
+    add_event(p, DeferredAdd { tile, from, kind, player: p, text, force: false })
 }
 
 /// `GetNextEvent`'s source tile, or `None` without an event.
@@ -718,18 +746,14 @@ pub fn ee_units_events_next(events: &mut EeUnitsPlayerEvents) -> Option<(i32, i3
 }
 
 /// `Load` (`save` false) or `Save` (true) of the list through the save's primitives `f` on `ctx`.
-///
-/// # Safety
-/// `f` handles the primitives with `ctx`.
 pub fn ee_units_events_file(
-    list: &EeUnitsPlayerEventList,
+    list: &mut EeUnitsPlayerEventList,
     ctx: *mut c_void,
     f: EeUnitsPlayerSaveFn,
     save_it: bool,
 ) -> i32 {
     let prim = move |op, io: &mut EeUnitsPlayerSaveIo| f(crate::units::player_save::SaveCtx::from_ptr(ctx), op, 0, io);
-    with_events_ptr(list.mList.as_ptr(), |events| if save_it { save(events, prim) } else { load(events, prim) })
-        .unwrap_or(0)
+    list.events.as_deref_mut().map_or(0, |events| if save_it { save(events, prim) } else { load(events, prim) })
 }
 
 /// TEST ONLY: the capture's digest of the list ([`EeUnitsPlayerEvents::digest`]).

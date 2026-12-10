@@ -9,16 +9,15 @@
 
 #![allow(non_snake_case)]
 
-use super::atc::EeUnitsAtc;
 use super::group_obj::EeUnitsPlayerGroups;
 use super::player_lists::EeUnitsPlayerLists;
-use crate::tech::nodes::EeCxxTechTree;
 use crate::units::obj_fields::EeCxxPlayer;
+use crate::wide_text::WideText;
 use crate::world::unit_fields::{
     EeCxxComputerPlayer, EeCxxGroup, EeCxxRtsUnit, EeCxxSelectedGroup, EeCxxUnit, EeCxxUnitClassUpgrade, EeCxxUnitSet,
 };
 use ee_base::math::types::GeColor;
-use ee_base::ustring::{EeUString, EeUStringObj, EeUWideString, EeUWideStringObj};
+use ee_base::ustring::{EeUString, EeUStringObj};
 
 /// The saved (hot-key) groups: one per digit key and the extra ones (`mGroups`)
 pub const EE_UNITS_PLAYER_HOT_KEY_GROUPS: usize = 20;
@@ -42,20 +41,14 @@ define_player_handle! {
     HumanPlayerHandle => EeCxxPlayer;
     /// Opaque handle to a `EESelectedGroup`.
     SelectedGroupHandle => EeCxxSelectedGroup;
-    /// Opaque handle to a `EEUnitSet`.
+    /// A unit set's id (`app::unit_sets::set_handle`: its table index + 1; not an address).
     UnitSetHandle => EeCxxUnitSet;
-    /// Opaque handle to an `EeUnitsAtc`.
-    AtcHandle => EeUnitsAtc;
-    /// Opaque handle to a `EETechTree`.
-    TechTreeHandle => EeCxxTechTree;
     /// Opaque handle to an `RTSUnit` (`mViewedUnit`, `mSelectedViewedUnit`).
     RtsUnitHandle => EeCxxRtsUnit;
     /// Opaque handle to the player's `mUnitClassUpgrades` array.
     UnitClassUpgradesHandle => *mut EeCxxUnitClassUpgrade;
     /// `Send`-safe transparent handle to a `UString` record (same layout as [`EeUStringObj`]).
     UStringHandle => EeUString;
-    /// `Send`-safe transparent handle to a `UWideString` record (same layout as [`EeUWideStringObj`]).
-    UWideStringHandle => EeUWideString;
 }
 
 impl UStringHandle {
@@ -102,98 +95,6 @@ impl UStringHandle {
     }
 }
 
-impl UWideStringHandle {
-    /// Null (unallocated) handle.
-    #[inline]
-    pub const fn null() -> Self {
-        Self::NONE
-    }
-
-    /// Allocates a new empty `UWideString` record.
-    #[inline]
-    pub fn new() -> Self {
-        Self::from_ptr(EeUWideStringObj::new().rec)
-    }
-
-    /// Allocates a new `UWideString` record initialized with `bytes`.
-    #[inline]
-    pub fn from_bytes(bytes: &[u8]) -> Self {
-        Self::from_ptr(EeUWideStringObj::from_bytes(bytes).rec)
-    }
-
-    /// Builds a temporary [`EeUWideStringObj`] view (same pointer, no ownership change).
-    #[inline]
-    pub fn as_obj(self) -> EeUWideStringObj {
-        EeUWideStringObj { rec: self.as_ptr() }
-    }
-
-    /// `GetLength()`.
-    #[inline]
-    pub fn length(self) -> u32 {
-        self.as_obj().length()
-    }
-
-    /// Copies the text bytes up to the NUL terminator (empty for a NULL handle).
-    #[inline]
-    pub fn bytes_vec(self) -> Vec<u8> {
-        self.as_obj().bytes().to_vec()
-    }
-
-    /// `GetString()` pointer (C string, NULL for an unallocated handle).
-    #[inline]
-    pub fn string(self) -> *const core::ffi::c_char {
-        self.as_obj().string()
-    }
-
-    /// Runs `f` with a shared reference to the underlying record, if non-null.
-    #[inline]
-    pub fn with_record<R>(self, f: impl FnOnce(&EeUWideString) -> R) -> Option<R> {
-        self.as_obj().as_record().map(f)
-    }
-
-    /// Runs `f` with a mutable reference to the underlying record, if non-null.
-    #[inline]
-    pub fn with_record_mut<R>(&mut self, f: impl FnOnce(&mut EeUWideString) -> R) -> Option<R> {
-        self.as_obj().as_record_mut().map(f)
-    }
-
-    /// Deep-copies the underlying `UWideString` record.
-    #[inline]
-    pub fn clone_handle(&self) -> Self {
-        Self::from_ptr(self.as_obj().clone_handle().rec)
-    }
-
-    /// Clears the underlying `UWideString` contents without freeing the record.
-    #[inline]
-    pub fn clear(&mut self) {
-        self.as_obj().clear();
-    }
-
-    /// `operator=(const UWideString&)`.
-    #[inline]
-    pub fn assign(&mut self, src: &Self) {
-        self.as_obj().assign(&src.as_obj());
-    }
-
-    /// Assigns from an [`EeUWideStringObj`] handle.
-    #[inline]
-    pub fn assign_obj(&mut self, src: &EeUWideStringObj) {
-        self.as_obj().assign(src);
-    }
-
-    /// Assigns a Rust `&str` if the handle is non-null.
-    #[inline]
-    pub fn assign_str(&mut self, source: &str) {
-        self.as_obj().assign_str(source);
-    }
-
-    /// Assigns a byte slice if the handle is non-null.
-    #[inline]
-    pub fn assign_bytes(&mut self, source: &[u8]) {
-        self.as_obj().assign_bytes(source);
-    }
-}
-
 /// `EEPlayer`'s plain handle members.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EeUnitsPlayerObjects {
@@ -216,9 +117,9 @@ pub struct EeUnitsPlayerObjects {
     /// the unit types its healing heals (`ComputeLoadDistance`)
     pub mHealedUnitSet: UnitSetHandle,
     /// the air traffic controls (atc.rs)
-    pub mAirTraffic: [AtcHandle; EE_UNITS_PLAYER_AIR_TRAFFIC],
+    pub mAirTraffic: [Option<crate::ids::AtcId>; EE_UNITS_PLAYER_AIR_TRAFFIC],
     /// its tech tree
-    pub mTechnologies: TechTreeHandle,
+    pub mTechnologies: Option<crate::ids::TechTreeId>,
     /// the unit the interface views, and the selected one (referenced)
     pub mViewedUnit: RtsUnitHandle,
     pub mSelectedViewedUnit: RtsUnitHandle,
@@ -247,8 +148,8 @@ impl Default for EeUnitsPlayerObjects {
             mActiveGroup: SelectedGroupHandle::NONE,
             mSelectedGroup: SelectedGroupHandle::NONE,
             mHealedUnitSet: UnitSetHandle::NONE,
-            mAirTraffic: [AtcHandle::NONE; EE_UNITS_PLAYER_AIR_TRAFFIC],
-            mTechnologies: TechTreeHandle::NONE,
+            mAirTraffic: [None; EE_UNITS_PLAYER_AIR_TRAFFIC],
+            mTechnologies: None,
             mViewedUnit: RtsUnitHandle::NONE,
             mSelectedViewedUnit: RtsUnitHandle::NONE,
             mColor: WHITE,
@@ -263,20 +164,20 @@ impl Default for EeUnitsPlayerObjects {
 #[derive(Debug)]
 pub struct EeUnitsPlayerNames {
     /// the player's name (saved; the chat log compares senders with it)
-    pub mName: UWideStringHandle,
+    pub mName: WideText,
     /// the civilization file it plays (saved)
     pub mCivilizationFile: UStringHandle,
     /// a human player's own name ("" as made; was EEHumanPlayer's member: the network's player name)
-    pub mHumanName: UWideStringHandle,
+    pub mHumanName: WideText,
 }
 
 impl Default for EeUnitsPlayerNames {
     /// null handles (no text: the test fakes' state; the constructors make the records)
     fn default() -> Self {
         EeUnitsPlayerNames {
-            mName: UWideStringHandle::null(),
+            mName: WideText::null(),
             mCivilizationFile: UStringHandle::null(),
-            mHumanName: UWideStringHandle::null(),
+            mHumanName: WideText::null(),
         }
     }
 }
@@ -307,6 +208,11 @@ pub fn civilization_of(p: u64) -> *mut crate::units::player_civ::EeGameCivFields
 /// Player `p`'s statistics (`&mSavedGroups`, an `EEPlayerStatistics*`: its record is the class).
 pub fn statistics_of(p: u64) -> *mut crate::units::player_stats::EeUnitsPlayerStatistics {
     (p as usize).wrapping_add(std::mem::offset_of!(EePlayerHead, statistics)) as *mut _
+}
+
+/// Player `p`'s name (`GetName()`; empty for 0 or a player the world does not hold).
+pub fn player_name(p: u64) -> Vec<u8> {
+    crate::units::player::with_player(p, |pl| pl.names.mName.bytes_vec()).unwrap_or_default()
 }
 
 /// Player `p`'s strings in place.

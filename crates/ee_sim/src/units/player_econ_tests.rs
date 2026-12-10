@@ -72,10 +72,13 @@ impl EconHost for Econ {
 }
 
 fn with_player(f: impl FnOnce(&mut Player<Host>)) {
-    let mut saved = EeUnitsPlayerSaved { mResourceCaps: [0, 0, 100, 100, 100, 100, 100], ..Default::default() };
-    let mut fields = EeUnitsPlayerFields::default();
+    let saved = std::rc::Rc::new(std::cell::RefCell::new(EeUnitsPlayerSaved {
+        mResourceCaps: [0, 0, 100, 100, 100, 100, 100],
+        ..Default::default()
+    }));
+    let fields = std::rc::Rc::new(std::cell::RefCell::new(EeUnitsPlayerFields::default()));
     let mut h = Host::default();
-    let mut p = Player { h: &mut h, saved: &mut saved, fields: &mut fields, stats: std::ptr::null() };
+    let mut p = Player { h: &mut h, backing: crate::units::player::PlayerBacking::Test { saved, fields, stats: None } };
     f(&mut p);
 }
 

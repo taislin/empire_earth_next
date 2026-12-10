@@ -12,7 +12,6 @@ struct Mock {
     fail_after: Option<usize>,
     made: Vec<SavedTown>,
     log: Vec<String>,
-    area_buf: Vec<u8>,
     unreadable_id: Option<i32>,
 }
 
@@ -40,16 +39,14 @@ impl TownHost for Mock {
                 OK
             }
             EE_UNITS_TOWN_WRITE_BYTES => {
-                // SAFETY: the area buffer the walk got from EE_UNITS_TOWN_AREA
-                self.bytes.push(unsafe { std::slice::from_raw_parts(io.bytes, io.len) }.to_vec());
+                self.bytes.push(io.bytes.clone());
                 OK
             }
             EE_UNITS_TOWN_READ_BYTES => {
                 let run = self.bytes.get(self.at_bytes).cloned().unwrap_or_default();
                 self.at_bytes += 1;
-                let n = run.len().min(io.len);
-                // SAFETY: the walk's buffer of io.len bytes
-                unsafe { std::ptr::copy_nonoverlapping(run.as_ptr(), io.bytes, n) };
+                let n = run.len().min(io.bytes.len());
+                io.bytes[..n].copy_from_slice(&run[..n]);
                 io.prim.i = n as i64;
                 OK
             }
@@ -80,17 +77,14 @@ impl TownHost for Mock {
                 0
             }
             EE_UNITS_TOWN_AREA => {
-                self.area_buf = self.towns[p][t].as_ref().unwrap().area.clone();
-                io.bytes = self.area_buf.as_mut_ptr();
-                io.len = self.area_buf.len();
+                io.bytes = self.towns[p][t].as_ref().unwrap().area.clone();
                 0
             }
             EE_UNITS_TOWN_MAKE => {
                 if Some(io.id) == self.unreadable_id {
                     return 0;
                 }
-                // SAFETY: the walk's area
-                let area = unsafe { std::slice::from_raw_parts(io.bytes, io.len) }.to_vec();
+                let area = io.bytes.clone();
                 self.made.push(SavedTown {
                     id: io.id,
                     counters: io.counters,

@@ -12,15 +12,15 @@ struct Mock {
 impl UpdSplitHost for Mock {
     fn act(&mut self, code: i32, a: i64, b: i64) -> i64 {
         self.log.push((code, a, b));
-        if code == EE_UNITS_UPD_X_LOCATION_MATRIX {
-            // SAFETY: the body's 16 floats: the identity
-            let m = unsafe { &mut *(a as usize as *mut [f32; 16]) };
-            *m = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
-        }
         if code == EE_UNITS_UPD_X_NEXT_PART_OF {
             return self.parts.get(&a).copied().unwrap_or(0);
         }
         self.answers.get(&code).copied().unwrap_or(0)
+    }
+
+    fn location_matrix(&mut self) -> [f32; 16] {
+        self.log.push((EE_UNITS_UPD_X_LOCATION_MATRIX, 0, 0));
+        [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
     }
 }
 

@@ -169,9 +169,8 @@ pub(crate) enum Rec {
     CommandUnits = 12,
     UserInterface = 13,
     ButtonObject = 14,
-    DialogMessage = 15,
     SelectedGroup = 16,
-    Ghost = 17,
+    // 17: a ghost unit's record (ghosts are the world's, read by id since the simids lane)
     // 18: the scenario intro's manager (Rust-made since LLE/UI round 13: form_managers.rs)
     /// `EEUIShellControl`'s slots, from its `UIControl*`
     ShellSlots = 19,
@@ -179,8 +178,7 @@ pub(crate) enum Rec {
     SelectUnits = 20,
     /// `EEUnitClass::mName`
     ClassName = 21,
-    /// `EEUnitClassUpgrade::mName`
-    UpgradeName = 22,
+    // 22: an upgrade's name (the upgrade's own text, read by id since the simids lane)
     /// `EEUIFMainGame::mStrings`
     MainFormStrings = 23,
 }
@@ -968,7 +966,6 @@ pub(crate) fn ui_mute_in_background() -> bool {
 // ---- the button objects', the dialog messages', the selected groups' and the ghosts' records (`EE_REC` rows)
 
 use ee_data::tables::EeDataButtonFields as ButtonF;
-use ee_sim::scenario::fields::EeScenarioMessageFields as MsgF;
 use ee_sim::units::obj_fields::EeUnitsGhostFields as GhostF;
 
 pub(crate) fn mg_object_position(object: usize) -> i64 {
@@ -983,11 +980,15 @@ fn call_message(rec: usize) -> usize {
     with_call(rec, |c| c.mMessage as usize)
 }
 pub(crate) fn mf_info_unit_type(rec: usize) -> u32 {
-    with_rec!(call_message(rec), DialogMessage, MsgF, |r| r.mUnitType as u32)
+    ee_sim::ids::ScenarioMessageId::from_raw(call_message(rec) as u64)
+        .and_then(|id| ee_sim::scenario::store::with_message(id, |m| m.mFields.mUnitType as u32))
+        .unwrap_or(0)
 }
 /// `(int64_t)mDuration` (an `unsigned long`).
 pub(crate) fn mf_info_duration(rec: usize) -> i64 {
-    with_rec!(call_message(rec), DialogMessage, MsgF, |r| r.mDuration as i64)
+    ee_sim::ids::ScenarioMessageId::from_raw(call_message(rec) as u64)
+        .and_then(|id| ee_sim::scenario::store::with_message(id, |m| m.mFields.mDuration as i64))
+        .unwrap_or(0)
 }
 
 use crate::screens::hud_direct::EeScreensCursorRead as CursorRead;
@@ -1009,12 +1010,13 @@ pub(crate) fn cur_t_disabled(ctx: usize) -> bool {
     with_complex(target, false, |c| c.complex_fields().mIsDisabled)
 }
 
-/// `gWorld.GetGhostUnit(ghost)`'s record over `f` (`default` past the end: the C++ would have crashed).
-fn with_ghost<R>(ghost: u32, default: R, f: impl FnOnce(&mut GhostF) -> R) -> R {
-    match ee_sim::app::ghosts::at(ghost as usize) {
-        0 => default,
-        g => with_rec!(g, Ghost, GhostF, |r| f(r)),
-    }
+/// `gWorld.GetGhostUnit(ghost)`'s record read by `f` (`default` past the end: the C++ would have crashed).
+fn with_ghost<R>(ghost: u32, default: R, f: impl FnOnce(&GhostF) -> R) -> R {
+    let Some(g) = ee_sim::app::ghosts::at(ghost as usize).and_then(|g| crate::gamecpp::records::ghost(g.to_raw()))
+    else {
+        return default;
+    };
+    f(&g.fields)
 }
 pub(crate) fn ghost_can_place(ghost: u32) -> bool {
     with_ghost(ghost, false, |g| g.mCanPlace)
@@ -1026,7 +1028,8 @@ pub(crate) fn ghost_tile_y(ghost: u32) -> i64 {
     with_ghost(ghost, 0, |g| g.mTileY as i64)
 }
 pub(crate) fn ghost_type(ghost: u32) -> u32 {
-    let class = with_ghost(ghost, 0, |g| g.mUnitClass as usize);
+    let cid = with_ghost(ghost, None, |g| g.mUnitClass);
+    let class = crate::gamecpp::records::class_handle(cid);
     let t = token();
     // SAFETY: the ghost's class, a live unit class or NULL
     { ClassView::of(&t, class as u64) }.map_or(0, |c| c.unit_type() as u32)

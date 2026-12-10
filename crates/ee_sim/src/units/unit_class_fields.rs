@@ -148,237 +148,332 @@ fn trunc(f: f32) -> i32 {
     f as i32
 }
 
+/// Safe byte-backed reader for [`EEUnitClassRecord`] fields using `offset_of!`.
+#[derive(Clone, Copy)]
+struct ByteRecord<'a>(&'a [u8; ee_data::tables::EE_DATA_OBJECT_RECORD]);
+
+impl ByteRecord<'_> {
+    #[inline]
+    fn i32_at(self, off: usize) -> i32 {
+        i32::from_ne_bytes(self.0[off..off + 4].try_into().unwrap())
+    }
+    #[inline]
+    fn f32_at(self, off: usize) -> f32 {
+        f32::from_ne_bytes(self.0[off..off + 4].try_into().unwrap())
+    }
+    #[inline]
+    fn u8_at(self, off: usize) -> u8 {
+        self.0[off]
+    }
+    #[inline]
+    fn b4_at(self, off: usize) -> [u8; 4] {
+        self.0[off..off + 4].try_into().unwrap()
+    }
+}
+
+macro_rules! fill_fields_body {
+    ($i32:ident, $f32:ident, $u8:ident, $b4:ident, $input:ident) => {{
+        let mut f = EeUnitsUnitClassFields {
+            mIsComplex: $input.is_complex,
+            mCategory: $i32!(category) as u32,
+            mUnitType: $i32!(unit_type) as u32,
+            mResourceType: $i32!(resource_type),
+            mFamily: $i32!(family) as u32,
+            mL208: raw_i32($b4!(unused_unit_group)),
+            mL294: raw_i32($b4!(unused_selection_value)),
+            mTechnology: $i32!(technology),
+            mMinRange: $f32!(min_range),
+            mRange: $f32!(range),
+            mLineOfSight: $f32!(line_of_sight),
+            ..EeUnitsUnitClassFields::default()
+        };
+        if f.mLineOfSight > MAX_LINE_OF_SIGHT {
+            f.mLineOfSight = MAX_LINE_OF_SIGHT;
+        }
+        f.mAreaEffect = $f32!(area_effect);
+        let scale = $f32!(scale);
+        f.mScale = if scale > 0.0001 { scale } else { 0.0 };
+        f.mAcceleration = $f32!(acceleration);
+        f.mMaxVelocity = $f32!(max_velocity);
+        f.mF138 = 0.0;
+        f.mMaxAngularVelocity = $f32!(max_angular_velocity);
+        f.mAngularAcceleration = $f32!(angular_acceleration);
+        f.mTurretMaxAngularVelocity = $f32!(turret_max_angular_velocity);
+        f.mResourceAmount = trunc($f32!(resource_amount));
+        f.mCarryAmount = trunc($f32!(carry_amount));
+        f.mWorkRate = trunc($f32!(work_rate));
+        f.mGatherTimes = [
+            trunc($f32!(wood_gather_time)),
+            trunc($f32!(stone_gather_time)),
+            trunc($f32!(gold_gather_time)),
+            trunc($f32!(iron_gather_time)),
+            trunc($f32!(hunt_gather_time)),
+            trunc($f32!(forage_gather_time)),
+            trunc($f32!(farm_gather_time)),
+        ];
+        f.mReloadTime = trunc($f32!(reload_time) * 1000.0);
+        f.mFacingOffset = $f32!(facing_offset);
+        let firing_arc = $f32!(firing_arc);
+        f.mFiringArc = if firing_arc == 0.0 { DEFAULT_FIRING_ARC } else { firing_arc };
+        f.mWeapon = $i32!(weapon);
+        let attack = $i32!(attack);
+        f.mAttack = attack;
+        f.mArmor = [
+            $i32!(shock_armor),
+            $i32!(arrow_armor),
+            $i32!(pierce_armor),
+            $i32!(gun_armor),
+            $i32!(laser_armor),
+            $i32!(missile_armor),
+        ];
+        // an int32 product (the original's `int` multiply), then widened
+        f.mFlightTime = $i32!(flight_time).wrapping_mul(1000);
+        f.mLeadership = $i32!(leadership);
+        f.mMaxObjectCarry = $i32!(max_object_carry);
+        f.mRottingTime = trunc($f32!(rotting_time) * 1000.0);
+        f.mBuildTimeScale = 1.0;
+        f.mCostScale = 1.0;
+        f.mAreaEffectScale = 1.0;
+        f.mAmmoType = $i32!(ammo_type);
+        f.mRepairRate = $i32!(repair_rate);
+        f.mHitPoints = $i32!(hit_points);
+        f.mCombatReaction = 0;
+        f.mIsPlayerPlaceable = flag($u8!(is_player_placeable));
+        f.mIsVital = flag($u8!(is_vital));
+        f.mTileSize = $i32!(tile_size);
+        f.mWaterKind = $i32!(water_kind);
+        f.mLoadRange = $f32!(load_range);
+        f.mUnloadRange = $f32!(unload_range);
+        f.mCanCrossForest = flag($u8!(can_cross_forest));
+        let t = &mut f.mTerrainTypes;
+        t[0] = flag($u8!(can_move_on_land));
+        t[TERRAIN_DEEP_WATER] = flag($u8!(can_move_on_deep_water));
+        t[2] = flag($u8!(can_move_on_rock));
+        t[3] = flag($u8!(can_move_on_terrain_type_3));
+        t[4] = flag($u8!(can_move_on_mud));
+        t[TERRAIN_SNOW] = flag($u8!(can_move_on_land));
+        t[6] = flag($u8!(can_move_on_rough_grass));
+        t[7] = flag($u8!(can_move_on_terrain_type_7));
+        t[8] = flag($u8!(can_move_on_pavement));
+        t[TERRAIN_CLIFF] = flag($u8!(can_move_on_cliffs));
+        t[TERRAIN_SHALLOW_WATER] = flag($u8!(can_move_on_shallow_water));
+        t[11] = flag($u8!(can_move_on_sand));
+        t[TERRAIN_SPACE] = flag($u8!(can_move_in_space));
+        t[14] = flag($u8!(can_cross_forest));
+        f.mIsDecoration = flag($u8!(is_decoration));
+        f.mFiresBroadside = flag($u8!(fires_broadside));
+        f.mCanFireOverWalls = flag($u8!(can_fire_over_walls));
+        f.mCanAttackGround = flag($u8!(can_attack_ground));
+        f.mIsMelee = flag($u8!(is_melee));
+        f.mCanDisband = flag($u8!(can_disband));
+        f.mIsScenarioSelectable = flag($u8!(is_scenario_selectable));
+        f.mIsEnabled = flag($u8!(is_enabled));
+        f.mFacesCamera = flag($u8!(faces_camera));
+        f.mFiresWhileMoving = flag($u8!(fires_while_moving));
+        f.mCanFly = flag($u8!(can_fly));
+        f.mB2FA = flag($u8!(unused_flag_6));
+        f.mBuildsOnElevation = flag($u8!(builds_on_elevation));
+        f.mTransportCapacity = $i32!(transport_capacity);
+        f.mWeight = $i32!(transport_size);
+        f.mPitchesWithTerrain = flag($u8!(pitches_with_terrain));
+        f.mRollsWithTerrain = flag($u8!(rolls_with_terrain));
+        f.mUpgradesAreaEffect = flag($u8!(can_upgrade_area_effect));
+        f.mUpgradesArrowArmor = flag($u8!(can_upgrade_arrow_armor));
+        f.mUpgradesGunArmor = flag($u8!(can_upgrade_gun_armor));
+        f.mUpgradesMissileArmor = flag($u8!(can_upgrade_missile_armor));
+        f.mUpgradesRange = flag($u8!(can_upgrade_range));
+        f.mUpgradesLaserArmor = flag($u8!(can_upgrade_laser_armor));
+        f.mUpgradesPierceArmor = flag($u8!(can_upgrade_pierce_armor));
+        f.mUpgradesRepair = flag($u8!(can_upgrade_repair));
+        f.mUpgradesShockArmor = flag($u8!(can_upgrade_shock_armor));
+        f.mF19C = f32::from_ne_bytes($b4!(unused_defaulted_value));
+        if f.mF19C == 0.0 {
+            f.mF19C = -20.0;
+        }
+        f.mMaxRoll = $f32!(max_roll);
+        f.mCruiseAltitude = $f32!(cruise_altitude);
+        f.mTargetSearchInterval = $i32!(target_search_interval);
+        f.mNameStringID = $i32!(name_string_id);
+        f.mHealingPoints = $i32!(healing_points);
+        f.mRegeneration = $i32!(regeneration);
+        f.mCanEnterAirTransports = flag($u8!(can_enter_air_transports));
+        f.mCanEnterLandTransports = flag($u8!(can_enter_land_transports));
+        f.mCanEnterSeaTransports = flag($u8!(can_enter_sea_transports));
+        f.mCanEnterSpaceTransports = f.mCanEnterSeaTransports;
+        f.mCanEnterFortresses = flag($u8!(can_enter_fortresses));
+        f.mSelectionSize = $f32!(selection_size);
+        f.mL170 = f32::from_ne_bytes($b4!(unused_shadow_offset));
+        f.mShadowScale = $f32!(shadow_scale);
+        f.mOuterCollisionSphere = $f32!(outer_collision_sphere);
+        f.mInnerCollisionSphere = $f32!(inner_collision_sphere);
+        f.mIsCollidable = flag($u8!(is_collidable));
+        f.mAmmunition = $i32!(ammunition);
+        f.mUsesAmmunition = flag($u8!(uses_ammunition));
+        f.mIsAffectedByGravity = flag($u8!(is_affected_by_gravity));
+        f.mShootsHigh = flag($u8!(shoots_high));
+        f.mL284 = raw_i32($b4!(unused_reference));
+        f.mL180 = raw_i32($b4!(unused_value));
+        f.mMissileDelayTime = trunc($f32!(missile_delay_time) * 1000.0);
+        f.mLaunchPitch = $f32!(launch_pitch) * DEGREES_TO_RADIANS;
+        f.mCanSetRallyPoint = flag($u8!(can_set_rally_point));
+        f.mAIKind = $i32!(ai_kind) as u32;
+        f.mCounterKind1 = $i32!(counter_kind_1) as u32;
+        f.mCounterKind2 = $i32!(counter_kind_2) as u32;
+        f.mCounterKind3 = $i32!(counter_kind_3) as u32;
+        f.mB305 = flag($u8!(unused_ground_flag));
+        f.mIsGaiaPlaceable = flag($u8!(is_gaia_placeable));
+        f.mConvertsBuildings = false;
+        f.mConvertsPriests = false;
+        f.mConversionResistance = $f32!(conversion_resistance);
+        #[allow(clippy::cast_precision_loss)]
+        let rate = $i32!(conversion_rate) as f32;
+        f.mConversionRate = rate * 0.01;
+        f.mSlopeSpeedPenalty = $f32!(slope_speed_penalty);
+        f.mBobHeight = $f32!(bob_height);
+        f.mBobPitch = $f32!(bob_pitch) * DEGREES_TO_RADIANS;
+        f.mIsCloakable = flag($u8!(is_cloakable));
+        f.mCloakRadius = $i32!(cloak_radius);
+        f.mIsExpansionUnit = flag($u8!(is_expansion_unit));
+        f.mCanEnterCarriers = flag($u8!(can_enter_carriers));
+        f.mCanEnterAirports = flag($u8!(can_enter_airports));
+        f.mCanEnterNavyYards = f.mUnitType == UNIT_TYPE_CATALINA;
+        f.mMiniMapColor = $i32!(mini_map_color);
+        f.mAirTrafficType = $i32!(air_traffic_type);
+        f.mIsDeletable = flag($u8!(is_deletable));
+        f.mWonderBonus = $i32!(wonder_bonus);
+        f.mWonderUnitSet = $i32!(wonder_unit_set);
+        f.mIsInactive = flag($u8!(is_inactive));
+        f.mIsDefenseUnit = flag($u8!(is_defense_unit));
+        f.mIsAttackUnit = flag($u8!(is_attack_unit));
+        f.mPowerRegeneration = $i32!(power_regeneration);
+        f.mPower = $i32!(power);
+        f.mHealThreshold = $f32!(heal_threshold);
+        f.mHealRange = $f32!(heal_range);
+        f.mHealDelay = $f32!(heal_delay);
+        f.mMinConversionTime = $i32!(min_conversion_time);
+        f.mSkipsLineOfFireCheck = false;
+        f.mHasSpecialAttack = flag($u8!(has_special_attack));
+        let ty = f.mUnitType;
+        f.mIsTower = ty == UNIT_TYPE_GUARD_TOWER_PALEO
+            || (ty > UNIT_TYPE_AMB_STARFISH3
+                && (ty <= UNIT_TYPE_GUARD_TOWER_DIGITAL
+                    || ty == UNIT_TYPE_GUARD_TOWER_SPACE
+                    || ty == UNIT_TYPE_SPACE_TURRET
+                    || ty == UNIT_TYPE_GUARD_TOWER_PALISADES
+                    || ty == UNIT_TYPE_GUARD_TOWER_BAMBOO));
+        f.mDomains = domains(f.mCategory, ty, f.mIsTower);
+        if ty == UNIT_TYPE_RES_SHARK || ty == UNIT_TYPE_RES_DOLPHIN {
+            f.mIsCollidable = false;
+        }
+        f.mAnimalID = if $input.has_animal { $input.animal_id } else { 1000 };
+        f.mInfluence = $i32!(influence);
+        if f.mInfluence == 0 && attack > 0 {
+            f.mInfluence = 1;
+        }
+        f.mCanGarrison = flag($u8!(can_garrison));
+        f.mGarrisonCapacity = $i32!(garrison_capacity);
+        f.mInitialGarrisonCount = $i32!(initial_garrison_count);
+        f.mGarrisonTechnology = $i32!(garrison_technology);
+        f.mGarrisonBonus = $f32!(garrison_bonus);
+        f.mEpoch = if $input.has_tech_node { $input.tech_epoch } else { $i32!(epoch) };
+        f.mHasCalamityPowers = $input.has_calamity_powers;
+        let cat = f.mCategory;
+        f.mIsProjectile =
+            cat == CATEGORY_PROJECTILE || cat == CATEGORY_BOMB || cat == CATEGORY_MISSILE || cat == CATEGORY_TORPEDO;
+        f.mAreaEffectTemplates = [
+            $i32!(area_effect_template_0),
+            $i32!(area_effect_template_1),
+            $i32!(area_effect_template_2),
+            $i32!(area_effect_template_3),
+        ];
+        f.mOverlapUnitSet = $i32!(overlap_unit_set);
+        f.mKindFlags = kind_flags(&f);
+        f.mFriendlyDamageFactor = $f32!(friendly_damage_factor);
+        f.mB2D1 = true;
+        f.mBlocksTile = flag($u8!(blocks_tile));
+        f.mCommands = [
+            $i32!(command_0) as u32,
+            $i32!(command_1) as u32,
+            $i32!(command_2) as u32,
+            $i32!(command_3) as u32,
+            $i32!(command_4) as u32,
+            $i32!(command_5) as u32,
+            $i32!(command_6) as u32,
+            $i32!(command_7) as u32,
+            $i32!(command_8) as u32,
+        ];
+        // the first eight commands only, as the original's loops
+        f.mCanChangeBehavior = f.mCommands[..8].contains(&COMMAND_BEHAVIOR);
+        f.mCanPatrol = f.mCommands[..8].contains(&COMMAND_PATROL)
+            && crate::units::script::find_action($input.ai_script, ACTION_GET_NEXT_PATROL_POINT) != 0;
+        f.mIsObstacle = flag($u8!(is_obstacle));
+        f.mIsTree = f.mResourceType == RESOURCE_WOOD;
+        f
+    }};
+}
+
 /// The constructor's plain stores from `row` (0x22f317), in the original's order where one store reads another.
 /// The four flags `CreateUnitClasses` sets afterwards (`mIsMedic`, `mIsFlare`, `mIsBoobyTrap`,
 /// `mIsParatrooperBomber`) start false here (the original left them unset until then).
 #[must_use]
 pub fn fill(row: &EEUnitClassRecord, input: &EeUnitsUnitClassFillIn) -> EeUnitsUnitClassFields {
-    let mut f = EeUnitsUnitClassFields {
-        mIsComplex: input.is_complex,
-        mCategory: row.category as u32,
-        mUnitType: row.unit_type as u32,
-        mResourceType: row.resource_type,
-        mFamily: row.family as u32,
-        mL208: raw_i32(row.unused_unit_group),
-        mL294: raw_i32(row.unused_selection_value),
-        mTechnology: row.technology,
-        mMinRange: row.min_range,
-        mRange: row.range,
-        mLineOfSight: row.line_of_sight,
-        ..EeUnitsUnitClassFields::default()
-    };
-    if f.mLineOfSight > MAX_LINE_OF_SIGHT {
-        f.mLineOfSight = MAX_LINE_OF_SIGHT;
+    macro_rules! r_i32 {
+        ($field:ident) => {
+            row.$field
+        };
     }
-    f.mAreaEffect = row.area_effect;
-    f.mScale = if row.scale > 0.0001 { row.scale } else { 0.0 };
-    f.mAcceleration = row.acceleration;
-    f.mMaxVelocity = row.max_velocity;
-    f.mF138 = 0.0;
-    f.mMaxAngularVelocity = row.max_angular_velocity;
-    f.mAngularAcceleration = row.angular_acceleration;
-    f.mTurretMaxAngularVelocity = row.turret_max_angular_velocity;
-    f.mResourceAmount = trunc(row.resource_amount);
-    f.mCarryAmount = trunc(row.carry_amount);
-    f.mWorkRate = trunc(row.work_rate);
-    f.mGatherTimes = [
-        trunc(row.wood_gather_time),
-        trunc(row.stone_gather_time),
-        trunc(row.gold_gather_time),
-        trunc(row.iron_gather_time),
-        trunc(row.hunt_gather_time),
-        trunc(row.forage_gather_time),
-        trunc(row.farm_gather_time),
-    ];
-    f.mReloadTime = trunc(row.reload_time * 1000.0);
-    f.mFacingOffset = row.facing_offset;
-    f.mFiringArc = if row.firing_arc == 0.0 { DEFAULT_FIRING_ARC } else { row.firing_arc };
-    f.mWeapon = row.weapon;
-    f.mAttack = row.attack;
-    f.mArmor = [row.shock_armor, row.arrow_armor, row.pierce_armor, row.gun_armor, row.laser_armor, row.missile_armor];
-    // an int32 product (the original's `int` multiply), then widened
-    f.mFlightTime = row.flight_time.wrapping_mul(1000);
-    f.mLeadership = row.leadership;
-    f.mMaxObjectCarry = row.max_object_carry;
-    f.mRottingTime = trunc(row.rotting_time * 1000.0);
-    f.mBuildTimeScale = 1.0;
-    f.mCostScale = 1.0;
-    f.mAreaEffectScale = 1.0;
-    f.mAmmoType = row.ammo_type;
-    f.mRepairRate = row.repair_rate;
-    f.mHitPoints = row.hit_points;
-    f.mCombatReaction = 0;
-    f.mIsPlayerPlaceable = flag(row.is_player_placeable);
-    f.mIsVital = flag(row.is_vital);
-    f.mTileSize = row.tile_size;
-    f.mWaterKind = row.water_kind;
-    f.mLoadRange = row.load_range;
-    f.mUnloadRange = row.unload_range;
-    f.mCanCrossForest = flag(row.can_cross_forest);
-    let t = &mut f.mTerrainTypes;
-    t[0] = flag(row.can_move_on_land);
-    t[TERRAIN_DEEP_WATER] = flag(row.can_move_on_deep_water);
-    t[2] = flag(row.can_move_on_rock);
-    t[3] = flag(row.can_move_on_terrain_type_3);
-    t[4] = flag(row.can_move_on_mud);
-    t[TERRAIN_SNOW] = flag(row.can_move_on_land);
-    t[6] = flag(row.can_move_on_rough_grass);
-    t[7] = flag(row.can_move_on_terrain_type_7);
-    t[8] = flag(row.can_move_on_pavement);
-    t[TERRAIN_CLIFF] = flag(row.can_move_on_cliffs);
-    t[TERRAIN_SHALLOW_WATER] = flag(row.can_move_on_shallow_water);
-    t[11] = flag(row.can_move_on_sand);
-    t[TERRAIN_SPACE] = flag(row.can_move_in_space);
-    t[14] = flag(row.can_cross_forest);
-    f.mIsDecoration = flag(row.is_decoration);
-    f.mFiresBroadside = flag(row.fires_broadside);
-    f.mCanFireOverWalls = flag(row.can_fire_over_walls);
-    f.mCanAttackGround = flag(row.can_attack_ground);
-    f.mIsMelee = flag(row.is_melee);
-    f.mCanDisband = flag(row.can_disband);
-    f.mIsScenarioSelectable = flag(row.is_scenario_selectable);
-    f.mIsEnabled = flag(row.is_enabled);
-    f.mFacesCamera = flag(row.faces_camera);
-    f.mFiresWhileMoving = flag(row.fires_while_moving);
-    f.mCanFly = flag(row.can_fly);
-    f.mB2FA = flag(row.unused_flag_6[0]);
-    f.mBuildsOnElevation = flag(row.builds_on_elevation);
-    f.mTransportCapacity = row.transport_capacity;
-    f.mWeight = row.transport_size;
-    f.mPitchesWithTerrain = flag(row.pitches_with_terrain);
-    f.mRollsWithTerrain = flag(row.rolls_with_terrain);
-    f.mUpgradesAreaEffect = flag(row.can_upgrade_area_effect);
-    f.mUpgradesArrowArmor = flag(row.can_upgrade_arrow_armor);
-    f.mUpgradesGunArmor = flag(row.can_upgrade_gun_armor);
-    f.mUpgradesMissileArmor = flag(row.can_upgrade_missile_armor);
-    f.mUpgradesRange = flag(row.can_upgrade_range);
-    f.mUpgradesLaserArmor = flag(row.can_upgrade_laser_armor);
-    f.mUpgradesPierceArmor = flag(row.can_upgrade_pierce_armor);
-    f.mUpgradesRepair = flag(row.can_upgrade_repair);
-    f.mUpgradesShockArmor = flag(row.can_upgrade_shock_armor);
-    f.mF19C = f32::from_ne_bytes(row.unused_defaulted_value);
-    if f.mF19C == 0.0 {
-        f.mF19C = -20.0;
+    macro_rules! r_f32 {
+        ($field:ident) => {
+            row.$field
+        };
     }
-    f.mMaxRoll = row.max_roll;
-    f.mCruiseAltitude = row.cruise_altitude;
-    f.mTargetSearchInterval = row.target_search_interval;
-    f.mNameStringID = row.name_string_id;
-    f.mHealingPoints = row.healing_points;
-    f.mRegeneration = row.regeneration;
-    f.mCanEnterAirTransports = flag(row.can_enter_air_transports);
-    f.mCanEnterLandTransports = flag(row.can_enter_land_transports);
-    f.mCanEnterSeaTransports = flag(row.can_enter_sea_transports);
-    f.mCanEnterSpaceTransports = f.mCanEnterSeaTransports;
-    f.mCanEnterFortresses = flag(row.can_enter_fortresses);
-    f.mSelectionSize = row.selection_size;
-    f.mL170 = f32::from_ne_bytes(row.unused_shadow_offset);
-    f.mShadowScale = row.shadow_scale;
-    f.mOuterCollisionSphere = row.outer_collision_sphere;
-    f.mInnerCollisionSphere = row.inner_collision_sphere;
-    f.mIsCollidable = flag(row.is_collidable);
-    f.mAmmunition = row.ammunition;
-    f.mUsesAmmunition = flag(row.uses_ammunition);
-    f.mIsAffectedByGravity = flag(row.is_affected_by_gravity);
-    f.mShootsHigh = flag(row.shoots_high);
-    f.mL284 = raw_i32(row.unused_reference);
-    f.mL180 = raw_i32(row.unused_value);
-    f.mMissileDelayTime = trunc(row.missile_delay_time * 1000.0);
-    f.mLaunchPitch = row.launch_pitch * DEGREES_TO_RADIANS;
-    f.mCanSetRallyPoint = flag(row.can_set_rally_point);
-    f.mAIKind = row.ai_kind as u32;
-    f.mCounterKind1 = row.counter_kind_1 as u32;
-    f.mCounterKind2 = row.counter_kind_2 as u32;
-    f.mCounterKind3 = row.counter_kind_3 as u32;
-    f.mB305 = flag(row.unused_ground_flag[0]);
-    f.mIsGaiaPlaceable = flag(row.is_gaia_placeable);
-    f.mConvertsBuildings = false;
-    f.mConvertsPriests = false;
-    f.mConversionResistance = row.conversion_resistance;
-    #[allow(clippy::cast_precision_loss)]
-    let rate = row.conversion_rate as f32;
-    f.mConversionRate = rate * 0.01;
-    f.mSlopeSpeedPenalty = row.slope_speed_penalty;
-    f.mBobHeight = row.bob_height;
-    f.mBobPitch = row.bob_pitch * DEGREES_TO_RADIANS;
-    f.mIsCloakable = flag(row.is_cloakable);
-    f.mCloakRadius = row.cloak_radius;
-    f.mIsExpansionUnit = flag(row.is_expansion_unit);
-    f.mCanEnterCarriers = flag(row.can_enter_carriers);
-    f.mCanEnterAirports = flag(row.can_enter_airports);
-    f.mCanEnterNavyYards = f.mUnitType == UNIT_TYPE_CATALINA;
-    f.mMiniMapColor = row.mini_map_color;
-    f.mAirTrafficType = row.air_traffic_type;
-    f.mIsDeletable = flag(row.is_deletable);
-    f.mWonderBonus = row.wonder_bonus;
-    f.mWonderUnitSet = row.wonder_unit_set;
-    f.mIsInactive = flag(row.is_inactive);
-    f.mIsDefenseUnit = flag(row.is_defense_unit);
-    f.mIsAttackUnit = flag(row.is_attack_unit);
-    f.mPowerRegeneration = row.power_regeneration;
-    f.mPower = row.power;
-    f.mHealThreshold = row.heal_threshold;
-    f.mHealRange = row.heal_range;
-    f.mHealDelay = row.heal_delay;
-    f.mMinConversionTime = row.min_conversion_time;
-    f.mSkipsLineOfFireCheck = false;
-    f.mHasSpecialAttack = flag(row.has_special_attack);
-    let ty = f.mUnitType;
-    f.mIsTower = ty == UNIT_TYPE_GUARD_TOWER_PALEO
-        || (ty > UNIT_TYPE_AMB_STARFISH3
-            && (ty <= UNIT_TYPE_GUARD_TOWER_DIGITAL
-                || ty == UNIT_TYPE_GUARD_TOWER_SPACE
-                || ty == UNIT_TYPE_SPACE_TURRET
-                || ty == UNIT_TYPE_GUARD_TOWER_PALISADES
-                || ty == UNIT_TYPE_GUARD_TOWER_BAMBOO));
-    f.mDomains = domains(f.mCategory, ty, f.mIsTower);
-    if ty == UNIT_TYPE_RES_SHARK || ty == UNIT_TYPE_RES_DOLPHIN {
-        f.mIsCollidable = false;
+    macro_rules! r_u8 {
+        (unused_flag_6) => {
+            row.unused_flag_6[0]
+        };
+        (unused_ground_flag) => {
+            row.unused_ground_flag[0]
+        };
+        ($field:ident) => {
+            row.$field
+        };
     }
-    f.mAnimalID = if input.has_animal { input.animal_id } else { 1000 };
-    f.mInfluence = row.influence;
-    if f.mInfluence == 0 && row.attack > 0 {
-        f.mInfluence = 1;
+    macro_rules! r_b4 {
+        ($field:ident) => {
+            row.$field
+        };
     }
-    f.mCanGarrison = flag(row.can_garrison);
-    f.mGarrisonCapacity = row.garrison_capacity;
-    f.mInitialGarrisonCount = row.initial_garrison_count;
-    f.mGarrisonTechnology = row.garrison_technology;
-    f.mGarrisonBonus = row.garrison_bonus;
-    f.mEpoch = if input.has_tech_node { input.tech_epoch } else { row.epoch };
-    f.mHasCalamityPowers = input.has_calamity_powers;
-    let cat = f.mCategory;
-    f.mIsProjectile =
-        cat == CATEGORY_PROJECTILE || cat == CATEGORY_BOMB || cat == CATEGORY_MISSILE || cat == CATEGORY_TORPEDO;
-    f.mAreaEffectTemplates = [
-        row.area_effect_template_0,
-        row.area_effect_template_1,
-        row.area_effect_template_2,
-        row.area_effect_template_3,
-    ];
-    f.mOverlapUnitSet = row.overlap_unit_set;
-    f.mKindFlags = kind_flags(&f);
-    f.mFriendlyDamageFactor = row.friendly_damage_factor;
-    f.mB2D1 = true;
-    f.mBlocksTile = flag(row.blocks_tile);
-    f.mCommands = [
-        row.command_0 as u32,
-        row.command_1 as u32,
-        row.command_2 as u32,
-        row.command_3 as u32,
-        row.command_4 as u32,
-        row.command_5 as u32,
-        row.command_6 as u32,
-        row.command_7 as u32,
-        row.command_8 as u32,
-    ];
-    // the first eight commands only, as the original's loops
-    f.mCanChangeBehavior = f.mCommands[..8].contains(&COMMAND_BEHAVIOR);
-    f.mCanPatrol = f.mCommands[..8].contains(&COMMAND_PATROL)
-        && crate::units::script::find_action(input.ai_script, ACTION_GET_NEXT_PATROL_POINT) != 0;
-    f.mIsObstacle = flag(row.is_obstacle);
-    f.mIsTree = f.mResourceType == RESOURCE_WOOD;
-    f
+    fill_fields_body!(r_i32, r_f32, r_u8, r_b4, input)
+}
+
+/// Safe byte-slice variant of [`fill`] reading from owned `ee_data::tables::OBJECTS` bytes.
+#[must_use]
+pub fn fill_from_bytes(
+    bytes: &[u8; ee_data::tables::EE_DATA_OBJECT_RECORD],
+    input: &EeUnitsUnitClassFillIn,
+) -> EeUnitsUnitClassFields {
+    let br = ByteRecord(bytes);
+    macro_rules! b_i32 {
+        ($field:ident) => {
+            br.i32_at(core::mem::offset_of!(EEUnitClassRecord, $field))
+        };
+    }
+    macro_rules! b_f32 {
+        ($field:ident) => {
+            br.f32_at(core::mem::offset_of!(EEUnitClassRecord, $field))
+        };
+    }
+    macro_rules! b_u8 {
+        ($field:ident) => {
+            br.u8_at(core::mem::offset_of!(EEUnitClassRecord, $field))
+        };
+    }
+    macro_rules! b_b4 {
+        ($field:ident) => {
+            br.b4_at(core::mem::offset_of!(EEUnitClassRecord, $field))
+        };
+    }
+    fill_fields_body!(b_i32, b_f32, b_u8, b_b4, input)
 }
 
 /// The movement domains by category (towers and the missile bases are land buildings).

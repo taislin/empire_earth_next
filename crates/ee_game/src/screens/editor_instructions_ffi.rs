@@ -83,7 +83,7 @@ thread_local! {
 }
 
 /// Run `f` on the scenario's media string `m` (`EE_SCREENS_SEINX_M_*`).
-fn with_media<R>(m: i32, f: impl FnOnce(&mut ee_sim::units::player_objects::UWideStringHandle) -> R) -> R {
+fn with_media<R>(m: i32, f: impl FnOnce(&mut ee_sim::wide_text::WideText) -> R) -> R {
     use crate::screens::editor_trigx::*;
     let mid =
         ee_sim::ids::ScenarioManagerId::from_raw(crate::screens::editor_trigx_ffi::scenario_manager() as usize as u64)
@@ -113,7 +113,7 @@ pub(crate) unsafe fn seinx(op: u32, p: [usize; 3], i: &[i32; 4]) -> Option<i32> 
     use crate::screens::editor_trigx::*;
     use crate::screens::editor_trigx_ffi::wide_set;
     use crate::screens::shells_files::{EE_SCREENS_SKOP_FILE_ENTRIES, EE_SCREENS_SKOP_FILE_SELECT};
-    use ee_base::ustring::{ee_uwstring_assign, ee_uwstring_copy, ee_uwstring_length};
+    use ee_base::ustring::{ee_uwstring_copy, ee_uwstring_length};
     use ee_ui::direct::{self, Cpp};
     use ee_ui::editobj::EeUiEditCall;
     let c = p[0] as Cpp;
@@ -138,7 +138,8 @@ pub(crate) unsafe fn seinx(op: u32, p: [usize; 3], i: &[i32; 4]) -> Option<i32> 
                     0
                 }
                 EE_SCREENS_SEINX_TEXT_MEDIA => {
-                    with_media(i[0], |m| ee_uwstring_assign(text.rec, m.as_ptr()));
+                    let bytes = with_media(i[0], |m| m.bytes_vec());
+                    text.assign_bytes(&bytes);
                     0
                 }
                 EE_SCREENS_SEINX_TEXT_EXPORT => {
@@ -146,9 +147,11 @@ pub(crate) unsafe fn seinx(op: u32, p: [usize; 3], i: &[i32; 4]) -> Option<i32> 
                         crate::screens::editor_trigx_ffi::scenario_manager() as usize as u64,
                     )
                     .expect("live manager");
-                    ee_sim::scenario::store::with_manager(mid, |mgr| {
-                        ee_uwstring_assign(text.rec, mgr.data.mExportFileName.as_ptr());
-                    });
+                    if let Some(bytes) =
+                        ee_sim::scenario::store::with_manager(mid, |mgr| mgr.data.mExportFileName.bytes_vec())
+                    {
+                        text.assign_bytes(&bytes);
+                    }
                     0
                 }
                 EE_SCREENS_SEINX_FILE_SELECT => {
@@ -172,12 +175,13 @@ pub(crate) unsafe fn seinx(op: u32, p: [usize; 3], i: &[i32; 4]) -> Option<i32> 
                     0
                 }
                 EE_SCREENS_SEINX_SET_MEDIA => {
-                    with_media(i[0], |m| ee_uwstring_assign(m.as_ptr(), text.rec));
+                    let bytes = text.bytes().to_vec();
+                    with_media(i[0], |m| m.assign_bytes(&bytes));
                     0
                 }
                 EE_SCREENS_SEINX_SET_MEDIA_LABEL => {
                     let bytes = combo_text(c);
-                    with_media(i[0], |m| wide_set(&mut m.as_obj(), &bytes));
+                    with_media(i[0], |m| m.assign_bytes(&bytes));
                     0
                 }
                 EE_SCREENS_SEINX_FILE_NAME => {

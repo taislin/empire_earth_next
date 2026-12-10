@@ -1303,10 +1303,12 @@ pub fn control_rect(rect: [f32; 4], size: Size) -> Rectangle {
     theme::scale_frac_rect([l / DESIGN.width, t / DESIGN.height, r / DESIGN.width, b / DESIGN.height], size)
 }
 
-/// The pixels a bitmap button's picture covers (`theme::bitmap_frac_rect`: a pixel more right and down).
+/// The pixels a bottom medallion button's picture covers: the control's own inclusive rectangle. Unlike the
+/// scenario intro's icons (`theme::bitmap_frac_rect`, a pixel more right and down), the toolkit draws these skinned
+/// buttons' 128 x 128 cuts within the control (measured at 1024 x 768 on civ-builder / -load / -save / -name: the
+/// picture one pixel wider and taller drew every medallion's right and bottom edges a pixel past the toolkit's).
 fn bitmap_rect(rect: [f32; 4], size: Size) -> Rectangle {
-    let r = control_rect(rect, size);
-    Rectangle { width: r.width + 1.0, height: r.height + 1.0, ..r }
+    control_rect(rect, size)
 }
 
 /// A placed text as an element (nothing when there is no text).

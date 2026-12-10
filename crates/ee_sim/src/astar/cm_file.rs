@@ -4,7 +4,6 @@
 //! the regions are put back at the game's start (`cm_restore.rs`); a failed read keeps none.
 
 use std::ffi::c_void;
-use std::sync::Mutex;
 
 use ee_base::fs::{CppFile, FsFile, FsWrite};
 
@@ -13,13 +12,6 @@ use crate::astar::cm::EeAStarCmRecord;
 /// `kErrorOK`, `kErrorBeyondEnd` (lle/LowLevelEngineCore.h)
 const ERROR_OK: i32 = 0;
 const ERROR_BEYOND_END: i32 = 0xa;
-
-/// The block of the save being loaded (empty: none).
-static LOADED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-
-fn loaded() -> std::sync::MutexGuard<'static, Vec<u8>> {
-    LOADED.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 /// Writes the block: its size, then its bytes (none for an empty one) -> the file's result.
 pub fn save(file: &mut impl FsWrite, bytes: &[u8]) -> i32 {
@@ -65,20 +57,20 @@ impl EeAStarCmRecord {
 /// # Safety
 /// `file` is the save's C++ `FSFile*`, open for reading.
 pub fn ee_astar_cm_load_regions(file: *mut c_void) -> i32 {
-    loaded().clear();
+    crate::world::game_hooks::with_world_mut(|w| w.cm_loaded_regions.clear());
     let (result, bytes) = load(&mut CppFile(file));
-    *loaded() = bytes;
+    crate::world::game_hooks::with_world_mut(|w| w.cm_loaded_regions = bytes);
     result
 }
 
 /// `EEContinentRegionsPending`: a loaded block waits.
 pub fn ee_astar_cm_regions_pending() -> bool {
-    !loaded().is_empty()
+    crate::world::game_hooks::with_world(|w| !w.cm_loaded_regions.is_empty())
 }
 
 /// The loaded block, taken (none left).
 pub fn take_loaded() -> Vec<u8> {
-    std::mem::take(&mut *loaded())
+    crate::world::game_hooks::with_world_mut(|w| std::mem::take(&mut w.cm_loaded_regions))
 }
 
 #[cfg(test)]

@@ -38,17 +38,13 @@ pub(crate) fn transports_view(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32
             TILES.with(|t| *t.borrow_mut() = tiles);
             0
         }
-        // `EEPickTileNear(the tiles, theUnit, a, false, b)` (b a location's three floats)
-        EE_UNITS_UCX_PICK_TILE_NEAR | EE_UNITS_UCX_SET_POINT => {
-            // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-            let io = unsafe { crate::world::unit_arrays::mut_at::<[f32; 3]>(b as usize) };
-            if op == EE_UNITS_UCX_SET_POINT {
-                *io = [f[0], f[1], f[2]];
-                0
-            } else {
-                let tiles = TILES.with(|t| t.borrow().clone());
-                i64::from(crate::units::uu_ffi::pick_tile_near(&tiles, x.unit, x.a, false, io))
-            }
+        // `EEPickTileNear(the tiles, theUnit, a, false, out)` (out returned in f[0..3])
+        EE_UNITS_UCX_PICK_TILE_NEAR => {
+            let tiles = TILES.with(|t| t.borrow().clone());
+            let mut out = [f[0], f[1], f[2]];
+            let ok = crate::units::uu_ffi::pick_tile_near(&tiles, x.unit, x.a, false, &mut out);
+            f[..3].copy_from_slice(&out);
+            i64::from(ok)
         }
         // `a->SetResourceType(theClass->mResourceType)`, `a->SetResourceAmount(theClass->mResourceAmount)`
         EE_UNITS_UCX_SET_RESOURCE_TYPE | EE_UNITS_UCX_SET_RESOURCE_AMOUNT => {

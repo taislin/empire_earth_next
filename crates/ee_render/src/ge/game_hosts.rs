@@ -162,24 +162,6 @@ pub unsafe fn ee_ge_game_texman_new(
     crate::ge::texobj::ee_ge_texman_new(noop_man_host, owner, path)
 }
 
-/// The terrain's texture references as GE counts them (`GETexture::Reference`, `Dereference`): the terrain render
-/// state's [`TextureRefs`](crate::renderer::terrain_state::TextureRefs) in the game.
-pub const GE_TEXTURE_REFS: crate::renderer::terrain_state::TextureRefs = crate::renderer::terrain_state::TextureRefs {
-    reference: ge_texture_reference,
-    dereference: ge_texture_dereference,
-};
-
-fn ge_texture_reference(texture: usize) {
-    // SAFETY: `TextureRefs`' contract: a texture the terrain was given (`TerrainTextureSet::set`,
-    // `TerrainRender::set_space_cliff_textures`, both `unsafe` on its being a live GE texture) and still holds
-    unsafe { crate::ge::cppobj::reference(texture) }
-}
-
-fn ge_texture_dereference(texture: usize) {
-    // SAFETY: as above; the terrain holds the reference it releases
-    unsafe { crate::ge::texobj_tex::ee_ge_tex_dereference(crate::ge::cppobj::counted(texture)) }
-}
-
 #[cfg(not(test))]
 unsafe fn noop_rast_host(
     _: *mut c_void,

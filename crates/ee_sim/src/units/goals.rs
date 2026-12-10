@@ -183,9 +183,55 @@ pub fn unit_queues(unit: u64) -> Vec<*mut EeUnitsGoalQueue> {
     .unwrap_or_default()
 }
 
-pub(crate) fn with_queue<R>(unit: u64, index: usize, f: impl FnOnce(&mut EeUnitsGoalQueue) -> R) -> Option<R> {
-    // SAFETY: a live queue of the unit
-    unit_queues(unit).get(index).map(|q| f(unsafe { crate::world::unit_arrays::mut_at(*q as usize) }))
+/// Runs `f` on `unit`'s owned goal queue `index` inside a short `with_world_mut` borrow.
+/// Callers must NOT call host callbacks or re-enter `with_world` inside `f`.
+pub fn with_queue<R>(unit: u64, index: usize, f: impl FnOnce(&mut EeUnitsGoalQueue) -> R) -> Option<R> {
+    crate::units::rec::with_unit_mut(unit, |u| u.owned_goal_queue_mut(index).map(f)).flatten()
+}
+
+/// Inserts `goal` at `at` (appending past the end) in `unit`'s goal queue `index` and sets its owner.
+#[cfg(not(test))]
+pub(crate) fn add_goal(unit: u64, index: usize, at: usize, goal: u64) {
+    let Some(owner) = with_queue(unit, index, |q| {
+        if at < q.goals.len() {
+            q.goals.insert(at, goal);
+        } else {
+            q.goals.push(goal);
+        }
+        q.unit
+    }) else {
+        return;
+    };
+    Goals.set_owner(goal, owner);
+}
+
+/// The current game time (`gPhysics->mGameTime`; 0 without a world), read outside `with_queue`.
+pub fn game_time_now() -> u32 {
+    game_time()
+}
+
+/// Clears and drops every owned goal queue on `u` (deleting its goals first).
+pub fn clear_unit_goal_queues(u: &mut crate::world::unit::Unit) {
+    for mut q in u.drain_owned_goal_queues() {
+        q.clear_owned(&mut Goals);
+    }
+}
+
+/// Resizes `u`'s owned goal queues to `new_len` (deleting dropped queues' goals or allocating empty queues).
+pub fn resize_unit_goal_queues(u: &mut crate::world::unit::Unit, new_len: usize) {
+    let cur = u.goal_queues().len();
+    if new_len < cur {
+        for _ in new_len..cur {
+            if let Some(mut q) = u.pop_owned_goal_queue() {
+                q.clear_owned(&mut Goals);
+            }
+        }
+    } else if new_len > cur {
+        let unit = u.as_handle();
+        for _ in cur..new_len {
+            u.push_owned_goal_queue(Box::new(EeUnitsGoalQueue { unit, ..Default::default() }));
+        }
+    }
 }
 
 fn clear_unit_queue(unit: u64, index: usize, w: &mut dyn GoalWorld) {
@@ -391,17 +437,12 @@ struct FileRecords {
 
 impl FileRecords {
     fn body(&mut self, op: i32, goal: u64) -> i32 {
-        let mut context = crate::units::rust_goal::EeUnitsGoalContext {
+        let context = crate::units::rust_goal::EeUnitsGoalContext {
             file: self.file,
             text: std::ptr::null_mut(),
             dump: std::ptr::null_mut(),
         };
-        // SAFETY: a live goal; the context lives across the call (EEUGRust::Load/Save's `Goal(op, this, major, minor,
-        // NULL, &file)`)
-        {
-            goal_obj::call_in(op, goal, self.major as u64, self.minor as u64, std::ptr::addr_of_mut!(context).cast())
-                as i32
-        }
+        goal_obj::call_in(op, goal, self.major as u64, self.minor as u64, context) as i32
     }
 }
 
@@ -466,43 +507,7 @@ fn file_host(file: *mut std::ffi::c_void, major: u32, minor: u32, unit: u64) -> 
     FileQueueHost { file: ee_base::fs::CppFile(file), records: FileRecords { file, major, minor }, unit }
 }
 
-// ---- the container's entry points (ee/EEUnitVectorItem.h's inline members; `q` a live queue throughout)
-
-/// `EEUnitVectorItem(inUnit)`: an empty queue of the unit, its timer stopped.
-pub fn ee_units_gq_new(unit: u64) -> *mut EeUnitsGoalQueue {
-    Box::into_raw(Box::new(EeUnitsGoalQueue { unit, ..Default::default() }))
-}
-
-/// `EEUnitVectorItem(const EEUnitVectorItem&)` (0x20569d): a copy of another queue: its goals cloned (last to first)
-/// for the same unit, its timer.
-///
-/// # Safety
-/// `other` is a live queue.
-pub unsafe fn ee_units_gq_copy(other: *const EeUnitsGoalQueue) -> *mut EeUnitsGoalQueue {
-    let mut q = EeUnitsGoalQueue::default();
-    // SAFETY: `other` is a live queue (caller's contract)
-    q.assign_from(crate::world::view::Record::from_ptr(other).get(), &mut Goals);
-    Box::into_raw(Box::new(q))
-}
-
-/// `~EEUnitVectorItem()`: the queue cleared (its goals deleted), then freed.
-///
-/// # Safety
-/// `q` is a queue made by [`ee_units_gq_new`] or null, used by no one afterwards.
-pub unsafe fn ee_units_gq_free(q: *mut EeUnitsGoalQueue) {
-    if q.is_null() {
-        return;
-    }
-    let n = (*q).goals.len();
-    for i in 0..n {
-        let goals = &(*q).goals;
-        let goal = goals.get(i).copied().unwrap_or(0);
-        if goal != 0 {
-            Goals.delete(goal);
-        }
-    }
-    drop(Box::from_raw(q));
-}
+// ---- the container's entry points (file I/O and tick)
 
 /// `EEGoalQueueContainer::Save(major, minor, file)` (`save` over the C++ file): the status.
 pub fn ee_units_gq_save_file(q: &EeUnitsGoalQueue, file: *mut std::ffi::c_void, major: u32, minor: u32) -> i32 {

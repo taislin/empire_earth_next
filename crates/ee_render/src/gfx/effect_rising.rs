@@ -49,7 +49,9 @@ use crate::gfx::effects::EeGfxColor;
 use crate::gfx::ffi_effect::{EeGfxParticleGround, EeGfxStormHost};
 use crate::gfx::ffi_mesh::EeGfxFarmTerrain;
 use crate::gfx::lighting::EeGfxLighting;
-use crate::gfx::raster::{EeGfxModel, Raster, BLEND_INV_SRC_ALPHA, BLEND_SRC_ALPHA, ZBUFFER_TEST_AND_WRITE};
+use crate::gfx::raster::{
+    EeGfxModel, EeGfxTexture, ModelVolumes, Raster, BLEND_INV_SRC_ALPHA, BLEND_SRC_ALPHA, ZBUFFER_TEST_AND_WRITE,
+};
 
 /// The time warp starts this far below the unit when it rises.
 const TIME_WARP_DROP: f32 = 0.2;
@@ -221,8 +223,9 @@ pub struct EeGfxEffect3DHost {
     pub farm_doppelganger: fn(context: *mut c_void) -> i32,
     /// the unit's draw opacity from `opacity` (`Fn23CEE2(unit, false, opacity)`)
     pub farm_opacity: fn(context: *mut c_void, opacity: f32) -> f32,
-    /// `SetScaledModel(model)` of the farm unit
-    pub set_scaled_model: fn(context: *mut c_void, model: EeGfxModel),
+    /// `SetScaledModel(model)` of the farm unit, the model (its ground, built in Rust) as its bounding volumes (None:
+    /// no model)
+    pub set_scaled_volumes: fn(context: *mut c_void, volumes: Option<ModelVolumes>),
     /// the point on the ground under `point` (`gWorld.mMap->GetGroundPoint`; the earthquake's)
     pub ground_point: fn(context: *mut c_void, point: *const Ge3DPoint) -> Ge3DPoint,
     /// the linked effect 1 placed at `point`; the placement's result
@@ -262,7 +265,7 @@ pub trait Effect3DHost {
     fn queue(&mut self, index: u32);
     fn load_media(&mut self) -> i32;
     fn model(&mut self) -> EeGfxModel;
-    fn texture(&mut self) -> EeGfxModel;
+    fn texture(&mut self) -> EeGfxTexture;
     fn follow_unit(&mut self, r: &mut EeGfxEffectRecord);
     fn model_at(&mut self, index: u32) -> EeGfxModel;
     fn shot_hit(&mut self, at: Ge3DPoint);
@@ -291,14 +294,14 @@ pub trait Effect3DHost {
         EeGfxUnitFrame::default()
     }
     fn unit_model_at(&mut self, _index: u32) -> EeGfxModel {
-        std::ptr::null_mut()
+        EeGfxModel::NULL
     }
     /// the tests' hosts that make no orbiting effect have no orbitals
     fn orbital_count(&mut self) -> u32 {
         0
     }
     fn orbital(&mut self, _index: u32) -> EeGfxOrbital {
-        EeGfxOrbital { model: std::ptr::null_mut(), speed: 0.0, angle: 0.0 }
+        EeGfxOrbital { model: EeGfxModel::NULL, speed: 0.0, angle: 0.0 }
     }
     fn animation(&mut self) -> EeGfxAnimation {
         EeGfxAnimation::default()
@@ -315,8 +318,8 @@ pub trait Effect3DHost {
         0
     }
     /// the tests' hosts that draw no explosion or wave answer nothing
-    fn texture_at(&mut self, _index: u32) -> EeGfxModel {
-        std::ptr::null_mut()
+    fn texture_at(&mut self, _index: u32) -> EeGfxTexture {
+        EeGfxTexture::NONE
     }
     fn unit_tile(&mut self) -> EeGfxUnitTile {
         EeGfxUnitTile::default()
@@ -395,7 +398,7 @@ pub trait Effect3DHost {
         0
     }
     fn volcano_model(&mut self) -> EeGfxModel {
-        std::ptr::null_mut()
+        EeGfxModel::NULL
     }
     fn farm_unit(&mut self) -> EeGfxFarmUnit {
         EeGfxFarmUnit::default()
@@ -419,7 +422,7 @@ pub trait Effect3DHost {
     fn farm_opacity(&mut self, opacity: f32) -> f32 {
         opacity
     }
-    fn set_scaled_model(&mut self, _model: EeGfxModel) {}
+    fn set_scaled_volumes(&mut self, _volumes: Option<ModelVolumes>) {}
     fn ground_point(&mut self, point: &Ge3DPoint) -> Ge3DPoint {
         *point
     }
@@ -511,8 +514,9 @@ impl Effect3DHost for &EeGfxEffect3DHost {
     fn model(&mut self) -> EeGfxModel {
         self.ask().model()
     }
-    fn texture(&mut self) -> EeGfxModel {
-        self.ask().texture_at(0)
+    fn texture(&mut self) -> EeGfxTexture {
+        // SAFETY: the effect's graphic object's texture, kept by the object while the effect lives
+        unsafe { (crate::gfx::effect_obj::world().ge_texture)(self.ask().texture_at(0)) }
     }
     fn follow_unit(&mut self, r: &mut EeGfxEffectRecord) {
         let (move_to, context) = (self.move_to, self.context);
@@ -578,8 +582,9 @@ impl Effect3DHost for &EeGfxEffect3DHost {
     fn spawn(&mut self, point: &Ge3DPoint) -> i32 {
         (self.spawn)(self.context, point)
     }
-    fn texture_at(&mut self, index: u32) -> EeGfxModel {
-        self.ask().texture_at(index)
+    fn texture_at(&mut self, index: u32) -> EeGfxTexture {
+        // SAFETY: as `texture`
+        unsafe { (crate::gfx::effect_obj::world().ge_texture)(self.ask().texture_at(index)) }
     }
     fn unit_tile(&mut self) -> EeGfxUnitTile {
         self.ask().with_views(|w, u, _| effect_views::unit_tile(w, u))
@@ -688,8 +693,8 @@ impl Effect3DHost for &EeGfxEffect3DHost {
     fn farm_opacity(&mut self, opacity: f32) -> f32 {
         (self.farm_opacity)(self.context, opacity)
     }
-    fn set_scaled_model(&mut self, model: EeGfxModel) {
-        (self.set_scaled_model)(self.context, model)
+    fn set_scaled_volumes(&mut self, volumes: Option<ModelVolumes>) {
+        (self.set_scaled_volumes)(self.context, volumes)
     }
     fn ground_point(&mut self, point: &Ge3DPoint) -> Ge3DPoint {
         (self.ground_point)(self.context, point)
@@ -1087,16 +1092,16 @@ mod tests {
             0
         }
         fn model(&mut self) -> EeGfxModel {
-            std::ptr::null_mut()
+            EeGfxModel::NULL
         }
-        fn texture(&mut self) -> EeGfxModel {
-            std::ptr::null_mut()
+        fn texture(&mut self) -> EeGfxTexture {
+            EeGfxTexture::NONE
         }
         fn follow_unit(&mut self, _r: &mut EeGfxEffectRecord) {
             self.calls.push("follow".into());
         }
         fn model_at(&mut self, _index: u32) -> EeGfxModel {
-            std::ptr::null_mut()
+            EeGfxModel::NULL
         }
         fn shot_hit(&mut self, _at: Ge3DPoint) {
             self.calls.push("hit".into());

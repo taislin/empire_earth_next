@@ -201,6 +201,16 @@ fn point_io(file: &mut CppFile, mut fields: PointFields<'_>, write: bool) -> i32
     0
 }
 
+/// Safe `U2DPoint<long>::Load` (`write` false) and `Save` over a `CppFile`.
+pub fn point_io_long(file: &mut CppFile, point: &mut [i32; 2], write: bool) -> i32 {
+    point_io(file, PointFields::Long(point), write)
+}
+
+/// Safe `U2DPoint<float>::Load` (`write` false) and `Save` over a `CppFile`.
+pub fn point_io_float(file: &mut CppFile, point: &mut [f32; 2], write: bool) -> i32 {
+    point_io(file, PointFields::Float(point), write)
+}
+
 /// `U2DPoint<T>::Load` (`write` false) and `Save` over a C++ `FSFile*`: x, then y (when x went), through the file's
 /// typed calls (`Read(long&)`'s 32-bit copy and `Write(int32_t)`, or the float calls); `kErrorNotOpen` (and no
 /// access) when the file's `GetIsOpen()` is false. `point` is the point's two `long`s, or with `float` two floats.

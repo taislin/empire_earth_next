@@ -245,9 +245,9 @@ fn direct(op: O, p: usize, a: &[i64; 6], f: &[f32; 4]) -> Option<i64> {
                 sys::ee_units_uck_dispatch(UCK_CREATE_UNIT, cpp, null, a[3] as u64, xy, player * 2, null.cast())
             }
             O::ClassLaunchProjectile => {
-                let at = [f[0], f[1], f[2]];
+                let mut at = [f[0], f[1], f[2]];
                 let unit = a[0] as *mut c_void;
-                sys::ee_units_uck_dispatch(UCK_LAUNCH_PROJECTILE, cpp, unit, at.as_ptr() as u64, 0, 0, null.cast());
+                sys::ee_units_uck_dispatch(UCK_LAUNCH_PROJECTILE, cpp, unit, 0, 0, 0, at.as_mut_ptr());
                 0
             }
             O::ClassWaterImpact | O::ClassGroundImpact => {
@@ -293,7 +293,11 @@ fn direct(op: O, p: usize, a: &[i64; 6], f: &[f32; 4]) -> Option<i64> {
             }
             O::DmWorldFirstUnit => crate::gamecpp::app_direct::world_first_unit(rec::g_world()) as i64,
             O::DmPathDump => {
-                ee_sim::astar::pm::dump_file(ee_sim::astar::pm::PathDump::Sim, a[0] as *mut c_void);
+                let mut s = ee_sim::astar::pm::dump_text(ee_sim::astar::pm::PathDump::Sim);
+                if !s.is_empty() {
+                    s.push('\0');
+                    gc::crt_fputs(a[0] as usize, s.as_ptr().cast());
+                }
                 0
             }
             O::DmActiveUnitId => unit_id(crate::rts::units::ee_rts_unit_resolve(a[0] as u32) as usize),

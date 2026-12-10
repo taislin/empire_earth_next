@@ -336,6 +336,10 @@ impl<H: UcHost + ?Sized> S<'_, H> {
         p.copy_from_slice(&f[..3]);
         r
     }
+    /// reads `target`'s `mPhysicalModel.GetLocation()` into `out`
+    pub(crate) fn location_matrix(&mut self, stmt: i32, target: u64, out: &mut [[f32; 4]; 4]) {
+        self.h.uc_typed(UcTypedOp::LocationMatrix { op: stmt, class: self.class, unit: self.unit, target, out });
+    }
 }
 
 /// A transformation buffer's address (a statement's object)
@@ -624,7 +628,7 @@ pub fn replant_farm<H: UcCreateRust + ?Sized>(h: &mut H, class: u64, unit: u64, 
                     }
                     let mut t = GeTransformation::IDENTITY;
                     let complex = s.a(EE_UNITS_UC_COMPLEX_OF, wall) as u64;
-                    s.ab(EE_UNITS_UC_LOCATION_MATRIX, complex, addr(&mut t.m) as i64);
+                    s.location_matrix(EE_UNITS_UC_LOCATION_MATRIX, complex, &mut t.m);
                     t.set_orientation(RotationOrder::Ypr, WALL_ROTATIONS[piece as usize], 0.0, 0.0);
                     let complex = s.a(EE_UNITS_UC_COMPLEX_OF, wall) as u64;
                     s.ab(EE_UNITS_UC_SET_PHYSICAL_LOCATION, complex, addr(&mut t.m) as i64);
@@ -647,7 +651,7 @@ pub fn create_remains_unit<H: UcRust + ?Sized>(h: &mut H, class: u64, unit: u64)
     let human;
     {
         let mut s = S { h: &mut *h, class, unit };
-        s.ab(EE_UNITS_UC_LOCATION_MATRIX, unit, addr(&mut t.m) as i64);
+        s.location_matrix(EE_UNITS_UC_LOCATION_MATRIX, unit, &mut t.m);
         remains = s.s(EE_UNITS_UC_REMAINS_CLASS) as u64;
         if remains == 0 {
             return;
@@ -675,7 +679,14 @@ pub fn create_remains_unit<H: UcRust + ?Sized>(h: &mut H, class: u64, unit: u64)
     }
     let mut s = S { h, class, unit };
     let id = s.s(EE_UNITS_UC_UNIT_PLAYER_ID);
-    s.abc(EE_UNITS_UC_CREATE_AT_FOR, remains, addr(&mut t.m) as i64, id);
+    s.h.uc_typed(UcTypedOp::CreateUnitAt {
+        op: EE_UNITS_UC_CREATE_AT_FOR,
+        class,
+        unit,
+        target_class: remains,
+        m: t.m,
+        player: id,
+    });
 }
 
 fn flatten(t: &GeTransformation) -> [f32; 16] {
@@ -784,7 +795,7 @@ pub fn launch_shot<H: UcCreateRust + ?Sized>(
         let projectile = s.s(EE_UNITS_UC_PROJECTILE_CLASS) as u64;
         input.turn = i32::from(projectile == 0 || s.a(EE_UNITS_UC_CLASS_CATEGORY_FIELD, projectile) != CATEGORY_BOMB);
         let mut here = GeTransformation::IDENTITY;
-        s.ab(EE_UNITS_UC_LOCATION_MATRIX, unit, addr(&mut here.m) as i64);
+        s.location_matrix(EE_UNITS_UC_LOCATION_MATRIX, unit, &mut here.m);
         input.location = flatten(&here);
         input.scale = s.float(EE_UNITS_UC_STATS_SCALE, 0, 0);
         input.target = location;
@@ -848,18 +859,25 @@ pub fn launch_from_turret<H: UcCreateRust + ?Sized>(h: &mut H, class: u64, unit:
         let part = s.s(EE_UNITS_UC_TURRET_PART);
         input.kind = LAUNCH_KIND_TURRET;
         let mut here = GeTransformation::IDENTITY;
-        s.ab(EE_UNITS_UC_LOCATION_MATRIX, unit, addr(&mut here.m) as i64);
+        s.location_matrix(EE_UNITS_UC_LOCATION_MATRIX, unit, &mut here.m);
         input.location = flatten(&here);
         input.scale = s.float(EE_UNITS_UC_STATS_SCALE_FIELD, 0, 0);
         input.yaw = s.float(EE_UNITS_UC_TURRET_ANGLE, 0, part);
         s.s(EE_UNITS_UC_CHAIN_RESET);
     }
     let out = chained_launch(h, class, unit, &mut input, index as i32, TAG_CBLT);
-    let mut t = unflatten(&out.launch);
+    let t = unflatten(&out.launch);
     let mut s = S { h, class, unit };
     let projectile = s.s(EE_UNITS_UC_PROJECTILE_CLASS) as u64;
     let id = s.s(EE_UNITS_UC_UNIT_PLAYER_ID);
-    let shot = s.abc(EE_UNITS_UC_CREATE_AT_BY, projectile, addr(&mut t.m) as i64, id) as u64;
+    let shot = s.h.uc_typed(UcTypedOp::CreateUnitAt {
+        op: EE_UNITS_UC_CREATE_AT_BY,
+        class,
+        unit,
+        target_class: projectile,
+        m: t.m,
+        player: id,
+    }) as u64;
     let projectile = s.s(EE_UNITS_UC_PROJECTILE_CLASS) as u64;
     arm_shot(&mut s, shot, projectile, target, location, false, EE_UNITS_UC_VELOCITY_FIELD);
 }
@@ -1039,6 +1057,26 @@ pub fn dispatch<H: UcCreateRust + crate::units::uc_anim::UcRegions + ?Sized>(
         .unwrap_or(0)
 }
 
+thread_local! {
+    /// Launch tag-point transform chain (`EE_UNITS_UC_TAG_CHAIN` -> `chain()` -> `EE_UNITS_UC_CHAIN_CAPTURE`).
+    static UC_CHAIN: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Clears the thread-local launch transform chain.
+pub fn chain_clear() {
+    UC_CHAIN.with(|ch| ch.borrow_mut().clear());
+}
+
+/// Appends one 4-float row of a launch chain matrix.
+pub fn chain_push_row(row: &[f32; 4]) {
+    UC_CHAIN.with(|ch| ch.borrow_mut().extend_from_slice(row));
+}
+
+/// Borrows the current launch transform chain floats.
+pub fn chain_with<R>(f: impl FnOnce(&[f32]) -> R) -> R {
+    UC_CHAIN.with(|ch| f(&ch.borrow()))
+}
+
 #[cfg(not(test))]
 pub mod game {
     use super::*;
@@ -1053,14 +1091,11 @@ pub mod game {
             let mut point = [0.0f32; 2];
             crate::units::uu_ffi::escape_point(unit, &mut point).then_some(point)
         }
-        fn chain(&mut self, class: u64, unit: u64, count: i32) -> Vec<[f32; 16]> {
+        fn chain(&mut self, _class: u64, _unit: u64, count: i32) -> Vec<[f32; 16]> {
             if count <= 0 {
                 return Vec::new();
             }
-            let data =
-                self.uc(EE_UNITS_UC_CHAIN_DATA, class, unit, 0, 0, 0, &mut [0.0; 4]) as usize as *const [f32; 16];
-            // SAFETY: a live record (host contract, unverified: census-laundering.md)
-            unsafe { crate::world::unit_arrays::slice_at(data as usize, count as usize) }.to_vec()
+            chain_with(|floats| floats.as_chunks::<16>().0.iter().take(count as usize).copied().collect())
         }
     }
 

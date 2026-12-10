@@ -41,7 +41,7 @@ pub(crate) mod game {
     use super::super::town::{self, EeTownFields, TownIo};
     use super::*;
     use crate::units::patrol_group::{ee_units_pg_new, game_dereference, game_set_points, reference, set_town_patrol};
-    use crate::units::player_lists::{ee_units_lists_add, EE_UNITS_LISTS_PATROLS};
+    use crate::units::player_lists::{player_op, ListOp, EE_UNITS_LISTS_PATROLS};
     use crate::world::{UnitView, WorldRead, WorldView};
 
     fn world_read<R>(f: impl FnOnce(&WorldRead) -> R) -> R {
@@ -136,14 +136,12 @@ pub(crate) mod game {
                 0
             }
             town::EE_CP_TOWN_NEW_PATROL => {
-                let g = ee_units_pg_new() as usize as u64;
+                let g = ee_units_pg_new();
                 f.mPatrolGroup = crate::ids::PatrolGroupId::from_raw(g);
                 set_town_patrol(g, true);
                 let player = f.mPlayer.raw() as u64;
                 // mPlayer->AddPatrolGroup(mPatrolGroup)
-                crate::units::player_lists::with_lists_mut(player, |lists| {
-                    ee_units_lists_add(lists, EE_UNITS_LISTS_PATROLS, g);
-                });
+                player_op(player, EE_UNITS_LISTS_PATROLS, ListOp::Add(g));
                 0
             }
             town::EE_CP_TOWN_SET_PATROL => {

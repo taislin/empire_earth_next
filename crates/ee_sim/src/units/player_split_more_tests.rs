@@ -150,21 +150,26 @@ fn a_merged_town_kills_its_patrol_points() {
 #[test]
 fn the_patrols_move_to_the_town_group() {
     let old = [0x61i64, 0x62];
-    let (_, _, log) = run(
-        EE_UNITS_PLAYER_TOWN_REPATROL,
-        &[0x10, old.as_ptr() as i64, 2],
-        &[
-            (EE_UNITS_PLAYER_X_TOWN_PATROL_OF, 0x70),
-            (EE_UNITS_PLAYER_X_FIRST_UNIT, 0x100),
-            (EE_UNITS_PLAYER_X_COMPLEX, 0x100),
-            (EE_UNITS_PLAYER_X_PATROL_GOAL, 0x300),
-            (EE_UNITS_PLAYER_X_GOAL_PATROL_GROUP, 0x62),
-        ],
-    );
+    let run_repatrol = |answers: &[(i32, i64)]| {
+        let mut log = Vec::new();
+        let mut f = |op: i32, io: &mut EeUnitsPlayerIo| {
+            log.push((op, io.i.iter().copied().take_while(|&v| v != 0).collect::<Vec<_>>()));
+            answers.iter().find(|a| a.0 == op).map_or(0, |a| a.1)
+        };
+        town_repatrol(0x10, &old, &mut f);
+        log
+    };
+    let log = run_repatrol(&[
+        (EE_UNITS_PLAYER_X_TOWN_PATROL_OF, 0x70),
+        (EE_UNITS_PLAYER_X_FIRST_UNIT, 0x100),
+        (EE_UNITS_PLAYER_X_COMPLEX, 0x100),
+        (EE_UNITS_PLAYER_X_PATROL_GOAL, 0x300),
+        (EE_UNITS_PLAYER_X_GOAL_PATROL_GROUP, 0x62),
+    ]);
     assert!(log.contains(&(EE_UNITS_PLAYER_X_GOAL_SET_PATROL, vec![0x300, 0x70])));
     assert_eq!(log.iter().filter(|l| l.0 == EE_UNITS_PLAYER_X_PG_DEREFERENCE).count(), 2);
     // no town group: nothing
-    assert_eq!(run(EE_UNITS_PLAYER_TOWN_REPATROL, &[0x10, old.as_ptr() as i64, 2], &[]).2.len(), 1);
+    assert_eq!(run_repatrol(&[]).len(), 1);
 }
 
 #[test]

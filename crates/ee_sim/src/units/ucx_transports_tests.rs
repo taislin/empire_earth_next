@@ -11,8 +11,9 @@ impl UcxRust for Mock {
 #[test]
 fn a_cargo_that_cannot_move_leaves_by_a_tile_around() {
     let mut h = Mock::default().answer(EE_UNITS_UCX_PICK_TILE_NEAR, 1);
-    assert!(boarding_location(&mut h, 1, 2, 3, [4.5, 5.5, 0.0], 77));
-    assert_eq!(h.args(EE_UNITS_UCX_PICK_TILE_NEAR), [(3, 77, 0)]);
+    let mut out = [0.0f32; 3];
+    assert!(boarding_location(&mut h, 1, 2, 3, [4.5, 5.5, 0.0], &mut out));
+    assert_eq!(h.args(EE_UNITS_UCX_PICK_TILE_NEAR), [(3, 0, 0)]);
     assert!(h.placements.is_empty());
 }
 
@@ -23,14 +24,16 @@ fn a_moving_cargo_takes_a_free_placement_or_the_location() {
         .answer(EE_UNITS_UCX_TILE_SIZE_OF, 1)
         .answer(EE_UNITS_UCX_DOMAINS_OF, 4);
     h.placement = true;
-    assert!(boarding_location(&mut h, 1, 2, 3, [4.5, 5.5, 0.0], 77));
+    let mut out = [0.0f32; 3];
+    assert!(boarding_location(&mut h, 1, 2, 3, [4.5, 5.5, 0.0], &mut out));
     assert_eq!((h.placements[0].x, h.placements[0].y), (4, 5));
     assert_eq!(h.placements[0].flags, [false, true, false, true]);
     // the mock's placement leaves z at -1
-    assert_eq!(h.floats_of(EE_UNITS_UCX_SET_POINT)[0][2], -1.0);
+    assert_eq!(out[2], -1.0);
     let mut h = Mock::default().float(EE_UNITS_UCX_MAX_VELOCITY_OF, [1.0, 0.0, 0.0, 0.0]);
-    assert!(!boarding_location(&mut h, 1, 2, 3, [4.5, 5.5, 0.25], 77));
-    assert_eq!(h.floats_of(EE_UNITS_UCX_SET_POINT)[0][..3], [4.5, 5.5, 0.25]);
+    let mut out = [0.0f32; 3];
+    assert!(!boarding_location(&mut h, 1, 2, 3, [4.5, 5.5, 0.25], &mut out));
+    assert_eq!(out, [4.5, 5.5, 0.25]);
 }
 
 #[test]

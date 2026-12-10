@@ -26,8 +26,8 @@ pub struct Tile {
     units: Vec<u64>,
     /// Per-tile visibility words (two players per `u32`, low byte of each 16-bit half).
     visibility: Vec<u32>,
-    /// Building doppelganger handles visible on this tile.
-    doppelgangers: Vec<usize>,
+    /// Building doppelgangers visible on this tile.
+    doppelgangers: Vec<crate::ids::DoppelgangerId>,
 }
 
 impl Tile {
@@ -206,20 +206,20 @@ impl Tile {
 
     // ---- Doppelgangers ----
 
-    /// Building doppelganger handles on this tile.
+    /// Building doppelgangers on this tile.
     #[inline]
-    pub fn doppelgangers(&self) -> &[usize] {
+    pub fn doppelgangers(&self) -> &[crate::ids::DoppelgangerId] {
         &self.doppelgangers
     }
 
-    /// Appends a doppelganger handle to this tile.
+    /// Appends a doppelganger to this tile.
     #[inline]
-    pub fn add_doppelganger(&mut self, dop: usize) {
+    pub fn add_doppelganger(&mut self, dop: crate::ids::DoppelgangerId) {
         self.doppelgangers.push(dop);
     }
 
-    /// Removes the first matching doppelganger handle, if present.
-    pub fn remove_doppelganger(&mut self, dop: usize) {
+    /// Removes the first matching doppelganger, if present.
+    pub fn remove_doppelganger(&mut self, dop: crate::ids::DoppelgangerId) {
         if let Some(pos) = self.doppelgangers.iter().position(|&d| d == dop) {
             self.doppelgangers.remove(pos);
         }
@@ -279,8 +279,8 @@ pub struct Map {
     grid: Vec<Option<u32>>,
     /// Number of visibility words per tile (`(players + 1) / 2`).
     words_per_tile: usize,
-    /// Unit spatial regions handle (`*mut EeCombatUnitRegions` stored as `usize`; 0 = null).
-    unit_regions: usize,
+    /// Owned unit spatial regions (`EEMap::mUnitRegions`).
+    unit_regions: Option<Box<crate::combat::regions::EeCombatUnitRegions>>,
     /// Effect spatial regions handle (`*mut c_void` stored as `usize`; 0 = null).
     effect_regions: usize,
     /// The map's terrain (`mTerrainMesh`'s height field, tiles and colours; its drawing half is the renderer's,
@@ -314,7 +314,7 @@ impl Map {
             tiles: Vec::new(),
             grid: Vec::new(),
             words_per_tile: 0,
-            unit_regions: 0,
+            unit_regions: None,
             effect_regions: 0,
             terrain: crate::terrain::TerrainField::default(),
             render: MapRenderSlot::default(),
@@ -496,14 +496,34 @@ impl Map {
 
     // ---- Opaque external handles stored as `usize` for `Send + Sync` ----
 
+    /// Owned unit spatial regions (`None` before `init_unit_regions`).
     #[inline]
-    pub fn unit_regions_handle(&self) -> usize {
-        self.unit_regions
+    pub fn unit_regions_ref(&self) -> Option<&crate::combat::regions::EeCombatUnitRegions> {
+        self.unit_regions.as_deref()
     }
 
+    /// Mutable access to the owned unit spatial regions.
     #[inline]
-    pub fn set_unit_regions_handle(&mut self, handle: usize) {
-        self.unit_regions = handle;
+    pub fn unit_regions_mut(&mut self) -> Option<&mut crate::combat::regions::EeCombatUnitRegions> {
+        self.unit_regions.as_deref_mut()
+    }
+
+    /// Allocates a fresh unit regions table of `side * side` regions of `size` tiles, dropping any previous table.
+    #[inline]
+    pub fn init_unit_regions(&mut self, side: u32, size: i32) {
+        self.unit_regions = Some(Box::new(crate::combat::regions::EeCombatUnitRegions::new(side, size)));
+    }
+
+    /// Drops the owned unit spatial regions table, if any.
+    #[inline]
+    pub fn clear_unit_regions(&mut self) {
+        self.unit_regions = None;
+    }
+
+    /// Transitional raw address of the owned unit regions (`0` if none).
+    #[inline]
+    pub fn unit_regions_handle(&self) -> usize {
+        self.unit_regions.as_deref().map_or(0, |r| std::ptr::from_ref(r) as usize)
     }
 
     #[inline]
@@ -643,15 +663,17 @@ mod tests {
 
     #[test]
     fn tile_doppelgangers_add_and_remove() {
+        use crate::ids::DoppelgangerId as D;
+        let (a, b, c) = (D::from_parts(0, 1), D::from_parts(1, 1), D::from_parts(2, 1));
         let mut t = Tile::default();
-        t.add_doppelganger(101);
-        t.add_doppelganger(202);
-        t.add_doppelganger(303);
-        assert_eq!(t.doppelgangers(), &[101, 202, 303]);
-        t.remove_doppelganger(202);
-        assert_eq!(t.doppelgangers(), &[101, 303]);
+        t.add_doppelganger(a);
+        t.add_doppelganger(b);
+        t.add_doppelganger(c);
+        assert_eq!(t.doppelgangers(), &[a, b, c]);
+        t.remove_doppelganger(b);
+        assert_eq!(t.doppelgangers(), &[a, c]);
         t.remove_doppelganger_at(0);
-        assert_eq!(t.doppelgangers(), &[303]);
+        assert_eq!(t.doppelgangers(), &[c]);
     }
 
     #[test]

@@ -878,6 +878,11 @@ pub fn fixture_lines() -> String {
             return String::new();
         }
         let mut out = format!("iced_top_form {}\n", m.top_form);
+        out.push_str(&format!("iced_drawn {}", m.drawn_frames));
+        for screen in &m.drawn {
+            out.push_str(&format!(" {screen:?}"));
+        }
+        out.push('\n');
         #[cfg(not(test))]
         if m.top_form != live_form && !m.stack.last().is_some_and(|&s| won::is_lobby_screen(s)) {
             return out;
@@ -907,6 +912,31 @@ pub fn fixture_lines() -> String {
 #[cfg(not(test))]
 pub fn fixture_modal_dialog_mode(form: ee_ui::direct::Cpp) -> modal_dialog::DialogMode {
     bridge::dialogs::read_modal_dialog_snapshot(form).mode
+}
+
+/// The toolkit's loading screen `form` (`FORM_SPLASH`), read from its controls as the iced screen reads it: the
+/// fixture's `splash` line ([`splash::fixture_line`]).
+#[cfg(not(test))]
+pub fn fixture_splash_line(form: ee_ui::direct::Cpp) -> String {
+    splash::fixture_line(&bridge::menus::read_splash_snapshot(form))
+}
+
+/// The toolkit's chat input `form` (`chat_input::FORM_CHAT_INPUT`): the fixture's `chat_input observer <0|1> radios
+/// <n>` line (the observer answer the screens read, and how many of the four recipient radios the toolkit shows).
+#[cfg(not(test))]
+pub fn fixture_chat_input_line(form: ee_ui::direct::Cpp) -> String {
+    use crate::screens::chat::ChatHost;
+    let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+    let observer = host.call(crate::screens::chat::EE_SCREENS_GAME_CH_OBSERVER, 0, 0, 0) != 0;
+    let radios = [chat_input::CTL_ALLY, chat_input::CTL_ALL, chat_input::CTL_ENEMY, chat_input::CTL_CUSTOM]
+        .into_iter()
+        .filter(|&c| bridge::menus::control_shown(form, c))
+        .count();
+    format!(
+        "chat_input observer {} radios {radios}
+",
+        u8::from(observer)
+    )
 }
 
 /// The fixture's `iclick <form> <n>`: a left click at the centre of the top screen's probed widget `n`.

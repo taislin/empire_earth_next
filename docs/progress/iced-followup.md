@@ -327,12 +327,195 @@ family.
   covers the WON lobby that read the lobby's dialog stack (a UI-thread local) as empty, dropped the covering stack
   and cleared the click (an iced lobby dialog's Cancel never ran). The fixture now leaves the lobby's screens to the
   lobby's own wait filter.
-- **Still excluded, not wired into the game:** the iced ConnectWait, LobbyFile and ChooseNetworkAdapter dialogs: the
-  lobby runs its own dialogs for them (no lanview dialog kind is pushed, live.rs maps none), so iced never draws them
-  in the game. Wiring each needs its kind pushed at the lobby's call and its action carried into the lobby's dialog,
-  as for the LAN name and port.
+- **Still excluded, not wired into the game** (wired in 5d): the iced ConnectWait, LobbyFile and
+  ChooseNetworkAdapter dialogs.
 - `tools/iced_view_coverage.py --check` now refuses transient / host-dependent / happy-path / open-item reasons, a
   milestone shared by two views and a stale `iced-views.md`.
+
+#### 5d. The last coverable views (`iced7-views`, 2026-12-09)
+
+- **Shared holds, the same in both runs (TEST ONLY, the test profile).** `loadhold` (iced7-mp: the load waits after
+  reporting 100%, before kMessageStartLoadingResponse), `wonhold 1|0` (eeglue::hold_connect_status: the players'
+  connection statuses the launch's connect dialog is told wait), `wongametype <n>` (the lobby's own
+  ChangeGameType), `chatobserver` (the chat's observer question answered yes), `EE_TEST_FAKE_ADAPTER` (one adapter
+  added to the lobby's list, both ends). `lan_game.py --launch-holds` (with `--lobby-only`) seeds both ends, holds
+  the connect dialog, then the load, halts both at PT 60 and opens the host's pause menu.
+- **New live milestones** (identity rows, EXPECTED_VIEWS): host-splash-mp / joiner-splash-mp, host-pause-menu-mp,
+  host-connect-wait / joiner-connect-wait, host-dialog-adapter, host-dialog-file (won); chat-input-observer (iced).
+  Excluded views: 11 -> 5 (the three editor sub-dialogs that are not toolkit tabs; Lobby Options Chat / Friends: the
+  toolkit has no such tab in any context, CommonOptions.cfg / LanOptions.cfg / InternetOptions.cfg).
+- **Wired:** the lobby's ChooseNetworkAdapterDialog, EELobbyConnectDialog and EELobbyFileDialog push their kind
+  with the lobby's dialog (lanview::push_dialog_on, a LobbyDlgRef); iced WonDialogs reads their rows from the
+  lobby's lists and presses the lobby's own buttons (Activate selects the row; Load / Delete select the entry; the
+  file delete question is pushed as the lobby's YesNo). The iced game room's Game Type goes through the lobby's
+  ChangeGameType (it set the option directly, skipping the file dialog).
+- **Fixed on the way:** the lobby's option buttons in every WonDialogs prompt and box are its OptionButton
+  (translucent, MediumFont 15 px; they were 12 px over the bare back); the LAN game list selects nothing until a
+  click and draws its selection black (the lobby's SelectionColor), not hilight blue; the loading screen's bars and
+  rows drawn as the toolkit's (iced7-mp); three load flakes in the harness (the training queue's clicks, the iced
+  join, the MP pause menu's first frame).
+- **Found, not done:** the iced LAN list's columns show the game's status where the lobby's show its starting epoch
+  and map type (and the skill mark): joiner-lan-password / joiner-dialog-error stay near 3%. The LAN screen's
+  Options page (host-lobby-options 2.55%) sets the floor of the dialogs drawn over it (lan name / port, adapter).
+
+#### 5e. The WON dialogs' remaining actions (`iced8-actions`, 2026-12-09, on top of iced7's dialog wiring)
+
+- **Direct Connect:** `LanDirectDo` pushes `LobbyDialogKind::DirectConnect` with its inputs; the iced dialog is the
+  lobby's DirectConnectDialog (Name, Address, Add, Cancel, measured at 1024 x 768) and Add submits both into the
+  lobby's inputs (`submit_direct_connect`), so the lobby resolves the address and lists the game. The invented
+  saved-hosts list, port and Connect are gone (`DirectConnectSaveHistory` removed: the saved list is the tab's).
+  Milestone host-dialog-direct-connect; lan_game.py --lobby-only checks the joiner's Add of the loopback address
+  lists it (both runs).
+- **RetryLobby** is InitFailedCtrl's Retry (`internet_retry_init`); **SaveLobbyOptions** sets each changed box through
+  LobbyOptionsCtrl::HandleButton (`apply_lobby_option`), as does the iced LAN Options tab's `SetOptionFlag` (it only
+  set the preference: the music, click sound and games list were not told).
+- The EE glue's boxes (`gluesplit::message_box`: a saved game's read error, a player not in it, a dissolved game) push
+  `MessageBox` with their texts. The staging room's Load button (not in GameOptionsCtrl.cfg) and `BrowseGameFile` are
+  gone: a saved game is the Game Type choice's file dialog.
+
+#### 5f. The non-text round (`iced9-parity`, 2026-12-09)
+
+Measured with `iced_compare.py --text-mask` (Windows, 1024 x 768, tolerance 8; total / in the text mask / non-text).
+The owner's pass for Phase 3: non-text under the limit and the text's style matching by eye.
+
+- **WON text weight: the cause.** The lobby's text is `ee_won_gui::platfont`'s, the logical font made without
+  smoothing (`ANTIALIASED = 0`, GDI's `DEFAULT_QUALITY`; coverage taken at 128), smoothed only on a scaled surface
+  (`for_scale`). iced drew the same Liberation face smoothed, and at guessed sizes (`12 * sy` where the lobby's
+  DefaultFont is 13 px, `14 * sy` for its 16-px TitleFont, ...): smoothed 13-15 px glyphs read heavier and their grey
+  fringes count as ink (ink B 20-50% over A). No render scale or double draw was involved. Fixed: `ToolkitFont::
+  mono_text` draws the placed glyphs once into a picture with the platform font without smoothing
+  (`ee_iced::MonoBitmap`, drawn Nearest on whole pixels, kept per text so it uploads once; CJK text stays glyph by
+  glyph); `won::fonts::lobby_text` / `lobby_label` give a lobby text in a named lobby font, mono where the lobby is
+  drawn 1:1. WonButton / WonCheck / WonCombo take `lobby_font`; the LAN, staging, dialogs and Internet screens use
+  the lobby's named fonts (MediumFont buttons, TitleFont titles, BoldFont room label and headings, DefaultFont
+  text). The font audit reads the WON screens' text on a scaled frame (at 1:1 it is a picture).
+- **The LAN list's columns** are the lobby's (`srvlistctl.rs` `paint_column`): Starting Epoch and Map Type from the
+  game's options (`lanview::LanGame::options`, the lobby's `GetEpochText` / `EELobbyGetMapTypeText`; the generator's
+  display name through `ee_sim::rmap::object::generator_display_name`), the password icon and the details arrow,
+  the skill icon, the bold name 5 in, players centred, 18-pixel rows from the list's corner 2 in; the Skill header's
+  rule through the filter row; header texts 12 in, 6 down.
+- **The prompts** (LAN name, port, add friend, the LAN password) in GenericDialog's measured frame (title 8 down,
+  rule 27 down, the input's 2-pixel sunken bevel, buttons 29 tall); the port prompt's rows; the message box's frame
+  top; the Internet lobby's Users / Friends tabs 29 tall.
+- **The MP pause menu (24.6%)** was not drawn in its capture: its 640 x 480 parchment uploaded on iced_wgpu's worker
+  and the halted multiplayer game draws a frame or two a second, so the frames captured had no menu while the
+  graphics thread had drawn Hud + PauseMenu for seconds. The menu preloads its parchment; the fixture reports
+  `iced_drawn <frames> <screens>` and lan_game.py waits for three frames drawn with the menu after the pointer moves.
+- **Post-game timeline** (2.68% non-text in the 07:46 reference run) is the game's data, not the screen: the iced
+  exercise releases the halt before the exit and the quit runs at the local server's latest communications tick,
+  which ran on in real time while the simulation was halted, so each run's game ends at another game time (2:43 vs
+  3:28: other samples, another axis). Kept halted, the exit never completes (tried and reverted). In this round's
+  gate run the two ends happened to fall close (1.35% total, 0.54% non-text); a deterministic summary needs a
+  test-profile hold of the communications tick too. The pointer now moves off the tabs before each page's capture
+  (an iced click left it on the tab, whose help showed).
+- **Measured** (`gates.sh --iced` captures with `--text-mask`; before: the 5d / 07:46 reference runs; total / text /
+  non-text):
+
+  | milestone | before | after | style |
+  |---|---|---|---|
+  | host-internet-lobby | 2.09 / 1.38 / 0.71 | 1.27 / 0.76 / 0.51 | matches (mono, lobby fonts) |
+  | host-lobby-options | 2.55 / 2.41 / 0.14 | 1.48 / 1.34 / 0.14 | matches |
+  | joiner-lan-password | 3.11 / 1.21 / 1.90 | 1.35 / 0.55 / 0.80 | matches |
+  | joiner-dialog-error | 3.21 / 1.24 / 1.97 | 1.33 / 0.61 / 0.73 | matches |
+  | joiner-lan-list | 1.33 / 1.01 / 0.33 | 0.73 / 0.46 / 0.27 | matches |
+  | host-dialog-add-friend | 2.37 / 1.50 / 0.87 | 1.36 / 0.81 / 0.56 | matches |
+  | host-dialog-lan-name | 2.87 / 2.37 / 0.51 | 1.55 / 1.40 / 0.14 | matches |
+  | host-dialog-lan-port | 4.48 / 2.75 / 1.72 | 1.87 / 1.37 / 0.50 | matches |
+  | host-dialog-adapter | 2.16 / 1.98 / 0.18 | 1.54 / 1.36 / 0.18 | matches |
+  | host-staging-host / -ready / joiner | 2.58 / 2.86 / 2.61 | 1.87 / 2.13 / 1.86 (non-text 0.21 / 0.43 / 0.27) | matches |
+  | host-lobby-help | 4.11 / 3.90 / 0.22 | 2.35 / 2.13 / 0.22 | matches (size, mono) |
+  | host-internet-create-account | 2.88 / 2.60 / 0.28 | 1.95 / 1.68 / 0.28 | matches |
+  | host-pause-menu-mp | 24.63 / 1.92 / 22.71 | 1.12 / 0.83 / 0.28 | matches |
+  | post-game-timeline | 4.65 / 1.97 / 2.68 | 1.35 / 0.80 / 0.54 | matches (see above) |
+  | campaign-scenario | 2.39 / 2.24 / 0.15 | 2.32 / 2.23 / 0.09 | matches |
+  | civ-builder / -load / -name / -save | 3.51 / 3.47 / 3.18 / 3.42 | 3.31 / 2.79 / 2.13 / 2.74 (non-text 0.75 / 0.94 / 0.80 / 0.83) | matches |
+  | editor-tech-tab | 7.53 / 5.88 / 1.65 | 2.06 / 1.78 / 0.28 | matches |
+  | scenario-intro / -hints / -history | 5.10 / 2.75 / 12.44 | 5.10 / 2.75 / 9.21 (non-text 0.52 / 0.52 / 0.49) | matches |
+
+  WON gate 31/33 PASS (was 15/33 at a864d326e; left: host-lobby-help, host-staging-ready, text only); iced gate
+  fails only on text-dominated milestones (every non-text under 1%); tour 8/8. The civ / editor-tech / intro gains
+  are other lanes' merges (fix-scen-records, iced7/8), measured here.
+- **Left:** text rasterization on the dense pages (scenario intro history 8.7% in the text mask: the same lines,
+  breaks and style); the WON login / Internet labels drawn by iced's `text` (lobby sizes now, still smoothed: their
+  containers centre on the text's own size); civ dialogs' 0.8-0.9% non-text (the toolkit's bottom bitmaps a pixel
+  lower and the game pointer where each run's click left it).
+- Found on the way: origin/rust from bee807d73 did not build on Windows (`text_mode` unix-only); fixed on rust by
+  18c67f146 (this branch's own fix replaced by it at the merge).
+
+#### 5g. The last residues (`iced10`, 2026-12-10)
+
+- **WON login and Internet labels in the lobby's fonts.** Every label of `won_internet` that iced's smoothed `text`
+  still drew (the root overview, the login, init-failed, getting-started and status panels, the create-account
+  birth-date captions, the terms and credits dialogs, the Internet lobby's lists, headings, chat and modals) now goes
+  through the lobby's platform font (`won::fonts`): `lobby_sized_label`, an element its text's size, so the
+  containers that centred iced's text on its own size place it as the lobby's `Label` places its text (`VertAlign` /
+  `HorzAlign: Center`), and `lobby_paragraph`, a wrapping `Label` (InitFailedCtrl's DescLabel centred per line and
+  on the panel's height, GettingStartedCtrl's DescLabel, the news, terms and credits) broken by the toolkit's word
+  wrap. TitleFont titles, BoldFont status and headings, DefaultFont the rest; the login's check boxes take
+  `WonCheck::lobby_font`. The getting-started text breaks at 297 pixels: at 305 the word wrap kept "LAN" on the
+  first line, at 290 it moved "the" (the lobby breaks between). Login screens (final run):
+  host-internet-login 0.55% (non-text 0.16%), create-account 1.95 -> 1.06% (0.28%), lobby-open 0.66% (0.04%),
+  credits 0.86%, terms 0.68%, Internet lobby 1.27%. Style: the same face, weight and sizes as the lobby by eye.
+- **The post-game timeline's end time.** A test-profile hold of the communications ticks: the fixture's `commhold
+  <form> 0 <pt>` (fixture/scene.rs) lets the server's ticks carry physics ticks only up to server tick `pt` (the
+  tick that reaches it carries the remainder, the ones after it none, still with their inputs); the ui-state line
+  `commhold <pt> <server pt>`. The server asks its host before each tick (`ServerHost::test_physics_tick_hold`, op
+  `TestPhysicsTickHold`, answered 0 = no hold by every production host). The iced exercise sets it at
+  `ICED_EXIT_PT` (5000) right after hud-training-queue, waits for the server to stand there, releases the halt and
+  quits: the quit executes at PT 5000 in both runs. Production unchanged (the op answers 0 unless the test
+  profile's fixture set a hold). Not yet seen live: on this round's rust the server runs thousands of PTs ahead of
+  the halted simulation (23282 at the training milestone, see the regression below), past the hold, so the
+  exercise stops there with that message; on a healthy server (some 400 PTs ahead) the hold stands at 5000.
+- **Civ dialogs' bottom bitmaps.** Measured A against B on civ-builder / -load / -save / -name: the medallions'
+  top-left aligned and their bottom and right halves matched best one pixel down and right: iced drew the 128 x 128
+  cuts a pixel wider and taller (`theme::bitmap_frac_rect`, right for the scenario intro's icons). The medallions
+  now cover their controls (`civ_builder::bitmap_rect`, a test pins it); goldens refreshed.
+- **The excluded views, 5 -> 3.** The Lobby Options modal (General / Chat / Friends) was an iced invention: the lobby
+  has no options dialog (its Options are a page of the LAN and Internet screens; CommonOptions.cfg, LanOptions.cfg
+  and InternetOptions.cfg have no tab control, their one "Tab" being the Default Tab combo) and nothing in the game
+  pushed `WonDialog::LobbyOptions`. Removed with its messages, Save action and goldens; the inventory lists the three
+  views under "Not in the original" with that evidence (`iced_view_coverage.py` check 9), and
+  `won:host-lobby-options` is now `lan_lobby`'s Options tab (its golden and test). The three editor sub-dialog views
+  (Map, Areas, Groups) stay excluded with a proof: the toolkit's editor tabs are full views only on Players and
+  Instructions (`screens/editor_form.rs` EDITOR_TABS, its test asserts two), so it never draws a full-view Map,
+  Areas or Groups screen; its panels are what iced's scenario_editor and editor_triggers draw (editor-map-tab,
+  editor-units-tab, editor-triggers-areas). They are dead iced code for Phase 3 to delete.
+- **Found: the iced exercise's in-game steps broke on rust at the sim-burndown-wave5 merge (2c554f222).** The second
+  HUD selection (one unit, a box drag at a held tick) does not execute by its milestone tick: the server's
+  communications ticks run thousands of PTs ahead of the halted simulation (an input given at PT 1000 executes
+  near the server's tick; 23282 by the training milestone), and the toolkit run fails `box iced-select-one`
+  on every build from 2c554f222 on (c479fcc2e, simfix1's tip, this branch), while e911f0453's build (its first
+  parent) passes. Not iced: run A is the toolkit's. It blocks the gate's in-game milestones (hud-one-unit on,
+  post-game) until a sim lane fixes it. The measurement below relaxed those checks locally (not committed) to
+  reach the later milestones; their HUD captures do not show the intended selections.
+- **The measurement** (exe of this branch merged with origin/rust b895f23f2, Windows, 1024 x 768, tolerance 8,
+  `--text-mask`; total / in the text mask / non-text). WON: a full `iced_compare --exercise won --text-mask` (30/33).
+  iced: the toolkit run complete with the in-game checks relaxed locally (see above), the iced run complete to
+  hud-training-queue and the dialogs (two iced runs stopped at "timeout waiting for the scenario editor" and one at
+  "in-game settings: no iced widget", both after the regression's long waits; the blank runs passed), so the
+  post-game, save / load, confirm and in-game settings milestones were not compared this round. Every milestone over
+  2% or not compared:
+
+  | milestone | total | text | non-text | style |
+  |---|---|---|---|---|
+  | host-lobby-help | 2.35 | 2.13 | 0.22 | matches (text rasterization, iced9) |
+  | host-staging-ready | 2.13 | 1.70 | 0.43 | matches |
+  | joiner-lobby-open | 2.89 | 2.85 | 0.04 | state race: captured 2 s after the lobby shows; B showed the login (Init complete), A Init Failed. Same view as host-lobby-open, which passed (0.66%) |
+  | campaign-scenario | 2.32 | 2.23 | 0.09 | matches |
+  | civ-builder | 2.69 (was 3.31) | 2.57 | 0.12 (was 0.75) | matches (medallions fixed) |
+  | civ-load | 2.17 (was 2.79) | 1.85 | 0.32 (was 0.94) | matches |
+  | civ-save | 2.12 (was 2.74) | 1.91 | 0.21 (was 0.83) | matches |
+  | civ-name | 1.50 (was 2.13) | - | - | matches (under the limit) |
+  | editor-tech-tab | 2.06 | 1.78 | 0.28 | matches |
+  | scenario-intro / -hints / -history | 5.10 / 2.75 / 9.21 | 4.58 / 2.23 / 8.72 | 0.52 / 0.52 / 0.49 | matches (dense text, iced9) |
+  | post-game (7 tabs), save-game, in-game-load, confirm-dialog, settings-in-game | - | - | - | not compared (above) |
+
+  Every compared milestone's non-text is under 1% (the largest 0.52%), and the text's style matches by eye. The
+  WON login screens all pass: host-internet-login 0.55, create-account 1.06, credits 0.86, terms 0.68, Internet
+  lobby 1.27, host-lobby-open 0.66 (all non-text under 0.6%).
+- Found, not done: `won_internet`'s Options button (`OpenOptions`) does nothing (the Internet screen's options page
+  has no iced view); the inventory's `won_dialog_lobby_help` row names WonDialogs' Status view though the live Help
+  page is `lan_lobby`'s (the Status dialog has no milestone of its own).
 
 ### 6. Then: default on, and Phase 3
 

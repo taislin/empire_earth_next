@@ -248,7 +248,10 @@ mod imp {
                     r
                 }
                 AppCmd::StPlayerIsLocalName(pl, won) => {
-                    let pl_name = (*ee_sim::units::player_objects::names_of(pl as u64)).mName.as_obj().string();
+                    let pl_name =
+                        std::ffi::CString::new((*ee_sim::units::player_objects::names_of(pl as u64)).mName.bytes_vec())
+                            .unwrap_or_default();
+                    let pl_name = pl_name.as_ptr();
                     let other = if won {
                         wstr::obj(gobj::gWonPlayerName.0 as usize).string()
                     } else {
@@ -301,8 +304,7 @@ mod imp {
                     (sys::PlatPathGetAttributes(path.as_ptr().cast()) != u32::MAX) as i64
                 }
                 AppCmd::PlAddPendingUnits(pl, a, b) => {
-                    let lists = &mut *(*ee_sim::units::player_objects::objects_of(pl as u64)).mGroupLists.as_ptr();
-                    crate::rts::units::ffi::ee_rts_eeplayer_add_pending_units(ptr(pl), lists, a, b);
+                    crate::rts::units::ffi::ee_rts_eeplayer_add_pending_units(ptr(pl), a, b);
                     0
                 }
                 AppCmd::MousePointerPostSurface => {
@@ -406,21 +408,23 @@ mod imp {
                 AppCmd::WDeleteInfluence(w) => {
                     let tbl = rec::world(w).mInfluenceTable as *mut InfluenceTableObj;
                     if !tbl.is_null() {
-                        let b = Box::from_raw(tbl);
-                        ee_sim::cp::ffi::ee_cp_influence_free(b.table);
+                        drop(Box::from_raw(tbl));
                     }
                     0
                 }
                 AppCmd::WCreateInfluenceTable(w, map_h) => {
                     let old = rec::world(w).mInfluenceTable as *mut InfluenceTableObj;
                     if !old.is_null() {
-                        let b = Box::from_raw(old);
-                        ee_sim::cp::ffi::ee_cp_influence_free(b.table);
+                        drop(Box::from_raw(old));
                     }
                     let map_size = crate::rts::map::map_ref(map_h).rts.mSize;
                     let num_players = rec::world_rts(w).mNumPlayers;
                     let new_tbl = Box::into_raw(Box::new(InfluenceTableObj {
-                        table: ee_sim::cp::ffi::ee_cp_influence_new(map_size as u32, 9, num_players as u32),
+                        table: Box::new(ee_sim::cp::influence::EeCpInfluence::new(
+                            map_size as u32,
+                            9,
+                            num_players as u32,
+                        )),
                         region_size: 9,
                         num_players,
                     }));
@@ -822,19 +826,6 @@ mod imp {
         handle
     }
 
-    /// Rust-owned `std::vector<T>`-layout buffer (`{ begin, end, cap_end }`), compatible with `{ begin, end }` readers.
-    /// cbindgen:ignore
-    pub fn ee_units_uu_host_tiles_new() -> u64 {
-        Box::into_raw(Box::new(PtrVec::<[i32; 2]>::new())) as usize as u64
-    }
-
-    /// cbindgen:ignore
-    pub fn ee_units_uu_host_tiles_delete(tiles: u64) {
-        if tiles != 0 {
-            drop(super::super::take_boxed::<PtrVec<[i32; 2]>>(tiles as usize));
-        }
-    }
-
     /// cbindgen:ignore
     pub fn ee_units_uu_host_tiles_set(out: u64, slice: &[[i32; 2]]) {
         rec::at_head_mut::<PtrVec<[i32; 2]>>(out as usize, 0).assign(slice);
@@ -865,7 +856,7 @@ mod imp {
 
     #[repr(C)]
     struct InfluenceTableObj {
-        table: *mut ee_sim::cp::influence::EeCpInfluence,
+        table: Box<ee_sim::cp::influence::EeCpInfluence>,
         region_size: i32,
         num_players: u32,
     }
@@ -904,11 +895,11 @@ mod imp {
             EE_UNITS_GAME_OVER_CAN_TRAIN => {
                 let pl = rec::g_player(a as usize);
                 let tech = super::super::pobj(pl).mTechnologies;
-                let citizen = if tech.is_null() {
+                let citizen = if tech.is_none() {
                     None
                 } else {
                     crate::tech_tree::objects::get(
-                        tech.raw(),
+                        ee_sim::tech::tree_objects::tree_raw(tech),
                         ee_sim::tech_tree_ids::EETechTreeTechID::kTechCitizen as i32,
                     )
                 };

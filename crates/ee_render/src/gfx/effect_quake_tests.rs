@@ -3,7 +3,7 @@
 use super::*;
 use crate::gfx::effect_beam::EeGfxBeamUnit;
 use crate::gfx::effect_rising::{effect3d, effect3d_file};
-use crate::gfx::raster::LogRaster;
+use crate::gfx::raster::{EeGfxTexture, LogRaster};
 
 #[derive(Default)]
 struct Host {
@@ -33,14 +33,14 @@ impl Effect3DHost for Host {
         0
     }
     fn model(&mut self) -> EeGfxModel {
-        std::ptr::null_mut()
+        EeGfxModel::NULL
     }
-    fn texture(&mut self) -> EeGfxModel {
-        std::ptr::null_mut()
+    fn texture(&mut self) -> EeGfxTexture {
+        EeGfxTexture::NONE
     }
     fn follow_unit(&mut self, _r: &mut EeGfxEffectRecord) {}
     fn model_at(&mut self, _index: u32) -> EeGfxModel {
-        std::ptr::null_mut()
+        EeGfxModel::NULL
     }
     fn shot_hit(&mut self, _at: Ge3DPoint) {}
     fn beam_start(&mut self) -> Ge3DPoint {
@@ -84,7 +84,7 @@ fn made() -> (EeGfxEffectRecord, Host, LogRaster) {
 
 #[test]
 fn the_crack_has_a_segment_per_unit_of_length() {
-    let (r, _, mut x) = made();
+    let (r, _, x) = made();
     let q = r.quake;
     assert_eq!((q.length, q.segment_count, q.speed), (2.5, 3, 2.5 / 3000.0));
     assert!(q.growing && !q.closing);

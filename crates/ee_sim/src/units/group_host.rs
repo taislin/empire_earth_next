@@ -135,32 +135,45 @@ impl GameGroups {
                     as i64;
             }
             EE_UNITS_GROUP_OP_PLAY_SOUND => {
-                let stats =
-                    crate::units::rec::with_unit(b, |u| crate::ids::StatsHandle::opt_raw(u.unit.mStats)).unwrap_or(0);
-                // SAFETY: a live record (host contract, unverified: census-laundering.md)
-                let links = unsafe {
-                    crate::world::unit_arrays::ref_at::<crate::world::stats_fields::EeUnitsUnitClassUpgradeLinks>(stats)
-                };
-                let slots =
-                    // SAFETY: a live record (host contract, unverified: census-laundering.md)
-                    unsafe { crate::world::unit_arrays::slice_at::<*mut c_void>(std::ptr::from_ref(&links.mButton) as usize, 8) };
-                let sound = slots[crate::units::upgrade_media::sound_slot(c == 0, -1)];
-                (crate::host::game().ee_gamecpp_play_for_local)(a as usize as *mut c_void, sound);
+                let slot = crate::units::upgrade_media::sound_slot(c == 0, -1);
+                let sound = read(|t| {
+                    let s = crate::units::rec::unit_view(t, b)?.stats()?;
+                    let links = &s.upgrade().links;
+                    Some(match slot {
+                        0 => links.mButton.raw(),
+                        1 => links.mModel.raw(),
+                        2 => links.mCreationSound.raw(),
+                        3 => links.mDeathSound.raw(),
+                        4 => links.mAcknowledgeSounds[0].raw(),
+                        5 => links.mAcknowledgeSounds[1].raw(),
+                        6 => links.mSelectionSounds[0].raw(),
+                        7 => links.mSelectionSounds[1].raw(),
+                        _ => 0,
+                    })
+                })
+                .unwrap_or(0);
+                (crate::host::game().ee_gamecpp_play_for_local)(a as usize as *mut c_void, sound as *mut c_void);
                 return 0;
             }
             EE_UNITS_GROUP_OP_CIVILIZATION_UPGRADES => {
-                let civ = crate::units::player_objects::civilization_of(a);
-                let purchased =
-                    // SAFETY: a live record (host contract, unverified: census-laundering.md)
-                    &unsafe { crate::world::unit_arrays::ref_at::<crate::units::player_civ::EeGameCivFields>(civ as usize) }
-                        .mPurchasedUpgrades;
-                (crate::host::game().ee_gamecpp_civ_add_upgrades)(
-                    civ.cast(),
-                    purchased.as_slice().as_ptr().cast(),
-                    purchased.mCount,
-                    crate::units::host_fwd::player_id_of(a) as i32,
-                    false,
-                );
+                // the player placed or not yet (a game state's staged players get their upgrades too, as in the
+                // original, which applied them to `this` whatever its slot)
+                if let Some((civ, purchased, pid)) = crate::world::game_hooks::with_world_mut(|w| {
+                    let p = w.player_by_handle_mut(a)?;
+                    Some((
+                        std::ptr::from_mut(&mut p.civilization).cast::<c_void>(),
+                        p.civilization.mPurchasedUpgrades.as_slice().to_vec(),
+                        p.raw_id() as i32,
+                    ))
+                }) {
+                    (crate::host::game().ee_gamecpp_civ_add_upgrades)(
+                        civ,
+                        purchased.as_ptr(),
+                        purchased.len(),
+                        pid,
+                        false,
+                    );
+                }
                 return 0;
             }
             _ => {}
@@ -228,16 +241,7 @@ fn unit_of(v: &UnitView) -> GroupUnit {
 
 /// Runs `f` on a live player's group lists (`mGroupLists`).
 pub(crate) fn with_lists<R>(player: u64, f: impl FnOnce(&mut EeUnitsPlayerGroups) -> R) -> R {
-    // SAFETY: a live record (host contract, unverified: census-laundering.md)
-    let lists = unsafe {
-        crate::world::unit_arrays::ref_at::<crate::units::player_objects::EeUnitsPlayerObjects>(
-            crate::world::player_fields::objects_of(player) as usize,
-        )
-    }
-    .mGroupLists
-    .as_ptr();
-    // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-    f(unsafe { crate::world::unit_arrays::mut_at(lists as usize) })
+    go::with_player_groups_mut(player, f).expect("live player for mGroupLists")
 }
 
 /// Runs `f` on a live `PlayerView` for `player`.
@@ -257,10 +261,7 @@ fn with_request<R>(path: u64, f: impl FnOnce(&request::PathRequest) -> R) -> R {
 
 /// Runs `f` on a live [`crate::world::Player`] mutably.
 fn with_player_mut<R: Default>(player: u64, f: impl FnOnce(&mut crate::world::Player) -> R) -> R {
-    crate::world::game_hooks::with_world_mut(|w| {
-        w.player_id_of_addr(player as usize).and_then(|id| w.player_mut(id)).map(f)
-    })
-    .unwrap_or_default()
+    crate::world::game_hooks::with_world_mut(|w| w.player_by_handle_mut(player).map(f)).unwrap_or_default()
 }
 
 /// Runs `f` on a live player's `EeUnitsPlayerFields`.
@@ -352,15 +353,9 @@ impl GroupHost for GameGroups {
         cm().region_id(x as i32, y as i32, 4)
     }
     fn subsector_at(&mut self, x: i64, y: i64) -> (i64, i64) {
-        // `gContinentManager.GetPathSubSectorAt(x, y)->GetLocation()` (cm_inline.rs; the C++ read it unchecked)
+        // `gContinentManager.GetPathSubSectorAt(x, y)->GetLocation()` (cm_inline.rs)
         let sub = cm().sub_sector_at(x as i32, y as i32);
-        let at = sub as usize + crate::astar::objects::LAYOUT.sub_sector;
-        // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
-        let l =
-            unsafe { crate::world::view::Record::<crate::astar::sector_rec::EeAStarSubSectorRecord>::at_offset(at, 0) }
-                .get()
-                .location;
-        (l.x as i64, l.y as i64)
+        crate::astar::objects::with_sub(sub, |rec, _| (rec.location.x as i64, rec.location.y as i64)).unwrap_or((0, 0))
     }
     fn path_area_at(&mut self, x: i64, y: i64) -> u16 {
         path_area_id_at(x as i32, y as i32)

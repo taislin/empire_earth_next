@@ -5,8 +5,6 @@
 //! row pointers into this storage (`ee_combat_damage_table_row`); `ee_combat_damage_factor` is the checked accessor.
 //! The tables are written only while the database loads, before any reader runs.
 
-use std::sync::RwLock;
-
 use crate::combat::{damage_row, EeCombatDamageRowIn, DAMAGE_COLUMNS};
 
 /// The base table (`gDamageTable`).
@@ -19,7 +17,7 @@ pub const EE_COMBAT_DAMAGE_SCALED2: u32 = 2;
 type Row = Box<[f32; DAMAGE_COLUMNS]>;
 
 /// The three tables, row by row.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct DamageTables {
     tables: [Vec<Row>; 3],
 }
@@ -55,14 +53,11 @@ impl DamageTables {
     }
 }
 
-static TABLES: RwLock<Option<DamageTables>> = RwLock::new(None);
-
 fn with<T>(f: impl FnOnce(&DamageTables) -> T, none: T) -> T {
-    let guard = TABLES.read().unwrap_or_else(|e| e.into_inner());
-    match guard.as_ref() {
+    crate::world::game_hooks::with_world(|w| match w.damage_tables.as_ref() {
         Some(t) => f(t),
         None => none,
-    }
+    })
 }
 
 /// TEST ONLY: CBDT, a record per row (its input and its three rows; `EECombatCapture`'s bytes), while the capture is
@@ -93,13 +88,17 @@ pub fn load_damage_table(rows: &[[i32; DAMAGE_COLUMNS]], scale: f32, twin1: f32,
     let tables = DamageTables::build(rows, scale, twin1, twin2);
     capture(&tables, rows, scale, twin1, twin2);
     let n = tables.rows() as u32;
-    *TABLES.write().unwrap_or_else(|e| e.into_inner()) = Some(tables);
+    crate::world::game_hooks::with_world_mut(|w| {
+        w.damage_tables = Some(tables);
+    });
     n
 }
 
 /// Frees the tables (`ClearDamageTables`). Every row pointer handed out before is invalid afterwards.
 pub fn ee_combat_damage_table_clear() {
-    *TABLES.write().unwrap_or_else(|e| e.into_inner()) = None;
+    crate::world::game_hooks::with_world_mut(|w| {
+        w.damage_tables = None;
+    });
 }
 
 /// The loaded row count (0 when none).

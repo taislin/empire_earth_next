@@ -412,6 +412,138 @@ const MINIMUM_FOOTPRINT: f32 = 1.0;
 pub trait CuHost {
     /// one statement (`EE_UNITS_CU_*`) on the complex unit `unit`
     fn cu(&mut self, op: i32, unit: u64, a: u64, b: i64, c: i64, f: &mut [f32; 4]) -> i64;
+
+    /// `unit->mPhysicalModel.SetLocation(*m)` (default forwards to `cu` for test mocks).
+    fn pm_set_location(&mut self, unit: u64, m: &[[f32; 4]; 4]) {
+        self.cu(
+            crate::units::u12a_small::EE_UNITS_CU_T_PM_SET_LOCATION,
+            unit,
+            std::ptr::from_ref(m) as usize as u64,
+            0,
+            0,
+            &mut [0.0; 4],
+        );
+    }
+
+    /// `target->SetTransformation(*m, true)` (default forwards to `cu` for test mocks).
+    fn set_unit_transformation(&mut self, unit: u64, target: u64, m: &[[f32; 4]; 4]) {
+        self.cu(
+            crate::units::cu_cargo::EE_UNITS_CU_UNIT_SET_TRANSFORMATION,
+            unit,
+            target,
+            std::ptr::from_ref(m) as usize as i64,
+            0,
+            &mut [0.0; 4],
+        );
+    }
+
+    /// `EEGetBallisticPitch(unit, unit->mStats, from, to, &pitch) != 0` (default forwards to `cu` for test mocks).
+    fn ballistic_pitch(&mut self, unit: u64, from: [f32; 3], to: [f32; 3]) -> bool {
+        let points = [from, to];
+        self.cu(
+            crate::units::cu_world::EE_UNITS_CU_BALLISTIC_PITCH,
+            unit,
+            0,
+            0,
+            points.as_ptr() as usize as i64,
+            &mut [0.0; 4],
+        ) != 0
+    }
+
+    /// `EELineBlockedAt(unit->mTileX, unit->mTileY, x, y, ...)` (default forwards to `cu` for test mocks).
+    fn line_blocked(&mut self, unit: u64, x: i64, y: i64) -> bool {
+        let mut out = [0u64; 2];
+        self.cu(
+            crate::units::cu_world::EE_UNITS_CU_LINE_BLOCKED,
+            unit,
+            out.as_mut_ptr() as usize as u64,
+            x,
+            y,
+            &mut [0.0; 4],
+        ) != 0
+    }
+
+    /// `unit->UnloadCargoAt(index, *location)` (default forwards to `cu` for test mocks).
+    fn unload_cargo_at(&mut self, unit: u64, index: i64, location: &[[f32; 4]; 4]) -> i64 {
+        self.cu(
+            crate::units::cu_cargo::EE_UNITS_CU_UNLOAD_CARGO_AT,
+            unit,
+            std::ptr::from_ref(location) as usize as u64,
+            index,
+            0,
+            &mut [0.0; 4],
+        )
+    }
+
+    /// `unit->UnloadCargoAt(index, *location)` from `UnloadCargoByID` (default forwards to `cu` for test mocks).
+    fn unload_cargo_at_index(&mut self, unit: u64, index: i64, location: &[[f32; 4]; 4]) -> i64 {
+        self.cu(
+            crate::units::cu_world::EE_UNITS_CU_UNLOAD_CARGO_AT_INDEX,
+            unit,
+            std::ptr::from_ref(location) as usize as u64,
+            index,
+            0,
+            &mut [0.0; 4],
+        )
+    }
+
+    /// `EEIsLineToUnitBlocked(units[1], units[0], ...)` (default forwards to `cu` for test mocks).
+    fn line_from_blocked(&mut self, units: [u64; 2]) -> bool {
+        let mut out = [0u64; 2];
+        self.cu(
+            crate::units::cu_world::EE_UNITS_CU_LINE_FROM_BLOCKED,
+            units[0],
+            units[1],
+            out.as_mut_ptr() as usize as i64,
+            0,
+            &mut [0.0; 4],
+        ) != 0
+    }
+
+    /// `square_ring` or `ring_corners` around `unit`'s footprint (default forwards to `cu` for test mocks).
+    fn scratch_ring(&mut self, unit: u64, corners: bool, out: &mut Vec<crate::units::uu_tiles::Tile>) {
+        let op = if corners {
+            crate::units::cu_life::EE_UNITS_CU_SCRATCH_RING_CORNERS
+        } else {
+            crate::units::cu_life::EE_UNITS_CU_SCRATCH_SQUARE_RING
+        };
+        self.cu(op, unit, 0, std::ptr::from_mut(out) as usize as i64, 0, &mut [0.0; 4]);
+    }
+
+    /// `gCivPowersManager.GetPower(kCivPowerInsurance, *out)` (default forwards to `cu` for test mocks).
+    fn get_insurance(&mut self, unit: u64, out: &mut crate::tech::civ::EeTechCivPower) -> bool {
+        self.cu(EE_UNITS_CU_GET_INSURANCE, unit, 0, std::ptr::from_mut(out) as usize as i64, 0, &mut [0.0; 4]) != 0
+    }
+
+    /// `ee_units_complex_reset(&mut unit.complex, input)` (default forwards to `cu` for test mocks).
+    fn complex_reset(&mut self, unit: u64, input: &crate::units::unit_bulk::EeUnitsComplexResetIn) {
+        self.cu(
+            crate::units::cu_life::EE_UNITS_CU_COMPLEX_RESET,
+            unit,
+            std::ptr::from_ref(input) as usize as u64,
+            0,
+            0,
+            &mut [0.0; 4],
+        );
+    }
+
+    /// `ee_units_complex_copy(phase, &mut units[0].complex, &units[1].complex, input)` (default forwards to `cu` for test mocks).
+    fn complex_copy(
+        &mut self,
+        units: [u64; 2],
+        phase: u32,
+        input: Option<&crate::units::unit_bulk::EeUnitsComplexCopyIn>,
+    ) {
+        let inp = input.map_or(0, |r| std::ptr::from_ref(r) as usize as u64);
+        self.cu(
+            crate::units::cu_life::EE_UNITS_CU_COMPLEX_COPY,
+            units[0],
+            inp,
+            i64::from(phase),
+            units[1] as i64,
+            &mut [0.0; 4],
+        );
+    }
 }
 
 fn s<H: CuHost + ?Sized>(h: &mut H, op: i32, unit: u64) -> i64 {
@@ -500,8 +632,7 @@ pub fn kill<H: CuHost + ?Sized>(h: &mut H, unit: u64, killed: bool, keep_researc
         && killed
         && !suppress
         && s(h, EE_UNITS_CU_HAS_INSURANCE, unit) != 0
-        && sb(h, EE_UNITS_CU_GET_INSURANCE, unit, &mut power as *mut crate::tech::civ::EeTechCivPower as usize as i64)
-            != 0
+        && h.get_insurance(unit, &mut power)
         && sb(h, EE_UNITS_CU_INSURANCE_COVERS, unit, i64::from(power.mUnitSet)) != 0
         && (s(h, EE_UNITS_CU_UNIT_TYPE, unit) != UNIT_TYPE_FARM || s(h, EE_UNITS_CU_IS_BUILT, unit) != 0)
     {
@@ -1053,16 +1184,13 @@ pub mod game {
     }
 
     use crate::units::cu_cargo::EE_UNITS_CU_BUILD_QUEUE_FIND;
-    use crate::units::cu_life::{
-        EE_UNITS_CU_FANATICISM_FIELDS, EE_UNITS_CU_FANATICISM_PARAM, EE_UNITS_CU_FANATICISM_PERIOD,
-    };
+    use crate::units::cu_life::{EE_UNITS_CU_FANATICISM_PARAM, EE_UNITS_CU_FANATICISM_PERIOD};
 
     impl CuHost for Game {
         fn cu(&mut self, op: i32, unit: u64, a: u64, b: i64, c: i64, f: &mut [f32; 4]) -> i64 {
             if let Some(v) = crate::units::tech_cases::cu(op, unit, a, b) {
                 return v;
             }
-            let host = |op: i32, b: i64| (crate::host::game().ee_units_cu_host)(op, unit, 0, b, 0, None);
             match op {
                 // units round 14: std::find over mCitizenBuildQueue (was EECuFind; units round 18: the record's
                 // Rust-owned array)
@@ -1077,11 +1205,11 @@ pub mod game {
                 }
                 // the fanaticism effect's period and colour parameters 1..6 (was EECuFanaticismParam)
                 EE_UNITS_CU_FANATICISM_PERIOD | EE_UNITS_CU_FANATICISM_PARAM => {
-                    let fields = host(EE_UNITS_CU_FANATICISM_FIELDS, 0) as usize;
-                    let e =
-                        // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
-                        *unsafe { crate::world::view::Record::<ee_data::tables::EeDataGraphicEffectFields>::at_offset(fields, 0) }
-                            .get();
+                    let e = crate::world::effects::effects()
+                        .graphic_effect_fields(
+                            crate::game_ids::EEGraphicEffectID::kGraphicEffectFanaticismEffect as u32,
+                        )
+                        .unwrap_or_default();
                     if op == EE_UNITS_CU_FANATICISM_PERIOD {
                         return e.mIntParam1 as i64;
                     }
@@ -1114,6 +1242,88 @@ pub mod game {
             }
             (crate::host::game().ee_units_cu_host)(op, unit, a, b, c, Some(f))
         }
+
+        fn pm_set_location(&mut self, unit: u64, m: &[[f32; 4]; 4]) {
+            crate::units::host_fwd::set_unit_transform(unit, *m);
+        }
+
+        fn set_unit_transformation(&mut self, _unit: u64, target: u64, m: &[[f32; 4]; 4]) {
+            crate::units::u12a_small::game::set_transformation_of(target, m, true);
+        }
+
+        fn ballistic_pitch(&mut self, unit: u64, from: [f32; 3], to: [f32; 3]) -> bool {
+            let stats =
+                crate::units::rec::with_unit(unit, |u| crate::ids::StatsHandle::opt_u64(u.unit.mStats)).unwrap_or(0);
+            let mut pitch = 0.0f32;
+            crate::units::uu_fill::game::ee_units_lf_ballistic_pitch(unit, stats, from, to, &mut pitch) != 0
+        }
+
+        fn line_blocked(&mut self, unit: u64, x: i64, y: i64) -> bool {
+            let (tx, ty) = crate::units::rec::with_unit(unit, |u| (u.rts.mTileX, u.rts.mTileY)).unwrap_or((0, 0));
+            let (mut wall, mut bx, mut by) = (0u64, 0i32, 0i32);
+            crate::units::uu_adapt::ee_units_uu_line_blocked_at(tx, ty, x as i32, y as i32, &mut wall, &mut bx, &mut by)
+        }
+
+        fn unload_cargo_at(&mut self, unit: u64, index: i64, location: &[[f32; 4]; 4]) -> i64 {
+            crate::units::cu_cargo::unload_cargo_at(self, unit, index as u32 as i64, location)
+        }
+
+        fn unload_cargo_at_index(&mut self, unit: u64, index: i64, location: &[[f32; 4]; 4]) -> i64 {
+            crate::units::cu_cargo::unload_cargo_at(self, unit, index as u32 as i64, location)
+        }
+
+        fn line_from_blocked(&mut self, units: [u64; 2]) -> bool {
+            let (mut blocker, mut bx, mut by) = (0u64, 0i32, 0i32);
+            crate::units::uu_line::game::ee_units_lf_line_blocked(units[1], units[0], &mut blocker, &mut bx, &mut by)
+                != 0
+        }
+
+        fn scratch_ring(&mut self, unit: u64, corners: bool, out: &mut Vec<crate::units::uu_tiles::Tile>) {
+            let (x, y, size) =
+                crate::units::rec::with_unit_class(unit, |u, cls| (u.rts.mTileX, u.rts.mTileY, cls.fields.mTileSize))
+                    .unwrap_or((0, 0, 0));
+            *out = if corners {
+                crate::units::uu_ffi::ring_corners(0, x, y, size, size, true)
+            } else {
+                crate::units::uu_ffi::square_ring(x, y, size, size, true)
+            };
+        }
+
+        fn get_insurance(&mut self, _unit: u64, out: &mut crate::tech::civ::EeTechCivPower) -> bool {
+            const KCIV_POWER_INSURANCE: i32 = 45;
+            let found = crate::tech::civ::with_tables(|t| t.power(KCIV_POWER_INSURANCE).copied());
+            *out = found.unwrap_or_default();
+            found.is_some()
+        }
+
+        fn complex_reset(&mut self, unit: u64, input: &crate::units::unit_bulk::EeUnitsComplexResetIn) {
+            crate::units::rec::with_unit_mut(unit, |u| {
+                crate::units::unit_bulk::ee_units_complex_reset(&mut u.complex, input);
+            });
+        }
+
+        fn complex_copy(
+            &mut self,
+            units: [u64; 2],
+            phase: u32,
+            input: Option<&crate::units::unit_bulk::EeUnitsComplexCopyIn>,
+        ) {
+            crate::units::rec::with_units_mut(|arena| {
+                if let Some((dst, src)) = arena.get2_by_handle_mut(units) {
+                    crate::units::unit_bulk::ee_units_complex_copy(phase, &mut dst.complex, &src.complex, input);
+                }
+            });
+        }
+    }
+
+    /// Safe typed `UnloadCargoAt(index, location)` entry point.
+    pub fn unload_cargo_at_matrix(unit: u64, index: i64, location: &[[f32; 4]; 4]) -> i64 {
+        crate::units::cu_cargo::unload_cargo_at(&mut Game, unit, index as u32 as i64, location)
+    }
+
+    /// Safe typed `UnloadCargoByID(id, location)` entry point.
+    pub fn unload_cargo_by_id_matrix(unit: u64, id: i64, location: &[[f32; 4]; 4]) -> u64 {
+        crate::units::cu_world::unload_cargo_by_id(&mut Game, unit, id, location)
     }
 
     /// Safe internal entry for `EE_UNITS_CU_DO_*` bodies on `unit`.

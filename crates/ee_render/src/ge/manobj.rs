@@ -145,25 +145,6 @@ pub(crate) unsafe fn direct_op(
                 fputs(a as *const std::ffi::c_char, stream);
             }
         }
-        EeGeManOp::ModelNew => {
-            let args = &*(a as *const EeGeModelCreate);
-            let bytes = std::ffi::CStr::from_ptr(b as *const std::ffi::c_char).to_bytes();
-            let mut name = cppobj::CppUString::from_bytes(bytes);
-            let m = cppobj::made::model_make_counts(
-                args.counts.as_ptr(),
-                std::ptr::from_ref(&name).cast(),
-                args.flags,
-                owner,
-            );
-            name.free();
-            return Some(m as isize);
-        }
-        EeGeManOp::ModelNewSub => {
-            let args = &*(a as *const EeGeModelCreate);
-            return Some(
-                cppobj::made::model_make_counts(args.counts.as_ptr(), b as *const c_void, args.flags, owner) as isize
-            );
-        }
         EeGeManOp::ModelNewEmpty => return Some(cppobj::made::model_make_empty(owner) as isize),
         EeGeManOp::ModelFindFile => {
             let name = std::ffi::CStr::from_ptr(a as *const std::ffi::c_char).to_bytes();
@@ -453,7 +434,7 @@ pub unsafe fn ee_ge_modman_create(
     let args = EeGeModelCreate { counts: [polygons, vertices, materials, tag_points, frames, sub_models], flags };
     let mgr = &mut *p;
     mgr.op(EeGeManOp::LockEnter, mgr.lock, 0, 0, 0);
-    let mut created = managers::next_created_model_name(c_bytes(name));
+    let mut created = c_bytes(name).to_vec();
     created.truncate(CREATED_NAME_CAPACITY - 1);
     let key = c_string(&created);
     let model = mgr.op(EeGeManOp::ModelNew, 0, std::ptr::from_ref(&args) as isize, key.as_ptr() as isize, 0) as usize;

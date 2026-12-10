@@ -799,9 +799,8 @@ pub mod game {
             view_of(unit, |u| u.power()).unwrap_or(0)
         }
         fn calamity_cost(&mut self, class: HostRef) -> i64 {
-            // `GetCost()`: the class's record (at its address: the class has no vtable)
-            // SAFETY: a live calamity class (host contract, unverified: census-laundering.md)
-            unsafe { crate::units::rec::with_calamity_class(class.0 as usize as u64, |c| c.mCost as i64) }.unwrap_or(0)
+            (crate::host::game().ee_units_g_calamity_class_fields)(class.0 as usize as u64)
+                .map_or(0, |c| c.mCost as i64)
         }
         fn unit_player(&mut self, unit: u32) -> HostRef {
             // the unit's mPlayer
@@ -907,9 +906,10 @@ pub mod game {
         }
         fn unit_queue_timer(&mut self, unit: u32, queue: i64, ms: i64) {
             // the queue's ResetTimer, then AddTime((unsigned long)ms) (goals.rs)
+            let now = crate::units::goals::game_time_now();
             crate::units::goals::with_queue(crate::units::goal_spec::resolve(unit), queue as usize, |q| {
                 q.reset_timer();
-                q.add_time_now(ms as i32);
+                q.add_time(ms as i32, now);
             });
         }
         fn unit_goal_clone(&mut self, unit: u32) -> Option<GoalHandle> {

@@ -15,8 +15,33 @@
 
 #![allow(non_snake_case)]
 
+use crate::units::player_objects::RtsUnitHandle;
 use crate::units::player_save::{EeUnitsPlayerSaveFn, EeUnitsPlayerSaveIo, PlayerSaveHost};
 use std::ffi::c_void;
+
+/// Allocates owned [`EeUnitsPlayerLists`] directly on `Player`, installing its transitional pointer.
+#[cfg(not(test))]
+pub(crate) fn alloc_for_player(p: u64) {
+    let mut boxed = Box::new(EeUnitsPlayerLists::default());
+    let ptr = std::ptr::from_mut(&mut *boxed);
+    // a player is registered in the World before its constructor makes its lists: one outside it is a bug, not a
+    // player without lists
+    let _old = crate::world::game_hooks::with_world_mut(|w| {
+        let pl = w.player_by_handle_mut(p).expect("the player's lists made for a player in the World");
+        pl.objects.mLists = crate::units::player_objects::PlayerListsHandle::from_ptr(ptr);
+        pl.lists.replace(boxed)
+    });
+}
+
+/// Frees the owned [`EeUnitsPlayerLists`] on `Player` and clears its transitional pointer.
+#[cfg(not(test))]
+pub(crate) fn free_for_player(p: u64) {
+    let _old = crate::world::game_hooks::with_world_mut(|w| {
+        let pl = w.player_by_handle_mut(p)?;
+        pl.objects.mLists = crate::units::player_objects::PlayerListsHandle::NONE;
+        pl.lists.take()
+    });
+}
 
 /// `EEWUnitsOffMapInfo`: a unit taken off the map (the callers set `mReason`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -24,7 +49,7 @@ pub struct EeUnitsOffMapInfo {
     /// the tile it left (`EETileLocation`: x, y; saved)
     pub mLocation: [i32; 2],
     /// the unit (`RTSUnit*`, referenced; its id while loading)
-    pub mUnit: *mut c_void,
+    pub mUnit: RtsUnitHandle,
     /// the game time it left (saved)
     pub mTime: u32,
     /// why (1..7: the transports, the calamities, the scenario's effect; saved)
@@ -33,7 +58,7 @@ pub struct EeUnitsOffMapInfo {
 
 impl Default for EeUnitsOffMapInfo {
     fn default() -> Self {
-        EeUnitsOffMapInfo { mLocation: [0; 2], mUnit: std::ptr::null_mut(), mTime: 0, mReason: 0 }
+        EeUnitsOffMapInfo { mLocation: [0; 2], mUnit: RtsUnitHandle::NONE, mTime: 0, mReason: 0 }
     }
 }
 
@@ -237,7 +262,7 @@ impl EeUnitsPlayerLists {
         h.call(EE_UNITS_LISTS_HOST_REFERENCE, unit);
         self.off_map.push(Box::new(EeUnitsOffMapInfo {
             mLocation: [x, y],
-            mUnit: unit as *mut c_void,
+            mUnit: RtsUnitHandle::from_raw(unit as usize),
             mTime: time,
             mReason: 0,
         }));
@@ -247,14 +272,14 @@ impl EeUnitsPlayerLists {
         if unit == 0 {
             return None;
         }
-        self.off_map.iter_mut().rev().find(|r| r.mUnit as u64 == unit).map(|b| &mut **b)
+        self.off_map.iter_mut().rev().find(|r| r.mUnit.raw() as u64 == unit).map(|b| &mut **b)
     }
     /// `RemoveOffMapUnit`: the last record of `unit` deleted (its reference released).
     pub fn off_map_remove(&mut self, h: &mut dyn ListsHost, unit: u64) {
         if unit == 0 {
             return;
         }
-        if let Some(i) = self.off_map.iter().rposition(|r| r.mUnit as u64 == unit) {
+        if let Some(i) = self.off_map.iter().rposition(|r| r.mUnit.raw() as u64 == unit) {
             let r = self.off_map.remove(i);
             release(h, &r);
         }
@@ -269,12 +294,12 @@ impl EeUnitsPlayerLists {
     /// unit is gone deleted.
     pub fn off_map_repair(&mut self, h: &mut dyn ListsHost) {
         for i in (0..self.off_map.len()).rev() {
-            let id = self.off_map[i].mUnit as u64 as u32;
+            let id = self.off_map[i].mUnit.raw() as u32;
             let unit = h.call(EE_UNITS_LISTS_HOST_UNIT_BY_ID, u64::from(id));
             if unit != 0 {
                 h.call(EE_UNITS_LISTS_HOST_REFERENCE, unit);
             }
-            self.off_map[i].mUnit = unit as *mut c_void;
+            self.off_map[i].mUnit = RtsUnitHandle::from_raw(unit as usize);
             if unit == 0 {
                 self.off_map.remove(i);
             }
@@ -285,7 +310,7 @@ impl EeUnitsPlayerLists {
 /// `EEWUnitsOffMapInfo::ReleaseUnit`
 fn release(h: &mut dyn ListsHost, r: &EeUnitsOffMapInfo) {
     if !r.mUnit.is_null() {
-        h.call(EE_UNITS_LISTS_HOST_DEREFERENCE, r.mUnit as u64);
+        h.call(EE_UNITS_LISTS_HOST_DEREFERENCE, r.mUnit.raw() as u64);
     }
 }
 
@@ -294,7 +319,7 @@ fn release(h: &mut dyn ListsHost, r: &EeUnitsOffMapInfo) {
 pub fn off_map_load(r: &mut EeUnitsOffMapInfo, f: &mut dyn PlayerSaveHost) -> i32 {
     let mut id: u32 = u32::MAX;
     let mut result = f.read_ulong(&mut id);
-    r.mUnit = (id as usize) as *mut c_void;
+    r.mUnit = RtsUnitHandle::from_raw(id as usize);
     if result != 0 {
         return result;
     }
@@ -314,7 +339,8 @@ pub fn off_map_load(r: &mut EeUnitsOffMapInfo, f: &mut dyn PlayerSaveHost) -> i3
 
 /// `EEWUnitsOffMapInfo::Save`: the unit's id (-1 none), the tile, the time, the reason; the first error.
 pub fn off_map_save(r: &EeUnitsOffMapInfo, h: &mut dyn ListsHost, f: &mut dyn PlayerSaveHost) -> i32 {
-    let id = if r.mUnit.is_null() { u32::MAX } else { h.call(EE_UNITS_LISTS_HOST_UNIT_ID, r.mUnit as u64) as u32 };
+    let id =
+        if r.mUnit.is_null() { u32::MAX } else { h.call(EE_UNITS_LISTS_HOST_UNIT_ID, r.mUnit.raw() as u64) as u32 };
     let mut result = f.write_ulong(id);
     if result != 0 {
         return result;
@@ -335,11 +361,34 @@ pub fn off_map_save(r: &EeUnitsOffMapInfo, h: &mut dyn ListsHost, f: &mut dyn Pl
 
 // ---- FFI
 
-struct Ffi;
+struct Ffi {
+    deferred: Option<Vec<(i32, u64)>>,
+}
+
+impl Ffi {
+    fn immediate() -> Self {
+        Self { deferred: None }
+    }
+    fn deferred() -> Self {
+        Self { deferred: Some(Vec::new()) }
+    }
+    fn flush(self) {
+        if let Some(calls) = self.deferred {
+            for (op, val) in calls {
+                ffi_call(op, val);
+            }
+        }
+    }
+}
 
 impl ListsHost for Ffi {
     fn call(&mut self, op: i32, value: u64) -> u64 {
-        ffi_call(op, value)
+        if let Some(calls) = &mut self.deferred {
+            calls.push((op, value));
+            0
+        } else {
+            ffi_call(op, value)
+        }
     }
 }
 
@@ -385,17 +434,67 @@ pub fn player_lists(p: u64) -> *mut EeUnitsPlayerLists {
     crate::units::player::with_player(p, |pl| pl.objects.mLists.as_ptr()).unwrap_or(std::ptr::null_mut())
 }
 
+/// Runs `f` on player `p`'s owned lists (`None` if `p` has no live lists).
+pub fn with_player_lists<R>(p: u64, f: impl FnOnce(&EeUnitsPlayerLists) -> R) -> Option<R> {
+    crate::world::game_hooks::with_world(|w| w.player_by_handle(p)?.lists.as_deref().map(f))
+}
+
+/// Runs `f` mutably on player `p`'s owned lists (`None` if `p` has no live lists).
+pub fn with_player_lists_mut<R>(p: u64, f: impl FnOnce(&mut EeUnitsPlayerLists) -> R) -> Option<R> {
+    crate::world::game_hooks::with_world_mut(|w| w.player_by_handle_mut(p)?.lists.as_deref_mut().map(f))
+}
+
 /// Runs `f` mutably on player `p`'s lists (`mLists`).
 #[cfg(not(test))]
 pub(crate) fn with_lists_mut<R>(p: u64, f: impl FnOnce(&mut EeUnitsPlayerLists) -> R) -> R {
-    // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-    f(unsafe { crate::world::unit_arrays::mut_at(player_lists(p) as usize) })
+    with_player_lists_mut(p, f).expect("live player for mLists")
+}
+
+/// Runs an off-map operation on player `p`'s lists, deferring reference/dereference calls outside the `World` borrow.
+pub fn player_off_map(p: u64, op: OffMapOp) {
+    if matches!(op, OffMapOp::Repair) {
+        let Some(ids): Option<Vec<u32>> =
+            with_player_lists(p, |l| l.off_map.iter().map(|r| r.mUnit.raw() as u32).collect())
+        else {
+            return;
+        };
+        let mut host = Ffi::immediate();
+        let mut resolved = vec![0u64; ids.len()];
+        for i in (0..ids.len()).rev() {
+            let unit = host.call(EE_UNITS_LISTS_HOST_UNIT_BY_ID, u64::from(ids[i]));
+            if unit != 0 {
+                host.call(EE_UNITS_LISTS_HOST_REFERENCE, unit);
+            }
+            resolved[i] = unit;
+        }
+        let _ = with_player_lists_mut(p, |l| {
+            for i in (0..resolved.len().min(l.off_map.len())).rev() {
+                let unit = resolved[i];
+                l.off_map[i].mUnit = RtsUnitHandle::from_raw(unit as usize);
+                if unit == 0 {
+                    l.off_map.remove(i);
+                }
+            }
+        });
+        return;
+    }
+    let mut host = Ffi::deferred();
+    let _ = with_player_lists_mut(p, |l| match op {
+        OffMapOp::Add { unit, x, y, time } => l.off_map_add(&mut host, unit, x, y, time),
+        OffMapOp::Remove { unit } => l.off_map_remove(&mut host, unit),
+        OffMapOp::Clear => l.off_map_clear(&mut host),
+        OffMapOp::Repair => unreachable!(),
+    });
+    host.flush();
 }
 
 /// One [`ListOp`] on player `p`'s list `list` (the game's hosts').
 #[cfg(not(test))]
 pub fn player_op(p: u64, list: u32, op: ListOp) -> u64 {
-    with_lists_mut(p, |l| l.apply(&mut Ffi, list, op))
+    let mut host = Ffi::deferred();
+    let result = with_lists_mut(p, |l| l.apply(&mut host, list, op));
+    host.flush();
+    result
 }
 
 /// The player host's container operations (player.rs `EE_UNITS_PLAYER_*`: were EEPlayer.cpp's `EEPlayerHost` cases)
@@ -439,7 +538,7 @@ pub fn answer_player(_: u64, _: i32, _: &[i64; 8]) -> Option<i64> {
 /// Unit `unit`'s `GetUnitID()` (the C++ host's).
 #[cfg(not(test))]
 pub fn unit_id(unit: u64) -> u64 {
-    Ffi.call(EE_UNITS_LISTS_HOST_UNIT_ID, unit)
+    Ffi::immediate().call(EE_UNITS_LISTS_HOST_UNIT_ID, unit)
 }
 
 /// One [`ListOp`] on a lone list `v` (kind `list`; the references' calls dropped): the test hosts'.
@@ -453,9 +552,8 @@ pub fn apply_vec(v: &mut Vec<u64>, list: u32, op: ListOp) -> u64 {
 }
 
 /// Player `p`'s list `list`, copied (the game's readers outside the player).
-#[cfg(not(test))]
 pub fn player_list(p: u64, list: u32) -> Vec<u64> {
-    with_lists_mut(p, |l| l.lists.get(list as usize).cloned().unwrap_or_default())
+    with_player_lists(p, |l| l.lists.get(list as usize).cloned().unwrap_or_default()).unwrap_or_default()
 }
 
 /// The test hosts' lists: per player, with the references' calls (op, value) in order.
@@ -495,7 +593,7 @@ pub fn ee_units_lists_new() -> *mut EeUnitsPlayerLists {
 
 /// [`EeUnitsPlayerLists::add`]
 pub fn ee_units_lists_add(l: &mut EeUnitsPlayerLists, list: u32, value: u64) -> bool {
-    l.add(&mut Ffi, list, value)
+    l.add(&mut Ffi::immediate(), list, value)
 }
 
 /// The list's length.
@@ -543,11 +641,12 @@ impl EeUnitsPlayerLists {
     /// One off-map operation with the game's host (`unit` a live unit for add and remove; the world loaded for
     /// the repair). The host's calls never reach the lists.
     pub fn off_map(&mut self, op: OffMapOp) {
+        let mut host = Ffi::immediate();
         match op {
-            OffMapOp::Add { unit, x, y, time } => self.off_map_add(&mut Ffi, unit, x, y, time),
-            OffMapOp::Remove { unit } => self.off_map_remove(&mut Ffi, unit),
-            OffMapOp::Clear => self.off_map_clear(&mut Ffi),
-            OffMapOp::Repair => self.off_map_repair(&mut Ffi),
+            OffMapOp::Add { unit, x, y, time } => self.off_map_add(&mut host, unit, x, y, time),
+            OffMapOp::Remove { unit } => self.off_map_remove(&mut host, unit),
+            OffMapOp::Clear => self.off_map_clear(&mut host),
+            OffMapOp::Repair => self.off_map_repair(&mut host),
         }
     }
 
@@ -569,7 +668,7 @@ impl EeUnitsPlayerLists {
                 0
             }
             OffMapFile::Save(index) => {
-                self.off_map.get(index as usize).map_or(0, |r| off_map_save(r, &mut Ffi, &mut file))
+                self.off_map.get(index as usize).map_or(0, |r| off_map_save(r, &mut Ffi::immediate(), &mut file))
             }
             OffMapFile::Resize => {
                 self.off_map.clear();
@@ -579,6 +678,12 @@ impl EeUnitsPlayerLists {
             OffMapFile::Load(index) => self.off_map.get_mut(index as usize).map_or(0, |r| off_map_load(r, &mut file)),
         }
     }
+}
+
+/// Saves a single copied [`EeUnitsOffMapInfo`] record outside any `World` borrow.
+pub fn off_map_save_one(r: &EeUnitsOffMapInfo, ctx: *mut c_void, f: EeUnitsPlayerSaveFn) -> i32 {
+    let mut file = FileHost { ctx, f };
+    off_map_save(r, &mut Ffi::immediate(), &mut file)
 }
 
 #[cfg(test)]

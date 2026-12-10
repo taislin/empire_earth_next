@@ -2009,6 +2009,39 @@ pub const EE_UNITS_PLAYER_GROUPS_RUNNING: u32 = 0;
 /// The pending list (the commands' new groups, started by `AddPendingUnits`)
 pub const EE_UNITS_PLAYER_GROUPS_PENDING: u32 = 1;
 
+/// Allocates owned [`EeUnitsPlayerGroups`] directly on `Player`, installing its transitional pointer.
+#[cfg(not(test))]
+pub(crate) fn alloc_player_groups_for(p: u64) {
+    let mut boxed = Box::new(EeUnitsPlayerGroups::default());
+    let ptr = std::ptr::from_mut(&mut *boxed);
+    // as the player's lists (player_lists.rs `alloc_for_player`): a player outside the World is a bug
+    let _old = crate::world::game_hooks::with_world_mut(|w| {
+        let pl = w.player_by_handle_mut(p).expect("the player's group lists made for a player in the World");
+        pl.objects.mGroupLists = crate::units::player_objects::PlayerGroupsHandle::from_ptr(ptr);
+        pl.group_lists.replace(boxed)
+    });
+}
+
+/// Frees the owned [`EeUnitsPlayerGroups`] on `Player` and clears its transitional pointer.
+#[cfg(not(test))]
+pub(crate) fn free_player_groups_for(p: u64) {
+    let _old = crate::world::game_hooks::with_world_mut(|w| {
+        let pl = w.player_by_handle_mut(p)?;
+        pl.objects.mGroupLists = crate::units::player_objects::PlayerGroupsHandle::NONE;
+        pl.group_lists.take()
+    });
+}
+
+/// Runs `f` on player `p`'s owned group lists (`None` if `p` has no live group lists).
+pub fn with_player_groups<R>(p: u64, f: impl FnOnce(&EeUnitsPlayerGroups) -> R) -> Option<R> {
+    crate::world::game_hooks::with_world(|w| w.player_by_handle(p)?.group_lists.as_deref().map(f))
+}
+
+/// Runs `f` mutably on player `p`'s owned group lists (`None` if `p` has no live group lists).
+pub fn with_player_groups_mut<R>(p: u64, f: impl FnOnce(&mut EeUnitsPlayerGroups) -> R) -> Option<R> {
+    crate::world::game_hooks::with_world_mut(|w| w.player_by_handle_mut(p)?.group_lists.as_deref_mut().map(f))
+}
+
 /// A player's three group lists (EEPlayer's `mGroupLists`): the groups by address, in the vectors' order; the lists
 /// hold no reference of their own (the bodies count them, as the original's did).
 #[derive(Debug, Default)]

@@ -191,21 +191,28 @@ pub fn build_wall_ghosts<H: GhostHost + ?Sized>(
     h.ghost(EE_UNITS_GHOST_LOCK_LEAVE, 0, 0, 0, 0);
 }
 
-/// `EEBuildWallGhosts`' arguments (more than `ee_units_ghost_body` carries).
-#[derive(Clone, Copy, Debug)]
-pub struct EeUnitsGhostWalls {
-    pub tiles: *const std::ffi::c_void,
-    pub corners: *const std::ffi::c_void,
-    pub technology: i64,
-    pub player: *mut std::ffi::c_void,
-    pub rotation: f32,
-}
-
 #[cfg(not(test))]
 pub mod game {
     use super::*;
     use crate::units::ghost_body::game::Game;
+    use std::cell::RefCell;
     use std::os::raw::c_void;
+
+    thread_local! {
+        static WALL_PLAN: RefCell<(Vec<[i32; 2]>, Vec<i32>)> = const { RefCell::new((Vec::new(), Vec::new())) };
+    }
+
+    pub(crate) fn wall_plan_len() -> usize {
+        WALL_PLAN.with(|p| p.borrow().0.len())
+    }
+
+    pub(crate) fn wall_plan_tile(idx: usize, coord: usize) -> i32 {
+        WALL_PLAN.with(|p| p.borrow().0[idx][coord])
+    }
+
+    pub(crate) fn wall_plan_corner(idx: usize) -> i32 {
+        WALL_PLAN.with(|p| p.borrow().1[idx])
+    }
 
     /// `EEGhostUnit::Create(location, type, player, rotation, is_move)` (the location unused, as the original).
     ///
@@ -223,16 +230,27 @@ pub mod game {
         create_gate(&mut Game, rotation, class as usize as u64, player as usize as u64);
     }
 
-    /// `EEBuildWallGhosts` over its arguments.
-    pub fn ee_units_ghost_build_walls(args: &EeUnitsGhostWalls) {
-        build_wall_ghosts(
-            &mut Game,
-            args.tiles as usize as u64,
-            args.corners as usize as u64,
-            args.technology,
-            args.player as usize as u64,
-            args.rotation,
-        );
+    /// `EEBuildWallGhosts` over typed tile and corner slices.
+    pub fn ee_units_ghost_build_walls(
+        tiles: &[[i32; 2]],
+        corners: &[i32],
+        technology: i64,
+        player: *mut c_void,
+        rotation: f32,
+    ) {
+        WALL_PLAN.with(|p| {
+            let mut b = p.borrow_mut();
+            b.0.clear();
+            b.0.extend_from_slice(tiles);
+            b.1.clear();
+            b.1.extend_from_slice(corners);
+        });
+        build_wall_ghosts(&mut Game, 0, 0, technology, player as usize as u64, rotation);
+        WALL_PLAN.with(|p| {
+            let mut b = p.borrow_mut();
+            b.0.clear();
+            b.1.clear();
+        });
     }
 }
 

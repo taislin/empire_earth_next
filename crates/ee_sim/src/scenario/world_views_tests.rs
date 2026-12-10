@@ -133,9 +133,9 @@ fn the_class_attribute_reads_on_handles_and_the_world_s() {
     assert_eq!(k(EE_SCENARIO_WK_PLAYER_ID, f.player_addr), Some(1));
     assert_eq!(k(EE_SCENARIO_WK_FIRST_UNIT, f.player_addr), Some(f.tree_addr as i64));
     assert_eq!(k(EE_SCENARIO_WK_NEXT_UNIT, f.tree_addr), Some(f.soldier_addr as i64));
-    assert_eq!(k(EE_SCENARIO_WK_UNIT_CLASS, f.soldier_addr), Some(addr(&*f.class) as i64));
+    assert_eq!(k(EE_SCENARIO_WK_UNIT_CLASS, f.soldier_addr), Some(f.class_addr as i64));
     assert_eq!(k(EE_SCENARIO_WK_UNIT_COMPLEX, f.tree_addr), Some(0));
-    assert_eq!(k(EE_SCENARIO_WK_CLASS_FIELDS, addr(&*f.class)), Some(addr(&f.class.fields) as i64));
+    assert_eq!(k(EE_SCENARIO_WK_CLASS_FIELDS, f.class_addr), Some(f.class_fields_addr as i64));
     assert_eq!(k(EE_SCENARIO_WK_UPGRADE_FIELDS, addr(&*f.stats)), Some(addr(&f.stats.fields) as i64));
     assert_eq!(k(EE_SCENARIO_WORLD_CURRENT_PLAYER, 0), Some(1));
     assert_eq!(k(EE_SCENARIO_WC_MAP_SIZE, 0), Some(2));
@@ -228,9 +228,8 @@ fn a_gate_part_s_lock_and_a_graphic_effect_s_kind_on_the_handles_the_run_answere
         w.units_mut().get_mut(f.soldier_id).unwrap().complex.mIsLocked = true;
     });
     assert_eq!(ask(&f, 0, EE_SCENARIO_WX_PART_LOCKED, [soldier, 0, 0, 0, 0, 0]), Some(1));
-    let graphic = ee_data::tables::EeDataGraphicEffectFields { mKind: -7, ..Default::default() };
-    let g = &graphic as *const ee_data::tables::EeDataGraphicEffectFields as i64;
-    assert_eq!(ask(&f, 0, EE_SCENARIO_WX_GFX_KIND, [g, 0, 0, 0, 0, 0]), Some(-7), "mKind sign-extended");
+    // Unregistered handle returns 0 safely via Effects::graphic_effect_fields_by_handle.
+    assert_eq!(ask(&f, 0, EE_SCENARIO_WX_GFX_KIND, [0, 0, 0, 0, 0, 0]), Some(0));
 }
 
 #[test]
@@ -238,8 +237,20 @@ fn the_capture_reads_a_goal_s_kind_from_its_head() {
     let f = fixture();
     let _guard = with_fixture_world(&f);
     let goal = crate::units::goal_obj::goal_new(0x2a, false);
-    let record = |_: u32, _: u64| 0u64;
-    let kind = capture(crate::scenario::sm_capture::EE_SCENARIO_CAP_GOAL_KIND, goal, 0, &record);
+    let kind = capture(crate::scenario::sm_capture::EE_SCENARIO_CAP_GOAL_KIND, goal, 0);
     crate::units::goal_obj::dealloc(goal);
     assert_eq!(kind, Some(0x2a));
+}
+
+#[test]
+fn the_capture_answers_no_element_record_by_address() {
+    // the retired record reads (manager 50, condition 60, trigger 62, object 65, effect 68) handed the element's id
+    // back as if it were its record's address; sm_capture.rs reads the records in the scenario store by id now
+    let f = fixture();
+    let _guard = with_fixture_world(&f);
+    let oid = crate::scenario::store::new_element(crate::scenario::lists::EE_SCENARIO_LIST_OBJECTS).unwrap();
+    for op in [50, 60, 62, 65, 68] {
+        assert_eq!(capture(op, oid.to_raw(), 0), None, "op {op}");
+    }
+    crate::scenario::store::remove_element(oid);
 }

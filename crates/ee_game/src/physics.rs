@@ -426,12 +426,7 @@ mod sys {
     ) -> i64 {
         panic!("no world in the tests")
     }
-    pub fn ee_rts_eeplayer_add_pending_units(
-        _: *mut core::ffi::c_void,
-        _: &mut ee_sim::units::group_obj::EeUnitsPlayerGroups,
-        _: bool,
-        _: bool,
-    ) {
+    pub fn ee_rts_eeplayer_add_pending_units(_: *mut core::ffi::c_void, _: bool, _: bool) {
         panic!("no world in the tests")
     }
     pub fn ee_screens_aem_tick(_: usize, _: f32) {
@@ -927,13 +922,17 @@ fn save_operation(
 /// tick.
 pub fn physics_load(p: usize, file: usize, version: (u32, u32)) -> i32 {
     let c = SaveFile { physics: p, file: file as *mut c_void };
+    // the record loaded into a copy: no `&mut` into the physics object is held across the RTS part's host call
+    // (it loads RTSPhysics' record, never these members)
+    let mut saved = object(p).saved;
     let result = ee_sim::units::physics_save::ee_units_physics_load(
         &c as *const SaveFile as *mut c_void,
         save_operation,
-        rec(p),
+        &mut saved,
         version.0,
         version.1,
     );
+    object(p).saved = saved;
     if result == 0 {
         ee_physics_loaded_seed(random_seed(p));
     }
@@ -943,7 +942,8 @@ pub fn physics_load(p: usize, file: usize, version: (u32, u32)) -> i32 {
 /// `EEPhysics::Save`: as [`physics_load`].
 pub fn physics_save(p: usize, file: usize) -> i32 {
     let c = SaveFile { physics: p, file: file as *mut c_void };
-    ee_sim::units::physics_save::ee_units_physics_save(&c as *const SaveFile as *mut c_void, save_operation, rec(p))
+    let saved = object(p).saved;
+    ee_sim::units::physics_save::ee_units_physics_save(&c as *const SaveFile as *mut c_void, save_operation, &saved)
         as i32
 }
 
@@ -1061,9 +1061,7 @@ fn flush_world(p: P) {
         let player = player_at(i);
         if player != 0 {
             // `AddPendingUnits(false, true)`
-            // SAFETY: the live player's group lists
-            let groups = crate::gamecpp::records::at_head_mut(objects(player).mGroupLists.as_ptr() as usize, 0);
-            sys::ee_rts_eeplayer_add_pending_units(player as *mut c_void, groups, false, true);
+            sys::ee_rts_eeplayer_add_pending_units(player as *mut c_void, false, true);
         }
     }
     crate::gamecpp::world::ee_gamecpp_world_queue_born();
@@ -1159,14 +1157,16 @@ fn dump_out_of_synch(p: P, flags: u32) {
                 }
             }
             put(file, "\n");
-            let groups = &*objects(player).mGroupLists.as_ptr();
-            let running = ee_sim::units::group_obj::ee_units_player_groups_len(groups, RUNNING_GROUPS);
+            let running_groups: Vec<P> = ee_sim::units::group_obj::with_player_groups(player as u64, |groups| {
+                groups.get(RUNNING_GROUPS).iter().map(|&g| g as usize).collect()
+            })
+            .unwrap_or_default();
+            let running = running_groups.len() as u32;
             put(
                 file,
                 &format!("OUT OF SYNCH DUMP:  **************  Active Group Count: {}  *************\n", running as i32),
             );
-            for j in 0..running {
-                let group = ee_sim::units::group_obj::ee_units_player_groups_at(groups, RUNNING_GROUPS, j as u32) as P;
+            for (j, group) in running_groups.into_iter().enumerate() {
                 put(file, "\n");
                 let count = group_len(group);
                 put(
@@ -1181,11 +1181,14 @@ fn dump_out_of_synch(p: P, flags: u32) {
                     );
                 }
             }
-            for k in 0..4 {
-                ee_sim::units::atc::ee_units_atc_dump(objects(player).mAirTraffic[k].as_ptr(), file as *mut c_void);
+            for atc in objects(player).mAirTraffic.into_iter().flatten() {
+                ee_sim::units::atc::ee_units_atc_dump(atc, file as *mut c_void);
             }
         }
-        ee_sim::astar::pm::dump_file(ee_sim::astar::pm::PathDump::OutOfSynch, file as *mut c_void);
+        let pm_dump = ee_sim::astar::pm::dump_text(ee_sim::astar::pm::PathDump::OutOfSynch);
+        if !pm_dump.is_empty() {
+            put(file, &pm_dump);
+        }
         if flags & 4 != 0 {
             crate::gamecpp::map::map_dump(crate::gamecpp::records::g_rts().mMap as P, file);
         }
@@ -1294,8 +1297,7 @@ fn out_of_synch_checksum(p: P, dump: bool, flags: u32) -> u32 {
             continue;
         }
         for k in 0..4 {
-            // SAFETY: the player's live air traffic control
-            let atc = { ee_sim::units::atc::ee_units_atc_checksum(objects(player).mAirTraffic[k].as_ptr()) };
+            let atc = objects(player).mAirTraffic[k].map_or(0, ee_sim::units::atc::ee_units_atc_checksum);
             add(&mut sum, atc as i64);
         }
     }

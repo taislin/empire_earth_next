@@ -156,9 +156,14 @@ pub fn unit_ref(word: &str) -> u32 {
     id
 }
 
-/// The ghost `g`'s record (under the ghosts' lock).
-fn ghost_at<'a>(g: usize) -> &'a mut ee_sim::units::obj_fields::EeUnitsGhostFields {
-    gc::records::at_head_mut(gc::records::ghost_fields(g) as usize, 0)
+/// The ghost `g`'s record (`g` its id's `to_raw`; under the ghosts' lock), by value.
+fn ghost_at(g: usize) -> ee_sim::units::obj_fields::EeUnitsGhostFields {
+    gc::records::ghost(g as u64).map(|o| o.fields).unwrap_or_default()
+}
+
+/// The ghost `g`'s record changed by `f` (`g` its id's `to_raw`).
+fn ghost_set(g: usize, f: impl FnOnce(&mut ee_sim::units::obj_fields::EeUnitsGhostFields)) {
+    ee_sim::units::obj_fields::with_ghost_mut(g as u64, |o| f(&mut o.fields));
 }
 
 /// The ghosts put on the tile (X, Y) as EEPreviewPlacement puts them under the mouse over the map: each on the tile
@@ -170,8 +175,7 @@ fn put_ghosts(tx: i32, ty: i32) {
     let n = h(O::GhostCount, 0, &[]) as u32;
     for i in 0..n {
         let ghost = h(O::GhostAt, 0, &[i as i64]) as usize;
-        ghost_at(ghost).mTileX = tx;
-        ghost_at(ghost).mTileY = ty;
+        ghost_set(ghost, |g| (g.mTileX, g.mTileY) = (tx, ty));
         let kind = h(O::GhostUnitType, ghost, &[]) as i32;
         // kUnitTypeFarm, kUnitTypeRoboticFarm
         if (kind == 0x2a || kind == 0x33a) && h(O::GhostCount, 0, &[]) != 1 {
@@ -195,7 +199,7 @@ fn put_ghosts(tx: i32, ty: i32) {
         hf(O::GhostLocationToTile, ghost, &[], &[px, py, pz]);
         let (gx, gy) = (ghost_at(ghost).mTileX as i64, ghost_at(ghost).mTileY as i64);
         if h(O::MapGetTile, 0, &[gx, gy]) == 0 {
-            ghost_at(ghost).mCanPlace = false;
+            ghost_set(ghost, |g| g.mCanPlace = false);
         }
     }
     gc::ghost_lock(false);
@@ -426,9 +430,10 @@ pub fn step(w: &[String]) -> Step {
                 let ghost = h(O::GhostAt, 0, &[k]) as usize;
                 let t = placed(f(3), l(1) as f32 + 0.5, l(2) as f32 + 0.5, tile_height(l(1), l(2)));
                 h(O::GhostSetTransformation, ghost, &[&t as *const GeTransformation as i64]);
-                ghost_at(ghost).mTileX = l(1) as i32;
-                ghost_at(ghost).mTileY = l(2) as i32;
-                ghost_at(ghost).mCanPlace = true;
+                ghost_set(ghost, |g| {
+                    (g.mTileX, g.mTileY) = (l(1) as i32, l(2) as i32);
+                    g.mCanPlace = true;
+                });
             }
             gc::ghost_lock(false);
             x::ee_screens_seun_set_under_mouse(x::unit_tab(), -1);

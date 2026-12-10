@@ -62,11 +62,6 @@ fn upgrades(items: *const u32, count: usize) -> Vec<u32> {
     unsafe { std::slice::from_raw_parts(items, count) }.to_vec()
 }
 
-/// The name handle's record (an `ee_uwstring_*` call's argument).
-fn name(cv: P) -> *mut ee_base::ustring::EeUWideString {
-    fields(cv).mName.as_ptr()
-}
-
 /// `gCivilizationManager.ApplyUpgrade(upgrade, player)`.
 fn apply(upgrade: u32, player: i32) -> bool {
     #[cfg(not(test))]
@@ -83,10 +78,9 @@ pub fn ee_gamecpp_civ_init(civilization: *mut c_void) {
     let cv = civilization as P;
     let f = fields(cv);
     if f.mName.is_null() {
-        f.mName =
-            ee_sim::units::player_objects::UWideStringHandle::from_ptr(ee_base::ustring::EeUWideStringObj::new().rec);
+        f.mName = ee_sim::wide_text::WideText::new();
     }
-    f.mName.as_obj().assign_str("");
+    f.mName.assign_str("");
     *available(cv) = 0;
     *maximum(cv) = 0;
     *no_points_added(cv) = true;
@@ -148,7 +142,7 @@ pub fn ee_gamecpp_civ_load(civilization: *mut c_void, major: u32, minor: u32, fi
                 let old_bytes = crate::gamecpp::wstr::narrow::obj(old.0).bytes();
                 fields(cv).mName.assign_bytes(old_bytes);
             } else {
-                r = ee_base::ustring::ee_uwstring_load_file(name(cv), f.0 as *mut c_void) as i64;
+                r = fields(cv).mName.load(&mut ee_base::fs::CppFile(f.0 as *mut c_void)) as i64;
             }
         }
     }
@@ -183,8 +177,7 @@ pub fn ee_gamecpp_civ_save(civilization: *mut c_void, file: *mut c_void) -> i32 
     }
     r = f.write_bool(*unchanged(cv));
     if r == OK {
-        // SAFETY: the live civilization's name, the caller's open file
-        r = unsafe { ee_base::ustring::ee_uwstring_save_file(name(cv), f.0 as *mut c_void) } as i64;
+        r = fields(cv).mName.save(&mut ee_base::fs::CppFile(f.0 as *mut c_void)) as i64;
     }
     r as i32
 }

@@ -12,7 +12,7 @@ static LOCK: Mutex<()> = Mutex::new(());
 
 pub(crate) fn locked() -> std::sync::MutexGuard<'static, ()> {
     let g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    *tables_mut() = CivTables::default();
+    with_tables_mut(|t| *t = CivTables::default());
     g
 }
 
@@ -60,11 +60,13 @@ fn power(id: i32, bonus: f32) -> EeTechCivPower {
 
 /// 23 powers (ids 0x26..0x3c) and three categories (the second with index 0: skipped)
 fn load_standard() {
-    let mut t = tables_mut();
-    let powers: Vec<EeTechCivPower> = (0..23).map(|i| power(0x26 + i, 0.25 + i as f32)).collect();
-    assert_eq!(t.load_powers(&bytes_of(&powers)), CIV_OK);
-    let cats = [category(1, 5, 3, &[(0.1, 2.0), (0.2, 3.0)]), category(0, 6, 4, &[]), category(2, 7, 5, &[(0.5, 6.0)])];
-    assert_eq!(t.load(&bytes_of(&cats), &rules(), 77), CIV_OK);
+    with_tables_mut(|t| {
+        let powers: Vec<EeTechCivPower> = (0..23).map(|i| power(0x26 + i, 0.25 + i as f32)).collect();
+        assert_eq!(t.load_powers(&bytes_of(&powers)), CIV_OK);
+        let cats =
+            [category(1, 5, 3, &[(0.1, 2.0), (0.2, 3.0)]), category(0, 6, 4, &[]), category(2, 7, 5, &[(0.5, 6.0)])];
+        assert_eq!(t.load(&bytes_of(&cats), &rules(), 77), CIV_OK);
+    });
 }
 
 #[test]
@@ -95,56 +97,58 @@ fn reader_reads_nothing_past_the_end() {
 fn load_skips_unindexed_categories_and_appends_the_powers() {
     let _g = locked();
     load_standard();
-    let t = tables();
-    assert_eq!(t.category_count(), 3);
-    assert_eq!(t.powers_category, 2);
-    let p = t.category(2).unwrap();
-    // the last indexed category's ids plus one; the rules' name, set and level value; the C++'s cost
-    assert_eq!((p.mDatabaseID, p.mIndex, p.mNameID, p.mUnitSet, p.mCost), (103, 3, 32850, 102, 77));
-    // flaming arrows at level 38: its power's bonus, the rules' level value
-    assert_eq!(t.category_level(2, 38), Some(EeTechCivLevel { mValue: 0.01, mBonus: 0.25 }));
-    assert_eq!(t.category_level(2, 60), Some(EeTechCivLevel { mValue: 0.01, mBonus: 22.25 }));
-    assert_eq!(t.category_level(2, 1), Some(EeTechCivLevel::default()));
-    assert_eq!(t.level_count(0), 60);
-    assert_eq!(t.lookup_level(make_upgrade(0, 2)), Some(EeTechCivLevel { mValue: 0.2, mBonus: 3.0 }));
-    assert_eq!(t.lookup_level(make_upgrade(0, 61)), Some(EeTechCivLevel::default()));
-    assert_eq!(t.lookup_level(make_upgrade(3, 1)), None);
-    assert_eq!(t.extra_cost(make_upgrade(1, 1)), 5);
-    assert_eq!(t.extra_cost(make_upgrade(9, 1)), 0);
-    assert_eq!(t.upgrades().len(), 180);
-    assert_eq!(t.upgrades()[61], (1 << 16) | 2);
-    assert_eq!(t.power_upgrade(0x26), (2 << 16) | 0x26);
-    // the default rules have no category texts: no ids, no keys
-    assert!(t.ids.iter().all(|id| id.is_empty()));
-    assert_eq!(t.upgrade_key(&rules(), make_upgrade(0, 1)), None);
+    with_tables(|t| {
+        assert_eq!(t.category_count(), 3);
+        assert_eq!(t.powers_category, 2);
+        let p = t.category(2).unwrap();
+        // the last indexed category's ids plus one; the rules' name, set and level value; the C++'s cost
+        assert_eq!((p.mDatabaseID, p.mIndex, p.mNameID, p.mUnitSet, p.mCost), (103, 3, 32850, 102, 77));
+        // flaming arrows at level 38: its power's bonus, the rules' level value
+        assert_eq!(t.category_level(2, 38), Some(EeTechCivLevel { mValue: 0.01, mBonus: 0.25 }));
+        assert_eq!(t.category_level(2, 60), Some(EeTechCivLevel { mValue: 0.01, mBonus: 22.25 }));
+        assert_eq!(t.category_level(2, 1), Some(EeTechCivLevel::default()));
+        assert_eq!(t.level_count(0), 60);
+        assert_eq!(t.lookup_level(make_upgrade(0, 2)), Some(EeTechCivLevel { mValue: 0.2, mBonus: 3.0 }));
+        assert_eq!(t.lookup_level(make_upgrade(0, 61)), Some(EeTechCivLevel::default()));
+        assert_eq!(t.lookup_level(make_upgrade(3, 1)), None);
+        assert_eq!(t.extra_cost(make_upgrade(1, 1)), 5);
+        assert_eq!(t.extra_cost(make_upgrade(9, 1)), 0);
+        assert_eq!(t.upgrades().len(), 180);
+        assert_eq!(t.upgrades()[61], (1 << 16) | 2);
+        assert_eq!(t.power_upgrade(0x26), (2 << 16) | 0x26);
+        // the default rules have no category texts: no ids, no keys
+        assert!(t.ids.iter().all(|id| id.is_empty()));
+        assert_eq!(t.upgrade_key(&rules(), make_upgrade(0, 1)), None);
+    });
 }
 
 #[test]
 fn load_of_a_short_count_is_its_error() {
     let _g = locked();
-    assert_eq!(tables_mut().load(&[1, 0], &rules(), 0), CIV_END_OF_FILE);
-    assert_eq!(tables().category_count(), 0);
-    assert_eq!(tables_mut().load_powers(&[]), CIV_END_OF_FILE);
+    assert_eq!(with_tables_mut(|t| t.load(&[1, 0], &rules(), 0)), CIV_END_OF_FILE);
+    assert_eq!(with_tables(CivTables::category_count), 0);
+    assert_eq!(with_tables_mut(|t| t.load_powers(&[])), CIV_END_OF_FILE);
 }
 
 #[test]
 fn keys_use_the_category_ids() {
     let _g = locked();
     load_standard();
-    let mut t = tables_mut();
-    t.ids[0] = b"vanilla".to_vec();
-    t.ids[2] = b"special_powers".to_vec();
-    let r = rules();
-    let r = &*r;
-    assert_eq!(t.upgrade_key(r, make_upgrade(0, 5)), Some(b"vanilla.range".to_vec()));
-    assert_eq!(t.upgrade_key(r, make_upgrade(2, 0x31)), Some(b"special_powers.camouflage".to_vec()));
-    assert_eq!(t.upgrade_key(r, make_upgrade(1, 1)), None);
-    assert_eq!(t.upgrade_key(r, make_upgrade(0, 22)), None); // no attribute at level 22
-    assert_eq!(t.find_upgrade_key(r, b"vanilla.range"), Some(make_upgrade(0, 5)));
-    assert_eq!(t.find_upgrade_key(r, b"special_powers.sas"), Some(make_upgrade(2, 51)));
-    assert_eq!(t.find_upgrade_key(r, b"vanilla"), None);
-    assert_eq!(t.find_upgrade_key(r, b"vanilla.nothing"), None);
-    assert_eq!(t.find_upgrade_key(r, b"nothing.range"), None);
+    with_tables_mut(|t| {
+        t.ids[0] = b"vanilla".to_vec();
+        t.ids[2] = b"special_powers".to_vec();
+        let r = rules();
+        let r = &*r;
+        assert_eq!(t.upgrade_key(r, make_upgrade(0, 5)), Some(b"vanilla.range".to_vec()));
+        assert_eq!(t.upgrade_key(r, make_upgrade(2, 0x31)), Some(b"special_powers.camouflage".to_vec()));
+        assert_eq!(t.upgrade_key(r, make_upgrade(1, 1)), None);
+        assert_eq!(t.upgrade_key(r, make_upgrade(0, 22)), None); // no attribute at level 22
+        assert_eq!(t.find_upgrade_key(r, b"vanilla.range"), Some(make_upgrade(0, 5)));
+        assert_eq!(t.find_upgrade_key(r, b"special_powers.sas"), Some(make_upgrade(2, 51)));
+        assert_eq!(t.find_upgrade_key(r, b"vanilla"), None);
+        assert_eq!(t.find_upgrade_key(r, b"vanilla.nothing"), None);
+        assert_eq!(t.find_upgrade_key(r, b"nothing.range"), None);
+    });
 }
 
 #[test]
@@ -176,22 +180,23 @@ fn premade_civilizations_sort_by_index_and_match_their_checksums() {
             ..Default::default()
         },
     ];
-    let mut t = tables_mut();
-    assert_eq!(t.load_premade(&bytes_of(&civs)), CIV_OK);
-    assert_eq!(t.civilizations.iter().map(|c| c.mIndex).collect::<Vec<_>>(), vec![1, 2, 3]);
-    assert_eq!(t.eras, vec![500, 501]);
-    assert_eq!(t.civilizations_of_type(501).iter().map(|c| c.mNameID).collect::<Vec<_>>(), vec![13, 11]);
-    // checksum: the count, the characters, the legacy ids
-    let upgrades = [make_upgrade(1, 3), make_upgrade(0, 38)];
-    let characters: Vec<c_char> = "Ab".bytes().map(|b| b as c_char).collect();
-    let sum = 2 + 65 + 98 + ((1 << 6) | 3) + 38;
-    t.civilizations[2].mChecksum = sum;
-    assert_eq!(t.matches_premade(b"Rome", &characters, &upgrades), (true, 11));
-    assert_eq!(t.matches_premade(b"Rome", &characters, &upgrades[..1]), (false, 11));
-    assert_eq!(t.matches_premade(b"Nowhere", &characters, &upgrades), (false, 0));
-    // a load clears the old ones
-    assert_eq!(t.load_premade(&bytes_of::<EeTechCivEntry>(&[])), CIV_OK);
-    assert!(t.civilizations.is_empty() && t.eras.is_empty());
+    with_tables_mut(|t| {
+        assert_eq!(t.load_premade(&bytes_of(&civs)), CIV_OK);
+        assert_eq!(t.civilizations.iter().map(|c| c.mIndex).collect::<Vec<_>>(), vec![1, 2, 3]);
+        assert_eq!(t.eras, vec![500, 501]);
+        assert_eq!(t.civilizations_of_type(501).iter().map(|c| c.mNameID).collect::<Vec<_>>(), vec![13, 11]);
+        // checksum: the count, the characters, the legacy ids
+        let upgrades = [make_upgrade(1, 3), make_upgrade(0, 38)];
+        let characters: Vec<c_char> = "Ab".bytes().map(|b| b as c_char).collect();
+        let sum = 2 + 65 + 98 + ((1 << 6) | 3) + 38;
+        t.civilizations[2].mChecksum = sum;
+        assert_eq!(t.matches_premade(b"Rome", &characters, &upgrades), (true, 11));
+        assert_eq!(t.matches_premade(b"Rome", &characters, &upgrades[..1]), (false, 11));
+        assert_eq!(t.matches_premade(b"Nowhere", &characters, &upgrades), (false, 0));
+        // a load clears the old ones
+        assert_eq!(t.load_premade(&bytes_of::<EeTechCivEntry>(&[])), CIV_OK);
+        assert!(t.civilizations.is_empty() && t.eras.is_empty());
+    });
 }
 
 #[test]
@@ -226,13 +231,13 @@ fn legacy_ids_and_levels() {
 fn powers_by_id() {
     let _g = locked();
     load_standard();
-    let t = tables();
-    assert_eq!(t.power(0x27).map(|p| p.mTechnology), Some(7039));
-    assert_eq!(t.power(0x25), None);
-    assert_eq!(t.power(0x3d), None);
-    drop(t);
-    tables_mut().powers[1].mID = 0;
-    assert_eq!(tables().power(0x27), None);
+    with_tables(|t| {
+        assert_eq!(t.power(0x27).map(|p| p.mTechnology), Some(7039));
+        assert_eq!(t.power(0x25), None);
+        assert_eq!(t.power(0x3d), None);
+    });
+    with_tables_mut(|t| t.powers[1].mID = 0);
+    assert_eq!(with_tables(|t| t.power(0x27).copied()), None);
 }
 
 // ------------------------------------------------------------------------------------------------ the simulation
@@ -510,46 +515,51 @@ fn legacy_file(name: &[u8], ids: &[u32]) -> Vec<u8> {
 #[test]
 fn a_legacy_file_reads_its_name_and_ids() {
     let _g = locked();
-    let t = tables();
-    let f = read_file(&t, &legacy_file(b"Rome\0junk", &[(1 << 6) | 2, 38]), b"Rome.civ");
-    assert_eq!(f, CivFile { result: 0, name: Some(b"Rome".to_vec()), upgrades: vec![(1 << 16) | 2, 38], error: None });
-    let f = read_file(&t, &legacy_file(b"", &[]), b"x.civ");
-    assert_eq!(f.name, Some(Vec::new()));
-    // short: the ids read so far, the read's error
-    let mut b = legacy_file(b"Ab", &[1, 2]);
-    b.truncate(b.len() - 2);
-    let f = read_file(&t, &b, b"x.civ");
-    assert_eq!((f.result, f.upgrades.clone()), (CIV_END_OF_FILE, vec![1]));
-    // a name longer than the file: not set, and the count is read where the name was
-    let f = read_file(&t, &[9, 0, 0, 0, 1, 0, 0, 0], b"x.civ");
-    assert_eq!((f.result, f.name, f.upgrades), (CIV_END_OF_FILE, None, vec![]));
-    let f = read_file(&t, &[20, 0, 0, 0, 1, 0, 0, 0, 0x45, 0, 0, 0, 0, 0, 0, 0], b"x.civ");
-    assert_eq!((f.result, f.name, f.upgrades), (0, None, vec![(1 << 16) | 5]));
-    assert_eq!(read_file(&t, &[], b"x.civ").result, CIV_END_OF_FILE);
+    with_tables(|t| {
+        let f = read_file(t, &legacy_file(b"Rome\0junk", &[(1 << 6) | 2, 38]), b"Rome.civ");
+        assert_eq!(
+            f,
+            CivFile { result: 0, name: Some(b"Rome".to_vec()), upgrades: vec![(1 << 16) | 2, 38], error: None }
+        );
+        let f = read_file(t, &legacy_file(b"", &[]), b"x.civ");
+        assert_eq!(f.name, Some(Vec::new()));
+        // short: the ids read so far, the read's error
+        let mut b = legacy_file(b"Ab", &[1, 2]);
+        b.truncate(b.len() - 2);
+        let f = read_file(t, &b, b"x.civ");
+        assert_eq!((f.result, f.upgrades.clone()), (CIV_END_OF_FILE, vec![1]));
+        // a name longer than the file: not set, and the count is read where the name was
+        let f = read_file(t, &[9, 0, 0, 0, 1, 0, 0, 0], b"x.civ");
+        assert_eq!((f.result, f.name, f.upgrades), (CIV_END_OF_FILE, None, vec![]));
+        let f = read_file(t, &[20, 0, 0, 0, 1, 0, 0, 0, 0x45, 0, 0, 0, 0, 0, 0, 0], b"x.civ");
+        assert_eq!((f.result, f.name, f.upgrades), (0, None, vec![(1 << 16) | 5]));
+        assert_eq!(read_file(t, &[], b"x.civ").result, CIV_END_OF_FILE);
+    });
 }
 
 #[test]
 fn a_keyed_file_reads_its_keys_until_one_is_not_an_upgrade() {
     let _g = locked();
     load_standard();
-    tables_mut().ids[0] = b"vanilla".to_vec();
-    let t = tables();
-    let text = b"eedata: civilization\nname: Sparta\nupgrades:\n  - vanilla.attack\n  - vanilla.armor\n";
-    let f = read_file(&t, text, b"Sparta.civ");
-    assert_eq!(f, CivFile { result: 0, name: Some(b"Sparta".to_vec()), upgrades: vec![1, 4], error: None });
-    let text = b"# mine\nname: Sparta\nupgrades:\n  - vanilla.attack\n  - vanilla.nothing\n  - vanilla.armor\n";
-    let f = read_file(&t, text, b"Sparta.civ");
-    assert_eq!(f.result, CIV_FAILED);
-    assert_eq!(f.upgrades, vec![1]);
-    assert_eq!(f.name, Some(b"Sparta".to_vec()));
-    assert_eq!(
-        f.error.unwrap(),
-        b"Sparta.civ line 5: 'vanilla.nothing' is not an upgrade (<dbcivilization id>.<civbuilder attribute id>)"
-            .to_vec()
-    );
-    let f = read_file(&t, b"# just a list\n- a\n- b\n", b"L.civ");
-    assert_eq!((f.result, f.name, f.error), (CIV_FAILED, None, Some(b"L.civ: not a civilization".to_vec())));
-    assert!(!is_keyed(b"#abc") && is_keyed(b"#abcde") && !is_keyed(b"eedat\0"));
+    with_tables_mut(|t| t.ids[0] = b"vanilla".to_vec());
+    with_tables(|t| {
+        let text = b"eedata: civilization\nname: Sparta\nupgrades:\n  - vanilla.attack\n  - vanilla.armor\n";
+        let f = read_file(t, text, b"Sparta.civ");
+        assert_eq!(f, CivFile { result: 0, name: Some(b"Sparta".to_vec()), upgrades: vec![1, 4], error: None });
+        let text = b"# mine\nname: Sparta\nupgrades:\n  - vanilla.attack\n  - vanilla.nothing\n  - vanilla.armor\n";
+        let f = read_file(t, text, b"Sparta.civ");
+        assert_eq!(f.result, CIV_FAILED);
+        assert_eq!(f.upgrades, vec![1]);
+        assert_eq!(f.name, Some(b"Sparta".to_vec()));
+        assert_eq!(
+            f.error.unwrap(),
+            b"Sparta.civ line 5: 'vanilla.nothing' is not an upgrade (<dbcivilization id>.<civbuilder attribute id>)"
+                .to_vec()
+        );
+        let f = read_file(t, b"# just a list\n- a\n- b\n", b"L.civ");
+        assert_eq!((f.result, f.name, f.error), (CIV_FAILED, None, Some(b"L.civ: not a civilization".to_vec())));
+        assert!(!is_keyed(b"#abc") && is_keyed(b"#abcde") && !is_keyed(b"eedat\0"));
+    });
 }
 
 /// A test file host: its name and upgrades, its loads' results, the steps logged.
@@ -600,7 +610,7 @@ fn a_file_applied_buys_its_upgrades_at_no_cost() {
         mNameID: 44,
         ..Default::default()
     }];
-    tables_mut().load_premade(&bytes_of(&civs));
+    with_tables_mut(|t| t.load_premade(&bytes_of(&civs)));
     // the game's file: the premade name's string, then the reset and the buys
     let mut h = files(vec![(0, vec![3, 4])]);
     assert_eq!(apply_file(&mut h, b"Rome"), 0);
@@ -642,7 +652,7 @@ fn a_request_is_granted_only_when_allowed_valid_and_affordable() {
         mNameID: 55,
         ..Default::default()
     }];
-    tables_mut().load_premade(&bytes_of(&civs));
+    with_tables_mut(|t| t.load_premade(&bytes_of(&civs)));
     let grant = |flags: [bool; 4], upgrades: Vec<u32>| {
         let mut h = files(Vec::new());
         h.flags = flags;

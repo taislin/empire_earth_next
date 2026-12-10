@@ -24,6 +24,8 @@ use ee_base::math::types::{Ge3DPoint, GeTransformation};
 /// The game's functions (each field names the symbol it replaced).
 pub struct GameHost {
     pub ee_ai_next_host: fn(i32, u64, [i64; 3], u64) -> i64,
+    /// Looks up the AI catalog: `None` -> classic AI id, `Some(id)` -> script path for `id`.
+    pub ee_ai_next_catalog: fn(Option<&[u8]>) -> Option<Vec<u8>>,
     /// The operations on the game's objects (EECPNextUnits.cpp).
     pub ee_ai_units_host_cpp: fn(i32, u64, [i64; 3], u64) -> i64,
     /// 0: the terrain mesh's `GetIsSpaceMap()`; 1: complex unit `unit`'s `mPlanetID`, given its land continent
@@ -47,7 +49,10 @@ pub struct GameHost {
     pub ee_screens_ae_radius: fn(usize) -> f32,
     pub ee_screens_ae_recount: fn(usize, f32),
     pub ee_screens_ae_level: fn(usize) -> i64,
-    pub ee_gamecpp_tech_tree_player: fn(*mut c_void) -> *mut c_void,
+    pub ee_screens_ae_kind: fn(usize) -> i32,
+    pub ee_screens_ae_max_level: fn(usize) -> i32,
+    pub ee_screens_ae_mark_dirty: fn(usize),
+    pub ee_gamecpp_tech_tree_player: fn(usize) -> *mut c_void,
     pub ee_screens_aem_has_area_effect: fn(i32, i32, i32, i32) -> bool,
     pub ee_screens_aem_template_radius: fn(u32) -> f32,
     pub ee_scenariocpp_entry: fn(u32, u64, i64, EeScenarioEntryIo<'_>) -> i64,
@@ -76,6 +81,8 @@ pub struct GameHost {
     pub ee_units_upgrade_call: fn(i32, [u64; 2], i32) -> u64,
     /// One read (`EE_SCENARIO_CAP_*`; EEScenarioCapture.cpp).
     pub ee_scenariocpp_capture: fn(u32, u64, i64, i64) -> i64,
+    /// Reads a unit's display name bytes for scenario capture (`EE_SCENARIO_CAP_UNIT_NAME`).
+    pub ee_scenario_cap_unit_name: fn(u64) -> Vec<u8>,
     /// One float read.
     pub ee_scenariocpp_capture_f: fn(u32) -> f64,
     pub ee_contagion_world: fn(u32, u64, u64, u64, f32, crate::tech::contagion_store::EeContagionWorldIo<'_>) -> i64,
@@ -96,6 +103,7 @@ pub struct GameHost {
     /// The calamity manager's and the weather's answers (ee_game gamecpp unit_map.rs)
     pub ee_units_g_calamity_active: fn(i32) -> bool,
     pub ee_units_g_calamity_class: fn(u32) -> *mut c_void,
+    pub ee_units_g_calamity_class_fields: fn(u64) -> Option<crate::tech::calamity_class::EeCalamityClassFields>,
     pub ee_units_g_calamity_media: fn(*mut c_void, u32, bool),
     pub ee_units_g_calamity_create: fn(i32, u32, u32, u32, i32, i32, u32) -> bool,
     pub ee_gamecpp_calamity_class_place: fn(*mut c_void, *mut c_void, u32, u32),
@@ -130,8 +138,8 @@ pub struct GameHost {
     pub ee_gamecpp_world_deactivate: fn(*mut c_void),
     pub ee_gamecpp_world_resort: fn(*mut c_void),
     pub ee_gamecpp_world_clear_ghosts: fn(*mut c_void),
-    pub ee_gamecpp_state_doppelganger_push: fn(*mut c_void),
-    pub ee_gamecpp_tile_remove_image: fn(*mut c_void, *mut c_void),
+    pub ee_gamecpp_state_doppelganger_push: fn(crate::ids::DoppelgangerId),
+    pub ee_gamecpp_tile_remove_image: fn(*mut c_void, crate::ids::DoppelgangerId),
     pub ee_gamecpp_find_loaded_ghost_unit: fn(u32) -> *mut c_void,
     /// `EEPhysics`' unit kind swap (physics.rs)
     pub ee_physics_unit_swap_kind: fn(*mut c_void, *mut c_void) -> i32,
@@ -150,7 +158,7 @@ pub struct GameHost {
     /// the camera's units cleared (gamecpp camera_io.rs), a doppelganger's minimap dot (gamecpp minimap.rs)
     pub ee_screenscpp_camera_clear_unit_a: fn(),
     pub ee_screenscpp_camera_clear_unit_b: fn(),
-    pub ee_gamecpp_minimap_doppelganger: fn(*mut c_void, *mut c_void, i32, i32, bool, bool),
+    pub ee_gamecpp_minimap_doppelganger: fn(*mut c_void, crate::ids::DoppelgangerId, i32, i32, bool, bool),
     /// `gUserInterface`'s once-only icon bar post (screens ui_objects_ffi.rs; its record is the class's only base)
     pub ee_screens_ui_post_icon_bar_once: fn(),
     /// the area-effect list's dirty mark (screens), a player's pending unit (rts units.rs), the physics' unit
@@ -162,8 +170,7 @@ pub struct GameHost {
     /// `RTSWorld::FlushQueuedPlacements` (rts world)
     pub ee_rts_world_flush_queued_placements: fn(),
     pub ee_rts_world_unit: fn(u32) -> *mut c_void,
-    pub ee_rts_eeplayer_add_pending_units:
-        fn(*mut c_void, &mut crate::units::group_obj::EeUnitsPlayerGroups, bool, bool),
+    pub ee_rts_eeplayer_add_pending_units: fn(*mut c_void, bool, bool),
     pub ee_ge_pm_set_model: unsafe fn(*mut *mut c_void, *mut c_void) -> crate::geom::collision::CollisionModelId,
     pub ee_rts_minimap_ping: fn(&[f32; 2]),
     pub ee_screens_aem_find: fn(*mut c_void, i32, f32, f32, u32, bool, *mut c_void) -> *mut c_void,
@@ -181,6 +188,7 @@ pub struct GameHost {
     pub ee_units_btn_acquire: fn(i32, bool),
     pub ee_gfx_orbital_update: fn(&mut f32, f32, f32),
     pub ee_units_gobj_model: fn(u64, usize) -> u64,
+    pub ee_units_gobj_fields: fn(u64) -> Option<ee_data::tables::EeDataGraphicObjectFields>,
     pub ee_units_gobj_main_model: fn(u64) -> u64,
     pub ee_units_gobj_sound: fn(u64, bool, usize) -> u64,
     pub ee_units_gobj_tag_points: fn(u64, usize) -> u64,
@@ -217,7 +225,7 @@ pub struct GameHost {
     pub ee_units_pm_host_ground_point: fn(f32, f32, f32) -> [f32; 3],
     pub ee_units_pm_host_terrain_tilt: fn(&[f32; 16], u8) -> f32,
     pub ee_units_pm_host_carrier: fn(i32, u64, i32, Option<&mut [f32; 16]>, Option<&mut [f32; 3]>) -> u64,
-    pub ee_units_pm_host_edge_plane: fn(i32) -> *const f32,
+    pub ee_units_pm_host_edge_plane: fn(i32) -> ee_base::math::types::Ge3DPlane,
     pub ee_units_pm_host_mesh: fn(i32, f32, f32) -> f32,
     pub ee_units_pm_host_effect: fn(i32, u64, &[f32; 3]),
     pub ee_gamecpp_map_place_on_ground: fn(*mut c_void),
@@ -233,9 +241,6 @@ pub struct GameHost {
     pub ee_units_uh_host: fn(i32, u64, u64, i64, i64) -> i64,
     pub ee_units_upgrade_host: fn(i32) -> i32,
     pub ee_screens_aem_template_media: fn(usize, u64, bool),
-    /// a fresh `std::vector<U2DPoint<long> >` (a body's local list), and its end
-    pub ee_units_uu_host_tiles_new: fn() -> u64,
-    pub ee_units_uu_host_tiles_delete: fn(u64),
     /// a fresh `std::vector<EEUnit*>`, and its end
     pub ee_units_uu_host_units_new: fn() -> u64,
     pub ee_units_uu_host_units_delete: fn(u64),
@@ -257,26 +262,35 @@ pub struct GameHost {
     /// the class host (EEUnitClass.cpp)
     pub ee_units_uc_host: fn(i32, u64, u64, u64, i64, i64, Option<&mut [f32; 4]>) -> i64,
     pub ee_units_ub_host: fn(i32, u64, u64, i64, i64, i64, Option<&mut [f32; 4]>) -> i64,
-    pub ee_units_uu_host_tiles_set: fn(u64, &[[i32; 2]]),
-    // the game's globals (ee_game gamecpp globals.rs, global_objects.rs): their addresses
+    // the game's globals (ee_game gamecpp globals.rs, global_objects.rs)
     /// `gFreeCamera`
-    pub g_free_camera: fn() -> *mut bool,
+    pub g_free_camera: fn() -> bool,
     /// `gSightUpdatesEnabled`
-    pub g_sight_updates_enabled: fn() -> *mut bool,
-    /// `gGhostUnitsChanged`
-    pub g_ghost_units_changed: fn() -> *mut bool,
+    pub g_sight_updates_enabled: fn() -> bool,
+    /// `gGhostUnitsChanged = v`
+    pub g_set_ghost_units_changed: fn(bool),
+    /// `gWorld.mGhostUnitsLock->Enter()` / `Leave()`
+    pub g_ghost_lock: fn(bool),
     /// `gCameraFollowing`
     pub g_camera_following: fn() -> *mut bool,
     /// `gMiniMap`
-    pub g_mini_map: fn() -> *mut *mut c_void,
-    /// `gDataPreLoading`
-    pub g_data_preloading: fn() -> *mut *mut c_void,
+    pub g_mini_map: fn() -> *mut c_void,
+    /// `gDataPreLoading->Post*(player, value)` (0x404/0x409/0x40a/0x40b)
+    pub preload_post: fn(PreloadPost),
     /// `gUserInterface`
     pub g_user_interface: fn() -> *mut *mut c_void,
     /// `gAEManager` (the object)
     pub g_ae_manager: fn() -> *mut u8,
     /// `gEEAIRegionSize` (a `long&`: the path manager's member)
     pub g_ai_region_size: fn() -> *const i32,
+}
+
+/// Payload for `gDataPreLoading->Post*(player, value)` (0x404/0x409/0x40a/0x40b).
+#[derive(Clone, Copy, Debug)]
+pub struct PreloadPost {
+    pub message: u32,
+    pub player: i32,
+    pub value: i32,
 }
 
 static HOST: OnceLock<&'static GameHost> = OnceLock::new();

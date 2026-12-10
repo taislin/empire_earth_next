@@ -553,23 +553,6 @@ pub mod made {
         b.cast()
     }
 
-    /// `new GEModel(args, name, manager)`.
-    ///
-    /// # Safety
-    /// `counts` has 6 elements, `name` is a live `const UString*`, `manager` a live `GEModelManager*`.
-    pub unsafe fn model_make_counts(
-        counts: *const u32,
-        name: *const c_void,
-        flags: u32,
-        manager: *mut c_void,
-    ) -> *mut c_void {
-        let kind = ee_ref_kind(EeRefKind::GeModelRust, model_free);
-        let b = Box::into_raw(Box::new(CppCounted { kind, count: 1, rust: core::ptr::null_mut() }));
-        (*b).rust =
-            crate::ge::modobj::ee_ge_mod_new_with_counts(noop_mod_host, b.cast(), counts, name, flags, manager).cast();
-        b.cast()
-    }
-
     unsafe extern "C" fn texture_free(object: *mut c_void) {
         let b = Box::from_raw(object.cast::<CppCounted>());
         crate::ge::texobj_tex::EeGeTexture::destroy(b.rust.cast());

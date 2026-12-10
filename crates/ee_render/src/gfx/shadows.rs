@@ -8,7 +8,6 @@
 //! Drawn only (the renderer's thread).
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicPtr, Ordering};
 
 use ee_base::math::transform::RotationOrder;
 use ee_base::math::types::{Ge3DPoint, GeTransformation};
@@ -17,7 +16,9 @@ use ee_base::math::um;
 use crate::gfx::effects::{EeGfxColor, EeGfxTexCoord};
 use crate::gfx::lighting::EeGfxLighting;
 use crate::gfx::mesh::{EeGfxMeshTriangle, EeGfxMeshVertex, EE_GFX_MESH_COORD, EE_GFX_MESH_POINT};
-use crate::gfx::raster::{EeGfxModel, Raster, BLEND_INV_SRC_ALPHA, BLEND_SRC_ALPHA, ZBUFFER_TEST_ONLY};
+use crate::gfx::raster::{
+    BuiltSlot, EeGfxModel, EeGfxTexture, Raster, BLEND_INV_SRC_ALPHA, BLEND_SRC_ALPHA, ZBUFFER_TEST_ONLY,
+};
 
 /// `kShadowHeight`: the shadows' lift over the ground (.rdata 0x4413e4).
 const SHADOW_HEIGHT: f32 = 0.01;
@@ -31,7 +32,7 @@ const CULL_NONE: u32 = 0;
 /// One placed object's shadow (`EERenderLists::mShadows2`: its texture key and `EERenderShadow`).
 #[derive(Clone, Copy, Debug)]
 pub struct EeGfxShadow {
-    pub texture: EeGfxModel,
+    pub texture: EeGfxTexture,
     /// `mLocation`
     pub location: Ge3DPoint,
     /// `mScale` (drawn when positive)
@@ -49,7 +50,7 @@ pub struct EeGfxUnitShadow {
     /// `mSource->mShadowModel` (null: the shared quad)
     pub model: EeGfxModel,
     /// `mSource->mShadowTexture`
-    pub texture: EeGfxModel,
+    pub texture: EeGfxTexture,
     /// `mCategory`
     pub category: i32,
     /// `mShadowScale` (drawn when positive)
@@ -81,7 +82,7 @@ pub struct EeGfxShadowScene<'a> {
 }
 
 /// The shared quad (0x529098), referenced while it lives.
-static SHADOW_MODEL: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static SHADOW_MODEL: BuiltSlot = BuiltSlot::new();
 
 /// `CreateShadowModel` (0x511df8): a unit square in the ground plane, white, opaque, two triangles.
 pub fn create_shadow_model<R: Raster>(x: &mut R) -> EeGfxModel {
@@ -101,13 +102,13 @@ pub fn create_shadow_model<R: Raster>(x: &mut R) -> EeGfxModel {
     x.material_ranges(model, 2, 4);
     x.model_normals(model);
     x.model_bounds(model);
-    SHADOW_MODEL.store(model, Ordering::Relaxed);
+    SHADOW_MODEL.set(model);
     model
 }
 
 /// `ReleaseShadowModel` (0x512513).
 pub fn release_shadow_model<R: Raster>(x: &mut R) {
-    let model = SHADOW_MODEL.swap(std::ptr::null_mut(), Ordering::Relaxed);
+    let model = SHADOW_MODEL.take();
     if !model.is_null() {
         x.model_dereference(model);
     }
@@ -207,7 +208,7 @@ fn over_space(s: &EeGfxShadowScene, p: &Ge3DPoint) -> bool {
 
 /// The shared quad (null before `create_shadow_model`).
 pub fn shadow_model() -> EeGfxModel {
-    SHADOW_MODEL.load(Ordering::Relaxed)
+    SHADOW_MODEL.get()
 }
 
 /// `EEROGroundShadows::CreateShadowModel`.
@@ -237,8 +238,8 @@ mod tests {
         t.m[2][3] = z;
         EeGfxUnitShadow {
             transformation: t,
-            model: std::ptr::null_mut(),
-            texture: std::ptr::null_mut(),
+            model: EeGfxModel::NULL,
+            texture: EeGfxTexture::NONE,
             category: 1,
             shadow_scale: 0.5,
             ground_z: ground,
@@ -264,7 +265,7 @@ mod tests {
     #[test]
     fn a_unit_shadow_shrinks_with_height_and_vanishes_at_ten() {
         let mut x = LogRaster::default();
-        draw_unit_shadows(&mut x, std::ptr::null_mut(), &[unit(5.0, 0.0), unit(12.0, 2.0), unit(1.0, 3.0)], |_| false);
+        draw_unit_shadows(&mut x, EeGfxModel::NULL, &[unit(5.0, 0.0), unit(12.0, 2.0), unit(1.0, 3.0)], |_| false);
         // 0.5 * 0.5 at height 5; at 10 nothing but the transform; below the ground the fade is 1
         let scales: Vec<_> = x.calls.iter().filter(|c| c.starts_with("scale")).cloned().collect();
         assert_eq!(scales, vec!["scale 0.125", "scale 0.25"]);
@@ -276,7 +277,7 @@ mod tests {
         let mut x = LogRaster::default();
         let mut sub = unit(0.0, 0.0);
         sub.category = CATEGORY_SUBMERGED_NAVAL;
-        draw_unit_shadows(&mut x, std::ptr::null_mut(), &[sub, unit(0.0, 0.0)], |_| true);
+        draw_unit_shadows(&mut x, EeGfxModel::NULL, &[sub, unit(0.0, 0.0)], |_| true);
         assert!(x.calls.is_empty());
     }
 
@@ -284,12 +285,12 @@ mod tests {
     fn only_shadows_with_a_scale_are_drawn() {
         let mut x = LogRaster::default();
         let s = |scale| EeGfxShadow {
-            texture: std::ptr::null_mut(),
+            texture: EeGfxTexture::NONE,
             location: Ge3DPoint { x: 1.0, y: 2.0, z: 3.0 },
             scale,
             opacity: 0.5,
         };
-        draw_shadows(&mut x, std::ptr::null_mut(), &[s(0.0), s(2.0)]);
+        draw_shadows(&mut x, EeGfxModel::NULL, &[s(0.0), s(2.0)]);
         assert_eq!(x.calls, vec!["transform 1 2 3.01", "scale 2", "prepare", "texture", "opacity 0.5", "draw 1"]);
     }
 }

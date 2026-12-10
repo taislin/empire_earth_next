@@ -258,10 +258,18 @@ define_generational_id! {
     ScenarioCondEntryId;
     /// Generational key for a trigger's effect wrapper (`EeScenarioTEffectWrapper`).
     ScenarioEffEntryId;
+    /// Generational key for an air traffic controller (`EeUnitsAtc`).
+    AtcId;
     /// Generational key for a scenario dialog message (`EESMDialogMessage`).
     ScenarioMessageId;
     /// Generational key for a scenario manager (`ScenarioManager`) in `ScenarioStore`.
     ScenarioManagerId;
+    /// Generational key for a path request (`EEAutoPathRequest`) in the world's path-request arena.
+    PathRequestId;
+    /// Generational key for a doppelganger (`EEDoppelganger` / `EEComplexDoppelganger`) in the world's arena.
+    DoppelgangerId;
+    /// Generational key for a placement ghost (`EEGhostUnit`) in the world's arena.
+    GhostId;
 }
 
 macro_rules! define_opaque_handle {

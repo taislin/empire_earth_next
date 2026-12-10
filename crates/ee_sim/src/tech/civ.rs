@@ -18,7 +18,7 @@
 use ee_data::generated::rules_gen::{CivAttribute, CivPowerRule, K_CIV_STAT_POWER};
 use ee_data::rules::Rules;
 use std::os::raw::c_char;
-use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::RwLockReadGuard;
 
 /// An upgrade id: (category << 16) | level (ee/EECivUpgrade.h).
 pub type EeTechCivUpgrade = u32;
@@ -174,24 +174,14 @@ pub struct CivTables {
     pub powers: Vec<EeTechCivPower>,
 }
 
-static TABLES: RwLock<CivTables> = RwLock::new(CivTables {
-    categories: Vec::new(),
-    levels: Vec::new(),
-    ids: Vec::new(),
-    civilizations: Vec::new(),
-    eras: Vec::new(),
-    powers_category: 0,
-    powers: Vec::new(),
-});
-
-/// The tables, read.
-pub fn tables() -> RwLockReadGuard<'static, CivTables> {
-    TABLES.read().unwrap_or_else(|e| e.into_inner())
+/// Runs `f` with shared read access to the world-owned civilization tables.
+pub fn with_tables<R>(f: impl FnOnce(&CivTables) -> R) -> R {
+    crate::world::game_hooks::with_world(|w| f(&w.civ_tables))
 }
 
-/// The tables, written (the loads).
-pub fn tables_mut() -> RwLockWriteGuard<'static, CivTables> {
-    TABLES.write().unwrap_or_else(|e| e.into_inner())
+/// Runs `f` with exclusive mutable access to the world-owned civilization tables (the loads).
+pub fn with_tables_mut<R>(f: impl FnOnce(&mut CivTables) -> R) -> R {
+    crate::world::game_hooks::with_world_mut(|w| f(&mut w.civ_tables))
 }
 
 // ------------------------------------------------------------------------------------------------ the rules
@@ -683,32 +673,32 @@ pub fn has_power(rules: &Rules, purchased: &[EeTechCivUpgrade], id: i32) -> bool
 
 /// `EECivilizationManager::Load` over the table's bytes ([`CivTables::load`]).
 pub fn ee_tech_civ_load(bytes: &[u8], powers_cost: i32) -> i32 {
-    tables_mut().load(bytes, &rules(), powers_cost)
+    with_tables_mut(|t| t.load(bytes, &rules(), powers_cost))
 }
 
 /// `LoadPremadeCivilizations` over the table's bytes.
 pub fn ee_tech_civ_load_premade(bytes: &[u8]) -> i32 {
-    tables_mut().load_premade(bytes)
+    with_tables_mut(|t| t.load_premade(bytes))
 }
 
 /// `EECivPowersManager::Load` over the table's bytes.
 pub fn ee_tech_civ_load_powers(bytes: &[u8]) -> i32 {
-    tables_mut().load_powers(bytes)
+    with_tables_mut(|t| t.load_powers(bytes))
 }
 
 /// `mCategoryCount`
 pub fn ee_tech_civ_category_count() -> u32 {
-    tables().category_count()
+    with_tables(CivTables::category_count)
 }
 
-/// `GetCategory`: the record in place, null past the categories (written only by the loads).
-pub fn ee_tech_civ_category(category: u32) -> *mut EeTechCivCategory {
-    tables().category(category).map_or(std::ptr::null_mut(), |c| core::ptr::from_ref(c).cast_mut())
+/// `GetCategory`: a copy of the record, None past the categories.
+pub fn ee_tech_civ_category(category: u32) -> Option<EeTechCivCategory> {
+    with_tables(|t| t.category(category).copied())
 }
 
 /// `GetExtraCost`
 pub fn ee_tech_civ_extra_cost(upgrade: EeTechCivUpgrade) -> i32 {
-    tables().extra_cost(upgrade)
+    with_tables(|t| t.extra_cost(upgrade))
 }
 
 /// `CountInCategory`: the upgrades of `list` in `upgrade`'s category.
@@ -718,7 +708,7 @@ pub fn ee_tech_civ_count_in_category(upgrade: EeTechCivUpgrade, list: &[EeTechCi
 
 /// `GetCategoryLevel`: false for an unknown category.
 pub fn ee_tech_civ_category_level(category: u32, index: u32, value: &mut f32, bonus: &mut f32) -> bool {
-    let Some(level) = tables().category_level(category, index) else {
+    let Some(level) = with_tables(|t| t.category_level(category, index)) else {
         return false;
     };
     *value = level.mValue;
@@ -728,7 +718,7 @@ pub fn ee_tech_civ_category_level(category: u32, index: u32, value: &mut f32, bo
 
 /// `MakePowerUpgrade`
 pub fn ee_tech_civ_power_upgrade(index: u32) -> EeTechCivUpgrade {
-    tables().power_upgrade(index)
+    with_tables(|t| t.power_upgrade(index))
 }
 
 /// `LevelNameID`
@@ -768,37 +758,38 @@ pub fn ee_tech_civ_matches_premade(
     name_id: &mut i32,
 ) -> bool {
     let characters = if name.is_empty() { Vec::new() } else { character_bytes(name, characters) };
-    let (matches, id) = tables().matches_premade(file, &characters, upgrades);
+    let (matches, id) = with_tables(|t| t.matches_premade(file, &characters, upgrades));
     *name_id = id;
     matches
 }
 
 /// The number of premade civilizations (`GetNumCivilizations`).
 pub fn ee_tech_civ_civilization_count() -> u32 {
-    tables().civilizations.len() as u32
+    with_tables(|t| t.civilizations.len() as u32)
 }
 
-/// A premade civilization in place (sorted by index); null past them.
-pub fn ee_tech_civ_civilization(index: u32) -> *const EeTechCivEntry {
-    tables().civilizations.get(index as usize).map_or(std::ptr::null(), core::ptr::from_ref)
+/// A copy of a premade civilization (sorted by index); None past them.
+pub fn ee_tech_civ_civilization(index: u32) -> Option<EeTechCivEntry> {
+    with_tables(|t| t.civilizations.get(index as usize).copied())
 }
 
 /// The number of eras (`mEraNameIDs`).
 pub fn ee_tech_civ_era_count() -> u32 {
-    tables().eras.len() as u32
+    with_tables(|t| t.eras.len() as u32)
 }
 
 /// The number of power records (`mPowers.size()`).
 pub fn ee_tech_civ_power_count() -> u32 {
-    tables().powers.len() as u32
+    with_tables(|t| t.powers.len() as u32)
 }
 
-/// `GetPowerRecord`: the record of a power id in place (the original indexed without a check; null past the
+/// `GetPowerRecord`: a copy of the record of a power id (the original indexed without a check; None past the
 /// records).
-pub fn ee_tech_civ_power_record(id: i32) -> *mut EeTechCivPower {
-    let t = tables();
-    let index = (id as u32).wrapping_sub(POWER_FIRST as u32) as usize;
-    t.powers.get(index).map_or(std::ptr::null_mut(), |p| core::ptr::from_ref(p).cast_mut())
+pub fn ee_tech_civ_power_record(id: i32) -> Option<EeTechCivPower> {
+    with_tables(|t| {
+        let index = (id as u32).wrapping_sub(POWER_FIRST as u32) as usize;
+        t.powers.get(index).copied()
+    })
 }
 
 /// `HasPower` over the player's purchased upgrades.

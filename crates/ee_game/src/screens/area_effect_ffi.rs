@@ -106,6 +106,14 @@ pub fn ee_screens_ae_level(effect: usize) -> i64 {
     obj::level(&mut Ffi, effect) as i64
 }
 
+pub fn ae_kind(effect: usize) -> i32 {
+    obj::kind(&mut Ffi, effect)
+}
+
+pub fn ae_max_level(effect: usize) -> i32 {
+    obj::max_level(&mut Ffi, effect)
+}
+
 pub fn ee_screens_ae_radius(effect: usize) -> f32 {
     obj::radius(&mut Ffi, effect)
 }

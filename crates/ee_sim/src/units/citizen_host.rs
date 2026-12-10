@@ -64,13 +64,7 @@ impl CzHost for Game {
         crate::units::cu_view::map_tile(i64::from(x), i64::from(y)) as u64
     }
     fn tile_units(&mut self, tile: u64) -> Vec<u64> {
-        let mut cur = crate::units::host_fwd::with_tile(tile, crate::world::map::tile_cursor::first).unwrap_or(0);
-        let mut out = Vec::new();
-        while cur != 0 {
-            out.push(crate::world::map::tile_cursor::unit(cur));
-            cur = crate::world::map::tile_cursor::next(cur);
-        }
-        out
+        crate::units::host_fwd::with_tile(tile, |t| t.units().to_vec()).unwrap_or_default()
     }
     fn tile_terrain(&mut self, tile: u64) -> i32 {
         crate::units::host_fwd::with_tile(tile, |v| v.terrain_type()).unwrap_or(0)

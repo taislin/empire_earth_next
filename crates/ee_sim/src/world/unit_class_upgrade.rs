@@ -4,12 +4,12 @@
 //! Each player owns one `UnitClassUpgrade` per unit class (`mUnitClassUpgrades[class_id]`),
 //! and every unit's `mStats` points to its player's upgrade for its class.
 
-use std::mem::{offset_of, size_of};
-
-use ee_base::ustring::{ee_uwstring_delete, ee_uwstring_new, EeUWideString, EeUWideStringObj};
+use std::mem::offset_of;
+use std::sync::atomic::AtomicBool;
 
 use crate::ids::ClassId;
 use crate::units::stats::{stats_from_fields, EeUnitStatsRecord};
+use crate::wide_text::WideText;
 use crate::world::heads::UnitClassUpgradeHead;
 use crate::world::stats_fields::{EeUnitsUnitClassUpgradeFields, EeUnitsUnitClassUpgradeLinks};
 use crate::world::unit_class::UnitClass;
@@ -19,33 +19,32 @@ use crate::world::unit_class::UnitClass;
 /// The leading fields preserve the prefix offsets expected by transitional screen/UI code
 /// (`UnitClassUpgradeHead`, `levels`, `total_cost`, `name`).
 #[repr(C)]
+#[derive(Debug)]
 pub struct UnitClassUpgrade {
     pub links: EeUnitsUnitClassUpgradeLinks,
     pub fields: EeUnitsUnitClassUpgradeFields,
     pub levels: [i32; 16],
     pub total_cost: i32,
-    /// Transitional `UWideString` record address for `mName` (stored as `usize` for `Send`).
-    name_rec: usize,
-    pub is_loading_media: bool,
-    pub is_loading_buttons: bool,
+    /// `mName`: the upgraded class's name (a civilization's or a scenario's rename).
+    name: WideText,
+    pub is_loading_media: AtomicBool,
+    pub is_loading_buttons: AtomicBool,
 }
 
 const _: () = {
     assert!(offset_of!(UnitClassUpgrade, links) == offset_of!(UnitClassUpgradeHead, links));
     assert!(offset_of!(UnitClassUpgrade, fields) == offset_of!(UnitClassUpgradeHead, fields));
-    assert!(size_of::<usize>() == size_of::<EeUWideStringObj>());
 };
 
 const _: fn() = || {
     fn assert_send<T: Send>() {}
+    fn assert_sync<T: Sync>() {}
     assert_send::<UnitClass>();
     assert_send::<UnitClassUpgrade>();
+    assert_sync::<UnitClassUpgrade>();
 };
 
 impl UnitClassUpgrade {
-    /// Byte offset of the transitional `mName` (`EeUWideStringObj`) field for screen/FX code.
-    pub const NAME_REC_OFFSET: usize = offset_of!(UnitClassUpgrade, name_rec);
-
     /// Allocates a fresh `UnitClassUpgrade` for `unit_class` with all improvement levels at 1.
     pub fn new(unit_class: Option<ClassId>) -> Box<Self> {
         let links = EeUnitsUnitClassUpgradeLinks { mUnitClass: unit_class, ..Default::default() };
@@ -54,16 +53,22 @@ impl UnitClassUpgrade {
             fields: EeUnitsUnitClassUpgradeFields::default(),
             levels: [1; 16],
             total_cost: 0,
-            name_rec: ee_uwstring_new() as usize,
-            is_loading_media: false,
-            is_loading_buttons: false,
+            name: WideText::new(),
+            is_loading_media: AtomicBool::new(false),
+            is_loading_buttons: AtomicBool::new(false),
         })
     }
 
-    /// Transitional `EeUWideString` record pointer for `mName`.
+    /// `mName`.
     #[inline]
-    pub fn name_rec(&self) -> *mut EeUWideString {
-        std::ptr::with_exposed_provenance_mut(self.name_rec)
+    pub fn name(&self) -> &WideText {
+        &self.name
+    }
+
+    /// `mName`, to write.
+    #[inline]
+    pub fn name_mut(&mut self) -> &mut WideText {
+        &mut self.name
     }
 
     /// Reads the compact [`EeUnitStatsRecord`] snapshot from `self.fields`.
@@ -107,30 +112,118 @@ impl UnitClassUpgrade {
     }
 }
 
-impl Drop for UnitClassUpgrade {
-    fn drop(&mut self) {
-        if self.name_rec != 0 {
-            // SAFETY: `self.name_rec` was allocated with `ee_uwstring_new` and is owned by `self`.
-            unsafe { ee_uwstring_delete(self.name_rec()) };
-            self.name_rec = 0;
-        }
+/// Registers an owned [`UnitClassUpgrade`] in [`World`](crate::world::World) and returns its stable handle address.
+pub fn register_upgrade(obj: Box<UnitClassUpgrade>) -> u64 {
+    crate::world::game_hooks::with_world_mut(|w| w.register_upgrade(obj))
+}
+
+/// Allocates a fresh Rust-owned [`UnitClassUpgrade`] for `unit_class` in [`World`](crate::world::World) and returns
+/// its stable handle address.
+pub fn new_upgrade(unit_class: Option<ClassId>) -> u64 {
+    register_upgrade(UnitClassUpgrade::new(unit_class))
+}
+
+/// Returns `true` if `handle` names a live [`UnitClassUpgrade`] owned by [`World`](crate::world::World).
+pub fn is_live_upgrade(handle: u64) -> bool {
+    if handle == 0 {
+        return false;
     }
+    crate::world::game_hooks::with_world(|w| w.is_live_upgrade(handle))
+}
+
+/// Shared checked access to a live [`UnitClassUpgrade`] by handle.
+pub fn with_upgrade<R>(handle: u64, f: impl FnOnce(&UnitClassUpgrade) -> R) -> Option<R> {
+    if handle == 0 {
+        return None;
+    }
+    crate::world::game_hooks::with_world(|w| w.upgrade(handle).map(f))
+}
+
+/// Resolves the owning [`UnitClass`](crate::world::UnitClass) handle of a live [`UnitClassUpgrade`] in one lock.
+pub fn upgrade_class_handle(handle: u64) -> Option<u64> {
+    if handle == 0 {
+        return None;
+    }
+    crate::world::game_hooks::with_world(|w| {
+        let cid = w.upgrade(handle)?.class_id();
+        Some(cid.and_then(|c| w.class(c)).map_or(0, crate::world::UnitClass::as_handle))
+    })
+}
+
+/// Mutable checked access to a live [`UnitClassUpgrade`] by handle.
+pub fn with_upgrade_mut<R>(handle: u64, f: impl FnOnce(&mut UnitClassUpgrade) -> R) -> Option<R> {
+    if handle == 0 {
+        return None;
+    }
+    crate::world::game_hooks::with_world_mut(|w| w.upgrade_mut(handle).map(f))
+}
+
+/// Mutable checked access to a live [`UnitClassUpgrade`] by handle, with the handles of its class and of that
+/// class's projectile class (0: none) read first in the same borrow: a level change needs both, and must not take
+/// the World again inside the upgrade's borrow.
+pub fn with_upgrade_and_classes_mut<R>(
+    handle: u64,
+    f: impl FnOnce(&mut UnitClassUpgrade, (u64, u64)) -> R,
+) -> Option<R> {
+    crate::world::game_hooks::with_world_mut(|w| {
+        let class = w.upgrade(handle)?.links.mUnitClass.and_then(|id| w.class(id));
+        let classes = class.map_or((0, 0), |c| {
+            (c.as_handle(), c.links.mProjectileClass.and_then(|id| w.class(id)).map_or(0, |p| p.as_handle()))
+        });
+        w.upgrade_mut(handle).map(|u| f(u, classes))
+    })
+}
+
+/// Removes a live [`UnitClassUpgrade`] from [`World`](crate::world::World) and returns ownership to the caller for
+/// dropping outside the world borrow.
+pub fn remove_upgrade(handle: u64) -> Option<Box<UnitClassUpgrade>> {
+    if handle == 0 {
+        return None;
+    }
+    crate::world::game_hooks::with_world_mut(|w| w.remove_upgrade(handle))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::World;
 
     #[test]
     fn upgrade_allocates_initializes_levels_and_drops_cleanly() {
         let mut upg = UnitClassUpgrade::new(None);
         assert_eq!(upg.levels, [1; 16]);
         assert_eq!(upg.total_cost, 0);
-        assert!(!upg.name_rec().is_null());
+        assert!(!upg.name().is_null());
         upg.fields.mMaxHitPoints = 250;
         upg.fields.mCanFireOverWalls = true;
         let rec = upg.stats_record();
         assert_eq!(rec.max_hit_points, 250);
         assert_eq!(rec.can_fire_over_walls, 1);
+    }
+
+    #[test]
+    fn upgrade_store_allocates_accesses_and_removes_handles() {
+        let mut w = World::new();
+        assert!(!w.is_live_upgrade(0));
+        assert!(w.upgrade(0).is_none());
+        assert!(w.upgrade_mut(0).is_none());
+        assert!(w.remove_upgrade(0).is_none());
+
+        let h = w.register_upgrade(UnitClassUpgrade::new(Some(ClassId::new(7))));
+        assert_ne!(h, 0);
+        assert!(w.is_live_upgrade(h));
+        assert_eq!(w.upgrade(h).map(|u| u.class_id()), Some(Some(ClassId::new(7))));
+        if let Some(u) = w.upgrade_mut(h) {
+            u.fields.mAttack = 42.5;
+            u.total_cost = 120;
+            u.levels[0] = 3;
+        }
+        assert_eq!(w.upgrade(h).map(|u| (u.fields.mAttack, u.total_cost, u.levels[0])), Some((42.5, 120, 3)));
+
+        let removed = w.remove_upgrade(h);
+        assert!(removed.is_some());
+        assert!(!w.is_live_upgrade(h));
+        assert!(w.upgrade(h).is_none());
+        assert!(w.remove_upgrade(h).is_none());
     }
 }

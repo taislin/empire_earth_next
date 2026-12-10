@@ -798,59 +798,12 @@ fn a_texture_pack_texture_keeps_mip_filtering_only_with_mip_levels() {
     }
 }
 
+/// R4.5b step 2: the renderer texture a GE texture resolved to is kept (positive only) while its frames change: the
+/// frame is the renderer's to pick (`SetFrame` no longer drops it); a reload marks it stale, keeping the id its
+/// materials hold so its frames are made again into it.
 #[test]
-fn cached_render_texture_hits_in_steady_frames_and_never_negative_caches_none() {
-    use crate::renderer::textures::{Image, TextureLoad, Textures};
-
-    quiet_world();
-    let d = EeGeSurfaceDescription { kind: 5, width: 4, height: 4, pixel_depth: 32, ..Default::default() };
-    let s1 = new_surface(d, 1, 1);
-    let t = new_texture(MANAGER_BASE + 1);
-
-    let mut textures = Textures::default();
-    let mut name_lookups = 0usize;
-    let mut named_ready = false;
-
-    let resolve = |tex_obj: &mut EeGeTexture, table: &mut Textures, lookups: &mut usize, ready: bool| {
-        if let Some(id) = tex_obj.cached_render_texture() {
-            return Some(id);
-        }
-        *lookups += 1;
-        if !ready {
-            return None;
-        }
-        let id = table.insert(Image { width: 1, height: 1, rgba: vec![255; 4] }, TextureLoad::default());
-        tex_obj.set_cached_render_texture(id);
-        Some(id)
-    };
-
-    // SAFETY: live mock texture and surface.
-    unsafe {
-        let p = tex(t);
-        EeGeTexture::construct_on_surface(p, s1);
-        assert_eq!((*p).cached_render_texture(), None, "fresh texture is uncached");
-
-        // Unnamed/unloaded texture returns None on first draws and is NOT negatively cached.
-        assert_eq!(resolve(&mut *p, &mut textures, &mut name_lookups, named_ready), None);
-        assert_eq!((*p).cached_render_texture(), None, "None must never be negatively cached");
-        assert_eq!(resolve(&mut *p, &mut textures, &mut name_lookups, named_ready), None);
-        assert_eq!(name_lookups, 2, "unloaded texture retries cleanly on subsequent frames");
-
-        // Once named/loaded, it resolves to Some(TextureId) and caches for steady frames.
-        named_ready = true;
-        let id1 = resolve(&mut *p, &mut textures, &mut name_lookups, named_ready);
-        assert!(id1.is_some());
-        assert_eq!(name_lookups, 3);
-        for _ in 0..10 {
-            assert_eq!(resolve(&mut *p, &mut textures, &mut name_lookups, named_ready), id1);
-        }
-        assert_eq!(name_lookups, 3, "steady frames must perform zero name lookups");
-    }
-}
-
-#[test]
-fn cached_render_texture_invalidates_on_frame_change_surface_change_and_reload() {
-    use crate::renderer::textures::{Image, TextureLoad, Textures};
+fn render_texture_survives_frame_changes_and_goes_stale_on_reload() {
+    use crate::renderer::textures::{AnimatedTextures, MaterialTexture, TextureStage};
 
     quiet_world();
     let d = EeGeSurfaceDescription { kind: 5, width: 4, height: 4, pixel_depth: 32, ..Default::default() };
@@ -859,63 +812,96 @@ fn cached_render_texture_invalidates_on_frame_change_surface_change_and_reload()
     let t = new_texture(MANAGER_BASE + 1);
     let f1 = new_texture(MANAGER_BASE + 1);
 
-    let mut textures = Textures::default();
-    let mut next_id = || textures.insert(Image { width: 1, height: 1, rgba: vec![255; 4] }, TextureLoad::default());
+    let mut animated = AnimatedTextures::default();
+    let mut next = || MaterialTexture::current(animated.insert(vec![None], 0, TextureStage::default()));
 
     // SAFETY: live mock textures and surfaces.
     unsafe {
         let p = tex(t);
         EeGeTexture::construct_on_surface(p, s1);
+        assert_eq!((*p).render_texture(), None, "a fresh texture is unresolved");
 
-        // Changing backing surface invalidates the cache.
-        let id = next_id();
-        (*p).set_cached_render_texture(id);
-        assert_eq!(EeGeTexture::set_surface(p, s2), OK);
-        assert_eq!((*p).cached_render_texture(), None, "set_surface invalidates cached TextureId");
-
-        // Recreating the surface invalidates the cache.
-        (*p).set_cached_render_texture(next_id());
-        assert_eq!(ee_ge_tex_recreate(p, std::ptr::dangling_mut::<c_void>()), OK);
-        assert_eq!((*p).cached_render_texture(), None, "recreate invalidates cached TextureId");
-
-        // Changing NumMipLevelsToDrop invalidates the cache; setting the same value keeps it warm.
-        (*p).set_cached_render_texture(next_id());
-        EeGeTexture::set(p, EeGeTexVal::NumMipLevelsToDrop, 0);
-        assert!((*p).cached_render_texture().is_some(), "unchanged NumMipLevelsToDrop keeps cache");
-        EeGeTexture::set(p, EeGeTexVal::NumMipLevelsToDrop, 1);
-        assert_eq!((*p).cached_render_texture(), None, "changed NumMipLevelsToDrop invalidates cache");
-
-        // Format 1 (grid) animated texture: set_frame to a different frame invalidates; same frame keeps cache.
+        // Frame changes (both formats) keep the resolved texture: the draws pick the frame.
+        let m = next();
+        (*p).set_render_texture(m);
         (*p).frame_format = 1;
         (*p).frame_count = 4;
         (*p).frames_per_row = 2;
-        (*p).frame = 0;
-        (*p).set_cached_render_texture(next_id());
-        ee_ge_tex_set_frame(p, 0);
-        assert!((*p).cached_render_texture().is_some(), "same frame in format 1 keeps cache");
         ee_ge_tex_set_frame(p, 1);
-        assert_eq!((*p).cached_render_texture(), None, "format 1 set_frame invalidates cached TextureId");
-
-        // Format 0 (per-frame textures) animated texture: set_frame invalidates on frame change.
+        assert_eq!((*p).render_texture(), Some(m), "format 1 set_frame keeps it");
         (*p).frame_format = 0;
         (*p).frame_count = 2;
         (*p).frames = Some(vec![t, f1]);
         (*p).frame = 0;
         (*p).frame_texture = t;
-        (*p).set_cached_render_texture(next_id());
-        ee_ge_tex_set_frame(p, 0);
-        assert!((*p).cached_render_texture().is_some(), "same frame in format 0 keeps cache");
         ee_ge_tex_set_frame(p, 1);
-        assert_eq!((*p).cached_render_texture(), None, "format 0 set_frame invalidates cached TextureId");
+        assert_eq!((*p).render_texture(), Some(m), "format 0 set_frame keeps it");
 
-        // Reload via ee_ge_tex_load invalidates the cache.
-        (*p).set_cached_render_texture(next_id());
+        // A new surface, a recreate, other MIP levels and a reload make it stale, the id kept for the refill.
+        let stale = |p: *mut EeGeTexture| ((*p).render_texture(), (*p).held_render_texture());
+        assert_eq!(EeGeTexture::set_surface(p, s2), OK);
+        assert_eq!(stale(p), (None, Some(m)), "set_surface");
+        (*p).set_render_texture(m);
+        assert_eq!(ee_ge_tex_recreate(p, std::ptr::dangling_mut::<c_void>()), OK);
+        assert_eq!(stale(p), (None, Some(m)), "recreate");
+        (*p).set_render_texture(m);
+        EeGeTexture::set(p, EeGeTexVal::NumMipLevelsToDrop, 0);
+        assert_eq!((*p).render_texture(), Some(m), "unchanged NumMipLevelsToDrop keeps it");
+        EeGeTexture::set(p, EeGeTexVal::NumMipLevelsToDrop, 1);
+        assert_eq!(stale(p), (None, Some(m)), "changed NumMipLevelsToDrop");
+        let m2 = next();
+        (*p).set_render_texture(m2);
+        assert_eq!((*p).render_texture(), Some(m2), "resolved again");
         with(|w| w.file = [4, 4, 1]);
         let mut load_desc = d;
         assert_eq!(
             ee_ge_tex_load(p, FILE as *const c_void, &mut load_desc, std::ptr::dangling_mut::<c_void>(), false, 0, 0),
             OK
         );
-        assert_eq!((*p).cached_render_texture(), None, "ee_ge_tex_load invalidates cached TextureId");
+        assert_eq!(stale(p), (None, Some(m2)), "ee_ge_tex_load");
+    }
+}
+
+/// R4.5b step 5 part 2: the loads the renderer decodes a loaded texture's frames with
+/// (`renderer::texture_files::frame_loads`) are the GE texture's own facts after `Load`: frame 0 the texture's
+/// dropped levels and MIP chain, frames 1.. the bare frame textures the load made, every frame's surface without
+/// alpha as the description says.
+#[test]
+fn the_renderers_frame_loads_are_the_loaded_textures_facts() {
+    use crate::renderer::texture_files::{frame_loads, TexturePack, TextureRequest};
+    use crate::renderer::textures::TextureLoad;
+
+    quiet_world();
+    for (pixel_depth, has_alpha, mip_maps, drop) in [(32, false, true, 1), (16, true, false, 0), (32, true, true, 2)] {
+        let t = new_texture(MANAGER_BASE + 1);
+        with(|w| w.file = [8, 8, 3]);
+        let (_, _, no_alpha) = crate::ge::managers::surface_format(pixel_depth, has_alpha);
+        let mut d = EeGeSurfaceDescription { kind: 5, pixel_depth, no_alpha, ..Default::default() };
+        // SAFETY: a live texture of the world
+        let facts = unsafe {
+            let p = tex(t);
+            ee_ge_tex_load(p, FILE as *const c_void, &mut d, std::ptr::dangling_mut::<c_void>(), mip_maps, drop, 0);
+            // as the renderer read them (`db_media::texture_animation`)
+            let load = |f: *mut EeGeTexture| TextureLoad {
+                drop_levels: ee_ge_tex_get(f, EeGeTexVal::NumMipLevelsToDrop) as u32,
+                mip_maps: ee_ge_tex_get(f, EeGeTexVal::CreateMipMaps) != 0,
+                opaque: ee_ge_tex_get(f, EeGeTexVal::NoAlpha) != 0,
+            };
+            let count = ee_ge_tex_get(p, EeGeTexVal::FrameCount) as u32;
+            (0..count)
+                .map(|i| {
+                    let f = ee_ge_tex_frame_texture(&*p, i) as usize;
+                    let file = if i == 0 { "textures\\x".to_owned() } else { format!("textures\\x@{i}") };
+                    (file, load(if f != 0 { tex(f) } else { p }))
+                })
+                .collect::<Vec<_>>()
+        };
+        let request =
+            TextureRequest { pixel_depth, has_alpha, mip_maps, drop_levels: drop, frame_format: 0, use_pack: true };
+        assert_eq!(
+            frame_loads("textures\\x", &request, &TexturePack::default(), false, 3),
+            facts,
+            "{pixel_depth} {drop}"
+        );
     }
 }

@@ -2,7 +2,8 @@
 //! (`ee_rust_init`), as it does the loading progress (rmap object.rs). Unregistered (the unit tests): the defaults
 //! below.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::panic::Location;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
@@ -77,12 +78,56 @@ static HOOKS: OnceLock<GameHooks> = OnceLock::new();
 thread_local! {
     /// Fallback [`crate::World`] used only when `ee_game` has not registered hooks (i.e. `ee_sim` unit tests).
     static FALLBACK_WORLD: RefCell<crate::World> = RefCell::new(crate::World::new());
+    /// The caller holding the [`crate::World`] on this thread (production and the test fallback alike).
+    static HELD: Cell<Option<&'static Location<'static>>> = const { Cell::new(None) };
+}
+
+/// Marks the [`crate::World`] held on this thread for its lifetime. Any second access on the same thread, a read
+/// included, panics naming both callers: ee_game's owner (`sim_world.rs`) and the unit tests' fallback below take
+/// it alike, so a nested access a test runs fails the test the way it would crash the game.
+pub struct WorldHeld(());
+
+impl WorldHeld {
+    /// Takes the thread's hold for `caller`; panics if this thread already holds the World.
+    pub fn enter(caller: &'static Location<'static>) -> Self {
+        if let Some(prev) = HELD.with(Cell::get) {
+            panic!("nested World access on same thread: inner at {caller}, outer already held at {prev}");
+        }
+        HELD.with(|c| c.set(Some(caller)));
+        Self(())
+    }
+}
+
+impl Drop for WorldHeld {
+    fn drop(&mut self) {
+        HELD.with(|c| c.set(None));
+    }
 }
 
 /// Runs `f` with shared read access to the simulation's single owned [`crate::World`].
 #[track_caller]
 pub fn with_world<R>(f: impl FnOnce(&crate::World) -> R) -> R {
-    let caller = std::panic::Location::caller();
+    read(Location::caller(), f)
+}
+
+/// Runs `f` with exclusive mutable access to the simulation's single owned [`crate::World`].
+#[track_caller]
+pub fn with_world_mut<R>(f: impl FnOnce(&mut crate::World) -> R) -> R {
+    write(Location::caller(), f)
+}
+
+/// [`with_world`] for `caller` (ee_game's unit tests reach the same fallback World through it).
+pub fn with_world_at<R>(caller: &'static Location<'static>, f: impl FnOnce(&crate::World) -> R) -> R {
+    read(caller, f)
+}
+
+/// [`with_world_mut`] for `caller`.
+pub fn with_world_mut_at<R>(caller: &'static Location<'static>, f: impl FnOnce(&mut crate::World) -> R) -> R {
+    write(caller, f)
+}
+
+/// The read access of [`with_world`] and [`with_world_at`]: the registered game's World, else the tests' fallback.
+fn read<R>(caller: &'static Location<'static>, f: impl FnOnce(&crate::World) -> R) -> R {
     if let Some(h) = HOOKS.get() {
         let mut f = Some(f);
         let mut out = None;
@@ -93,14 +138,13 @@ pub fn with_world<R>(f: impl FnOnce(&crate::World) -> R) -> R {
         });
         out.expect("world_read hook must invoke callback once")
     } else {
+        let _held = WorldHeld::enter(caller);
         FALLBACK_WORLD.with(|cell| f(&cell.borrow()))
     }
 }
 
-/// Runs `f` with exclusive mutable access to the simulation's single owned [`crate::World`].
-#[track_caller]
-pub fn with_world_mut<R>(f: impl FnOnce(&mut crate::World) -> R) -> R {
-    let caller = std::panic::Location::caller();
+/// The write access of [`with_world_mut`] and [`with_world_mut_at`].
+fn write<R>(caller: &'static Location<'static>, f: impl FnOnce(&mut crate::World) -> R) -> R {
     if let Some(h) = HOOKS.get() {
         let mut f = Some(f);
         let mut out = None;
@@ -111,6 +155,7 @@ pub fn with_world_mut<R>(f: impl FnOnce(&mut crate::World) -> R) -> R {
         });
         out.expect("world_write hook must invoke callback once")
     } else {
+        let _held = WorldHeld::enter(caller);
         FALLBACK_WORLD.with(|cell| f(&mut cell.borrow_mut()))
     }
 }

@@ -180,23 +180,6 @@ fn unit_id(unit: EeCombatHandle) -> u32 {
     crate::combat::store::unit_of(unit).map_or(u32::MAX, |r| r.id)
 }
 
-// ---- the C interface: `table` is a pointer `ee_combat_regions_new` returned and not yet freed (the map's)
-
-/// A new table of `side * side` regions of `size` tiles (`EEMap`'s; freed by `ee_combat_regions_free`).
-pub fn ee_combat_regions_new(side: u32, size: i32) -> *mut EeCombatUnitRegions {
-    Box::into_raw(Box::new(EeCombatUnitRegions::new(side, size)))
-}
-
-/// Frees a table (none for null).
-///
-/// # Safety
-/// `table` is null or a live table, not used after.
-pub unsafe fn ee_combat_regions_free(table: *mut EeCombatUnitRegions) {
-    if !table.is_null() {
-        drop(Box::from_raw(table));
-    }
-}
-
 /// The saved order (see [`EeCombatUnitRegions::order`]; `None`: no region).
 pub fn regions_order(table: Option<&EeCombatUnitRegions>) -> Vec<u32> {
     match table {

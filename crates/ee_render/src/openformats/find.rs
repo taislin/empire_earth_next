@@ -154,12 +154,6 @@ fn png_material<H: OpenFormatHost>(host: &H, file: &[u8]) -> Option<RawImage> {
 /// `(kErrorFailed, None)` (after `ESVerify`) when the file does not convert. The Goliath pack's copy of the model is
 /// tried first; a model it does not have comes from the original directory.
 pub fn find_model<H: OpenFormatHost>(host: &H, name: &[u8], shared: &[(u32, i32)]) -> (i32, Option<CemModel>) {
-    if let Some(packed) = crate::ge::managers::model_pack_name(name) {
-        let found = find_model_in(host, &packed, shared, name);
-        if found.0 != K_ERROR_NOT_FOUND {
-            return found;
-        }
-    }
     find_model_in(host, name, shared, name)
 }
 

@@ -34,12 +34,111 @@ pub fn scene_effects(on: bool) {
 pub fn record_batch(
     batch: ee_render::renderer::effects::EffectBatchKind,
     vertices: &[ee_render::renderer::effects::EffectVertex],
-    texture: usize,
+    texture: ee_render::gfx::raster::EeGfxTexture,
 ) {
     #[cfg(not(test))]
     live::record_batch(batch, vertices, texture);
     #[cfg(test)]
     let _ = (batch, vertices, texture);
+}
+
+/// The renderer's texture a GE texture (`GETexture*`) is: the animated texture of the named texture it is or shows a
+/// frame of (made once, its frames decoded by name), at that frame or, for the named texture itself, at the frame it
+/// shows when drawn. None for no texture or one without a name (drawn untextured). The renderer's texture keeps its
+/// frame and stage from then on (the draws set them there: R4.5b step 5); a reload of the GE texture makes its frames
+/// again into the same id.
+///
+/// # Safety
+/// `texture` is null or a live `GETexture` of the texture manager's (or a frame of one).
+pub unsafe fn ge_texture(texture: ee_render::gfx::raster::EeGfxGeTexture) -> ee_render::gfx::raster::EeGfxTexture {
+    #[cfg(test)]
+    {
+        let _ = texture;
+        ee_render::gfx::raster::EeGfxTexture::NONE
+    }
+    #[cfg(not(test))]
+    {
+        use ee_render::ge::cppobj;
+        use ee_render::ge::texobj_tex::{ee_ge_tex_get, ee_ge_tex_stage, EeGeTexVal, EeGeTexture};
+        use ee_render::gx::ffi::with_renderer;
+        use ee_render::renderer::textures::MaterialTexture;
+
+        let resolve = || -> Option<MaterialTexture> {
+            if texture.is_null() {
+                return None;
+            }
+            let t = cppobj::counted::<EeGeTexture>(texture.addr());
+            if let Some(m) = (*t).render_texture() {
+                return Some(m);
+            }
+            let animation = super::db_media::texture_animation(texture.addr())?;
+            let owner = cppobj::counted::<EeGeTexture>(animation.owner);
+            let id = match (*owner).render_texture() {
+                Some(m) => m.texture,
+                None => {
+                    let held = (*owner).held_render_texture();
+                    let frame = ee_ge_tex_get(owner, EeGeTexVal::Frame) as u32;
+                    let stage = (*ee_ge_tex_stage(owner)).render_stage();
+                    // the frames decoded by name; a texture none of whose frames is found is not kept, so it is looked
+                    // for again at its next use
+                    let id = with_renderer(|r| {
+                        let (textures, animated) = r.texture_tables();
+                        let frames = live::decode_frames(textures, &animation.frames)?;
+                        Some(match held {
+                            Some(m) if animated.refill(m.texture, frames.clone()) => m.texture,
+                            _ => animated.insert(frames, frame, stage),
+                        })
+                    })?;
+                    (*owner).set_render_texture(MaterialTexture::current(id));
+                    id
+                }
+            };
+            let m = MaterialTexture { texture: id, frame: animation.frame };
+            if animation.frame.is_some() {
+                // (a frame's texture: not the named texture)
+                (*t).set_render_texture(m);
+            }
+            Some(m)
+        };
+        ee_render::gfx::raster::EeGfxTexture::new(resolve())
+    }
+}
+
+/// The renderer's texture `name` (a game texture name, as `textures\fx_cloudtexture`) loaded as `load` asks, sampled
+/// with the stage it asks for: the raster table's `load_texture` (R4.5b step 5 part 2: the texture manager's
+/// `LoadTexture` and stage settings made by the renderer, no GE texture). See [`load_animated`].
+pub fn load_texture(
+    name: &str,
+    load: &ee_render::gfx::raster::EeGfxTextureLoad,
+) -> ee_render::gfx::raster::EeGfxTexture {
+    let texture = load_animated(name, load).map(ee_render::renderer::textures::MaterialTexture::current);
+    ee_render::gfx::raster::EeGfxTexture::new(texture)
+}
+
+/// The renderer's animated texture `name` loaded as `load` asks, sampled with the stage it asks for. Its files and
+/// loads are `texture_files::texture_files`' choice on the data path with the game's texture pack; a name loaded
+/// before and not released by all its users is the same texture (its first load decides its files), its stage set
+/// again. Each load is a use [`release_loaded`] gives back. None when its file is not found.
+pub fn load_animated(
+    name: &str,
+    load: &ee_render::gfx::raster::EeGfxTextureLoad,
+) -> Option<ee_render::renderer::textures::AnimatedTextureId> {
+    #[cfg(not(test))]
+    return live::load_animated(name, load);
+    #[cfg(test)]
+    {
+        let _ = (name, load);
+        None
+    }
+}
+
+/// One use of a texture [`load_animated`] loaded given back: after its last, its name is loaded again by the next
+/// load.
+pub fn release_loaded(texture: ee_render::renderer::textures::AnimatedTextureId) {
+    #[cfg(not(test))]
+    ee_render::gx::ffi::with_renderer(|r| r.animated_textures_mut().release_loaded(texture));
+    #[cfg(test)]
+    let _ = texture;
 }
 
 /// Records a model draw of the active scene (`model_draw(model, detail)`). Returns `false` when no scene block is
@@ -60,7 +159,7 @@ pub fn record(model: ee_render::gfx::raster::EeGfxModel, detail: f32) -> bool {
 pub fn draw_model_with_state(
     model: ee_render::gfx::raster::EeGfxModel,
     draw: ee_render::renderer::model_store::ModelDrawState,
-    texture: usize,
+    texture: ee_render::gfx::raster::EeGfxGeTexture,
     detail: f32,
     screen: u32,
     orthographic: bool,
@@ -195,13 +294,14 @@ mod live {
     use ee_render::ge::cppobj;
     use ee_render::ge::modobj::EeGeModel;
     use ee_render::ge::smallobj::{ee_ge_mat_color, ee_ge_mat_opacity, ee_ge_mat_texture, EeGeMat};
-    use ee_render::ge::texobj_tex::{ee_ge_tex_stage, EeGeTexture};
-    use ee_render::gfx::raster::EeGfxModel;
+    use ee_render::gfx::raster::{EeGfxGeTexture, EeGfxModel, EeGfxTexture, EeGfxTextureLoad};
     use ee_render::gx::ffi::with_renderer;
     use ee_render::renderer::gltf_mesh::{LoadedModel, LoadedNode};
-    use ee_render::renderer::model_store::{lay_materials, MaterialDrawOverride, ModelDrawState, ModelView};
-    use ee_render::renderer::models::{AddressMode, MeshKey, StageOp};
+    use ee_render::renderer::model_store::{BaseMaterial, MaterialDrawOverride, ModelDrawState, ModelView};
+    use ee_render::renderer::models::MeshKey;
     use ee_render::renderer::terrain::{scene_matrices, TerrainSampler};
+    use ee_render::renderer::texture_files::{self, TextureRequest};
+    use ee_render::renderer::textures::{AnimatedTextureId, TextureId, TextureLoad, TextureStage, Textures};
     use ee_render::renderer::{Pass, RecordTarget};
 
     use crate::gamecpp::{global_objects, rast, render_object, ro_views};
@@ -290,58 +390,86 @@ mod live {
         }
     }
 
-    /// Resolves a live `EeGeTexture` to its renderer `TextureId`, using the positive cache on `EeGeTexture`
-    /// and never negatively caching `None` so unnamed/unloaded textures retry cleanly on subsequent frames.
-    fn resolve_ge_texture(
-        tex_obj: &mut EeGeTexture,
-        lookup_name: impl FnOnce() -> Option<(String, ee_render::renderer::textures::TextureLoad)>,
-    ) -> Option<ee_render::renderer::textures::TextureId> {
-        if let Some(id) = tex_obj.cached_render_texture() {
-            return Some(id);
-        }
-        // Resolve texture name outside the renderer lock (preserving lock order).
-        let named = lookup_name();
-        let tex_id = named.as_ref().and_then(|(name, load)| {
-            with_renderer(|r| r.textures_mut().named(name, *load, || model_texture_png(name)))
-        });
-        if let Some(id) = tex_id {
-            tex_obj.set_cached_render_texture(id);
-        }
-        tex_id
-    }
-
     pub(super) fn record_batch(
         batch: ee_render::renderer::effects::EffectBatchKind,
         verts: &[ee_render::renderer::effects::EffectVertex],
-        texture: usize,
+        texture: EeGfxTexture,
     ) {
         if with_renderer(|r| r.recording()) != RecordTarget::Effects || verts.len() < 4 {
             return;
         }
         let (_, dx7) = rast::rasterizer_objects();
         let screen = rast::screen_index();
-        // SAFETY: the live rasterizer, its screen, and optional live GETexture handle
-        let (state, (lod_bias, address_mode, color_mode, alpha_mode), tex_id) = unsafe {
-            let (state, stage) = ge_model_state(dx7, screen, texture);
-            let tex_id = (texture != 0)
-                .then(|| {
-                    resolve_ge_texture(&mut *cppobj::counted::<EeGeTexture>(texture), || {
-                        ro_views::te_texture_named(texture)
-                    })
-                })
-                .flatten();
-            (state, stage, tex_id)
-        };
+        // SAFETY: the live rasterizer and its screen
+        let state = unsafe { ge_model_state(dx7, screen, 0).0 };
         with_renderer(|r| {
+            let (tex_id, stage) = texture
+                .material()
+                .and_then(|m| r.animated_textures_mut().resolve(m))
+                .unwrap_or((None, TextureStage::default()));
             let (_, _, frame) = r.models_parts();
             let Some(frame) = frame else { return };
-            frame.effects.push_quad_batch(batch, verts, tex_id, state, lod_bias, address_mode, color_mode, alpha_mode);
+            let TextureStage { mip_map_bias, address_mode, color_mode, alpha_mode } = stage;
+            frame.effects.push_quad_batch(
+                batch,
+                verts,
+                tex_id,
+                state,
+                mip_map_bias,
+                address_mode,
+                color_mode,
+                alpha_mode,
+            );
         });
     }
 
     /// A model's texture as the classic loads it: `<name>.png` (and its frames) on the data path, as named or by its
     /// file name alone; logged once when not found (it is then drawn untextured).
-    fn model_texture_png(name: &str) -> Option<ee_base::png::PngTexture> {
+    /// A texture's frames decoded by file name (each with its load); None when none of them is found (the texture is
+    /// not kept, so it is looked for again at its next use).
+    pub(super) fn decode_frames(
+        textures: &mut Textures,
+        frames: &[(String, TextureLoad)],
+    ) -> Option<Vec<Option<TextureId>>> {
+        let decoded: Vec<_> =
+            frames.iter().map(|(name, load)| textures.named(name, *load, || model_texture_png(name))).collect();
+        decoded.iter().any(Option::is_some).then_some(decoded)
+    }
+
+    /// [`super::load_animated`].
+    pub(super) fn load_animated(name: &str, load: &EeGfxTextureLoad) -> Option<AnimatedTextureId> {
+        let stage = TextureStage::from_ge(load.color_mode, load.alpha_mode, load.addressing, load.mip_bias);
+        let cache_name = &name[..texture_files::texture_stem(name.as_bytes())];
+        with_renderer(|r| {
+            let id = r.animated_textures_mut().use_loaded(cache_name)?;
+            r.animated_textures_mut().set_stage(id, stage);
+            Some(id)
+        })
+        .or_else(|| {
+            let request = TextureRequest {
+                pixel_depth: load.pixel_depth,
+                has_alpha: load.has_alpha,
+                mip_maps: load.mip_maps,
+                drop_levels: load.mip_levels_to_drop as i32,
+                frame_format: load.frame_format,
+                use_pack: true,
+            };
+            let pack = texture_files::with_pack(|p| p.clone());
+            let path = crate::gamecpp::globals::get!(gDataPath) as usize;
+            let files = texture_files::texture_files(name, &request, &pack, |file| {
+                let (_, found, _) = ee_render::openformats::find::find_texture_in_path(path, file.as_bytes());
+                found.map(|png| png.frames.len() as u32)
+            })?;
+            let (_, first) = files.frames[0];
+            with_renderer(|r| {
+                let (textures, animated) = r.texture_tables();
+                let frames = decode_frames(textures, &files.frames)?;
+                Some(animated.insert_loaded(&files.name, first, frames, stage))
+            })
+        })
+    }
+
+    pub(super) fn model_texture_png(name: &str) -> Option<ee_base::png::PngTexture> {
         let path = crate::gamecpp::globals::get!(gDataPath) as usize;
         let stem = name.rsplit(['\\', '/']).next().unwrap_or(name);
         let found = [name, stem]
@@ -354,21 +482,6 @@ mod live {
         found
     }
 
-    enum MaterialTex {
-        Resolved(Option<ee_render::renderer::textures::TextureId>),
-        Unresolved(usize),
-    }
-
-    struct RawMaterialDraw {
-        texture: MaterialTex,
-        color: [f32; 3],
-        opacity: f32,
-        mip_map_bias: f32,
-        address_mode: AddressMode,
-        color_mode: StageOp,
-        alpha_mode: StageOp,
-    }
-
     fn record_for(model: EeGfxModel, detail: f32, screen: u32, orthographic: bool, target: RecordTarget) -> bool {
         if model.is_null() || target == RecordTarget::None {
             return false;
@@ -376,14 +489,21 @@ mod live {
         let viewport = *rast::frame_viewport_mut();
         let view = ModelView::from_viewport(&viewport, orthographic);
         let (_, dx7) = rast::rasterizer_objects();
-        let mut sub_materials: Vec<(Vec<u32>, Vec<RawMaterialDraw>)> = Vec::new();
         let mut proc_nodes = Vec::new();
         let mut proc_keys: Vec<MeshKey> = Vec::new();
 
         // SAFETY: the live rasterizer, its screen, and the scene's live model hierarchy
         let (state, model_id, draw) = unsafe {
             let (state, _) = ge_model_state(dx7, screen, 0);
-            let (plan, mut draw, root_materials) = {
+            // a model built in Rust is the renderer's: its draw is recorded from its table (R4.5b step 3)
+            let model = match model {
+                EeGfxModel::Built(id) => {
+                    with_renderer(|r| r.record_built_for(target, id, &view, detail, state));
+                    return true;
+                }
+                EeGfxModel::Ge(p) => p,
+            };
+            let (plan, draw) = {
                 let root = &mut *cppobj::counted::<EeGeModel>(model.addr());
                 let existing_id = root.render_model_id();
                 let is_static_loaded = root.is_static_loaded();
@@ -396,93 +516,25 @@ mod live {
                     existing_id.is_some_and(|id| with_renderer(|r| r.model_store().is_static(id)));
                 let plan =
                     super::plan_model_slot(target, existing_id, existing_id_is_static, is_static_loaded, existing_dyn);
-                let need_procedural = !matches!(plan, super::ModelSlotPlan::UseStatic(_));
 
-                let read_mats = |m: &EeGeModel| -> Vec<RawMaterialDraw> {
-                    let mat_handles = m.material_handles();
-                    let mut materials = Vec::with_capacity(mat_handles.len());
-                    for &mh in mat_handles {
-                        if mh == 0 {
-                            materials.push(RawMaterialDraw {
-                                texture: MaterialTex::Resolved(None),
-                                color: [1.0; 3],
-                                opacity: 1.0,
-                                mip_map_bias: 0.0,
-                                address_mode: AddressMode::Wrap,
-                                color_mode: StageOp::Modulate,
-                                alpha_mode: StageOp::Modulate,
-                            });
-                            continue;
-                        }
-                        let mat: *mut EeGeMat = cppobj::counted(mh);
-                        let c = core::slice::from_raw_parts(ee_ge_mat_color(mat), 3);
-                        let tex_ptr = ee_ge_mat_texture(mat, screen);
-                        let tex_addr = tex_ptr.addr();
-                        let (texture, mip_map_bias, address_mode, color_mode, alpha_mode) = if tex_addr == 0 {
-                            (MaterialTex::Resolved(None), 0.0, AddressMode::Wrap, StageOp::Modulate, StageOp::Modulate)
-                        } else {
-                            let tex_obj = cppobj::counted::<EeGeTexture>(tex_addr);
-                            let st = &*ee_ge_tex_stage(tex_obj);
-                            let texture = match (*tex_obj).cached_render_texture() {
-                                Some(id) => MaterialTex::Resolved(Some(id)),
-                                None => MaterialTex::Unresolved(tex_addr),
-                            };
-                            (
-                                texture,
-                                st.mip_map_bias.clamp(-16.0, 15.99),
-                                AddressMode::from_ge(st.texture_addressing_mode),
-                                StageOp::from_ge(st.color_mode),
-                                StageOp::from_ge(st.alpha_mode),
-                            )
-                        };
-                        materials.push(RawMaterialDraw {
-                            texture,
-                            color: [c[0], c[1], c[2]],
-                            opacity: ee_ge_mat_opacity(mat),
-                            mip_map_bias,
-                            address_mode,
-                            color_mode,
-                            alpha_mode,
-                        });
-                    }
-                    materials
-                };
-
-                // The draws' per-frame state (transforms, scale, opacity, frames, the sub-models' sparse overrides)
-                // is the root's draw state, set by the raster table's setters (R4.5b step 1): nothing of it is read
-                // from the models here.
+                // The draws' per-frame state (transforms, scale, opacity, frames, material textures and colours, the
+                // sub-models' sparse overrides) is the root's draw state, set by the raster table's setters (R4.5b
+                // steps 1 and 2): nothing of it is read from the models here.
                 let draw = root.draw_state().clone();
-                let root_materials = read_mats(root);
 
-                if need_procedural {
+                // Procedural models walk their sub-models for their mesh keys.
+                if !matches!(plan, super::ModelSlotPlan::UseStatic(_)) {
                     proc_keys.push(root.mesh_key(&[]));
                     proc_nodes.push((model, None));
-                }
-
-                // Models with sub-models walk them for their materials (until the materials move into the draw state)
-                // and, when procedural, their mesh keys.
-                let root_subs = root.sub_model_handles();
-                if !root_subs.is_empty() {
-                    let mut queue = Vec::with_capacity(root_subs.len());
-                    for (sub_i, sub_ptr) in root.sub_model_ptrs() {
-                        queue.push((sub_ptr, 0, vec![sub_i as u32]));
-                    }
+                    let mut queue: Vec<_> =
+                        root.sub_model_ptrs().map(|(sub_i, sub_ptr)| (sub_ptr, 0, vec![sub_i as u32])).collect();
                     let mut qi = 0;
                     while qi < queue.len() {
                         let (sub_ptr, parent_idx, path) = (queue[qi].0, queue[qi].1, queue[qi].2.clone());
                         let m = &mut *cppobj::counted::<EeGeModel>(sub_ptr.addr());
-                        let mats = read_mats(m);
-                        if !mats.is_empty() {
-                            sub_materials.push((path.clone(), mats));
-                        }
-                        let this_proc_idx = if need_procedural {
-                            let idx = proc_nodes.len();
-                            proc_keys.push(m.mesh_key(&path));
-                            proc_nodes.push((sub_ptr, Some(parent_idx)));
-                            idx
-                        } else {
-                            0
-                        };
+                        let this_proc_idx = proc_nodes.len();
+                        proc_keys.push(m.mesh_key(&path));
+                        proc_nodes.push((sub_ptr, Some(parent_idx)));
                         for (sub_i, child_ptr) in m.sub_model_ptrs() {
                             let mut sub_path = path.clone();
                             sub_path.push(sub_i as u32);
@@ -491,7 +543,7 @@ mod live {
                         qi += 1;
                     }
                 }
-                (plan, draw, root_materials)
+                (plan, draw)
             };
 
             let model_id = if let super::ModelSlotPlan::UseStatic(id) = plan {
@@ -534,39 +586,38 @@ mod live {
                     }
                 }
             };
-            if model_id.is_some() {
-                let mut resolve_mat = |m: RawMaterialDraw| -> MaterialDrawOverride {
-                    let texture = match m.texture {
-                        MaterialTex::Resolved(id) => id,
-                        MaterialTex::Unresolved(tex_addr) => {
-                            resolve_ge_texture(&mut *cppobj::counted::<EeGeTexture>(tex_addr), || {
-                                ro_views::te_texture_named(tex_addr)
-                            })
-                        }
-                    };
-                    MaterialDrawOverride {
-                        texture: Some(texture),
-                        diffuse: Some(m.color),
-                        opacity: Some(m.opacity),
-                        specular: Some([0.0; 3]),
-                        specular_power: Some(0.0),
-                        mip_map_bias: Some(m.mip_map_bias),
-                        address_mode: Some(m.address_mode),
-                        color_mode: Some(m.color_mode),
-                        alpha_mode: Some(m.alpha_mode),
+            // A model's materials as its loader left them (textures, colours, opacities), given to its `ModelId` once
+            // at its first draw (the loader sets the textures after registering it); the draws set theirs in the
+            // draw state, over these.
+            if let Some(id) = model_id.filter(|&id| with_renderer(|r| r.model_store().needs_loaded_materials(id))) {
+                let mut nodes = Vec::new();
+                let mut queue = vec![(model, Vec::new())];
+                while let Some((m, path)) = queue.pop() {
+                    let m = &*cppobj::counted::<EeGeModel>(m.addr());
+                    let materials: Vec<BaseMaterial> = m
+                        .material_handles()
+                        .iter()
+                        .map(|&mh| {
+                            if mh == 0 {
+                                return BaseMaterial::default();
+                            }
+                            let mat: *mut EeGeMat = cppobj::counted(mh);
+                            let c = core::slice::from_raw_parts(ee_ge_mat_color(mat), 3);
+                            BaseMaterial {
+                                texture: super::ge_texture(ee_ge_mat_texture(mat, screen)).material(),
+                                diffuse: [c[0], c[1], c[2]],
+                                opacity: ee_ge_mat_opacity(mat),
+                            }
+                        })
+                        .collect();
+                    for (i, sub) in m.sub_model_ptrs() {
+                        let mut sub_path = path.clone();
+                        sub_path.push(i as u32);
+                        queue.push((sub, sub_path));
                     }
-                };
-                // The GE materials' textures, stages and loaded colours, under what the draws set (the player colour,
-                // tints, material colours and opacities: R4.5b step 2).
-                let set = std::mem::take(&mut draw.materials);
-                draw.materials = root_materials.into_iter().map(&mut resolve_mat).collect();
-                lay_materials(&mut draw.materials, &set);
-                for (path, materials) in sub_materials {
-                    let node = draw.node_mut(&path);
-                    let set = std::mem::take(&mut node.materials);
-                    node.materials = materials.into_iter().map(&mut resolve_mat).collect();
-                    lay_materials(&mut node.materials, &set);
+                    nodes.push((path, materials));
                 }
+                with_renderer(|r| r.set_loaded_materials(id, &nodes));
             }
             (state, model_id, draw)
         };
@@ -574,7 +625,6 @@ mod live {
         let Some(model_id) = model_id else {
             return true;
         };
-
         with_renderer(|r| {
             r.record_model_for(target, model_id, &draw, &view, detail, state);
         });
@@ -584,57 +634,26 @@ mod live {
     pub(super) fn draw_model_with_state(
         model: EeGfxModel,
         mut draw: ModelDrawState,
-        texture: usize,
+        texture: EeGfxGeTexture,
         detail: f32,
         screen: u32,
         orthographic: bool,
     ) {
-        if model.is_null() {
-            return;
-        }
+        let EeGfxModel::Built(id) = model else { return };
         let viewport = *rast::frame_viewport_mut();
         let view = ModelView::from_viewport(&viewport, orthographic);
         let sampler = current_sampler();
         let (_, dx7) = rast::rasterizer_objects();
 
-        // SAFETY: live rasterizer, screen, optional texture, and model handle (only used for procedural mesh sync).
-        let (state, stage, model_id, resolved_tex) = unsafe {
-            let (state, stage) = ge_model_state(dx7, screen, texture);
-            let resolved_tex = if !draw.materials.is_empty() || texture == 0 {
-                None
-            } else {
-                resolve_ge_texture(&mut *cppobj::counted::<EeGeTexture>(texture), || {
-                    ro_views::te_texture_named(texture)
-                })
-            };
-            let (existing_id, existing_dyn) = {
-                let root = &mut *cppobj::counted::<EeGeModel>(model.addr());
-                (root.render_model_id(), root.dynamic_render_model_id())
-            };
-            let model_id = if let Some(id) = existing_id.filter(|&id| with_renderer(|r| r.model_store().is_static(id)))
-            {
-                Some(id)
-            } else {
-                let key = (*cppobj::counted::<EeGeModel>(model.addr())).mesh_key(&[]);
-                let build_root = |meshes: &mut ee_render::renderer::models::MeshTable| -> Option<LoadedModel> {
-                    let m = &*cppobj::counted::<EeGeModel>(model.addr());
-                    Some(LoadedModel { root: m.build_loaded_node(&key, meshes) })
-                };
-                // `draw_model_with_state` only builds a root-only `LoadedModel` (`sub_models: Vec::new()`), so never
-                // register it as static here; otherwise a multi-node model preloaded before DirectDraw existed would
-                // get locked to a root-only static `ModelStore` entry.
-                let synced =
-                    with_renderer(|r| r.sync_dynamic_model(existing_dyn, std::slice::from_ref(&key), build_root));
-                if synced != existing_dyn {
-                    (*cppobj::counted::<EeGeModel>(model.addr())).set_dynamic_render_model_id(synced);
-                }
-                synced
-            };
-            (state, stage, model_id, resolved_tex)
-        };
-
-        let Some(model_id) = model_id else {
-            return;
+        // SAFETY: the live rasterizer and its screen, the control's live texture
+        let state = unsafe {
+            if draw.materials.is_empty() && !texture.is_null() {
+                draw.materials.push(MaterialDrawOverride {
+                    texture: Some(super::ge_texture(texture).material()),
+                    ..MaterialDrawOverride::default()
+                });
+            }
+            ge_model_state(dx7, screen, 0).0
         };
         with_renderer(|r| {
             let r_ = viewport.view_rectangle;
@@ -644,18 +663,8 @@ mod live {
                 f.models.viewport = pixels;
                 f.model_sampler = sampler;
             }
-            if draw.materials.is_empty() && texture != 0 {
-                let (lod_bias, address_mode, color_mode, alpha_mode) = stage;
-                draw.materials.push(MaterialDrawOverride {
-                    texture: Some(resolved_tex),
-                    mip_map_bias: Some(lod_bias),
-                    address_mode: Some(address_mode),
-                    color_mode: Some(color_mode),
-                    alpha_mode: Some(alpha_mode),
-                    ..MaterialDrawOverride::default()
-                });
-            }
-            r.record_model_for(RecordTarget::Models, model_id, &draw, &view, detail, state);
+            r.built_models_mut().set_draw_state(id, draw);
+            r.record_built_for(RecordTarget::Models, id, &view, detail, state);
         });
         if with_renderer(|r| r.frame_mut().is_some_and(|f| !f.models.pieces.is_empty())) {
             crate::rts::frame::run_pass(Pass::Models);

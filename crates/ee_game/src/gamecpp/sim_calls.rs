@@ -14,7 +14,6 @@ mod sys {
     pub(crate) use ee_sim::units::uc_class::game::ee_units_uc_class;
     pub(crate) use ee_sim::units::uc_rest::game::call as uc_rest_call;
     pub(crate) use ee_sim::units::unit_calls::game::ee_units_unit_call;
-    pub(crate) use ee_sim::units::uu_cloak::game::ee_units_ck_body;
 }
 
 /// `ee_units_cu_tiny(EE_UNITS_CU_T_DO_SET_POOL_SIZE, NULL, NULL, units, goals, 0, 0, 0)`
@@ -63,18 +62,9 @@ pub fn cu_set_scaled_model(complex: P, model: P) {
     sys::ee_units_cu_tiny(OP, complex as *mut c_void, model as *const c_void, 0, 0, 0.0, 0.0, 0.0);
 }
 
-/// `ee_units_ck_body(EE_UNITS_CK_DO_TRANSLUCENT, complex, opacity, own, 0)` (the unit's translucency)
-pub fn ck_translucent(complex: P, opacity: u64, own: bool) -> i64 {
-    // SAFETY: a live complex unit; `opacity` the caller's out value
-    {
-        sys::ee_units_ck_body(
-            ee_sim::units::uu_cloak::EE_UNITS_CK_DO_TRANSLUCENT,
-            complex as u64,
-            opacity,
-            own as i64,
-            0,
-        )
-    }
+/// `Fn23CEE2(complex, own, opacity)` (the unit's translucency)
+pub fn ck_translucent(complex: P, opacity: &mut f32, own: bool) -> bool {
+    ee_sim::units::uu_cloak::game::translucent_of(complex as u64, own, opacity)
 }
 
 /// `ee_units_uck_dispatch(row, class, NULL, 0, 0, 0, NULL)` (IsPickable)

@@ -97,18 +97,6 @@ pub fn update_units(
     count
 }
 
-/// `EEPhysics::UpdateUnits` over the stepped units' list (`order::ORDER`), for a Rust host.
-pub fn update_ordered_units(world: &mut World, host: &mut impl TickHost, num_players: u32, detection_unit: u32) -> u32 {
-    update_units(
-        world,
-        host,
-        num_players,
-        detection_unit,
-        &mut || crate::units::order::with_order(|o| o.len()),
-        &mut |j| crate::units::order::with_order(|o| o.ids().get(j).copied()),
-    )
-}
-
 /// `EEPhysics::UpdateUnits` over `order::ORDER` without holding a `&mut World` lock across transitional host
 /// callbacks that re-enter `sim_world` (e.g. `player_update`, `unit_step`).
 pub fn run_ordered_units(

@@ -11,8 +11,10 @@
 //! The commands: "<seq> wonclick <controlId> 0" (a mouse move, press and release at the component's centre through
 //! the window's event queue; the modal dialog's components are searched first), "<seq> wonactivate <controlId> 0"
 //! (Button::Activate), "<seq> wonselect <k> <item>" (the k-th list area's selection), "<seq> wonkey <code> 0" (one
-//! typed character to the focus), "<seq> wonclickat <x> <y>" (a click at root coordinates). The verdict ("TEST UI
-//! lobby-...") is printed by the lobby thread when the command ran.
+//! typed character to the focus), "<seq> wonclickat <x> <y>" (a click at root coordinates); in the test profile
+//! "<seq> wonhold <1|0>" (the launch's connect dialog held as listed, or let go on: eeglue hold_connect_status) and
+//! "<seq> wongametype <n>" (the game room's Game Type as its combo box sets it; 1, a saved game, opens the lobby's
+//! file dialog). The verdict ("TEST UI lobby-...") is printed by the lobby thread when the command ran.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -247,9 +249,23 @@ fn run_command(command: &str, root: u64, manager: u64, window: u64, modal: u64) 
             }
             _ => ("lobby-rejected", None),
         },
+        // the launch's connect dialog held as listed (1) or let go on (0) (eeglue hold_connect_status)
+        #[cfg(feature = "test_profile")]
+        "wonhold" if a == 0 || a == 1 => {
+            ee_won_lobby::eeglue::hold_connect_status(a == 1);
+            ("lobby-held", None)
+        }
+        // the game room's Game Type (the lobby's ChangeGameType: a saved game opens its file dialog, a modal run
+        // after this pass)
+        #[cfg(feature = "test_profile")]
+        "wongametype" if (0..=2).contains(&a) => ("lobby-selected", Some(DEFERRED_GAME_TYPE + a)),
         _ => ("lobby-rejected", None),
     }
 }
+
+/// A deferred `wongametype <n>`: this plus n.
+#[cfg(feature = "test_profile")]
+const DEFERRED_GAME_TYPE: i64 = 100;
 
 fn won_dialog_kind_name(kind: Option<ee_won_lobby::lanview::LobbyDialogKind>) -> &'static str {
     use ee_won_lobby::lanview::LobbyDialogKind as K;
@@ -264,6 +280,10 @@ fn won_dialog_kind_name(kind: Option<ee_won_lobby::lanview::LobbyDialogKind>) ->
         Some(K::Password) => "password",
         Some(K::LanName) => "lan_name",
         Some(K::LanPort) => "lan_port",
+        Some(K::ChooseAdapter) => "choose_adapter",
+        Some(K::ConnectWait) => "connect_wait",
+        Some(K::LobbyFile) => "lobby_file",
+        Some(K::DirectConnect) => "direct_connect",
     }
 }
 
@@ -333,6 +353,14 @@ pub fn work() {
     );
     let dialog = won_dialog_kind_name(ee_won_lobby::lanview::active_dialog().map(|d| d.kind));
     text.push_str(&format!("wonstate subview {subview} dialog {dialog}\n"));
+    // the Direct Connect list's games (the same in both runs): "wondirect <n> <name>|..."
+    let direct: Vec<String> =
+        ee_won_lobby::lanview::direct_games().iter().map(|g| lobby_gui_text(g.name.encode_utf16())).collect();
+    text.push_str(&format!(
+        "wondirect {} {}\n",
+        direct.len(),
+        if direct.is_empty() { "-".to_owned() } else { direct.join("|") }
+    ));
     let mut lists = Vec::new();
     walk(root, modal_now, false, &mut text, &mut lists);
     STATE.lock().unwrap_or_else(|e| e.into_inner()).snapshot = text;
@@ -342,6 +370,9 @@ pub fn work() {
         Some(3) => ee_won_lobby::lanview::internet_show_tou(),
         Some(4) => ee_won_lobby::lanview::internet_show_credits(),
         Some(6) => ee_won_lobby::lanview::internet_show_add_friend(),
+        Some(n) if (DEFERRED_GAME_TYPE..=DEFERRED_GAME_TYPE + 2).contains(&n) => {
+            ee_won_lobby::lanview::choose_game_type((n - DEFERRED_GAME_TYPE) as u32)
+        }
         _ => {}
     }
     #[cfg(not(feature = "test_profile"))]
@@ -418,5 +449,8 @@ mod tests {
         assert_eq!(won_dialog_kind_name(Some(K::Credits)), "credits");
         assert_eq!(won_dialog_kind_name(Some(K::AddFriend)), "add_friend");
         assert_eq!(won_dialog_kind_name(Some(K::Password)), "password");
+        assert_eq!(won_dialog_kind_name(Some(K::ChooseAdapter)), "choose_adapter");
+        assert_eq!(won_dialog_kind_name(Some(K::ConnectWait)), "connect_wait");
+        assert_eq!(won_dialog_kind_name(Some(K::LobbyFile)), "lobby_file");
     }
 }

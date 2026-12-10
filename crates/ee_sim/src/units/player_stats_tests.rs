@@ -164,26 +164,20 @@ fn a_load_past_31_series_reads_into_a_scratch_series_and_a_short_file_stops_it()
 
 #[test]
 fn the_ffi_copies_points_and_numbers() {
-    let s = ee_units_stats_new();
-    // SAFETY: a live object from ee_units_stats_new, freed at the end
-    unsafe {
-        let sr = &mut *s;
-        ee_units_stats_set(sr, 0, 14, 3, 100, 0);
-        ee_units_stats_set(sr, 1, 14, 2, 200, 0);
-        ee_units_stats_set(sr, 2, 14, 1, 300, 0);
-        assert_eq!(ee_units_stats_value(sr, 14, 0), 5);
-        assert_eq!(ee_units_stats_value(sr, 14, 1), 4);
-        assert_eq!(ee_units_stats_value(sr, 14, 2), 2);
-        assert_eq!(ee_units_stats_value(sr, 14, 3), 4);
-        assert_eq!(ee_units_stats_value(sr, 14, 4), 1);
-        let sr = &*s;
-        assert_eq!(&sr.series[14].points[..3], &[p(0, 0), p(3, 100), p(5, 200)]);
-        let mut t = sr.clone();
-        assert_eq!(t, *sr);
-        t.clear();
-        assert_eq!(t.series[14].points.len(), 1);
-        ee_units_stats_free(s);
-    }
+    let mut s = EeUnitsPlayerStats::default();
+    ee_units_stats_set(&mut s, 0, 14, 3, 100, 0);
+    ee_units_stats_set(&mut s, 1, 14, 2, 200, 0);
+    ee_units_stats_set(&mut s, 2, 14, 1, 300, 0);
+    assert_eq!(ee_units_stats_value(&s, 14, 0), 5);
+    assert_eq!(ee_units_stats_value(&s, 14, 1), 4);
+    assert_eq!(ee_units_stats_value(&s, 14, 2), 2);
+    assert_eq!(ee_units_stats_value(&s, 14, 3), 4);
+    assert_eq!(ee_units_stats_value(&s, 14, 4), 1);
+    assert_eq!(&s.series[14].points[..3], &[p(0, 0), p(3, 100), p(5, 200)]);
+    let mut t = s.clone();
+    assert_eq!(t, s);
+    t.clear();
+    assert_eq!(t.series[14].points.len(), 1);
 }
 
 #[test]

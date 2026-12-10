@@ -22,12 +22,18 @@
       "screen": "splash",
       "form_id": 23,
       "view": "Splash / Loading Screen (Multiplayer)",
-      "fixture_reach": "lan_game.py full launch (beyond --lobby-only)",
-      "milestone": null,
-      "exercise": null,
+      "fixture_reach": "lan_game.py --lobby-only --launch-holds: the staged LAN game started with both ends' load held by the test profile's loadhold (preload.rs load_game, before kMessageStartLoadingResponse): every bar full, waiting for the players, the same frame in runs A and B",
+      "milestone": "host-splash-mp",
+      "exercise": "won",
+      "extra_milestones": [
+        {
+          "exercise": "won",
+          "milestone": "joiner-splash-mp"
+        }
+      ],
       "golden": "splash_multiplayer",
       "simulator_test": "splash_tests::pixels_single_player_and_multiplayer",
-      "exclusion_reason": "needs a launched LAN game: the won exercise stops in the staging room (lan_game.py --lobby-only) and lan_game.py's launch path has no hold that puts both runs at the same loading frame (the multiplayer splash is shown while both ends load)",
+      "exclusion_reason": null,
       "code": [
         "screen:Splash"
       ]
@@ -503,12 +509,12 @@
       "screen": "pause_menu",
       "form_id": 28,
       "view": "In-Game Pause / Options Menu (Multiplayer)",
-      "fixture_reach": "Press F10 / Menu button during multiplayer gameplay",
-      "milestone": null,
-      "exercise": null,
+      "fixture_reach": "lan_game.py --lobby-only --launch-holds: both ends (seeded) halted at PT 60 with the render clock frozen as the load hold is released, then the host's HUD Menu button (hud_options / screenevent 0xb0b)",
+      "milestone": "host-pause-menu-mp",
+      "exercise": "won",
       "golden": "pause_menu_multiplayer",
       "simulator_test": "pause_menu_tests::pixels_plain_hovered_and_multiplayer",
-      "exclusion_reason": "needs a launched LAN game: lan_game.py's launch path (outside --lobby-only) has no halt / freeze at a shared PT for a multiplayer session, so the in-game capture behind the menu cannot be made the same in runs A and B (the gameplay state check requires equal PT)",
+      "exclusion_reason": null,
       "code": [
         "screen:PauseMenu"
       ]
@@ -533,12 +539,12 @@
       "screen": "chat_input",
       "form_id": 18,
       "view": "In-Game Chat Input Popup (Observer)",
-      "fixture_reach": "Press Enter while observing a multiplayer match",
-      "milestone": null,
-      "exercise": null,
+      "fixture_reach": "fixture_game.py --exercise iced: the test profile's chatobserver (the chat's observer question answered yes, the same in both runs), then the HUD's chat: the toolkit's own EEUIECEOpenChat hides the four recipients",
+      "milestone": "chat-input-observer",
+      "exercise": "iced",
       "golden": "chat_input_observer",
       "simulator_test": "chat_input_tests::pixels_player_and_observer_modes",
-      "exclusion_reason": "no observer can be made: the LAN staging room has no observer slots (won/staging.rs observers() is empty, as the lobby's)",
+      "exclusion_reason": null,
       "code": [
         "screen:ChatInput"
       ]
@@ -774,7 +780,7 @@
       "exercise": null,
       "golden": "editor_subscreens_map",
       "simulator_test": "editor_subscreens_tests::golden_snapshots_for_editor_subscreens",
-      "exclusion_reason": "not drawn in the game: the sub-dialogs screen stands in for the toolkit only on the Players and Instructions tabs (editor_subscreens::is_subscreen_tab); on the Map tab the main shell draws (milestone editor-map-tab)",
+      "exclusion_reason": "the toolkit cannot draw it, even forced: the scenario editor's tabs are full views only on Players and Instructions (screens/editor_form.rs EDITOR_TABS full_view; editor_form/tests.rs asserts two), so the toolkit never draws a full-view Map screen; its Map tab is a panel over the world, which iced draws as scenario_editor's Map tab (milestone iced:editor-map-tab). The editor sub-dialogs screen stands in only on full-view tabs (editor_subscreens::is_subscreen_tab); forcing it onto the Map tab would compare an iced full view with the toolkit's panel, another view, so there is no state to force the same on A and B",
       "code": [
         "subscreen:Map"
       ]
@@ -976,7 +982,7 @@
       "exercise": null,
       "golden": "editor_subscreens_areas",
       "simulator_test": "editor_subscreens_tests::golden_snapshots_for_editor_subscreens",
-      "exclusion_reason": "No separate top-level toolkit tab; live Areas UI is covered by editor-triggers-areas",
+      "exclusion_reason": "the toolkit cannot draw it, even forced: the scenario editor's tabs are full views only on Players and Instructions (screens/editor_form.rs EDITOR_TABS full_view; editor_form/tests.rs asserts two), so the toolkit never draws a full-view Areas screen; its Triggers tab Areas sub-screen (editor_area.rs EESETSArea) is a panel over the world, which iced draws as editor_triggers' Areas sub-tab (milestone iced:editor-triggers-areas). The editor sub-dialogs screen stands in only on full-view tabs (editor_subscreens::is_subscreen_tab); forcing it onto the Triggers tab would compare an iced full view with the toolkit's panel, another view, so there is no state to force the same on A and B",
       "code": [
         "subscreen:Areas"
       ]
@@ -1007,7 +1013,7 @@
       "exercise": null,
       "golden": "editor_subscreens_groups",
       "simulator_test": "editor_subscreens_tests::golden_snapshots_for_editor_subscreens",
-      "exclusion_reason": "No separate top-level toolkit tab; live Units UI is covered by editor-units-tab",
+      "exclusion_reason": "the toolkit cannot draw it, even forced: the scenario editor's tabs are full views only on Players and Instructions (screens/editor_form.rs EDITOR_TABS full_view; editor_form/tests.rs asserts two), so the toolkit never draws a full-view Groups screen; its Units tab unit list is a panel over the world, which iced draws as scenario_editor's Units tab (milestone iced:editor-units-tab). The editor sub-dialogs screen stands in only on full-view tabs (editor_subscreens::is_subscreen_tab); forcing it onto the Units tab would compare an iced full view with the toolkit's panel, another view, so there is no state to force the same on A and B",
       "code": [
         "subscreen:Groups"
       ]
@@ -1210,66 +1216,49 @@
       ]
     },
     {
+      "id": "won_direct_connect_tab",
+      "screen": "lan_lobby",
+      "form_id": 30,
+      "view": "WON LAN Screen — Direct Connect Tab",
+      "fixture_reach": "lan_game.py --lobby-only: click Direct Connect tab from LAN lobby",
+      "milestone": "host-direct-connect",
+      "exercise": "won",
+      "golden": "lan_lobby_direct_connect",
+      "simulator_test": "lan_lobby_tests::the_browser_widgets_send_their_messages",
+      "exclusion_reason": null,
+      "code": [
+        "won_root_tab:DirectConnect"
+      ]
+    },
+    {
       "id": "won_dialog_direct_connect",
       "screen": "won_dialogs",
       "form_id": null,
-      "view": "WON Dialog — Direct Connect",
-      "fixture_reach": "lan_game.py --lobby-only: click Direct Connect tab from LAN lobby",
-      "milestone": "host-direct-connect",
+      "view": "WON Dialog — Direct Connect (Name / Address)",
+      "fixture_reach": "lan_game.py --lobby-only: the host's Direct Connect tab -> Add: the lobby's DirectConnectDialog (LanLogic's), drawn by the lobby or by iced WonDialogs (DirectConnect, its name and address submitted into the lobby's inputs); cancelled. The joiner's Add with the loopback address lists the game on its Direct Connect tab (both runs)",
+      "milestone": "host-dialog-direct-connect",
       "exercise": "won",
       "golden": "won_dialog_direct_connect",
       "simulator_test": "won_dialogs_tests::simulator_direct_connect_and_probes",
       "exclusion_reason": null,
       "code": [
         "screen:WonDialogs",
-        "won_dialog:DirectConnect",
-        "won_root_tab:DirectConnect"
+        "won_dialog:DirectConnect"
       ]
     },
     {
-      "id": "won_dialog_lobby_options",
-      "screen": "won_dialogs",
-      "form_id": null,
-      "view": "WON Lobby Options — LAN Common & Network Options / General Tab",
-      "fixture_reach": "lan_game.py --lobby-only: click Options tab from LAN lobby",
+      "id": "lan_lobby_options_tab",
+      "screen": "lan_lobby",
+      "form_id": 30,
+      "view": "WON LAN Screen — Options Tab (Common & Network Options)",
+      "fixture_reach": "lan_game.py --lobby-only: click the Options tab from the LAN lobby (the lobby's LobbyOptionsCtrl(true) page: CommonOptions.cfg's common and network frames plus LanOptions.cfg's LAN names and broadcast port)",
       "milestone": "host-lobby-options",
       "exercise": "won",
-      "golden": "won_dialog_lobby_options",
-      "simulator_test": "won_dialogs_tests::simulator_lobby_options_all_tabs_and_probes",
+      "golden": "lan_lobby_options",
+      "simulator_test": "lan_lobby_tests::pixels_of_options_tab",
       "exclusion_reason": null,
       "code": [
-        "won_dialog:LobbyOptions",
-        "lobby_options_tab:General"
-      ]
-    },
-    {
-      "id": "won_dialog_lobby_options_chat",
-      "screen": "won_dialogs",
-      "form_id": null,
-      "view": "WON Dialog — Lobby Options (Chat / Advanced Tab)",
-      "fixture_reach": "Click Advanced/Chat tab inside standalone won_dialogs::LobbyOptionsDialog (not opened in LAN LobbyOptionsCtrl(true) mode)",
-      "milestone": null,
-      "exercise": null,
-      "golden": "won_dialog_lobby_options_chat",
-      "simulator_test": "won_dialogs_tests::pixels_800x600_golden_hashes",
-      "exclusion_reason": "the toolkit draws Chat / Friends only on the Internet lobby's Options (LobbyOptionsCtrl(false), a WON server's); the LAN Options tab (LobbyOptionsCtrl(true)) has neither, and the iced Internet screen's Options is not wired (won/live.rs ignores won_internet Action::OpenOptions), so no run can show the iced tab in the game",
-      "code": [
-        "lobby_options_tab:Chat"
-      ]
-    },
-    {
-      "id": "won_dialog_lobby_options_friends",
-      "screen": "won_dialogs",
-      "form_id": null,
-      "view": "WON Dialog — Lobby Options (Friends / Ignore Tab)",
-      "fixture_reach": "Click Friends tab inside standalone won_dialogs::LobbyOptionsDialog (not opened in LAN LobbyOptionsCtrl(true) mode)",
-      "milestone": null,
-      "exercise": null,
-      "golden": "won_dialog_lobby_options_friends",
-      "simulator_test": "won_dialogs_tests::pixels_800x600_golden_hashes",
-      "exclusion_reason": "the toolkit draws Chat / Friends only on the Internet lobby's Options (LobbyOptionsCtrl(false), a WON server's); the LAN Options tab (LobbyOptionsCtrl(true)) has neither, and the iced Internet screen's Options is not wired (won/live.rs ignores won_internet Action::OpenOptions), so no run can show the iced tab in the game",
-      "code": [
-        "lobby_options_tab:Friends"
+        "screen:LanLobby"
       ]
     },
     {
@@ -1293,14 +1282,20 @@
       "screen": "won_dialogs",
       "form_id": null,
       "view": "WON Dialog — Connect Wait Modal",
-      "fixture_reach": "Transient network handshake modal while joining a LAN room",
-      "milestone": null,
-      "exercise": null,
+      "fixture_reach": "lan_game.py --lobby-only --launch-holds: the host's Start with the test profile's connect hold on both ends (eeglue hold_connect_status: the players' connection statuses wait): the lobby's EELobbyConnectDialog as listed (the host ready, the joiner searching), drawn by the lobby or by iced WonDialogs (ConnectWait, its lines read from the lobby's list, its button ending the lobby's dialog); then let go on",
+      "milestone": "host-connect-wait",
+      "exercise": "won",
       "golden": "won_dialog_connect_wait",
       "simulator_test": "won_dialogs_tests::simulator_connect_wait_host_and_client_and_probes",
-      "exclusion_reason": "not wired into the game: no lobby dialog maps to WonDialog::ConnectWait (iced_ui/won/live.rs active_dialog maps only lobbyops MessageBox / YesNo / RunOpWithStatus*, AddFriend and the routing Password), so the lobby's own connect dialog (after the host's Start) is drawn by the lobby with every switch on; the iced view is drawn only by its tests",
+      "exclusion_reason": null,
       "code": [
         "won_dialog:ConnectWait"
+      ],
+      "extra_milestones": [
+        {
+          "exercise": "won",
+          "milestone": "joiner-connect-wait"
+        }
       ]
     },
     {
@@ -1308,12 +1303,12 @@
       "screen": "won_dialogs",
       "form_id": null,
       "view": "WON Dialog — Lobby File Picker",
-      "fixture_reach": "Staging -> Saved Game / Scenario mode -> Browse",
-      "milestone": null,
-      "exercise": null,
+      "fixture_reach": "lan_game.py --lobby-only: the host's game room -> Game Type -> Saved Game (the lobby's ChangeGameType, the fixture's wongametype on both runs; the iced room's Game Type takes the same path): the lobby's EELobbyFileDialog listing the stage's two fixture saved games, drawn by the lobby or by iced WonDialogs (LobbyFile, its Load / Delete pressing the lobby's own); cancelled",
+      "milestone": "host-dialog-file",
+      "exercise": "won",
       "golden": "won_dialog_lobby_file",
-      "simulator_test": "won_dialogs_tests::simulator_lobby_file_and_nested_delete_confirm_and_probes",
-      "exclusion_reason": "not wired into the game: the staging room's Load / Browse runs the lobby's own LobbyFileDialog, which pushes no lanview dialog kind, and live.rs maps none to WonDialog::LobbyFile, so the lobby draws it with every switch on; the iced view is drawn only by its tests",
+      "simulator_test": "won_dialogs_tests::simulator_lobby_file_and_probes",
+      "exclusion_reason": null,
       "code": [
         "won_dialog:LobbyFile"
       ]
@@ -1353,13 +1348,12 @@
       "screen": "won_dialogs",
       "form_id": null,
       "view": "WON Dialog — Choose Network Adapter",
-      "fixture_reach": "Host-dependent multi-NIC adapter picker",
-      "milestone": null,
-      "exercise": null,
-      "golden": null,
-      "golden_exclusion_reason": "Multi-NIC picker verified via Simulator probe tests",
+      "fixture_reach": "lan_game.py --lobby-only: the host's LAN screen -> Options -> Choose Network Adapter...: the lobby's ChooseNetworkAdapterDialog (InitLogic control 3) listing this machine's adapters and the test profile's fake one (EE_TEST_FAKE_ADAPTER, the same on both runs), drawn by the lobby or by iced WonDialogs (ChooseNetworkAdapter, its rows read from the lobby's list, Activate selecting the row in it); cancelled",
+      "milestone": "host-dialog-adapter",
+      "exercise": "won",
+      "golden": "won_dialog_choose_adapter",
       "simulator_test": "won_dialogs_tests::simulator_choose_network_adapter_and_probes",
-      "exclusion_reason": "not wired into the game: Options -> Choose Network Adapter (InitLogic control 3) runs the lobby's own dialog, which pushes no lanview dialog kind, and live.rs maps none to WonDialog::ChooseNetworkAdapter, so the lobby draws it with every switch on; the iced view is drawn only by its tests",
+      "exclusion_reason": null,
       "code": [
         "won_dialog:ChooseNetworkAdapter"
       ]
@@ -1620,6 +1614,26 @@
       "form_id": 39,
       "id": "demo_outro_form",
       "reason": "Retail demo-only outro screen; unreachable in full game"
+    }
+  ],
+  "not_in_original": [
+    {
+      "id": "won_dialog_lobby_options",
+      "view": "WON Dialog — Lobby Options modal (General / Chat / Friends tabs)",
+      "evidence": "the lobby has no options dialog: its Options are a page of the LAN and Internet screens (LobbyOptionsCtrl, CommonOptions.cfg's common and network frames; LanOptions.cfg adds the LAN names and broadcast port, InternetOptions.cfg the account frame and four checks) and neither its layouts (Data/WONLobby Resources CommonOptions.cfg, LanOptions.cfg, InternetOptions.cfg: frames of check boxes and combos, no tab control; their one 'Tab' is TabSelectCombo, the Default Tab preference) nor the lobby's code (ee_won_lobby lanview LobbyDialogKind: no options dialog kind) has a Chat or Friends options tab; the friends and ignore lists are the Internet screen's UserListTabCtrl tabs. The iced WonDialogs modal was never shown by the game (nothing pushed WonDialog::LobbyOptions; the live Options page is lan_lobby's, milestone won:host-lobby-options)",
+      "removed": "iced10: WonDialog::LobbyOptions, LobbyOptionsDialog, OptionsTab, its messages, its Save action and its three goldens"
+    },
+    {
+      "id": "won_dialog_lobby_options_chat",
+      "view": "WON Dialog — Lobby Options (Chat / Advanced Tab)",
+      "evidence": "a tab of the invented WON Dialog — Lobby Options modal above: the toolkit has no such tab in any context: the lobby's Options page is CommonOptions.cfg's common and network frames (LanOptions.cfg adds the LAN names and broadcast port, InternetOptions.cfg the account frame and four checks); there is no Chat or Friends options tab to force, the friends list being the Internet screen's UserListTabCtrl tab",
+      "removed": "iced10 (with the modal)"
+    },
+    {
+      "id": "won_dialog_lobby_options_friends",
+      "view": "WON Dialog — Lobby Options (Friends / Ignore Tab)",
+      "evidence": "a tab of the invented WON Dialog — Lobby Options modal above: the toolkit has no such tab in any context: the lobby's Options page is CommonOptions.cfg's common and network frames (LanOptions.cfg adds the LAN names and broadcast port, InternetOptions.cfg the account frame and four checks); there is no Chat or Friends options tab to force, the friends list being the Internet screen's UserListTabCtrl tab",
+      "removed": "iced10 (with the modal)"
     }
   ]
 }

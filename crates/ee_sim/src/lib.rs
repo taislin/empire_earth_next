@@ -61,6 +61,8 @@ pub mod unit_ids;
 /// The crate ee_units before the restructure.
 #[allow(clippy::disallowed_methods, clippy::disallowed_types)]
 pub mod units;
+/// An owned `UWideString` value: the text a sim record keeps.
+pub mod wide_text;
 /// The world's objects as Rust reads them in place: the records, the layout, the views (the world views' lane).
 pub mod world;
 

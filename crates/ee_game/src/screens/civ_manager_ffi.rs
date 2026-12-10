@@ -35,11 +35,10 @@ pub unsafe fn ee_screens_civm_split(upgrade: u32, category: *mut u32, index: *mu
 
 /// `GetCategoryNameID(category, out)`.
 pub unsafe fn ee_screens_civm_category_name_id(category: u32, out: *mut i32) -> bool {
-    let entry = ee_sim::tech::civ::ee_tech_civ_category(category);
-    if entry.is_null() {
+    let Some(entry) = ee_sim::tech::civ::ee_tech_civ_category(category) else {
         return false;
-    }
-    // SAFETY: a category in place; the caller's out
-    unsafe { *out = (*entry).mNameID as i32 };
+    };
+    // SAFETY: the caller's out
+    unsafe { *out = entry.mNameID };
     true
 }

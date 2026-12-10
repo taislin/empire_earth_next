@@ -8,7 +8,6 @@
 
 use std::collections::BTreeMap;
 use std::mem::offset_of;
-use std::sync::{LazyLock, Mutex};
 
 use crate::arena::Arena;
 use crate::astar::area::EeAStarAreaRecord;
@@ -20,8 +19,8 @@ use crate::astar::cm_io::EeAStarCmLayout;
 use crate::astar::continent::EeAStarContinentRecord;
 use crate::astar::ffi::EeSparseArray;
 use crate::astar::sector_rec::{EeAStarSectorRecord, EeAStarSubSectorRecord};
-use crate::cp::herd::{EeCpHerdObj, EeHerdFields, HERD_FIELDS};
-use crate::cp::town::{EeCpTownObj, EeTownFields, TOWN_FIELDS};
+use crate::cp::herd::{EeCpHerdObj, EeHerdFields};
+use crate::cp::town::{EeCpTownObj, EeTownFields};
 use crate::ids::AreaId;
 
 /// Kind of area stored in [`AreaTable`]: the 8 continent-manager object tables plus CP herds and towns.
@@ -257,8 +256,8 @@ impl Area {
 /// stored in [`World`](crate::world::World).
 ///
 /// Herds use a separate arena so continent-manager `AreaId` slot ordering (H2) is
-/// completely unaffected by herd allocation and deallocation. CP towns are stored in a
-/// thread-local [`TownTable`] because `EeTownFields` contains raw pointers (`!Send`).
+/// completely unaffected by herd allocation and deallocation. CP towns are stored in
+/// [`TownTable`] alongside [`AreaTable`] on [`World`](crate::world::World).
 #[derive(Default)]
 pub struct AreaTable {
     arena: Arena<AreaId, Area>,
@@ -273,18 +272,25 @@ impl std::fmt::Debug for AreaTable {
     }
 }
 
+/// Owned arena of CP towns (`EeCpTownObj`), stored in [`World`](crate::world::World).
 #[derive(Default)]
-struct TownTable {
+pub struct TownTable {
     towns: Arena<AreaId, Box<EeCpTownObj>>,
     town_by_handle: BTreeMap<u64, AreaId>,
 }
 
+impl std::fmt::Debug for TownTable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TownTable").field("towns", &self.towns.len()).finish()
+    }
+}
+
 impl TownTable {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
-    fn alloc_town(&mut self, player: u64) -> (AreaId, u64) {
+    pub fn alloc_town(&mut self, player: u64) -> (AreaId, u64) {
         let town = EeTownFields {
             mPlayer: crate::units::player_objects::HumanPlayerHandle::from_raw(player as usize),
             ..EeTownFields::default()
@@ -296,27 +302,25 @@ impl TownTable {
         (id, handle)
     }
 
-    fn remove_town(&mut self, handle: u64) -> Option<Box<EeCpTownObj>> {
+    pub fn remove_town(&mut self, handle: u64) -> Option<Box<EeCpTownObj>> {
         let id = self.town_by_handle.remove(&handle)?;
         self.towns.remove(id)
     }
 
-    fn contains(&self, handle: u64) -> bool {
+    pub fn contains(&self, handle: u64) -> bool {
         self.town_by_handle.contains_key(&handle)
     }
 
-    fn get(&self, handle: u64) -> Option<&EeCpTownObj> {
+    pub fn get(&self, handle: u64) -> Option<&EeCpTownObj> {
         let id = *self.town_by_handle.get(&handle)?;
         self.towns.get(id).map(Box::as_ref)
     }
 
-    fn get_mut(&mut self, handle: u64) -> Option<&mut EeCpTownObj> {
+    pub fn get_mut(&mut self, handle: u64) -> Option<&mut EeCpTownObj> {
         let id = *self.town_by_handle.get(&handle)?;
         self.towns.get_mut(id).map(Box::as_mut)
     }
 }
-
-static TOWN_STORE: LazyLock<Mutex<TownTable>> = LazyLock::new(|| Mutex::new(TownTable::new()));
 
 impl AreaTable {
     /// Creates an empty area table.
@@ -455,17 +459,15 @@ impl AreaTable {
 const _: fn() = || {
     fn assert_send<T: Send>() {}
     assert_send::<AreaTable>();
+    assert_send::<TownTable>();
     assert_send::<Area>();
     assert_send::<EeAStarAreaObj>();
     assert_send::<EeAStarSubSectorObj>();
 };
 
-/// Process-wide transitional area store used by legacy `astar` callers that do not yet carry `&mut World`.
-static AREA_STORE: LazyLock<Mutex<AreaTable>> = LazyLock::new(|| Mutex::new(AreaTable::new()));
-
-/// Allocates a new area object of table `t`'s kind in the arena; returns its transitional handle.
+/// Allocates a new area object of table `t`'s kind in [`World::areas`](crate::world::World::areas); returns its transitional handle.
 pub fn new_object(t: EeAStarCmTable) -> u64 {
-    AREA_STORE.lock().unwrap_or_else(|e| e.into_inner()).alloc(t).1
+    crate::world::game_hooks::with_world_mut(|w| w.areas_mut().alloc(t).1)
 }
 
 /// Resolves a transitional area handle to its [`AreaId`] (allocation/slot order).
@@ -473,12 +475,12 @@ pub fn area_id_of(handle: u64) -> Option<AreaId> {
     if handle == 0 {
         return None;
     }
-    AREA_STORE.lock().unwrap_or_else(|e| e.into_inner()).id_of(handle)
+    crate::world::game_hooks::with_world(|w| w.areas().id_of(handle))
 }
 
 /// Resolves an [`AreaId`] back to its transitional handle.
 pub fn area_handle(id: AreaId) -> Option<u64> {
-    AREA_STORE.lock().unwrap_or_else(|e| e.into_inner()).handle_of(id)
+    crate::world::game_hooks::with_world(|w| w.areas().handle_of(id))
 }
 
 /// Frees object `h` (0: nothing).
@@ -486,7 +488,7 @@ pub fn free_object(h: u64) {
     if h == 0 {
         return;
     }
-    AREA_STORE.lock().unwrap_or_else(|e| e.into_inner()).free_by_handle(h);
+    crate::world::game_hooks::with_world_mut(|w| w.areas_mut().free_by_handle(h));
 }
 
 /// Frees object `h` of table `t`'s kind (0: nothing).
@@ -498,10 +500,12 @@ fn with_payload<R>(handle: u64, f: impl FnOnce(&mut AreaPayload) -> Option<R>) -
     if handle == 0 {
         return None;
     }
-    let mut store = AREA_STORE.lock().unwrap_or_else(|e| e.into_inner());
-    let id = *store.by_handle.get(&handle)?;
-    let area = store.arena.get_mut(id)?;
-    f(&mut area.payload)
+    crate::world::game_hooks::with_world_mut(|w| {
+        let store = w.areas_mut();
+        let id = *store.by_handle.get(&handle)?;
+        let area = store.arena.get_mut(id)?;
+        f(&mut area.payload)
+    })
 }
 
 /// Runs `f` on the `EeAStarAreaRecord` and `EeSparseArray` of a live CM area, herd, or town handle.
@@ -509,21 +513,22 @@ pub(crate) fn with_area<R>(handle: u64, f: impl FnOnce(&mut EeAStarAreaRecord, &
     if handle == 0 {
         return None;
     }
-    {
-        let mut store = AREA_STORE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(&id) = store.by_handle.get(&handle) {
-            let area = store.arena.get_mut(id)?;
-            let base = area.payload.area_base_mut()?;
-            return Some(f(&mut base.area, &mut base.tiles));
+    crate::world::game_hooks::with_world_mut(|w| {
+        {
+            let store = w.areas_mut();
+            if let Some(&id) = store.by_handle.get(&handle) {
+                let area = store.arena.get_mut(id)?;
+                let base = area.payload.area_base_mut()?;
+                return Some(f(&mut base.area, &mut base.tiles));
+            }
+            if let Some(&id) = store.herd_by_handle.get(&handle) {
+                let obj = store.herds.get_mut(id)?;
+                return Some(f(&mut obj.area.area, &mut obj.area.tiles));
+            }
         }
-        if let Some(&id) = store.herd_by_handle.get(&handle) {
-            let obj = store.herds.get_mut(id)?;
-            return Some(f(&mut obj.area.area, &mut obj.area.tiles));
-        }
-    }
-    let mut towns = TOWN_STORE.lock().unwrap_or_else(|e| e.into_inner());
-    let obj = towns.get_mut(handle)?;
-    Some(f(&mut obj.area.area, &mut obj.area.tiles))
+        let obj = w.towns_mut().get_mut(handle)?;
+        Some(f(&mut obj.area.area, &mut obj.area.tiles))
+    })
 }
 
 fn area_ref_in<'a>(store: &'a AreaTable, towns: &'a TownTable, handle: u64) -> Option<&'a EeAStarAreaObj> {
@@ -544,11 +549,11 @@ pub(crate) fn with_two_areas<R>(
     b: u64,
     f: impl FnOnce(&EeAStarAreaRecord, &EeSparseArray, &EeAStarAreaRecord, &EeSparseArray) -> R,
 ) -> Option<R> {
-    let store = AREA_STORE.lock().unwrap_or_else(|e| e.into_inner());
-    let towns = TOWN_STORE.lock().unwrap_or_else(|e| e.into_inner());
-    let oa = area_ref_in(&store, &towns, a)?;
-    let ob = area_ref_in(&store, &towns, b)?;
-    Some(f(&oa.area, &oa.tiles, &ob.area, &ob.tiles))
+    crate::world::game_hooks::with_world(|w| {
+        let oa = area_ref_in(w.areas(), w.towns(), a)?;
+        let ob = area_ref_in(w.areas(), w.towns(), b)?;
+        Some(f(&oa.area, &oa.tiles, &ob.area, &ob.tiles))
+    })
 }
 
 pub(crate) fn with_continent<R>(handle: u64, f: impl FnOnce(&mut EeAStarContinentRecord) -> R) -> Option<R> {
@@ -610,30 +615,32 @@ pub(crate) fn with_sub<R>(
     })
 }
 
-/// Allocates a new CP herd in `AREA_STORE`; returns its transitional handle.
+/// Allocates a new CP herd in [`World::areas`](crate::world::World::areas); returns its transitional handle.
 pub fn new_herd(area_type: i32) -> u64 {
-    AREA_STORE.lock().unwrap_or_else(|e| e.into_inner()).alloc_herd(area_type).1
+    crate::world::game_hooks::with_world_mut(|w| w.areas_mut().alloc_herd(area_type).1)
 }
 
-/// Removes a CP herd from `AREA_STORE` and frees its area hull and tile set.
+/// Removes a CP herd from [`World::areas`](crate::world::World::areas) and frees its area hull and tile set.
 pub fn delete_herd_storage(h: u64) {
     if h == 0 {
         return;
     }
-    drop(AREA_STORE.lock().unwrap_or_else(|e| e.into_inner()).remove_herd(h));
+    let removed = crate::world::game_hooks::with_world_mut(|w| w.areas_mut().remove_herd(h));
+    drop(removed);
 }
 
-/// Allocates a new CP town in `TOWN_STORE`; returns its transitional handle.
+/// Allocates a new CP town in [`World::towns`](crate::world::World::towns); returns its transitional handle.
 pub fn new_town_storage(player: u64) -> u64 {
-    TOWN_STORE.lock().unwrap_or_else(|e| e.into_inner()).alloc_town(player).1
+    crate::world::game_hooks::with_world_mut(|w| w.towns_mut().alloc_town(player).1)
 }
 
-/// Removes a CP town from `TOWN_STORE` and frees its area hull and tile set.
+/// Removes a CP town from [`World::towns`](crate::world::World::towns) and frees its area hull and tile set.
 pub fn delete_town_storage(h: u64) {
     if h == 0 {
         return;
     }
-    drop(TOWN_STORE.lock().unwrap_or_else(|e| e.into_inner()).remove_town(h));
+    let removed = crate::world::game_hooks::with_world_mut(|w| w.towns_mut().remove_town(h));
+    drop(removed);
 }
 
 /// Resolves a transitional area handle's [`AreaKind`] across CM areas, herds, and towns.
@@ -641,77 +648,97 @@ pub fn area_kind_of(handle: u64) -> Option<AreaKind> {
     if handle == 0 {
         return None;
     }
-    if let Some(kind) = AREA_STORE.lock().unwrap_or_else(|e| e.into_inner()).area_kind_of(handle) {
-        return Some(kind);
-    }
-    TOWN_STORE.lock().unwrap_or_else(|e| e.into_inner()).contains(handle).then_some(AreaKind::Town)
+    crate::world::game_hooks::with_world(|w| {
+        w.areas().area_kind_of(handle).or_else(|| w.towns().contains(handle).then_some(AreaKind::Town))
+    })
 }
 
-/// Resolves a herd handle's `EeHerdFields` pointer via `AREA_STORE` (falling back to `HERD_FIELDS` for test fakes).
+/// Resolves a herd handle's `EeHerdFields` pointer via [`World::areas`](crate::world::World::areas) (null for 0 or a
+/// handle the world does not hold).
 pub fn herd_fields_ptr(handle: u64) -> *mut EeHerdFields {
     if handle == 0 {
         return std::ptr::null_mut();
     }
-    if let Some(ptr) = AREA_STORE.lock().unwrap_or_else(|e| e.into_inner()).herd_fields_ptr(handle) {
-        return ptr;
-    }
-    std::ptr::with_exposed_provenance_mut(handle as usize + HERD_FIELDS)
+    crate::world::game_hooks::with_world(|w| w.areas().herd_fields_ptr(handle)).unwrap_or(std::ptr::null_mut())
 }
 
-/// Resolves a town handle's `EeTownFields` pointer via `TOWN_STORE` (falling back to `TOWN_FIELDS` for test fakes).
+/// Resolves a town handle's `EeTownFields` pointer via [`World::towns`](crate::world::World::towns) (null for 0 or a
+/// handle the world does not hold).
 pub fn town_fields_ptr(handle: u64) -> *mut EeTownFields {
     if handle == 0 {
         return std::ptr::null_mut();
     }
-    if let Some(ptr) = TOWN_STORE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(handle)
-        .map(|o| core::ptr::from_ref(&o.town).cast_mut())
+    if let Some(ptr) =
+        crate::world::game_hooks::with_world(|w| w.towns().get(handle).map(|o| core::ptr::from_ref(&o.town).cast_mut()))
     {
         return ptr;
     }
-    std::ptr::with_exposed_provenance_mut(handle as usize + TOWN_FIELDS)
+    std::ptr::null_mut()
 }
 
-/// Runs `f` on the `EeHerdFields` of a live herd handle owned by `AREA_STORE`.
+/// Runs `f` on the `EeHerdFields` of a live herd handle owned by [`World::areas`](crate::world::World::areas).
 pub(crate) fn with_herd_fields<R>(handle: u64, f: impl FnOnce(&EeHerdFields) -> R) -> Option<R> {
     if handle == 0 {
         return None;
     }
-    let store = AREA_STORE.lock().unwrap_or_else(|e| e.into_inner());
-    let id = *store.herd_by_handle.get(&handle)?;
-    let obj = store.herds.get(id)?;
-    Some(f(&obj.herd))
+    crate::world::game_hooks::with_world(|w| {
+        let store = w.areas();
+        let id = *store.herd_by_handle.get(&handle)?;
+        let obj = store.herds.get(id)?;
+        Some(f(&obj.herd))
+    })
 }
 
-/// Runs `f` on the `EeTownFields` of a live town handle owned by `TOWN_STORE`.
+/// Runs `f` mutably on the `EeHerdFields` of a live herd handle owned by [`World::areas`](crate::world::World::areas).
+#[cfg(not(test))]
+pub(crate) fn with_herd_fields_mut<R>(handle: u64, f: impl FnOnce(&mut EeHerdFields) -> R) -> Option<R> {
+    if handle == 0 {
+        return None;
+    }
+    crate::world::game_hooks::with_world_mut(|w| {
+        let store = w.areas_mut();
+        let id = *store.herd_by_handle.get(&handle)?;
+        let obj = store.herds.get_mut(id)?;
+        Some(f(&mut obj.herd))
+    })
+}
+
+/// Runs `f` on the `EeTownFields` of a live town handle owned by [`World::towns`](crate::world::World::towns).
 #[cfg(not(test))]
 pub(crate) fn with_town_fields<R>(handle: u64, f: impl FnOnce(&EeTownFields) -> R) -> Option<R> {
     if handle == 0 {
         return None;
     }
-    TOWN_STORE.lock().unwrap_or_else(|e| e.into_inner()).get(handle).map(|obj| f(&obj.town))
+    crate::world::game_hooks::with_world(|w| w.towns().get(handle).map(|obj| f(&obj.town)))
 }
 
-/// Resolves an area handle's `mTiles` sparse-array pointer via `AREA_STORE` / `TOWN_STORE`.
+/// Reads a copy of the `EeTownFields` of a live town handle owned by [`World::towns`](crate::world::World::towns).
+#[cfg(not(test))]
+pub(crate) fn town_fields_get(handle: u64) -> Option<EeTownFields> {
+    with_town_fields(handle, |f| *f)
+}
+
+/// Runs `f` mutably on the `EeTownFields` of a live town handle owned by [`World::towns`](crate::world::World::towns).
+#[cfg(not(test))]
+pub(crate) fn with_town_fields_mut<R>(handle: u64, f: impl FnOnce(&mut EeTownFields) -> R) -> Option<R> {
+    if handle == 0 {
+        return None;
+    }
+    crate::world::game_hooks::with_world_mut(|w| w.towns_mut().get_mut(handle).map(|obj| f(&mut obj.town)))
+}
+
+/// Resolves an area handle's `mTiles` sparse-array pointer via [`World::areas`](crate::world::World::areas) /
+/// [`World::towns`](crate::world::World::towns) (null for 0 or a handle the world does not hold).
 pub fn area_tiles_ptr(handle: u64) -> *mut EeSparseArray {
     if handle == 0 {
         return std::ptr::null_mut();
     }
-    if let Some(ptr) = AREA_STORE.lock().unwrap_or_else(|e| e.into_inner()).area_tiles_ptr(handle) {
-        return ptr;
-    }
-    if let Some(ptr) = TOWN_STORE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_mut(handle)
-        .map(|obj| std::ptr::from_mut(&mut obj.area.tiles))
-    {
-        return ptr;
-    }
-    // Fallback for test-constructed stack `EeAStarAreaObj`s not registered in `AREA_STORE`.
-    std::ptr::with_exposed_provenance_mut(handle as usize + std::mem::offset_of!(EeAStarAreaObj, tiles))
+    crate::world::game_hooks::with_world_mut(|w| {
+        w.areas_mut()
+            .area_tiles_ptr(handle)
+            .or_else(|| w.towns_mut().get_mut(handle).map(|obj| std::ptr::from_mut(&mut obj.area.tiles)))
+    })
+    .unwrap_or(std::ptr::null_mut())
 }
 
 #[cfg(test)]
@@ -782,26 +809,26 @@ mod tests {
 
     #[test]
     fn area_table_tracks_herds_and_towns_without_affecting_cm_slot_order() {
-        let mut table = AreaTable::new();
-        let (cm0, h_cm0) = table.alloc(EeAStarCmTable::PathAreas);
-        let (_, h_herd) = table.alloc_herd(9);
-        let h_town = new_town_storage(0x1234);
-        let (cm1, _) = table.alloc(EeAStarCmTable::PathAreas);
+        let mut world = crate::world::World::new();
+        let (cm0, h_cm0) = world.areas_mut().alloc(EeAStarCmTable::PathAreas);
+        let (_, h_herd) = world.areas_mut().alloc_herd(9);
+        let (_, h_town) = world.towns_mut().alloc_town(0x1234);
+        let (cm1, _) = world.areas_mut().alloc(EeAStarCmTable::PathAreas);
 
         assert_eq!(cm0.index() + 1, cm1.index());
-        assert_eq!(table.area_kind_of(h_cm0), Some(AreaKind::Cm(EeAStarCmTable::PathAreas)));
-        assert_eq!(table.area_kind_of(h_herd), Some(AreaKind::Herd));
-        assert_eq!(area_kind_of(h_town), Some(AreaKind::Town));
-        assert!(table.herd_fields_ptr(h_herd).is_some());
-        assert!(!town_fields_ptr(h_town).is_null());
-        assert!(table.area_tiles_ptr(h_herd).is_some_and(|p| !p.is_null()));
-        assert!(!area_tiles_ptr(h_town).is_null());
+        assert_eq!(world.areas().area_kind_of(h_cm0), Some(AreaKind::Cm(EeAStarCmTable::PathAreas)));
+        assert_eq!(world.areas().area_kind_of(h_herd), Some(AreaKind::Herd));
+        assert!(world.towns().contains(h_town));
+        assert!(world.areas().herd_fields_ptr(h_herd).is_some());
+        assert!(world.towns().get(h_town).is_some());
+        assert!(world.areas_mut().area_tiles_ptr(h_herd).is_some_and(|p| !p.is_null()));
 
-        let herd = table.remove_herd(h_herd).expect("herd removed");
-        assert_eq!(table.area_kind_of(h_herd), None);
+        let herd = world.areas_mut().remove_herd(h_herd).expect("herd removed");
+        assert_eq!(world.areas().area_kind_of(h_herd), None);
         drop(herd);
 
-        delete_town_storage(h_town);
-        assert_eq!(area_kind_of(h_town), None);
+        let town = world.towns_mut().remove_town(h_town).expect("town removed");
+        assert!(!world.towns().contains(h_town));
+        drop(town);
     }
 }

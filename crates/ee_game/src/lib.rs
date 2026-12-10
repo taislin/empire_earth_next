@@ -241,7 +241,7 @@ pub fn ee_rust_init(log: fn(line: &str)) {
     sim_host::register();
     // the combat goals' bodies behind ee_units' goal dispatch (attack unit, attack ground: ee_combat goal_dispatch.rs)
     #[cfg(not(test))]
-    ee_sim::units::rust_goal::register_other_goal_kinds(ee_sim::combat::goal_dispatch::rust_goal);
+    // the combat goals' bodies are registered directly in ee_sim::units::rust_goal::run_goal
     // the game messages' unit orders through the units lane's bodies (ee_netmsg bodies.rs)
     #[cfg(not(test))]
     ee_sim::netmsg::bodies::register_unit_orders(unit_order);

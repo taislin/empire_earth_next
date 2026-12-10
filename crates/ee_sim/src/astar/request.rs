@@ -10,10 +10,9 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::ffi::c_void;
-use std::sync::{LazyLock, Mutex};
 
 use crate::astar::pm::{EePathIo, EePathRequestRecord, RequestRecord};
+use crate::ids::PathRequestId;
 
 /// `EECPASGFlags`' layout (ee/EECPASGFlags.h): the player and the 17 walker flags.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -30,18 +29,20 @@ pub struct PathRequest {
     pub path: Vec<[i32; 2]>,
 }
 
-static REQUESTS: LazyLock<Mutex<BTreeMap<u64, Box<PathRequest>>>> = LazyLock::new(|| Mutex::new(BTreeMap::new()));
+/// A request's integer handle (the path manager's IO and the group and herd records carry requests as integers): its
+/// [`PathRequestId`] packed by `to_raw`; 0 is none.
+fn handle_of(id: PathRequestId) -> u64 {
+    id.to_raw()
+}
 
-fn insert_request(req: PathRequest) -> u64 {
-    let mut b = Box::new(req);
-    let handle = core::ptr::from_mut(&mut *b) as usize as u64;
-    REQUESTS.lock().unwrap_or_else(|e| e.into_inner()).insert(handle, b);
-    handle
+/// The request id of an integer handle, checked: `None` for 0 or a handle that never named a request.
+fn id_of(h: u64) -> Option<PathRequestId> {
+    PathRequestId::from_raw(h)
 }
 
 pub(crate) fn with_request<R>(h: u64, f: impl FnOnce(&mut PathRequest) -> R) -> Option<R> {
-    let mut map = REQUESTS.lock().unwrap_or_else(|e| e.into_inner());
-    map.get_mut(&h).map(|b| f(b))
+    let id = id_of(h)?;
+    crate::world::game_hooks::with_world_mut(|w| w.path_requests.get_mut(id).map(f))
 }
 
 pub(crate) fn add_ref(h: u64) {
@@ -49,16 +50,16 @@ pub(crate) fn add_ref(h: u64) {
 }
 
 pub(crate) fn release(h: u64) {
-    let mut map = REQUESTS.lock().unwrap_or_else(|e| e.into_inner());
-    let drop_it = if let Some(q) = map.get_mut(&h) {
-        q.refs = q.refs.wrapping_sub(1);
-        q.refs == 0
-    } else {
-        false
-    };
-    if drop_it {
-        map.remove(&h);
-    }
+    let Some(id) = id_of(h) else { return };
+    crate::world::game_hooks::with_world_mut(|w| {
+        let drop_it = w.path_requests.get_mut(id).is_some_and(|q| {
+            q.refs = q.refs.wrapping_sub(1);
+            q.refs == 0
+        });
+        if drop_it {
+            w.path_requests.remove(id);
+        }
+    });
 }
 
 pub(crate) fn record_of(h: u64) -> RequestRecord {
@@ -69,12 +70,14 @@ pub(crate) fn record_of(h: u64) -> RequestRecord {
 /// constructor's) -> its handle (one reference, the caller's).
 pub fn new(id: i32, player: i32, from: [i32; 2], to: [i32; 2], flags: &[bool; 17]) -> u64 {
     let r = EePathRequestRecord { from, to, player, id, length: 0, done: false, flags_player: 0, flags: *flags };
-    insert_request(PathRequest { refs: 1, r, path: Vec::new() })
+    let req = PathRequest { refs: 1, r, path: Vec::new() };
+    handle_of(crate::world::game_hooks::with_world_mut(|w| w.path_requests.insert(req)))
 }
 
 /// A loaded request from its saved record (every field) -> its handle (one reference, the caller's).
 pub fn from_record(rr: &RequestRecord) -> u64 {
-    insert_request(PathRequest { refs: 1, r: rr.r, path: rr.path.clone() })
+    let req = PathRequest { refs: 1, r: rr.r, path: rr.path.clone() };
+    handle_of(crate::world::game_hooks::with_world_mut(|w| w.path_requests.insert(req)))
 }
 
 /// The request's saved record (`EERequestRecordOf`).
@@ -188,16 +191,11 @@ fn after_load_last() {
 #[cfg(test)]
 fn after_load_last() {}
 
-// ---- the C++ callers' accessors (the opaque `EEAutoPathRequest*`)
+// ---- the request's readers
 
-/// `Dereference()`.
-pub fn ee_path_request_dereference(h: *mut c_void) {
-    release(h as u64);
-}
-
-/// `mIsDone`.
-pub fn ee_path_request_done(h: *const c_void) -> bool {
-    with_request(h as u64, |q| q.r.done).unwrap_or(false)
+/// `mIsDone` (false for a request that is gone).
+pub fn is_done(h: u64) -> bool {
+    with_request(h, |q| q.r.done).unwrap_or(false)
 }
 
 /// The request's finished path tiles (`mPath`).
@@ -301,7 +299,7 @@ mod tests {
         let h = new(1, 1, [0, 0], [9, 9], &[true; 17]);
         add_ref(h);
         set_path(h, &[(1, 1), (5, 6), (9, 9)], 42);
-        assert!(ee_path_request_done(core::ptr::with_exposed_provenance(h as usize)));
+        assert!(is_done(h));
         assert_eq!(path_tiles(h), vec![[1, 1], [5, 6], [9, 9]]);
         assert_eq!(record_of(h).r.length, 42);
         release(h);

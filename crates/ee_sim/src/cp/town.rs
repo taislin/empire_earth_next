@@ -39,6 +39,53 @@ pub struct EeTownFields {
     pub mPatrolGroup: Option<crate::ids::PatrolGroupId>,
 }
 
+impl EeTownFields {
+    /// Writes the members a body changed on its copy (`after`, copied as `before`) over the World's record: a member
+    /// written by nested code meanwhile (the patrol group's holders write `mPatrolGroup` in place), which the body
+    /// left alone, is kept (cp/town_game.rs `with_town`).
+    pub(crate) fn merge_changed(&mut self, before: &Self, after: Self) {
+        let EeTownFields {
+            mContinent,
+            mTownID,
+            mValue,
+            mNumWalls,
+            mL80,
+            mNumWonders,
+            mNumDocks,
+            mNumAirports,
+            mNumUnits,
+            mReach,
+            mNearWater,
+            mNearMapEdge,
+            mPlayer,
+            mPatrolGroup,
+        } = after;
+        macro_rules! changed {
+            ($($m:ident),*) => {$(
+                if $m != before.$m {
+                    self.$m = $m;
+                }
+            )*};
+        }
+        changed!(
+            mContinent,
+            mTownID,
+            mValue,
+            mNumWalls,
+            mL80,
+            mNumWonders,
+            mNumDocks,
+            mNumAirports,
+            mNumUnits,
+            mReach,
+            mNearWater,
+            mNearMapEdge,
+            mPlayer,
+            mPatrolGroup
+        );
+    }
+}
+
 impl Default for EeTownFields {
     /// zero counters and flags, null pointers (the C++ value initialization)
     fn default() -> Self {
@@ -69,9 +116,6 @@ pub struct EeCpTownObj {
     pub area: crate::astar::objects::EeAStarAreaObj,
     pub town: EeTownFields,
 }
-
-/// Where a town's record is in its object (the layout's `town_fields`; the area is at 0).
-pub const TOWN_FIELDS: usize = std::mem::offset_of!(EeCpTownObj, town);
 
 /// A building as the town reads it (`EEUnit` and its class; one host call).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

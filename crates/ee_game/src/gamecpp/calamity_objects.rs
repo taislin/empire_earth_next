@@ -496,6 +496,16 @@ pub fn ee_gamecpp_calamity_class_of(m: *mut c_void, class_enum: u32) -> *mut c_v
     }
 }
 
+/// Validated snapshot of a live `EECalamityClass`'s fields (`None` if not registered on `EECalamityManager`).
+pub fn calamity_class_fields(kl: u64) -> Option<EeCalamityClassFields> {
+    let m = calamity_manager();
+    if m == 0 || kl == 0 {
+        return None;
+    }
+    let target = kl as P;
+    (0..classes(m) as usize).any(|i| class_at(m, i) == target).then(|| *klass(target))
+}
+
 /// The class of the enum if its base is `kind` (the original's GetCalamityClass<T> dynamic_cast).
 fn class_of_kind(m: P, class_enum: u32, kind: u32) -> P {
     let kl = ee_gamecpp_calamity_class_of(m as *mut c_void, class_enum) as P;
@@ -835,7 +845,7 @@ pub fn calamity_update_all(m: P, elapsed: f32) {
 /// `EECreateCalamityUnit`: a unit of the class at the transformation for the player (-1: the calamity's); NULL if
 /// the class does not exist.
 /// (was the C++ function's body, called back through EEGameOps.cpp's `CalCreateUnit`)
-pub(crate) fn create_unit(c: P, unit_class_index: i32, t: P, player: i32) -> P {
+pub(crate) fn create_unit(c: P, unit_class_index: i32, t: [[f32; 4]; 4], player: i32) -> P {
     let mut number = cal(c).mPlayerNumber as i32;
     if player != -1 {
         number = player;
@@ -844,7 +854,7 @@ pub(crate) fn create_unit(c: P, unit_class_index: i32, t: P, player: i32) -> P {
     if class == 0 {
         return 0;
     }
-    crate::gamecpp::gameops_direct::uc_create_unit_at(class, &[t as i64, number as i64], &[]) as usize
+    ee_sim::units::uck_dispatch::game::create_unit_at(class as u64, 0, Some(t), number as i64, 0) as usize
 }
 
 // ---- EECalamityClass

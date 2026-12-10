@@ -109,8 +109,10 @@ pub(crate) fn cpp_op(ctx: &EeCpPlaceCtx, op: i32, a: u64, b_: u64, io: &mut EeCp
         let r = refs(player);
         crate::units::player_econ::ee_units_player_virtual(&r, op, p(object), a, b, true)
     };
-    let tree =
-        || crate::units::player::with_player(me, |pl| pl.objects.mTechnologies.cast::<c_void>()).unwrap_or(null_mut());
+    let tree = || {
+        crate::units::player::with_player(me, |pl| crate::tech::tree_objects::tree_raw(pl.objects.mTechnologies))
+            .unwrap_or(0)
+    };
     Some(match op {
         EE_CP_PLAYER_TEAM_WONDERS => b((crate::host::game().ee_gamecpp_wonder_enough)(v[0] as usize)),
         EE_CP_PLAYER_NODE_OBSOLETE => {
@@ -295,8 +297,10 @@ pub(crate) fn cpp_op(ctx: &EeCpPlaceCtx, op: i32, a: u64, b_: u64, io: &mut EeCp
                         let t = WorldRead::begin();
                         ClassView::of(&t, class_h)?.technology()
                     };
-                    let tree = crate::units::player::with_player(owner, |pl| pl.objects.mTechnologies.cast::<c_void>())
-                        .unwrap_or(null_mut());
+                    let tree = crate::units::player::with_player(owner, |pl| {
+                        crate::tech::tree_objects::tree_raw(pl.objects.mTechnologies)
+                    })
+                    .unwrap_or(0);
                     let node = crate::tech::tree_objects::tree_get(tree as usize, technology as i32);
                     b(node.is_some_and(crate::tech::tree_objects::is_obsolete))
                 }
@@ -338,13 +342,11 @@ pub(crate) fn cpp_op(ctx: &EeCpPlaceCtx, op: i32, a: u64, b_: u64, io: &mut EeCp
             b(a == me || PlayerView::of(&t, me).is_some_and(|m| m.enemy(id as usize) == 0))
         }
         EE_CP_PLAYER_ADD_STRANDED => {
-            crate::units::player_lists::with_lists_mut(me, |lists| {
-                crate::units::player_lists::ee_units_lists_add(
-                    lists,
-                    crate::units::player_lists::EE_UNITS_LISTS_STRANDED,
-                    a,
-                );
-            });
+            crate::units::player_lists::player_op(
+                me,
+                crate::units::player_lists::EE_UNITS_LISTS_STRANDED,
+                crate::units::player_lists::ListOp::Add(a),
+            );
             0
         }
         EE_CP_PLAYER_QUEUE_LOCATION => {
@@ -547,9 +549,7 @@ pub(crate) fn cpp_op(ctx: &EeCpPlaceCtx, op: i32, a: u64, b_: u64, io: &mut EeCp
         }
         EE_CP_CENTER_WORLD_COMPLEX => crate::world::game_hooks::world_complex(v[0] as u32) as i64,
         EE_CP_CENTER_EFFECT_DIRTY => {
-            crate::tech::area_effect::with_effect_mut(b_, |f, _| {
-                crate::tech::area_effect::ee_area_effect_mark_dirty(f);
-            });
+            (crate::host::game().ee_screens_ae_mark_dirty)(b_ as usize);
             0
         }
         EE_CP_CENTER_UPGRADE => crate::units::player_upgrades::at(me, v0 as usize) as usize as i64,
@@ -557,11 +557,10 @@ pub(crate) fn cpp_op(ctx: &EeCpPlaceCtx, op: i32, a: u64, b_: u64, io: &mut EeCp
         EE_CP_PLAYER_EPOCH_RESEARCH | EE_CP_PLAYER_EPOCH_MEDIA => {
             use crate::tech::nodes::EeTechEpochOp;
             use crate::tech::tree_objects as to;
-            let tree = crate::units::player::with_player(me, |pl| pl.objects.mTechnologies)
-                .unwrap_or(crate::units::player_objects::TechTreeHandle::NONE);
-            let node = to::tree_get(tree.raw(), v0);
+            let tree = crate::units::player::with_player(me, |pl| to::tree_raw(pl.objects.mTechnologies)).unwrap_or(0);
+            let node = to::tree_get(tree, v0);
             if op == EE_CP_PLAYER_EPOCH_MEDIA {
-                let player = (crate::host::game().ee_gamecpp_tech_tree_player)(tree.cast()) as usize;
+                let player = (crate::host::game().ee_gamecpp_tech_tree_player)(tree) as usize;
                 to::walk_epoch(node.expect("the epoch's node"), EeTechEpochOp::MediaOfKind, 7, v1 != 0, player);
             } else if let Some(node) = node.filter(|&n| to::is_epoch(n)) {
                 to::walk_epoch(node, EeTechEpochOp::ResearchKind, 7, true, 0);

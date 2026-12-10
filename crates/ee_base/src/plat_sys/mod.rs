@@ -23,7 +23,6 @@ pub mod udp;
 pub(crate) mod last_error;
 #[cfg(unix)]
 mod native_path;
-#[cfg(any(unix, test))]
 mod text_mode;
 #[cfg(any(unix, test))]
 mod wildcard;

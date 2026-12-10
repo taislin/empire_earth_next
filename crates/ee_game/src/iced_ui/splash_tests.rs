@@ -52,6 +52,11 @@ impl SplashUiHost for FakeSplashHost {
             _ => (0, 100),
         }
     }
+
+    fn bar_color(&mut self, control: u32) -> [u8; 3] {
+        // the players' colours by row (blue, red, green, ...)
+        [[0, 0, 255], [255, 0, 0], [0, 255, 0], [255, 255, 0]][(control - CTL_PLAYER_BAR_BASE) as usize % 4]
+    }
 }
 
 fn single_player_snapshot() -> Snapshot {
@@ -73,9 +78,9 @@ fn multiplayer_snapshot() -> Snapshot {
         load_max: 100,
         load_label: "Synchronizing Players...".into(),
         players: vec![
-            PlayerProgress { name: "Caesar".into(), current: 100, max: 100 },
-            PlayerProgress { name: "Napoleon".into(), current: 65, max: 100 },
-            PlayerProgress { name: "Alexander".into(), current: 40, max: 100 },
+            PlayerProgress { name: "Caesar".into(), color: [0, 0, 255], current: 100, max: 100 },
+            PlayerProgress { name: "Napoleon".into(), color: [255, 0, 0], current: 65, max: 100 },
+            PlayerProgress { name: "Alexander".into(), color: [0, 255, 0], current: 40, max: 100 },
         ],
     }
 }
@@ -115,6 +120,7 @@ fn snapshot_read_reads_single_and_multiplayer_rows() {
     assert_eq!(snap.players[0].fraction(), 0.9);
     assert_eq!(snap.players[1].name, "Bob");
     assert_eq!(snap.players[1].fraction(), 0.3);
+    assert_eq!((snap.players[0].color, snap.players[1].color), ([0, 0, 255], [255, 0, 0]));
 }
 
 #[test]
@@ -235,4 +241,13 @@ fn layout_renders_cleanly_at_800x600_and_1920x1080() {
             let _snap_img = ui.snapshot(&Theme::Dark).expect("splash snapshot");
         }
     }
+}
+
+#[test]
+fn fixture_line_names_the_bars_and_the_rows() {
+    assert_eq!(fixture_line(&single_player_snapshot()).split(" rows ").nth(1), Some("-\n"));
+    let line = fixture_line(&multiplayer_snapshot());
+    assert!(line.starts_with("splash load "), "{line}");
+    assert!(line.contains(&format!(" players {} ", multiplayer_snapshot().players.len())), "{line}");
+    assert!(!line.trim_end().split(" rows ").nth(1).unwrap().contains(' '), "{line}");
 }

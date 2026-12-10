@@ -1431,23 +1431,6 @@ pub unsafe fn ee_ge_mod_new(host: EeGeModHostFn, owner: *mut c_void, manager: *m
     EeGeModel::create(host, owner as usize, manager as usize)
 }
 
-/// `GEModel(polygons, vertices, materials, tag points, frames, sub-models, name, flags, manager)`.
-///
-/// # Safety
-/// As `ee_ge_mod_new`; `name` a `UString`.
-pub unsafe fn ee_ge_mod_new_with_counts(
-    host: EeGeModHostFn,
-    owner: *mut c_void,
-    counts: *const u32,
-    name: *const c_void,
-    flags: u32,
-    manager: *mut c_void,
-) -> *mut EeGeModel {
-    let c = std::slice::from_raw_parts(counts, 6);
-    let counts = [c[0], c[1], c[2], c[3], c[4], c[5]];
-    EeGeModel::create_with_counts(host, owner as usize, counts, name as usize, flags, manager as usize)
-}
-
 /// `StoreLoaded(model, shared frames)`.
 ///
 /// # Safety

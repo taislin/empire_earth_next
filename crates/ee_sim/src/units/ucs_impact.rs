@@ -240,7 +240,7 @@ pub fn missile_ground<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64) -> b
         s.point(EE_UNITS_UCS_PLACE_ON_GROUND, 0, 0, 0, &mut position);
         let mut t = GeTransformation::IDENTITY;
         let unit = s.unit;
-        s.ab(EE_UNITS_UC_LOCATION_MATRIX, unit, addr(&mut t.m) as i64);
+        s.location_matrix(EE_UNITS_UC_LOCATION_MATRIX, unit, &mut t.m);
         t.m[2][3] += out.offset;
         s.a(EE_UNITS_UC_UPDATE_UNIT_TILE, addr(&mut t.m));
     }
@@ -286,6 +286,9 @@ pub(crate) mod game {
             }
             // SAFETY: the test runs inside the C++ member that handed over its live class and unit
             uc_host(op, [class, unit, a], [b, c], f)
+        }
+        fn uc_typed(&mut self, op: UcTypedOp<'_>) -> i64 {
+            crate::units::uc_scratch_view::run_typed(op)
         }
     }
 

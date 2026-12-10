@@ -20,8 +20,6 @@
 //! The world is read through the views; the host (sweep_game.rs, game core round 26: was EEPhysicsSweep.cpp's
 //! `ee_units_sweep_host`) makes the units, produces them, gives the goals and answers the class's virtual tests.
 
-use std::sync::Mutex;
-
 use crate::world::{ClassView, PlayerView, UnitView, WorldRead, WorldView};
 
 // The sweeps' host operations (`ee_units_sweep_host(op, a, b, c, d, point)`: each one C++ call; the point is the
@@ -107,9 +105,6 @@ fn ee_units_sweep_host(_op: i32, _a: u64, _b: u64, _c: i64, _d: i64, _f: &mut [f
     0
 }
 
-/// The floats the next host call reads, and the last call wrote (a goal's point, a position).
-static POINT: Mutex<[f32; 4]> = Mutex::new([0.0; 4]);
-
 impl SweepHost for Game {
     fn op(&mut self, op: i32, a: u64, b: u64, c: i64, d: i64) -> i64 {
         let mut p = point();
@@ -121,12 +116,12 @@ impl SweepHost for Game {
 
 /// Sets the point the next host call reads.
 pub fn set_point(p: [f32; 4]) {
-    *POINT.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = p;
+    crate::world::game_hooks::with_world_mut(|w| w.sweep_point = p);
 }
 
 /// The point the last host call left.
 pub fn point() -> [f32; 4] {
-    *POINT.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    crate::world::game_hooks::with_world(|w| w.sweep_point)
 }
 
 /// A unit's `GetPosition` (the point's first three floats).
@@ -158,9 +153,6 @@ const CARRIER: usize = 3;
 const SPACE_CARRIER: usize = 4;
 const PRODUCER_TYPES: [i64; 5] = [TYPE_AIRPORT, TYPE_DOCK, TYPE_NAVY_YARD, TYPE_CARRIER, TYPE_SPACE_CARRIER];
 const TRAFFIC: [Option<usize>; 5] = [None, Some(AIRPORT), Some(CARRIER), Some(2), Some(SPACE_CARRIER)];
-
-/// Each player's producers' unit ids (0: none yet).
-static PRODUCERS: Mutex<Vec<[u32; 5]>> = Mutex::new(Vec::new());
 
 /// The tiles of the rings around (cx, cy) in the sweep's order: each ring's row y - r, then its sides, then row y + r.
 pub fn ring_tiles(cx: i64, cy: i64, rings: i64) -> Vec<(i64, i64)> {
@@ -364,7 +356,10 @@ pub fn sweep(h: &mut dyn SweepHost, call: i64) -> (i64, i64) {
     let t = crate::units::rec::read_token();
     let Some(world) = WorldView::global(&t) else { return (0, 0) };
     let n = world.num_players() as usize;
-    let mut producers = PRODUCERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // the producers out of the World for the sweep (its host calls make and order units through the World): no
+    // nested access can miss them, as `World::sweep_producers` has no reader or writer but this function, and the
+    // sweep (EESim's, every five game minutes) never runs inside itself
+    let mut producers = crate::world::game_hooks::with_world_mut(|w| std::mem::take(&mut w.sweep_producers));
     if producers.len() < n {
         producers.resize(n, [0; 5]);
     }
@@ -438,6 +433,7 @@ pub fn sweep(h: &mut dyn SweepHost, call: i64) -> (i64, i64) {
             order(h, new, target, attack);
         }
     }
+    crate::world::game_hooks::with_world_mut(|w| w.sweep_producers = producers);
     (made, failed)
 }
 

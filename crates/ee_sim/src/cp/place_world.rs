@@ -274,9 +274,7 @@ mod game {
                         cpp(ctx, EE_CP_CENTER_EFFECT_AT, a, 0, &mut q)
                     })
                     .find(|&e| {
-                        crate::tech::area_effect::with_effect_mut(e as u64, |f, _| {
-                            f.mKind as i64 == AREA_EFFECT_MORALE_FROM_BUILDINGS
-                        })
+                        (crate::host::game().ee_screens_ae_kind)(e as usize) as i64 == AREA_EFFECT_MORALE_FROM_BUILDINGS
                     })
                     .unwrap_or(0)
             }
@@ -312,7 +310,7 @@ mod game {
                 cpp(ctx, EE_CP_CENTER_EFFECT_DIRTY, 0, e, &mut pg::place_io());
                 cpp(ctx, EE_CP_CENTER_EFFECT_RECOUNT, 0, e, &mut pg::place_io());
                 io.v[0] = cpp(ctx, EE_CP_CENTER_EFFECT_LEVEL, 0, e, &mut pg::place_io());
-                io.v[1] = crate::tech::area_effect::with_effect_mut(e, |_, max_level| max_level as i64);
+                io.v[1] = (crate::host::game().ee_screens_ae_max_level)(e as usize) as i64;
                 let mut q = pg::place_io();
                 cpp(ctx, EE_CP_CENTER_EFFECT_RADIUS, 0, e, &mut q);
                 io.f[0] = q.f[0];

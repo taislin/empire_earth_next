@@ -6,10 +6,9 @@
 
 use crate::units::player_save::{
     EeUnitsPlayerSaveIo, EE_UNITS_PLAYER_SAVE_READ_BOOL, EE_UNITS_PLAYER_SAVE_READ_FLOAT,
-    EE_UNITS_PLAYER_SAVE_READ_LEVELS, EE_UNITS_PLAYER_SAVE_READ_LONG, EE_UNITS_PLAYER_SAVE_READ_ULONG,
-    EE_UNITS_PLAYER_SAVE_READ_USHORT, EE_UNITS_PLAYER_SAVE_WRITE_BOOL, EE_UNITS_PLAYER_SAVE_WRITE_FLOAT,
-    EE_UNITS_PLAYER_SAVE_WRITE_LEVELS, EE_UNITS_PLAYER_SAVE_WRITE_LONG, EE_UNITS_PLAYER_SAVE_WRITE_ULONG,
-    EE_UNITS_PLAYER_SAVE_WRITE_USHORT,
+    EE_UNITS_PLAYER_SAVE_READ_LONG, EE_UNITS_PLAYER_SAVE_READ_ULONG, EE_UNITS_PLAYER_SAVE_READ_USHORT,
+    EE_UNITS_PLAYER_SAVE_WRITE_BOOL, EE_UNITS_PLAYER_SAVE_WRITE_FLOAT, EE_UNITS_PLAYER_SAVE_WRITE_LONG,
+    EE_UNITS_PLAYER_SAVE_WRITE_ULONG, EE_UNITS_PLAYER_SAVE_WRITE_USHORT,
 };
 
 /// An `FSFile`'s primitive reads and writes (`Read(uint32_t&)` .. `Write(const char*, n, written)`).
@@ -20,17 +19,38 @@ pub trait FilePrims {
     /// `Read(bool&)`: the byte (any non-zero byte is true)
     fn read_bool(&mut self, v: &mut u8) -> i32;
     fn read_u16(&mut self, v: &mut u16) -> i32;
-    fn read_bytes(&mut self, data: *mut u8, len: u32, read: &mut u32) -> i32;
+    fn read_bytes(&mut self, data: &mut [u8], read: &mut u32) -> i32;
     fn write_u32(&mut self, v: u32) -> i32;
     fn write_i32(&mut self, v: i32) -> i32;
     fn write_f32(&mut self, v: f32) -> i32;
     fn write_bool(&mut self, v: bool) -> i32;
     fn write_u16(&mut self, v: u16) -> i32;
-    fn write_bytes(&mut self, data: *const u8, len: u32, written: &mut u32) -> i32;
+    fn write_bytes(&mut self, data: &[u8], written: &mut u32) -> i32;
 }
 
-/// A record's 16 levels as raw bytes (improvement.rs: `Read(char*, 0x40, read)`).
-const LEVELS_BYTES: u32 = 0x40;
+/// Reads 16 improvement levels as 0x40 raw native-endian bytes (`FSFile::Read(char*, 0x40, read)`).
+pub fn read_levels<F: FilePrims + ?Sized>(f: &mut F, levels: &mut [i32; 16]) -> i32 {
+    let mut buf = [0u8; 0x40];
+    for (chunk, &v) in buf.as_chunks_mut::<4>().0.iter_mut().zip(levels.iter()) {
+        *chunk = v.to_ne_bytes();
+    }
+    let mut read: u32 = 0;
+    let r = f.read_bytes(&mut buf, &mut read);
+    for (dst, &chunk) in levels.iter_mut().zip(buf.as_chunks::<4>().0.iter()) {
+        *dst = i32::from_ne_bytes(chunk);
+    }
+    r
+}
+
+/// Writes 16 improvement levels as 0x40 raw native-endian bytes (`FSFile::Write(const char*, 0x40, written)`).
+pub fn write_levels<F: FilePrims + ?Sized>(f: &mut F, levels: &[i32; 16]) -> i32 {
+    let mut buf = [0u8; 0x40];
+    for (chunk, &v) in buf.as_chunks_mut::<4>().0.iter_mut().zip(levels.iter()) {
+        *chunk = v.to_ne_bytes();
+    }
+    let mut written: u32 = 0;
+    f.write_bytes(&buf, &mut written)
+}
 
 /// `EESavePrimitive(file, op, io)`: the primitive's result, -1 for another operation.
 pub fn primitive<F: FilePrims + ?Sized>(f: &mut F, op: i32, io: &mut EeUnitsPlayerSaveIo) -> i32 {
@@ -63,14 +83,6 @@ pub fn primitive<F: FilePrims + ?Sized>(f: &mut F, op: i32, io: &mut EeUnitsPlay
         EE_UNITS_PLAYER_SAVE_WRITE_LONG => f.write_i32(io.i as i32),
         EE_UNITS_PLAYER_SAVE_WRITE_FLOAT => f.write_f32(io.f),
         EE_UNITS_PLAYER_SAVE_WRITE_BOOL => f.write_bool(io.b != 0),
-        EE_UNITS_PLAYER_SAVE_READ_LEVELS => {
-            let mut read: u32 = 0;
-            f.read_bytes(io.i as usize as *mut u8, LEVELS_BYTES, &mut read)
-        }
-        EE_UNITS_PLAYER_SAVE_WRITE_LEVELS => {
-            let mut written: u32 = 0;
-            f.write_bytes(io.i as usize as *const u8, LEVELS_BYTES, &mut written)
-        }
         EE_UNITS_PLAYER_SAVE_READ_USHORT => {
             let mut v = io.i as u16;
             let r = f.read_u16(&mut v);
@@ -107,7 +119,6 @@ pub mod game {
         }
     }
 
-    #[allow(clippy::not_unsafe_ptr_arg_deref)]
     impl FilePrims for GameFile {
         fn read_u32(&mut self, v: &mut u32) -> i32 {
             self.file().read_u32(v)
@@ -127,11 +138,9 @@ pub mod game {
         fn read_u16(&mut self, v: &mut u16) -> i32 {
             self.file().read_u16(v)
         }
-        fn read_bytes(&mut self, data: *mut u8, len: u32, read: &mut u32) -> i32 {
+        fn read_bytes(&mut self, data: &mut [u8], read: &mut u32) -> i32 {
             // (the `char*` overload, as the C++ called)
-            // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-            let out = unsafe { crate::world::unit_arrays::slice_at_mut::<u8>(data as usize, len as usize) };
-            let (r, n) = self.file().read_text(out);
+            let (r, n) = self.file().read_text(data);
             *read = n;
             r
         }
@@ -150,10 +159,8 @@ pub mod game {
         fn write_u16(&mut self, v: u16) -> i32 {
             self.file().write_u16(v)
         }
-        fn write_bytes(&mut self, data: *const u8, len: u32, written: &mut u32) -> i32 {
-            // SAFETY: a live record (host contract, unverified: census-laundering.md)
-            let bytes = unsafe { crate::world::unit_arrays::slice_at::<u8>(data as usize, len as usize) };
-            let (r, n) = self.file().write_text(bytes);
+        fn write_bytes(&mut self, data: &[u8], written: &mut u32) -> i32 {
+            let (r, n) = self.file().write_text(data);
             *written = n;
             r
         }
@@ -166,6 +173,16 @@ pub mod game {
         io: &mut EeUnitsPlayerSaveIo,
     ) -> i32 {
         primitive(&mut GameFile(file.as_ptr()), op, io)
+    }
+
+    /// Reads 16 improvement levels from `file` as 0x40 raw bytes.
+    pub fn ee_units_save_read_levels(file: crate::units::player_save::SaveCtx, levels: &mut [i32; 16]) -> i32 {
+        read_levels(&mut GameFile(file.as_ptr()), levels)
+    }
+
+    /// Writes 16 improvement levels to `file` as 0x40 raw bytes.
+    pub fn ee_units_save_write_levels(file: crate::units::player_save::SaveCtx, levels: &[i32; 16]) -> i32 {
+        write_levels(&mut GameFile(file.as_ptr()), levels)
     }
 }
 

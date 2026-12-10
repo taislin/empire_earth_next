@@ -123,12 +123,13 @@ fn hides_units(category: u32, unit_type: u32, resource: i32) -> bool {
 
 /// A building image's dot: gaia's in its class colour, others' in the owner's shade; a resource heading the cell keeps
 /// the units' dots after it (a wall's facing for its next three segments).
-fn building_item(d: P, wall: bool) -> EeAppMiniMapItem {
+fn building_item(d: ee_sim::ids::DoppelgangerId, wall: bool) -> EeAppMiniMapItem {
     let unit = crate::gamecpp::records::dop::unit(d);
-    let (class, cx) = crate::gamecpp::records::with_units(|units| {
+    let (cid, cx) = crate::gamecpp::records::with_units(|units| {
         let u = units.get_by_handle(unit as u64).expect("live unit");
-        (crate::gamecpp::records::class_handle(u.unit.mUnitClass), units.handle_of_opt(u.unit.mComplexUnit) as P)
+        (u.unit.mUnitClass, units.handle_of_opt(u.unit.mComplexUnit) as P)
     });
+    let class = crate::gamecpp::records::class_handle(cid);
     let c = *class_fields(class);
     let mut item = EeAppMiniMapItem { shown: c.mMiniMapColor != MM_NO_COLOR, ..Default::default() };
     if item.shown {
@@ -150,16 +151,17 @@ fn building_item(d: P, wall: bool) -> EeAppMiniMapItem {
 /// A unit's dot (none for a class without a mini map colour or another player's foundation): gaia's in its class
 /// colour, others' in the owner's.
 fn unit_item(u: P) -> EeAppMiniMapItem {
-    let (cls, resource, cx, tile_x, tile_y) = crate::gamecpp::records::with_units(|units| {
+    let (cid, resource, cx, tile_x, tile_y) = crate::gamecpp::records::with_units(|units| {
         let unit = units.get_by_handle(u as u64).expect("live unit");
         (
-            crate::gamecpp::records::class_handle(unit.unit.mUnitClass),
+            unit.unit.mUnitClass,
             unit.unit.mResourceType as i32,
             units.handle_of_opt(unit.unit.mComplexUnit) as P,
             unit.rts.mTileX,
             unit.rts.mTileY,
         )
     });
+    let cls = crate::gamecpp::records::class_handle(cid);
     let c = *class_fields(cls);
     let pl = crate::gamecpp::gameops_direct::un_player(u, &[], &[]) as usize;
     let mut item = EeAppMiniMapItem {
@@ -226,7 +228,7 @@ impl MiniMapHost for MiniMapIoHost {
         if tile == 0 {
             return;
         }
-        for &d in super::map::tile_doppelgangers(tile) {
+        for d in super::map::tile_doppelgangers(tile) {
             if player == crate::gamecpp::records::dop::viewer(d)
                 && (!crate::gamecpp::records::dop::is_complex(d) || crate::gamecpp::records::dop::tile(d) == tile)
             {
@@ -320,8 +322,15 @@ pub fn ee_gamecpp_minimap_construct(mm: *mut c_void, map: *mut c_void) {
 }
 
 /// AddDoppelganger (4) and RemoveDoppelganger (5): a building image's dot (a wall's next three segments too).
-pub fn ee_gamecpp_minimap_doppelganger(mm: *mut c_void, d: *mut c_void, x: i32, y: i32, wall: bool, add: bool) {
-    let item = building_item(d as P, wall);
+pub fn ee_gamecpp_minimap_doppelganger(
+    mm: *mut c_void,
+    d: ee_sim::ids::DoppelgangerId,
+    x: i32,
+    y: i32,
+    wall: bool,
+    add: bool,
+) {
+    let item = building_item(d, wall);
     call(mm as P, if add { 4 } else { 5 }, Some(&item), x, y, 0, 0);
 }
 

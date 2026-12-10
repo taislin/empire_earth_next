@@ -110,7 +110,7 @@ pub fn unit(unit: usize) -> RmapUnitReads {
 mod tests {
     use super::*;
     use crate::world::view::with_test_world_offsets;
-    use crate::world::view_tests::{addr, fake_world_offsets, fixture};
+    use crate::world::view_tests::{fake_world_offsets, fixture};
 
     #[test]
     fn the_map_tiles_classes_units_and_players_from_the_views() {
@@ -124,7 +124,7 @@ mod tests {
         assert_eq!(t0, f.tile_array[0]);
         assert_eq!(tile_state(t0), (1, 0.0, Some(f.tree_addr)));
         assert_eq!(tile_state(tile(map, 1, 1)), (3, 1.0, None));
-        let k = addr(&*f.class);
+        let k = f.class_addr;
         let c = class_of(k);
         assert_eq!((c.is_wall, c.tile_size, c.enabled), (true, 0, false));
         let soldier = unit(f.soldier_addr);

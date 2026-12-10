@@ -217,7 +217,6 @@ impl ScreenAction {
                 | ScreenAction::WonDialogs(won_dialogs::Action::SubmitPassword(_))
                 | ScreenAction::WonDialogs(won_dialogs::Action::AddFriend(_))
                 | ScreenAction::WonDialogs(won_dialogs::Action::SelectNetworkAdapter(_))
-                | ScreenAction::WonDialogs(won_dialogs::Action::SaveLobbyOptions(_))
                 | ScreenAction::WonDialogs(won_dialogs::Action::AbortLaunch)
                 | ScreenAction::WonDialogs(won_dialogs::Action::LeaveGame)
                 | ScreenAction::WonDialogs(won_dialogs::Action::LoadSavedGame { .. })
@@ -231,7 +230,6 @@ impl ScreenAction {
                         | won_staging::Action::LeaveGame
                         | won_staging::Action::SetReady(_)
                         | won_staging::Action::KickPlayer { .. }
-                        | won_staging::Action::BrowseGameFile(_)
                 )
                 | ScreenAction::ModalDialog(modal_dialog::Action::TriggerButton(_))
         )
@@ -406,6 +404,10 @@ pub(super) struct Mailbox {
     pub(super) outbox: Vec<ScreenAction>,
     /// from the screen: its probed widgets, as of its last frame
     pub(super) probed: Vec<Probed>,
+    /// from the graphics thread: the screens its last frame drew, bottom first, and how many frames it drew (the
+    /// fixture's `iced_drawn` line: a capture can wait for a frame that drew its screen)
+    pub(super) drawn: Vec<ScreenId>,
+    pub(super) drawn_frames: u64,
     /// from the top screen: a widget (a text input) held the keyboard focus after its last frame, so the keys are
     /// its, not the game's
     pub(super) text_focused: bool,

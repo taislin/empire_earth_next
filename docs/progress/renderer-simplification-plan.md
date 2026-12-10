@@ -895,3 +895,358 @@ links; -2 the retired GE setters), `unsafe_total` -9, `raw_ptr_fns` -1, `c_named
   `<= 0.0100%` but `world2d-placement` `0.4640%` (the iced HUD's placement text). Same numbers as the crater fix's
   merge, so no A/B against an `origin/rust` build was needed.
 - `two-games`: PASS (static share 0.5 in both games). `fixture_game.py --exercise editor`: PASS.
+
+### R4.5b Step 2 rest: animated textures, material textures in the draw state (2026-12-09, branch `r45c-textures`)
+
+What moved:
+
+- **A renderer-side animated texture** (`renderer::textures`): `AnimatedTextures` (typed generational ids) holds a
+  texture's frames as `TextureId`s (`<name>`, `<name>@<k>`, decoded by name once), the frame it shows now and its
+  `TextureStage` (MIP bias, addressing, colour/alpha operations: one per texture, as GE sets a format-0 texture's
+  stage on every frame). A material holds a `MaterialTexture`: the texture at a fixed frame (a unit's frame textures)
+  or at the frame it shows when drawn (`frame: None`); the walk resolves it at record time.
+- **Material textures in the draw state**: `model_texture`, `model_own_texture` (every material of the model and its
+  sub-models), `frame_textures` and `GfxCmd::ModelSetTexture` set `MaterialDrawOverride::texture` in the drawn root's
+  `ModelDrawState` (`set_material_texture`), sticky like the other overrides. `texture_frame` and `texture_wrap` still
+  set the GE texture, whose `SetFrame` and stage setters give the frame and stage to its renderer texture
+  (`EeGeTexture::render_texture`, positive only; a reload marks it stale and refills the same id).
+- **`ro_models::read_mats` retired**: the GE materials' textures, colours and opacities (written only by the loader
+  now) are taken once per `ModelId` at its first draw (`ModelStore::set_loaded_materials`, again after a dynamic
+  rebuild) instead of per draw with a sub-model walk. `MaterialDrawOverride`/`LoadedMaterial` lost their stage fields,
+  `lay_materials` and `cached_render_texture` are gone; `cu_material_texture` (a GE material write nothing read) too.
+- **A wgpu regression fixed on the way** (toward the classic baseline): a material holding a named animated
+  `GETexture` resolved to frame 0's file whatever `texture_frame` had set, so fires (`sfx_fire1`, 16 frames), sparks,
+  smoke trails, muzzle flashes, the click confirmation and the effect batches showed one frame. The classic drew
+  `GetFrameTexture`. No core or extended shot shows an animated effect past frame 0, so the reference runs do not
+  move; it is visible in play (a change toward the classic look, reported for the owner's approval).
+
+Census vs `origin/rust` (ratchet reports FAIL; every rise is honest): `ee_game` `unsafe_fn` +2
+(`ro_models::material_texture`, `db_media::texture_animation`: GE textures read by address, as `unsafe fn` with
+their contracts instead of safe readers), `unsafe_blocks` -1 (the arrow's dead material write); `ee_render`
+`unsafe_fn` +2 (the census counts the raster table's `unsafe fn` pointer type, `EeGfxRaster::material_texture` and
+its alias), `unsafe_blocks` -3 (the GE material texture writes), `unsafe_total` not above the base.
+
+Verification (Windows, merged with `origin/rust` 9d32ec8e9): both builds PASS; `rust_build.py gate` PASS (`ee_render`
+921, `ee_game` 1,610, `ee_sim` 2,673, no failure); oracle seed 2 PASS (106 digests, 4 without a golden);
+`gates.sh` GATES PASS (ai-game PT 10398, units [5, 30, 29], `alive_computers [2, 3]`, `classic_lua` x2; lan-game PT
+2966/2972); `core` vs `20261208-022505-A`: all `<= 0.0072%` but `stone-volcano` 1.4385% (the jitter mode),
+`industrial-home-near` 0.0237% (unsteady), `middle-home-near` 0.0305% (the citizen at 200-260, 560-640, the unit
+animation r4-step2 saw), crater 0% PASS; `extended` vs `20261208-024233-A`: all `<= 0.0100%`
+(`world2d-placement` 0.0071%); `two-games` PASS; editor exercise PASS. Not covered by any shot: an animated effect
+past frame 0 (fires), farms, the command arrow.
+
+Still on GE (3D): the base materials are read from the GE materials once (`record_for`), `frame_textures` reads the
+GE material texture indices, the texture handles in the `Raster` trait are still `GETexture*` (`EeGfxModel`), and
+`texture_frame`/`texture_wrap` write GE textures that push to the renderer. These go with step 5 (`texobj`).
+
+### R4.5b Step 3 rest (procedural models): inventory (done below, but the farm ground and the volcano)
+
+`EeGfxModel` (`*mut c_void`) is both the model and the texture handle of the `Raster` trait (334 uses in 19 files).
+A typed procedural model needs, in order: (1) a separate texture handle type in the trait (`texture_frame`,
+`model_texture`, `load_texture`, `batch_draw`, ...); (2) a model handle enum (`Ge(GEModel*)` | `Built(BuiltModelId)`,
+`BuiltModelId` a generational id into a renderer table of `{ ModelId (dynamic, ModelStore), ModelDrawState, vertex
+and index data }`) taken by every model setter, `model_draw` recording a `Built` model straight from the table;
+(3) `create_model`/`create_sub_model`/`store_mesh`/`material_ranges`/`vertex_point`/`set_vertex_point`/
+`copy_vertices`/`model_bounds`/`model_normals`/scrolls on `Built` models operating on the table (the mesh re-keyed on
+change, as `sync_dynamic_model` does by content hash today); (4) the callers: `ro_units::load_media` (area and three
+selection rings, `store_mesh` per drawn unit), `effect_batch::create_planes`, `effect_farm` (ground/crops, sway via
+`set_vertex_point`, `copy_vertices`), `effect_quake`, `effect_weather` (rain drop), `effect_volcano` (vertex edits of
+a loaded model: stays `Ge`), `shadows`' quad, `cu_direct`/`ui15a_direct::cu_model_new` (the arrow:
+`ee_ge_modman_create`, `cu_point`/`cu_vertex*` vertex and polygon writes); (5) retire `GfxCmd::CreateModel`,
+`ee_ge_modman_create*` callers and the `geval/vertarr` uses they leave. The placement ghost is a unit's loaded model
+(stays `Ge` until step 4/6).
+
+### R4.5b Step 3: procedural models built in Rust (2026-12-09, branch `r45d-procmodels`)
+
+What moved:
+
+- **A texture handle apart from the model handle** (`963aa8aa3`): `EeGfxTexture` (still the GE texture, until step 5)
+  and `EeGfxObject` (a graphic object, `group_color`'s) in the `Raster` trait, the raster table, `raster_direct`, the
+  effects' hosts and the units' records. `ro_units`' and `ro_terrain`'s media arrays are split into textures and
+  models.
+- **A model handle enum**: `EeGfxModel` is `Ge(GEModel*)` or `Built(BuiltModelId)`. `renderer::built_models` is the
+  renderer's table of built models (typed generational ids, owned by `Renderer`): what `CreateModel` made of its counts
+  (one frame, one material, one LOD, a vertex array with or without colours), the mesh operations the draws make
+  (`store_mesh`, `material_ranges`, `set_vertex_point`, `copy_vertices`, normals and bounding volumes through
+  `ge::model_geom`, the uv scrolls), sub-models, outside references (a root goes at its last dereference, its
+  sub-models and store entries with it), and the root's `ModelDrawState` (a sub-model's setters write the root's at
+  its path). Its draw (`Renderer::record_built_for`) rebuilds the model's dynamic `ModelStore` entry only when the
+  model changed since its last draw (a revision, not a key walk). Every raster setter dispatches on the enum.
+- **The callers**: the raster table's `create_model` builds in Rust, so the effects' planes, the selection and
+  area-effect rings, the ground shadows' quad, rain and snow, the earthquake, the farm's draw copies and the sky's
+  (undrawn) models are built models. Their statics are `BuiltSlot`s (an `Option<BuiltModelId>`); the effect head's
+  plane model is an `EeGfxModel` (handed to the answers by value: one pointer read less) and is released by
+  `effect_obj::release_model` (a GE model through the world, a built one in the renderer). The command arrow
+  (`ui15a_direct::cu_model_new`) is built with its quad (`command_units_calls::arrow_mesh`); its record keeps the id
+  as `BuiltModelId::to_raw` (0: none, as the zeroed control has it), and the eleven `cu_point`/`cu_normal`/
+  `cu_coordinate`/`cu_vertex*`/range/`cu_bounds` shims are gone. `draw_model_with_state` draws only built models.
+- **Retired**: the GE-model creation of every procedural model above, `ee_ge_modman_create` in `cu_model_new`, the
+  arrow's GE vertex/polygon/material writes (`cu_direct`'s `model`, `model_part`, `array_rust`, `vertex_set`,
+  `polygon_index`, `material_set`), `obj_direct::model_dereference`, the effects world's `model_reference`, the GE
+  branch of `ro_models::draw_model_with_state`.
+
+Still on GE:
+
+- **The farm's ground** (`effect_farm`'s `ground` and its sub-models, the placeholder and the crops): the farm hands it
+  to its unit's physical model (`set_scaled_model` -> `EE_UNITS_CU_T_PM_SET_MODEL` -> `ee_ge_pm_set_model`, a
+  `GEModel*` slot in `ee_sim`'s `UnitPhysicalModel`), and its bounding radius reaches the effects' saved state (EFST).
+  It is made by `Raster::create_ge_model` (the table's `create_ge_model`/`create_ge_sub_model`/`store_ge_mesh`, which
+  is `GfxCmd::CreateModel` underneath); its draw copies are built and take its vertices (`copy_vertices`, GE into
+  built). It moves when a unit's physical model can hold a built model (an `ee_sim` change; the collision store
+  already ignores procedural models).
+- **The volcano's model** (`effect_host.rs`' `volcano_build`: `gfxops_direct::create_model`, `mat_set`,
+  `volcano_model_prepare`, `ge_model_radius_f`; `effect_volcano`'s vertex edits): its radius also reaches EFST.
+- So `GfxCmd::CreateModel`, `ee_ge_modman_create`/`_create_sub` and `gfxops_direct::store_mesh` keep these two
+  callers; `geval/vertarr` keeps the GE models' (loaded models', the volcano's, the farm ground's) uses.
+- The placement ghost is a unit's loaded model (step 4/6).
+
+Note for EE-SIM: the effects run there (oracle, `effects`, `calamity` captures) and now build their models in the
+renderer's table, so `gx::ffi`'s shared state is made there on first use (no device: `Gx::with_settings` and an empty
+`Renderer`). Nothing the captures read comes from a built model (the farm's radius is the GE ground's).
+
+Census (origin/rust `a864d326e` -> `r45d-procmodels`; ratchet vs origin/rust: PASS): `ee_render` unsafe forms
+unchanged, `crust_c_types` -4, `crust_int_dispatch` -4, `test_unsafe` +1 (the GE-vs-built parity test builds a GE
+model through its arrays); `ee_game` `unsafe_blocks` -10, `unsafe_total` -10 (the arrow's GE shims,
+`obj_direct::model_dereference`), `crust_untyped_fns` -8, `crust_ptr_casts` -3, `crust_raw_ptr_fns` -1,
+`crust_c_types` -2.
+
+Verification (Windows, merged with `origin/rust` 5b3376e66): both builds link; `rust_build.py gate` PASS (`ee_render`
+929, `ee_game` 1,611, `ee_sim` 2,674, no failure); oracle seed 2 PASS (106 digests, 4 without a golden); `effects`
+seed 2 PASS (3 digests: EFST equal); `gates.sh` GATES PASS (ai-game PT 10180, units [5, 30, 29],
+`alive_computers [2, 3]`, `classic_lua` x2; lan-game PT 3121/3125); `core` vs `20261208-022505-A`: all
+`<= 0.0072%` but `stone-volcano` 1.4385% (the jitter mode), crater 0% PASS; `extended` vs `20261208-024233-A`: all
+`<= 0.0100%` (the ring shots `world2d-bars`, `-dragbox`, `-damaged-bldg`, `pointer-3d` 0.0072%, the
+`stone-home-mid` difference every run has); `procmodels` A/B against an `origin/rust` build: `pm-quake` 0%,
+`pm-hurricane` 0%, `pm-overview` 0.0001% (one pixel), `pm-overview-far` 0%; `two-games` PASS (0 dynamic rebuilds in
+steady frames); editor exercise PASS. Not covered by a shot: the command arrow (no right-drag in the fixture), rain
+drops, farms up close; the parity test covers their meshes.
+
+### R4.5b Step 3 rest: the farm's ground and the volcano built in Rust (2026-12-09, branch `r45e-farm-volcano`)
+
+R4.5b step 3 is now finished: the game creates no GE model. Every procedural model is a built model. The GE model
+manager only loads models.
+
+- **The farm.** Its ground and the ground's sub-models (the placeholder and the crops) are built models
+  (`create_model(.., 1, "farm ground model", 0)`). The vertex sway, `copy_vertices` into the draw copies and the
+  bounds now all run on the built table. The unit no longer holds the model. `set_scaled_model` became
+  `set_scaled_volumes(Option<ModelVolumes>)`: the unit's GE model is released, the tile scale is set, and the
+  ground's centre, frame 0 radius and box go into `UnitPhysicalModel::built_volumes` (ee_sim). That field is cleared
+  whenever a GE model or no model is set. None (no ground) keeps the old "no model". The slot's readers take the
+  volumes when they are set:
+  - `camera_host`'s unit point (the centre, the box's height);
+  - the picker's pixel size (`rastobj::volumes_pixel_size`; the pick entry carries `volumes`);
+  - `render_object::drawn_complex` and `unit_class_host`'s `IN_VIEW` (`physical::volumes_visible`: `model_visible`
+    with the identity internal transform);
+  - combat's `Q_MODEL` (`host_fwd::unit_has_model`).
+
+  The collision store ignored the ground before and still does. The farm's EFST radius is the built ground's
+  (`model_geom`, the same `f32` order).
+- **The volcano.** `effect_host::ee_gamecpp_fx_volcano_build` builds its model through the raster table: create,
+  reference, material ranges, mesh, normals, bounds, the post transform, the centre from `bounding_volumes`, the
+  radius, material 0's texture. A model from an earlier build (from `Repair`) is now released; the original leaked
+  it. The effect head's `volcano_model` is an `EeGfxModel`, released by `effect_obj::release_model`.
+- **Retired:**
+  - `GfxCmd::CreateModel`, `VolcanoPrepare`, `ModelSetTexture` and `MatSet`, and `gfxops_direct::create_model`,
+    `store_mesh`, `mat_set`, `volcano_model_prepare` and `model_set_texture`;
+  - the raster table's `create_ge_model`, `create_ge_sub_model` and `store_ge_mesh`, and `Raster::create_ge_model`;
+  - `ee_ge_modman_create` and `_create_sub`, `cppobj::made::model_make_counts`, `ee_ge_mod_new_with_counts` and the
+    created-model name counter (`managers::next_created_model_name`, `MODEL_NUMBER`);
+  - `BuiltModels::write_vertices`;
+  - the GE branches of `raster_direct`'s procedural mesh operations (`vertex_count`, `vertex_point`,
+    `set_vertex_point`, `bounds`, `normals`, `material_ranges`, `copy_vertices`), with their `vertarr` and
+    `ee_ge_mat_set` uses.
+
+  The manager golden (`golden_modman.txt`) creates the models it then loads, removes and dumps. Its `create` and
+  `create_sub` steps are now the replay's own code: the `ModelNew`, `ModelNewSub`, `ModelName` and `ModelSetSub`
+  ops are `#[cfg(test)]`, and the name counter is a field of the replay.
+- **Also fixed** (a Wave 4 regression): `effect_reads::ghost_units` nested a world access (`ghosts::count` inside its
+  own `with_world`). EE-SIM panicked in the `effects` capture.
+
+Still on GE (3D):
+- loaded models: units, the placement ghost (step 4/6), graphic objects. Their scrolls, stretches and frame
+  textures in `raster_direct` keep the `vertarr` uses;
+- the textures (step 5). `EeGeModel::create_with_counts` remains only as the tests' GE model factory (modobj tests,
+  the GE-vs-built parity test).
+
+ee_sim changes (for the Wave 4 merge):
+- `world/unit.rs`: `ModelVolumes` and `UnitPhysicalModel::built_volumes`;
+- `units/host_fwd.rs`: `cu`'s `set_unit_pm_model` closure clears `built_volumes`, and the new `unit_has_model`;
+- `combat/cg_context.rs`: `EE_COMBAT_Q_MODEL` calls `unit_has_model`.
+
+Census (origin/rust `e911f0453` -> `r45e-farm-volcano`; ratchet vs origin/rust: PASS):
+- `ee_render`: `unsafe_blocks` -5, `unsafe_fn` -4, `unsafe_total` -9, `crust_c_types` -15, `crust_ptr_casts` -7,
+  `crust_raw_ptr_fns` -4, `crust_c_named_fns` -3, `crust_untyped_fns` -2;
+- `ee_game`: `crust_c_types` -3, `crust_raw_ptr_fns` -3, `crust_untyped_fns` -2, `crust_ptr_casts` -1;
+- `ee_sim`: unchanged.
+
+Verification (Windows, merged with `origin/rust` `e911f0453`):
+- both builds link;
+- `rust_build.py gate` PASS;
+- oracle seed 2 PASS (106 digests, 4 without a golden);
+- `effects` seed 2 PASS (3 digests: EFST equal);
+- `gates.sh` GATES PASS: ai-game PT 10058, units [5, 28, 28], `alive_computers [2, 3]`, `classic_lua` x2;
+  lan-game PT 2893/2895;
+- `core` vs `20261208-022505-A`: all `<= 0.0072%` except `stone-volcano` 1.4385% (the jitter mode),
+  `industrial-home-near` 0.0237% and `middle-home-near` 0.0305%; `stone-volcano-later` 0.0005%, crater 0% PASS;
+- `extended` vs `20261208-024233-A`: all `<= 0.0100%`;
+- `procmodels` A/B against an `origin/rust` build: `pm-quake`, `pm-hurricane` and `pm-overview-far` 0%,
+  `pm-overview` 0.0001% (one pixel, as before), and the new `farms` session's `pm-farm-near` and `pm-farm-mid` 0%;
+- `two-games` PASS.
+
+The editor exercise FAILS on this branch and on `origin/rust` alike: a Wave 4 nested world access,
+`units/player.rs:873` (`with_player_mut` inside itself). It is not fixed here: it is ee_sim's.
+
+The `farms` session places its farms in the scenario editor, so only their ground is drawn (unbuilt, not stepped):
+the crops' sway is covered by the unit tests, not by a shot.
+
+### R4.5b Step 5 (part 1): the texture handle and its setters off GE (2026-12-09, branch `r45f`)
+
+What moved:
+
+- **A typed texture handle.** `EeGfxTexture` (the `Raster` trait's texture, a `GETexture*` until now) is a newtype
+  over `Option<MaterialTexture>`: one of the renderer's animated textures (`AnimatedTextureId`), at a fixed frame or
+  at the frame it shows when drawn. No address. `EeGfxGeTexture` (`*mut c_void`) names what is still a GE texture:
+  a graphic object's media (`mTextures`, `mShadowTexture`, the effects' parts and objects, the effect queues'
+  texture keys, the command arrow's `mTexture`). The draws turn one into the handle at the draw with
+  `Raster::ge_texture` (the table's `ge_texture`, `ro_models::ge_texture`: the old `material_texture` resolver, now
+  the one `unsafe fn` with the GE contract). `load_texture` returns the handle (the table's GE load, then
+  `ge_texture`). The effects' hosts' `texture`/`texture_at`/`object_texture`/`part_texture` answer
+  `EeGfxGeTexture`; the units' and shadows' records carry it; `ro_units`/`ro_terrain` keep handles (a `Mutex` of
+  handles in place of the `AtomicPtr` statics).
+- **The setters set the renderer's texture.** `texture_frame` is `AnimatedTextures::set_frame` (a fixed frame
+  follows none, as a GE frame texture did), `texture_wrap` is `AnimatedTextures::set_address_mode(Wrap)`;
+  `frame_textures` takes the frame count from the animated texture (`frame_count`; a fixed frame has none, as GE's
+  frame textures had no frame array) and frame k as `{id, Some(k)}` (frame 0: the texture itself). No GE texture is
+  written by a draw. The renderer's texture is the authority for frame and stage: `AnimatedTextures::refill` (a GE
+  reload) keeps them.
+- **References retired.** `Raster::texture_reference`/`texture_dereference`, `EeGfxTextureLoad::reference`, the
+  effect batches' two references per batch (`effect_batch::end`, `ee_gfx_effect_batches_end`), the units' and the
+  sky's texture releases, the ground circles' `tex_reference` and the line list's `release_counted`: the renderer
+  keeps its textures for the session, so the GE references only kept GE objects the draws no longer read.
+- **The area-effect texture** (`gAreaEffectTexture`, the ground circles' 3D lines) is a handle; the terrain pass
+  resolves the lines' texture through `AnimatedTextures::resolve` instead of `te_texture_named` (same name and load:
+  the same `TextureId`). RFIL's line digest orders the handle's id as it ordered the pointer.
+- **Terrain:** `texture_set_slot` moved from `ge::texture` to `renderer::terrain_state` (its test with it;
+  `texture_set_coordinate`, unused, deleted); `terrain_visible.rs`/`terrain_state.rs` take `GeViewport` from
+  `geval` directly: the terrain modules import nothing from `ge::`.
+
+Behaviour notes (no pixel change expected; see the checks):
+- A texture's frame and stage now live only in the renderer. GE's frame is no longer written by the draws; it was
+  read only when a renderer texture was first made (frame 0 then) or refilled (now kept).
+- A texture released and loaded again (a second game) keeps the renderer's id, frame and stage instead of a fresh GE
+  object's frame 0; every multi-frame texture's draw sets its frame before drawing.
+
+Still on GE for 3D textures:
+- the graphic objects' media hold GE textures (`EeGfxGeTexture`, resolved at the draw; the records are
+  `preload_media`'s, a sim lane's file);
+- the loader materials: `record_for` still reads the GE materials' textures, colours and opacities once per model
+  (`set_loaded_materials`); `frame_textures` reads the GE materials' texture indices. Reading them from the glTF
+  loader needs GE's texture manager decisions (pack substitution, `load_plan`'s drop, `NoAlpha`) made in Rust;
+- every texture is still loaded by GE's texture manager (`load_texture`, `db_media`), then resolved by name;
+- terrain: the texture sets hold GE texture addresses (`TerrainTextureSet`, `TextureRefs`, `db_media`'s attach) and
+  `te_texture_named` reads GE texture facts for the materials;
+- the split of `smallobj`/`texobj` (2D UI objects vs `EeGeMat`/3D `EeGeTextureManager`) and their deletion: not
+  started.
+
+Where a GE texture becomes the handle (each an `unsafe` block with its contract, replacing the safe readers that
+hid it: `raster_direct::texture_of`/`texture`, the GE setters' blocks): the raster table's `load_texture` (the texture
+just loaded), the units' and objects' records (`units_lists`: the graphic object's `mTextures`/`mTexture`), the effect
+hosts' `texture`/`texture_at`/`object_texture`/`part_texture` (the effects world's `ge_texture`), the batches' queue
+key (`ee_gfx_effect_queues_draw`), the shadows' records and the volcano's texture (`ee_game`). The draws themselves
+(`Raster`, the effects, `ro_units`, `shadows`) see only `EeGfxTexture`.
+
+Census (origin/rust `b895f23f2` -> `r45f`; ratchet FAIL on these honest rises only):
+- `ee_render`: `unsafe_blocks` 496 -> 498 (9 explicit boundaries above, 7 hidden ones gone), `unsafe_fn` unchanged,
+  `unsafe_total` 1095 -> 1098;
+- `ee_game`: `unsafe_blocks` 2003 -> 2006 (the shadows' two records, the volcano), `unsafe_fn` unchanged (the
+  resolver folded into one `ge_texture`).
+
+Verification (Windows, merged with `origin/rust` `b895f23f2`):
+- both builds link;
+- `cargo clippy --workspace --all-targets -D warnings` clean; `rust_build.py gate` PASS;
+- oracle seed 2 PASS (106 digests, 4 without a golden); `effects` seed 2 PASS (3 digests);
+- `gates.sh` GATES PASS: ai-game PT 9720, units [5, 28, 27], `alive_computers [2, 3]`, `classic_lua` x2; lan-game
+  PT 6170/6159;
+- `core` vs `20261208-022505-A`: all `<= 0.0072%` but `stone-volcano` 1.4385% (the jitter mode) and
+  `industrial-home-near` 0.0237% (unsteady); `middle-home-near` 0.0068%; `stone-volcano-later` 0.0005%, crater 0%
+  PASS;
+- `extended` vs `20261208-024233-A`: all `<= 0.0100%` but `world2d-placement` 0.4640%, which `origin/rust` shows
+  too (the iced HUD's placement text): `ui-world2d` A/B against an `origin/rust` build is 0% on every shot;
+- `procmodels` A/B against an `origin/rust` build: `pm-quake`, `pm-hurricane`, `pm-overview-far`, `pm-farm-near`,
+  `pm-farm-mid` 0%, `pm-overview` 0.0001% (one pixel, as before);
+- `two-games` PASS (static share 0.5, 0 dynamic rebuilds);
+- the editor exercise panics on the known `ee_sim` nested World access (`units/player.rs:875` outer,
+  `gamecpp/records.rs:427` inner), simfix1's; `origin/rust` panics at the same place.
+
+### R4.5b Step 5 (part 2): textures loaded by the renderer; terrain textures by id (2026-12-10, branch `r45g`)
+
+What moved:
+
+- **The texture manager's decisions in Rust** (`renderer/texture_files.rs`): the cache name (`texture_stem`), the
+  texture pack (`TexturePack`, `with_pack`, moved from `ge/managers.rs`; GE's manager calls them), and
+  `texture_files(name, request, pack, frames_in)`: the pack's file first when the request takes the pack and the pack
+  is on (never for the data pictures), else the original; the frame count from the file found; frame 0 with the
+  caller's drop (a pack file's extra drop given back, as `SetTexturePackSizes` did) and the load's MIP chain (a pack
+  file always gets one); with one texture per frame, frame k is `<name>@k` loaded bare (no drop, no MIP chain: the
+  frame textures `Load` made); `no_alpha` only for a 32-bit surface without alpha. Each is pinned against GE:
+  `no_alpha` against `surface_format`, the pack choice against `load_plan`/`pack_sizes`, and the frame loads against
+  a GE texture's own facts after `ee_ge_tex_load` (`texobj_tex_tests.rs`). The renderer decodes from the cache name's
+  files whether or not the pack had the texture, as it did when it read GE's facts (no pixel change; see below).
+- **Loaded textures by name with use counts** (`AnimatedTextures::{use_loaded, insert_loaded, release_loaded,
+  loaded_as}`): a name's first load decides its files until its last use is released (GE's cache dropped a texture
+  at its last dereference); the name and load a texture was loaded as stay known for the session.
+- **The raster table's `load_texture`** (sky stars and clouds, area-effect, line and command textures, weather) is
+  `ro_models::load_texture` -> `load_animated`: no GE texture, no unsafe boundary (`EeGfxRaster::load_texture` is a
+  safe `fn(&str, &EeGfxTextureLoad) -> EeGfxTexture`); `ee_gamecpp_ro_load_texture` is gone.
+- **Terrain textures by id.** The terrains' textures (`EeGameTerrainMembers::mTextures`, now a
+  `Vec<Option<AnimatedTextureId>>`) and the space-cliff textures (`CLIFF_TEXTURES`) are loaded by the renderer;
+  `TerrainTextureSet::set` and `set_space_cliff_textures` are safe and take ids; the visible plan keys a texture by
+  its raw id (`terrain_state::texture_key`, 0 none) where it keyed the GE address; `material_map_in_order` and
+  `water_textures` answer ids; `te_texture_named` reads `loaded_as` instead of GE's facts (`db_media::texture_facts`
+  deleted). `TextureRefs`, `GE_TEXTURE_REFS`, the frame materials' references and the terrain's texture releases are
+  gone; the terrain's unload releases its loads.
+- Deleted: `GfxCmd::LoadTexture`, `gfxops_direct::load_texture`, `render_object::TextureDescription`,
+  `db_media::new_array`.
+
+Behaviour notes:
+- The live game's terrain draw order (`TextureOrder::Address`, the material map's order) now follows the renderer's
+  allocation order instead of GE's heap addresses (already run-dependent). The reference scenes use the ranked
+  order (`EE_SIM_CAPTURE`), which depends only on which tiles share a texture: unchanged.
+- With the 4x pack on and a pack file present, GE's facts (and so the renderer's load) gave the original's file a
+  MIP chain; `texture_files` keeps that. The 3D renderer still decodes the original `Data/Textures` files, not the
+  pack's (it did before too): drawing the pack's files in 3D would be a visible change for the owner to approve.
+- The editor's terrain-list previews stay GE textures (the old UI's list draws them; until iced Phase 3).
+
+Still on GE for 3D textures:
+- the graphic objects' media (`gobj_media.rs` loads; the records in `preload_media.rs`, simids' file): units' skins,
+  shadows, effects' parts and objects, the effect queues' texture keys, the command arrow's `mTexture`; they reach the
+  renderer through `ro_models::ge_texture` (the GE facts, `db_media::texture_animation`);
+- the loader materials (`record_for` / `set_loaded_materials`, `frame_textures`): GE model loads
+  (`EeGeModel::load_textures` through the GE texture manager); moving them needs the model loader's description per
+  load and the glTF material data in `ModelStore`;
+- `smallobj`/`texobj` split and deletion: not started (`EeGeMat` is still read by the loader materials and
+  `tags::set_material_color`).
+
+Census (origin/rust `3aa929721` -> `r45g`; ratchet PASS):
+- `ee_render`: `unsafe_blocks` 498 -> 495, `unsafe_fn` 593 -> 591, `unsafe_total` 1098 -> 1092, `test_unsafe` 359 -> 357;
+- `ee_game`: `unsafe_blocks` 2001 -> 1997, `unsafe_total` 2416 -> 2412, `repr_c` 203 -> 202, `c_types` 4023 -> 4011,
+  `raw_ptr_fns` 1419 -> 1414, `ptr_casts` 2798 -> 2794; `[world]` unchanged.
+
+Verification (Windows; branch checks on `origin/rust` `3aa929721`, then on the tip merged with `origin/rust` `080fbd7aa`: both
+builds, clippy, the ratchet, the gates (PT 9936, lan 2930/2925), `core` and the oracle/effects captures again, same results):
+- both builds link (`tools/build_game.py`, release and `--test-profile`);
+- `cargo clippy --workspace --all-targets -D warnings` clean; `rust_build.py gate` PASS (a first run under load failed
+  `gx::gpu::device_dropped_bind_groups_stay_bounded_when_the_gpu_lags`, a GX timing test this lane does not touch;
+  it passed on the idle machine);
+- oracle seed 2 PASS (106 digests, 4 without a golden); `effects` seed 2 PASS (3 digests);
+- `gates.sh` GATES PASS: ai-game PT 9936, units [5, 28, 28], `alive_computers [2, 3]`, `classic_lua` x2; lan-game
+  PT 2887/2887;
+- `core` vs `20261208-022505-A`: all `<= 0.0072%` but `stone-volcano` 1.4385% (the jitter mode); `industrial-home-near`
+  0.0017%, `middle-home-near` 0.0068%, crater PASS;
+- `extended` vs `20261208-024233-A`: all `<= 0.0100%` (`world2d-placement` 0.0071% this run: the iced placement
+  text is timing-dependent; the base build's run showed it); `ui-world2d` A/B against an `origin/rust` build 0% on
+  every shot;
+- `procmodels` A/B against an `origin/rust` build: 0% but `pm-overview` 0.0001% (one pixel, as before);
+- the 4x pack present (a test pack of the 109 textures this lane moved, upscaled 4x, `texture_resolution: 4`): `core`
+  A/B against an `origin/rust` build 0% on every shot but `industrial-home-near` 0.0222% (unsteady in both);
+- `two-games` PASS (static share 0.5, 0 dynamic rebuilds); the editor exercise PASS.

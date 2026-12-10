@@ -29,13 +29,12 @@ use crate::units::uc_rest::{
     EE_UNITS_UC_R_VEC_TILES_CLEAR, EE_UNITS_UC_R_VEC_TILES_SIZE,
 };
 use crate::units::uc_view::Ctx;
-use crate::units::uca_air::EE_UNITS_UCA_LOCATION_MATRIX;
 use crate::units::ucb_gate::{
-    EE_UNITS_UCB_GATE_TILES_CLEAR, EE_UNITS_UCB_LOCATION_MATRIX_OF, EE_UNITS_UCB_MESH_Z,
-    EE_UNITS_UCB_PLAYER_UNITS_OF_TYPE, EE_UNITS_UCB_RING, EE_UNITS_UCB_SORT_UNIQUE, EE_UNITS_UCB_TILES_LEVEL,
-    EE_UNITS_UCB_TILES_SIZE, EE_UNITS_UCB_TILES_VEC, EE_UNITS_UCB_TILE_X, EE_UNITS_UCB_TILE_Y, EE_UNITS_UCB_UNITS_AT,
-    EE_UNITS_UCB_UNITS_CLEAR, EE_UNITS_UCB_UNITS_OF_TYPE_ON_TILES, EE_UNITS_UCB_UNITS_ON, EE_UNITS_UCB_UNITS_SIZE,
-    EE_UNITS_UCB_UNITS_VEC, EE_UNITS_UCB_WALL_GATE_TILES,
+    EE_UNITS_UCB_GATE_TILES_CLEAR, EE_UNITS_UCB_MESH_Z, EE_UNITS_UCB_PLAYER_UNITS_OF_TYPE, EE_UNITS_UCB_RING,
+    EE_UNITS_UCB_SORT_UNIQUE, EE_UNITS_UCB_TILES_LEVEL, EE_UNITS_UCB_TILES_SIZE, EE_UNITS_UCB_TILES_VEC,
+    EE_UNITS_UCB_TILE_X, EE_UNITS_UCB_TILE_Y, EE_UNITS_UCB_UNITS_AT, EE_UNITS_UCB_UNITS_CLEAR,
+    EE_UNITS_UCB_UNITS_OF_TYPE_ON_TILES, EE_UNITS_UCB_UNITS_ON, EE_UNITS_UCB_UNITS_SIZE, EE_UNITS_UCB_UNITS_VEC,
+    EE_UNITS_UCB_WALL_GATE_TILES,
 };
 use crate::units::ucb_release::EE_UNITS_UCB_TILES_CLEAR;
 use crate::units::ucg_sea::{EE_UNITS_UCG_GROUND_POINT, EE_UNITS_UCG_MESH_Z, EE_UNITS_UCG_TERRAIN_Z};
@@ -64,7 +63,7 @@ thread_local! {
     /// the gate bodies' unit and tile lists, one per local of the originals (ucb_gate.rs; units round 22: were
     /// EEUnitClass.cpp's `sUcbUnits[9]` and `sUcbTiles[3]`); a handle is the list's address
     static UNIT_LISTS: [RefCell<Vec<u64>>; 9] = const { [const { RefCell::new(Vec::new()) }; 9] };
-    static TILE_LISTS: [RefCell<Vec<Tile>>; 3] = const { [const { RefCell::new(Vec::new()) }; 3] };
+    static TILE_LISTS: RefCell<Vec<Vec<Tile>>> = const { RefCell::new(Vec::new()) };
 }
 
 type Tile = [i32; 2];
@@ -77,9 +76,37 @@ pub(crate) fn with_unit_list<R>(handle: u64, f: impl FnOnce(&mut Vec<u64>) -> R)
     UNIT_LISTS.with(|l| f(&mut l[(handle - 1) as usize].borrow_mut()))
 }
 
-/// Runs `f` on the gate body's tile list for 1-based slot handle `handle`.
-fn with_tile_list<R>(handle: u64, f: impl FnOnce(&mut Vec<Tile>) -> R) -> R {
-    TILE_LISTS.with(|l| f(&mut l[(handle - 1) as usize].borrow_mut()))
+/// Runs `f` on the tile list for 1-based slot handle `handle` (1..=3 are the gate bodies' slots; >= 4 are
+/// stack-scoped temporary lists pushed by `uu_host::with_tile_vec`).
+pub(crate) fn with_tile_list<R>(handle: u64, f: impl FnOnce(&mut Vec<Tile>) -> R) -> R {
+    TILE_LISTS.with(|l| {
+        let mut lists = l.borrow_mut();
+        if lists.len() < 3 {
+            lists.resize_with(3, Vec::new);
+        }
+        f(&mut lists[(handle - 1) as usize])
+    })
+}
+
+/// Pushes a fresh temporary tile list and returns its 1-based handle (>= 4).
+pub(crate) fn push_tile_list() -> u64 {
+    TILE_LISTS.with(|l| {
+        let mut lists = l.borrow_mut();
+        if lists.len() < 3 {
+            lists.resize_with(3, Vec::new);
+        }
+        lists.push(Vec::new());
+        lists.len() as u64
+    })
+}
+
+/// Pops the temporary tile list pushed by [`push_tile_list`] and returns its contents.
+pub(crate) fn pop_tile_list(handle: u64) -> Vec<Tile> {
+    TILE_LISTS.with(|l| {
+        let mut lists = l.borrow_mut();
+        debug_assert_eq!(lists.len(), handle as usize);
+        lists.pop().unwrap_or_default()
+    })
 }
 
 fn ub_body(stmt: i32, objs: [u64; 2], args: [i64; 3]) -> i64 {
@@ -119,7 +146,7 @@ fn unit_epoch_media(x: &Ctx<'_>) -> Option<ee_data::generated::rules_gen::EpochM
 /// The Bundeswehr power's record, if any.
 fn bundeswehr() -> Option<crate::tech::civ::EeTechCivPower> {
     let id = crate::tech_consts::EECivPowerID::kCivPowerBundeswehr as i32;
-    crate::tech::civ::tables().power(id).copied()
+    crate::tech::civ::with_tables(|t| t.power(id).copied())
 }
 
 /// The gate bodies' unit list `which` (its 1-based slot handle).
@@ -139,6 +166,80 @@ fn host(x: &Ctx<'_>, op: i32, a: u64, b: i64, c: i64, f: &mut [f32; 4]) -> i64 {
 /// `(int32_t)` of a `long` member, as the formulas' inputs took them.
 fn i(v: i32) -> i32 {
     v as i32
+}
+
+/// Executes a typed [`UcTypedOp`] directly against owned Rust state (zero raw pointer derefs).
+pub(crate) fn run_typed(op: UcTypedOp<'_>) -> i64 {
+    match op {
+        UcTypedOp::ClassFill { class, record, input } => {
+            if let Some(bytes) = ee_data::tables::object_bytes_by_addr(record as usize) {
+                let filled = crate::units::unit_class_fields::fill_from_bytes(&bytes, input);
+                crate::world::game_hooks::with_world_mut(|w| {
+                    if let Some(uc) = w.unit_classes_mut().by_handle_mut(class) {
+                        uc.fields = filled;
+                    }
+                });
+            }
+            0
+        }
+        UcTypedOp::LocationMatrix { target, out, .. } => {
+            if let Some(m) = crate::units::rec::with_unit(target, |u| u.physical_model.location.m) {
+                *out = m;
+            }
+            0
+        }
+        UcTypedOp::AlignYaw { target, placement, adjusted, .. } => {
+            let Some(m) = crate::units::rec::with_unit(target, |u| u.physical_model.location.m) else {
+                return 0;
+            };
+            let mut adj = GeTransformation { m };
+            let yaw = GeTransformation { m: *placement }.orientation().yaw;
+            adj.set_orientation(RotationOrder::Ypr, yaw, 0.0, 0.0);
+            *adjusted = adj.m;
+            crate::units::u12a_small::game::set_transformation_of(target, adjusted, true);
+            0
+        }
+        UcTypedOp::BaseCreateAt { class, m, player_flag, creator, .. } => crate::units::uc_create::game::call(
+            EE_UNITS_UC_DO_BASE_CREATE_UNIT_AT,
+            [class, 0, creator],
+            [(player_flag >> 1) as i32 as i64, player_flag & 1],
+            None,
+            Some(m),
+        ),
+        UcTypedOp::CreateUnitAt { op, unit, target_class, m, player, .. } => {
+            use crate::units::uck_dispatch::game::create_unit_at;
+            match op {
+                EE_UNITS_UC_CREATE_AT => {
+                    let Some(pid) = crate::world::game_hooks::with_world(|w| {
+                        let u = crate::units::rec::unit_in(w, unit)?;
+                        let ph = crate::units::rec::player_handle_in(w, u.rts.mPlayer);
+                        Some(w.player_by_handle(ph)?.rts.mPlayerID as i64)
+                    }) else {
+                        return 0;
+                    };
+                    create_unit_at(target_class, unit, Some(m), pid, 0)
+                }
+                EE_UNITS_UC_CREATE_AT_FOR => create_unit_at(target_class, 0, Some(m), player as i32 as i64, 0),
+                EE_UNITS_UC_CREATE_AT_BY => create_unit_at(target_class, unit, Some(m), player as i32 as i64, 0),
+                crate::units::ucg_ground::EE_UNITS_UCG_CREATE_PLANE => {
+                    crate::units::uc_fwd_view::complex_of(create_unit_at(target_class, unit, Some(m), 0, 0))
+                }
+                crate::units::uca_air::EE_UNITS_UCA_CREATE_CARRIED => crate::units::uc_fwd_view::complex_of(
+                    create_unit_at(target_class, unit, Some(m), player as i32 as i64, 0),
+                ),
+                _ => 0,
+            }
+        }
+        UcTypedOp::TurnGatePart { m, direction, index, .. } => {
+            let mut t = GeTransformation { m: *m };
+            let r = crate::units::ucn_noted::turn_gate_part(&mut t, direction as i32, index as i32) as i64;
+            *m = t.m;
+            r
+        }
+        UcTypedOp::UnloadById { unit, m, cargo_id, .. } => {
+            crate::units::cu_body::game::unload_cargo_by_id_matrix(unit, cargo_id as u32 as i64, m) as i64
+        }
+    }
 }
 
 /// The statement `op` when it is one of the scratch values'.
@@ -206,7 +307,18 @@ pub(crate) fn scratch_view(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4
             0
         }
         EE_UNITS_UC_HEAL_BETWEEN | EE_UNITS_UC_HEAL_ON_TARGET => {
-            host(x, op, x.a, b, HANDLE.with(|h| h.as_ptr() as usize as i64), f)
+            use crate::world::effects::{effects, EffectPlace, EffectRequest};
+            let target = crate::combat::goal_heal::ee_combat_heal_target(b as u64);
+            let place = if op == EE_UNITS_UC_HEAL_BETWEEN {
+                EffectPlace::BetweenUnits { from: x.unit, to: target }
+            } else {
+                EffectPlace::Unit { unit: target, keeps_unit: false, tag_point: 0, goal_index: 0 }
+            };
+            let created = effects().create(&EffectRequest { graphic_effect: x.a, place });
+            if !created.handle.is_none() {
+                HANDLE.set(EeUnitsEffectHandle { mValue: created.handle.0 });
+            }
+            i64::from(created.result != 0)
         }
         EE_UNITS_UC_HANDLE => i64::from(HANDLE.get().mValue),
         // the closest tile of the point f (from b, c) into the cell (its address in a), then its x and y
@@ -226,11 +338,6 @@ pub(crate) fn scratch_view(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4
         // the turret part into the cell (its address in a), then the part
         EE_UNITS_UC_FIND_TURRET_PART => host(x, op, PART.with(|p| p.as_ptr() as usize as u64), b, c, f),
         EE_UNITS_UC_TURRET_PART => PART.get() as i64,
-        // `CreateUnitAt(*b, theUnit->GetPlayer()->GetPlayerID(), false, theUnit)`: its one Rust call (uc_fwd_view.rs)
-        EE_UNITS_UC_CREATE_AT => {
-            let player = x.u()?.player()?.id() as i32 as i64;
-            crate::units::uc_fwd_view::create_unit_at(x.a, x.unit, b as u64, player, false)
-        }
         // `theOther->CanGather(b, b->GetTileX(), b->GetTileY(), false, true)` (its body is Rust: eu_body.rs)
         EE_UNITS_UC_CAN_GATHER => {
             let (tx, ty) = unit_view(x.t, b as u64)?.tile_xy();
@@ -251,40 +358,24 @@ pub(crate) fn scratch_view(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4
             f[1] = at[1];
             host(x, op, x.a, b, player as i64, f)
         }
-        // ProduceUnit's ship and flier: *c = unit a's location at the placement *b's yaw (no pitch or roll), set
-        EE_UNITS_UC_ALIGN_YAW => {
-            let o = x.o()?;
-            let (placement, adjusted) = (
-                // SAFETY: a live record (host contract, unverified: census-laundering.md)
-                unsafe { crate::world::unit_arrays::ref_at::<GeTransformation>(b as usize) },
-                // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-                unsafe { crate::world::unit_arrays::mut_at::<GeTransformation>(c as usize) },
-            );
-            *adjusted = GeTransformation { m: o.transform() };
-            let yaw = placement.orientation().yaw;
-            adjusted.set_orientation(RotationOrder::Ypr, yaw, 0.0, 0.0);
-            crate::units::u12a_small::game::call(
-                crate::units::u12a_small::EE_UNITS_CU_T_DO_SET_TRANSFORMATION,
-                [x.a, c as u64],
-                [1, 0],
-                [adjusted.m[0][3], adjusted.m[1][3], 0.0],
-            );
-            0
-        }
         // Class refcounts are retired (classes live in World's UnitClassTable until ReleaseUnitClasses).
         EE_UNITS_UC_R_CLASS_REFERENCE | EE_UNITS_UC_R_CLASS_DEREFERENCE | EE_UNITS_UC_CLASS_DEREFERENCE => 0,
-        // Counted graphic effects and units still use reference counting.
-        EE_UNITS_UC_EFFECT_REFERENCE
-        | EE_UNITS_UC_EFFECT_DEREFERENCE
-        | EE_UNITS_UC_REFERENCE
-        | EE_UNITS_UC_DEREFERENCE => {
-            // SAFETY: live counted graphic effect or unit handle
+        // Units use safe arena-checked refcounting; graphic effects still use raw refcounting.
+        EE_UNITS_UC_REFERENCE => {
+            crate::units::cu_fwd_view::unit_reference(x.a);
+            0
+        }
+        EE_UNITS_UC_DEREFERENCE => {
+            crate::units::cu_fwd_view::unit_dereference(x.a);
+            0
+        }
+        EE_UNITS_UC_EFFECT_REFERENCE | EE_UNITS_UC_EFFECT_DEREFERENCE => {
+            // SAFETY: live counted graphic effect handle
             unsafe {
-                match op {
-                    EE_UNITS_UC_EFFECT_REFERENCE => ee_base::util::refcount::reference(ptr_mut(x.a)),
-                    EE_UNITS_UC_EFFECT_DEREFERENCE => ee_base::util::refcount::release(ptr_mut(x.a)),
-                    EE_UNITS_UC_REFERENCE => crate::units::cu_fwd_view::unit_reference(x.a),
-                    _ => crate::units::cu_fwd_view::unit_dereference(x.a),
+                if op == EE_UNITS_UC_EFFECT_REFERENCE {
+                    ee_base::util::refcount::reference(ptr_mut(x.a));
+                } else {
+                    ee_base::util::refcount::release(ptr_mut(x.a));
                 }
             }
             0
@@ -309,17 +400,6 @@ pub(crate) fn scratch_view(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4
         // `gWorld.mTimeOfDay`
         EE_UNITS_UC_TIME_OF_DAY => {
             f[0] = x.world()?.fields().get().mTimeOfDay;
-            0
-        }
-        // `*b = unit a's mPhysicalModel.GetLocation()` (the air bodies': `*a = the unit's`)
-        EE_UNITS_UC_LOCATION_MATRIX | EE_UNITS_UCB_LOCATION_MATRIX_OF | EE_UNITS_UCA_LOCATION_MATRIX => {
-            let (m, dst) = if op == EE_UNITS_UCA_LOCATION_MATRIX {
-                (x.u()?.transform(), x.a)
-            } else {
-                (x.o()?.transform(), b as u64)
-            };
-            // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-            *unsafe { crate::world::unit_arrays::mut_at::<GeTransformation>(dst as usize) } = GeTransformation { m };
             0
         }
         // `EEGetRules().mCombat.IsElevationLauncher(b)` (Attacker, Target)
@@ -366,11 +446,7 @@ pub(crate) fn scratch_view(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4
             0
         }
         EE_UNITS_UC_SORT_TYPES => {
-            crate::units::uc_rest::unit_types_sort(|t| {
-                let id = crate::world::ClassView::by_index(x.t, t as usize)
-                    .map_or(0, |c| c.unit_class().fields.mNameStringID);
-                ee_base::util::strings::resource_string(id as u16).unwrap_or("").as_bytes().to_vec()
-            });
+            crate::units::uc_rest::unit_types_sort_by_resource_name();
             0
         }
         // the unit's model's animation state b (its record's arrays: `GetModel()->mLoops[b]` ..)
@@ -385,21 +461,18 @@ pub(crate) fn scratch_view(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4
         | EE_UNITS_UC_MODEL_SOUND1_FRAME
         | EE_UNITS_UC_MODEL_SOUND2_FRAME => {
             let i = b as usize;
-            // SAFETY: a live graphic object handle (host contract, unverified: census-laundering.md)
-            unsafe {
-                crate::units::rec::with_graphic(unit_model(x)?, |g| match op {
-                    EE_UNITS_UC_MODEL_LOOPS => i64::from(g.mLoops[i]),
-                    EE_UNITS_UC_MODEL_SPEED_SCALED => i64::from(g.mIsSpeedScaled[i]),
-                    EE_UNITS_UC_MODEL_SHARES_FRAMES => i64::from(g.mSharesFrames[i]),
-                    EE_UNITS_UC_MODEL_HOLD_TIME => g.mHoldTimes[i] as u64 as i64,
-                    EE_UNITS_UC_MODEL_START_FRAME => g.mStartFrames[i] as u64 as i64,
-                    EE_UNITS_UC_MODEL_LAST_FRAME => g.mLastFrames[i] as u64 as i64,
-                    EE_UNITS_UC_MODEL_FRAME_COUNT => g.mFrameCounts[i] as u64 as i64,
-                    EE_UNITS_UC_MODEL_FRAME_TIME => g.mFrameTimes[i] as u64 as i64,
-                    EE_UNITS_UC_MODEL_SOUND1_FRAME => g.mSound1Frames[i] as u64 as i64,
-                    _ => g.mSound2Frames[i] as u64 as i64,
-                })
-            }?
+            crate::units::rec::with_graphic_fields(unit_model(x)?, |g| match op {
+                EE_UNITS_UC_MODEL_LOOPS => i64::from(g.mLoops[i]),
+                EE_UNITS_UC_MODEL_SPEED_SCALED => i64::from(g.mIsSpeedScaled[i]),
+                EE_UNITS_UC_MODEL_SHARES_FRAMES => i64::from(g.mSharesFrames[i]),
+                EE_UNITS_UC_MODEL_HOLD_TIME => g.mHoldTimes[i] as u64 as i64,
+                EE_UNITS_UC_MODEL_START_FRAME => g.mStartFrames[i] as u64 as i64,
+                EE_UNITS_UC_MODEL_LAST_FRAME => g.mLastFrames[i] as u64 as i64,
+                EE_UNITS_UC_MODEL_FRAME_COUNT => g.mFrameCounts[i] as u64 as i64,
+                EE_UNITS_UC_MODEL_FRAME_TIME => g.mFrameTimes[i] as u64 as i64,
+                EE_UNITS_UC_MODEL_SOUND1_FRAME => g.mSound1Frames[i] as u64 as i64,
+                _ => g.mSound2Frames[i] as u64 as i64,
+            })?
         }
         // effect a's `static_cast<unsigned long>(mKind)` (its record); sound a's `mSampleID`
         EE_UNITS_UC_EFFECT_KIND => crate::units::uc_view::effect_fields(x.a).mKind as u32 as u64 as i64,

@@ -344,8 +344,7 @@ pub fn live_state<H: SaveHost + ?Sized>(h: &mut H, running: bool) -> i32 {
         }
     }
     if r == 0 {
-        let p = Box::into_raw(Box::new(s));
-        set(h, EE_UNITS_UNIT_LOAD_SET_LIVE_REGISTER, p as usize as i64);
+        h.register_live_state(s);
     }
     r
 }
@@ -369,10 +368,11 @@ pub fn live_apply<H: DopHost + ?Sized>(h: &mut H, unit: u64, id: i64, s: &EeUnit
     q(EE_UNITS_DOP_SET_F24C, 0, bits(s.f24c), 0);
     q(EE_UNITS_DOP_SET_AI_STATE, 0, s.ai_state, 0);
     q(EE_UNITS_DOP_SET_NEXT_TRIGGER_TIME, 0, s.next_trigger_time, 0);
-    q(EE_UNITS_DOP_IGNORED_TARGETS_CLEAR, 0, 0, 0);
+    h.dop(EE_UNITS_DOP_IGNORED_TARGETS_CLEAR, unit, 0, 0, 0);
     for a in &s.ignored_targets {
-        q(EE_UNITS_DOP_IGNORED_TARGETS_PUSH, a.as_ptr() as usize as u64, 0, 0);
+        h.push_ignored_target(unit, *a);
     }
+    let mut q = |op: i32, a: u64, b: i64, c: i64| h.dop(op, unit, a, b, c);
     q(EE_UNITS_DOP_BOUNDED_PATH_TILES_CLEAR, 0, 0, 0);
     for &(x, y) in &s.bounded_path_tiles {
         q(EE_UNITS_DOP_BOUNDED_PATH_TILES_PUSH, 0, x, y);

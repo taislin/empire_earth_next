@@ -6,7 +6,6 @@
 
 use crate::units::goal_split::GoalSplitHost;
 use crate::units::rust_goal::*;
-use std::ffi::c_void;
 
 // ---- the statements (`GoalOp`'s cases)
 /// container `b`'s transport class's `FindBoardingLocation(a, b, GE3DPoint(f[0..3]), ` the point at `f[3..6])`
@@ -48,13 +47,7 @@ fn op0<H: GoalSplitHost + ?Sized>(h: &mut H, op: i32, a: u64, b: u64) -> i64 {
 /// The shared unit list from the operation's handles (`UnitsIn`).
 fn units_in<H: GoalSplitHost + ?Sized>(h: &mut H, io: &EeUnitsGoalIo, clear: i32, push: i32) {
     op0(h, clear, 0, 0);
-    let list: Vec<u64> = if io.list.is_null() {
-        Vec::new()
-    } else {
-        // SAFETY: the operation's caller hands `list_len` handles at `list`
-        unsafe { crate::world::unit_arrays::slice_at(io.list as usize, io.list_len) }.to_vec()
-    };
-    for unit in list {
+    for &unit in &io.list {
         op0(h, push, 0, unit);
     }
 }
@@ -93,7 +86,7 @@ pub fn split_more<H: GoalSplitHost + ?Sized>(
                 let y = h.raw(EE_UNITS_GOAL_HOST_X_TILE_Y, 0, 0, &mut q) as i32;
                 tiles.push((x, y));
             }
-            push_tiles(io.sink, &tiles);
+            io.tiles.extend_from_slice(&tiles);
             0
         }
         EE_UNITS_GOAL_HOST_NEXT_RESOURCE => {
@@ -120,16 +113,6 @@ pub fn split_more<H: GoalSplitHost + ?Sized>(
         }
         _ => return None,
     })
-}
-
-/// The tiles onto the operation's sink (`ee_units_goal_push_tile`'s `Vec`); none without one.
-fn push_tiles(sink: *mut c_void, tiles: &[(i32, i32)]) {
-    if sink.is_null() {
-        return;
-    }
-    // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-    let v = unsafe { crate::world::unit_arrays::mut_at::<Vec<(i32, i32)>>(sink as usize) };
-    v.extend_from_slice(tiles);
 }
 
 #[cfg(test)]

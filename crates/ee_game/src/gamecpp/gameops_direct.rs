@@ -286,10 +286,6 @@ mod stubs {
         unreachable!("UcCreateUnit: no C++ in the tests")
     }
 
-    pub(crate) fn uc_create_unit_at(_: P, _: &[i64], _: &[f32]) -> i64 {
-        unreachable!("UcCreateUnitAt: no C++ in the tests")
-    }
-
     pub(crate) fn uc_play_creation_effect(_: P, _: &[i64], _: &[f32]) -> i64 {
         unreachable!("UcPlayCreationEffect: no C++ in the tests")
     }
@@ -631,8 +627,7 @@ mod imp {
     // the bodies' constants (ee_sim's, as the C++ passed them)
     use ee_sim::combat::goal_dispatch::{EE_COMBAT_GOAL_NEW_ATTACK, EE_COMBAT_GOAL_NEW_GROUND};
     use ee_sim::units::cls_dispatch::{
-        EE_UNITS_BODY_CREATE_UNIT, EE_UNITS_BODY_CREATE_UNIT_AT, EE_UNITS_BODY_GROUND_LOCATION,
-        EE_UNITS_BODY_IS_LAND_BUILDING,
+        EE_UNITS_BODY_CREATE_UNIT, EE_UNITS_BODY_GROUND_LOCATION, EE_UNITS_BODY_IS_LAND_BUILDING,
     };
     use ee_sim::units::cu_body::{EE_UNITS_CU_DO_SET_BUILT, EE_UNITS_CU_DO_START_ACTION};
     use ee_sim::units::cu_life::EE_UNITS_CU_DO_CLEAR_GOALS;
@@ -646,9 +641,7 @@ mod imp {
     use ee_sim::units::player::EE_UNITS_PLAYER_CAN_AFFORD;
     use ee_sim::units::player_rest::EE_UNITS_PLAYER_REST_MEDIA_CHECK;
     use ee_sim::units::rust_goal::EE_UNITS_GOAL_NEW_CALAMITY;
-    use ee_sim::units::u12a_small::{
-        EE_UNITS_CU_T_DO_SET_LOCATION, EE_UNITS_CU_T_DO_SET_OWNER, EE_UNITS_CU_T_DO_SET_TRANSFORMATION,
-    };
+    use ee_sim::units::u12a_small::{EE_UNITS_CU_T_DO_SET_LOCATION, EE_UNITS_CU_T_DO_SET_OWNER};
     use ee_sim::units::uc_rest::{EE_UNITS_UC_DO_R_LAST_LINKED, EE_UNITS_UC_DO_R_TILE_FREE};
     use ee_sim::units::uck_kinds::EE_UNITS_UCK_DO_ACTION_CHANGED;
     use ee_sim::units::ucp_people::EE_UNITS_UCP_DO_PLAY_UNIT_EFFECT;
@@ -979,16 +972,7 @@ mod imp {
         {
             {
                 let t = *at::<GeTransformation>(a[0]);
-                ee_units_cu_tiny(
-                    EE_UNITS_CU_T_DO_SET_TRANSFORMATION,
-                    v(p),
-                    core::ptr::with_exposed_provenance::<c_void>(a[0] as usize),
-                    b(a[1]) as i64,
-                    0,
-                    t.x(),
-                    t.y(),
-                    0.0,
-                );
+                ee_sim::units::u12a_small::game::ee_units_cu_set_transformation(p as u64, &t.m, b(a[1]));
                 0
             }
         }
@@ -1635,13 +1619,6 @@ mod imp {
             (l(a[2]) as i64) * 2 + b(a[3]) as i64,
             std::ptr::null_mut(),
         )
-    }
-
-    /// `UcCreateUnitAt`.
-    #[allow(unused_variables)]
-    pub(crate) fn uc_create_unit_at(p: P, a: &[i64], f: &[f32]) -> i64 {
-        let (a, f) = pad(a, f);
-        uck_dispatch(EE_UNITS_BODY_CREATE_UNIT_AT, p, 0, a[0], (l(a[1]) as i64) * 2, std::ptr::null_mut())
     }
 
     /// `UcPlayCreationEffect`.

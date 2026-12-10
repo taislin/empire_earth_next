@@ -31,8 +31,10 @@ use ee_render::ge::bmpobj::{
 };
 use ee_render::ge::cppobj::{counted, surface_logical_size};
 use ee_render::ge::texobj::{ee_ge_texman_load, ee_ge_texman_reload, EeGeTextureDescription, EeGeTextureManager};
-use ee_render::ge::texobj_tex::{ee_ge_tex_get, ee_ge_tex_set_frame, EeGeTexVal, EeGeTexture};
+use ee_render::ge::texobj_tex::{ee_ge_tex_frame_texture, ee_ge_tex_get, ee_ge_tex_set_frame, EeGeTexVal, EeGeTexture};
+use ee_render::gfx::raster::EeGfxTextureLoad;
 use ee_render::renderer::terrain_state::{TerrainRender, TerrainTextureSet, TextureSetId};
+use ee_render::renderer::textures::AnimatedTextureId;
 
 use super::db_text::{file_close, file_open_read, file_read};
 use super::persistent::Pf;
@@ -65,10 +67,10 @@ pub struct EeGameTerrainMembers {
     /// The lead string: the texture file, numbered _1 .. _n.
     pub mTextureName: EeUStringObj,
     pub mColor: GeColor,
-    /// The terrain list's preview (a `GETexture*`; EELoadTerrainPreviews).
+    /// The terrain list's preview (a `GETexture*` the old UI's editor list draws; EELoadTerrainPreviews).
     pub mPreviewTexture: *mut c_void,
-    /// The `GETexture*`s, `[mColumns * row + column]` (a Rust array of mRows * mColumns; NULL while unloaded).
-    pub mTextures: *mut *mut c_void,
+    /// The renderer's textures, `[mColumns * row + column]` (mRows * mColumns; empty while unloaded).
+    pub mTextures: Vec<Option<AnimatedTextureId>>,
     /// The textures numbered over the table.
     pub mFirstTexture: i32,
     /// The mesh's texture set index.
@@ -168,15 +170,10 @@ fn copy_name(name: &mut EeUStringObj, from: &EeDataName) {
     }
 }
 
-/// A Rust array of `count` elements (`new T[count]`), as its pointer.
-fn new_array<T: Clone>(count: usize, value: T) -> *mut T {
-    Box::into_raw(vec![value; count].into_boxed_slice()) as *mut T
-}
-
-/// `delete[] array` of a [`new_array`] of `count` elements (NULL: nothing).
+/// `delete[] array` of a boxed slice of `count` elements (NULL: nothing).
 ///
 /// # Safety
-/// `array` is NULL or a [`new_array`] (or boxed slice) of `count` elements no one uses again.
+/// `array` is NULL or a boxed slice of `count` elements no one uses again.
 fn free_array<T>(array: *mut T, count: usize) {
     super::free_boxed_slice(array, count);
 }
@@ -358,45 +355,56 @@ fn load_texture_named(name: *const c_char, description: &EeGeTextureDescription)
     exec_ge(DbGeCmd::LoadTexture(name, description)) as P
 }
 
-/// What a texture of the manager was loaded as: its MIP levels to drop, whether it has a MIP chain, and with
-/// `full` whether its surface has no alpha and the name the manager holds it by (else false and None).
+/// A texture as the renderer's animated texture holds it: the named texture it shows a frame of (itself when the
+/// manager holds it by name), which frame (None: itself, so the frame it shows when drawn), and each of the named
+/// texture's frames' file name (`<name>`, `<name>@<frame>`) and load (a still texture has one frame). None for a
+/// texture the manager knows no name for.
 #[cfg_attr(test, allow(dead_code))]
-pub(crate) struct TextureFacts {
-    pub(crate) drop: u32,
-    pub(crate) mip_maps: bool,
-    pub(crate) no_alpha: bool,
-    pub(crate) name: Option<String>,
+pub(crate) struct TextureAnimation {
+    pub(crate) owner: P,
+    pub(crate) frame: Option<u32>,
+    pub(crate) frames: Vec<(String, ee_render::renderer::textures::TextureLoad)>,
 }
 
-/// The name a texture is found by: its cached name, or for a frame of a cached texture (a unit's frame textures)
-/// `<name>@<frame>` (the frame's own file, `<name>@<frame>.png`; frame 0 is `<name>`).
-fn cached_name(texture: P) -> Option<String> {
-    // SAFETY: the live texture manager and its live textures
-    unsafe {
-        let manager = &*texture_manager();
-        if let Some(n) = manager.name_of(texture) {
-            return Some(String::from_utf8_lossy(n).into_owned());
-        }
-        if texture == 0 {
-            return None;
-        }
-        manager.entries().find_map(|(name, t)| {
+/// [`TextureAnimation`] of a texture.
+///
+/// # Safety
+/// `texture` is 0 or a live texture; the texture manager and its textures are live.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) unsafe fn texture_animation(texture: P) -> Option<TextureAnimation> {
+    if texture == 0 {
+        return None;
+    }
+    let manager = &*texture_manager();
+    let (owner, name, frame) = match manager.name_of(texture) {
+        Some(n) => (texture, String::from_utf8_lossy(n).into_owned(), None),
+        None => manager.entries().find_map(|(name, t)| {
             let count = ee_ge_tex_get(tex(t), EeGeTexVal::FrameCount) as u32;
-            let frame = (0..count)
-                .find(|&i| ee_render::ge::texobj_tex::ee_ge_tex_frame_texture(&*tex(t), i) as P == texture)?;
-            let name = String::from_utf8_lossy(name);
-            Some(if frame == 0 { name.into_owned() } else { format!("{name}@{frame}") })
-        })
-    }
-}
-
-pub(crate) fn texture_facts(texture: P, full: bool) -> TextureFacts {
-    TextureFacts {
-        drop: tex_get(texture, EeGeTexVal::NumMipLevelsToDrop) as u32,
-        mip_maps: tex_get(texture, EeGeTexVal::CreateMipMaps) != 0,
-        no_alpha: full && tex_get(texture, EeGeTexVal::NoAlpha) != 0,
-        name: if full { cached_name(texture) } else { None },
-    }
+            let frame = (1..count).find(|&i| ee_ge_tex_frame_texture(&*tex(t), i) as P == texture)?;
+            Some((t, String::from_utf8_lossy(name).into_owned(), Some(frame)))
+        })?,
+    };
+    // the load a texture's file is decoded with: its MIP levels dropped, its MIP chain, and whether its alpha is
+    // ignored (a surface without alpha)
+    let load = |t: P| ee_render::renderer::textures::TextureLoad {
+        drop_levels: ee_ge_tex_get(tex(t), EeGeTexVal::NumMipLevelsToDrop) as u32,
+        mip_maps: ee_ge_tex_get(tex(t), EeGeTexVal::CreateMipMaps) != 0,
+        opaque: ee_ge_tex_get(tex(t), EeGeTexVal::NoAlpha) != 0,
+    };
+    // a texture of frame format 0 has a texture per frame (the first itself); any other shows its one surface
+    let count = ee_ge_tex_get(tex(owner), EeGeTexVal::FrameCount) as u32;
+    let frames = if ee_ge_tex_get(tex(owner), EeGeTexVal::FrameFormat) == 0 && count > 1 {
+        (0..count)
+            .map(|i| {
+                let f = ee_ge_tex_frame_texture(&*tex(owner), i) as P;
+                let file = if i == 0 { name.clone() } else { format!("{name}@{i}") };
+                (file, load(if f != 0 { f } else { owner }))
+            })
+            .collect()
+    } else {
+        vec![(name, load(owner))]
+    };
+    Some(TextureAnimation { owner, frame, frames })
 }
 
 /// `gTexturePixelDepth`.
@@ -410,6 +418,15 @@ fn screen_width() -> u32 {
 }
 
 // ---- the terrains
+
+/// Owned `mAmbientUnitChance` per terrain index, mirroring `terrains()`.
+static TERRAIN_AMBIENT: std::sync::LazyLock<std::sync::RwLock<Vec<i32>>> =
+    std::sync::LazyLock::new(|| std::sync::RwLock::new(Vec::new()));
+
+/// `EETerrainTable::Get(i)->mAmbientUnitChance` (0 if out of range).
+pub(super) fn terrain_ambient_chance(i: i32) -> i32 {
+    TERRAIN_AMBIENT.read().unwrap().get(i as u32 as usize).copied().unwrap_or(0)
+}
 
 fn terrain_obj<'a>(t: P) -> &'a mut EeGameTerrain {
     super::records::at_head_mut(t, 0)
@@ -505,7 +522,7 @@ fn terrain_new() -> P {
             mTextureName: new_string(),
             mColor: GeColor { red: 1.0, green: 1.0, blue: 1.0 },
             mPreviewTexture: std::ptr::null_mut(),
-            mTextures: std::ptr::null_mut(),
+            mTextures: Vec::new(),
             mFirstTexture: 0,
             mTextureSetID: 0,
             mUnitClasses: std::ptr::null_mut(),
@@ -527,19 +544,9 @@ fn terrain_delete(t: P) {
     free_array(m.mUnitClasses, m.mUnitClassCount as usize);
 }
 
-/// The terrain's texture array (`mTextures`).
-fn textures(t: P) -> *mut P {
-    terrain_obj(t).members.mTextures as *mut P
-}
-
-fn texture_at(array: *mut P, i: i32) -> P {
-    *super::records::at_head_mut::<P>(array as P, (i as isize * core::mem::size_of::<P>() as isize) as usize)
-}
-
-/// The terrain's grid size (mRows * mColumns).
-fn grid_count(t: P) -> usize {
-    let f = terrain_fields(t);
-    f.mRows.wrapping_mul(f.mColumns) as u32 as usize
+/// The terrain's texture of index `i` (`mTextures[i]`; none while unloaded).
+fn texture_at(t: P, i: i32) -> Option<AnimatedTextureId> {
+    terrain_obj(t).members.mTextures.get(i as u32 as usize).copied().flatten()
 }
 
 /// EETerrainTable::Load(FSFileSpec*): the terrains read (each after its texture file name), their textures numbered
@@ -554,6 +561,7 @@ pub fn ee_gamecpp_db_terrain_load(file: *mut c_void) -> i32 {
         ee_data_terrain_record_size(),
         &mut |count| {
             terrains().resize(count as usize);
+            TERRAIN_AMBIENT.write().unwrap().resize(count as usize, 0);
             true
         },
         &mut |_| {
@@ -591,14 +599,16 @@ pub fn ee_gamecpp_db_terrain_load(file: *mut c_void) -> i32 {
                 super::globals::set!(gDefaultTerrain, fields.mID);
             }
             terrains().set(i as usize, t as *mut c_void);
+            if let Some(slot) = TERRAIN_AMBIENT.write().unwrap().get_mut(i as usize) {
+                *slot = fields.mAmbientUnitChance;
+            }
             base.set(base.get().wrapping_add(fields.mNumTextures));
         },
         false,
     ) as i32
 }
 
-/// EETerrainTable::Unload: every terrain's textures released, the terrains destroyed, the table emptied (the texture
-/// arrays are not freed).
+/// EETerrainTable::Unload: every terrain's textures released, the terrains destroyed, the table emptied.
 pub fn ee_gamecpp_db_terrain_unload() {
     let count = terrains().len();
     for i in 0..count {
@@ -606,16 +616,13 @@ pub fn ee_gamecpp_db_terrain_unload() {
         if t == 0 {
             continue;
         }
-        let texture_count = grid_count(t);
-        let array = textures(t);
-        if !array.is_null() {
-            for j in 0..texture_count {
-                tex_dereference(texture_at(array, j as i32));
-            }
+        for texture in terrain_obj(t).members.mTextures.iter().flatten() {
+            super::ro_models::release_loaded(*texture);
         }
         terrain_delete(t);
     }
     terrains().resize(0);
+    TERRAIN_AMBIENT.write().unwrap().clear();
 }
 
 /// EETerrainTable::DumpAllLoadedMedia: each referenced terrain and each with a list-box preview.
@@ -645,20 +652,13 @@ pub fn ee_gamecpp_db_terrain_dump(file: *mut c_void) {
     }
 }
 
-/// `set->SetTexture(x, y, texture)`.
-fn set_texture(set: &mut TerrainTextureSet, x: i32, y: i32, texture: P) {
-    // SAFETY: a terrain's loaded texture (a live, reference-counted GE texture) or none
-    unsafe { set.set(x as u32, y as u32, texture) };
-}
-
 /// Sets the terrain's textures (columns mirrored) into a texture set.
 fn attach(t: P, set: &mut TerrainTextureSet) {
     let f = *terrain_fields(t);
-    let array = textures(t);
     for y in 0..f.mRows {
         for x in 0..f.mColumns {
-            let texture = texture_at(array, f.mColumns.wrapping_mul(y).wrapping_add(x));
-            set_texture(set, f.mColumns - x - 1, y, texture);
+            let texture = texture_at(t, f.mColumns.wrapping_mul(y).wrapping_add(x));
+            set.set((f.mColumns - x - 1) as u32, y as u32, texture);
         }
     }
 }
@@ -688,18 +688,13 @@ pub fn ee_gamecpp_db_terrain_mesh(terrain: *mut c_void, render: &mut TerrainRend
             if let Some(set) = render.texture_set_mut(id) {
                 for y in 0..f.mRows {
                     for x in 0..f.mColumns {
-                        set_texture(set, x, y, 0);
+                        set.set(x as u32, y as u32, None);
                     }
                 }
             }
-            let count = grid_count(t);
-            let array = textures(t);
-            for i in 0..count {
-                tex_dereference(texture_at(array, i as i32));
+            for texture in std::mem::take(&mut terrain_obj(t).members.mTextures).into_iter().flatten() {
+                super::ro_models::release_loaded(texture);
             }
-            let m = &mut terrain_obj(t).members;
-            super::slice_from_raw_mut(array, count).fill(0);
-            free_array(std::mem::replace(&mut m.mTextures, std::ptr::null_mut()), count);
             1
         };
         media::release(usage, &lock, &step(&mut unload));
@@ -720,9 +715,45 @@ pub fn ee_gamecpp_db_terrain_attach(terrain: *mut c_void, texture_set: &mut Terr
     media::locked(usage, &lock, &step(&mut attach_step));
 }
 
-/// EETerrainTable::LoadTexture: one terrain texture with its terrain stage modes (clamped; a linear mip filter when
-/// trilinear filtering is on). No NULL test: the original references the result directly.
-pub fn ee_gamecpp_db_terrain_texture(terrain: *mut c_void, name: *const c_char) -> *mut c_void {
+/// EETerrainTable::LoadTexture: one terrain texture (the renderer's, R4.5b step 5 part 2) with its terrain stage
+/// modes (modulated, clamped, MIP bias -1; the filters are the terrain pass's sampler's). One use of it, released
+/// with the terrain's textures.
+pub fn ee_gamecpp_db_terrain_texture(terrain: *mut c_void, name: &str) -> Option<AnimatedTextureId> {
+    let mip = if super::global_objects::with_pref(|p| p.mTrilinearFilter) { DB_MIP_LINEAR } else { DB_MIP_POINT };
+    let load = EeGfxTextureLoad {
+        pixel_depth: pixel_depth(),
+        mip_levels_to_drop: super::records::settings().mTerrainMIPLevelsToDrop as u32,
+        frame_format: 0,
+        volatility: 1,
+        has_alpha: terrain_fields(terrain as P).mHasAlpha,
+        mip_maps: true,
+        alpha_mode: DB_STAGE_MODULATE as u32,
+        color_mode: DB_STAGE_MODULATE as u32,
+        min_filter: 1,
+        mag_filter: 1,
+        mip_filter: mip as u32,
+        mip_bias: -1.0,
+        addressing: DB_ADDRESSING_CLAMP as u32,
+    };
+    super::ro_models::load_animated(name, &load)
+}
+
+/// A terrain texture's file: the terrain's texture name numbered _n before its extension (the original's 256-byte
+/// buffer: at most 255 bytes kept).
+fn texture_file(t: P, n: i32) -> String {
+    let mut file = terrain_texture_file(terrain_obj(t).members.mTextureName.bytes(), n);
+    file.truncate(DB_TEXTURE_NAME_ROOM - 1);
+    let end = file.iter().position(|&b| b == 0).unwrap_or(file.len());
+    String::from_utf8_lossy(&file[..end]).into_owned()
+}
+
+fn load_texture(t: P, n: i32) -> Option<AnimatedTextureId> {
+    ee_gamecpp_db_terrain_texture(t as *mut c_void, &texture_file(t, n))
+}
+
+/// EETerrainTable::LoadTexture for the old UI: a terrain's texture _n as a GE texture of the texture manager's
+/// (referenced), with the terrain stage modes, for the editor's terrain list (2D, until iced Phase 3).
+fn load_ge_texture(t: P, n: i32) -> P {
     let description = EeGeTextureDescription {
         surface_volatility: 1,
         frame_format: 0,
@@ -730,11 +761,12 @@ pub fn ee_gamecpp_db_terrain_texture(terrain: *mut c_void, name: *const c_char) 
         num_mip_levels_to_drop: super::records::settings().mTerrainMIPLevelsToDrop as i32,
         is_3d_renderable: false,
         is_transparency_enabled: false,
-        has_alpha: terrain_fields(terrain as P).mHasAlpha,
+        has_alpha: terrain_fields(t).mHasAlpha,
         create_mipmaps: true,
         use_texture_pack: true,
     };
-    let texture = load_texture_named(name, &description);
+    let name = c_text(texture_file(t, n).as_bytes());
+    let texture = load_texture_named(name.as_ptr(), &description);
     tex_reference(texture);
     tex_op(texture, None, true);
     tex_stage(texture, TexStage::AlphaMode, DB_STAGE_MODULATE);
@@ -745,32 +777,15 @@ pub fn ee_gamecpp_db_terrain_texture(terrain: *mut c_void, name: *const c_char) 
     tex_stage(texture, TexStage::TextureAddressingMode, DB_ADDRESSING_CLAMP);
     let mip = if super::global_objects::with_pref(|p| p.mTrilinearFilter) { DB_MIP_LINEAR } else { DB_MIP_POINT };
     tex_stage(texture, TexStage::MipFilterMode, mip);
-    texture as *mut c_void
+    texture
 }
 
-/// A terrain texture's file: the terrain's texture name numbered _n before its extension (the original's 256-byte
-/// buffer: at most 255 bytes kept).
-fn texture_file(t: P, n: i32) -> CString {
-    let mut file = terrain_texture_file(terrain_obj(t).members.mTextureName.bytes(), n);
-    file.truncate(DB_TEXTURE_NAME_ROOM - 1);
-    c_text(&file)
-}
-
-fn load_texture(t: P, n: i32) -> P {
-    let file = texture_file(t, n);
-    ee_gamecpp_db_terrain_texture(t as *mut c_void, file.as_ptr()) as P
-}
-
-/// EETerrainTable::LoadTextures: every texture of the grid (numbered _n, from the last down) into a new array.
+/// EETerrainTable::LoadTextures: every texture of the grid (numbered _n, from the last down).
 pub fn ee_gamecpp_db_terrain_textures(terrain: *mut c_void) {
     let t = terrain as P;
-    let count = grid_count(t);
-    let array = new_array::<P>(count, 0);
-    terrain_obj(t).members.mTextures = array as *mut *mut c_void;
-    for (index, n) in (1..=count).rev().enumerate() {
-        let texture = load_texture(t, n as i32);
-        *super::records::at_head_mut::<P>(array as P, index * core::mem::size_of::<P>()) = texture;
-    }
+    let f = *terrain_fields(t);
+    let count = f.mRows.wrapping_mul(f.mColumns) as u32 as usize;
+    terrain_obj(t).members.mTextures = (1..=count).rev().map(|n| load_texture(t, n as i32)).collect();
 }
 
 /// EELoadTerrainPreviews (`load`) and EEReleaseTerrainPreviews: each terrain's list-box preview (its texture _1)
@@ -783,7 +798,7 @@ pub fn ee_gamecpp_db_terrain_previews(load: bool) {
             continue;
         }
         if load {
-            let preview = load_texture(t, 1);
+            let preview = load_ge_texture(t, 1);
             terrain_obj(t).members.mPreviewTexture = preview as *mut c_void;
         } else {
             let m = &mut terrain_obj(t).members;
@@ -979,7 +994,7 @@ fn button_texture(texture: P, surface_height: bool) -> EeDataButtonTexture {
     EeDataButtonTexture {
         width: tex_size(texture, false),
         height: tex_size(texture, true),
-        drop: texture_facts(texture, false).drop,
+        drop: tex_get(texture, EeGeTexVal::NumMipLevelsToDrop) as u32,
         surface_height: if surface_height { tex_size(texture, true) } else { 0 },
     }
 }
@@ -1329,20 +1344,15 @@ mod tests {
         let m = &terrain_obj(t).members;
         assert_eq!((m.mColor.red, m.mColor.green, m.mColor.blue), (1.0, 1.0, 1.0));
         assert_eq!(m.mName.length(), 0);
-        assert!(m.mTextures.is_null() && m.mUnitClasses.is_null());
+        assert!(m.mTextures.is_empty() && m.mPreviewTexture.is_null() && m.mUnitClasses.is_null());
         copy_name(&mut terrain_obj(t).members.mName, &EeDataName(b"grass".to_vec()));
         assert_eq!(terrain_obj(t).members.mName.bytes(), b"grass");
         terrain_delete(t);
     }
 
     #[test]
-    fn an_array_round_trips_and_the_hot_key_record_follows_its_entity() {
-        let a = new_array::<P>(3, 0);
-        // SAFETY: three elements
-        unsafe {
-            *a.add(2) = 9;
-            assert_eq!(*a.add(2), 9);
-            free_array(a, 3);
-        }
+    fn an_array_is_freed_and_null_is_nothing() {
+        free_array(Box::into_raw(vec![0usize; 3].into_boxed_slice()) as *mut usize, 3);
+        free_array(std::ptr::null_mut::<usize>(), 0);
     }
 }

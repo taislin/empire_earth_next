@@ -92,17 +92,15 @@ mod tests {
     fn the_entry_points_call_the_registered_host() {
         let airport = 0x1000 as Unit;
         let p = ee_units_atc_new(host);
-        // SAFETY: a state just made; the airport is never read by the mock host
-        unsafe {
-            host_add_airport(p, airport);
-            assert_eq!((*p).slot_count(), 1);
-            assert_eq!((*p).slot_airport(0), airport);
-            assert_eq!(host_queue_length(p, airport), 0);
-            assert_eq!((*p).cargo(1), 0);
-            ee_units_atc_remove_airport(p, airport);
-            assert_eq!((*p).slot_count(), 0);
-            delete(p);
-        }
+        host_add_airport(p, airport);
+        assert_eq!(with_atc(p, |a| a.slot_count()), Some(1));
+        assert_eq!(with_atc(p, |a| a.slot_airport(0)), Some(airport));
+        assert_eq!(host_queue_length(p, airport), 0);
+        assert_eq!(with_atc(p, |a| a.cargo(1)), Some(0));
+        ee_units_atc_remove_airport(p, airport);
+        assert_eq!(with_atc(p, |a| a.slot_count()), Some(0));
+        delete(p);
+        assert_eq!(with_atc(p, |a| a.slot_count()), None);
         // the airport's reference was taken and given back
         assert_eq!(REFS.load(Ordering::SeqCst), 0);
     }

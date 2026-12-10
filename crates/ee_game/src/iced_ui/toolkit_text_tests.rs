@@ -273,3 +273,41 @@ fn cjk_text_takes_a_full_em_per_character() {
     font.place("中文", 10.0, 0.0, &mut glyphs);
     assert_eq!(glyphs.iter().map(|g| g.x).collect::<Vec<_>>(), vec![10.0, 26.0]);
 }
+
+#[test]
+fn a_mono_text_is_its_glyphs_drawn_whole_pixels_on_or_off() {
+    theme::load_test_fonts();
+    let f = ToolkitFont::new(Face::Sans, 13, false).expect("the built-in faces");
+    let mut glyphs = Vec::new();
+    f.place("Games: 1 (1)", 0.0, f.ascent() as f32, &mut glyphs);
+    let color = Color::from_rgb8(255, 233, 160);
+    let b = f.mono_bitmap(&glyphs, color).expect("a picture");
+    // the picture holds the line with room for the bearings, left of and above the pen
+    assert!(b.offset.x < 0.0 && b.offset.y < 0.0);
+    assert!(b.size.width >= f.measure("Games: 1 (1)") as f32 && b.size.height >= f.line_height() as f32);
+    let iced_core::image::Handle::Rgba { pixels, width, height, .. } = &b.handle else { panic!("an RGBA picture") };
+    assert_eq!((*width as f32, *height as f32), (b.size.width, b.size.height));
+    let mut on = 0;
+    for px in pixels.as_chunks::<4>().0 {
+        match px[3] {
+            0 => {}
+            255 => {
+                assert_eq!(&px[..3], &[255, 233, 160], "an ink pixel is the text's colour");
+                on += 1;
+            }
+            a => panic!("a smoothed pixel (alpha {a}): the lobby's text has none"),
+        }
+    }
+    assert!(on > 40, "the glyphs drew ({on} pixels)");
+    // the same text again is the same picture (uploaded once)
+    assert_eq!(f.mono_bitmap(&glyphs, color).expect("a picture").handle.id(), b.handle.id());
+    // nothing to draw, or a CJK character (the built-in faces have none): no picture
+    let mut blank = Vec::new();
+    f.place("   ", 0.0, 12.0, &mut blank);
+    assert!(f.mono_bitmap(&blank, color).is_none());
+    let mut cjk = Vec::new();
+    f.place("한국", 0.0, 12.0, &mut cjk);
+    assert!(f.mono_bitmap(&cjk, color).is_none());
+    assert!(f.mono_text(cjk, color).mono_bitmap().is_none());
+    assert!(f.mono_text(glyphs, color).mono_bitmap().is_some());
+}

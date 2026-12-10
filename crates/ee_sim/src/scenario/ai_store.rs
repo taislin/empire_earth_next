@@ -246,7 +246,12 @@ pub fn store(fields: &mut EeCpFields, write: &EeScenarioAiWrite, next_attack_now
 
 /// The world operation `op` composed (`EE_SCENARIO_WORLD_AI_STORE`: player a0, kind a1, field a2, long_value a3,
 /// float_value bits a4), or `None` for the others.
-pub fn compose(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: [i64; 6]) -> Option<i64> {
+pub fn compose(
+    cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64,
+    with_fields: impl FnOnce(i64, &mut dyn FnMut(&mut EeCpFields)),
+    op: u32,
+    a: [i64; 6],
+) -> Option<i64> {
     if op != EE_SCENARIO_WORLD_AI_STORE {
         return None;
     }
@@ -256,13 +261,13 @@ pub fn compose(cpp: &mut dyn FnMut(u32, [i64; 6]) -> i64, op: u32, a: [i64; 6]) 
         long_value: a[3] as i32,
         float_value: f32::from_bits(a[4] as u32),
     };
-    let fields = cpp(EE_SCENARIO_WK_AI_FIELDS, [a[0], 0, 0, 0, 0, 0]) as usize;
     if write.kind == EE_SCENARIO_AI_KIND_CALL && write.field == EE_SCENARIO_AI_CALL_NEXT_ATTACK_TIME_NOW {
         cpp(EE_SCENARIO_WK_AI_NEXT_ATTACK_NOW, [a[0], 0, 0, 0, 0, 0]);
         return Some(0);
     }
-    // SAFETY: a live computer player fields record from `EE_SCENARIO_WK_AI_FIELDS`
-    store(unsafe { crate::world::unit_arrays::mut_at::<EeCpFields>(fields) }, &write, &mut || {});
+    with_fields(a[0], &mut |fields| {
+        store(fields, &write, &mut || {});
+    });
     Some(0)
 }
 
@@ -324,30 +329,33 @@ mod tests {
     #[test]
     fn the_world_op_reads_the_record_then_stores() {
         let mut f = EeCpFields::default();
-        let fp = core::ptr::from_mut(&mut f) as usize as i64;
         let w = write(EE_SCENARIO_AI_KIND_LONG, long::MAX_FLAME_THROWERS, 12, 0.0);
         let now = write(EE_SCENARIO_AI_KIND_CALL, EE_SCENARIO_AI_CALL_NEXT_ATTACK_TIME_NOW, 0, 0.0);
-        let mut ops = Vec::new();
+        let ops = std::cell::RefCell::new(Vec::new());
         {
             let mut cpp = |op: u32, a: [i64; 6]| -> i64 {
-                ops.push((op, a[0]));
-                if op == EE_SCENARIO_WK_AI_FIELDS {
-                    fp
-                } else {
-                    0
-                }
+                ops.borrow_mut().push((op, a[0]));
+                0
             };
             let args = |p: i64, w: &EeScenarioAiWrite| {
                 [p, w.kind as i64, w.field as i64, w.long_value as i64, w.float_value.to_bits() as i64, 0]
             };
-            assert_eq!(compose(&mut cpp, EE_SCENARIO_WORLD_AI_STORE, args(4, &w)), Some(0));
-            assert_eq!(compose(&mut cpp, EE_SCENARIO_WORLD_AI_STORE + 1, [0; 6]), None);
-            compose(&mut cpp, EE_SCENARIO_WORLD_AI_STORE, args(4, &now));
+            assert_eq!(
+                compose(
+                    &mut cpp,
+                    |p, cb| {
+                        ops.borrow_mut().push((EE_SCENARIO_WK_AI_FIELDS, p));
+                        cb(&mut f);
+                    },
+                    EE_SCENARIO_WORLD_AI_STORE,
+                    args(4, &w)
+                ),
+                Some(0)
+            );
+            assert_eq!(compose(&mut cpp, |_, _| {}, EE_SCENARIO_WORLD_AI_STORE + 1, [0; 6]), None);
+            compose(&mut cpp, |_, _| {}, EE_SCENARIO_WORLD_AI_STORE, args(4, &now));
         }
-        assert_eq!(
-            ops,
-            vec![(EE_SCENARIO_WK_AI_FIELDS, 4), (EE_SCENARIO_WK_AI_FIELDS, 4), (EE_SCENARIO_WK_AI_NEXT_ATTACK_NOW, 4)]
-        );
+        assert_eq!(ops.into_inner(), vec![(EE_SCENARIO_WK_AI_FIELDS, 4), (EE_SCENARIO_WK_AI_NEXT_ATTACK_NOW, 4)]);
         assert_eq!(f.mMaxFlameThrowers, 12);
     }
 }

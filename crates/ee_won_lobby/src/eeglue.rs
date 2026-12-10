@@ -805,6 +805,10 @@ pub struct EeWonEeGlue {
     /// `gEELobbyClosing` (the run loop is running), `gEELobbyGameDone` (the lobby game dissolved while a game ran)
     closing: AtomicBool,
     game_done: AtomicBool,
+    /// TEST ONLY: the connect dialog's held lines (`hold_connect_status`): while `Some`, each slot's connected or
+    /// failed status waits here instead of reaching the dialog.
+    #[cfg(feature = "test_profile")]
+    connect_hold: std::sync::Mutex<Option<Vec<(u8, bool)>>>,
 }
 
 impl EeWonEeGlue {
@@ -816,6 +820,8 @@ impl EeWonEeGlue {
             connect_dialog: AtomicIsize::new(0),
             closing: AtomicBool::new(false),
             game_done: AtomicBool::new(false),
+            #[cfg(feature = "test_profile")]
+            connect_hold: std::sync::Mutex::new(None),
         }
     }
 }
@@ -827,6 +833,24 @@ impl Default for EeWonEeGlue {
 }
 
 static GLUE: EeWonEeGlue = EeWonEeGlue::new();
+
+/// TEST ONLY (the UI fixture's `wonhold`): `true` holds every player's connection status the launch's connect dialog
+/// is told (its lines stay as listed: the host ready, the others searching), so two runs show the same dialog;
+/// `false` lets the held statuses reach the dialog in their order (the launch goes on).
+#[cfg(feature = "test_profile")]
+pub fn hold_connect_status(hold: bool) {
+    let held = {
+        let mut slot = GLUE.connect_hold.lock().unwrap_or_else(|e| e.into_inner());
+        if hold {
+            slot.get_or_insert_with(Vec::new);
+            return;
+        }
+        slot.take()
+    };
+    for (slot, connected) in held.unwrap_or_default() {
+        GLUE.call(EeWonEeGlueCall::SetSlotConnected, slot as isize, connected as isize, 0);
+    }
+}
 
 use EeWonEeGlueField as F;
 use EeWonEeGlueOp as Op;
@@ -1606,6 +1630,11 @@ impl EeWonEeGlue {
             C::ConnectDialog => return self.connect_dialog.load(Ordering::Relaxed),
             C::RunConnectDialog => return self.run_connect_dialog() as isize,
             C::SetSlotConnected => {
+                #[cfg(feature = "test_profile")]
+                if let Some(held) = self.connect_hold.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                    held.push((a as u8, b != 0));
+                    return 0;
+                }
                 let d = self.connect_dialog.load(Ordering::Relaxed);
                 if d != 0 {
                     self.dialog(d, DC::ConnectSetConnected, a as u8 as isize, (b != 0) as isize);

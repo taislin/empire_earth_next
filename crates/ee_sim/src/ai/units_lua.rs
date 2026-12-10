@@ -225,6 +225,7 @@ pub(crate) fn set_bool(l: LuaCtx<'_>, key: &CStr, value: bool) {
 
 /// `EECPUnitsPushSorted`: sorts the pairs in place (by key, then id) and pushes the first `limit` ids (negative:
 /// all) as a Lua array.
+#[cfg(test)]
 pub(crate) fn push_sorted(l: LuaCtx<'_>, entries: &mut [EeAiUnitsSortEntry], limit: i32) {
     if !entries.is_empty() {
         entries.sort();

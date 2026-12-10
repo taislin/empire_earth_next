@@ -19,6 +19,7 @@ use ee_base::math::types::{Ge2DPoint, Ge3DLine, Ge3DPlane, Ge3DPoint, GeTransfor
 use ee_sim::geom::collision::{CollisionModelId, CollisionStore};
 use ee_sim::geom::physical_walk::{line_walk, GePhysicalMaterial, Models, TriangleKey};
 use ee_sim::world::game_hooks::with_world;
+use ee_sim::world::unit::ModelVolumes;
 
 use crate::gfx::pick::{self, EeGfxPickHit, EeGfxPickQuestion, EeGfxPickUnit};
 
@@ -29,6 +30,8 @@ pub struct EeGfxPickEntry {
     pub location: GeTransformation,
     /// `GEModel*` (kept for refcounting and `PlacedPixelSize`)
     pub model: *const c_void,
+    /// a built model's bounding volumes instead of `model` (the farm's ground: its unit's physical model's)
+    pub volumes: Option<ModelVolumes>,
     /// Generational handle in `World::collision`
     pub collision_model: CollisionModelId,
     pub scale: f32,
@@ -639,6 +642,7 @@ mod tests {
         EeGfxPickEntry {
             location,
             model: std::ptr::null(),
+            volumes: None,
             collision_model: CollisionModelId { index: model, generation: 1 },
             scale: 1.0,
             frame: 0,
@@ -826,6 +830,7 @@ mod tests {
         let mut entries = [EeGfxPickEntry {
             location: loc,
             model: std::ptr::null(),
+            volumes: None,
             collision_model: id,
             scale: 1.0,
             frame: 0,

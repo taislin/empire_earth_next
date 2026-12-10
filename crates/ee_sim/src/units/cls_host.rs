@@ -688,7 +688,10 @@ impl ConditionHost for ClsGame {
     }
     fn request_queued(&mut self, unit: u64) -> bool {
         // the unit in its air traffic control's landing or take-off queue
-        let control = self.ask(EE_UNITS_CLS_R_ATC, unit, 0) as usize as *mut crate::units::atc::EeUnitsAtc;
+        // the control's id crosses the ask's integer answer (`EE_UNITS_CLS_R_ATC`: `to_raw`, 0 none)
+        let Some(control) = crate::ids::AtcId::from_raw(self.ask(EE_UNITS_CLS_R_ATC, unit, 0) as u64) else {
+            return false;
+        };
         let plane = unit as usize as *mut c_void;
         crate::units::atc::host_queue_position(control, plane, 1) >= 0
             || crate::units::atc::host_queue_position(control, plane, 0) >= 0

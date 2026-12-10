@@ -4,7 +4,7 @@ use super::*;
 use crate::gfx::effect_beam::EeGfxBeamUnit;
 use crate::gfx::effect_rising::{effect3d, effect3d_file};
 use crate::gfx::effect_state::random_seed;
-use crate::gfx::raster::LogRaster;
+use crate::gfx::raster::{EeGfxTexture, LogRaster};
 
 #[derive(Default)]
 struct Host {
@@ -36,16 +36,16 @@ impl Effect3DHost for Host {
         3
     }
     fn model(&mut self) -> EeGfxModel {
-        std::ptr::null_mut()
+        EeGfxModel::NULL
     }
-    fn texture(&mut self) -> EeGfxModel {
-        std::ptr::null_mut()
+    fn texture(&mut self) -> EeGfxTexture {
+        EeGfxTexture::NONE
     }
     fn follow_unit(&mut self, _r: &mut EeGfxEffectRecord) {
         self.calls.push("follow".into());
     }
     fn model_at(&mut self, _index: u32) -> EeGfxModel {
-        std::ptr::null_mut()
+        EeGfxModel::NULL
     }
     fn shot_hit(&mut self, _at: Ge3DPoint) {}
     fn beam_start(&mut self) -> Ge3DPoint {
@@ -81,7 +81,7 @@ impl Effect3DHost for Host {
 }
 
 fn host() -> Host {
-    let o = |speed| EeGfxOrbital { model: std::ptr::null_mut(), speed, angle: 0.5 };
+    let o = |speed| EeGfxOrbital { model: EeGfxModel::NULL, speed, angle: 0.5 };
     Host { orbitals: vec![o(1.0), o(-2.0)], ..Default::default() }
 }
 
@@ -113,7 +113,7 @@ fn list(r: &EeGfxEffectRecord) -> &EeGfxOrbitals {
 
 #[test]
 fn an_orbital_turns_at_its_speed_wrapped_to_pi() {
-    let mut o = EeGfxOrbital { model: std::ptr::null_mut(), speed: 2.0, angle: 3.0 };
+    let mut o = EeGfxOrbital { model: EeGfxModel::NULL, speed: 2.0, angle: 3.0 };
     o.update(0.5);
     assert_eq!(o.angle, 4.0 - TWO_PI);
     o.speed = -20.0;
@@ -153,7 +153,7 @@ fn the_projectile_flies_from_one_point_to_the_other() {
     assert_eq!(run(EeGfxEffect3DOp::Step, &mut r, &facts(), &mut h).0, 0);
     assert_eq!(r.shot.position, 0.5);
     assert_eq!((r.transformation.m[0][3], r.transformation.m[2][3]), (3.0, 2.0));
-    let mut turned = EeGfxOrbital { model: std::ptr::null_mut(), speed: 1.0, angle: before };
+    let mut turned = EeGfxOrbital { model: EeGfxModel::NULL, speed: 1.0, angle: before };
     turned.update(0.5);
     assert_eq!(list(&r).list[0].angle, turned.angle);
     // the queue keeps the position, the place and the angles
@@ -297,7 +297,7 @@ fn the_disease_plays_its_animation_on_its_unit_until_its_time_is_up() {
     assert_eq!(run(EeGfxEffect3DOp::Step, &mut r, &facts(), &mut h).0, 0);
     assert_eq!((r.aged.age, r.orbit.time, r.orbit.frame), (0.25, 50.0, 0));
     assert_eq!(h.calls, ["location", "move", "sound 0 true"]);
-    let mut turned = EeGfxOrbital { model: std::ptr::null_mut(), speed: 1.0, angle: 0.5 };
+    let mut turned = EeGfxOrbital { model: EeGfxModel::NULL, speed: 1.0, angle: 0.5 };
     turned.update(0.5);
     assert_eq!(list(&r).list[0].angle, turned.angle);
     // under a frame: the same frame, no change

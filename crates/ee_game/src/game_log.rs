@@ -191,8 +191,7 @@ fn epoch_of(p: &PlayerView) -> i64 {
 /// The player's civilization's name (`mCivilization.GetName()`).
 fn civ_name(pl: P) -> String {
     let civ = ee_sim::units::player_objects::civilization_of(pl as u64) as P;
-    let name = std::ptr::addr_of!(crate::civilization::fields(civ).mName) as P;
-    String::from_utf8_lossy(&crate::gamecpp::wstr::bytes(name)).into_owned()
+    String::from_utf8_lossy(crate::civilization::fields(civ).mName.bytes()).into_owned()
 }
 
 fn civilization(p: &PlayerView) -> String {
@@ -275,7 +274,7 @@ fn open(l: &mut Log) {
         // color: the dbcolortable row (tools/game_log.py names it from the data); rgb its colour
         write(&format!(
             "EE-GAME 0 p{i} player kind={kind} name={} color={} rgb={:.2}/{:.2}/{:.2} civ={} personality={} cheats={} engine={}\n",
-            narrow(&wide_text(crate::gamecpp::player_name(pl))),
+            narrow(&String::from_utf8_lossy(&crate::gamecpp::player_name(pl))),
             ee_data::tables::ee_data_player_color_find(
                 crate::gamecpp::pcolor(pl)[0],
                 crate::gamecpp::pcolor(pl)[1],

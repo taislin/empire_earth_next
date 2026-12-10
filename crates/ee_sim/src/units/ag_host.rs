@@ -204,7 +204,7 @@ impl AgHost for AgGame {
     }
     fn queue_add(&mut self, u: u64, goal: u64, q: u32) {
         // `mGoalQueues[q].Add(goal)` (goals.rs)
-        crate::units::goals::with_queue(u, q as usize, |queue| queue.add_goal(usize::MAX, goal));
+        crate::units::goals::add_goal(u, q as usize, usize::MAX, goal);
         self.op(EE_UNITS_AG_REFRESH_GOALS, u, 0, 0, 0);
         self.op(EE_UNITS_AG_REFRESH_ACTIVE_GOAL, u, 0, 0, 0);
     }
@@ -288,16 +288,10 @@ impl AgHost for AgGame {
     }
     fn tile_units(&mut self, x: i32, y: i32) -> Vec<u64> {
         // the tile's nodes' units in order (a NULL unit as 0)
-        let mut cur = crate::units::host_fwd::with_map(|m| {
-            m.tile(i64::from(x), i64::from(y)).map_or(0, crate::world::map::tile_cursor::first)
+        crate::units::host_fwd::with_map(|m| {
+            m.tile(i64::from(x), i64::from(y)).map_or_else(Vec::new, |t| t.units().to_vec())
         })
-        .unwrap_or(0);
-        let mut out = Vec::new();
-        while cur != 0 {
-            out.push(crate::world::map::tile_cursor::unit(cur));
-            cur = crate::world::map::tile_cursor::next(cur);
-        }
-        out
+        .unwrap_or_default()
     }
     fn passable_by(&mut self, obj: u64, by: u64) -> bool {
         // `obj->IsPassableBy(by)` (unit_calls.rs)
@@ -333,9 +327,7 @@ impl AgHost for AgGame {
         }
     }
     fn can_cast(&mut self, u: u64, calamity: u64, node: u64) -> bool {
-        // the class's `GetCost()`: its record, at its address (no vtable)
-        // SAFETY: a live calamity class (host contract, unverified: census-laundering.md)
-        let cost = unsafe { crate::units::rec::with_calamity_class(calamity, |c| c.mCost as i64) }.unwrap_or(0);
+        let cost = (crate::host::game().ee_units_g_calamity_class_fields)(calamity).map_or(0, |c| c.mCost as i64);
         self.op(EE_UNITS_AG_POWER, u, 0, 0, 0) >= cost && self.op(EE_UNITS_AG_NODE_HAS_TYPE, node, u, 0, 0) != 0
     }
     fn reference(&mut self, u: u64) {
@@ -664,8 +656,7 @@ pub(crate) fn can_attack_class(unit: u64, class: u64) -> bool {
 /// hosts).
 pub(crate) fn queue_goal(unit: u64, goal: u64, item: i32) {
     use crate::units::goals;
-    // SAFETY: the unit's live queue (the C++ indexed it unchecked) and a goal the unit takes
-    goals::with_queue(unit, item as usize, |q| q.add_goal(usize::MAX, goal));
+    goals::add_goal(unit, item as usize, usize::MAX, goal);
     goals::ee_units_unit_refresh_goals(unit);
     goals::ee_units_unit_refresh_active_goal(unit);
 }

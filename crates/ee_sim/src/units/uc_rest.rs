@@ -113,24 +113,29 @@ pub const EE_UNITS_UC_R_CLASS_COUNT: i32 = 3144;
 /// `sUnitTypes.push_back(unit_type)`.
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn unit_types_push(unit_type: u32) {
-    crate::world::unit_class::sorted_types_push_raw(unit_type);
+    crate::world::game_hooks::with_world_mut(|w| {
+        w.unit_classes_mut().push_sorted_type(crate::ids::ClassId::new(unit_type as u16));
+    });
 }
 
-/// `std::sort(sUnitTypes, EEUnitClassNameLess())`: MSVC's sort over `name(type)` in byte order (the names'
-/// `UWideString` `<`: `PlatMbsCmp`).
+/// `std::sort(sUnitTypes, EEUnitClassNameLess())`: MSVC's sort over each class's localized name in byte order.
 #[cfg_attr(test, allow(dead_code))]
-pub(crate) fn unit_types_sort(name: impl Fn(u32) -> Vec<u8>) {
-    crate::world::unit_class::sorted_types_sort_raw(name);
+pub(crate) fn unit_types_sort_by_resource_name() {
+    crate::world::game_hooks::with_world_mut(|w| {
+        w.unit_classes_mut().sort_types_by_resource_name();
+    });
 }
 
 /// `EEUnitClass::GetUnitTypes().size()`.
 pub fn ee_units_unit_type_count() -> u32 {
-    crate::world::unit_class::sorted_type_count()
+    crate::world::game_hooks::with_world(|w| w.unit_classes().sorted_types().len() as u32)
 }
 
 /// `EEUnitClass::GetUnitTypes()[index]`.
 pub fn ee_units_unit_type_at(index: u32) -> u32 {
-    crate::world::unit_class::sorted_type_at(index)
+    crate::world::game_hooks::with_world(|w| {
+        w.unit_classes().sorted_types().get(index as usize).map_or(0, |id| u32::from(id.raw()))
+    })
 }
 /// `--class->mNumUnits` (its new value)
 pub const EE_UNITS_UC_R_UNIT_REMOVED: i32 = 3145;
@@ -267,7 +272,7 @@ pub trait UcRestRust {
 
 fn location<H: UcHost + ?Sized>(s: &mut S<'_, H>, unit: u64) -> GeTransformation {
     let mut t = GeTransformation::IDENTITY;
-    s.ab(EE_UNITS_UC_LOCATION_MATRIX, unit, addr(&mut t.m) as i64);
+    s.location_matrix(EE_UNITS_UC_LOCATION_MATRIX, unit, &mut t.m);
     t
 }
 
@@ -824,6 +829,9 @@ pub mod game {
             } else {
                 crate::units::uc_body::game::Game.uc(op, class, unit, a, b, c, f)
             }
+        }
+        fn uc_typed(&mut self, op: UcTypedOp<'_>) -> i64 {
+            crate::units::uc_scratch_view::run_typed(op)
         }
     }
 

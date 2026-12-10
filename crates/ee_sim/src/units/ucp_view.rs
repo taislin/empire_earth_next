@@ -87,8 +87,21 @@ pub(crate) fn people_view(x: &Ctx<'_>, op: i32, b: i64, c: i64, f: &mut [f32; 4]
             HANDLE.set(EeUnitsEffectHandle { mValue: 0 });
             0
         }
-        EE_UNITS_UCP_REMOVAL_EFFECT | EE_UNITS_UCP_CREATE_INDICATOR | EE_UNITS_UCP_CREATE_EFFECT => {
-            host(x, op, x.a, b, handle_cell(), f)
+        EE_UNITS_UCP_REMOVAL_EFFECT => host(x, op, x.a, b, handle_cell(), f),
+        EE_UNITS_UCP_CREATE_INDICATOR | EE_UNITS_UCP_CREATE_EFFECT => {
+            use crate::world::effects::{effects, EffectPlace, EffectRequest};
+            let (unit, id) = if op == EE_UNITS_UCP_CREATE_INDICATOR {
+                (x.a, crate::game_ids::EEGraphicEffectID::kGraphicEffectPriestConversionIndiator as u32)
+            } else {
+                (x.unit, b as i32 as u32)
+            };
+            let fx = effects().graphic_effect(id);
+            let place = EffectPlace::Unit { unit, keeps_unit: false, tag_point: 0, goal_index: 0 };
+            let created = effects().create(&EffectRequest { graphic_effect: fx, place });
+            if !created.handle.is_none() {
+                HANDLE.set(EeUnitsEffectHandle { mValue: created.handle.0 });
+            }
+            i64::from(created.result)
         }
         EE_UNITS_UCP_HANDLE_DIFFERS => i64::from(u()?.conversion_effect() != HANDLE.get().mValue),
         EE_UNITS_UCP_KEEP_HANDLE => {

@@ -240,8 +240,6 @@ pub fn ee_gamecpp_prefs_texture_resolution(resolution: i32) {
     let (directory, shift, drop) = texture_pack(resolution);
     let directory = directory.map_or(std::ptr::null(), |d| d.as_ptr());
     super::texpack_set(directory, shift, drop);
-    // the Goliath line's models come from Data/Models-goliath; a model it does not have stays original
-    ee_render::ge::manager_ffi::ee_ge_modelpack_set(resolution == 3);
 }
 
 /// `EEApplyPortSettings`: the port's settings to the camera, the renderer and the mixer.

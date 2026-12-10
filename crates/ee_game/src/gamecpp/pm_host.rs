@@ -71,8 +71,8 @@ pub fn ee_units_pm_host_terrain_tilt(m: &[f32; 16], roll: u8) -> f32 {
     }
 }
 
-/// The terrain mesh's left, right, front and back planes (`which` 0..3; each its point and normal: six floats).
-pub fn ee_units_pm_host_edge_plane(which: i32) -> *const f32 {
+/// The terrain mesh's left, right, front and back planes (`which` 0..3).
+pub fn ee_units_pm_host_edge_plane(which: i32) -> ee_base::math::types::Ge3DPlane {
     // GetLeftPlane, GetRightPlane, GetFrontPlane, GetBackPlane: the mesh's planes 2, 3, 0, 1
     let plane = match which {
         0 => 2,
@@ -80,8 +80,7 @@ pub fn ee_units_pm_host_edge_plane(which: i32) -> *const f32 {
         2 => 0,
         _ => 1,
     };
-    let plane: *const ee_base::math::types::Ge3DPlane = &rast::world_terrain().planes()[plane];
-    plane.cast()
+    rast::world_terrain().planes()[plane]
 }
 
 /// The terrain mesh: its tile at the point's floors is valid (`which` 0: 1.0 or 0.0), its height at the point.

@@ -618,6 +618,8 @@ fn server_game_host(
         }
         // ServerSlot28: the world has no teams
         S::ServerSlot28 => (teams_ffi::count() == 0) as isize,
+        // TEST ONLY: the fixture's communications tick hold (fixture `commhold`; never set in a production game)
+        S::TestPhysicsTickHold => crate::fixture::scene::comm_hold_at(a as u32).map_or(0, |pt| pt as isize),
         S::IsMigrating => with_server_tail(s as P, |t| t.mIsMigrating) as isize,
         S::BeforeRemovingPlayers => 0,
         S::HandleReconnectWaitTimedOut => {

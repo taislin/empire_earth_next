@@ -1,4 +1,6 @@
 use super::*;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 type NodeRow = (i32, bool, i64, i32, i32, i32, bool, bool, Vec<i64>, [i32; 7]);
 type ClassRow = (i64, i32, i64, i32, bool, bool, bool);
@@ -25,7 +27,7 @@ struct World {
     max_level: i32,
     step: f32,
     factor: f32,
-    saved: Box<EeUnitsPlayerSaved>,
+    saved: Rc<RefCell<EeUnitsPlayerSaved>>,
     log: Vec<String>,
 }
 
@@ -58,7 +60,7 @@ impl PlayerHost for World {
             EE_UNITS_PLAYER_METALLURGY => i64::from(self.metallurgy),
             EE_UNITS_PLAYER_TAKE | EE_UNITS_PLAYER_ADD => {
                 let sign = if op == EE_UNITS_PLAYER_TAKE { -1 } else { 1 };
-                self.saved.mResourceCaps[a[0] as usize] += sign * a[1] as i32;
+                self.saved.borrow_mut().mResourceCaps[a[0] as usize] += sign * a[1] as i32;
                 self.log.push(format!("{} {} {}", if sign < 0 { "take" } else { "add" }, a[0], a[1]));
                 0
             }
@@ -146,14 +148,18 @@ impl Run {
         Run { w, fields, stats: Box::default() }
     }
     fn caps(&mut self, caps: [i32; 7]) -> &mut Self {
-        self.w.saved.mResourceCaps = caps;
+        self.w.saved.borrow_mut().mResourceCaps = caps;
         self
     }
     fn p<R>(&mut self, body: impl FnOnce(&mut Player<World>) -> R) -> R {
-        let saved: *mut EeUnitsPlayerSaved = &mut *self.w.saved;
-        let fields: *mut EeUnitsPlayerFields = &mut *self.fields;
-        let stats: *const EeUnitsPlayerStats = &*self.stats;
-        body(&mut Player { h: &mut self.w, saved, fields, stats })
+        let saved = Rc::clone(&self.w.saved);
+        let fields = Rc::new(RefCell::new(std::mem::take(&mut *self.fields)));
+        let res = body(&mut Player {
+            h: &mut self.w,
+            backing: PlayerBacking::Test { saved, fields: Rc::clone(&fields), stats: Some(&self.stats) },
+        });
+        *self.fields = fields.take();
+        res
     }
 }
 
@@ -222,7 +228,7 @@ fn pay_takes_the_single_resource_and_lowers_the_statistic() {
     r.caps([0, 0, 50, 0, 0, 0, 0]);
     r.stats.set(0x18, 3, 1, 0);
     r.p(|p| p.pay(1, 0, 0.5));
-    assert_eq!(r.w.saved.mResourceCaps[2], 30);
+    assert_eq!(r.w.saved.borrow().mResourceCaps[2], 30);
     assert!(r.w.log.contains(&"lower 24 3".to_string()));
 }
 
@@ -231,16 +237,16 @@ fn pay_takes_every_resource_or_nothing_past_a_short_one_and_metallurgy_covers_go
     let mut r = Run::new(World { nodes: vec![node(1002, [0, 0, 10, 20, 0, 30, 0])], scale: 1, ..Default::default() });
     r.caps([0, 0, 100, 100, 0, 100, 100]);
     r.p(|p| p.pay(1, 0, 1.0));
-    assert_eq!(r.w.saved.mResourceCaps, [0, 0, 90, 80, 0, 70, 100]);
+    assert_eq!(r.w.saved.borrow().mResourceCaps, [0, 0, 90, 80, 0, 70, 100]);
     // gold short (30 > 20): with metallurgy, gold 20 and iron 10
     r.caps([0, 0, 100, 100, 0, 20, 100]);
     r.w.metallurgy = true;
     r.p(|p| p.pay(1, 0, 1.0));
-    assert_eq!(r.w.saved.mResourceCaps, [0, 0, 90, 80, 0, 0, 90]);
+    assert_eq!(r.w.saved.borrow().mResourceCaps, [0, 0, 90, 80, 0, 0, 90]);
     // wood short: nothing taken
     r.caps([0, 0, 100, 10, 0, 100, 100]);
     r.p(|p| p.pay(1, 0, 1.0));
-    assert_eq!(r.w.saved.mResourceCaps, [0, 0, 100, 10, 0, 100, 100]);
+    assert_eq!(r.w.saved.borrow().mResourceCaps, [0, 0, 100, 10, 0, 100, 100]);
 }
 
 #[test]
@@ -257,7 +263,7 @@ fn can_produce_checks_population_teleporter_heroes_cost_and_a_producer() {
         heroes: 1,
         ..Default::default()
     });
-    r.w.saved.mPopulationCount = 9;
+    r.w.saved.borrow_mut().mPopulationCount = 9;
     // 2 + 9 > 0 + 10, and 9 == 10 - 1 but 11 > 10: over the limit
     assert!(!r.p(|p| p.can_produce(1003, 0, 1, false, 3, 7)));
     assert_eq!(r.w.log, ["reason 3"]);
@@ -390,12 +396,12 @@ fn pay_and_refund_improvement_at_the_queued_level() {
     r.caps([0, 0, 30, 0, 0, 0, 0]);
     // level 1 * 0.5: food 50; short: no cover outside gold and iron, so nothing taken for food
     r.p(|p| p.pay_improvement(40, 3));
-    assert_eq!(r.w.saved.mResourceCaps[2], 30);
+    assert_eq!(r.w.saved.borrow().mResourceCaps[2], 30);
     r.caps([0, 0, 60, 0, 0, 0, 0]);
     r.p(|p| p.pay_improvement(40, 3));
-    assert_eq!(r.w.saved.mResourceCaps[2], 10);
+    assert_eq!(r.w.saved.borrow().mResourceCaps[2], 10);
     r.p(|p| p.refund_improvement(40, 3, 0.5));
-    assert_eq!(r.w.saved.mResourceCaps[2], 35);
+    assert_eq!(r.w.saved.borrow().mResourceCaps[2], 35);
 }
 
 #[test]

@@ -92,7 +92,44 @@ pub struct DangerMark {
     pub until: i32,
 }
 
+/// Generational arena key for a computer player's [`UnitsState`] (`EEComputerPlayer::mUnitsState`).
+#[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
+pub struct UnitsStateId {
+    index: u32,
+    gen: u32,
+}
+
+impl UnitsStateId {
+    pub const fn to_raw(self) -> u64 {
+        ((self.gen as u64) << 32) | (self.index as u64)
+    }
+
+    pub const fn from_raw(raw: u64) -> Option<Self> {
+        let gen = (raw >> 32) as u32;
+        if gen == 0 {
+            None
+        } else {
+            Some(Self { index: raw as u32, gen })
+        }
+    }
+}
+
+impl crate::ids::ArenaKey for UnitsStateId {
+    fn from_parts(index: u32, gen: u32) -> Self {
+        Self { index, gen }
+    }
+
+    fn index(self) -> u32 {
+        self.index
+    }
+
+    fn gen(self) -> u32 {
+        self.gen
+    }
+}
+
 /// The state (`EECPUnitsState`).
+#[derive(Debug)]
 pub struct UnitsState {
     pub held: BTreeSet<i32>,
     pub events: Vec<UnitsEvent>,

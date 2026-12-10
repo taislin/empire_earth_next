@@ -13,11 +13,9 @@ use crate::geval::viewport::GeViewport;
 
 use super::gltf_mesh::{LoadedModel, LoadedNode, ModelBounds};
 use super::ids::{Id, Table};
-use super::models::{
-    level_of_detail, AddressMode, MeshId, MeshKey, MeshTable, ModelDraws, ModelPiece, ModelState, StageOp,
-};
+use super::models::{level_of_detail, MeshId, MeshKey, MeshTable, ModelDraws, ModelPiece, ModelState, StageOp};
 use super::terrain::multiply;
-use super::textures::TextureId;
+use super::textures::{AnimatedTextures, MaterialTexture, TextureStage};
 
 /// Typed id of a [`LoadedModel`] inside [`ModelStore`].
 pub type ModelId = Id<LoadedModel>;
@@ -241,45 +239,15 @@ fn transform_bounds(bounds: ModelBounds, t: &[[f32; 4]; 4]) -> ([f32; 3], [f32; 
 }
 
 /// Per-material runtime override applied during a [`ModelStore`] walk (unset fields fall back to [`LoadedMaterial`]).
+/// The texture's stage comes with the texture ([`TextureStage`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MaterialDrawOverride {
     /// When `Some`, replaces the material's default texture (use `Some(None)` to force untextured).
-    pub texture: Option<Option<TextureId>>,
+    pub texture: Option<Option<MaterialTexture>>,
     pub diffuse: Option<[f32; 3]>,
     pub opacity: Option<f32>,
     pub specular: Option<[f32; 3]>,
     pub specular_power: Option<f32>,
-    pub mip_map_bias: Option<f32>,
-    pub address_mode: Option<AddressMode>,
-    pub color_mode: Option<StageOp>,
-    pub alpha_mode: Option<StageOp>,
-}
-
-impl MaterialDrawOverride {
-    /// This override's fields, the unset ones taken from `base`.
-    pub fn over(&self, base: &MaterialDrawOverride) -> MaterialDrawOverride {
-        MaterialDrawOverride {
-            texture: self.texture.or(base.texture),
-            diffuse: self.diffuse.or(base.diffuse),
-            opacity: self.opacity.or(base.opacity),
-            specular: self.specular.or(base.specular),
-            specular_power: self.specular_power.or(base.specular_power),
-            mip_map_bias: self.mip_map_bias.or(base.mip_map_bias),
-            address_mode: self.address_mode.or(base.address_mode),
-            color_mode: self.color_mode.or(base.color_mode),
-            alpha_mode: self.alpha_mode.or(base.alpha_mode),
-        }
-    }
-}
-
-/// `overrides` laid over `base` material by material (`overrides` past `base`'s end added as they are).
-pub fn lay_materials(base: &mut Vec<MaterialDrawOverride>, overrides: &[MaterialDrawOverride]) {
-    for (i, o) in overrides.iter().enumerate() {
-        match base.get_mut(i) {
-            Some(b) => *b = o.over(b),
-            None => base.push(*o),
-        }
-    }
 }
 
 /// Computes a node's local graphics transform matching `GEModel::PrepareTransforms`:
@@ -497,6 +465,11 @@ impl ModelDrawState {
         self.material_mut(path, index).opacity = Some(opacity);
     }
 
+    /// `GetMaterial(index)->SetTexture(texture)` (None: untextured).
+    pub fn set_material_texture(&mut self, path: &[u32], index: usize, texture: Option<MaterialTexture>) {
+        self.material_mut(path, index).texture = Some(texture);
+    }
+
     /// Frame 0's internal transform of the sub-model at `path` (not empty) replaced (`Some`) or given back (`None`).
     pub fn set_internal_frame0(&mut self, path: &[u32], t: Option<[[f32; 4]; 4]>) {
         if t.is_none() && self.node(path).is_none() {
@@ -516,6 +489,22 @@ pub struct ModelStore {
     /// [`Self::clear_dynamic`] remove dynamic slots via [`Table::remove`] so generations advance and stale ids never
     /// alias new models.
     slots: Vec<Option<(ModelId, bool)>>,
+    /// The models whose materials have what their loading model gave them ([`ModelStore::set_loaded_materials`]).
+    loaded_materials: HashSet<ModelId>,
+}
+
+/// A material as the model that loaded it left it: its texture, colour and opacity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BaseMaterial {
+    pub texture: Option<MaterialTexture>,
+    pub diffuse: [f32; 3],
+    pub opacity: f32,
+}
+
+impl Default for BaseMaterial {
+    fn default() -> Self {
+        BaseMaterial { texture: None, diffuse: [1.0; 3], opacity: 1.0 }
+    }
 }
 
 impl ModelStore {
@@ -548,6 +537,7 @@ impl ModelStore {
             if self.is_dynamic(id) {
                 if let Some(slot) = self.models.get_mut(id) {
                     *slot = model;
+                    self.loaded_materials.remove(&id);
                     return id;
                 }
             }
@@ -589,6 +579,29 @@ impl ModelStore {
         idx == keys.len()
     }
 
+    /// Whether `id` is live and its materials still lack what its loading model gave them (taken once, at its first
+    /// draw: the loader sets the textures after the model is registered).
+    pub fn needs_loaded_materials(&self, id: ModelId) -> bool {
+        self.models.get(id).is_some() && !self.loaded_materials.contains(&id)
+    }
+
+    /// The materials' textures, colours and opacities as the loading model left them, per node path (the walk's
+    /// base under what the draws set). The loader's materials have no specular: it is cleared.
+    pub fn set_loaded_materials(&mut self, id: ModelId, nodes: &[(Vec<u32>, Vec<BaseMaterial>)]) {
+        let Some(model) = self.models.get_mut(id) else { return };
+        for (path, materials) in nodes {
+            let Some(node) = model.root.node_at_mut(path) else { continue };
+            for (loaded, base) in node.materials.iter_mut().zip(materials) {
+                loaded.texture = base.texture;
+                loaded.diffuse = base.diffuse;
+                loaded.opacity = base.opacity;
+                loaded.specular = [0.0; 3];
+                loaded.specular_power = 0.0;
+            }
+        }
+        self.loaded_materials.insert(id);
+    }
+
     /// Borrows a [`LoadedModel`] by its typed [`ModelId`].
     pub fn get(&self, id: ModelId) -> Option<&LoadedModel> {
         self.models.get(id)
@@ -602,6 +615,7 @@ impl ModelStore {
     /// Removes a [`LoadedModel`] by its typed [`ModelId`].
     pub fn remove(&mut self, id: ModelId) -> Option<LoadedModel> {
         let removed = self.models.remove(id)?;
+        self.loaded_materials.remove(&id);
         if let Some(slot) = self.slots.get_mut(id.index() as usize) {
             *slot = None;
         }
@@ -623,6 +637,7 @@ impl ModelStore {
             if let Some((id, true)) = *entry {
                 *entry = None;
                 self.models.remove(id);
+                self.loaded_materials.remove(&id);
             }
         }
     }
@@ -657,13 +672,15 @@ impl ModelStore {
         detail: f32,
         state: ModelState,
         meshes: &MeshTable,
+        textures: &AnimatedTextures,
         dest: &mut ModelDraws,
     ) -> Option<usize> {
         let loaded = self.models.get(model)?;
         let before = dest.pieces.len();
         let mut state_slot: Option<u32> = None;
         let mut path = Vec::new();
-        walk_node(&loaded.root, draw, &mut path, view, detail, None, &state, &mut state_slot, meshes, dest);
+        let walk = Walk { draw, view, detail, state: &state, meshes, textures };
+        walk_node(&loaded.root, &walk, &mut path, None, &mut state_slot, dest);
         Some(dest.pieces.len() - before)
     }
 }
@@ -680,19 +697,25 @@ struct Inherited<'a> {
     fraction: f32,
 }
 
-#[allow(clippy::too_many_arguments)]
+/// What a whole model's walk draws with.
+struct Walk<'a> {
+    draw: &'a ModelDrawState,
+    view: &'a ModelView,
+    detail: f32,
+    state: &'a ModelState,
+    meshes: &'a MeshTable,
+    textures: &'a AnimatedTextures,
+}
+
 fn walk_node(
     node: &LoadedNode,
-    draw: &ModelDrawState,
+    walk: &Walk<'_>,
     path: &mut Vec<u32>,
-    view: &ModelView,
-    detail: f32,
     parent: Option<Inherited<'_>>,
-    state: &ModelState,
     state_slot: &mut Option<u32>,
-    meshes: &MeshTable,
     dest: &mut ModelDraws,
 ) {
+    let Walk { draw, view, detail, state, meshes, textures } = *walk;
     let (local, node_scale, node_opacity, current_frame, next_frame, raw_fraction, mat_overrides) = match parent {
         None => {
             let cf = draw.current_frame;
@@ -763,15 +786,17 @@ fn walk_node(
                         continue;
                     }
                     let ov = mat_overrides.get(i);
-                    let texture = ov.and_then(|o| o.texture).unwrap_or(mat.texture);
+                    // the material's texture at the frame it shows now, sampled with its stage
+                    let (texture, stage) = ov
+                        .and_then(|o| o.texture)
+                        .unwrap_or(mat.texture)
+                        .and_then(|t| textures.resolve(t))
+                        .unwrap_or((None, TextureStage::default()));
+                    let TextureStage { mip_map_bias, address_mode, color_mode, alpha_mode } = stage;
                     let color = ov.and_then(|o| o.diffuse).unwrap_or(mat.diffuse);
                     let mat_opacity = ov.and_then(|o| o.opacity).unwrap_or(mat.opacity);
                     let specular = ov.and_then(|o| o.specular).unwrap_or(mat.specular);
                     let specular_power = ov.and_then(|o| o.specular_power).unwrap_or(mat.specular_power);
-                    let mip_map_bias = ov.and_then(|o| o.mip_map_bias).unwrap_or(mat.mip_map_bias);
-                    let address_mode = ov.and_then(|o| o.address_mode).unwrap_or(mat.address_mode);
-                    let color_mode = ov.and_then(|o| o.color_mode).unwrap_or(mat.color_mode);
-                    let alpha_mode = ov.and_then(|o| o.alpha_mode).unwrap_or(mat.alpha_mode);
                     let state_idx = *state_slot.get_or_insert_with(|| dest.state(state.clone()));
                     dest.pieces.push(ModelPiece {
                         mesh: node.mesh,
@@ -808,7 +833,7 @@ fn walk_node(
             next_frame,
             fraction: raw_fraction,
         };
-        walk_node(sub, draw, path, view, detail, Some(down), state, state_slot, meshes, dest);
+        walk_node(sub, walk, path, Some(down), state_slot, dest);
         if !draw.node_overrides.is_empty() {
             path.pop();
         }

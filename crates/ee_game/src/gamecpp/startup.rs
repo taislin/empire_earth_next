@@ -766,9 +766,6 @@ fn exec_startup(cmd: StartupCmd) -> i64 {
             StartupCmd::GraphicsShutdown => {
                 let mm = *(super::globals::get!(gModelManager) as *const *mut ee_render::ge::manobj::EeGeModelManager);
                 ee_render::ge::manobj::ee_ge_modman_remove_all(mm);
-                for &texture in super::render_object::CLIFF_TEXTURES.lock().unwrap().iter() {
-                    ee_base::util::refcount::release(texture as *mut std::ffi::c_void);
-                }
                 let tm =
                     *(super::globals::get!(gTextureManager) as *const *mut ee_render::ge::texobj::EeGeTextureManager);
                 ee_render::ge::texobj::ee_ge_texman_remove_all(tm);

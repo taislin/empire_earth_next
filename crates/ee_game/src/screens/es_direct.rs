@@ -1634,15 +1634,19 @@ pub fn gt_player(index: u32) -> usize {
 /// `EEShimOut(out, UWideString(player->GetName()))`.
 pub fn gt_player_name_of(player: usize, out: EeScreensShimOut) {
     // SAFETY: a live player's names record
-    str_direct::out_wide(out, unsafe { (*ee_sim::units::player_objects::names_of(player as u64)).mName.as_ptr() });
+    let mut name = unsafe { (*ee_sim::units::player_objects::names_of(player as u64)).mName.to_obj() };
+    str_direct::out_wide(out, name.rec);
+    // SAFETY: the copy made here, not used after
+    unsafe { name.free() };
 }
 
 /// `EEShimOut(out, UWideString(player->mCivilization.mName))`.
 pub fn gt_player_civilization(player: usize, out: EeScreensShimOut) {
     // SAFETY: a live player's civilization record
-    str_direct::out_wide(out, unsafe {
-        (*ee_sim::units::player_objects::civilization_of(player as u64)).mName.as_ptr()
-    });
+    let mut name = unsafe { (*ee_sim::units::player_objects::civilization_of(player as u64)).mName.to_obj() };
+    str_direct::out_wide(out, name.rec);
+    // SAFETY: the copy made here, not used after
+    unsafe { name.free() };
 }
 
 /// `gWorld.GetPlayer(index)->IsHuman()`.
@@ -1998,12 +2002,12 @@ pub fn le_map_display(options: usize, o: EeScreensShimOut) {
 
 /// `EEShimOut(out, UWideString(EERMGetGeneratorDisplayName(index)))`.
 pub fn tt_generator_display(index: u32, o: EeScreensShimOut) {
-    str_direct::out_wide_of_text(o, ee_sim::rmap::object::ee_rmap_generator_text(index as u32, true));
+    str_direct::out_wide_of_text(o, ee_sim::rmap::object::generator_text(index, true).as_ptr());
 }
 
 /// `EEShimOut(out, UWideString(EERMGetGeneratorName(index)))`.
 pub fn tt_generator_name(index: u32, o: EeScreensShimOut) {
-    str_direct::out_wide_of_text(o, ee_sim::rmap::object::ee_rmap_generator_text(index as u32, false));
+    str_direct::out_wide_of_text(o, ee_sim::rmap::object::generator_text(index, false).as_ptr());
 }
 
 /// `ee_gamecpp_server_refuse(server, EEScratch<EEGameOptionsPlayer*>(kScratchLobbyBoot))`.

@@ -498,7 +498,7 @@ pub(crate) fn tex_reference(texture: usize) {
 
 /// A new map's terrain render state, into its render slot (GE counts the textures' references).
 pub(crate) fn attach_render_terrain(map: &mut ee_sim::world::Map) {
-    map.render.set(TerrainRender::new(ee_render::ge::game_hosts::GE_TEXTURE_REFS));
+    map.render.set(TerrainRender::new());
 }
 
 /// A map's terrain render state (`map->mTerrainMesh`'s drawing half).

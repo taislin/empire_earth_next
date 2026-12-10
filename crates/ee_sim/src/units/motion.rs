@@ -8,6 +8,7 @@
 //! `max` of `<windows.h>` (`a > b ? a : b`), no random draw.
 
 use crate::units::step::{record_of, Reads};
+#[cfg(test)]
 use crate::units::store::Store;
 
 /// `kPMMinimumStep`, `kPMStopDistance`, `kPMMoveDistance` (EEPhysicsModel.cpp 0x44238c, 0x442380, 0x442388).
@@ -99,7 +100,14 @@ pub fn push(
 }
 
 /// The roll decay over the store (`member`: the C++ member's roll).
-pub fn step_roll(store: &mut Store, reads: &mut Reads, id: u32, object: u64, member: f32, tick_seconds: f32) -> f32 {
+pub fn step_roll<S: crate::units::store::StoreLookup + ?Sized>(
+    store: &mut S,
+    reads: &mut Reads,
+    id: u32,
+    object: u64,
+    member: f32,
+    tick_seconds: f32,
+) -> f32 {
     let roll = match record_of(store, id, object) {
         Some(r) => {
             reads.mismatches += u32::from(r.roll != member.to_bits());
@@ -128,7 +136,13 @@ pub struct EeUnitsPushIn {
 }
 
 /// `Move`'s arithmetic over the store (`member`: the members, used for a unit with no record).
-pub fn step_push(store: &mut Store, reads: &mut Reads, id: u32, object: u64, member: &EeUnitsPushIn) -> EeUnitsPush {
+pub fn step_push<S: crate::units::store::StoreLookup + ?Sized>(
+    store: &mut S,
+    reads: &mut Reads,
+    id: u32,
+    object: u64,
+    member: &EeUnitsPushIn,
+) -> EeUnitsPush {
     let mut v = *member;
     match record_of(store, id, object) {
         Some(r) => {

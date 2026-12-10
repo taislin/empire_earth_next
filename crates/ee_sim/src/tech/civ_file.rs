@@ -171,7 +171,7 @@ pub fn apply_file<H: CivFileHost>(h: &mut H, file: &[u8]) -> i32 {
         result = h.call(EE_TECH_CIVF_OP_LOAD, 1).value as i32;
     } else {
         let (name, upgrades) = state(h);
-        let (_, name_id) = civ::tables().matches_premade(file, &name, &upgrades);
+        let (_, name_id) = civ::with_tables(|t| t.matches_premade(file, &name, &upgrades));
         if name_id != 0 {
             h.call(EE_TECH_CIVF_OP_NAME_STRING, name_id as i64);
         }
@@ -201,7 +201,7 @@ pub fn request_upgrades<H: CivFileHost>(h: &mut H) -> bool {
         let r = h.call(EE_TECH_CIVF_OP_STATE, 0);
         let file = r.text.split(|&b| b == 0).next().unwrap_or(&[]).to_vec();
         let (name, upgrades) = state(h);
-        let (matches, id) = civ::tables().matches_premade(&file, &name, &upgrades);
+        let (matches, id) = civ::with_tables(|t| t.matches_premade(&file, &name, &upgrades));
         name_id = id;
         matches
     } else {

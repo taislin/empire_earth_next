@@ -351,18 +351,16 @@ impl CameraHost for CameraIoHost {
     }
     fn unit_location(&mut self, id: u32) -> Option<GeTransformation> {
         let unit = crate::rts::units::ee_rts_unit_resolve(id) as P;
-        let (complex, cls) = if unit != 0 {
+        let (complex, cid) = if unit != 0 {
             crate::gamecpp::records::with_units(|units| {
-                units.get_by_handle(unit as u64).map_or((0, 0), |u| {
-                    (
-                        units.handle_of_opt(u.unit.mComplexUnit) as P,
-                        crate::gamecpp::records::class_handle(u.unit.mUnitClass),
-                    )
-                })
+                units
+                    .get_by_handle(unit as u64)
+                    .map_or((0, None), |u| (units.handle_of_opt(u.unit.mComplexUnit) as P, u.unit.mUnitClass))
             })
         } else {
-            (0, 0)
+            (0, None)
         };
+        let cls = crate::gamecpp::records::class_handle(cid);
         let ok = complex != 0 && (crate::gamecpp::records::uc(cls).mFacesCamera as i64) == 0;
         if ok {
             let mut t = GeTransformation::IDENTITY;

@@ -22,6 +22,8 @@ Enforces that:
    (NON_REASONS).
 8. No view id, no milestone and no code view twice in the inventory, and docs/progress/iced-views.md is the
    inventory's rendering (--render-md), so no row is duplicated or stale there.
+9. A view the original does not have (an iced invention) is listed in "not_in_original" with its evidence and what
+   removed it, and is no longer an inventory view.
 
 Usage:
   python3 -I tools/iced_view_coverage.py --check
@@ -56,7 +58,6 @@ CODE_VIEW_ENUMS = (
     ('won_root_tab', 'won_internet.rs', 'RootTab'),
     ('won_sub_view', 'won_internet.rs', 'WonSubView'),
     ('won_dialog', 'won_dialogs.rs', 'WonDialog'),
-    ('lobby_options_tab', 'won_dialogs.rs', 'OptionsTab'),
     ('staging_tab', 'won_staging.rs', 'StagingTab'),
     ('file_picker', 'file_picker.rs', 'FilePickerKind'),
     ('dialog_mode', 'modal_dialog.rs', 'DialogMode'),
@@ -303,6 +304,14 @@ def check_coverage(
             if (ex, ms) not in accounted_milestones:
                 errors.append(f'orphan milestone: EXPECTED_MILESTONES[{ex!r}] entry {ms!r} is not in inventory')
 
+    # 9. The views the original does not have (not_in_original): each with its evidence, and gone from the inventory
+    for n in inv.get('not_in_original', []):
+        if not isinstance(n, dict) or not all(isinstance(n.get(k), str) and n[k].strip()
+                                              for k in ('id', 'view', 'evidence', 'removed')):
+            errors.append(f'not_in_original: {n!r} needs an id, a view, the evidence and what removed it')
+        elif n['id'] in seen_ids:
+            errors.append(f'not_in_original {n["id"]}: still an inventory view')
+
     # 5. Every dbuiforms.csv row is accounted for
     if dbuiforms_path is not None and pathlib.Path(dbuiforms_path).is_file():
         db_rows = _load_dbuiforms_rows(dbuiforms_path)
@@ -388,6 +397,18 @@ def render_markdown(inventory_path=DEFAULT_INVENTORY, dbuiforms_path=DEFAULT_DBU
         ]
         for n in non_iced:
             lines.append(f'| {n["form_id"]} | `{n["id"]}` | {n["reason"]} |')
+
+    not_original = inv.get('not_in_original', [])
+    if not_original:
+        lines += [
+            '',
+            '## Not In The Original (removed)',
+            '',
+            '| id | view | evidence | removed |',
+            '|---|---|---|---|',
+        ]
+        for n in not_original:
+            lines.append(f'| `{n["id"]}` | {n["view"]} | {n["evidence"]} | {n["removed"]} |')
 
     action_gaps = inv.get('known_action_gaps', [])
     if action_gaps:

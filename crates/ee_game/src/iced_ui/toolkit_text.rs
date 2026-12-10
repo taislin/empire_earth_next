@@ -3,10 +3,12 @@
 //! word wrap) and places each glyph; iced ([`ee_iced::PlacedText`]) rasterizes them. Only the glyphs' antialiasing then
 //! differs from the toolkit's screen.
 
-use ee_base::plat_ui::font::{create_font, PlatFont};
-use ee_iced::{LineMetrics, PlacedGlyph, PlacedText};
+use std::cell::RefCell;
+
+use ee_base::plat_ui::font::{create_font, draw_into, PlatFont, TARGET_PREMULTIPLIED};
+use ee_iced::{LineMetrics, MonoBitmap, PlacedGlyph, PlacedText};
 use iced_core::font::Weight;
-use iced_core::{Color, Font, Rectangle};
+use iced_core::{Color, Font, Rectangle, Size, Vector};
 
 use super::theme;
 
@@ -21,12 +23,22 @@ pub enum Face {
     Serif,
 }
 
+/// The mono pictures a font keeps (the texts drawn last, see [`ToolkitFont::mono_text`]).
+const MONO_CACHE: usize = 256;
+
+/// A mono picture's key: each glyph's character and whole-pixel pen and baseline, and the colour.
+type MonoKey = (Vec<(char, i32, i32)>, [u8; 4]);
+
 /// One toolkit font at a pixel size (`GEFont(name, size)`: the em `size` pixels tall).
 pub struct ToolkitFont {
     plat: Box<PlatFont>,
+    /// the same font without smoothing (whole pixels on or off: the WON lobby's text)
+    mono: Box<PlatFont>,
     font: Font,
     size: f32,
     metrics: LineMetrics,
+    /// the mono pictures made last, oldest first (the same picture each frame: uploaded once)
+    bitmaps: RefCell<Vec<(MonoKey, MonoBitmap)>>,
 }
 
 impl ToolkitFont {
@@ -37,12 +49,15 @@ impl ToolkitFont {
             Face::Serif => (b"Times New Roman", ee_base::plat_ui::font::builtin_serif(), theme::serif),
         };
         let plat = create_font(name, -(px as i32), bold, false, false, true)?;
+        let mono = create_font(name, -(px as i32), bold, false, false, false)?;
         let metrics = LineMetrics::from_face(faces[usize::from(bold)])?;
         Some(ToolkitFont {
             plat,
+            mono,
             font: font(if bold { Weight::Bold } else { Weight::Normal }),
             size: px as f32,
             metrics,
+            bitmaps: RefCell::new(Vec::new()),
         })
     }
 
@@ -99,6 +114,69 @@ impl ToolkitFont {
     /// The widget drawing `glyphs` in this font.
     pub fn text(&self, glyphs: Vec<PlacedGlyph>, color: Color) -> PlacedText {
         PlacedText::new(glyphs, self.font, self.size, self.metrics, color)
+    }
+
+    /// The widget drawing `glyphs` in this font without smoothing, whole pixels on or off, as the WON lobby's
+    /// platform font draws at its own size (`ee_won_gui::platfont`: GDI's `DEFAULT_QUALITY`): the glyphs drawn once
+    /// into a picture by the platform font itself. Text with a CJK character draws glyph by glyph (the built-in
+    /// faces have none; iced's CJK fallback draws it).
+    pub fn mono_text(&self, glyphs: Vec<PlacedGlyph>, color: Color) -> PlacedText {
+        let bitmap = self.mono_bitmap(&glyphs, color);
+        let text = self.text(glyphs, color);
+        match bitmap {
+            Some(b) => text.mono(b),
+            None => text,
+        }
+    }
+
+    /// The picture of `glyphs` in `color` drawn by the mono font (None: nothing to draw, or a CJK character).
+    pub fn mono_bitmap(&self, glyphs: &[PlacedGlyph], color: Color) -> Option<MonoBitmap> {
+        let drawn: Vec<&PlacedGlyph> = glyphs.iter().filter(|g| !g.ch.is_whitespace()).collect();
+        if drawn.is_empty() || drawn.iter().any(|g| is_cjk_wide(g.ch)) {
+            return None;
+        }
+        let rgba = color.into_rgba8();
+        let key: MonoKey =
+            (drawn.iter().map(|g| (g.ch, g.x.round() as i32, g.baseline.round() as i32)).collect(), rgba);
+        if let Some((_, b)) = self.bitmaps.borrow().iter().find(|(k, _)| *k == key) {
+            return Some(b.clone());
+        }
+        let m = self.mono.metrics();
+        // room for the glyphs' bearings past their cells
+        let pad = (self.size / 4.0).ceil() as i32 + 2;
+        let left = key.0.iter().map(|&(_, x, _)| x).min()? - pad;
+        let right = key.0.iter().map(|&(ch, x, _)| x + self.advance(ch)).max()? + pad;
+        let top = key.0.iter().map(|&(_, _, b)| b).min()? - m.ascent - pad;
+        let bottom = key.0.iter().map(|&(_, _, b)| b).max()? + (m.height - m.ascent) + pad;
+        let (w, h) = (right - left, bottom - top);
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        let pitch = w as usize * 4;
+        let mut pixels = vec![0u8; pitch * h as usize];
+        let argb = u32::from_be_bytes([0xFF, rgba[0], rgba[1], rgba[2]]);
+        let mut buf = [0u8; 4];
+        for &(ch, x, baseline) in &key.0 {
+            let text = ch.encode_utf8(&mut buf).as_bytes();
+            let (gx, gy) = (x - left, baseline - m.ascent - top);
+            draw_into(&self.mono, text, gx, gy, argb, false, 0, None, &mut pixels, pitch, w, h, TARGET_PREMULTIPLIED);
+        }
+        // the platform font's BGRA (alpha: on or off) as RGBA in the text's alpha
+        for px in pixels.as_chunks_mut::<4>().0 {
+            px.swap(0, 2);
+            px[3] = if px[3] != 0 { rgba[3] } else { 0 };
+        }
+        let bitmap = MonoBitmap {
+            handle: iced_core::image::Handle::from_rgba(w as u32, h as u32, pixels),
+            offset: Vector::new(left as f32, top as f32),
+            size: Size::new(w as f32, h as f32),
+        };
+        let mut cache = self.bitmaps.borrow_mut();
+        if cache.len() >= MONO_CACHE {
+            cache.remove(0);
+        }
+        cache.push((key, bitmap.clone()));
+        Some(bitmap)
     }
 }
 

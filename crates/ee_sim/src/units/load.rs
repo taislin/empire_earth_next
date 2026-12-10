@@ -956,13 +956,7 @@ pub fn body(op: i32, kind: u8, goal: u64, a: u64, b: u64, io: &mut EeUnitsGoalIo
     use crate::units::rust_goal::*;
     match op {
         EE_UNITS_GOAL_NEW_LOAD => {
-            let units = if io.list.is_null() {
-                Vec::new()
-            } else {
-                // SAFETY: the C++'s list of `io.list_len` handles, live for the call
-                unsafe { crate::world::unit_arrays::slice_at(io.list as usize, io.list_len) }.to_vec()
-            };
-            create(goal, kind, a, &units, host);
+            create(goal, kind, a, &io.list, host);
         }
         EE_UNITS_GOAL_LOAD_NEW_EMPTY => put(goal, Load::empty(kind)),
         EE_UNITS_GOAL_DESTROY => destroy(goal, host),

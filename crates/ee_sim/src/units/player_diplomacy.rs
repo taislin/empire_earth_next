@@ -163,19 +163,9 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
 // ---- the C ABI
 /// The diplomacy on player `other` (an `EEPlayer*`): `what` 0 `SetDiplomaticStance(other, stance, map)` (`flag`:
 /// a map), 1 `AddSightSharer(other)`, 2 `RemoveSightSharer(other)`, 3 `SetSharedLOS(flag)`.
-///
-/// # Safety
-/// As player.rs's `with`; the record's wonder state is live.
-pub unsafe fn ee_units_player_diplomacy(
-    refs: *const EeUnitsPlayerRefs,
-    what: u32,
-    other: *mut c_void,
-    stance: u32,
-    flag: bool,
-) {
+pub fn ee_units_player_diplomacy(refs: &EeUnitsPlayerRefs, what: u32, other: *mut c_void, stance: u32, flag: bool) {
     let other = other as i64;
-    let r = *refs;
-    with_ref(&r, |p| match what {
+    with_ref(refs, |p| match what {
         0 => p.set_diplomatic_stance(other, stance, flag),
         1 => p.sight_sharer(other, true),
         2 => p.sight_sharer(other, false),

@@ -160,6 +160,16 @@ pub trait PlayerHost {
         io.i[..args.len()].copy_from_slice(args);
         (self.call(op, &mut io), io)
     }
+    /// Snapshot of unit `unit` for player bookkeeping (`EE_UNITS_PLAYER_UNIT_INFO`).
+    fn unit_info(&mut self, _unit: u64) -> crate::units::player_units::EeUnitsPlayerUnit {
+        crate::units::player_units::EeUnitsPlayerUnit::default()
+    }
+    /// Moves patrol goals referencing any group in `old` onto `town`'s patrol group and dereferences `old` (through
+    /// the host's own operations; the default was an empty body that dropped the move for any host not overriding it).
+    fn town_repatrol(&mut self, town: i64, old: &[i64]) {
+        let mut call = |op: i32, io: &mut EeUnitsPlayerIo| self.call(op, io);
+        crate::units::player_split_more::town_repatrol(town, old, &mut call);
+    }
 }
 
 /// `(long)` of a float: `cvttss2si` (the integer indefinite, `c_long::MIN`, for NaN and out of range).
@@ -209,12 +219,26 @@ struct Improvement {
     factor: f32,
 }
 
+/// Backing storage for [`Player`]'s saved/fields/stats records.
+pub enum PlayerBacking<'a> {
+    /// Live `World`-owned player looked up by handle in short `with_world` / `with_world_mut` windows.
+    World(u64),
+    /// Unit-test backing over owned `RefCell` records (safe even when a mock host mutates `saved` during `call`).
+    #[cfg(test)]
+    Test {
+        saved: std::rc::Rc<std::cell::RefCell<EeUnitsPlayerSaved>>,
+        fields: std::rc::Rc<std::cell::RefCell<EeUnitsPlayerFields>>,
+        stats: Option<&'a EeUnitsPlayerStats>,
+    },
+    #[cfg(not(test))]
+    #[doc(hidden)]
+    _Marker(std::marker::PhantomData<&'a ()>),
+}
+
 /// The decisions over the host and the player's records.
 pub struct Player<'a, H: PlayerHost + ?Sized> {
     pub h: &'a mut H,
-    pub saved: *mut EeUnitsPlayerSaved,
-    pub fields: *mut EeUnitsPlayerFields,
-    pub stats: *const EeUnitsPlayerStats,
+    pub backing: PlayerBacking<'a>,
 }
 
 impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
@@ -224,9 +248,19 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
     pub(crate) fn fields_ref<R>(&mut self, f: impl FnOnce(&EeUnitsPlayerFields) -> R) -> R {
         self.fields_mut(|fl| f(fl))
     }
-    fn queued(&mut self) -> &mut EeUnitsQueued {
-        // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-        &mut unsafe { crate::world::unit_arrays::mut_at::<EeUnitsPlayerFields>(self.fields as usize) }.mQueued
+    fn queued_mut<R>(&mut self, f: impl FnOnce(&mut EeUnitsQueued) -> R) -> R {
+        self.fields_mut(|fl| f(&mut fl.mQueued))
+    }
+    fn stats_last(&mut self, series: usize) -> u32 {
+        match &self.backing {
+            PlayerBacking::World(handle) => crate::world::game_hooks::with_world(|w| {
+                w.player_by_handle(*handle).map_or(0, |pl| pl.stats_store.last(series))
+            }),
+            #[cfg(test)]
+            PlayerBacking::Test { stats, .. } => stats.map_or(0, |s| s.last(series)),
+            #[cfg(not(test))]
+            PlayerBacking::_Marker(_) => 0,
+        }
     }
 
     pub(crate) fn node(&mut self, tech: i32) -> i64 {
@@ -360,17 +394,7 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
             }
         }
         if result {
-            let last = usize::try_from(n.required_statistic).map_or(0, |s| {
-                // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
-                unsafe {
-                    crate::world::view::Record::<crate::units::player_stats::EeUnitsPlayerStats>::at_offset(
-                        self.stats as usize,
-                        0,
-                    )
-                }
-                .get()
-                .last(s)
-            });
+            let last = usize::try_from(n.required_statistic).map_or(0, |s| self.stats_last(s));
             if last < n.required_value as u32 {
                 result = false;
             }
@@ -643,8 +667,9 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
     /// `GetImprovementLevel`: the upgrade's level plus the queued ones (-1 without an upgrade).
     pub fn level(&mut self, unit_type: u32, improvement: i32) -> i32 {
         let Some(level) = self.upgrade_level(unit_type, improvement) else { return -1 };
-        let queued =
-            self.queued().map.get(&unit_type).map_or(0, |e| e.1.iter().filter(|&&x| x == improvement as u32).count());
+        let queued = self.queued_mut(|q| {
+            q.map.get(&unit_type).map_or(0, |e| e.1.iter().filter(|&&x| x == improvement as u32).count())
+        });
         level.wrapping_add(queued as i32)
     }
 
@@ -653,13 +678,14 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
         if self.upgrade_level(unit_type, improvement).is_none() {
             return 0;
         }
-        let q = self.queued();
-        q.map.get(&unit_type).map_or(0, |e| e.1.iter().skip(1).filter(|&&x| x == improvement as u32).count()) as i32
+        self.queued_mut(|q| {
+            q.map.get(&unit_type).map_or(0, |e| e.1.iter().skip(1).filter(|&&x| x == improvement as u32).count()) as i32
+        })
     }
 
     /// The improvement points of the upgrade and its queue (`mTotalCost` plus each queued improvement's cost).
     fn points(&mut self, unit_type: u32, total: i32) -> i32 {
-        let queue = self.queued().map.get(&unit_type).map(|e| e.1.clone()).unwrap_or_default();
+        let queue = self.queued_mut(|q| q.map.get(&unit_type).map(|e| e.1.clone()).unwrap_or_default());
         let mut points = total;
         for x in queue {
             points =
@@ -718,37 +744,46 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
         if !paid {
             self.h.ask(EE_UNITS_PLAYER_PAY_IMPROVEMENT, &[unit_type as i64, improvement as i64]);
         }
-        let list = &mut self.queued().entry(unit_type).1;
-        if front {
-            list.insert(0, improvement);
-        } else {
-            list.push(improvement);
-        }
+        self.queued_mut(|q| {
+            let list = &mut q.entry(unit_type).1;
+            if front {
+                list.insert(0, improvement);
+            } else {
+                list.push(improvement);
+            }
+        });
     }
 
     /// `RemoveQueuedImprovement`: the first queued `improvement` (past the running one with `not_running`) dropped and
     /// refunded; the timer stopped when it was the running one, the entry erased when empty.
     pub fn remove_queued(&mut self, unit_type: u32, improvement: i32, not_running: bool) {
-        let Some(entry) = self.queued().map.get_mut(&unit_type) else { return };
-        let skip = usize::from(not_running);
-        let Some(at) = entry.1.iter().skip(skip).position(|&x| x == improvement as u32).map(|p| p + skip) else {
+        let Some(at) = self.queued_mut(|q| {
+            let entry = q.map.get_mut(&unit_type)?;
+            let skip = usize::from(not_running);
+            let at = entry.1.iter().skip(skip).position(|&x| x == improvement as u32).map(|p| p + skip)?;
+            entry.1.remove(at);
+            Some(at)
+        }) else {
             return;
         };
-        entry.1.remove(at);
         self.refund_improvement(unit_type, improvement, 1.0);
-        let entry = self.queued().entry(unit_type);
-        if at == 0 {
-            entry.0 = 0.0;
-        }
-        if entry.1.is_empty() {
-            self.queued().map.remove(&unit_type);
-        }
+        self.queued_mut(|q| {
+            let entry = q.entry(unit_type);
+            if at == 0 {
+                entry.0 = 0.0;
+            }
+            if entry.1.is_empty() {
+                q.map.remove(&unit_type);
+            }
+        });
     }
 
     /// `AdvanceImprovement`: the queue's first improvement started when it can be done (instantly with instant build,
     /// else the world's time for its level); true when the queue is empty.
     pub fn advance(&mut self, unit_type: u32) -> bool {
-        let Some(first) = self.queued().map.get(&unit_type).map(|e| e.1.first().copied()) else { return false };
+        let Some(first) = self.queued_mut(|q| q.map.get(&unit_type).map(|e| e.1.first().copied())) else {
+            return false;
+        };
         let Some(improvement) = first.filter(|_| self.class(unit_type as i64).is_some()) else { return true };
         if !self.can_improve(unit_type, improvement as i32) {
             return false;
@@ -759,7 +794,7 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
             let second = self.upgrade_level(unit_type, improvement as i32) != Some(1);
             self.h.ask(EE_UNITS_PLAYER_IMPROVEMENT_TIME, &[improvement as i64, i64::from(second)]) as i32 as f32
         };
-        self.queued().entry(unit_type).0 = time;
+        self.queued_mut(|q| q.entry(unit_type).0 = time);
         if self.h.ask(EE_UNITS_PLAYER_IS_LOCAL, &[]) != 0 {
             self.h.ask(EE_UNITS_PLAYER_UPDATE_JIT, &[]);
         }
@@ -768,15 +803,19 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
 
     /// `RepairPointers`' requeue: each entry's improvements queued again (already paid), an entry left empty erased.
     pub fn requeue(&mut self) {
-        let keys: Vec<u32> = self.queued().map.keys().copied().collect();
+        let keys: Vec<u32> = self.queued_mut(|q| q.map.keys().copied().collect());
         for key in keys {
-            let Some(list) = self.queued().map.get_mut(&key).map(|e| std::mem::take(&mut e.1)) else { continue };
+            let Some(list) = self.queued_mut(|q| q.map.get_mut(&key).map(|e| std::mem::take(&mut e.1))) else {
+                continue;
+            };
             for improvement in list {
                 self.queue_improvement(key, improvement, false, true);
             }
-            if self.queued().map.get(&key).is_some_and(|e| e.1.is_empty()) {
-                self.queued().map.remove(&key);
-            }
+            self.queued_mut(|q| {
+                if q.map.get(&key).is_some_and(|e| e.1.is_empty()) {
+                    q.map.remove(&key);
+                }
+            });
         }
     }
 }
@@ -817,31 +856,35 @@ pub struct PlayerHostCtx(pub usize);
 pub type EeUnitsPlayerFn = fn(PlayerHostCtx, i32, &mut EeUnitsPlayerIo) -> i64;
 
 /// The C++ player host (`EEPlayerHost`, EEPlayer.cpp), registered by the players' constructors: [`refs_of`]'s.
-static PLAYER_HOST: std::sync::Mutex<Option<EeUnitsPlayerFn>> = std::sync::Mutex::new(None);
+static PLAYER_HOST: std::sync::OnceLock<EeUnitsPlayerFn> = std::sync::OnceLock::new();
 
 /// Registers the C++ player host (EEPlayer's constructors).
 pub fn ee_units_player_set_host(host: EeUnitsPlayerFn) {
-    *PLAYER_HOST.lock().unwrap_or_else(|e| e.into_inner()) = Some(host);
+    let _ = PLAYER_HOST.set(host);
 }
 
-/// Runs `f` on a live `Player` handle (registered in `World` or under construction/destruction).
+/// Runs `f` on a live `World`-owned `Player` handle (placed or unplaced).
+#[track_caller]
 pub(crate) fn with_player<R>(player: u64, f: impl FnOnce(&crate::world::player::Player) -> R) -> Option<R> {
-    with_player_mut(player, |p| f(p))
+    if player == 0 {
+        return None;
+    }
+    crate::world::game_hooks::with_world(|w| w.player_by_handle(player).map(f))
 }
 
-/// Runs `f` mutably on a live `Player` handle (registered in `World` or under construction/destruction).
+/// Runs `f` mutably on a live `World`-owned `Player` handle (placed or unplaced).
+#[track_caller]
 pub(crate) fn with_player_mut<R>(player: u64, f: impl FnOnce(&mut crate::world::player::Player) -> R) -> Option<R> {
     if player == 0 {
         return None;
     }
-    // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-    Some(f(unsafe { crate::world::unit_arrays::mut_at::<crate::world::player::Player>(player as usize) }))
+    crate::world::game_hooks::with_world_mut(|w| w.player_by_handle_mut(player).map(f))
 }
 
 /// `EEPlayerRefs(player)`: the player, the registered host, its records and its statistics' series (None before a
 /// player was made).
 pub fn refs_of(player: u64) -> Option<EeUnitsPlayerRefs> {
-    let host = (*PLAYER_HOST.lock().unwrap_or_else(|e| e.into_inner()))?;
+    let host = PLAYER_HOST.get().copied()?;
     let (saved, fields, stats) = with_player_mut(player, |pl| {
         (std::ptr::from_mut(&mut pl.saved), std::ptr::from_mut(&mut pl.fields), pl.statistics.mStats.as_ptr())
     })
@@ -873,12 +916,20 @@ pub(crate) struct FnHost {
 }
 
 impl PlayerHost for FnHost {
+    fn unit_info(&mut self, unit: u64) -> crate::units::player_units::EeUnitsPlayerUnit {
+        if !crate::world::game_hooks::is_installed() {
+            return crate::units::player_units::EeUnitsPlayerUnit::default();
+        }
+        crate::units::rec::with_read(|t| {
+            crate::units::rec::unit_view(t, unit).map(|u| crate::units::player_views::unit_info(&u)).unwrap_or_default()
+        })
+    }
+
     fn call(&mut self, op: i32, io: &mut EeUnitsPlayerIo) -> i64 {
         #[cfg_attr(test, allow(unused_variables))]
         let (player, f, stats) = (self.player, self.f, self.stats);
         let direct = |op: i32, io: &mut EeUnitsPlayerIo| -> Option<i64> {
-            // SAFETY: the C++ passes a live player and the operations' live objects, holding the world
-            if let Some(v) = unsafe { crate::units::player_views::answer(player as u64, op, io) } {
+            if let Some(v) = crate::units::player_views::answer(player as u64, op, io) {
                 return Some(v);
             }
             if let Some(v) = crate::units::player_upgrades::player(op, player as u64, io) {
@@ -912,7 +963,7 @@ impl PlayerHost for FnHost {
 /// Runs `body` over the player of `r`.
 pub(crate) fn with_ref<R>(r: &EeUnitsPlayerRefs, body: impl FnOnce(&mut Player<FnHost>) -> R) -> R {
     let mut h = FnHost { player: r.player, f: r.host, stats: r.stats };
-    body(&mut Player { h: &mut h, saved: r.saved, fields: r.fields, stats: r.stats })
+    body(&mut Player { h: &mut h, backing: PlayerBacking::World(r.player as usize as u64) })
 }
 
 /// `RepairPointers`' improvement requeue on `r`.

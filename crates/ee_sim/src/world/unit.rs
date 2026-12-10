@@ -13,13 +13,22 @@
 
 use std::collections::BTreeMap;
 
-use ee_base::math::types::{Ge3DPoint, GeTransformation};
+use ee_base::math::types::{Ge3DPoint, GeBoundingBox, GeTransformation};
 
 use crate::arena::Arena;
 use crate::geom::collision::CollisionModelId;
 use crate::ids::{SavedUnitId, UnitId};
 use crate::records::EeAreaEffectList;
 use crate::world::unit_fields::{EeUnitsComplexUnitFields, EeUnitsRtsUnitFields, EeUnitsUnitFields};
+
+/// The bounding volumes of a model built in the renderer (the farm's ground) that a unit's physical model holds in
+/// place of a GE model: its centre, its radius and its box (one frame; its internal transform is the identity).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ModelVolumes {
+    pub center: Ge3DPoint,
+    pub radius: f32,
+    pub bbox: GeBoundingBox,
+}
 
 /// `GEPhysicalModel` embedded in a complex unit (`location`, `model`, `collision_model`, `scale`, `frame`).
 #[derive(Debug)]
@@ -29,6 +38,9 @@ pub struct UnitPhysicalModel {
     pub collision_model: CollisionModelId,
     pub scale: f32,
     pub frame: u32,
+    /// a built model's bounding volumes instead of `model` (then 0): the farm's ground (`SetScaledModel`); setting a GE model
+    /// (or none) clears it
+    pub built_volumes: Option<ModelVolumes>,
 }
 
 impl Default for UnitPhysicalModel {
@@ -46,6 +58,7 @@ impl UnitPhysicalModel {
             collision_model: CollisionModelId::NULL,
             scale: 1.0,
             frame: 0,
+            built_volumes: None,
         }
     }
 }
@@ -80,6 +93,13 @@ pub struct PendingComplexUnitRefs {
     pub citizen_build_queue: Vec<u32>,
 }
 
+/// Tile-chain link (`RTSUnitLink`: `mNext` and `mPrev` unit/head handles) owned by [`Unit`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RtsUnitLink {
+    pub next: usize,
+    pub prev: usize,
+}
+
 /// Owned simulation unit (`EEUnit` or `EEComplexUnit`) stored in [`Units`].
 #[derive(Debug)]
 pub struct Unit {
@@ -87,6 +107,8 @@ pub struct Unit {
     pub reference_count: u32,
     /// `RTSUnit` plain and pointer fields.
     pub rts: EeUnitsRtsUnitFields,
+    /// Owned tile-chain link (`RTSUnitLink`, `mNext` and `mPrev`) when this unit has a live tile node.
+    pub tile_node: Option<RtsUnitLink>,
     /// `EEUnit` plain and pointer fields.
     pub unit: EeUnitsUnitFields,
     /// `EEComplexUnit` plain and pointer fields.
@@ -97,8 +119,10 @@ pub struct Unit {
     pub physical_model: UnitPhysicalModel,
     /// Temporary saved unit IDs loaded before `RepairPointers` resolves them to [`UnitId`]s.
     pub pending_load_refs: Option<Box<PendingComplexUnitRefs>>,
-    /// Owned goal-queue pointers.
+    /// Transitional goal-queue pointers kept in sync with `owned_goal_queues` for legacy readers.
     goal_queues_buf: Vec<usize>,
+    /// Owned goal queues for complex units (heap-pinned so `goal_queues_buf` addresses stay stable across pushes).
+    owned_goal_queues: Vec<std::pin::Pin<Box<crate::units::goals::EeUnitsGoalQueue>>>,
     /// Contact unit handles in H5 prepend order (replaces `EeUtilList` + `NODE_POOL`).
     contacts: Vec<u64>,
     /// Whether this unit was constructed as an `EEComplexUnit` (vs a simple `EEUnit`).
@@ -116,12 +140,14 @@ impl Unit {
         Self {
             reference_count: 1,
             rts: EeUnitsRtsUnitFields::default(),
+            tile_node: None,
             unit: EeUnitsUnitFields::default(),
             complex,
             waypoints: None,
             physical_model: UnitPhysicalModel::new(),
             pending_load_refs: None,
             goal_queues_buf: Vec::new(),
+            owned_goal_queues: Vec::new(),
             contacts: Vec::new(),
             is_complex_alloc,
         }
@@ -169,7 +195,40 @@ impl Unit {
 
     /// Drains all goal-queue handles in index order.
     pub fn drain_goal_queues(&mut self) -> Vec<usize> {
+        self.owned_goal_queues.clear();
         core::mem::take(&mut self.goal_queues_buf)
+    }
+
+    /// Borrows owned goal queue `index`, if present.
+    #[inline]
+    pub fn owned_goal_queue(&self, index: usize) -> Option<&crate::units::goals::EeUnitsGoalQueue> {
+        self.owned_goal_queues.get(index).map(|q| q.as_ref().get_ref())
+    }
+
+    /// Mutably borrows owned goal queue `index`, if present.
+    #[inline]
+    pub fn owned_goal_queue_mut(&mut self, index: usize) -> Option<&mut crate::units::goals::EeUnitsGoalQueue> {
+        self.owned_goal_queues.get_mut(index).map(|q| q.as_mut().get_mut())
+    }
+
+    /// Pushes an owned goal queue and mirrors its stable box address in `goal_queues_buf`.
+    pub fn push_owned_goal_queue(&mut self, queue: Box<crate::units::goals::EeUnitsGoalQueue>) {
+        let pinned = std::pin::Pin::new(queue);
+        let addr = core::ptr::from_ref(pinned.as_ref().get_ref()).addr();
+        self.goal_queues_buf.push(addr);
+        self.owned_goal_queues.push(pinned);
+    }
+
+    /// Pops and returns the last owned goal queue.
+    pub fn pop_owned_goal_queue(&mut self) -> Option<Box<crate::units::goals::EeUnitsGoalQueue>> {
+        self.goal_queues_buf.pop();
+        self.owned_goal_queues.pop().map(std::pin::Pin::into_inner)
+    }
+
+    /// Drains and returns all owned goal queues in index order.
+    pub fn drain_owned_goal_queues(&mut self) -> Vec<Box<crate::units::goals::EeUnitsGoalQueue>> {
+        self.goal_queues_buf.clear();
+        core::mem::take(&mut self.owned_goal_queues).into_iter().map(std::pin::Pin::into_inner).collect()
     }
 
     // ---- Contacts (H5 prepend order, replacing EeUtilList + NODE_POOL) ----
@@ -620,6 +679,15 @@ impl Units {
         self.get_mut(id)
     }
 
+    /// Returns disjoint mutable references to two distinct units by transitional `u64` handle.
+    #[inline]
+    pub fn get2_by_handle_mut(&mut self, handles: [u64; 2]) -> Option<(&mut Unit, &mut Unit)> {
+        let id_a = self.id_of_handle(handles[0])?;
+        let id_b = self.id_of_handle(handles[1])?;
+        let (ea, eb) = self.arena.get2_mut(id_a, id_b)?;
+        Some((&mut *ea.unit, &mut *eb.unit))
+    }
+
     /// Removes and returns the entry for a transitional `u64` handle, if present.
     pub fn remove_by_handle(&mut self, handle: u64) -> Option<UnitEntry> {
         let id = self.id_of_handle(handle)?;
@@ -958,5 +1026,16 @@ mod tests {
 
         // Pool is now at max_chunks (3) with chunk 2 having 1 slot left; keep u1, u3, u4, u5, u6 live.
         let _ = (u1, u3, u4, u5, u6);
+    }
+
+    #[test]
+    fn tile_node_is_owned_on_unit_and_defaults_to_none() {
+        let mut units = Units::new();
+        let (id, _) = units.insert(Box::new(Unit::new(false)), false);
+        assert_eq!(units.get(id).unwrap().tile_node, None);
+        units.get_mut(id).unwrap().tile_node = Some(RtsUnitLink { next: 0x100, prev: 0x200 });
+        assert_eq!(units.get(id).unwrap().tile_node, Some(RtsUnitLink { next: 0x100, prev: 0x200 }));
+        units.get_mut(id).unwrap().tile_node = None;
+        assert_eq!(units.get(id).unwrap().tile_node, None);
     }
 }

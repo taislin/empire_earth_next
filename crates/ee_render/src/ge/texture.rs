@@ -146,16 +146,6 @@ pub fn mip_filter_mode(mode: u32, has_surface: bool, logical_shift: u32, create_
     }
 }
 
-/// `GETextureSet::GetTexture`'s and `GetTextureIndices`' slot of tile (x, y): the texture column and row.
-pub fn texture_set_slot(x: u32, y: u32, coverage: u32, width: u32, height: u32) -> (u32, u32) {
-    ((x / coverage) % width, (y / coverage) % height)
-}
-
-/// `GETextureSet::GetTextureCoordinate`: the tile's (u, v) within its texture.
-pub fn texture_set_coordinate(x: u32, y: u32, coverage: u32) -> (f32, f32) {
-    ((x % coverage) as f32 / coverage as f32, (y % coverage) as f32 / coverage as f32)
-}
-
 /// `GEMaterial::SizeOf`: the object without its name and two words, plus the name's size, a texture slot per screen
 /// and two polygon ranges per detail level.
 pub fn material_size_of(
@@ -299,15 +289,6 @@ mod tests {
         assert_eq!(mip_filter_mode(MIP_FILTER_NONE, true, 2, false), MIP_FILTER_NONE);
         assert_eq!(mip_filter_mode(MIP_FILTER_NONE, false, 2, true), MIP_FILTER_NONE);
         assert_eq!(mip_filter_mode(3, true, 2, true), 3);
-    }
-
-    #[test]
-    fn texture_set_slots_tile_the_grid() {
-        assert_eq!(texture_set_slot(0, 0, 4, 2, 3), (0, 0));
-        assert_eq!(texture_set_slot(5, 13, 4, 2, 3), (1, 0));
-        assert_eq!(texture_set_slot(9, 9, 4, 2, 3), (0, 2));
-        assert_eq!(texture_set_coordinate(5, 7, 4), (0.25, 0.75));
-        assert_eq!(texture_set_coordinate(8, 0, 4), (0.0, 0.0));
     }
 
     #[test]

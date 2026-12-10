@@ -94,7 +94,11 @@ pub struct Reads {
 }
 
 /// The record of `object` under `id`, if any.
-pub(crate) fn record_of(store: &mut crate::units::store::Store, id: u32, object: u64) -> Option<&EeUnitRecord> {
+pub(crate) fn record_of<S: crate::units::store::StoreLookup + ?Sized>(
+    store: &mut S,
+    id: u32,
+    object: u64,
+) -> Option<&EeUnitRecord> {
     store.get(id).filter(|r| r.object == object)
 }
 
@@ -104,8 +108,8 @@ pub const EE_UNITS_STEP_TARGET_SEARCH: u32 = 2;
 
 /// `UpdateReloadTimer` (`which` 1) / `UpdateTargetSearchTimer` (2) over the store: the new timer, `None` for no
 /// write. `member` is the C++ member's value.
-pub fn step_countdown(
-    store: &mut crate::units::store::Store,
+pub fn step_countdown<S: crate::units::store::StoreLookup + ?Sized>(
+    store: &mut S,
     reads: &mut Reads,
     id: u32,
     object: u64,
@@ -128,8 +132,8 @@ pub fn step_countdown(
 }
 
 /// `UpdateHealSearchTimer` over the store (`member` the C++ member's value).
-pub fn step_heal(
-    store: &mut crate::units::store::Store,
+pub fn step_heal<S: crate::units::store::StoreLookup + ?Sized>(
+    store: &mut S,
     reads: &mut Reads,
     id: u32,
     object: u64,
@@ -151,8 +155,8 @@ pub fn step_heal(
 
 /// `RegeneratePower` over the store: `member` holds the C++ members' power, timer, built and land-building flags
 /// (the record used instead when there is one).
-pub fn step_power(
-    store: &mut crate::units::store::Store,
+pub fn step_power<S: crate::units::store::StoreLookup + ?Sized>(
+    store: &mut S,
     reads: &mut Reads,
     id: u32,
     object: u64,
@@ -244,8 +248,8 @@ pub fn resources_rot(time: i64, amount: i64, tick_ms: i64) -> (i64, Option<i64>)
 }
 
 /// `UpdateRottingAwayTime` over the store (`member`: the C++ member's time): the new time.
-pub fn step_rotting(
-    store: &mut crate::units::store::Store,
+pub fn step_rotting<S: crate::units::store::StoreLookup + ?Sized>(
+    store: &mut S,
     reads: &mut Reads,
     id: u32,
     object: u64,
@@ -266,8 +270,8 @@ pub fn step_rotting(
 }
 
 /// `UpdateResourcesRotting` over the store (`member_*`: the C++ members' time and resource amount).
-pub fn step_resources_rotting(
-    store: &mut crate::units::store::Store,
+pub fn step_resources_rotting<S: crate::units::store::StoreLookup + ?Sized>(
+    store: &mut S,
     reads: &mut Reads,
     id: u32,
     object: u64,
@@ -419,8 +423,8 @@ pub fn cloak_fade(opacity: f32, cloaked: bool, tick_time: f32, pulse: bool, game
 /// `UpdateCamouflageTimer`'s timers over the store (`member_timer`: the C++ member's camouflage timer; the second
 /// timer is not in the store).
 #[allow(clippy::too_many_arguments)]
-pub fn step_camouflage(
-    store: &mut crate::units::store::Store,
+pub fn step_camouflage<S: crate::units::store::StoreLookup + ?Sized>(
+    store: &mut S,
     reads: &mut Reads,
     id: u32,
     object: u64,

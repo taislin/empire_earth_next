@@ -1171,6 +1171,9 @@ fn every_iced_screen_string_id_resolves_in_real_string_table() {
         fn status_bar(&mut self, _control: u32) -> (i32, i32) {
             (0, 100)
         }
+        fn bar_color(&mut self, _control: u32) -> [u8; 3] {
+            [0; 3]
+        }
     }
 
     let mut host = RealStringHost::new();

@@ -2,7 +2,6 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::ffi::CString;
 
 use super::*;
 use crate::app::capture_record::Record;
@@ -21,7 +20,7 @@ fn take() -> Vec<Record> {
 struct Table {
     answers: HashMap<(u32, u64, i64), i64>,
     floats: HashMap<(u32, u64), f32>,
-    texts: Vec<CString>,
+    texts: HashMap<(u32, u64, i64), Vec<u8>>,
     reads: Vec<u32>,
 }
 
@@ -30,10 +29,7 @@ impl Table {
         self.answers.insert((op, p, a), v);
     }
     fn text(&mut self, op: u32, p: u64, t: &str) {
-        let c = CString::new(t).unwrap();
-        let at = c.as_ptr() as usize as i64;
-        self.texts.push(c);
-        self.set(op, p, 0, at);
+        self.texts.insert((op, p, 0), t.as_bytes().to_vec());
     }
 }
 
@@ -54,6 +50,22 @@ impl CaptureWorld for Table {
     }
     fn readf(&mut self, op: u32, p: u64) -> f32 {
         *self.floats.get(&(op, p)).unwrap_or(&0.0)
+    }
+    fn text_bytes(&mut self, query: CaptureText) -> Option<Vec<u8>> {
+        let (op, p, a) = match query {
+            CaptureText::ConditionChat(p) => (EE_SCENARIO_CAP_CONDITION_CHAT, p, 0),
+            CaptureText::LastChat(p) => (EE_SCENARIO_CAP_LAST_CHAT, p, 0),
+            CaptureText::UnitName(p) => (EE_SCENARIO_CAP_UNIT_NAME, p, 0),
+            CaptureText::MediaSection(p, a) => (EE_SCENARIO_CAP_MEDIA_SECTION, p, a),
+        };
+        self.reads.push(op);
+        self.texts.get(&(op, p, a)).cloned()
+    }
+    fn location(&mut self, _complex: u64) -> [f32; 16] {
+        [0.0; 16]
+    }
+    fn upgrade_fields(&mut self, _upgrade: u64) -> EeUnitsUnitClassUpgradeFields {
+        EeUnitsUnitClassUpgradeFields::default()
     }
 }
 
@@ -79,16 +91,15 @@ fn a_condition_record_holds_its_numbers_texts_clock_and_seeds() {
             ..Default::default()
         };
     });
-    w.set(EE_SCENARIO_CAP_CONDITION_FIELDS, 0x100, 0, cid.to_raw() as i64);
-    w.text(EE_SCENARIO_CAP_CONDITION_CHAT, 0x100, "hello");
+    let c = cid.to_raw();
+    w.text(EE_SCENARIO_CAP_CONDITION_CHAT, c, "hello");
     let mid = crate::scenario::store::new_manager();
     crate::scenario::store::with_manager_mut(mid, |m| m.fields.mTime = 1.5);
     w.set(EE_SCENARIO_CAP_MANAGER, 0, 0, mid.to_raw() as i64);
-    w.set(EE_SCENARIO_CAP_MANAGER_FIELDS, mid.to_raw(), 0, mid.to_raw() as i64);
     w.text(EE_SCENARIO_CAP_LAST_CHAT, mid.to_raw(), "Hello there");
     w.set(EE_SCENARIO_CAP_SEED, 0, 0, 77);
     take();
-    condition(&mut w, 0x100, true, 5);
+    condition(&mut w, c, true, 5);
     let r = take();
     assert_eq!(r.len(), 1);
     assert_eq!(r[0].tag, u32::from_le_bytes(*b"SMCE"));
@@ -110,9 +121,8 @@ fn a_condition_without_a_manager_has_empty_texts_and_clock() {
     let mut w = Table::default();
     let cid = crate::scenario::store::new_element(crate::scenario::lists::EE_SCENARIO_LIST_CONDITIONS).unwrap();
     crate::scenario::store::with_condition_mut(cid, |c| c.mFields = EeScenarioConditionFields::default());
-    w.set(EE_SCENARIO_CAP_CONDITION_FIELDS, 1, 0, cid.to_raw() as i64);
     take();
-    condition(&mut w, 1, false, 0);
+    condition(&mut w, cid.to_raw(), false, 0);
     crate::scenario::store::remove_element(cid);
     let r = take();
     let d = &r[0].data;
@@ -128,15 +138,15 @@ fn an_object_evaluate_keeps_the_choices_and_areas_inside_it_out() {
     crate::scenario::store::with_object_mut(oid, |o| {
         o.mFields = EeScenarioObjectFields { mOwner: 4, mIsDynamic: true, ..Default::default() };
     });
-    w.set(EE_SCENARIO_CAP_OBJECT_FIELDS, 0x10, 0, oid.to_raw() as i64);
-    w.set(EE_SCENARIO_CAP_OBJECT_UNITS, 0x10, 0, 2);
-    w.set(EE_SCENARIO_CAP_OBJECT_UNIT, 0x10, 0, 7);
-    w.set(EE_SCENARIO_CAP_OBJECT_UNIT, 0x10, 1, 8);
+    let o = oid.to_raw();
+    w.set(EE_SCENARIO_CAP_OBJECT_UNITS, o, 0, 2);
+    w.set(EE_SCENARIO_CAP_OBJECT_UNIT, o, 0, 7);
+    w.set(EE_SCENARIO_CAP_OBJECT_UNIT, o, 1, 8);
     w.set(EE_SCENARIO_CAP_MANAGER, 0, 0, 0x200);
     w.set(EE_SCENARIO_CAP_OBJECTS, 0x200, 0, 3);
-    w.set(EE_SCENARIO_CAP_OBJECT_AT, 0x200, 2, 0x10);
+    w.set(EE_SCENARIO_CAP_OBJECT_AT, 0x200, 2, o as i64);
     take();
-    let before = object_begin(&mut w, 0x10);
+    let before = object_begin(&mut w, o);
     let mut hash = FNV_BASIS;
     for id in [7u32, 8] {
         hash = fnv(hash, &id.to_le_bytes());
@@ -144,7 +154,7 @@ fn an_object_evaluate_keeps_the_choices_and_areas_inside_it_out() {
     assert_eq!(before, EeScenarioCapObjectBefore { mCount: 2, mHash: hash, mSeed: 0 });
     players(&mut w, 1, true, 2, 0, 0);
     area(&mut w, 0x30, 0, 0, 0, 0, 0, 0);
-    object_end(&mut w, 0x10, true, true, &before);
+    object_end(&mut w, o, true, true, &before);
     players(&mut w, 1, true, 2, 0, 0);
     let r = take();
     assert_eq!(r.len(), 2);
@@ -187,7 +197,6 @@ fn an_effect_world_restores_the_last_sum_and_walks_the_units() {
     crate::scenario::store::with_effect_mut(eid, |e| {
         e.mFields = EeScenarioEffectFields { mID: 6, ..Default::default() };
     });
-    w.set(EE_SCENARIO_CAP_EFFECT_FIELDS, 0x50, 0, eid.to_raw() as i64);
     w.set(EE_SCENARIO_CAP_MANAGER, 0, 0, 0x200);
     w.set(EE_SCENARIO_CAP_LAST_SUM, 0, 0, 1234);
     w.set(EE_SCENARIO_CAP_FIRST_UNIT, 0, 0, 0x60);
@@ -196,7 +205,7 @@ fn an_effect_world_restores_the_last_sum_and_walks_the_units() {
     w.set(EE_SCENARIO_CAP_UNIT_CHECKSUM, 0x61, 0, 20);
     w.floats.insert((EE_SCENARIO_CAP_GAME_SPEED, 0), 2.0);
     take();
-    effect_world(&mut w, 0x50, 0);
+    effect_world(&mut w, eid.to_raw(), 0);
     let r = take();
     assert_eq!(r[0].tag, u32::from_le_bytes(*b"SMEW"));
     let set = w.reads.iter().position(|&o| o == EE_SCENARIO_CAP_SET_LAST_SUM).unwrap();
@@ -214,7 +223,6 @@ fn an_effect_world_restores_the_last_sum_and_walks_the_units() {
 fn every_120th_round_records_the_saves_too() {
     let mut w = Table::default();
     let mid = crate::scenario::store::new_manager();
-    w.set(EE_SCENARIO_CAP_MANAGER_FIELDS, mid.to_raw(), 0, mid.to_raw() as i64);
     w.set(EE_SCENARIO_CAP_TIMED, mid.to_raw(), 0, mid.to_raw() as i64);
     take();
     ROUNDS.store(118, std::sync::atomic::Ordering::Relaxed);
@@ -224,4 +232,96 @@ fn every_120th_round_records_the_saves_too() {
     let tags: Vec<u32> = take().iter().map(|r| r.tag).collect();
     let (up, sv) = (u32::from_le_bytes(*b"SMUP"), u32::from_le_bytes(*b"SMSV"));
     assert_eq!(tags, vec![up, sv, up]);
+}
+
+// ---- the records read the scenario store by the element's id: no world read answers a record, so a list's id is
+// never taken for an address (the retired `EE_SCENARIO_CAP_*_FIELDS` reads: manager 50, condition 60, trigger 62,
+// object 65, effect 68)
+
+const RETIRED_RECORD_READS: [u32; 5] = [50, 60, 62, 65, 68];
+
+fn no_record_reads(w: &Table) {
+    assert!(
+        w.reads.iter().all(|op| !RETIRED_RECORD_READS.contains(op)),
+        "a record read through the world: {:?}",
+        w.reads
+    );
+}
+
+#[test]
+fn the_manager_record_is_read_in_the_store_by_id() {
+    let mut w = Table::default();
+    let cid = crate::scenario::store::new_element(crate::scenario::lists::EE_SCENARIO_LIST_CONDITIONS).unwrap();
+    let mid = crate::scenario::store::new_manager();
+    crate::scenario::store::with_manager_mut(mid, |m| m.fields.mTime = 2.5);
+    w.set(EE_SCENARIO_CAP_MANAGER, 0, 0, mid.to_raw() as i64);
+    take();
+    condition(&mut w, cid.to_raw(), false, 0);
+    crate::scenario::store::remove_manager(mid);
+    crate::scenario::store::remove_element(cid);
+    let d = &take()[0].data;
+    assert_eq!(f32::from_le_bytes(d[84..88].try_into().unwrap()), 2.5);
+    no_record_reads(&w);
+}
+
+#[test]
+fn the_condition_record_is_read_in_the_store_by_id() {
+    let mut w = Table::default();
+    let cid = crate::scenario::store::new_element(crate::scenario::lists::EE_SCENARIO_LIST_CONDITIONS).unwrap();
+    crate::scenario::store::with_condition_mut(cid, |c| {
+        c.mFields = EeScenarioConditionFields { mID: 41, mType: 2, ..Default::default() };
+    });
+    take();
+    condition(&mut w, cid.to_raw(), false, 0);
+    crate::scenario::store::remove_element(cid);
+    assert_eq!(&words(&take()[0])[..2], &[41, 2]);
+    no_record_reads(&w);
+}
+
+#[test]
+fn the_trigger_record_is_read_in_the_store_by_id() {
+    let mut w = Table::default();
+    let tid = crate::scenario::store::new_element(crate::scenario::lists::EE_SCENARIO_LIST_TRIGGERS).unwrap();
+    crate::scenario::store::with_trigger_mut(tid, |t| {
+        t.mFields = EeScenarioTriggerFields { mID: 23, mIsOn: true, mConditionStartTime: 900, ..Default::default() };
+    });
+    let before = trigger_before(tid.to_raw());
+    assert_eq!(before, EeScenarioCapTriggerBefore { mIsOn: true, mHasFired: false, mStart: 900 });
+    take();
+    trigger(&mut w, tid.to_raw(), &before, 0.0, 0);
+    crate::scenario::store::remove_element(tid);
+    assert_eq!(words(&take()[0])[0], 23);
+    no_record_reads(&w);
+    // a trigger gone from the store reads as the empty record
+    assert_eq!(trigger_before(tid.to_raw()), EeScenarioCapTriggerBefore::default());
+}
+
+#[test]
+fn the_object_record_is_read_in_the_store_by_id() {
+    let mut w = Table::default();
+    let oid = crate::scenario::store::new_element(crate::scenario::lists::EE_SCENARIO_LIST_OBJECTS).unwrap();
+    crate::scenario::store::with_object_mut(oid, |o| {
+        o.mFields = EeScenarioObjectFields { mL64: 12, mOwner: 3, ..Default::default() };
+    });
+    take();
+    let before = object_begin(&mut w, oid.to_raw());
+    object_end(&mut w, oid.to_raw(), false, false, &before);
+    crate::scenario::store::remove_element(oid);
+    assert_eq!(words(&take()[0])[1..3], [12, 3]);
+    no_record_reads(&w);
+}
+
+#[test]
+fn the_effect_record_is_read_in_the_store_by_id() {
+    let mut w = Table::default();
+    let eid = crate::scenario::store::new_element(crate::scenario::lists::EE_SCENARIO_LIST_EFFECTS).unwrap();
+    crate::scenario::store::with_effect_mut(eid, |e| {
+        e.mFields = EeScenarioEffectFields { mID: 17, ..Default::default() };
+    });
+    w.set(EE_SCENARIO_CAP_MANAGER, 0, 0, 0x200);
+    take();
+    effect_world(&mut w, eid.to_raw(), 0);
+    crate::scenario::store::remove_element(eid);
+    assert_eq!(words(&take()[0])[0], 17);
+    no_record_reads(&w);
 }

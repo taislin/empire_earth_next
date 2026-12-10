@@ -34,12 +34,7 @@ impl GoalSplitHost for Mock {
                 io.f[0] = self.float_answer;
             }
             EE_UNITS_GOAL_HOST_X_TRANSPORT_UNLOAD_TILES | EE_UNITS_GOAL_HOST_X_FIND_RENDEZVOUS => {
-                // the C++ writes its tiles in place
-                let tiles = io.text as *mut [i32; 2];
-                // SAFETY: the split's buffer of four tiles
-                unsafe {
-                    (*tiles.add(1))[0] += 10;
-                }
+                io.i[2] = (io.i[2] as i32 + 10) as i64;
             }
             EE_UNITS_GOAL_HOST_X_AREA_RANDOM_POINT => {
                 io.i[0] = 7;

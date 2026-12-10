@@ -175,3 +175,17 @@ fn near_water_asks_the_water_and_space_continents_only() {
     assert!(!Town::new(&mut w, &mut f).update_near_water());
     assert_eq!((f.mNearWater, f.mNearMapEdge, w.closest_asked), (false, true, 2));
 }
+
+/// A town body's copy is merged back member by member: what the body changed lands, and a member written in place
+/// meanwhile by nested code (the patrol group's holders) is kept.
+#[test]
+fn a_bodys_changes_merge_over_a_nested_write() {
+    let before = EeTownFields { mNumUnits: 3, ..Default::default() };
+    let mut after = before;
+    after.mNumUnits = 4;
+    let mut stored = before;
+    stored.mPatrolGroup = crate::ids::PatrolGroupId::from_raw(0x1_0000_0001);
+    let nested = stored.mPatrolGroup;
+    stored.merge_changed(&before, after);
+    assert_eq!((stored.mNumUnits, stored.mPatrolGroup), (4, nested));
+}

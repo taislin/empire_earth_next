@@ -16,7 +16,6 @@
 #![allow(clippy::unnecessary_cast)] // `long` and `unsigned long` are 32-bit here, 64-bit on LP64
 
 use std::ffi::c_char;
-use std::sync::Mutex;
 
 use ee_base::plat_core::utf8;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -24,7 +23,6 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use ee_base::math::types::Ge2DPoint;
 use ee_base::random::URandom;
 
-use crate::app::options_fields::EeAppOptionsFields;
 use crate::rmap::game::{
     grid_size, rings, EeRmapGameClass, EeRmapGameForest, EeRmapGameLists, EeRmapGamePlayer, EeRmapGameRadii,
     EeRmapGameRegion, EeRmapGameState, EeRmapGameTerrain, EeRmapGameTerrainInfo, EeRmapGameTile, EeRmapGameUnitName,
@@ -43,9 +41,6 @@ use crate::rmap::rmv::{
 use crate::rmap::views;
 use crate::units::uu_note::Note;
 use crate::units::uu_tiles::{self, Tile};
-use crate::world::heads::{GameOptionsHead, TerrainTableHead};
-use core::mem::offset_of;
-use ee_data::tables::EeDataTerrainFields;
 
 /// The world's calls (p: the C++ context, `EERMWorld`: the `EEMap`, the game's players and options; or the object a
 /// call names). Each is one statement of `ee_rmap_cpp` (`_f`: a float answer), see `EERandomMap.cpp`.
@@ -99,6 +94,7 @@ pub enum EeRmapCpp {
     TerrainName,
     TerrainUnitCount,
     TerrainUnitClass,
+    TerrainAmbientChance,
     CliffCount,
     Cliff,
     CliffName,
@@ -133,24 +129,8 @@ pub use EeRmapCpp as O;
 #[cfg(not(test))]
 pub(crate) fn read_text(path: &[u8]) -> Option<Vec<u8>> {
     debug_assert_eq!(path.last(), Some(&0));
-    // SAFETY: a NUL-terminated path and mode; the stream is read to its end, then closed
-    unsafe {
-        let stream = ee_base::plat_sys::file::imp::PlatFOpen(path.as_ptr().cast(), c"r".as_ptr()).cast::<libc::FILE>();
-        if stream.is_null() {
-            return None;
-        }
-        let mut text = Vec::new();
-        let mut buffer = [0u8; 0x1000];
-        loop {
-            let count = libc::fread(buffer.as_mut_ptr().cast(), 1, buffer.len(), stream);
-            if count == 0 {
-                break;
-            }
-            text.extend_from_slice(&buffer[..count]);
-        }
-        libc::fclose(stream);
-        Some(text)
-    }
+    let bytes = path.strip_suffix(&[0]).unwrap_or(path);
+    ee_base::plat_sys::file::safe::read_text(bytes)
 }
 
 /// The test binary's file read (the test scripts have LF line ends).
@@ -434,8 +414,8 @@ pub struct World {
     pub context: usize,
     /// the `EEMap*` (for the unit utilities' handles)
     pub map: usize,
-    /// the game's `EEGameOptions*`
-    pub options: usize,
+    /// `EEGameOptions::mEpochStart`
+    pub start_epoch: i32,
 }
 
 impl World {
@@ -468,15 +448,7 @@ impl GameHost for PassHost<'_> {
         let table = h(O::Terrain, 0, &[texture as i64]) as usize;
         (table != 0).then(|| EeRmapGameTerrainInfo {
             unit_count: h(O::TerrainUnitCount, table, &[]) as u32,
-            // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
-            ambient_chance: unsafe {
-                crate::world::view::Record::<EeDataTerrainFields>::at_offset(
-                    table + offset_of!(TerrainTableHead, fields),
-                    0,
-                )
-            }
-            .get()
-            .mAmbientUnitChance as i32,
+            ambient_chance: h(O::TerrainAmbientChance, 0, &[texture as i64]) as i32,
         })
     }
     fn terrain_unit_class(&mut self, texture: i32, index: u32) -> i32 {
@@ -723,15 +695,7 @@ impl RandomMap {
         self.sc.tile_count = h(O::MapTileCount, c, &[]) as u32;
         self.clump_circles.clear();
         self.sc.player_count = (h(O::PlayerCount, c, &[]) as i32).wrapping_sub(1);
-        // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
-        self.sc.start_epoch = unsafe {
-            crate::world::view::Record::<EeAppOptionsFields>::at_offset(
-                world.options + offset_of!(GameOptionsHead, fields),
-                0,
-            )
-        }
-        .get()
-        .mEpochStart;
+        self.sc.start_epoch = world.start_epoch;
         // the scripts' size class: that of the smallest map size (gameoptions.yaml) at least this high
         let height = height as u32 as u32;
         let mut best: Option<(i64, i64)> = None;
@@ -1251,7 +1215,7 @@ pub fn initialize_generators() {
     // Stage 1: it runs the Default generator (Continental's parameters) so the type is selectable and a game loads.
     // Appended after sorting so stock EE map type indices (0..N-1) remain unchanged for saved configs and tests.
     list.push(Generator::new(b"Age of AI", b"Age of AI", b"Default"));
-    *generators() = list;
+    crate::world::game_hooks::with_world_mut(|w| w.rmap_generators = list);
 }
 
 /// One random map generator (the C++'s `EERMGenerator`, 0x38 bytes): each text NUL-terminated for the C++.
@@ -1275,14 +1239,6 @@ impl Generator {
     }
 }
 
-/// The generator list (`EERandomMap::sRandomMapGenerators`): set by [`initialize_generators`], read by the screens
-/// (their pointers stay valid until the list is set again or cleared).
-static GENERATORS: Mutex<Vec<Generator>> = Mutex::new(Vec::new());
-
-fn generators() -> std::sync::MutexGuard<'static, Vec<Generator>> {
-    GENERATORS.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 /// `std::sort` by display name (`UWideString::operator<`: the multibyte order). A stable sort: the C++'s insertion
 /// sort for up to 32 entries is stable too.
 pub fn sort_generators(list: &mut [Generator]) {
@@ -1296,32 +1252,43 @@ pub fn find_generator(list: &[Generator], name: &[u8]) -> Option<usize> {
 
 /// `EERMGetNumberOfGenerators`.
 pub fn ee_rmap_generator_count() -> u32 {
-    generators().len() as u32
+    crate::world::game_hooks::with_world(|w| w.rmap_generators.len() as u32)
 }
 
-/// A generator's name (`display` false) or display name as a C string ("" past the end); valid until the list
-/// changes.
-pub fn ee_rmap_generator_text(index: u32, display: bool) -> *const c_char {
-    match generators().get(index as usize) {
-        Some(g) => if display { &g.display } else { &g.name }.as_ptr().cast(),
-        None => c"".as_ptr(),
-    }
+/// A generator's name (`display` false) or display name, copied as a C string ("" past the end): the caller owns it
+/// (no pointer into the list outlives the World borrow).
+pub fn generator_text(index: u32, display: bool) -> std::ffi::CString {
+    let bytes = crate::world::game_hooks::with_world(|w| {
+        w.rmap_generators
+            .get(index as usize)
+            .map(|g| Generator::text(if display { &g.display } else { &g.name }).to_vec())
+            .unwrap_or_default()
+    });
+    std::ffi::CString::new(bytes).unwrap_or_default()
+}
+
+/// Generator `index`'s display name as text (the lobby's map type column), `None` past the end.
+pub fn generator_display_name(index: u32) -> Option<String> {
+    crate::world::game_hooks::with_world(|w| {
+        w.rmap_generators.get(index as usize).map(|g| String::from_utf8_lossy(Generator::text(&g.display)).into_owned())
+    })
 }
 
 /// `EERMFindGenerator`: `Some(index)` if found, else `None`.
 pub fn find_generator_index(name: &[u8]) -> Option<u32> {
-    find_generator(&generators(), name).map(|index| index as u32)
+    crate::world::game_hooks::with_world(|w| find_generator(&w.rmap_generators, name).map(|index| index as u32))
 }
 
 /// `EERMGetGeneratorDisplayName(name)`: the named generator's display name C string, else `None`.
 pub fn generator_display_cstr(name: &[u8]) -> Option<*const c_char> {
-    let list = generators();
-    find_generator(&list, name).map(|index| list[index].display.as_ptr().cast())
+    crate::world::game_hooks::with_world(|w| {
+        find_generator(&w.rmap_generators, name).map(|index| w.rmap_generators[index].display.as_ptr().cast())
+    })
 }
 
 /// `EEClearRandomMapGenerators` (the shutdown's): 0.
 pub fn ee_rmap_generators_clear() -> i32 {
-    generators().clear();
+    crate::world::game_hooks::with_world_mut(|w| w.rmap_generators.clear());
     0
 }
 
@@ -1333,14 +1300,13 @@ pub fn ee_rmap_initialize_generators() {
 /// The static `EERandomMap::CreateRandomMap`: the generator found by name; 7 (`kErrorNoMoreFiles`) when its script
 /// names another generator, else the map made and its start location in `out` -> 0.
 pub fn create_random_map_by_name(world: World, player: u32, generator: &[u8], seed: u32, out: &mut [f32; 3]) -> i32 {
-    let found = {
+    let found = crate::world::game_hooks::with_world(|w| {
         // port: "Age of AI" (mapgen.c) is registered as its own generator (stage 1) and its map is made by our own
         // post-processing in create(); keep the name so stages 2-7 see it. The stage-1 .rmv parameter fallback is in
         // set_up (it runs the Default generator with Continental's parameters).
-        let list = generators();
         // `PlatMbsICmp(mName, generator) == 0`
-        list.iter().find(|g| utf8::compare_folded(Generator::text(&g.name), generator) == 0).cloned()
-    };
+        w.rmap_generators.iter().find(|g| utf8::compare_folded(Generator::text(&g.name), generator) == 0).cloned()
+    });
     h(O::Verify, 0, &[found.is_some() as i64, 1340]);
     let Some(found) = found else { return 7 };
     // `PlatStrICmp(mModuleName, "Default") == 0`

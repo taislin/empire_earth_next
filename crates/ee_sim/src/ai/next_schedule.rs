@@ -10,18 +10,18 @@ use super::*;
 pub const EE_AI_NEXT_HOST_GAME_LOG_TICK: i32 = 66;
 
 /// `EEArtificialIntelligence`'s members: the players (`EEComputerPlayer*`), the interval, the next time and player.
-struct Schedule {
+#[derive(Debug)]
+pub(crate) struct Schedule {
     players: Vec<u64>,
     interval: u32,
     next_time: u32,
     next_player: u32,
 }
 
-static SCHEDULE: Mutex<Schedule> =
-    Mutex::new(Schedule { players: Vec::new(), interval: 1000, next_time: 0, next_player: 0 });
-
-fn schedule() -> std::sync::MutexGuard<'static, Schedule> {
-    SCHEDULE.lock().unwrap_or_else(|e| e.into_inner())
+impl Schedule {
+    pub(crate) const fn new() -> Self {
+        Self { players: Vec::new(), interval: 1000, next_time: 0, next_player: 0 }
+    }
 }
 
 /// `CollectComputerPlayers` (after a game is set up): the players' computer players in slot order.
@@ -35,13 +35,15 @@ pub fn ee_ai_collect_computer_players() {
                 .collect()
         })
     });
-    let mut s = schedule();
-    if !players.is_empty() {
-        s.interval = 1000 / players.len() as u32;
-    }
-    s.players = players;
-    s.next_player = 0;
-    s.next_time = 0;
+    crate::ai::ai_world_mut(|w| {
+        let s = &mut w.ai_schedule;
+        if !players.is_empty() {
+            s.interval = 1000 / players.len() as u32;
+        }
+        s.players = players;
+        s.next_player = 0;
+        s.next_time = 0;
+    });
 }
 
 fn computer(p: &PlayerView<'_>) -> u64 {
@@ -53,16 +55,16 @@ fn computer(p: &PlayerView<'_>) -> u64 {
 pub fn ee_ai_update() {
     let time = now();
     host(EE_AI_NEXT_HOST_GAME_LOG_TICK, CpHandle::NULL, time as i64, 0, 0);
-    let count = schedule().players.len();
+    let count = crate::ai::ai_world(|w| w.ai_schedule.players.len());
     if crate::ai::personality::trace_hash_on() && count > 0 {
         trace::ee_ai_trace_hash(time);
     }
     ee_ai_next_micro_tick(time);
-    let (player, ready) = {
-        let s = schedule();
+    let (player, ready) = crate::ai::ai_world(|w| {
+        let s = &w.ai_schedule;
         let ready = time >= s.next_time && !s.players.is_empty();
         (s.players.get(s.next_player as usize).copied().unwrap_or(0), ready)
-    };
+    });
     if !ready {
         return;
     }
@@ -79,26 +81,32 @@ pub fn ee_ai_update() {
             crate::cp::player_game::ee_cp_pl_update(player, time);
         }
     }
-    let mut s = schedule();
-    s.next_player += 1;
-    if s.next_player as usize == s.players.len() {
-        s.next_player = 0;
-    }
-    s.next_time = s.interval.wrapping_add(time);
+    crate::ai::ai_world_mut(|w| {
+        let s = &mut w.ai_schedule;
+        s.next_player += 1;
+        if s.next_player as usize == s.players.len() {
+            s.next_player = 0;
+        }
+        s.next_time = s.interval.wrapping_add(time);
+    });
 }
 
 /// The save's part (EEPWorldHelper: `EE_UNITS_WORLD_AI_SCHEDULE`): the next player and time -> the player count.
 pub fn ee_ai_schedule_get(next_player: &mut i64, next_time: &mut i64) -> i64 {
-    let s = schedule();
-    *next_player = s.next_player as i64;
-    *next_time = s.next_time as i64;
-    s.players.len() as i64
+    crate::ai::ai_world(|w| {
+        let s = &w.ai_schedule;
+        *next_player = s.next_player as i64;
+        *next_time = s.next_time as i64;
+        s.players.len() as i64
+    })
 }
 
 /// A load's schedule (`EE_UNITS_WORLD_AI_SET_SCHEDULE`) -> 0.
 pub fn ee_ai_schedule_set(next_player: i64, next_time: i64) -> i64 {
-    let mut s = schedule();
-    s.next_player = next_player as u32;
-    s.next_time = next_time as u32;
+    crate::ai::ai_world_mut(|w| {
+        let s = &mut w.ai_schedule;
+        s.next_player = next_player as u32;
+        s.next_time = next_time as u32;
+    });
     0
 }

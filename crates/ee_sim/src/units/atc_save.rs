@@ -19,7 +19,7 @@ const OK: i32 = 0;
 /// `EEAirTrafficControl::Load`: the airports with their queued planes (unit ids), then the cargo totals; the first
 /// read error.
 pub fn load<H: PlayerSaveHost + ?Sized>(a: &mut EeUnitsAtc, h: &mut H) -> i32 {
-    let mut item = Item { unit: std::ptr::null_mut(), kind: 0 };
+    let mut item = Item::new(std::ptr::null_mut(), 0);
     let mut slots: u32 = 0;
     let mut items: u32 = 0;
     let mut id: u32 = 0;
@@ -38,7 +38,7 @@ pub fn load<H: PlayerSaveHost + ?Sized>(a: &mut EeUnitsAtc, h: &mut H) -> i32 {
                 let mut j: u32 = 0;
                 while j < items && result == OK {
                     result = h.read_ulong(&mut id);
-                    item.unit = id as usize as Unit;
+                    item.unit = crate::units::player_objects::UnitPtrHandle::from_raw(id as usize);
                     if result == OK {
                         result = h.read_ulong(&mut item.kind);
                         if result == OK {
@@ -74,7 +74,7 @@ pub fn save<H: PlayerSaveHost + ?Sized>(a: &EeUnitsAtc, h: &mut H, ids: &mut dyn
         if result != OK {
             break;
         }
-        result = h.write_ulong(ids(slot.airport));
+        result = h.write_ulong(ids(slot.airport_ptr()));
         if result != OK {
             break;
         }
@@ -83,7 +83,7 @@ pub fn save<H: PlayerSaveHost + ?Sized>(a: &EeUnitsAtc, h: &mut H, ids: &mut dyn
             if result != OK {
                 break;
             }
-            result = h.write_ulong(ids(item.unit));
+            result = h.write_ulong(ids(item.unit_ptr()));
             if result == OK {
                 result = h.write_ulong(item.kind);
             }
@@ -178,8 +178,8 @@ mod tests {
 
     fn slot(airport: usize, landing: &[(usize, u32)], takeoff: &[(usize, u32)]) -> Slot {
         let mut s = Slot::new(u(airport));
-        s.landing = landing.iter().map(|&(id, kind)| Item { unit: u(id), kind }).collect();
-        s.takeoff = takeoff.iter().map(|&(id, kind)| Item { unit: u(id), kind }).collect();
+        s.landing = landing.iter().map(|&(id, kind)| Item::new(u(id), kind)).collect();
+        s.takeoff = takeoff.iter().map(|&(id, kind)| Item::new(u(id), kind)).collect();
         s
     }
 

@@ -116,19 +116,13 @@ impl<'t, T> Record<'t, T> {
     fn at(object: usize, offset: u64) -> Self {
         Record { p: std::ptr::with_exposed_provenance(object + offset as usize), _t: PhantomData }
     }
-    /// The record at `object + offset` (the sibling views': tech_view.rs).
+    /// The record at `object + offset`.
     ///
     /// # Safety
     /// `object + offset` is the exposed address of a live `T` that no one writes while the record is read.
+    #[cfg(not(test))]
     pub(crate) unsafe fn at_offset(object: usize, offset: u64) -> Self {
         Self::at(object, offset)
-    }
-    /// The record at a live non-null pointer.
-    ///
-    /// # Safety
-    /// `p` points to a live `T` that no one writes while the record is read.
-    pub(crate) unsafe fn from_ptr(p: *const T) -> Self {
-        Record { p, _t: PhantomData }
     }
     /// A record directly from a live reference.
     pub(crate) fn from_ref(r: &'t T) -> Self {
@@ -993,6 +987,10 @@ impl<'t> StatsView<'t> {
     pub fn from_upgrade(upgrade: &'t crate::world::unit_class_upgrade::UnitClassUpgrade) -> Self {
         StatsView { object: std::ptr::from_ref(upgrade) as usize, _t: PhantomData }
     }
+    /// Safe view of a unit-class upgrade in `world` by its handle (`None` for 0 or an unknown handle).
+    pub fn from_world_handle(world: &'t crate::World, handle: u64) -> Option<Self> {
+        world.upgrade(handle).map(Self::from_upgrade)
+    }
     /// The view of the stats `handle` (an `EEUnitClassUpgrade*`; None for 0).
     pub fn of(token: &'t WorldRead, handle: u64) -> Option<Self> {
         let _ = token;
@@ -1403,13 +1401,10 @@ impl<'t> WorldView<'t> {
         let base = crate::world::game_hooks::world_lobby_options(self.object as u64) as usize;
         Record::at(base, core::mem::offset_of!(crate::world::heads::GameOptionsHead, fields) as u64)
     }
-    /// The ghost units' count and the ghost `i` (an `EEGhostUnit*`, 0 past the end): the list is Rust's
-    /// (ee_sim app ghosts.rs); the ghosts' own lock (`mGhostUnitsLock`) is the caller's to hold
+    /// The ghost units' count: the list is Rust's (ee_sim app ghosts.rs); the ghosts' own lock
+    /// (`mGhostUnitsLock`) is the caller's to hold
     pub fn ghost_units_len(&self) -> usize {
         crate::app::ghosts::count()
-    }
-    pub fn ghost_unit_handle(&self, i: usize) -> u64 {
-        crate::app::ghosts::at(i) as u64
     }
     pub fn victory_enabled(&self) -> bool {
         read_bool_ref(&self.fields().get().mVictoryEnabled)
@@ -1593,12 +1588,11 @@ impl<'t> MapView<'t> {
     }
     /// `mUnitRegions` (the map's unit regions; null before the map has them)
     pub fn unit_regions(&self) -> *const crate::combat::regions::EeCombatUnitRegions {
-        std::ptr::with_exposed_provenance(self.map.unit_regions_handle() as usize)
+        self.map.unit_regions_ref().map_or(std::ptr::null(), std::ptr::from_ref)
     }
     /// Safe shared reference to the map's unit regions for `'t` (`None` before the map has them).
     pub fn unit_regions_ref(&self) -> Option<&'t crate::combat::regions::EeCombatUnitRegions> {
-        let h = self.map.unit_regions_handle();
-        (h != 0).then(|| Record::<'t, crate::combat::regions::EeCombatUnitRegions>::at(h, 0).get())
+        self.map.unit_regions_ref()
     }
     /// The visibility words per tile (two players a word)
     pub fn visibility_words(&self) -> usize {

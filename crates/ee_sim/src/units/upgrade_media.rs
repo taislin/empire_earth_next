@@ -246,20 +246,12 @@ pub fn sound_slot(selection: bool, index: i32) -> usize {
     (if selection { EE_UNITS_MEDIA_SELECTION } else { EE_UNITS_MEDIA_ACKNOWLEDGE }) + index
 }
 
-// ---- the game's host (EEUnitClassUpgrade.cpp)
-
-/// What one entry point call sees of the C++ object.
-pub struct EeUnitsUpgradeMedia {
-    /// `&mButton`: the eight media members
-    pub slots: *mut *mut std::ffi::c_void,
-    /// `&mIsLoadingMedia` (volatile; `mIsLoadingButtons` follows it)
-    pub busy: *mut bool,
-    /// the record (`EeUnitsUnitClassUpgradeFields`: the counts, the templates)
-    pub fields: *mut crate::world::stats_fields::EeUnitsUnitClassUpgradeFields,
-    /// the object and the call's player
-    pub upgrade: *mut std::ffi::c_void,
-    pub player: *mut std::ffi::c_void,
+/// `GetAcknowledgeSound(index)` on a live `EeUnitsUnitClassUpgradeLinks`.
+pub fn acknowledge_sound(links: &crate::world::stats_fields::EeUnitsUnitClassUpgradeLinks, index: i32) -> u64 {
+    links.media_slot(sound_slot(false, index))
 }
+
+// ---- the game's host (EEUnitClassUpgrade.cpp)
 
 /// The entry point's operations.
 pub const EE_UNITS_UPGRADE_MEDIA_SET: i32 = 0;
@@ -304,7 +296,10 @@ pub mod game {
         0
     }
 
-    struct Game<'a>(&'a EeUnitsUpgradeMedia);
+    struct Game<'a> {
+        upgrade: &'a mut crate::world::UnitClassUpgrade,
+        player: u64,
+    }
 
     impl Game<'_> {
         fn op(&mut self, op: i32, object: u64) -> i32 {
@@ -325,39 +320,31 @@ pub mod game {
                 _ => (crate::host::game().ee_units_upgrade_host)(op),
             }
         }
-        fn fields(&mut self) -> &mut crate::world::stats_fields::EeUnitsUnitClassUpgradeFields {
-            // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-            unsafe { crate::world::unit_arrays::mut_at(self.0.fields as usize) }
-        }
-        fn slots_mut(&mut self) -> &mut [*mut c_void; 8] {
-            // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-            unsafe { crate::world::unit_arrays::mut_at(self.0.slots as usize) }
-        }
     }
 
     impl MediaHost for Game<'_> {
         fn slot(&mut self, slot: usize) -> u64 {
-            self.slots_mut()[slot] as u64
+            self.upgrade.links.media_slot(slot)
         }
         fn set_slot(&mut self, slot: usize, value: u64) {
-            self.slots_mut()[slot] = ptr_mut(value);
+            self.upgrade.links.set_media_slot(slot, value);
         }
         fn counts(&mut self) -> (i32, i32) {
-            let f = self.fields();
-            (f.mMediaCount, f.mButtonLoadCount)
+            (self.upgrade.fields.mMediaCount, self.upgrade.fields.mButtonLoadCount)
         }
         fn set_counts(&mut self, media: i32, buttons: i32) {
-            let f = self.fields();
-            f.mMediaCount = media;
-            f.mButtonLoadCount = buttons;
+            self.upgrade.fields.mMediaCount = media;
+            self.upgrade.fields.mButtonLoadCount = buttons;
         }
         fn busy(&mut self, which: u32) -> bool {
-            // SAFETY: the volatile flags (another loader thread writes them)
-            unsafe { std::ptr::read_volatile(self.0.busy.add(which as usize)) }
+            let flag =
+                if which == BUSY_MEDIA { &self.upgrade.is_loading_media } else { &self.upgrade.is_loading_buttons };
+            flag.load(Ordering::Acquire)
         }
         fn set_busy(&mut self, which: u32, value: bool) {
-            // SAFETY: as above
-            unsafe { std::ptr::write_volatile(self.0.busy.add(which as usize), value) }
+            let flag =
+                if which == BUSY_MEDIA { &self.upgrade.is_loading_media } else { &self.upgrade.is_loading_buttons };
+            flag.store(value, Ordering::Release);
         }
         fn load(&mut self, kind: Media, object: u64) -> i32 {
             match kind {
@@ -376,7 +363,7 @@ pub mod game {
         fn templates(&mut self, load: bool) {
             // `ee_screens_aem_template_media(&gAEManager, t, load)` (units round 21: was the host's case)
             let manager = (crate::host::game().g_ae_manager)() as usize;
-            let templates = self.fields().mAreaEffectTemplates;
+            let templates = self.upgrade.fields.mAreaEffectTemplates;
             for t in templates {
                 (crate::host::game().ee_screens_aem_template_media)(manager, t as u32 as u64, load);
             }
@@ -386,9 +373,8 @@ pub mod game {
             // player (units round 21: were the host's cases)
             use crate::units::cls_dispatch::{EE_UNITS_BODY_LOAD_MEDIA, EE_UNITS_BODY_UNLOAD_MEDIA};
             use crate::units::uc_media::{EE_UNITS_UC_DO_LOAD_BUTTONS, EE_UNITS_UC_DO_UNLOAD_BUTTONS};
-            let class =
-                crate::units::rec::with_stats(self.0.upgrade as usize as u64, |v| v.class_handle()).unwrap_or(0);
-            let player = self.0.player as usize as u64;
+            let class = self.upgrade.class_handle();
+            let player = self.player;
             if buttons {
                 let what = if load { EE_UNITS_UC_DO_LOAD_BUTTONS } else { EE_UNITS_UC_DO_UNLOAD_BUTTONS };
                 crate::units::uc_create::game::call(what, [class, 0, player], [0, 0], None, None);
@@ -420,18 +406,16 @@ pub mod game {
 
     /// `EEUnitClassUpgrade`'s media members (`op` an `EE_UNITS_UPGRADE_MEDIA_*`; `arg` the slot, the flags or the
     /// sound's index; `value` the setter's object): the sounds' getters answer the sound.
-    ///
-    /// # Safety
-    /// `media` describes a live object.
-    pub unsafe fn ee_units_upgrade_media(
-        media: *const EeUnitsUpgradeMedia,
+    pub fn ee_units_upgrade_media(
+        upgrade: &mut crate::world::UnitClassUpgrade,
         op: i32,
         arg: i32,
-        value: *mut c_void,
+        player: u64,
+        value: u64,
     ) -> u64 {
-        let mut h = Game(crate::world::view::Record::<EeUnitsUpgradeMedia>::at_offset(media as usize, 0).get());
+        let mut h = Game { upgrade, player };
         match op {
-            EE_UNITS_UPGRADE_MEDIA_SET => set(&mut h, arg as usize, value as u64),
+            EE_UNITS_UPGRADE_MEDIA_SET => set(&mut h, arg as usize, value),
             EE_UNITS_UPGRADE_MEDIA_LOAD => load_media(&mut h, arg),
             EE_UNITS_UPGRADE_MEDIA_UNLOAD => unload_media(&mut h),
             EE_UNITS_UPGRADE_MEDIA_DESTROY => destroy(&mut h),

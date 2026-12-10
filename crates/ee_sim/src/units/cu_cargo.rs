@@ -671,24 +671,22 @@ fn drop_container<H: CuHost + ?Sized>(h: &mut H, unit: u64, cargo: u64) {
     sa(h, EE_UNITS_CU_UNIT_CLEAR_CONTAINER, unit, cargo);
 }
 
-/// `UnloadCargoAt(index, location)` (`location` the address of its `GETransformation`): the living cargo placed
-/// (an aircraft at cruise altitude unless at an air base), activated, idle; it leaves the list and its container;
-/// the answer is the cargo when something else still references it, else 0.
-pub fn unload_cargo_at<H: CuHost + ?Sized>(h: &mut H, unit: u64, index: i64, location: u64) -> i64 {
+/// `UnloadCargoAt(index, location)`: the living cargo placed (an aircraft at cruise altitude unless at an air base),
+/// activated, idle; it leaves the list and its container; the answer is the cargo when something else still
+/// references it, else 0.
+pub fn unload_cargo_at<H: CuHost + ?Sized>(h: &mut H, unit: u64, index: i64, location: &[[f32; 4]; 4]) -> i64 {
     use crate::units::cu_body::*;
     let cargo = sb(h, EE_UNITS_CU_CARGO_AT, unit, index) as u64;
     if long(sa(h, EE_UNITS_CU_UNIT_HIT_POINTS, unit, cargo)) > 0 {
         sa(h, EE_UNITS_CU_CARGO_UNLOADED, unit, cargo);
-        sab(h, EE_UNITS_CU_UNIT_SET_TRANSFORMATION, unit, cargo, location as i64);
+        h.set_unit_transformation(unit, cargo, location);
         if sa(h, EE_UNITS_CU_UNIT_DOMAINS, unit, cargo) & MOVEMENT_AIR != 0 {
             sa(h, EE_UNITS_CU_UNIT_SET_PLANET, unit, cargo);
             if s(h, EE_UNITS_CU_IS_AIR_BASE, unit) == 0 {
                 // a copy of the location at cruise altitude (units round 14: was EECuSetTransformationAtZ)
-                // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
-                let mut t =
-                    *unsafe { crate::world::view::Record::<[[f32; 4]; 4]>::at_offset(location as usize, 0) }.get();
+                let mut t = *location;
                 t[2][3] += float(sa(h, EE_UNITS_CU_UNIT_CRUISE_ALTITUDE, unit, cargo));
-                sab(h, EE_UNITS_CU_UNIT_SET_TRANSFORMATION, unit, cargo, t.as_ptr() as usize as i64);
+                h.set_unit_transformation(unit, cargo, &t);
             }
         }
         if sa(h, EE_UNITS_CU_UNIT_PREVIOUS_PART, unit, cargo) == 0 {
@@ -781,7 +779,7 @@ pub fn unload_cargo_at_tile<H: CuCargoHost + ?Sized>(h: &mut H, unit: u64, x: i6
                 linked: false,
             };
             if h.find_placement(&p, &mut m) {
-                sab(h, EE_UNITS_CU_UNLOAD_CARGO_AT, unit, m.as_ptr() as u64, i);
+                h.unload_cargo_at(unit, i, &m);
                 if s(h, crate::units::cu_body::EE_UNITS_CU_UNIT_TYPE, unit) == UNIT_TYPE_TELEPORTER {
                     sa(h, EE_UNITS_CU_TELEPORT_IN_EFFECT, unit, cargo);
                 }
@@ -828,7 +826,7 @@ pub fn unload_cargo_now<H: CuCargoHost + ?Sized>(h: &mut H, unit: u64, cargo: u6
         linked,
     };
     if h.find_placement(&p, &mut m) {
-        sab(h, EE_UNITS_CU_UNLOAD_CARGO_AT, unit, m.as_ptr() as u64, index);
+        h.unload_cargo_at(unit, index, &m);
         return true;
     }
     false
@@ -915,7 +913,6 @@ pub fn run<H: CuCargoHost + ?Sized>(h: &mut H, what: i32, unit: u64, a: i64, b: 
             replace_cargo(h, unit, a as u64, b as u64);
             0
         }
-        EE_UNITS_CU_DO_UNLOAD_CARGO_AT => unload_cargo_at(h, unit, a, b as u64),
         EE_UNITS_CU_DO_UNLOAD_CARGO_AT_TILE => {
             unload_cargo_at_tile(h, unit, a, b, c != 0);
             0

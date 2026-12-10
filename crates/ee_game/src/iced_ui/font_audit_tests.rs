@@ -750,8 +750,8 @@ fn audit_every_screen(host: &mut RealAuditHost, lobby: &dyn Fn(&str, &str) -> Op
         load_max: 100,
         load_label: "Loading Empire Earth...".into(),
         players: vec![
-            splash::PlayerProgress { name: "Augustus".into(), current: 100, max: 100 },
-            splash::PlayerProgress { name: "Pericles".into(), current: 60, max: 100 },
+            splash::PlayerProgress { name: "Augustus".into(), color: [0, 0, 255], current: 100, max: 100 },
+            splash::PlayerProgress { name: "Pericles".into(), color: [255, 0, 0], current: 60, max: 100 },
         ],
     };
     let s = splash::SplashScreen::new(splash::Assets::synthetic(), sp_snap);
@@ -815,7 +815,10 @@ fn audit_every_screen(host: &mut RealAuditHost, lobby: &dyn Fn(&str, &str) -> Op
         }],
         ..Default::default()
     };
-    let s = lan_lobby::LanLobbyScreen::new(lan_lobby::Assets::synthetic(), lan_snap);
+    // the lobby's text is a mono picture where the lobby is drawn 1:1 (won::fonts::lobby_text); the audit reads the
+    // text iced draws, as on a scaled frame (the lobby smooths its fonts there too)
+    let mut s = lan_lobby::LanLobbyScreen::new(lan_lobby::Assets::synthetic(), lan_snap);
+    s.set_render_scale(2.0);
     a.screen("lan_lobby", s.view::<AuditR>(SIZE), 8);
     a.audited += 1;
 
@@ -827,16 +830,23 @@ fn audit_every_screen(host: &mut RealAuditHost, lobby: &dyn Fn(&str, &str) -> Op
         username: "Augustus".into(),
         ..Default::default()
     };
-    let s = won_internet::WonRootScreen::new(won_internet::Assets::synthetic(), won_snap);
+    // the lobby's text is a mono picture where the lobby is drawn 1:1 (won::fonts::lobby_text); the audit reads the
+    // text iced draws, as on a scaled frame (the lobby smooths its fonts there too)
+    let mut s = won_internet::WonRootScreen::new(won_internet::Assets::synthetic(), won_snap);
+    s.set_render_scale(2.0);
     a.screen("won_internet", s.view::<AuditR>(SIZE), 8);
     a.audited += 1;
 
-    // 28. won_dialogs (populated WON Texts + DirectConnect text_inputs & saved entry)
-    let dlg = won_dialogs::WonDialog::DirectConnect(won_dialogs::DirectConnectDialog::new(
-        33334,
-        vec![won_dialogs::DirectConnectEntry { name: "LAN Host".into(), address: "192.168.1.10".into(), port: 33334 }],
-    ));
-    let s = won_dialogs::WonDialogsScreen::new(won_dialogs::Assets::synthetic(), won_dialogs::Texts::read(lobby), dlg);
+    // 28. won_dialogs (populated WON Texts + the Direct Connect dialog's inputs)
+    let dlg = won_dialogs::WonDialog::DirectConnect(won_dialogs::DirectConnectDialog {
+        name_input: "LAN Host".into(),
+        address_input: "192.168.1.10".into(),
+    });
+    // the lobby's text is a mono picture where the lobby is drawn 1:1 (won::fonts::lobby_text); the audit reads the
+    // text iced draws, as on a scaled frame (the lobby smooths its fonts there too)
+    let mut s =
+        won_dialogs::WonDialogsScreen::new(won_dialogs::Assets::synthetic(), won_dialogs::Texts::read(lobby), dlg);
+    s.set_render_scale(2.0);
     a.screen("won_dialogs", s.view::<AuditR>(SIZE), 6);
     a.audited += 1;
 
@@ -862,7 +872,10 @@ fn audit_every_screen(host: &mut RealAuditHost, lobby: &dyn Fn(&str, &str) -> Op
         is_local: true,
         ping_ms: 15,
     };
-    let s = won_staging::WonStagingScreen::new(won_staging::Assets::synthetic(), ws_snap);
+    // the lobby's text is a mono picture where the lobby is drawn 1:1 (won::fonts::lobby_text); the audit reads the
+    // text iced draws, as on a scaled frame (the lobby smooths its fonts there too)
+    let mut s = won_staging::WonStagingScreen::new(won_staging::Assets::synthetic(), ws_snap);
+    s.set_render_scale(2.0);
     a.screen("won_staging", s.view::<AuditR>(SIZE), 10);
     a.audited += 1;
 

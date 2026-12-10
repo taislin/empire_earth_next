@@ -304,96 +304,97 @@ fn find_key(t: &civ::CivTables, rules: &ee_data::rules::Rules, key: &[u8]) -> (b
 }
 
 fn civ_manager_bytes() -> Bytes {
-    let t = civ::tables();
-    let rules = civ::rules();
-    let mut r = Bytes::default();
-    let count = t.category_count();
-    r.u32(count);
-    for i in 0..=count {
-        // one past: GetCategory's false
-        let entry = t.category(i);
-        r.u32(entry.is_some() as u32);
-        if let Some(e) = entry {
-            push_record(&mut r, e);
+    civ::with_tables(|t| {
+        let rules = civ::rules();
+        let mut r = Bytes::default();
+        let count = t.category_count();
+        r.u32(count);
+        for i in 0..=count {
+            // one past: GetCategory's false
+            let entry = t.category(i);
+            r.u32(entry.is_some() as u32);
+            if let Some(e) = entry {
+                push_record(&mut r, e);
+            }
+            r.u32(entry.is_some() as u32).i32(entry.map_or(-7, |e| e.mNameID as i64));
+            let levels = t.level_count(i);
+            r.u32(levels);
+            for k in 0..=levels + 1 {
+                let (ok, v, b) = match t.category_level(i, k) {
+                    Some(l) => (true, l.mValue, l.mBonus),
+                    None => (false, -7.0f32, -7.0f32),
+                };
+                r.u32(ok as u32).f32(v).f32(b);
+            }
+            let id = t.ids.get(i as usize).map_or(&[][..], |v| v.as_slice());
+            text(&mut r, id);
         }
-        r.u32(entry.is_some() as u32).i32(entry.map_or(-7, |e| e.mNameID as i64));
-        let levels = t.level_count(i);
-        r.u32(levels);
-        for k in 0..=levels + 1 {
-            let (ok, v, b) = match t.category_level(i, k) {
+        let civs: &[EeTechCivEntry] = &t.civilizations;
+        r.u32(civs.len() as u32);
+        for c in civs {
+            push_record(&mut r, c);
+        }
+        r.u32(t.eras.len() as u32);
+        for &era in &t.eras {
+            r.i32(era as i64);
+            let of_type: Vec<&EeTechCivEntry> = civs.iter().filter(|c| c.mEraNameID == era).collect();
+            r.u32(of_type.len() as u32);
+            for c in of_type {
+                r.i32(c.mIndex as i64);
+            }
+        }
+        // the upgrades: values, costs, keys both ways, legacy ids, counts
+        let upgrades = t.upgrades();
+        r.u32(upgrades.len() as u32);
+        for &u in &upgrades {
+            r.u32(u);
+        }
+        let mut some: Vec<EeTechCivUpgrade> = Vec::new();
+        for &u in &upgrades {
+            let (ok, v, b) = match t.category_level(u >> 16, u & 0xffff) {
                 Some(l) => (true, l.mValue, l.mBonus),
                 None => (false, -7.0f32, -7.0f32),
             };
             r.u32(ok as u32).f32(v).f32(b);
+            r.i32(t.extra_cost(u) as i64);
+            r.i32(some.iter().filter(|&&x| x >> 16 == u >> 16).count() as i64);
+            some.push(u);
+            let (keyed, key) = match t.upgrade_key(&rules, u) {
+                Some(k) => (true, k),
+                None => (false, Vec::new()),
+            };
+            r.u32(keyed as u32);
+            text(&mut r, &key);
+            let (ok, back) = find_key(t, &rules, &key);
+            r.u32(ok as u32).u32(back);
+            let (fits, legacy) = civ::to_legacy(u);
+            r.u32(fits as u32).u32(legacy).u32(civ::from_legacy(legacy));
         }
-        let id = t.ids.get(i as usize).map_or(&[][..], |v| v.as_slice());
-        text(&mut r, id);
-    }
-    let civs: &[EeTechCivEntry] = &t.civilizations;
-    r.u32(civs.len() as u32);
-    for c in civs {
-        push_record(&mut r, c);
-    }
-    r.u32(t.eras.len() as u32);
-    for &era in &t.eras {
-        r.i32(era as i64);
-        let of_type: Vec<&EeTechCivEntry> = civs.iter().filter(|c| c.mEraNameID == era).collect();
-        r.u32(of_type.len() as u32);
-        for c in of_type {
-            r.i32(c.mIndex as i64);
+        // keys that are not upgrades
+        for key in [&b""[..], b".", b"nokey", b"special_powers.", b".attack", b"x.attack", b"special_powers.x"] {
+            let (ok, back) = find_key(t, &rules, key);
+            r.u32(ok as u32).u32(back);
         }
-    }
-    // the upgrades: values, costs, keys both ways, legacy ids, counts
-    let upgrades = t.upgrades();
-    r.u32(upgrades.len() as u32);
-    for &u in &upgrades {
-        r.u32(u);
-    }
-    let mut some: Vec<EeTechCivUpgrade> = Vec::new();
-    for &u in &upgrades {
-        let (ok, v, b) = match t.category_level(u >> 16, u & 0xffff) {
-            Some(l) => (true, l.mValue, l.mBonus),
-            None => (false, -7.0f32, -7.0f32),
-        };
-        r.u32(ok as u32).f32(v).f32(b);
-        r.i32(t.extra_cost(u) as i64);
-        r.i32(some.iter().filter(|&&x| x >> 16 == u >> 16).count() as i64);
-        some.push(u);
-        let (keyed, key) = match t.upgrade_key(&rules, u) {
-            Some(k) => (true, k),
-            None => (false, Vec::new()),
-        };
-        r.u32(keyed as u32);
-        text(&mut r, &key);
-        let (ok, back) = find_key(&t, &rules, &key);
-        r.u32(ok as u32).u32(back);
-        let (fits, legacy) = civ::to_legacy(u);
-        r.u32(fits as u32).u32(legacy).u32(civ::from_legacy(legacy));
-    }
-    // keys that are not upgrades
-    for key in [&b""[..], b".", b"nokey", b"special_powers.", b".attack", b"x.attack", b"special_powers.x"] {
-        let (ok, back) = find_key(&t, &rules, key);
-        r.u32(ok as u32).u32(back);
-    }
-    // the levels: names, powers
-    for level in 0..=0x50u32 {
-        r.i32(civ::level_name_id(&rules, level) as i64);
-        r.u32(civ::is_power_level(&rules, level) as u32);
-        r.u32(civ::power_level(&rules, level));
-        r.u32(t.power_upgrade(level));
-        r.u32(((level & 7) << 16).wrapping_add(level & 0xffff));
-    }
-    // the powers
-    r.u32(t.powers.len() as u32);
-    for id in 0x20..=0x42 {
-        let (ok, power) = match t.power(id) {
-            Some(p) => (true, *p),
-            None => (false, EeTechCivPower::default()),
-        };
-        r.u32(ok as u32);
-        push_record(&mut r, &power);
-    }
-    r
+        // the levels: names, powers
+        for level in 0..=0x50u32 {
+            r.i32(civ::level_name_id(&rules, level) as i64);
+            r.u32(civ::is_power_level(&rules, level) as u32);
+            r.u32(civ::power_level(&rules, level));
+            r.u32(t.power_upgrade(level));
+            r.u32(((level & 7) << 16).wrapping_add(level & 0xffff));
+        }
+        // the powers
+        r.u32(t.powers.len() as u32);
+        for id in 0x20..=0x42 {
+            let (ok, power) = match t.power(id) {
+                Some(p) => (true, *p),
+                None => (false, EeTechCivPower::default()),
+            };
+            r.u32(ok as u32);
+            push_record(&mut r, &power);
+        }
+        r
+    })
 }
 
 /// CVMG's head (the manager's and the powers' data and queries); the caller appends the premade civilizations'
@@ -493,7 +494,7 @@ mod tests {
         let mut b = Bytes::default();
         text(&mut b, b"ab\0cd");
         assert_eq!(b.0, [2, 0, 0, 0, b'a', b'b']);
-        assert_eq!(find_key(&civ::tables(), &civ::rules(), b"nokey"), (false, 0xdeadbeef));
+        assert_eq!(civ::with_tables(|t| find_key(t, &civ::rules(), b"nokey")), (false, 0xdeadbeef));
         let p = capture_civ_manager();
         assert!(empty());
         assert_eq!(p, r.0);

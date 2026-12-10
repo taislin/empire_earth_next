@@ -110,9 +110,7 @@ fn set_player_slot<C: WorldCpp>(c: &mut C, world: usize, i: usize, p: usize) {
     if let Some(id) = ee_sim::ids::PlayerId::from_index(i) {
         let _old = crate::sim_world::with_world_mut(|w| {
             if p != 0 {
-                // SAFETY: `p` was allocated as `Box<Player>` by `player_alloc::new` and ownership transfers to `World`
-                let boxed = crate::gamecpp::take_boxed::<ee_sim::world::player::Player>(p);
-                w.set_player(id, boxed)
+                w.install_player_from_handle(id, p as u64)
             } else {
                 w.take_player(id)
             }

@@ -8,6 +8,29 @@ use super::super::lan_lobby;
 
 struct LiveLanLobbyHost;
 
+/// A lobby string of the EE game's options (`GameOptionsCtrl`).
+fn options_string(key: &str) -> String {
+    lobbystrings::strings().get("GameOptionsCtrl", key).map(str::to_owned).unwrap_or_default()
+}
+
+/// The Starting Epoch column's text (the lobby's `GetEpochText(start)`: the epoch's name below 16, else empty).
+fn starting_epoch_text(o: &lanview::GameOptions) -> String {
+    match o.get(GameOption::StartEpoch) {
+        v @ 0..=15 => options_string(&format!("Epoch{}", v + 1)),
+        _ => String::new(),
+    }
+}
+
+/// The Map Type column's text (the lobby's `EELobbyGetMapTypeText`: a random map's generator, else the second game
+/// type's name).
+fn map_type_text(o: &lanview::GameOptions) -> String {
+    if o.get(GameOption::GameType) == 0 {
+        ee_sim::rmap::object::generator_display_name(o.get(GameOption::MapType)).unwrap_or_default()
+    } else {
+        options_string("GameType2")
+    }
+}
+
 impl lan_lobby::LanLobbyHost for LiveLanLobbyHost {
     fn texts(&mut self) -> lan_lobby::Texts {
         lan_lobby::Texts::read(|r, n| lobbystrings::strings().get(r, n).map(str::to_owned))
@@ -34,6 +57,10 @@ impl lan_lobby::LanLobbyHost for LiveLanLobbyHost {
                 has_password: g.has_password,
                 in_progress: g.in_progress,
                 joinable: g.joinable,
+                skill: g.skill,
+                show_details: g.show_details,
+                starting_epoch: g.options.map(|o| starting_epoch_text(&o)).unwrap_or_default(),
+                map_type: g.options.map(|o| map_type_text(&o)).unwrap_or_default(),
             })
             .collect()
     }
@@ -51,6 +78,10 @@ impl lan_lobby::LanLobbyHost for LiveLanLobbyHost {
                 has_password: g.has_password,
                 in_progress: g.in_progress,
                 joinable: g.joinable,
+                skill: g.skill,
+                show_details: g.show_details,
+                starting_epoch: g.options.map(|o| starting_epoch_text(&o)).unwrap_or_default(),
+                map_type: g.options.map(|o| map_type_text(&o)).unwrap_or_default(),
             })
             .collect()
     }

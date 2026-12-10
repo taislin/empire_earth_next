@@ -131,6 +131,11 @@ pub(crate) fn name_iequal(a: P, b: P) -> bool {
     mbs_iequal(&wstr::bytes(a), &wstr::bytes(b))
 }
 
+/// `_mbsicmp(a, b) == 0` of a UWideString and a text.
+pub(crate) fn name_iequal_bytes(a: P, b: &[u8]) -> bool {
+    mbs_iequal(&wstr::bytes(a), b)
+}
+
 /// `a == b` of two UWideStrings.
 pub(crate) fn wide_equal(a: P, b: P) -> bool {
     mbs_equal(&wstr::bytes(a), &wstr::bytes(b))

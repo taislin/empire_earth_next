@@ -41,13 +41,24 @@ pub struct Player {
     pub buckets: EePlayerUnitBuckets,
     pub civilization: EeGameCivFields,
     pub statistics: EeUnitsPlayerStatistics,
+    /// Owned player statistics series (pointed to by `statistics.mStats` for transitional FFI readers).
+    pub stats_store: Box<crate::units::player_stats::EeUnitsPlayerStats>,
     pub events: EeUnitsPlayerEventList,
+    /// Owned player lists (`objects.mLists` points to the heap `Box` for transitional FFI readers).
+    pub lists: Option<Box<crate::units::player_lists::EeUnitsPlayerLists>>,
+    /// Owned player group-lists (`objects.mGroupLists` points to the heap `Box` for transitional FFI readers).
+    pub group_lists: Option<Box<crate::units::group_obj::EeUnitsPlayerGroups>>,
     /// Present for computer players (`kind.mKind == EeUnitsPlayerKindTag::Computer`).
     pub computer: Option<Box<ComputerPlayer>>,
 }
 
 impl Default for Player {
     fn default() -> Self {
+        let mut stats_store = Box::new(crate::units::player_stats::EeUnitsPlayerStats::default());
+        let statistics = EeUnitsPlayerStatistics {
+            mStats: crate::units::player_stats::PlayerStatsHandle::from_ptr(&mut *stats_store),
+            ..EeUnitsPlayerStatistics::default()
+        };
         Self {
             kind: EeUnitsPlayerKind::default(),
             rts: EeUnitsRtsPlayerFields::default(),
@@ -57,8 +68,11 @@ impl Default for Player {
             names: EeUnitsPlayerNames::default(),
             buckets: [Default::default(); EE_UNITS_PLAYER_UNIT_BUCKETS],
             civilization: EeGameCivFields::default(),
-            statistics: EeUnitsPlayerStatistics::default(),
+            statistics,
+            stats_store,
             events: EeUnitsPlayerEventList::default(),
+            lists: None,
+            group_lists: None,
             computer: None,
         }
     }

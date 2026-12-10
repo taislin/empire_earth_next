@@ -510,9 +510,9 @@ impl ee_sim::tech::civ_file::CivFileHost for CivRequest {
                 Ffi.civf_refuse_format();
                 let format = super::records::ref_of(scratch(S::kScratchCFFormat)).as_bytes().to_vec();
                 let names = [
-                    wstr::bytes(crate::gamecpp::player_name(self.player)),
+                    crate::gamecpp::player_name(self.player),
                     wstr::bytes(self.name),
-                    wstr::bytes(crate::gamecpp::player_name(current())),
+                    crate::gamecpp::player_name(current()),
                 ];
                 use crate::screens::editor_selt::{c_format, EeScreensSeltArg};
                 let args: Vec<EeScreensSeltArg> = names.iter().map(|n| EeScreensSeltArg::Text(n)).collect();
@@ -650,7 +650,11 @@ fn load_unit_data(m: P) {
                 if (hack as i64) < crate::tech_tree::objects::class_count()
                     && crate::tech_tree::objects::class_at(hack as i64) != 0
                 {
-                    md::preload_post_class(load, prts(world_player(i as i64)).mPlayerID, hack);
+                    md::preload_post(ee_sim::host::PreloadPost {
+                        message: if load { 0x404 } else { 0x409 },
+                        player: prts(world_player(i as i64)).mPlayerID as i32,
+                        value: hack as i32,
+                    });
                 }
             }
         };
@@ -670,7 +674,7 @@ fn migration_slot_info(m: P) {
         let slot = prts(world_player(index)).mSlot;
         if slot != MSG_SLOT_NONE && slot != MSG_SLOT_SERVER {
             res(&format, IDS_PLAYER_HAS_DROPPED_OUT_OF_GAME);
-            format_s(text.0, format.0, crate::gamecpp::player_name(world_player(index)));
+            format_into(text.0, &wstr::bytes(format.0), &[&crate::gamecpp::player_name(world_player(index))]);
             chat(text.0, 1);
         }
         if !prts(world_player(index)).mObserverMode {
@@ -818,8 +822,7 @@ fn set_diplomatic_stance(m: P) {
     res(&enemy, IDS_FRIENDLY);
     res(&is_now, IDS_CHANGES_DIPLOMATIC_STANCE_TO);
     let stance = if get::<i32>(m, 2) == 0 { enemy.0 } else { ally.0 };
-    let (name, is_now, stance) =
-        (wstr::bytes(crate::gamecpp::player_name(pl)), wstr::bytes(is_now.0), wstr::bytes(stance));
+    let (name, is_now, stance) = (crate::gamecpp::player_name(pl), wstr::bytes(is_now.0), wstr::bytes(stance));
     format_into(text.0, b"%s %s %s", &[&name, &is_now, &stance]);
     wstr::add_chat_player_line(pl, &wstr::bytes(text.0));
 }
@@ -1128,10 +1131,10 @@ pub fn msg_world_act(m: P, i: &[i64], f: &[f32], a: P, b: P) {
             let text = WStr::with_characters(0x400);
             res(&you, if i[1] == 1 { IDS_YOU_TRIBUTE } else { IDS_TRIBUTES_YOU });
             if i[1] == 1 {
-                let (you, to) = (wstr::bytes(you.0), wstr::bytes(crate::gamecpp::player_name(b)));
+                let (you, to) = (wstr::bytes(you.0), crate::gamecpp::player_name(b));
                 format_into(text.0, b"%s %s ", &[&you, &to]);
             } else {
-                let (from, you) = (wstr::bytes(crate::gamecpp::player_name(a)), wstr::bytes(you.0));
+                let (from, you) = (crate::gamecpp::player_name(a), wstr::bytes(you.0));
                 format_into(text.0, b"%s %s ", &[&from, &you]);
             }
             for k in 0..i[2] {
@@ -1152,7 +1155,7 @@ pub fn msg_world_act(m: P, i: &[i64], f: &[f32], a: P, b: P) {
             let text = new_str();
             let format = new_str();
             res(&format, IDS_PLAYER_HAS_RESIGNED_FROM_GAME);
-            format_s(text.0, format.0, crate::gamecpp::player_name(a));
+            format_into(text.0, &wstr::bytes(format.0), &[&crate::gamecpp::player_name(a)]);
             chat_game_line(text.0);
         }
         EE_NETMSG_WACT_FLUSH => {
@@ -1487,7 +1490,7 @@ pub fn msg_player_act(i: &[i64], pl: P) {
             ) as usize;
             if unit != 0 {
                 // SAFETY: the live unit's patrol group and the player (EEPPatrolGroup's select)
-                ee_sim::units::patrol_group::ee_units_pg_select(patrol_group(unit) as *mut _, pl as *mut c_void, true);
+                ee_sim::units::patrol_group::ee_units_pg_select(patrol_group(unit), pl as u64, true);
             }
         }
         _ => {}

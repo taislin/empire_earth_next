@@ -9,34 +9,13 @@
 // an arm's constant that is not in scope would bind everything: refuse it
 #![deny(non_snake_case, unreachable_patterns)]
 
-use crate::units::rec::{with_unit, with_unit_mut};
-use crate::world::stats_fields::EeUnitsUnitClassUpgradeFields;
-use crate::world::unit_class_fields::EeUnitsUnitClassFields;
+use crate::units::rec::{with_class_ref, with_unit, with_unit_class, with_unit_mut, with_unit_stats};
+use crate::world::unit_class_upgrade::{with_upgrade, with_upgrade_mut};
 
 /// The record at `object + offset`.
 fn rec<'a, T>(object: usize, offset: u64) -> &'a mut T {
     // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
     unsafe { crate::world::unit_arrays::mut_at(object + offset as usize) }
-}
-
-/// A unit class's record (`c` a `UnitClass` handle).
-fn kf<'a>(c: usize) -> &'a mut EeUnitsUnitClassFields {
-    rec(c, std::mem::offset_of!(crate::world::UnitClass, fields) as u64)
-}
-
-/// An upgrade's record (`s` a `UnitClassUpgrade` handle).
-fn sf<'a>(s: usize) -> &'a mut EeUnitsUnitClassUpgradeFields {
-    rec(s, std::mem::offset_of!(crate::world::UnitClassUpgrade, fields) as u64)
-}
-
-/// `unit->mUnitClass`'s record.
-pub fn class<'a>(u: u64) -> &'a mut EeUnitsUnitClassFields {
-    kf(crate::units::rec::unit_class_handle(u) as usize)
-}
-
-/// `unit->mStats`'s record.
-pub fn stats<'a>(u: u64) -> &'a mut EeUnitsUnitClassUpgradeFields {
-    sf(with_unit(u, |unit| crate::ids::StatsHandle::opt_raw(unit.unit.mStats)).unwrap_or(0))
 }
 
 /// Unit class handle at table index `i` (0 if empty or out of bounds).
@@ -73,12 +52,12 @@ pub(crate) fn sr(op: i32, unit: u64, a: u64, f: &mut [f32; 4]) -> Option<i64> {
         EE_UNITS_SR_COMPLEX => complex(a) as i64,
         EE_UNITS_SR_UNIT_ID => with_unit(a, |u| u.rts.mUnitID as i64).unwrap_or(0),
         EE_UNITS_SR_MIN_RANGE => {
-            f[0] = class(unit).mMinRange;
+            f[0] = with_unit_class(unit, |_, c| c.fields.mMinRange).unwrap_or(0.0);
             0
         }
-        EE_UNITS_SR_MELEE => i64::from(class(unit).mIsMelee),
-        EE_UNITS_SR_SHOOTS_HIGH => i64::from(class(unit).mShootsHigh),
-        EE_UNITS_SR_OVER_WALLS => i64::from(stats(unit).mCanFireOverWalls),
+        EE_UNITS_SR_MELEE => with_unit_class(unit, |_, c| i64::from(c.fields.mIsMelee)).unwrap_or(0),
+        EE_UNITS_SR_SHOOTS_HIGH => with_unit_class(unit, |_, c| i64::from(c.fields.mShootsHigh)).unwrap_or(0),
+        EE_UNITS_SR_OVER_WALLS => with_unit_stats(unit, |s| i64::from(s.mCanFireOverWalls)).unwrap_or(0),
         EE_UNITS_SR_TILE_X => with_unit(unit, |u| u.rts.mTileX as i64).unwrap_or(0),
         EE_UNITS_SR_TILE_Y => with_unit(unit, |u| u.rts.mTileY as i64).unwrap_or(0),
         _ => return None,
@@ -98,23 +77,23 @@ pub(crate) fn lf(op: i32, a: u64, f: &mut [f32; 4]) -> Option<i64> {
     Some(match op {
         EE_UNITS_LF_TILE_X => with_unit(a, |u| u.rts.mTileX as i64).unwrap_or(0),
         EE_UNITS_LF_TILE_Y => with_unit(a, |u| u.rts.mTileY as i64).unwrap_or(0),
-        EE_UNITS_LF_SKIPS_CHECK => i64::from(class(a).mSkipsLineOfFireCheck),
+        EE_UNITS_LF_SKIPS_CHECK => with_unit_class(a, |_, c| i64::from(c.fields.mSkipsLineOfFireCheck)).unwrap_or(0),
         EE_UNITS_LF_HIT_POINTS => with_unit(a, |u| u.unit.mHitPoints as i64).unwrap_or(0),
-        EE_UNITS_LF_MELEE => i64::from(class(a).mIsMelee),
+        EE_UNITS_LF_MELEE => with_unit_class(a, |_, c| i64::from(c.fields.mIsMelee)).unwrap_or(0),
         EE_UNITS_LF_UNIT_ID => with_unit(a, |u| u.rts.mUnitID as i64).unwrap_or(0),
         EE_UNITS_LF_COMPLEX => complex(a) as i64,
         EE_UNITS_LF_WEAPON_INDEX => with_unit(a, |u| u.complex.mWeaponTagPoint as i64).unwrap_or(0),
         EE_UNITS_LF_BUILT => with_unit(a, |u| i64::from(u.complex.mIsBuilt)).unwrap_or(0),
-        EE_UNITS_LF_MAX_HIT_POINTS => stats(a).mMaxHitPoints as i64,
+        EE_UNITS_LF_MAX_HIT_POINTS => with_unit_stats(a, |s| s.mMaxHitPoints as i64).unwrap_or(0),
         EE_UNITS_LF_LAUNCH_SPEED => {
-            f[0] = sf(a as usize).mLaunchSpeed;
+            f[0] = with_upgrade(a, |u| u.fields.mLaunchSpeed).unwrap_or(0.0);
             0
         }
-        EE_UNITS_LF_SHOOTS_HIGH => i64::from(class(a).mShootsHigh),
-        EE_UNITS_LF_STATS_OVER_WALLS => i64::from(sf(a as usize).mCanFireOverWalls),
+        EE_UNITS_LF_SHOOTS_HIGH => with_unit_class(a, |_, c| i64::from(c.fields.mShootsHigh)).unwrap_or(0),
+        EE_UNITS_LF_STATS_OVER_WALLS => with_upgrade(a, |u| i64::from(u.fields.mCanFireOverWalls)).unwrap_or(0),
         EE_UNITS_LF_FIRING_HIGH => with_unit(a, |u| i64::from(u.complex.mIsFiringHigh)).unwrap_or(0),
         EE_UNITS_LF_ANIMATION => with_unit(a, |u| u.complex.mAnimation as i64).unwrap_or(0),
-        EE_UNITS_LF_WONDER_SET => stats(a).mWonderUnitSet as i64,
+        EE_UNITS_LF_WONDER_SET => with_unit_stats(a, |s| s.mWonderUnitSet as i64).unwrap_or(0),
         EE_UNITS_LF_PLAYER => player(a) as i64,
         _ => return None,
     })
@@ -136,20 +115,25 @@ pub(crate) fn ub(op: i32, a: u64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
     };
     Some(match op {
         EE_UNITS_UB_UNIT_CLASS => crate::units::rec::unit_class_handle(a) as usize as i64,
-        EE_UNITS_UB_CLASS_TYPE => kf(a as usize).mUnitType as i64,
+        EE_UNITS_UB_CLASS_TYPE => with_class_ref(a, |c| c.fields.mUnitType as i64).unwrap_or(0),
         EE_UNITS_UB_IS_BUILT => {
             let cx = complex(a);
             with_unit(cx, |u| i64::from(u.complex.mIsBuilt)).unwrap_or(0)
         }
         EE_UNITS_UB_HIT_FRACTION => {
-            let (hp, st) = with_unit(a, |u| (u.unit.mHitPoints, crate::ids::StatsHandle::opt_raw(u.unit.mStats)))
-                .unwrap_or((0, 0));
-            (hp as f32 / sf(st).mMaxHitPoints as f32).to_bits() as i64
+            let (hp, max_hp) = crate::world::game_hooks::with_world(|w| {
+                let u = crate::units::rec::unit_in(w, a)?;
+                let st = crate::ids::StatsHandle::opt_u64(u.unit.mStats);
+                let max_hp = w.upgrade(st).map_or(0, |upg| upg.fields.mMaxHitPoints);
+                Some((u.unit.mHitPoints, max_hp))
+            })
+            .unwrap_or((0, 0));
+            (hp as f32 / max_hp as f32).to_bits() as i64
         }
         EE_UNITS_UB_COMPLEX_OF => complex(a) as i64,
-        EE_UNITS_UB_IS_WALL => i64::from(kf(a as usize).mIsWall),
-        EE_UNITS_UB_IS_TOWER => i64::from(kf(a as usize).mIsTower),
-        EE_UNITS_UB_CATEGORY => kf(a as usize).mCategory as i64,
+        EE_UNITS_UB_IS_WALL => with_class_ref(a, |c| i64::from(c.fields.mIsWall)).unwrap_or(0),
+        EE_UNITS_UB_IS_TOWER => with_class_ref(a, |c| i64::from(c.fields.mIsTower)).unwrap_or(0),
+        EE_UNITS_UB_CATEGORY => with_class_ref(a, |c| c.fields.mCategory as i64).unwrap_or(0),
         EE_UNITS_UB_PREVIOUS_PART => crate::units::rec::with_units(|units| {
             units.get_by_handle(a).map_or(0, |u| units.handle_of_opt(u.complex.mPreviousPart))
         }) as i64,
@@ -160,7 +144,7 @@ pub(crate) fn ub(op: i32, a: u64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
         }
         EE_UNITS_UB_TILE_X => with_unit(a, |u| u.rts.mTileX as i64).unwrap_or(0),
         EE_UNITS_UB_TILE_Y => with_unit(a, |u| u.rts.mTileY as i64).unwrap_or(0),
-        EE_UNITS_UB_MAX_HIT_POINTS => stats(a).mMaxHitPoints as i64,
+        EE_UNITS_UB_MAX_HIT_POINTS => with_unit_stats(a, |s| s.mMaxHitPoints as i64).unwrap_or(0),
         EE_UNITS_UB_PLAYER_OF => player(a) as i64,
         EE_UNITS_UB_NEXT_PART => crate::units::rec::with_units(|units| {
             units.get_by_handle(a).map_or(0, |u| units.handle_of_opt(u.complex.mNextPart))
@@ -171,7 +155,7 @@ pub(crate) fn ub(op: i32, a: u64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
             with_unit_mut(a, |u| u.complex.mIsPaidFor = true);
             0
         }
-        EE_UNITS_UB_CLASS_TECHNOLOGY => kf(a as usize).mTechnology as i64,
+        EE_UNITS_UB_CLASS_TECHNOLOGY => with_class_ref(a, |c| c.fields.mTechnology as i64).unwrap_or(0),
         EE_UNITS_UB_CLEAR_COLLISION_COUNT => {
             with_unit_mut(a, |u| u.complex.mCollisionResolutionCount = 0.0);
             0
@@ -195,7 +179,7 @@ pub(crate) fn ub(op: i32, a: u64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
             f[..3].copy_from_slice(&p);
             0
         }
-        EE_UNITS_UB_DOMAINS => kf(a as usize).mDomains as i64,
+        EE_UNITS_UB_DOMAINS => with_class_ref(a, |c| c.fields.mDomains as i64).unwrap_or(0),
         EE_UNITS_UB_HEIGHT => with_unit(a, |u| u.complex.mHeight.to_bits() as i64).unwrap_or(0),
         EE_UNITS_UB_SET_HEIGHT => {
             with_unit_mut(a, |u| u.complex.mHeight = f32::from_bits(c as u32));
@@ -205,13 +189,13 @@ pub(crate) fn ub(op: i32, a: u64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
             with_unit(a, |u| u.complex.mGoalState.map_or(0, crate::ids::GoalId::to_raw) as i64).unwrap_or(0)
         }
         EE_UNITS_UB_SET_UPGRADE_MAX_HIT_POINTS => {
-            sf(a as usize).mMaxHitPoints = c as i32;
+            with_upgrade_mut(a, |u| u.fields.mMaxHitPoints = c as i32);
             0
         }
-        EE_UNITS_UB_TILE_SIZE => kf(a as usize).mTileSize as i64,
-        EE_UNITS_UB_AMMO_TYPE => kf(a as usize).mAmmoType as i64,
-        EE_UNITS_UB_SHOOTS_HIGH => i64::from(kf(a as usize).mShootsHigh),
-        EE_UNITS_UB_FIRES_OVER_WALLS => i64::from(stats(a).mCanFireOverWalls),
+        EE_UNITS_UB_TILE_SIZE => with_class_ref(a, |c| c.fields.mTileSize as i64).unwrap_or(0),
+        EE_UNITS_UB_AMMO_TYPE => with_class_ref(a, |c| c.fields.mAmmoType as i64).unwrap_or(0),
+        EE_UNITS_UB_SHOOTS_HIGH => with_class_ref(a, |c| i64::from(c.fields.mShootsHigh)).unwrap_or(0),
+        EE_UNITS_UB_FIRES_OVER_WALLS => with_unit_stats(a, |s| i64::from(s.mCanFireOverWalls)).unwrap_or(0),
         EE_UNITS_UB_CLASS_OF_TYPE => class_table(c) as i64,
         EE_UNITS_UB_SHUTDOWN => i64::from(ee_base::util::system::ee_util_shutdown_in_progress()),
         _ => return None,
@@ -221,7 +205,7 @@ pub(crate) fn ub(op: i32, a: u64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
 /// `ee_units_uu_host_world`'s record cases (the C++ switch's numbers).
 pub(crate) fn world(which: i32, a: u64, x: i32) -> Option<u64> {
     Some(match which {
-        41 => kf(class_table(i64::from(x))).mWeight as i64 as u64,
+        41 => with_class_ref(class_table(i64::from(x)) as u64, |c| c.fields.mWeight as i64 as u64).unwrap_or(0),
         12 => crate::units::rec::with_units(|units| {
             units.get_by_handle(a).map_or(0, |u| units.handle_of_opt(u.complex.mLastResource))
         }),
@@ -232,8 +216,8 @@ pub(crate) fn world(which: i32, a: u64, x: i32) -> Option<u64> {
                 with_unit(a, |u| u.rts.mUnitID as i32 as i64 as u64).unwrap_or(0)
             }
         }
-        28 => class(a).mUnitType as i64 as u64,
-        29 => u64::from(class(a).mIsDeletable),
+        28 => with_unit_class(a, |_, c| c.fields.mUnitType as i64 as u64).unwrap_or(0),
+        29 => with_unit_class(a, |_, c| u64::from(c.fields.mIsDeletable)).unwrap_or(0),
         30 => with_unit(a, |u| u.unit.mResourceAmount as i64 as u64).unwrap_or(0),
         31 => {
             with_unit_mut(a, |u| u.unit.mResourceAmount = 0);
@@ -241,19 +225,16 @@ pub(crate) fn world(which: i32, a: u64, x: i32) -> Option<u64> {
         }
         37 => complex(a),
         38 => player(a) as u64,
-        39 => class(a).mTransportCapacity as i64 as u64,
+        39 => with_unit_class(a, |_, c| c.fields.mTransportCapacity as i64 as u64).unwrap_or(0),
         40 => with_unit(a, |u| u.complex.mCargoRoom as i64 as u64).unwrap_or(0),
-        49 => {
-            let k = class(a);
-            u64::from(k.mIsWall && !k.mIsTower)
-        }
-        51 => stats(a).mMaxHitPoints as i64 as u64,
+        49 => with_unit_class(a, |_, c| u64::from(c.fields.mIsWall && !c.fields.mIsTower)).unwrap_or(0),
+        51 => with_unit_stats(a, |s| s.mMaxHitPoints as i64 as u64).unwrap_or(0),
         55 => with_unit(a, |u| u64::from(u.complex.mIsPaidFor)).unwrap_or(0),
         56 => {
             with_unit_mut(a, |u| u.complex.mIsPaidFor = true);
             0
         }
-        57 => class(a).mCategory as i64 as u64,
+        57 => with_unit_class(a, |_, c| c.fields.mCategory as i64 as u64).unwrap_or(0),
         58 => {
             let cx = complex(a);
             with_unit(cx, |u| u64::from(u.complex.mIsBuilt)).unwrap_or(0)
@@ -269,7 +250,7 @@ pub(crate) fn world_f(which: i32, a: u64) -> Option<f32> {
             let cx = complex(a);
             with_unit(cx, |u| u.unit.mHitPoints as f32).unwrap_or(0.0)
         }
-        8 => stats(complex(a)).mMaxHitPoints as f32,
+        8 => with_unit_stats(complex(a), |s| s.mMaxHitPoints as f32).unwrap_or(0.0),
         _ => return None,
     })
 }

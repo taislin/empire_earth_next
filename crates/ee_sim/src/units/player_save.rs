@@ -234,27 +234,34 @@ pub trait PlayerSaveHost {
     }
 }
 
-/// The record behind its raw pointer: copied out for each access, stored back after a primitive read.
-#[derive(Clone, Copy)]
-pub struct Rec(*mut EeUnitsPlayerSaved);
+/// Access to a player's `EeUnitsPlayerSaved` record: either via `World` by player handle (game path, releasing the
+/// `World` borrow around every host call) or directly via `&mut` (unit tests).
+pub enum Rec<'a> {
+    Player(u64),
+    Direct(&'a mut EeUnitsPlayerSaved),
+}
 
-impl Rec {
-    /// # Safety
-    /// `p` points to a live record for the body's whole run, written meanwhile only by the C++ it calls.
-    pub fn new(p: *mut EeUnitsPlayerSaved) -> Self {
-        Rec(p)
+impl<'a> Rec<'a> {
+    pub fn new(p: &'a mut EeUnitsPlayerSaved) -> Self {
+        Rec::Direct(p)
     }
-    fn get(self) -> EeUnitsPlayerSaved {
-        // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
-        *unsafe { crate::world::view::Record::<EeUnitsPlayerSaved>::at_offset(self.0 as usize, 0) }.get()
+    fn get(&self) -> EeUnitsPlayerSaved {
+        match self {
+            Rec::Player(p) => crate::units::player::with_player(*p, |pl| pl.saved).unwrap_or_default(),
+            Rec::Direct(r) => **r,
+        }
     }
-    fn put(self, v: &EeUnitsPlayerSaved) {
-        // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-        *unsafe { crate::world::unit_arrays::mut_at::<EeUnitsPlayerSaved>(self.0 as usize) } = *v;
+    fn put(&mut self, v: &EeUnitsPlayerSaved) {
+        match self {
+            Rec::Player(p) => {
+                crate::units::player::with_player_mut(*p, |pl| pl.saved = *v);
+            }
+            Rec::Direct(r) => **r = *v,
+        }
     }
     /// One primitive read into a field of the record (the host call reads the file only).
     fn read<H: PlayerSaveHost + ?Sized>(
-        self,
+        &mut self,
         h: &mut H,
         f: impl FnOnce(&mut H, &mut EeUnitsPlayerSaved) -> i32,
     ) -> i32 {
@@ -271,7 +278,7 @@ fn has_live_state(major: u32, minor: u32) -> bool {
 }
 
 /// `EEPlayer::Load`: the player's saved state; the read status (some reads' errors ignored, as in the original).
-pub fn load<H: PlayerSaveHost + ?Sized>(h: &mut H, rec: Rec, major: u32, minor: u32) -> i32 {
+pub fn load<H: PlayerSaveHost + ?Sized>(h: &mut H, mut rec: Rec<'_>, major: u32, minor: u32) -> i32 {
     // the original's four bodies: era 1 < 0xd7, 2 < 0xe1, 3 < 0xe8, 4 the rest (any later major)
     let era = match (major, minor) {
         (0, m) if m < 0xd7 => 1,
@@ -575,7 +582,7 @@ pub fn load<H: PlayerSaveHost + ?Sized>(h: &mut H, rec: Rec, major: u32, minor: 
 }
 
 /// `EEPlayer::Save`: the player's state; the write status (some writes' errors ignored, as in the original).
-pub fn save<H: PlayerSaveHost + ?Sized>(h: &mut H, rec: Rec, major: u32, minor: u32) -> i32 {
+pub fn save<H: PlayerSaveHost + ?Sized>(h: &mut H, rec: Rec<'_>, major: u32, minor: u32) -> i32 {
     let mut result = OK;
     let mut i: u32 = 0;
     while i < 10 && result == OK {
@@ -989,6 +996,13 @@ fn lists_answer(
                 EE_UNITS_PLAYER_SAVE_OFFMAP_RESIZE => OffMapFile::Resize,
                 _ => OffMapFile::Load(index),
             };
+            if let OffMapFile::Save(idx) = what {
+                let rec = crate::units::player_lists::with_player_lists(p, |lists| {
+                    lists.off_map.get(idx as usize).map(|b| **b)
+                })
+                .flatten();
+                return Some(rec.map_or(0, |r| crate::units::player_lists::off_map_save_one(&r, file.0, file.1)));
+            }
             return Some(crate::units::player_lists::with_lists_mut(p, |lists| {
                 lists.off_map_file(what, file.0, file.1, io)
             }));
@@ -1075,46 +1089,37 @@ impl PlayerSaveHost for FfiHost<'_> {
     }
 }
 
-/// The player whose record (its `EeUnitsPlayerSaved` base) is `rec`.
-fn player_of(rec: *mut EeUnitsPlayerSaved) -> u64 {
-    let at = std::mem::offset_of!(crate::world::player_fields::EePlayerHead, saved);
-    (rec as usize).wrapping_sub(at) as u64
-}
-
-/// `EEPlayer::Load`: the record `rec` (the player's `EeUnitsPlayerSaved` base), the queue `queued` (answered here)
-/// and its C++ parts through `f`; `file` the saved game's `FSFile` (the tech tree's load).
-///
-/// # Safety
-/// `rec` points to the player's live record, `queued` to its queue (or is null: `f` answers it); `f` is valid with
-/// `ctx` for the call.
+/// `EEPlayer::Load`: the player handle `player`, its queued improvements (answered here) and its C++ parts through
+/// `f`; `file` the saved game's `FSFile` (the tech tree's load). The queue is loaded into a copy, the other parts'
+/// bodies taking the World themselves, and stored on the player at the end: nothing else reads or writes a player's
+/// queue during its load.
 pub fn ee_units_player_load(
     ctx: *mut c_void,
     f: EeUnitsPlayerSaveFn,
-    rec: *mut EeUnitsPlayerSaved,
-    queued: &mut EeUnitsQueued,
-    major: u32,
-    minor: u32,
+    player: u64,
+    version: (u32, u32),
     file: *mut c_void,
 ) -> i32 {
+    let (major, minor) = version;
     let file = SaveFile { file: file as usize, major, minor };
-    load(&mut FfiHost { ctx, f, queued: Some(queued), player: player_of(rec), file }, Rec::new(rec), major, minor)
+    let mut queued = crate::units::player::with_player(player, |pl| pl.fields.mQueued.clone()).unwrap_or_default();
+    let r = load(&mut FfiHost { ctx, f, queued: Some(&mut queued), player, file }, Rec::Player(player), major, minor);
+    crate::units::player::with_player_mut(player, |pl| pl.fields.mQueued = queued);
+    r
 }
 
-/// `EEPlayer::Save`: as [`ee_units_player_load`].
-///
-/// # Safety
-/// As [`ee_units_player_load`].
+/// `EEPlayer::Save`: as [`ee_units_player_load`], over a copy of the queue (a save changes nothing).
 pub fn ee_units_player_save(
     ctx: *mut c_void,
     f: EeUnitsPlayerSaveFn,
-    rec: *mut EeUnitsPlayerSaved,
-    queued: &mut EeUnitsQueued,
-    major: u32,
-    minor: u32,
+    player: u64,
+    version: (u32, u32),
     file: *mut c_void,
 ) -> i32 {
+    let (major, minor) = version;
     let file = SaveFile { file: file as usize, major, minor };
-    save(&mut FfiHost { ctx, f, queued: Some(queued), player: player_of(rec), file }, Rec::new(rec), major, minor)
+    let mut queued = crate::units::player::with_player(player, |pl| pl.fields.mQueued.clone()).unwrap_or_default();
+    save(&mut FfiHost { ctx, f, queued: Some(&mut queued), player, file }, Rec::Player(player), major, minor)
 }
 
 /// `EEPlayer::LoadUnit` (`save` false) or `SaveUnit` (see [`load_unit`], [`save_unit`]) of `player` through `f` on

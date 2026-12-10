@@ -298,6 +298,11 @@ const BEHAVIOR_CAUTIOUS: i64 = 4;
 pub trait DopHost {
     /// one statement (`EE_UNITS_DOP_*`) on the complex unit `unit`
     fn dop(&mut self, op: i32, unit: u64, a: u64, b: i64, c: i64) -> i64;
+
+    /// Pushes one loaded ignored-target entry `[tile_x, tile_y, from_x, from_y, unit_id, time]` onto `unit`.
+    fn push_ignored_target(&mut self, unit: u64, entry: [i64; 6]) {
+        let _ = (unit, entry);
+    }
 }
 
 struct S<'h, H: DopHost + ?Sized> {
@@ -715,9 +720,7 @@ pub(crate) mod game {
             if let Some(v) = crate::units::tech_cases::dop(op, unit, a, b) {
                 return v;
             }
-            let mut fields = || crate::units::obj_fields::EeUnitsComplexDopFields::of(unit);
-            // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
-            if let Some(v) = unsafe { crate::units::cu_view::dop_view(op, unit, a, b, c, &mut fields) } {
+            if let Some(v) = crate::units::cu_view::dop_view(op, unit, a, b, c) {
                 return v;
             }
             if let Some(v) = crate::units::dop_fwd_view::dop_fwd(op, unit, a, b, c) {
@@ -731,11 +734,22 @@ pub(crate) mod game {
                     class,
                 );
             }
-            // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
-            if let Some(v) = unsafe { crate::units::host_fwd::dop(op, unit, a, b, c) } {
+            if let Some(v) = crate::units::host_fwd::dop(op, unit, a, b, c) {
                 return v;
             }
             (crate::host::game().ee_units_dop_host)(op, unit, a, b, c)
+        }
+
+        fn push_ignored_target(&mut self, unit: u64, entry: [i64; 6]) {
+            let target = crate::world::unit_fields::EeUnitsIgnoredTarget {
+                mTileX: entry[0] as i32,
+                mTileY: entry[1] as i32,
+                mFromX: entry[2] as i32,
+                mFromY: entry[3] as i32,
+                mUnitID: entry[4] as u32,
+                mTime: entry[5] as u32,
+            };
+            crate::units::rec::with_unit_mut(unit, |x| x.complex.mIgnoredTargets.push(target));
         }
     }
 

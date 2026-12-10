@@ -150,17 +150,9 @@ fn chat_calamity_and_pending() {
     assert_eq!(o.last().unwrap(), &(EE_SCENARIO_WY_CHAT_LOG, 3000, 0));
     let (_, o) = run(EE_SCENARIO_WORLD_CHAT_BOX, [0; 6], &mut e, &none);
     assert_eq!(ops(&o), vec![EE_SCENARIO_WY_CHAT_TEXT, EE_SCENARIO_WY_CHAT_BOX]);
-    let typed = |op: u32, v: &[i64; 6]| {
-        if op == EE_SCENARIO_WY_CAL_TYPE {
-            // SAFETY: the composer's own out value
-            unsafe { *(v[1] as usize as *mut i32) = 8 };
-            Some(1)
-        } else {
-            None
-        }
-    };
+    let typed = |op: u32, _: &[i64; 6]| (op == EE_SCENARIO_WY_CAL_TYPE).then_some(8);
     assert_eq!(run(EE_SCENARIO_WORLD_CAL_TYPE, [4, 0, 0, 0, 0, 0], &mut e, &typed).0, Some(8));
-    let untyped = |op: u32, _: &[i64; 6]| (op == EE_SCENARIO_WY_CAL_TYPE).then_some(0);
+    let untyped = |op: u32, _: &[i64; 6]| (op == EE_SCENARIO_WY_CAL_TYPE).then_some(-1);
     assert_eq!(run(EE_SCENARIO_WORLD_CAL_TYPE, [4, 0, 0, 0, 0, 0], &mut e, &untyped).0, Some(-1));
     let kind = |op: u32, _: &[i64; 6]| (op == EE_SCENARIO_WY_CAL_TARGET_KIND).then_some(2);
     assert_eq!(run(EE_SCENARIO_WORLD_CAL_TARGET_KIND, [4, 0, 0, 0, 0, 0], &mut e, &kind).0, Some(2));

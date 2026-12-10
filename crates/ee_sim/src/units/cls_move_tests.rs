@@ -123,13 +123,13 @@ impl MoveHost for Mock {
             return EeUnitsUuUnit::default();
         }
         let class = self.u(obj).class;
-        let fields: *const EeUnitsUnitClassFields = &*self.classes[(class - CLASS) as usize];
+        let fields = *self.classes[(class - CLASS) as usize];
         let u = self.u(obj);
         EeUnitsUuUnit {
             obj,
-            rts: &*u.rts,
-            cx: &*u.cx,
-            class_fields: fields,
+            rts: *u.rts,
+            cx: Some(crate::units::uu::UuComplexFields::from_fields(&u.cx)),
+            class_fields: Some(fields),
             class_obj: class,
             player_id: u.player_id,
             location: u.location,

@@ -410,25 +410,11 @@ pub(crate) fn preview_wall_rust(tiles: &[[i32; 2]], technology: i32, player: i32
     ee_sim::units::uu_tiles::drop_repeated_tiles(&mut t);
     ee_sim::units::uu_tiles::drop_diagonal_corners(&mut t);
     let long_tiles: Vec<[i32; 2]> = t.iter().map(|&[x, y]| [x as i32, y as i32]).collect();
-    // SAFETY: valid slice pointers for a C++ `std::vector<EETileCoordinate>` header
-    let tiles_hdr: [*const [i32; 2]; 3] = unsafe {
-        [long_tiles.as_ptr(), long_tiles.as_ptr().add(long_tiles.len()), long_tiles.as_ptr().add(long_tiles.capacity())]
-    };
     let mut corners = vec![0 as i32; long_tiles.len()];
-    // SAFETY: valid slice pointers for a C++ `std::vector<long>` header
-    let corners_hdr: [*const i32; 3] =
-        unsafe { [corners.as_ptr(), corners.as_ptr().add(corners.len()), corners.as_ptr().add(corners.capacity())] };
     let world = r::g_rts();
     let world_player = world.mPlayers[player as usize];
-    sys::ee_units_uu_pick_wall_pieces(world.mMap as usize as u64, tiles_hdr.as_ptr() as usize as u64, &mut corners);
-    let args = ee_sim::units::ghost_make::EeUnitsGhostWalls {
-        tiles: tiles_hdr.as_ptr().cast(),
-        corners: corners_hdr.as_ptr().cast(),
-        technology: technology as i64,
-        player: world_player.cast(),
-        rotation: 0.0,
-    };
-    sys::ee_units_ghost_build_walls(&args);
+    sys::ee_units_uu_pick_wall_pieces(world.mMap as usize as u64, &long_tiles, &mut corners);
+    sys::ee_units_ghost_build_walls(&long_tiles, &corners, technology as i64, world_player.cast(), 0.0);
 }
 
 #[repr(C)]
@@ -1507,21 +1493,20 @@ pub(crate) fn sh_list_insert(control: usize, text: usize, index: i64) {
 }
 
 pub(crate) fn sh_ghost_turns(index: u32) -> bool {
-    let g = ee_sim::app::ghosts::ee_app_ghost_at(index as usize) as usize;
-    let uc_ptr = r::ghost(g).mUnitClass as usize;
+    let fields = ee_sim::app::ghosts::at(index as usize)
+        .and_then(|g| r::ghost(g.to_raw()))
+        .map(|o| o.fields)
+        .unwrap_or_default();
+    let uc_ptr = fields.class_handle() as usize;
     let unit_type = r::uc(uc_ptr).mUnitType as usize;
     r::uc(r::uc_at(unit_type)).mAngularAcceleration > 0.0
 }
 
-fn ghost_transform(index: u32) -> *mut ee_base::math::types::GeTransformation {
-    let g = ee_sim::app::ghosts::ee_app_ghost_at(index as usize) as usize;
-    (g + core::mem::size_of::<ee_sim::units::obj_fields::EeUnitsGhostFields>())
-        as *mut ee_base::math::types::GeTransformation
-}
-
 pub(crate) fn sh_tr_from_ghost(index: u32) {
-    // SAFETY: live ghost transformation and plain scratch slot
-    unsafe { *plain::<ee_base::math::types::GeTransformation>(S::kScratchShTransformation) = *ghost_transform(index) };
+    let Some(g) = ee_sim::app::ghosts::at(index as usize) else { return };
+    let Some(t) = r::ghost(g.to_raw()).map(|o| o.transformation) else { return };
+    // SAFETY: plain scratch slot
+    unsafe { *plain::<ee_base::math::types::GeTransformation>(S::kScratchShTransformation) = t };
 }
 
 pub(crate) fn sh_tr_orient(angle: f32) {
@@ -1537,8 +1522,10 @@ pub(crate) fn sh_tr_orient(angle: f32) {
 }
 
 pub(crate) fn sh_tr_to_ghost(index: u32) {
-    // SAFETY: live ghost transformation and plain scratch slot
-    unsafe { *ghost_transform(index) = *plain::<ee_base::math::types::GeTransformation>(S::kScratchShTransformation) };
+    let Some(g) = ee_sim::app::ghosts::at(index as usize) else { return };
+    // SAFETY: plain scratch slot
+    let t = unsafe { *plain::<ee_base::math::types::GeTransformation>(S::kScratchShTransformation) };
+    ee_sim::units::obj_fields::with_ghost_mut(g.to_raw(), |o| o.transformation = t);
 }
 
 pub(crate) fn sh_editor_selected_count(_control: usize) -> u32 {
@@ -1824,13 +1811,21 @@ pub(crate) fn upx_upgrade(call: usize, a: i64, b: i64) {
     }
 }
 
+/// The arrow's model (`CreateModel(2, 4, 1, 0, 1, 0, "Unit Direction Model", 1)` and the constructor's quad), built
+/// in Rust (R4.5b step 3): its mesh, material 0's ranges, its bounding volumes.
 pub(crate) fn cu_model_new(cu: usize) {
-    let mm_ptr = get!(gModelManager) as *const *mut ee_render::ge::manobj::EeGeModelManager;
-    // SAFETY: live `gModelManager` (sole member `mRust`)
-    let model = unsafe {
-        ee_render::ge::manobj::ee_ge_modman_create(*mm_ptr, 2, 4, 1, 0, 1, 0, c"Unit Direction Model".as_ptr(), 1)
+    use ee_render::gfx::raster::{EeGfxModel, Raster};
+    let mut x = crate::gamecpp::ro_raster::ee_gamecpp_ro_raster();
+    let model = x.create_model(2, 4, 0, "Unit Direction Model", 1);
+    let (vertices, triangles) = crate::screens::command_units_calls::arrow_mesh();
+    x.store_mesh(model, &vertices, &triangles);
+    x.material_ranges(model, 2, 4);
+    x.model_bounds(model);
+    let raw = match model {
+        EeGfxModel::Built(id) => id.to_raw(),
+        EeGfxModel::Ge(_) => 0,
     };
-    with_rec!(cu, CommandUnits, crate::screens::hud_fields::EeScreensCommandUnitsObjects, |f| f.mModel = model);
+    with_rec!(cu, CommandUnits, crate::screens::hud_fields::EeScreensCommandUnitsObjects, |f| f.mModel = raw);
 }
 
 fn pt_unit(p: usize) -> usize {
@@ -2261,9 +2256,9 @@ pub(crate) fn gate_preview_at_mouse(direction: EeScreensShimLongOut) {
 }
 
 pub(crate) fn mf_info_set_face(call: usize, bitmap: usize, portrait: usize) {
-    let msg = fc(call).o.mMessage as *const ee_sim::scenario::elements::EESMDialogMessage;
-    // SAFETY: live `EESMDialogMessage`
-    let unit_type = unsafe { (*msg).mFields.mUnitType as u32 };
+    let unit_type = ee_sim::ids::ScenarioMessageId::from_raw(fc(call).o.mMessage as usize as u64)
+        .and_then(|id| ee_sim::scenario::store::with_message(id, |m| m.mFields.mUnitType as u32))
+        .unwrap_or(0);
     let upgrade = r::player_upgrade(es_direct::current_player(), unit_type);
     let button = r::stats_links(upgrade).mButton;
     let rect = direct::with_fields(portrait as Cpp, |f| f.mRectangle).unwrap_or_default();
@@ -2294,14 +2289,11 @@ pub(crate) fn ui_bitmap_set_bitmap(control: usize, bitmap: usize) {
 }
 
 pub(crate) fn mf_info_load_sound(call: usize, sample: EeScreensShimULongOut, length: EeScreensShimULongOut) {
-    let msg = fc(call).o.mMessage as *const ee_sim::scenario::elements::EESMDialogMessage;
     let mut joined = Vec::from(&b"Sounds\\"[..]);
-    // SAFETY: live `EESMDialogMessage::mSound`
-    unsafe {
-        let s = ee_uwstring_text((*msg).mSound.as_ptr());
-        if !s.is_null() {
-            joined.extend_from_slice(core::ffi::CStr::from_ptr(s).to_bytes());
-        }
+    if let Some(sound) = ee_sim::ids::ScenarioMessageId::from_raw(fc(call).o.mMessage as usize as u64)
+        .and_then(|id| ee_sim::scenario::store::with_message(id, |m| m.mSound.bytes_vec()))
+    {
+        joined.extend_from_slice(&sound);
     }
     let name = TempStr::of(&joined);
     // SAFETY: temporary `UString` and caller's out pointers
@@ -2485,13 +2477,12 @@ fn format_str_ulong(fmt: &[u8], name: &[u8], time: u32) -> Vec<u8> {
 
 pub(crate) fn mf_wonder_print(call: usize, player: i64, time: i64) {
     let fmt_rec = str_direct::scratch(S::kScratchMFFormat);
-    let name_ptr = crate::gamecpp::player_name(player as usize);
-    // SAFETY: live format string and player name
-    let (fmt, name) = unsafe {
+    let name = crate::gamecpp::player_name(player as usize);
+    // SAFETY: live format string
+    let fmt = unsafe {
         let f = ee_uwstring_text(fmt_rec);
         let fb = if f.is_null() { &[][..] } else { core::ffi::CStr::from_ptr(f).to_bytes() };
-        let nb = wstr::bytes(name_ptr);
-        (fb.to_vec(), nb)
+        fb.to_vec()
     };
     let text = format_str_ulong(&fmt, &name, time as u32);
     // SAFETY: live call text
@@ -2914,18 +2905,14 @@ fn sb_control(call: usize, ctl: i64) -> Cpp {
     unsafe { crate::screens::main_form_fields::ee_screens_status_box_control(box_, ctl) }
 }
 
-fn upgrade_name_rec(upgrade: usize) -> *mut ee_base::ustring::EeUWideString {
-    // SAFETY: live `EEUnitClassUpgrade::mName`
-    unsafe { (*rec::<EeUWideStringObj>(upgrade, Rec::UpgradeName)).rec }
+/// `EEUnitClassUpgrade::mName` (empty for an upgrade that is gone).
+fn upgrade_name(upgrade: usize) -> Vec<u8> {
+    ee_sim::world::unit_class_upgrade::with_upgrade(upgrade as u64, |u| u.name().bytes_vec()).unwrap_or_default()
 }
 
 pub(crate) fn sb_name_empty_fill(call: usize) -> bool {
     let stats = ee_sim::ids::StatsHandle::opt_raw(r::un(box_full(call).head.o.mUnit as usize).mStats);
-    // SAFETY: live stats name
-    unsafe {
-        let s = ee_uwstring_text(upgrade_name_rec(stats));
-        s.is_null() || *s == 0
-    }
+    upgrade_name(stats).is_empty()
 }
 
 pub(crate) fn sb_name_empty(call: usize) -> bool {
@@ -2935,19 +2922,16 @@ pub(crate) fn sb_name_empty(call: usize) -> bool {
 pub(crate) fn sb_text_stats_name(call: usize) {
     let b = box_full(call);
     let stats = ee_sim::ids::StatsHandle::opt_raw(r::un(b.head.o.mUnit as usize).mStats);
-    // SAFETY: live call text and stats name
-    unsafe { ee_uwstring_assign(b.head.text.rec, upgrade_name_rec(stats)) };
+    b.head.text.assign_bytes(&upgrade_name(stats));
 }
 
 pub(crate) fn sb_text_civ(call: usize) {
     let b = box_full(call);
     let pl = r::unit_player(b.head.o.mUnit as usize);
     let civ_off = core::mem::offset_of!(ee_sim::world::heads::PlayerHead, civilization);
-    // SAFETY: live `EEPlayer::mCivilization.mName`
-    unsafe {
-        let civ = (pl + civ_off) as *const EeGameCivFields;
-        ee_uwstring_assign(b.head.text.rec, (*civ).mName.as_ptr());
-    }
+    // SAFETY: live `EEPlayer::mCivilization`
+    let name = unsafe { (*((pl + civ_off) as *const EeGameCivFields)).mName.bytes_vec() };
+    b.head.text.assign_bytes(&name);
 }
 
 pub(crate) fn sb_bar_control(call: usize, ctl: i64) -> usize {
@@ -3067,19 +3051,14 @@ pub(crate) fn sbt_calamity_class(calamity: i64) -> usize {
 pub(crate) fn sbt_class_upgrade_named(class: usize) -> bool {
     let unit_type = r::uc(class).mUnitType as u32;
     let upgrade = r::player_upgrade(es_direct::current_player(), unit_type);
-    // SAFETY: live upgrade name
-    unsafe {
-        let s = ee_uwstring_text(upgrade_name_rec(upgrade));
-        !s.is_null() && *s != 0
-    }
+    !upgrade_name(upgrade).is_empty()
 }
 
 pub(crate) fn sbt_text_upgrade_name(call: usize, class: i64) {
     let uc = r::uc_at(class as usize);
     let unit_type = r::uc(uc).mUnitType as u32;
     let upgrade = r::player_upgrade(es_direct::current_player(), unit_type);
-    // SAFETY: live call text and upgrade name
-    unsafe { ee_uwstring_assign(fc(call).text.rec, upgrade_name_rec(upgrade)) };
+    fc(call).text.assign_bytes(&upgrade_name(upgrade));
 }
 
 fn sbt_object_icon(call: usize, face: bool) {
@@ -3898,7 +3877,7 @@ pub(crate) fn uh_intro_media_copy() {
         // SAFETY: live scenario intro form manager (7 UWideStrings)
         unsafe {
             for (dst, src) in (*sci).mMediaStrings.iter_mut().zip(mgr.media_strings.as_array().iter()) {
-                ee_base::ustring::ee_uwstring_assign(dst.rec, src.as_ptr());
+                dst.assign_bytes(src.bytes());
             }
         }
     });
@@ -4141,9 +4120,7 @@ pub(crate) fn pdcs_civs_get() {
     let mut list = PDCS_CIVS.lock().unwrap();
     list.clear();
     for i in 0..ee_sim::tech::civ::ee_tech_civ_civilization_count() {
-        let entry = ee_sim::tech::civ::ee_tech_civ_civilization(i);
-        // SAFETY: valid premade civilization entry
-        unsafe { list.push(*entry) };
+        list.extend(ee_sim::tech::civ::ee_tech_civ_civilization(i));
     }
 }
 pub(crate) fn pdcs_civs_count() -> u32 {

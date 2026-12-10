@@ -80,11 +80,11 @@ pub(crate) fn update_data<R>(node: TechNodeId, f: impl FnOnce(&mut store::TechNo
 
 /// The node's tree (`mTree`).
 pub(crate) fn tree_of(node: TechNodeId) -> P {
-    nf(node).mTree.raw()
+    to::tree_raw(nf(node).mTree)
 }
 
 pub(crate) fn set_tree(node: TechNodeId, tree: P) {
-    update(node, |n| n.mTree = ee_sim::units::player_objects::TechTreeHandle::from_raw(tree));
+    update(node, |n| n.mTree = tree_id(tree));
 }
 
 /// The node's button (`mButton`, an `EEButtonObject*`).

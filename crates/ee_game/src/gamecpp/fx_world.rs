@@ -27,7 +27,7 @@ use ee_render::gfx::ffi_manager::{
     EeGfxEffectManager, EeGfxManagerWorld,
 };
 use ee_render::gfx::goal_markers::EeGfxGoalHost;
-use ee_render::gfx::raster::EeGfxModel;
+use ee_render::gfx::raster::ModelVolumes;
 
 use super::effect_host::{
     ee_gamecpp_fx_animation_sound, ee_gamecpp_fx_capture, ee_gamecpp_fx_confirm_goal, ee_gamecpp_fx_damaged_tick,
@@ -80,9 +80,6 @@ fn graphic_effect_by_id(id: u32) -> u64 {
 fn graphic_effect_count() -> u32 {
     ee_render::gfx::geffect_table::ee_gfx_geffect_count()
 }
-fn model_reference(m: u64) {
-    super::reference_counted(m as P);
-}
 enum FwCmd<'a> {
     ModDeref(u64),
     Init(&'a EeGfxObjectLayout),
@@ -126,13 +123,11 @@ fn media_unload(o: u64) {
     super::media_load(o as P, false);
 }
 fn unit_damaged(u: u64) {
-    let (cls, cx) = super::records::with_units(|units| {
+    let (cid, cx) = super::records::with_units(|units| {
         let unit = units.get_by_handle(u).expect("live unit");
-        (
-            crate::gamecpp::records::class_handle(unit.unit.mUnitClass) as u64,
-            units.handle_of_opt(unit.unit.mComplexUnit),
-        )
+        (unit.unit.mUnitClass, units.handle_of_opt(unit.unit.mComplexUnit))
     });
+    let cls = crate::gamecpp::records::class_handle(cid) as u64;
     ee_sim::units::cls_status_host::ee_units_st_unit_damaged(cls, cx);
 }
 fn loading_saved_game() -> bool {
@@ -235,8 +230,14 @@ fn farm_doppelganger_any(ask: *mut c_void) -> bool {
         0,
     ) != 0
 }
-fn set_scaled_model(ask: *mut c_void, model: EeGfxModel) {
-    crate::gamecpp::sim_calls::cu_set_scaled_model(ask_complex(ask), model as usize);
+/// The farm's ground as its unit's physical model (`SetScaledModel`): the ground is built in Rust, so the unit keeps
+/// its bounding volumes (the GE model it held released, the tile scale set), or no model.
+fn set_scaled_volumes(ask: *mut c_void, volumes: Option<ModelVolumes>) {
+    let complex = ask_complex(ask);
+    crate::gamecpp::sim_calls::cu_set_scaled_model(complex, 0);
+    if volumes.is_some() {
+        super::records::with_unit_mut(complex, |u| u.physical_model.built_volumes = volumes);
+    }
 }
 fn draw_blood(_: *mut c_void) -> bool {
     super::global_objects::with_pref(|p| p.mShowBlood)
@@ -262,6 +263,7 @@ fn glow_rows(_: *mut c_void) -> u32 {
 
 fn world() -> EeGfxEffectWorld {
     EeGfxEffectWorld {
+        ge_texture: super::ro_models::ge_texture,
         unit_reference,
         unit_release,
         unit_by_id,
@@ -272,7 +274,6 @@ fn world() -> EeGfxEffectWorld {
         graphic_effect_media,
         graphic_effect_by_id,
         graphic_effect_count,
-        model_reference,
         model_release,
         media_load,
         media_unload,
@@ -311,7 +312,7 @@ fn world() -> EeGfxEffectWorld {
             farm_doppelganger_any,
             farm_doppelganger: ee_gamecpp_fx_farm_doppelganger,
             farm_opacity: ee_gamecpp_fx_farm_opacity,
-            set_scaled_model,
+            set_scaled_volumes,
             ground_point: ee_gamecpp_fx_ground_point,
             rain_sounds: ee_gamecpp_fx_rain_sounds,
             emitter_sound: ee_gamecpp_fx_emitter_sound,
@@ -445,7 +446,6 @@ pub(crate) fn register_gfx_layout() {
         gobj_bar: offset_of!(Go, mBar) as u64,
         gobj_media_use: offset_of!(Go, usage) as u64,
         geffect_num_loads: offset_of!(Ge, mNumLoads) as u64,
-        stats_name: Up::NAME_REC_OFFSET as u64,
     };
     exec_fw(FwCmd::Init(&layout));
 }

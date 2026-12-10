@@ -47,6 +47,23 @@ fn copy_find_data(data: &WIN32_FIND_DATAA, out: &mut PlatFindData) {
     out.mAttributes = data.dwFileAttributes;
 }
 
+/// Reads a game path as raw bytes, returning `None` on failure.
+pub fn read_bytes(path: &[u8]) -> Option<Vec<u8>> {
+    let s = std::str::from_utf8(path).ok()?;
+    std::fs::read(s).ok()
+}
+
+/// Reads a game path in CRT text mode (CR LF collapsed to LF), returning `None` on failure.
+pub fn read_text(path: &[u8]) -> Option<Vec<u8>> {
+    read_bytes(path).map(|raw| crate::plat_sys::text_mode::filter_crlf(&raw))
+}
+
+/// Returns whether a game path can be opened for reading.
+pub fn file_exists(path: &[u8]) -> bool {
+    let Ok(s) = std::str::from_utf8(path) else { return false };
+    std::fs::File::open(s).is_ok()
+}
+
 pub fn path_get_attributes(path: &CStr) -> u32 {
     // SAFETY: `path` is NUL-terminated.
     unsafe { GetFileAttributesA(path.as_ptr().cast()) }

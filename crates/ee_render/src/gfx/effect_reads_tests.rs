@@ -9,6 +9,11 @@ use std::mem::offset_of;
 use std::sync::Once;
 
 use super::*;
+
+/// The GE model at `a` (the fixtures' addresses).
+fn ge(a: usize) -> EeGfxModel {
+    EeGfxModel::Ge(a as *mut c_void)
+}
 use crate::gfx::effect_state::EeGfxEffectRecord;
 use crate::gfx::golden_fill_replay::{FClass, FCommand, FPlayer, FStats};
 use ee_data::media::EeDataMediaUse;
@@ -144,6 +149,7 @@ struct World {
     unit_model: u64,
     target: u64,
     none: u64,
+    volcano: EeGfxModel,
     plane: u64,
 }
 
@@ -260,6 +266,7 @@ fn world(kind: i32) -> World {
         unit_model: kept,
         target: 0,
         none: 0,
+        volcano: EeGfxModel::NULL,
         plane: 0x7500,
     }
 }
@@ -273,8 +280,8 @@ fn refs(w: &World) -> EeGfxEffectRefs {
         target: &w.target,
         from_unit: &w.none,
         to_unit: &w.none,
-        plane_model: &w.plane,
-        volcano_model: &w.none,
+        plane_model: ge(w.plane as usize),
+        volcano_model: &w.volcano,
         unit_graphic,
     }
 }
@@ -289,14 +296,14 @@ fn the_kept_objects_members_and_records() {
     let r = refs(&w);
     let a = ask(&w, &r, 0);
     assert_eq!(a.texture_at(1) as usize, 0x7100);
-    assert_eq!(a.model_at(2) as usize, 0x7200);
-    assert_eq!(a.model() as usize, 0x7300);
-    assert_eq!(a.unit_model_at(2) as usize, 0x7200);
+    assert_eq!(a.model_at(2), ge(0x7200));
+    assert_eq!(a.model(), ge(0x7300));
+    assert_eq!(a.unit_model_at(2), ge(0x7200));
     assert_eq!(a.animation13(), EeGfxAnimation { start: 4, frame_time: 50, frame_count: 6 });
     assert_eq!(a.frames(2).last, 9);
     assert!(a.loops(3) && !a.loops(2));
     assert_eq!(a.orbital_count(), 1);
-    assert_eq!(a.orbital(0), EeGfxOrbital { model: 0x9100 as EeGfxModel, speed: 2.0, angle: 0.25 });
+    assert_eq!(a.orbital(0), EeGfxOrbital { model: ge(0x9100), speed: 2.0, angle: 0.25 });
     assert_eq!(Gobj(addr(&*w.graphic)).num_parts(), 2);
     assert_eq!(Gobj(addr(&*w.graphic)).find_turret_part(0x8200), (0, Some(1)));
     assert_eq!(Gobj(addr(&*w.graphic)).find_turret_part(0x8300), (3, None));
@@ -379,7 +386,7 @@ fn the_members_positions_and_ids() {
     let w = world(0x2d);
     let r = refs(&w);
     let a = ask(&w, &r, 0);
-    assert_eq!(a.plane_model() as usize, 0x7500);
+    assert_eq!(a.plane_model(), ge(0x7500));
     assert!(a.volcano_model().is_null());
     assert_eq!(a.effect_duration(), 1500);
     assert_eq!(a.tracer_target_id(), 0xffff_ffff);

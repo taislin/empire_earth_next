@@ -598,22 +598,11 @@ impl PatrolGroupHost for Ffi {
     }
     fn tile_at(&mut self, x: f32, y: f32, probe: u64) -> (f32, bool) {
         // the map's tile at ((long)x, (long)y): its height; whether it `HasUnit(probe)` (AddPoint's first point)
-        let (height, mut cur) = crate::units::rec::with_map(0, |m| {
+        crate::units::rec::with_map(0, |m| {
             m.tile(x as i32 as i64, y as i32 as i64)
-                .map_or((0.0, 0), |tile| (tile.height(), crate::world::map::tile_cursor::first(tile)))
+                .map_or((0.0, false), |tile| (tile.height(), probe != 0 && tile.has_unit(probe)))
         })
-        .unwrap_or((0.0, 0));
-        let mut has = false;
-        if probe != 0 {
-            while cur != 0 {
-                if crate::world::map::tile_cursor::unit(cur) == probe {
-                    has = true;
-                    break;
-                }
-                cur = crate::world::map::tile_cursor::next(cur);
-            }
-        }
-        (height, has)
+        .unwrap_or((0.0, false))
     }
     fn create_point(&mut self, group: u64, x: f32, y: f32, player: u32) -> u64 {
         // a path point of the player's at the point (`CreateUnit`), its complex unit, its group set
@@ -770,40 +759,20 @@ pub fn game_repair(group: u64) -> i32 {
 // live group's handle (`EEPPatrolGroup*`), the units live complex units.
 
 #[cfg(not(test))]
-fn g(group: *mut EeUnitsPatrolGroup) -> u64 {
-    group as usize as u64
-}
-
+/// `new EEPPatrolGroup` (one reference): its integer handle (the id's `to_raw`)
 #[cfg(not(test))]
-fn ptr(unit: u64) -> *mut std::ffi::c_void {
-    unit as usize as *mut std::ffi::c_void
+pub fn ee_units_pg_new() -> u64 {
+    new_group()
 }
-
+/// `GetNearest(x, y)` of the group `group` (an integer handle) to the tile `(x, y)`: the point's unit (0: no point)
 #[cfg(not(test))]
-fn h(unit: *mut std::ffi::c_void) -> u64 {
-    unit as usize as u64
+pub fn ee_units_pg_nearest(group: u64, (x, y): (i32, i32)) -> u64 {
+    nearest(group, i64::from(x), i64::from(y), &mut Ffi { file: 0 })
 }
-
-/// `new EEPPatrolGroup` (one reference)
+/// `Select(player, flag)` of the group `group` (stops at the first point the player cannot select)
 #[cfg(not(test))]
-pub fn ee_units_pg_new() -> *mut EeUnitsPatrolGroup {
-    new_group() as usize as *mut EeUnitsPatrolGroup
-}
-/// `GetNearest(x, y)` (null: no point)
-///
-/// # Safety
-/// See above.
-#[cfg(not(test))]
-pub fn ee_units_pg_nearest(group: *mut EeUnitsPatrolGroup, x: i32, y: i32) -> *mut std::ffi::c_void {
-    ptr(nearest(g(group), i64::from(x), i64::from(y), &mut Ffi { file: 0 }))
-}
-/// `Select(player, flag)` (stops at the first point the player cannot select)
-///
-/// # Safety
-/// See above; `player` is a live `EEPlayer*`.
-#[cfg(not(test))]
-pub fn ee_units_pg_select(group: *mut EeUnitsPatrolGroup, player: *mut std::ffi::c_void, flag: bool) {
-    select(g(group), h(player), flag, &mut Ffi { file: 0 });
+pub fn ee_units_pg_select(group: u64, player: u64, flag: bool) {
+    select(group, player, flag, &mut Ffi { file: 0 });
 }
 
 #[cfg(test)]

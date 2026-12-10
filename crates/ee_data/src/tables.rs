@@ -2538,6 +2538,20 @@ pub fn ee_data_objects_get(index: usize) -> *mut u8 {
     }
 }
 
+/// Copies the owned dbobjects record whose heap buffer is at `addr` (None if not found).
+pub fn object_bytes_by_addr(addr: usize) -> Option<[u8; EE_DATA_OBJECT_RECORD]> {
+    if addr == 0 {
+        return None;
+    }
+    let guard = OBJECTS.read().unwrap_or_else(|e| e.into_inner());
+    for slot in guard.iter().flatten() {
+        if slot.as_ptr() as usize == addr {
+            return Some(**slot);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod object_tests {
     use super::*;
@@ -2942,6 +2956,31 @@ pub fn unit_behavior(index: usize) -> Option<EeDataUnitBehaviorFields> {
         Entry::UnitBehavior(f) => Some(*f),
         _ => None,
     }
+}
+
+/// Safe typed read of a game variant entry from [`EeDataList::GameVariants`].
+pub fn game_variant(index: usize) -> Option<EeDataGameVariantFields> {
+    let t = tables();
+    match t[EeDataList::GameVariants as usize].get(index)?.as_deref()? {
+        Entry::GameVariant(f) => Some(*f),
+        _ => None,
+    }
+}
+
+/// Safe typed read of an upgrade table entry by its table address (`EeDataList::Upgrades`).
+pub fn upgrade_by_addr(addr: usize) -> Option<EeDataUpgradeFields> {
+    if addr == 0 {
+        return None;
+    }
+    let t = tables();
+    for entry in t[EeDataList::Upgrades as usize].iter().flatten() {
+        if let Entry::Upgrade(f) = entry.as_ref() {
+            if std::ptr::from_ref(f) as usize == addr {
+                return Some(*f);
+            }
+        }
+    }
+    None
 }
 
 /// The list's length.

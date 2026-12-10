@@ -70,7 +70,7 @@ fn record_of(w: P, o: &EeAppStatsRecord, history_end_time: i32) -> StatsRecord {
     );
     let id = super::player_id(pl) as u32;
     let options = super::records::world_options_ptr(w);
-    let mut name = get_text(crate::gamecpp::player_name(pl), true);
+    let mut name = crate::gamecpp::player_name(pl);
     name.extend_from_slice(world_stats_suffix(o.suffix).as_bytes());
     let mut resources = [0; 7];
     for r in 2..7 {
@@ -141,19 +141,16 @@ pub fn ee_gamecpp_world_record_statistics(world: P) {
         .collect();
     for (i, player) in players.iter_mut().enumerate() {
         let pl = super::records::g_player(i);
-        let pl_name_obj = super::wstr::obj(pl + core::mem::offset_of!(ee_sim::world::heads::PlayerHead, names));
+        let pl_name = super::records::ref_of(ee_sim::units::player_objects::names_of(pl as u64)).mName.clone();
         let cmp_name_obj = super::wstr::obj(default_name.0);
-        let pl_text = pl_name_obj.string();
         let cmp_text = cmp_name_obj.string();
-        let same_name = if pl_text.is_null() || cmp_text.is_null() {
-            pl_text.is_null() && cmp_text.is_null()
+        let same_name = if pl_name.is_null() || cmp_text.is_null() {
+            pl_name.is_null() && cmp_text.is_null()
         } else {
-            pl_name_obj.bytes() == cmp_name_obj.bytes()
+            pl_name.bytes() == cmp_name_obj.bytes()
         };
-        let stats_ptr = *super::records::at_head_mut::<*mut ee_sim::units::player_stats::EeUnitsPlayerStats>(
-            pl,
-            core::mem::offset_of!(ee_sim::world::heads::PlayerHead, statistics),
-        );
+        // the player's statistics record's series (`mStats`), read as its field (the record is not laid out in C)
+        let stats_ptr = super::records::ref_of(ee_sim::units::player_objects::statistics_of(pl as u64)).mStats.as_ptr();
         let prts = super::records::ref_of(super::records::pl_rts(pl));
         let psaved = super::records::ref_of(super::records::pl_saved(pl));
         *player = EeAppStatsPlayer {

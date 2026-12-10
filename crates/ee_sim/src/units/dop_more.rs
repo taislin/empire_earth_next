@@ -125,11 +125,10 @@ pub fn run<H: DopHost + ?Sized>(h: &mut H, what: i32, object: u64, b: i64, c: i6
 pub mod game {
     use super::*;
     use crate::units::dop_repair::game::Game;
-    use std::os::raw::c_void;
 
     /// The complex doppelganger's or complex unit's body `what` (`EE_UNITS_DOPX_DO_*`) on `object`.
-    pub fn ee_units_dop_more(what: i32, object: *mut c_void, b: i64, c: i64) -> i64 {
-        run(&mut Game, what, object as usize as u64, b, c)
+    pub fn ee_units_dop_more(what: i32, object: u64, b: i64, c: i64) -> i64 {
+        run(&mut Game, what, object, b, c)
     }
 }
 

@@ -22,7 +22,7 @@ mod sys {
 #[cfg(not(test))]
 use sys::{ee_scenario_en_manager, ee_units_dm_dop, ee_units_ub_body};
 #[cfg(test)]
-fn ee_units_dm_dop(_: i32, _: *mut c_void, _: *mut c_void, _: *mut c_void, _: *mut c_void) -> i64 {
+fn ee_units_dm_dop(_: i32, _: u64, _: *mut c_void, _: *mut c_void, _: *mut c_void) -> i64 {
     unreachable!("ee_units_dm_dop: no game in the tests")
 }
 #[cfg(test)]
@@ -231,7 +231,7 @@ pub(crate) fn continents_shutdown() {
 pub(crate) fn doppelgangers_release() {
     let null = std::ptr::null_mut();
     // SAFETY: the manager's own walk (no object)
-    ee_units_dm_dop(ee_sim::units::dm_dop::EE_UNITS_DM_DG_DO_MANAGER_RELEASE, null, null, null, null);
+    ee_units_dm_dop(ee_sim::units::dm_dop::EE_UNITS_DM_DG_DO_MANAGER_RELEASE, 0, null, null, null);
 }
 
 /// `gWorld.mScenarioManager->Prepare()`.

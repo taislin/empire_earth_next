@@ -1,14 +1,14 @@
 //! The active unit lists' tests over lists of their own.
 
-use std::sync::Mutex;
+use std::cell::RefCell;
 
 use super::active::{ActiveLists, Lists};
 use crate::units::order::UpdateOrder;
 
 #[test]
 fn units_start_and_stop_stepping_with_their_references() {
-    let (l, o) = (Mutex::new(ActiveLists::new()), Mutex::new(UpdateOrder::new()));
-    let s = Lists { lists: &l, order: &o };
+    let (l, o) = (RefCell::new(ActiveLists::new()), RefCell::new(UpdateOrder::new()));
+    let s = Lists::Local { lists: &l, order: &o };
     let mut refs = Vec::new();
     assert!(s.activate(7) && s.activate(3) && !s.activate(7));
     s.update(&mut |id, d| refs.push((id, d)));
@@ -25,13 +25,13 @@ fn units_start_and_stop_stepping_with_their_references() {
     s.update(&mut |id, d| refs.push((id, d)));
     assert_eq!(refs, vec![(7, -2), (7, -1), (9, -1)]);
     assert_eq!(s.list(0), vec![3]);
-    assert!(l.lock().unwrap().active.contains(&3) && !l.lock().unwrap().active.contains(&7));
+    assert!(l.borrow().active.contains(&3) && !l.borrow().active.contains(&7));
 }
 
 #[test]
 fn clear_drops_every_reference_in_the_cs_order() {
-    let (l, o) = (Mutex::new(ActiveLists::new()), Mutex::new(UpdateOrder::new()));
-    let s = Lists { lists: &l, order: &o };
+    let (l, o) = (RefCell::new(ActiveLists::new()), RefCell::new(UpdateOrder::new()));
+    let s = Lists::Local { lists: &l, order: &o };
     s.start(20);
     s.start(10);
     s.activate(5);
@@ -47,5 +47,5 @@ fn clear_drops_every_reference_in_the_cs_order() {
     s.set_active(4, true);
     assert_eq!(s.list(1), vec![4, 5]);
     s.set_active(4, false);
-    assert!(l.lock().unwrap().active.is_empty());
+    assert!(l.borrow().active.is_empty());
 }

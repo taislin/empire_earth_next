@@ -13,8 +13,7 @@
 // `c_long` and `c_ulong` are 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use std::ffi::c_void;
-use std::sync::Mutex;
+use std::sync::OnceLock;
 
 use crate::units::gather::GOAL_GATHER;
 use crate::units::goals;
@@ -315,24 +314,16 @@ pub fn goal_new(kind: u8, arg: bool) -> u64 {
 }
 
 /// The world host the context-free calls use (EEUGRust.cpp's operation callback, registered at start-up).
-type EeUnitsGoalHostOp = fn(crate::units::rust_goal::GoalHostCtx, i32, [u64; 2], &mut EeUnitsGoalIo) -> i64;
-static REGISTERED: Mutex<Option<EeUnitsGoalHostOp>> = Mutex::new(None);
+type EeUnitsGoalHostOp = fn(&EeUnitsGoalContext, i32, [u64; 2], &mut EeUnitsGoalIo) -> i64;
+static REGISTERED: OnceLock<EeUnitsGoalHostOp> = OnceLock::new();
 
 fn registered() -> Option<EeUnitsGoalHostOp> {
-    *REGISTERED.lock().unwrap_or_else(|e| e.into_inner())
+    REGISTERED.get().copied()
 }
 
-/// The base fields' host operations, then `inner`'s (`context` is the wrapped table).
-pub fn base_host_op(
-    context: crate::units::rust_goal::GoalHostCtx,
-    op: i32,
-    targets: [u64; 2],
-    io: &mut EeUnitsGoalIo,
-) -> i64 {
+/// The base fields' host operations, then `inner`'s.
+pub fn base_host_op(inner: &EeUnitsGoalHost, op: i32, targets: [u64; 2], io: &mut EeUnitsGoalIo) -> i64 {
     let [a, b] = targets;
-    let inner =
-        // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
-        unsafe { crate::world::view::Record::<EeUnitsGoalHost>::at_offset(context.as_ptr::<EeUnitsGoalHost>() as usize, 0) }.get();
     match op {
         EE_UNITS_GOAL_HOST_NEW_GOAL => goal_new(a as u8, b != 0) as i64,
         EE_UNITS_GOAL_HOST_GOAL_ARG => i64::from(goal_b1c(a)),
@@ -413,10 +404,7 @@ pub fn base_host_op(
         }
         // the typed file calls on the context's C++ file (`GetIsOpen`, `Write`, `Read` of `i[0]`'s kind)
         EE_UNITS_GOAL_HOST_FILE_OPEN | EE_UNITS_GOAL_HOST_WRITE | EE_UNITS_GOAL_HOST_READ => {
-            let file =
-                // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
-                unsafe { crate::world::view::Record::<EeUnitsGoalContext>::at_offset(inner.context as usize, 0) }.get().file;
-            file_call(&mut ee_base::fs::cppfile::CppFile(file), op, io)
+            file_call(&mut ee_base::fs::cppfile::CppFile(inner.context.file), op, io)
         }
         // the compound operations in their statements (goal_split.rs), the rest one statement of the wrapped table
         _ => {
@@ -508,7 +496,13 @@ impl GoalFile for ee_base::fs::cppfile::CppFile {
     }
 }
 
-fn dispatch_goal(action: i32, goal: u64, targets: (u64, u64), io: &mut EeUnitsGoalIo, context: *mut c_void) -> i64 {
+fn dispatch_goal(
+    action: i32,
+    goal: u64,
+    targets: (u64, u64),
+    io: &mut EeUnitsGoalIo,
+    context: EeUnitsGoalContext,
+) -> i64 {
     let Some(f) = registered() else { return 0 };
     let host = EeUnitsGoalHost { context, op: f };
     crate::units::rust_goal::run_goal((action, goal_kind_at(goal as usize)), goal, targets, io, &host)
@@ -520,18 +514,16 @@ pub(crate) fn invoke(goal: u64, action: i32, targets: (u64, u64)) -> i64 {
     invoke_io(goal, action, targets, &mut local)
 }
 
-/// Runs one body of `goal` with the registered host and a caller-owned `EeUnitsGoalIo` (clearing any raw list
-/// pointer so safe callers cannot supply an invalid pointer).
+/// Runs one body of `goal` with the registered host and a caller-owned `EeUnitsGoalIo`.
 pub(crate) fn invoke_io(goal: u64, action: i32, targets: (u64, u64), io: &mut EeUnitsGoalIo) -> i64 {
-    io.list = std::ptr::null();
-    io.list_len = 0;
-    dispatch_goal(action, goal, targets, io, std::ptr::null_mut())
+    io.list.clear();
+    dispatch_goal(action, goal, targets, io, EeUnitsGoalContext::default())
 }
 
 /// Runs one body of `goal` with the registered host and a slice-backed `EeUnitsGoalIo::list`.
 pub(crate) fn invoke_list(goal: u64, action: i32, targets: (u64, u64), list: &[u64]) -> i64 {
-    let mut io = EeUnitsGoalIo { list: list.as_ptr(), list_len: list.len(), ..Default::default() };
-    dispatch_goal(action, goal, targets, &mut io, std::ptr::null_mut())
+    let mut io = EeUnitsGoalIo { list: list.to_vec(), ..Default::default() };
+    dispatch_goal(action, goal, targets, &mut io, EeUnitsGoalContext::default())
 }
 
 /// Deletes `goal` safely: runs its kind's destroy, then removes it from the `Goals` arena.
@@ -551,7 +543,7 @@ fn dispatch_goal_raw(op: i32, goal: u64, targets: (u64, u64), io: *mut EeUnitsGo
     } else {
         unsafe { crate::world::unit_arrays::mut_at::<EeUnitsGoalIo>(io as usize) }
     };
-    dispatch_goal(op, goal, targets, io, std::ptr::null_mut())
+    dispatch_goal(op, goal, targets, io, EeUnitsGoalContext::default())
 }
 
 /// One body of the goal `goal` with the registered host and no file or text context (0 when no host is
@@ -565,10 +557,7 @@ pub fn call(op: i32, goal: u64, a: u64, b: u64, io: *mut EeUnitsGoalIo) -> i64 {
 
 /// One body (`EE_UNITS_GOAL_*`) of `goal` with the registered host over `context` (a file body's context: the
 /// goal queue's record loads and saves, goals.rs): its result.
-///
-/// # Safety
-/// `goal` is a live goal object; `context` is what the registered host's cases for `op` read.
-pub(crate) fn call_in(op: i32, goal: u64, a: u64, b: u64, context: *mut c_void) -> i64 {
+pub(crate) fn call_in(op: i32, goal: u64, a: u64, b: u64, context: EeUnitsGoalContext) -> i64 {
     let mut io = EeUnitsGoalIo::default();
     dispatch_goal(op, goal, (a, b), &mut io, context)
 }
@@ -622,7 +611,7 @@ pub fn ee_units_goal_dealloc(goal: *mut EeUnitsGoalBase) {
 
 /// Registers the world host the context-free calls use (EEUGRust.cpp's operation callback).
 pub fn ee_units_goal_register_host(op: EeUnitsGoalHostOp) {
-    *REGISTERED.lock().unwrap_or_else(|e| e.into_inner()) = Some(op);
+    let _ = REGISTERED.set(op);
 }
 
 /// One body (`EE_UNITS_GOAL_*`) of `goal` with the registered host (the goal's accessors and virtuals that write no
@@ -685,44 +674,35 @@ mod tests {
         the_base_operations_are_answered_and_the_rest_forwarded();
     }
 
-    fn inner_op(
-        context: crate::units::rust_goal::GoalHostCtx,
-        op: i32,
-        targets: [u64; 2],
-        _io: &mut EeUnitsGoalIo,
-    ) -> i64 {
+    thread_local! {
+        static TEST_INNER_CALLS: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+    }
+
+    fn inner_op(_context: &EeUnitsGoalContext, op: i32, targets: [u64; 2], _io: &mut EeUnitsGoalIo) -> i64 {
         let [a, _b] = targets;
-        // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
-        unsafe {
-            crate::world::view::Record::<std::sync::atomic::AtomicI64>::from_ptr(
-                context.as_ptr::<std::sync::atomic::AtomicI64>(),
-            )
-        }
-        .get()
-        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        TEST_INNER_CALLS.with(|c| c.set(c.get() + 1));
         i64::from(op) * 1000 + a as i64
     }
 
     fn the_base_operations_are_answered_and_the_rest_forwarded() {
         let goal = goal_new(1, true);
-        let calls = std::sync::atomic::AtomicI64::new(0);
-        let inner = EeUnitsGoalHost { context: &calls as *const _ as *mut c_void, op: inner_op };
-        let ctx = crate::units::rust_goal::GoalHostCtx(&inner as *const EeUnitsGoalHost as usize);
+        TEST_INNER_CALLS.with(|c| c.set(0));
+        let inner = EeUnitsGoalHost { context: EeUnitsGoalContext::default(), op: inner_op };
         let mut io = EeUnitsGoalIo::default();
-        assert_eq!(base_host_op(ctx, EE_UNITS_GOAL_HOST_GOAL_ARG, [goal, 0], &mut io), 1);
+        assert_eq!(base_host_op(&inner, EE_UNITS_GOAL_HOST_GOAL_ARG, [goal, 0], &mut io), 1);
         io.i[0] = 0;
-        base_host_op(ctx, EE_UNITS_GOAL_HOST_SET_ACTIVE, [goal, 0], &mut io);
+        base_host_op(&inner, EE_UNITS_GOAL_HOST_SET_ACTIVE, [goal, 0], &mut io);
         assert!(!goal_base(goal).unwrap().is_active);
         io.i[..6].copy_from_slice(&[7, 0, 99, 1, 5, 6]);
-        base_host_op(ctx, EE_UNITS_GOAL_HOST_BASE_FIELDS, [goal, 1], &mut io);
+        base_host_op(&inner, EE_UNITS_GOAL_HOST_BASE_FIELDS, [goal, 1], &mut io);
         let g = goal_base(goal).unwrap();
         assert_eq!((g.action, g.b1c, g.id, g.b1d, g.start_time, g.creation_time), (7, false, 99, true, 5, 6));
         io = EeUnitsGoalIo::default();
-        base_host_op(ctx, EE_UNITS_GOAL_HOST_BASE_FIELDS, [goal, 0], &mut io);
+        base_host_op(&inner, EE_UNITS_GOAL_HOST_BASE_FIELDS, [goal, 0], &mut io);
         assert_eq!(&io.i[..6], &[7, 0, 99, 1, 5, 6]);
-        assert_eq!(base_host_op(ctx, 3, [42, 0], &mut io), 3042);
+        assert_eq!(base_host_op(&inner, 3, [42, 0], &mut io), 3042);
         dealloc(goal);
-        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(TEST_INNER_CALLS.with(std::cell::Cell::get), 1);
     }
 
     /// A file of a byte buffer: each call logged, reads from the front, writes appended.

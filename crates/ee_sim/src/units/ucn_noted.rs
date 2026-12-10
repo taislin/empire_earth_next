@@ -108,15 +108,7 @@ pub fn ee_units_ucn_boarding_location(
 ) -> bool {
     let mut n = note(32);
     n.c(&mut W, class).u(&mut W, unit).u(&mut W, transport).p(*at);
-    let r = uck(
-        k::EE_UNITS_UCK_DO_BOARDING_LOCATION,
-        class,
-        unit,
-        transport,
-        at.as_ptr() as usize as i64,
-        out.as_mut_ptr() as usize as i64,
-        0.0,
-    ) != 0;
+    let r = crate::units::uck_kinds::game::boarding_location_at([class, unit, transport], *at, out);
     n.i(i64::from(r));
     n.p(*out);
     done(n);

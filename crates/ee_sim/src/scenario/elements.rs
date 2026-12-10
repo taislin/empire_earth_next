@@ -6,8 +6,6 @@
 
 #![allow(non_snake_case)]
 
-use std::ffi::c_void;
-
 use crate::ids::{ScenarioCondEntryId, ScenarioEffEntryId};
 use crate::scenario::area_fields::{EeScenarioAreaFields, EeScenarioAreaPoint};
 use crate::scenario::fields::{
@@ -19,31 +17,28 @@ use crate::scenario::lists::{
     EE_SCENARIO_LIST_PENDING, EE_SCENARIO_LIST_TRIGGERS,
 };
 use crate::scenario::manager::EeScenarioUnitClassMedia;
-use crate::units::player_objects::UWideStringHandle;
+use crate::wide_text::WideText;
 use crate::world::unit_arrays::VecMember;
 
 /// `UWideString()`.
-fn wide() -> UWideStringHandle {
-    UWideStringHandle::new()
+fn wide() -> WideText {
+    WideText::new()
 }
 
-/// Safe wrapper for assigning one live `UWideStringHandle` to another.
-pub(crate) fn assign_wide(dst: &mut UWideStringHandle, src: &UWideStringHandle) {
+/// `operator=` of one text to another.
+pub(crate) fn assign_wide(dst: &mut WideText, src: &WideText) {
     dst.assign(src);
 }
 
-/// Safe wrapper for clearing a live `UWideStringHandle`.
+/// `Clear()` of a text.
 #[cfg(not(test))]
-pub(crate) fn clear_wide(dst: &mut UWideStringHandle) {
+pub(crate) fn clear_wide(dst: &mut WideText) {
     dst.clear();
 }
 
-/// Safe wrapper for freeing a Rust-owned `UWideStringHandle` (idempotent: sets handle to null).
-pub(crate) fn free_wide(dst: &mut UWideStringHandle) {
-    let mut obj = dst.as_obj();
-    // SAFETY: `dst` is a live Rust-owned `UWideStringHandle`; `free` nulls the underlying pointer.
-    unsafe { obj.free() };
-    *dst = UWideStringHandle::null();
+/// The destructor's `delete` of a text: unallocated after (idempotent).
+pub(crate) fn free_wide(dst: &mut WideText) {
+    *dst = WideText::null();
 }
 
 /// One trigger condition of the scenario (`EESMCondition`; the original's sizeof 0x88): its numbers, its name, text
@@ -53,11 +48,11 @@ pub(crate) fn free_wide(dst: &mut UWideStringHandle) {
 pub struct EESMCondition {
     pub mFields: EeScenarioConditionFields,
     /// the condition screen's name edit box
-    pub mName: UWideStringHandle,
+    pub mName: WideText,
     /// the condition screen's text edit box
-    pub mText: UWideStringHandle,
+    pub mText: WideText,
     /// EESETSCTChatMessage's chat text
-    pub mChatText: UWideStringHandle,
+    pub mChatText: WideText,
 }
 
 impl EESMCondition {
@@ -100,9 +95,9 @@ fn empty_tiles() -> EeScenarioAreaTiles {
 pub struct EESMArea {
     pub mFields: EeScenarioAreaFields,
     /// the area screen's name
-    pub mName: UWideStringHandle,
+    pub mName: WideText,
     /// the area screen's text
-    pub mText: UWideStringHandle,
+    pub mText: WideText,
     /// the tile cache (`GetTiles`, rebuilt when empty or unread for 3000 ticks)
     pub mTiles: EeScenarioAreaTiles,
 }
@@ -142,21 +137,21 @@ pub struct EESMEffect {
     pub mFields: EeScenarioEffectFields,
     /// the object ids (Load/Save: unsigned long elements)
     pub mObjects: EeScenarioObjectUnits,
-    pub mName: UWideStringHandle,
-    pub mText: UWideStringHandle,
-    pub mS3C: UWideStringHandle,
-    pub mMessage: UWideStringHandle,
-    pub mS64: UWideStringHandle,
-    pub mS78: UWideStringHandle,
-    pub mNewName: UWideStringHandle,
-    pub mFileName: UWideStringHandle,
-    pub mDescription: UWideStringHandle,
+    pub mName: WideText,
+    pub mText: WideText,
+    pub mS3C: WideText,
+    pub mMessage: WideText,
+    pub mS64: WideText,
+    pub mS78: WideText,
+    pub mNewName: WideText,
+    pub mFileName: WideText,
+    pub mDescription: WideText,
 }
 
 impl EESMEffect {
     /// The constructor's (`Reset`): the eight texts set to "", the default numbers, no objects.
     pub fn new() -> Self {
-        let empty = || UWideStringHandle::from_bytes(b"");
+        let empty = || WideText::from_bytes(b"");
         EESMEffect {
             mFields: effect_defaults(),
             mObjects: EeScenarioObjectUnits { items: Vec::new() },
@@ -173,7 +168,7 @@ impl EESMEffect {
     }
     /// The eight texts Reset, Copy, Load and Save touch, in the save's order (name, text, message, s64, s78, new
     /// name, file name, description).
-    pub fn texts(&mut self) -> [&mut UWideStringHandle; 8] {
+    pub fn texts(&mut self) -> [&mut WideText; 8] {
         [
             &mut self.mName,
             &mut self.mText,
@@ -243,8 +238,8 @@ crate::vec_member!(EeScenarioEffectEntries, ScenarioEffEntryId);
 #[derive(Debug)]
 pub struct EESMTrigger {
     pub mFields: EeScenarioTriggerFields,
-    pub mName: UWideStringHandle,
-    pub mText: UWideStringHandle,
+    pub mName: WideText,
+    pub mText: WideText,
     pub mConditions: EeScenarioConditionEntries,
     pub mEffects: EeScenarioEffectEntries,
 }
@@ -280,7 +275,7 @@ const IDS_NONE: u16 = 13001;
 pub struct EESMObject {
     pub mFields: EeScenarioObjectFields,
     /// the object's name (the constructor's: the language's "<NONE>")
-    pub mName: UWideStringHandle,
+    pub mName: WideText,
     /// the unit ids (Load reads them as unsigned long)
     pub mUnits: EeScenarioObjectUnits,
 }
@@ -292,7 +287,7 @@ impl EESMObject {
         let name = ee_base::util::strings::resource_string_for_get(IDS_NONE).unwrap_or_default();
         EESMObject {
             mFields: object_defaults(),
-            mName: UWideStringHandle::from_bytes(&name),
+            mName: WideText::from_bytes(&name),
             mUnits: EeScenarioObjectUnits { items: Vec::new() },
         }
     }
@@ -315,8 +310,8 @@ impl Default for EESMObject {
 #[derive(Debug)]
 pub struct EESMDialogMessage {
     pub mFields: EeScenarioMessageFields,
-    pub mText: UWideStringHandle,
-    pub mSound: UWideStringHandle,
+    pub mText: WideText,
+    pub mSound: WideText,
 }
 
 impl EESMDialogMessage {
@@ -326,12 +321,7 @@ impl EESMDialogMessage {
     }
     /// The copy constructor's (member-wise: the strings copied).
     pub fn clone_of(&self) -> EESMDialogMessage {
-        let copy = |s: &UWideStringHandle| s.clone_handle();
-        EESMDialogMessage { mFields: self.mFields, mText: copy(&self.mText), mSound: copy(&self.mSound) }
-    }
-    /// The strings in the save's order (text, sound).
-    pub fn strings(&mut self) -> Vec<*mut c_void> {
-        [&mut self.mText, &mut self.mSound].map(|s| core::ptr::from_mut(s).cast()).to_vec()
+        EESMDialogMessage { mFields: self.mFields, mText: self.mText.clone(), mSound: self.mSound.clone() }
     }
     /// The destructor's: the strings freed (the record itself is its owner's).
     pub fn destroy(&mut self) {
@@ -346,19 +336,16 @@ impl Default for EESMDialogMessage {
     }
 }
 
-/// `new EESMDialogMessage(*m)` (the UI's posted copy, freed by [`ee_scenario_message_free`]).
-pub fn ee_scenario_message_clone(m: &EESMDialogMessage) -> *mut EESMDialogMessage {
-    Box::into_raw(Box::new(m.clone_of()))
+/// Clones `m` into [`crate::scenario::store`] (the UI's posted copy, freed by [`ee_scenario_message_free`]).
+pub fn ee_scenario_message_clone(m: &EESMDialogMessage) -> u64 {
+    crate::scenario::store::clone_message(m).to_raw()
 }
 
-/// `delete m` of a message [`ee_scenario_message_clone`] made (0: nothing).
+/// Frees a message [`ee_scenario_message_clone`] stored in [`crate::scenario::store`] (0: nothing).
 pub fn ee_scenario_message_free(m: usize) {
-    if m == 0 {
-        return;
+    if let Some(id) = crate::ids::ScenarioMessageId::from_raw(m as u64) {
+        crate::scenario::store::remove_message(id);
     }
-    // SAFETY: `m` was boxed by `ee_scenario_message_clone`, not used again
-    let mut b = unsafe { Box::from_raw(core::ptr::with_exposed_provenance_mut::<EESMDialogMessage>(m)) };
-    b.destroy();
 }
 
 /// The manager's dialog messages (`std::vector<EESMDialogMessage>` until scenario/RTS round 4), by value: a
@@ -418,19 +405,19 @@ crate::vec_member!(EeScenarioMediaList, EeScenarioUnitClassMedia);
 /// string handles.
 #[derive(Debug)]
 pub struct EeScenarioStrings {
-    pub items: Vec<UWideStringHandle>,
+    pub items: Vec<WideText>,
 }
 
-crate::vec_member!(EeScenarioStrings, UWideStringHandle);
+crate::vec_member!(EeScenarioStrings, WideText);
 
 impl EeScenarioStrings {
     /// The strings.
-    pub fn as_slice(&self) -> &[UWideStringHandle] {
+    pub fn as_slice(&self) -> &[WideText] {
         VecMember::as_slice(self)
     }
     /// `push_back(UWideString(text))`.
     pub fn push(&mut self, text: &[u8]) {
-        let s = UWideStringHandle::from_bytes(text);
+        let s = WideText::from_bytes(text);
         VecMember::with(self, |v| v.push(s));
     }
     /// `clear()` (every string freed; the storage kept).
@@ -455,9 +442,9 @@ impl EeScenarioStrings {
 #[derive(Debug)]
 pub struct EeScenarioManagerData {
     /// the editor's trigger text file name (the manager's save, string 0)
-    pub mExportFileName: UWideStringHandle,
+    pub mExportFileName: WideText,
     /// the last chat line (the Chat Contains condition's; the manager's save, string 1)
-    pub mLastChatText: UWideStringHandle,
+    pub mLastChatText: WideText,
     pub mUnitClassMedia: EeScenarioMediaList,
     pub mImportErrors: EeScenarioStrings,
 }
@@ -477,13 +464,13 @@ impl EeScenarioManagerData {
 #[repr(C)]
 #[derive(Debug)]
 pub struct EESMMediaStrings {
-    pub mAftermath: UWideStringHandle,
-    pub mHints: UWideStringHandle,
-    pub mHistory: UWideStringHandle,
-    pub mMovieFile: UWideStringHandle,
-    pub mSoundFile: UWideStringHandle,
-    pub mInstructions: UWideStringHandle,
-    pub mMapFile: UWideStringHandle,
+    pub mAftermath: WideText,
+    pub mHints: WideText,
+    pub mHistory: WideText,
+    pub mMovieFile: WideText,
+    pub mSoundFile: WideText,
+    pub mInstructions: WideText,
+    pub mMapFile: WideText,
 }
 
 impl EESMMediaStrings {
@@ -510,7 +497,7 @@ impl EESMMediaStrings {
         free_wide(&mut self.mMapFile);
     }
     /// All seven strings as an immutable slice in save order.
-    pub fn as_array(&self) -> [&UWideStringHandle; 7] {
+    pub fn as_array(&self) -> [&WideText; 7] {
         [
             &self.mAftermath,
             &self.mHints,
@@ -523,7 +510,7 @@ impl EESMMediaStrings {
     }
     /// String `k` in the save's order (aftermath, hints, history, movie, sound, instructions, map: the original's
     /// `sStrings`; past the end: the map).
-    pub fn string(&mut self, k: usize) -> &mut UWideStringHandle {
+    pub fn string(&mut self, k: usize) -> &mut WideText {
         match k {
             0 => &mut self.mAftermath,
             1 => &mut self.mHints,
@@ -536,7 +523,7 @@ impl EESMMediaStrings {
     }
     /// The trigger text file's section `k` (the original's `GetSection`: 0 the hints, 1 the aftermath, 2 the
     /// history, else the instructions).
-    pub fn section(&mut self, k: usize) -> &mut UWideStringHandle {
+    pub fn section(&mut self, k: usize) -> &mut WideText {
         match k {
             0 => &mut self.mHints,
             1 => &mut self.mAftermath,
@@ -620,7 +607,7 @@ mod tests {
         store::with_effect_mut(e_id, |e| {
             assert_eq!(e.mFields, effect_defaults());
             assert!(e.mName.bytes_vec().is_empty() && e.mObjects.is_empty());
-            let mut boom = UWideStringHandle::from_bytes(b"boom.wav");
+            let mut boom = WideText::from_bytes(b"boom.wav");
             assign_wide(&mut e.mFileName, &boom);
             free_wide(&mut boom);
             e.mFields.mObject = 3;
@@ -658,22 +645,21 @@ mod tests {
         member(g, p.to_raw() as i64, EE_SCENARIO_TRM_SET_OPERATOR, 1, 0, 1, 0);
         store::with_trigger_mut(p, |t| {
             assert_eq!(t.mEffects.len(), 2);
-            let mut start = UWideStringHandle::from_bytes(b"Start");
+            let mut start = WideText::from_bytes(b"Start");
             assign_wide(&mut t.mName, &start);
             free_wide(&mut start);
         })
         .unwrap();
         store::set_element_id(p, 5);
         member(g, q.to_raw() as i64, EE_SCENARIO_TRM_COPY, 0, p.to_raw() as i64, 0, 0);
-        store::with_trigger(q, |c| {
+        let first_effect = store::with_trigger(q, |c| {
             assert_eq!((c.mName.bytes_vec().as_slice(), c.mFields.mID, c.mEffects.len()), (&b"Start"[..], 5, 2));
-            assert_eq!(store::eff_entry(c.mEffects.as_slice()[0]).unwrap().mOperator, 1);
+            c.mEffects.as_slice()[0]
         })
         .unwrap();
-        store::with_trigger(p, |t| {
-            assert_eq!(store::cond_entry(t.mConditions.as_slice()[0]).unwrap(), EeScenarioTConditionWrapper::default());
-        })
-        .unwrap();
+        assert_eq!(store::eff_entry(first_effect).unwrap().mOperator, 1);
+        let first_condition = store::with_trigger(p, |t| t.mConditions.as_slice()[0]).unwrap();
+        assert_eq!(store::cond_entry(first_condition).unwrap(), EeScenarioTConditionWrapper::default());
         let _ = EeScenarioTEffectWrapper::default();
         store::remove_element(p);
         store::remove_element(q);

@@ -127,7 +127,7 @@ pub(crate) fn shot<H: Effect3DHost, R: Raster>(
             let (mut t, s) = (r.transformation, r.shot);
             let mut glow_t = t;
             let model = h.model();
-            let glow = if ball { h.model_at(1) } else { std::ptr::null_mut() };
+            let glow = if ball { h.model_at(1) } else { crate::gfx::raster::EeGfxModel::NULL };
             let scale = g.size;
             x.set_alpha_ref(if g.has_object { g.alpha_ref } else { 0.0 });
             let fog = x.get_fog();
@@ -136,7 +136,8 @@ pub(crate) fn shot<H: Effect3DHost, R: Raster>(
             x.set_shading_source(0);
             x.lighting(EeGfxLighting::White);
             if ball || !g.flag1 {
-                x.model_texture(model, h.texture());
+                let texture = h.texture();
+                x.model_texture(model, texture);
             } else {
                 x.model_color(model, s.color);
             }
@@ -156,7 +157,8 @@ pub(crate) fn shot<H: Effect3DHost, R: Raster>(
                 glow_t.m[2][3] = location.z;
                 x.model_transform(glow, &glow_t);
                 x.model_scale(glow, scale * s.draw_glow_scale);
-                x.model_texture(glow, h.texture());
+                let texture = h.texture();
+                x.model_texture(glow, texture);
                 x.model_prepare(glow);
                 x.model_draw(glow, 1.0)
             } else {
@@ -177,7 +179,8 @@ pub(crate) fn shot<H: Effect3DHost, R: Raster>(
             x.set_blending(BLEND_SRC_ALPHA, BLEND_INV_SRC_ALPHA);
             x.set_shading_source(0);
             x.lighting(EeGfxLighting::Unit);
-            x.model_texture(model, h.texture());
+            let texture = h.texture();
+            x.model_texture(model, texture);
             t.m[0][3] = s.location.x;
             t.m[1][3] = s.location.y;
             t.m[2][3] = s.location.z;

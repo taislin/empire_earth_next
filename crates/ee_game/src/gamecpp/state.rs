@@ -44,7 +44,7 @@ enum Restorable {
     Effects(P),
     Environment(P),
     Calamities(P),
-    Doppelganger(P),
+    Doppelganger(ee_sim::ids::DoppelgangerId),
 }
 
 static LISTS: std::sync::Mutex<Lists> =
@@ -109,8 +109,8 @@ pub fn restorable_push_calamities(helper: P) {
 }
 
 /// `mRestorables.push_back(d)` for a loaded doppelganger (`d` an `EEDoppelganger*`).
-pub fn ee_gamecpp_state_doppelganger_push(doppelganger: *mut c_void) {
-    lists(|l| l.restorables.push(Restorable::Doppelganger(doppelganger as P)));
+pub fn ee_gamecpp_state_doppelganger_push(doppelganger: ee_sim::ids::DoppelgangerId) {
+    lists(|l| l.restorables.push(Restorable::Doppelganger(doppelganger)));
 }
 
 /// `gGameState.GetPlayer(i)` (CreateMiniMap's local player).
@@ -224,7 +224,7 @@ fn set_player_name_from_slot(pl: P, slot: P) {
         0,
     );
     let name_off = gobj::opt_slot_name(0, 0) - gobj::opt_slot(0, 0);
-    names.mName.as_obj().assign(wstr::obj(slot + name_off));
+    names.mName.assign_bytes(&wstr::bytes(slot + name_off));
 }
 
 /// The campaign's archive added to the data path (`theArchive.SetArchive(file)`, `AddArchive`, `EESetDataPaths`).
@@ -336,16 +336,13 @@ pub fn ee_gamecpp_state_repair_restorables(st: *mut c_void) {
                 super::persist_parts::pch_repair(helper);
             }
             Restorable::Doppelganger(r) => {
-                // SAFETY: a loaded doppelganger (its RepairPointers by kind)
-                unsafe {
-                    ee_sim::units::dop_calls::ee_units_dop_call(
-                        ee_sim::units::dop_calls::EE_UNITS_DC_REPAIR_POINTERS,
-                        r as *mut c_void,
-                        std::ptr::null_mut(),
-                        major as i64,
-                        minor as i64,
-                    )
-                };
+                ee_sim::units::dop_calls::ee_units_dop_call(
+                    ee_sim::units::dop_calls::EE_UNITS_DC_REPAIR_POINTERS,
+                    r.to_raw(),
+                    std::ptr::null_mut(),
+                    major as i64,
+                    minor as i64,
+                );
             }
         }
         i += 1;
@@ -679,7 +676,15 @@ fn create_new(st: P, opt: P, l: &Locals) {
         let mut place = [0.0f32; 3];
         let (seed, map) = (tail(st).mRandomSeed, tail(st).mMap as P);
         let gen = super::wstr::obj(opt + super::global_objects::OPT_MAP_TYPE).string();
-        super::rmap_host::create_random_map(opt, &rmap_players, local_index as u32, gen, seed as u32, map, &mut place);
+        super::rmap_host::create_random_map(
+            opts(opt).mEpochStart,
+            &rmap_players,
+            local_index as u32,
+            gen,
+            seed as u32,
+            map,
+            &mut place,
+        );
         *center(st) = Ge3DPoint { x: place[0], y: place[1], z: place[2] };
     }
     if opts(opt).mLoadType == 3 {

@@ -55,3 +55,24 @@ fn a_changed_fill_fails() {
     let g = format!("{}{}{}", &GOLDEN[..at], w.join(" "), &GOLDEN[end..]);
     replay(&g);
 }
+
+#[test]
+fn the_bar_colour_is_the_last_set() {
+    unsafe fn host(
+        _: *mut c_void,
+        _: crate::obj::EeUiOp,
+        _: isize,
+        _: isize,
+        _: isize,
+        _: isize,
+        _: *mut f32,
+    ) -> isize {
+        0
+    }
+    let mut cpp = 0u64;
+    let bar = ee_ui_status_bar_new((&raw mut cpp).cast(), Some(host), 2);
+    assert_eq!(bar.bar_color(), [0.0; 3]);
+    bar.call_f(EeUiStatusBarCall::SetStatusBarColor, 0, 0, &[0.0, 0.0, 1.0, 0.0]);
+    assert_eq!(bar.bar_color(), [0.0, 0.0, 1.0]);
+    ee_ui_status_bar_free(&bar);
+}

@@ -9,33 +9,14 @@ use std::ffi::c_void;
 
 static REGISTRY: Registry<c_void> = Registry::new();
 
-/// The live units whose id a later unit's registration took over, oldest first (id, unit). The registry names the
-/// newest unit of an id; the older one stays here until it is unregistered. It happens when a saved game or the
-/// scenario editor's ScenDefault is loaded while a world is up: `ReloadSavedGame` loads the save, then clears the old
-/// world, and the loaded units take the ids the old world's units still hold.
-static SHADOWED: std::sync::Mutex<Vec<(u32, usize)>> = std::sync::Mutex::new(Vec::new());
 /// The world is being cleared (`EEWorld::Clear`): an id resolves to its oldest live unit.
 static WORLD_CLEARING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Units invalidated (out of the registry and every list) whose references still keep them alive, oldest first:
-/// `(id, unit)`. The original's holders kept pointers, so an id resolved while a reference was held still named the
-/// unit; a holder that resolves the id it kept a reference on ([`ee_units_resolve_referenced`]) must keep finding it
-/// until the last dereference frees it. [`ee_units_unregister`] adds the unit on the invalidation's `FreeNode` and
-/// drops it on the freeing one.
-static DYING: std::sync::Mutex<Vec<(u32, usize)>> = std::sync::Mutex::new(Vec::new());
-
-fn dying() -> std::sync::MutexGuard<'static, Vec<(u32, usize)>> {
-    DYING.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn shadowed() -> std::sync::MutexGuard<'static, Vec<(u32, usize)>> {
-    SHADOWED.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 /// Makes `id` resolve to `unit` (`RTSPlayer::InsertUnit`); a live unit it replaces is kept as shadowed.
 pub fn ee_units_register(id: u32, unit: *mut c_void) {
     let old = REGISTRY.resolve(id);
     if !old.is_null() && old != unit {
-        shadowed().push((id, old as usize));
+        crate::world::game_hooks::with_world_mut(|w| w.unit_shadowed.push((id, old as usize)));
     }
     REGISTRY.register(id, unit);
 }
@@ -43,23 +24,21 @@ pub fn ee_units_register(id: u32, unit: *mut c_void) {
 /// Clears `id`'s entry if it still names `unit` (`RTSUnit::FreeNode`); returns whether it did. A shadowed `unit`
 /// of `id` is dropped either way.
 ///
-/// The invalidation's `FreeNode` (the entry still names `unit`) keeps the unit in [`DYING`]: a holder that resolves
-/// its id while a reference keeps it alive still finds it. The last dereference's `FreeNode` (the entry is gone)
-/// drops it, the object freed.
+/// The invalidation's `FreeNode` (the entry still names `unit`) keeps the unit in `World::unit_dying`: a holder that
+/// resolves its id while a reference keeps it alive still finds it. The last dereference's `FreeNode` (the entry is
+/// gone) drops it, the object freed.
 pub fn ee_units_unregister(id: u32, unit: *mut c_void) -> bool {
-    {
-        let mut s = shadowed();
-        if !s.is_empty() {
-            s.retain(|&(i, u)| !(i == id && u == unit as usize));
-        }
-    }
     let removed = REGISTRY.unregister(id, unit);
-    let mut d = dying();
-    if removed {
-        d.push((id, unit as usize));
-    } else {
-        d.retain(|&(_, u)| u != unit as usize);
-    }
+    crate::world::game_hooks::with_world_mut(|w| {
+        if !w.unit_shadowed.is_empty() {
+            w.unit_shadowed.retain(|&(i, u)| !(i == id && u == unit as usize));
+        }
+        if removed {
+            w.unit_dying.push((id, unit as usize));
+        } else {
+            w.unit_dying.retain(|&(_, u)| u != unit as usize);
+        }
+    });
     removed
 }
 
@@ -75,8 +54,9 @@ pub fn ee_units_world_clearing(on: bool) {
 /// unit of the id ([`ee_units_world_clearing`]).
 pub fn ee_units_resolve(id: u32) -> *mut c_void {
     if WORLD_CLEARING.load(std::sync::atomic::Ordering::Relaxed) {
-        let s = shadowed();
-        if let Some(&(_, u)) = s.iter().find(|&&(i, _)| i == id) {
+        if let Some(u) =
+            crate::world::game_hooks::with_world(|w| w.unit_shadowed.iter().find(|&&(i, _)| i == id).map(|&(_, u)| u))
+        {
             return u as *mut c_void;
         }
     }
@@ -84,15 +64,17 @@ pub fn ee_units_resolve(id: u32) -> *mut c_void {
 }
 
 /// The unit a holder that kept a reference on it resolves by id: the registered unit, else one invalidated but not
-/// yet freed ([`DYING`]). The original's holders kept pointers, so a unit it invalidated (out of every list) was
-/// still reached while a reference kept it alive; resolving a dead unit's id to null made their Rust twins read
+/// yet freed (`World::unit_dying`). The original's holders kept pointers, so a unit it invalidated (out of every list)
+/// was still reached while a reference kept it alive; resolving a dead unit's id to null made their Rust twins read
 /// through null (path_done's `mBoundedPathTiles.clear()`, the active lists' reference count). Null when no unit of
 /// the id is alive at all.
 pub fn ee_units_resolve_referenced(id: u32) -> *mut c_void {
     // while the world is cleared after a reload has registered its own units, an id held by the old world's lists
     // is the old world's (shadowed) unit, as `ee_units_resolve` answers: the new one under the id is not theirs
     if WORLD_CLEARING.load(std::sync::atomic::Ordering::Relaxed) {
-        if let Some(&(_, u)) = shadowed().iter().find(|&&(i, _)| i == id) {
+        if let Some(u) =
+            crate::world::game_hooks::with_world(|w| w.unit_shadowed.iter().find(|&&(i, _)| i == id).map(|&(_, u)| u))
+        {
             return core::ptr::with_exposed_provenance_mut(u);
         }
     }
@@ -101,7 +83,9 @@ pub fn ee_units_resolve_referenced(id: u32) -> *mut c_void {
         return live;
     }
     // the newest dying unit of the id (an older one is a freed id's, if it was reused)
-    dying().iter().rev().find(|&&(i, _)| i == id).map_or(core::ptr::null_mut(), |&(_, u)| u as *mut c_void)
+    crate::world::game_hooks::with_world(|w| {
+        w.unit_dying.iter().rev().find(|&&(i, _)| i == id).map_or(core::ptr::null_mut(), |&(_, u)| u as *mut c_void)
+    })
 }
 
 /// A unit enters a player's list: its record (replacing any under its id).
@@ -134,16 +118,16 @@ pub fn ee_units_store_clear_player(player: u64) -> u32 {
 
 /// A holder's write (`EE_UNIT_FIELD_*`); ignored unless the record under `id` is `object`'s.
 pub fn ee_units_store_set(id: u32, object: u64, field: u32, value: i64) -> bool {
-    with_store(|s| s.set(id, object, field, value))
+    crate::world::game_hooks::with_world_mut(|w| w.unit_store.set(id, object, field, value))
 }
 
 /// The location's write (`EEUnitStoreModel`'s setters): x, y and z as float bits, in one call; ignored unless the
 /// record under `id` is `object`'s.
 pub fn ee_units_store_set_location(id: u32, object: u64, x: u32, y: u32, z: u32) -> bool {
-    with_store(|s| {
-        s.set(id, object, crate::units::store::EE_UNIT_FIELD_LOCATION_X, i64::from(x))
-            && s.set(id, object, crate::units::store::EE_UNIT_FIELD_LOCATION_Y, i64::from(y))
-            && s.set(id, object, crate::units::store::EE_UNIT_FIELD_LOCATION_Z, i64::from(z))
+    crate::world::game_hooks::with_world_mut(|w| {
+        w.unit_store.set(id, object, crate::units::store::EE_UNIT_FIELD_LOCATION_X, i64::from(x))
+            && w.unit_store.set(id, object, crate::units::store::EE_UNIT_FIELD_LOCATION_Y, i64::from(y))
+            && w.unit_store.set(id, object, crate::units::store::EE_UNIT_FIELD_LOCATION_Z, i64::from(z))
     })
 }
 

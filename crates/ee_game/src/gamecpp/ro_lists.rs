@@ -173,7 +173,7 @@ pub fn set_label(unit: usize, name: &[u8]) {
 
 /// Snapshot of the frame's 3D terrain polylines (`points`, `texture`, `width`) for the wgpu terrain pass.
 #[cfg(not(test))]
-pub(crate) fn lines_snapshot() -> Vec<(Vec<[f32; 4]>, usize, f32)> {
+pub(crate) fn lines_snapshot() -> Vec<(Vec<[f32; 4]>, ee_render::gfx::raster::EeGfxTexture, f32)> {
     with_pools(|p| p.lines.iter().map(|l| (l.points.clone(), l.texture, l.width)).collect())
 }
 

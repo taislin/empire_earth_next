@@ -60,7 +60,7 @@ impl EeHerdPoint {
 
 /// The herd's lists (Rust's): the units (`mUnits`, unit handles in the original's order), the looks by unit id
 /// (`mMedia`, `EEMedia*`), a loaded game's area tiles (from Load to RepairPointers; the original's side table).
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone, PartialEq)]
 pub struct EeHerdLists {
     pub units: Vec<u32>,
     media: BTreeMap<u32, u64>,
@@ -68,7 +68,7 @@ pub struct EeHerdLists {
 }
 
 /// `EEHerd`'s members (+0x68 .. +0xf9 in the original; the media map is in [`EeHerdLists`]).
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EeHerdFields {
     /// +0x84 the territory
     pub mBounds2: EeHerdRect,
@@ -117,6 +117,80 @@ pub struct EeHerdFields {
     pub mLists: EeHerdLists,
 }
 
+impl EeHerdFields {
+    /// Writes the members a body changed on its copy (`after`, copied as `before`) over the World's record: a member
+    /// written by nested code meanwhile, which the body left alone, is kept (cp/herd_game.rs `with_herd`).
+    pub(crate) fn merge_changed(&mut self, before: &Self, after: Self) {
+        let EeHerdFields {
+            mBounds2,
+            mP94,
+            mCenter,
+            mAnimal,
+            mPathRequest,
+            mPlayer,
+            mLeader,
+            mTarget,
+            mFB8,
+            mAnimalID,
+            mGrazeAreaID,
+            mState,
+            mLC8,
+            mBirthTimer,
+            mFollowTime,
+            mNextUpdateTime,
+            mLD8,
+            mChaseTime,
+            mHuntTime,
+            mLE4,
+            mRadiusSquared,
+            mNumYoung,
+            mMaxUnits,
+            mContinent,
+            mID,
+            mBreeds,
+            mIsActive,
+            mLists,
+        } = after;
+        macro_rules! changed {
+            ($($m:ident),*) => {$(
+                if $m != before.$m {
+                    self.$m = $m;
+                }
+            )*};
+        }
+        changed!(
+            mBounds2,
+            mP94,
+            mCenter,
+            mAnimal,
+            mPathRequest,
+            mPlayer,
+            mLeader,
+            mTarget,
+            mFB8,
+            mAnimalID,
+            mGrazeAreaID,
+            mState,
+            mLC8,
+            mBirthTimer,
+            mFollowTime,
+            mNextUpdateTime,
+            mLD8,
+            mChaseTime,
+            mHuntTime,
+            mLE4,
+            mRadiusSquared,
+            mNumYoung,
+            mMaxUnits,
+            mContinent,
+            mID,
+            mBreeds,
+            mIsActive,
+            mLists
+        );
+    }
+}
+
 impl Default for EeHerdFields {
     fn default() -> Self {
         Self {
@@ -160,9 +234,6 @@ pub struct EeCpHerdObj {
     pub area: crate::astar::objects::EeAStarAreaObj,
     pub herd: EeHerdFields,
 }
-
-/// Where a herd's record is in its object (the layout's `herd_fields`; `herd_area` is 0).
-pub const HERD_FIELDS: usize = std::mem::offset_of!(EeCpHerdObj, herd);
 
 /// A unit as the herd reads it (`EEComplexUnit` and its class; one host call).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

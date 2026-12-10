@@ -36,18 +36,19 @@ fn cp_op(me: *mut c_void, op: i32, a: u64, v: &[i64]) -> i64 {
 }
 
 /// The operation `op` when its body is Rust's (None: ee_game ai_host.rs's).
-///
-/// # Safety
-/// The operation's objects are live; `out` is its record (or null).
-pub unsafe fn op(op: i32, me: *mut c_void, a: i64, b: i64, c: i64, out: *mut c_void) -> Option<i64> {
-    use crate::world::player_fields::objects_of;
+pub fn op(op: i32, me: *mut c_void, a: i64, b: i64, c: i64) -> Option<i64> {
     Some(match op {
         EE_AI_UNITS_HOST_STATE => {
-            let o = crate::cp::objects::objects_of(me as u64);
-            if (*o).mUnitsState.is_null() {
-                (*o).mUnitsState = crate::cp::objects::CpUnitsStateHandle::from_ptr(ee_ai_units_state_new());
-            }
-            (*o).mUnitsState.raw() as i64
+            // the state's id crosses the host's integer answer (`units_bind::state_of` decodes it)
+            let state = match crate::cp::objects::with_objects(me as u64, |o| o.mUnitsState) {
+                Some(id) => id,
+                None => {
+                    let id = ee_ai_units_state_new();
+                    crate::cp::objects::with_objects(me as u64, |o| o.mUnitsState = Some(id));
+                    id
+                }
+            };
+            state.to_raw() as i64
         }
         // the computer player's DetachUnitFromAI (EEComputerPlayer's)
         EE_AI_UNITS_HOST_DETACH => {
@@ -55,7 +56,13 @@ pub unsafe fn op(op: i32, me: *mut c_void, a: i64, b: i64, c: i64, out: *mut c_v
             0
         }
         // IsHuman: an EEHumanPlayer's mHumanPlayer is itself
-        EE_AI_UNITS_HOST_IS_HUMAN => i64::from(!(*objects_of(a as u64)).mHumanPlayer.is_null()),
+        EE_AI_UNITS_HOST_IS_HUMAN => crate::ai::ai_world(|w| {
+            i64::from(
+                w.player_id_of_addr(a as usize)
+                    .and_then(|id| w.player(id))
+                    .is_some_and(|p| !p.objects.mHumanPlayer.is_null()),
+            )
+        }),
         EE_AI_UNITS_HOST_GATHER_GOAL | EE_AI_UNITS_HOST_MOVES | EE_AI_UNITS_HOST_GATE_WALL => {
             let (uid, goal) = crate::ai::ai_world(|w| {
                 let uid = crate::ai::unit_id_in(w, a as u64);
@@ -100,7 +107,11 @@ pub unsafe fn op(op: i32, me: *mut c_void, a: i64, b: i64, c: i64, out: *mut c_v
         ),
         // the player's mActiveGroup's Clear(), Add(a)
         EE_AI_UNITS_HOST_GROUP_CLEAR | EE_AI_UNITS_HOST_SELECT_ADD => {
-            let group = (*objects_of(me as u64)).mActiveGroup.cast::<crate::units::group_obj::EeUnitsGroup>();
+            let group = crate::ai::ai_world(|w| {
+                w.player_id_of_addr(me as usize).and_then(|id| w.player(id)).map_or(std::ptr::null_mut(), |p| {
+                    p.objects.mActiveGroup.cast::<crate::units::group_obj::EeUnitsGroup>()
+                })
+            });
             let (what, unit) = if op == EE_AI_UNITS_HOST_GROUP_CLEAR {
                 (2, std::ptr::null_mut())
             } else {
@@ -131,17 +142,7 @@ pub unsafe fn op(op: i32, me: *mut c_void, a: i64, b: i64, c: i64, out: *mut c_v
             } else {
                 crate::units::cls_dispatch::EE_UNITS_BODY_FLIES_OVER
             };
-            i64::from(
-                crate::units::uck_dispatch::game::ee_units_uck_dispatch(
-                    row,
-                    std::ptr::with_exposed_provenance_mut(a as usize),
-                    std::ptr::null_mut(),
-                    0,
-                    0,
-                    0,
-                    std::ptr::null_mut(),
-                ) != 0,
-            )
+            i64::from(crate::units::uck_dispatch::game::run_dispatch(row, (a as u64, 0), (0, 0, 0), None) != 0)
         }
         EE_AI_UNITS_HOST_BEHAVIOR_OK => {
             i64::from(a >= 0 && (a as u32 as usize) < behaviors() && !behavior_at(a as u32 as usize).is_null())
@@ -167,10 +168,17 @@ pub unsafe fn op(op: i32, me: *mut c_void, a: i64, b: i64, c: i64, out: *mut c_v
             0,
             0.0,
         ) as u32 as i64,
-        EE_AI_UNITS_HOST_WONDER_COUNT => crate::units::player_lists::ee_units_lists_len(
-            &*(*objects_of(a as u64)).mLists.as_ptr(),
-            crate::units::player_lists::EE_UNITS_LISTS_WONDERS,
-        ) as u32 as i64,
+        EE_AI_UNITS_HOST_WONDER_COUNT => crate::ai::ai_world(|w| {
+            w.player_id_of_addr(a as usize).and_then(|id| w.player(id)).and_then(|p| p.lists.as_deref()).map_or(
+                0,
+                |l| {
+                    crate::units::player_lists::ee_units_lists_len(
+                        l,
+                        crate::units::player_lists::EE_UNITS_LISTS_WONDERS,
+                    ) as u32 as i64
+                },
+            )
+        }),
         // ScaleCost: the computer player's (EEComputerPlayer::ScaleCost)
         EE_AI_UNITS_HOST_SCALE_COST => crate::ai::ai_world(|w| {
             w.player_id_of_addr(me as usize)
@@ -185,11 +193,6 @@ pub unsafe fn op(op: i32, me: *mut c_void, a: i64, b: i64, c: i64, out: *mut c_v
         EE_AI_UNITS_HOST_CLASS_IMPROVEMENTS => {
             let t = WorldRead::begin();
             ClassView::by_index(&t, a as i32 as usize).map_or(0, |k| k.links().mImprovements.raw() as i64)
-        }
-        EE_AI_UNITS_HOST_IMPROVE_FACTOR => {
-            let table = std::ptr::with_exposed_provenance::<ee_data::tables::EeDataUpgradeFields>(a as usize);
-            *out.cast::<f32>() = (*table).mFactors[b as i32 as usize].mScale;
-            0
         }
         // GetImprovementLevel(a, b) (the player's econ over its refs)
         EE_AI_UNITS_HOST_IMPROVE_LEVEL => {
@@ -207,11 +210,6 @@ pub unsafe fn op(op: i32, me: *mut c_void, a: i64, b: i64, c: i64, out: *mut c_v
                 std::ptr::null_mut(),
             ) as i32 as i64
         }
-        EE_AI_UNITS_HOST_COST_SCALE => {
-            let t = WorldRead::begin();
-            *out.cast::<f32>() = StatsView::of(&t, a as u64).map_or(0.0, |s| s.upgrade().fields.mCostScale);
-            0
-        }
         EE_AI_UNITS_HOST_IS_GATE_CLASS => {
             use crate::units::kinds::{EE_CLASS_KIND_GATE, EE_UNIT_CLASS_KINDS};
             let t = WorldRead::begin();
@@ -228,16 +226,6 @@ pub unsafe fn op(op: i32, me: *mut c_void, a: i64, b: i64, c: i64, out: *mut c_v
                 0,
             ) != 0,
         ),
-        EE_AI_UNITS_HOST_GOAL_LOCATION => {
-            crate::units::goal_calls::ee_units_goal_point(
-                crate::units::rust_goal::EE_UNITS_GOAL_LOCATION,
-                std::ptr::with_exposed_provenance(a as usize),
-                0,
-                &mut *out.cast::<[f32; 3]>(),
-                true,
-            );
-            0
-        }
         // gWorld.mMap != NULL && its terrain mesh's GetIsSpaceMap() (the computer player's host)
         EE_AI_UNITS_HOST_T_SPACE => {
             let has_map = {
@@ -262,40 +250,19 @@ pub unsafe fn op(op: i32, me: *mut c_void, a: i64, b: i64, c: i64, out: *mut c_v
             bonus.wrapping_add(share).wrapping_add(world as i32) as i64
         }
         EE_AI_UNITS_HOST_T_BEHAVIORS => 0,
-        // EEAreTilesLevel over the record's tiles
-        EE_AI_UNITS_HOST_TILES_LEVEL => {
-            let r = &*out.cast::<EeAiUnitsTiles>();
-            let tiles: Vec<[i32; 2]> = r.xy.iter().map(|&(x, y)| [x, y]).collect();
-            i64::from(crate::units::ucn_noted::tiles_level(&tiles))
-        }
-        EE_AI_UNITS_HOST_EVENT_EFFECTS => {
-            let e = crate::scenario::event::ee_scenario_ev_event(a as i32);
-            if e.is_null() {
-                -1
-            } else {
-                (*e).mNumEffects as i64
-            }
-        }
+        EE_AI_UNITS_HOST_EVENT_EFFECTS => crate::scenario::event::event_effect_count(a as i32).map_or(-1, |n| n as i64),
         EE_AI_UNITS_HOST_EVENT_EFFECT => {
-            let e = crate::scenario::event::ee_scenario_ev_event(a as i32);
-            let i = b as u32;
-            if i < (*e).mNumEffects {
-                *(*e).mEffects.add(i as usize) as i32 as i64
-            } else {
-                100000
-            }
+            crate::scenario::event::event_effect_index(a as i32, b as u32 as usize).map_or(100000, i64::from)
         }
         // an event effect's kind, unit class and attribute
-        EE_AI_UNITS_HOST_EFFECT_FIELDS => {
-            let e = crate::scenario::event::ee_scenario_ev_effect_at(a as u32);
-            if e.is_null() {
-                -1
-            } else {
-                (((((*e).mKind & 0xffff) as u64) << 48)
-                    | (((*e).mUnitClass as u32 as u64) << 16)
-                    | (((*e).mAttribute & 0xffff) as u64)) as i64
+        EE_AI_UNITS_HOST_EFFECT_FIELDS => match crate::scenario::event::effect_by_index(a as u32) {
+            None => -1,
+            Some(e) => {
+                ((((e.mKind & 0xffff) as u64) << 48)
+                    | ((e.mUnitClass as u32 as u64) << 16)
+                    | ((e.mAttribute & 0xffff) as u64)) as i64
             }
-        }
+        },
         _ => return None,
     })
 }

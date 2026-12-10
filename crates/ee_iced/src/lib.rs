@@ -39,7 +39,7 @@ pub use hud_widgets::{
     MinimapButton, MinimapEvent, PortraitProgressOverlay, SpriteButton, TiledSprite, UnitIconClick, UnitIconSlot,
 };
 pub use overlay::{Backdrop, Layer, Overlay, Target};
-pub use placed_text::{LineMetrics, PlacedGlyph, PlacedText};
+pub use placed_text::{LineMetrics, MonoBitmap, PlacedGlyph, PlacedText};
 pub use probe::{ProbeWrap, Probed};
 pub use skin::{ButtonSkin, Rgba, SkinnedButton};
 pub use wgpu;

@@ -15,7 +15,6 @@ use ee_sim::scenario::lists::{
 };
 
 use ee_render::gx::cformat::format_g;
-use ee_sim::scenario::entry::{element_record, EE_SCENARIO_EN_AREA_FIELDS};
 use ee_sim::scenario::fields::{
     EeScenarioConditionFields, EeScenarioEffectFields, EeScenarioTConditionWrapper, EeScenarioTEffectWrapper,
 };
@@ -188,12 +187,6 @@ pub fn sm_list(list: u32) -> Vec<usize> {
         .collect()
 }
 
-/// The scenario element `element`'s record (its base class; `op` an `EE_SCENARIO_EN_*_FIELDS`).
-fn with_record<T, R>(op: u32, element: usize, f: impl FnOnce(&mut T) -> R) -> R {
-    // SAFETY: the element's numbers (its base class) under the world's write lock (a step)
-    f(gc::records::at_head_mut::<T>(element_record(op, element as u64) as usize, 0))
-}
-
 fn with_effect_fields<R>(e: usize, f: impl FnOnce(&mut EeScenarioEffectFields) -> R) -> R {
     let id = ee_sim::ids::ScenarioElementId::from_raw(e as u64).expect("live effect id");
     ee_sim::scenario::store::with_effect_mut(id, |ef| f(&mut ef.mFields)).expect("live effect")
@@ -309,10 +302,9 @@ pub fn scenario_list_state(out: &mut Vec<String>) {
         });
     }
     for (i, &a) in sm_list(L_AREAS).iter().enumerate() {
-        let id =
-            with_record::<ee_sim::scenario::area_fields::EeScenarioAreaFields, _>(EE_SCENARIO_EN_AREA_FIELDS, a, |f| {
-                f.mID
-            });
+        let id = ee_sim::ids::ScenarioElementId::from_raw(a as u64)
+            .and_then(|aid| ee_sim::scenario::store::with_area(aid, |ar| ar.mFields.mID))
+            .expect("live area");
         out.push(format!("  area {i} {} id {}", ht(O::AreaName, a, 0), num(id)));
     }
     let mut s = "  timed".to_string();

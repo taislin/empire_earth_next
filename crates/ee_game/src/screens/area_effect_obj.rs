@@ -131,6 +131,21 @@ pub(crate) fn level<C: Cpp + ?Sized>(c: &mut C, effect: usize) -> i32 {
     ae::level(&mut Host { c, effect, target: 0 }, &e, &t)
 }
 
+/// The effect's kind (`mKind`).
+pub(crate) fn kind<C: Cpp + ?Sized>(c: &mut C, effect: usize) -> i32 {
+    fields(c, effect).mKind
+}
+
+/// The effect's template's `mMaxLevel` (0 if no template).
+pub(crate) fn max_level<C: Cpp + ?Sized>(c: &mut C, effect: usize) -> i32 {
+    let t = c.ae_template(effect);
+    if t == 0 {
+        0
+    } else {
+        tfields(c, t).mMaxLevel
+    }
+}
+
 /// `GetRadius`.
 pub(crate) fn radius<C: Cpp + ?Sized>(c: &mut C, effect: usize) -> f32 {
     let t = template_of(c, effect);

@@ -67,8 +67,7 @@ pub const EE_SCENARIO_LIST_OP_SET_NAME: u32 = 10;
 pub const EE_SCENARIO_LIST_OP_ID: u32 = 11;
 /// The element's id set to `index`.
 pub const EE_SCENARIO_LIST_OP_SET_ID: u32 = 12;
-/// The element's numbers (the condition's, effect's, object's or trigger's fields record; NULL for an area).
-pub const EE_SCENARIO_LIST_OP_FIELDS: u32 = 13;
+// (13, the element's fields record, went: the elements are the scenario store's, read by id)
 // (14 and 15, an effect's object count and ids, went: the effect is a Rust record, elements.rs)
 // (16 and 17, a trigger's entry count and entry, went: the trigger is a Rust record, elements.rs)
 /// `gResource->GetString(index, the host's text)` (`index` a string id: [`EE_SCENARIO_STRING_IDS`]).
@@ -777,10 +776,6 @@ impl HostLists<'_, '_> {
         let cstr = CStr::from_bytes_until_nul(&z).ok();
         (self.0.op)(self.0.manager, &self.0.names, op, list, 0, element as usize, cstr);
     }
-    fn c_text(p: *mut c_void) -> Vec<u8> {
-        // SAFETY: a live C string (host contract, unverified: census-laundering.md)
-        unsafe { crate::world::unit_arrays::cstr_bytes_at(p as usize) }
-    }
     fn elem_id(p: Element) -> crate::ids::ScenarioElementId {
         crate::ids::ScenarioElementId::from_raw(p as usize as u64).expect("live scenario element id")
     }
@@ -862,9 +857,14 @@ impl Lists for HostLists<'_, '_> {
         }
     }
     fn resource(&mut self, which: usize) -> Vec<u8> {
-        self.call(EE_SCENARIO_LIST_OP_RESOURCE, 0, EE_SCENARIO_STRING_IDS[which], std::ptr::null_mut());
-        let p = self.call(EE_SCENARIO_LIST_OP_TEXT, 0, 0, std::ptr::null_mut());
-        Self::c_text(p)
+        let id = EE_SCENARIO_STRING_IDS[which] as u16;
+        match ee_base::util::strings::resource_string_for_get(id) {
+            Some(text) => text.strip_suffix(b"\0").unwrap_or(&text).to_vec(),
+            None => {
+                ee_base::error::ee_error_record_native(1814);
+                Vec::new()
+            }
+        }
     }
     fn set_anchor(&mut self, area: Element, x: i32, y: i32) {
         self.call(EE_SCENARIO_LIST_OP_ANCHOR, x as u32, y as isize as usize, area);

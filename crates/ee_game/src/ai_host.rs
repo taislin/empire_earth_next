@@ -85,11 +85,18 @@ fn physics() -> usize {
     crate::gamecpp::globals::get!(gPhysics) as usize
 }
 
+/// Typed lookup into the AI catalog: `None` -> classic AI id, `Some(id)` -> script path for `id`.
+pub fn next_catalog(id: Option<&[u8]>) -> Option<Vec<u8>> {
+    match id {
+        None => classic_entry().map(|e| e.id.clone()),
+        Some(id) => entry_by_id(id).map(|e| e.script.clone()),
+    }
+}
+
 /// The host of the next engine: one operation of next_game.rs's `EE_AI_NEXT_HOST_*` (0 for an unknown one).
-pub fn ee_ai_next_host(op: i32, me: u64, args: [i64; 3], out: u64) -> i64 {
+pub fn ee_ai_next_host(op: i32, me: u64, args: [i64; 3], _out: u64) -> i64 {
     let [a, b, c] = args;
     let me = core::ptr::with_exposed_provenance_mut::<c_void>(me as usize);
-    let out = core::ptr::with_exposed_provenance_mut::<c_void>(out as usize);
     // SAFETY (every arm): the engine hands live objects of the operation, on the simulation thread
     unsafe {
         match op {
@@ -127,17 +134,6 @@ pub fn ee_ai_next_host(op: i32, me: u64, args: [i64; 3], out: u64) -> i64 {
                 0
             }
             EE_AI_NEXT_HOST_GAME_SEED => crate::gamecpp::records::user_interface().mRandomSeed as i64,
-            EE_AI_NEXT_HOST_CLASSIC_AI => {
-                let Some(e) = classic_entry() else { return 0 };
-                ee_ai_next_append(out, e.id.as_ptr(), e.id.len());
-                1
-            }
-            EE_AI_NEXT_HOST_AI_SCRIPT => {
-                let id = CStr::from_ptr(core::ptr::with_exposed_provenance::<c_char>(a as usize)).to_bytes();
-                let Some(e) = entry_by_id(id) else { return 0 };
-                ee_ai_next_append(out, e.script.as_ptr(), e.script.len());
-                1
-            }
             EE_AI_NEXT_HOST_PENDING_EPOCH => ee_sim::cp::player_game::ee_cp_pl_pending_epoch(me as u64) as i64,
             EE_AI_NEXT_HOST_RC_COUNT => (*crate::gamecpp::records::cp_fields(me as usize)).lists().centers.len() as i64,
             EE_AI_NEXT_HOST_RESOURCE_USERS => crate::gamecpp::world::ee_gamecpp_world_resource_users(
@@ -251,11 +247,11 @@ pub fn ee_ai_units_host_cpp(op: i32, me: u64, args: [i64; 3], out: u64) -> i64 {
     let [a, b, c] = args;
     let me = core::ptr::with_exposed_provenance_mut::<c_void>(me as usize);
     let out = core::ptr::with_exposed_provenance_mut::<c_void>(out as usize);
+    if let Some(r) = ee_sim::ai::units_bind::native::op(op, me, a, b, c) {
+        return r;
+    }
     // SAFETY (every arm): the bindings hand live objects of the operation, on the simulation thread
     unsafe {
-        if let Some(r) = ee_sim::ai::units_bind::native::op(op, me, a, b, c, out) {
-            return r;
-        }
         let world = crate::gamecpp::records::g_world() as *mut c_void;
         match op {
             EE_AI_UNITS_HOST_UNIT => {

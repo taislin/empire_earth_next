@@ -19,7 +19,6 @@ use crate::rts::mouse::EeRtsMouseFields;
 #[cfg(not(test))]
 mod sys {
 
-    pub(crate) use ee_sim::units::cu_body::game::ee_units_cu_body;
     pub(crate) use ee_sim::units::eu_body::game::ee_units_eu_body;
     pub(crate) use ee_sim::units::ffi::ee_units_store_set_location;
     pub(crate) use ee_sim::units::ghost_make::game::ee_units_ghost_create;
@@ -386,7 +385,8 @@ pub unsafe fn seax(op: u32, p: *mut c_void, q: *mut c_void, t: *mut f32, i: *mut
             {
                 let pl = rec::g_player(iv(0) as usize);
                 let tech = (*ee_sim::units::player_objects::objects_of(pl as u64)).mTechnologies;
-                let node = crate::tech_tree::objects::get(tech.raw(), iv(1) as i32).expect("the tree's tech node");
+                let node = crate::tech_tree::objects::get(ee_sim::tech::tree_objects::tree_raw(tech), iv(1) as i32)
+                    .expect("the tree's tech node");
                 let cls = rec::uc_at(crate::tech_tree::objects::nd(node).mUnitClass as usize);
                 let mut walls = SEAX.with(|s| core::mem::take(&mut s.borrow_mut().walls));
                 ee_sim::units::uu_ffi::plan_wall(
@@ -413,9 +413,10 @@ pub unsafe fn seax(op: u32, p: *mut c_void, q: *mut c_void, t: *mut f32, i: *mut
         }
         EE_SCREENS_SEAX_READ_COUNT => SEAX.with(|s| s.borrow().read_count as isize),
         EE_SCREENS_SEAX_GHOST_TRANSFORMATION => {
-            let src = (p as usize + core::mem::size_of::<ee_sim::units::obj_fields::EeUnitsGhostFields>())
-                as *const GeTransformation;
-            *(t as *mut GeTransformation) = *src;
+            // `p` is the ghost's id (`EE_SCREENS_SEAX_GHOST`'s `to_raw`)
+            if let Some(g) = rec::ghost(p as u64) {
+                *(t as *mut GeTransformation) = g.transformation;
+            }
             0
         }
         EE_SCREENS_SEAX_CLOSEST_TILE => {
@@ -493,12 +494,10 @@ pub unsafe fn seax(op: u32, p: *mut c_void, q: *mut c_void, t: *mut f32, i: *mut
             #[cfg(not(test))]
             {
                 let loc = (*(p as *const ee_sim::world::unit::Unit)).physical_model.location;
-                sys::ee_units_cu_body(
-                    ee_sim::units::cu_cargo::EE_UNITS_CU_DO_UNLOAD_CARGO_AT,
-                    p,
+                ee_sim::units::cu_body::game::unload_cargo_at_matrix(
+                    p as usize as u64,
                     q as usize as u32 as i64,
-                    (&loc as *const GeTransformation) as usize as i64,
-                    0,
+                    &loc.m,
                 );
             }
             0

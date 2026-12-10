@@ -30,7 +30,7 @@ struct U {
 struct World {
     units: BTreeMap<usize, U>,
     /// the control a kill reenters (the plane's weight off the used cargo, as `EEComplexUnit::Kill` does)
-    atc: Option<*mut EeUnitsAtc>,
+    atc: Option<crate::ids::AtcId>,
     lines: Vec<String>,
     log: Vec<(i32, usize)>,
 }
@@ -100,7 +100,7 @@ impl AtcHost for World {
                 self.unit(unit).killed = true;
                 self.unit(unit).hp = 0;
                 if let Some(atc) = self.atc {
-                    remove_cargo_weight(AtcRef(atc), self, unit);
+                    remove_cargo_weight(AtcRef::new(atc), self, unit);
                 }
                 0
             }
@@ -140,7 +140,7 @@ fn plane(weight: i64) -> U {
 }
 
 /// Airports 1 (room 4, at 0,0), 2 (room 10, at 3,4) and 3 (room 10, at 1,1) in that order; planes 10..14 of weight 2.
-fn world() -> (World, Box<EeUnitsAtc>) {
+fn world() -> (World, AtcRef) {
     let mut w = World::default();
     w.add(1, airport(4, 4, (0, 0)));
     w.add(2, airport(10, 10, (3, 4)));
@@ -148,26 +148,24 @@ fn world() -> (World, Box<EeUnitsAtc>) {
     for n in 10..15 {
         w.add(n, plane(2));
     }
-    let mut a = Box::<EeUnitsAtc>::default();
-    let p = AtcRef(&mut *a);
+    let p = AtcRef::new(alloc_atc(EeUnitsAtc::default()));
     for n in 1..4 {
         add_airport(p, &mut w, u(n));
     }
-    (w, a)
+    (w, p)
 }
 
 #[test]
 fn airports_add_their_capacity_and_a_reference() {
-    let (w, a) = world();
-    assert_eq!(a.max_cargo, 24);
-    assert_eq!(a.slots.len(), 3);
+    let (w, p) = world();
+    assert_eq!(p.with(|a| a.max_cargo), 24);
+    assert_eq!(p.with(|a| a.slots.len()), 3);
     assert_eq!(w.units[&1].refs, 1);
 }
 
 #[test]
 fn queue_request_refuses_unknown_airports_full_landings_and_overused_cargo() {
-    let (mut w, mut a) = world();
-    let p = AtcRef(&mut *a);
+    let (mut w, p) = world();
     assert_eq!(queue_request(p, &mut w, u(9), u(10), 1), 3);
     assert_eq!(queue_request(p, &mut w, u(1), u(10), 1), 0);
     assert_eq!(queue_request(p, &mut w, u(1), u(11), 1), 0);
@@ -179,20 +177,18 @@ fn queue_request_refuses_unknown_airports_full_landings_and_overused_cargo() {
     w.unit(u(10)).clearance = true;
     assert_eq!(queue_request(p, &mut w, u(1), u(10), 0), 0);
     assert!(!w.units[&10].clearance);
-    assert_eq!(a.slots[0].landing.len(), 1);
-    assert_eq!(a.slots[0].takeoff.len(), 1);
+    assert_eq!(p.with(|a| a.slots[0].landing.len()), 1);
+    assert_eq!(p.with(|a| a.slots[0].takeoff.len()), 1);
     assert_eq!(w.units[&10].refs, 1);
     // used over max: only kind 0 still queues
-    a.used_cargo = 100;
-    let p = AtcRef(&mut *a);
+    p.with(|a| a.used_cargo = 100);
     assert_eq!(queue_request(p, &mut w, u(2), u(13), 1), 3);
     assert_eq!(queue_request(p, &mut w, u(2), u(13), 0), 0);
 }
 
 #[test]
 fn room_counts_landings_outside_and_departures_inside() {
-    let (mut w, mut a) = world();
-    let p = AtcRef(&mut *a);
+    let (mut w, p) = world();
     queue_request(p, &mut w, u(2), u(10), 1);
     queue_request(p, &mut w, u(2), u(11), 1);
     w.unit(u(2)).cargo = vec![u(11), u(12)];
@@ -205,8 +201,7 @@ fn room_counts_landings_outside_and_departures_inside() {
 
 #[test]
 fn candidates_are_the_other_airports_with_room_nearest_first() {
-    let (mut w, mut a) = world();
-    let p = AtcRef(&mut *a);
+    let (mut w, p) = world();
     let c = candidates(p, &mut w, u(1));
     assert_eq!(c.iter().map(|c| c.airport as usize).collect::<Vec<_>>(), vec![3, 2]);
     assert_eq!(c[0].distance, 2.0);
@@ -220,14 +215,13 @@ fn candidates_are_the_other_airports_with_room_nearest_first() {
     assert_eq!(candidates(p, &mut w, u(1)).len(), 1);
     // plane 10 stands on airport 1's tile
     assert_eq!(find_nearest_airport(p, &mut w, u(10)), u(1));
-    a.used_cargo = a.max_cargo + 1;
-    assert!(find_nearest_airport(AtcRef(&mut *a), &mut w, u(10)).is_null());
+    p.with(|a| a.used_cargo = a.max_cargo + 1);
+    assert!(find_nearest_airport(p, &mut w, u(10)).is_null());
 }
 
 #[test]
 fn clear_airport_queue_drops_idle_planes_of_the_kind() {
-    let (mut w, mut a) = world();
-    let p = AtcRef(&mut *a);
+    let (mut w, p) = world();
     w.unit(u(10)).family = FAMILY_BOMBER;
     w.unit(u(10)).command = ACTION_IDLE;
     w.unit(u(11)).family = FAMILY_BOMBER;
@@ -239,18 +233,17 @@ fn clear_airport_queue_drops_idle_planes_of_the_kind() {
         queue_request(p, &mut w, u(1), u(n), 0);
     }
     assert!(clear_airport_queue(p, &mut w, u(1), 2));
-    assert_eq!(a.slots[0].takeoff.iter().map(|i| i.unit as usize).collect::<Vec<_>>(), vec![11, 12]);
+    assert_eq!(p.with(|a| a.slots[0].takeoff.iter().map(|i| i.unit.raw()).collect::<Vec<_>>()), vec![11, 12]);
     assert_eq!(w.units[&1].exiting, None);
     assert_eq!(w.units[&10].refs, 0);
-    assert!(!clear_airport_queue(AtcRef(&mut *a), &mut w, u(1), 3));
-    assert!(clear_airport_queue(AtcRef(&mut *a), &mut w, u(1), 0));
-    assert_eq!(a.slots[0].takeoff.len(), 1);
+    assert!(!clear_airport_queue(p, &mut w, u(1), 3));
+    assert!(clear_airport_queue(p, &mut w, u(1), 0));
+    assert_eq!(p.with(|a| a.slots[0].takeoff.len()), 1);
 }
 
 #[test]
 fn queue_position_and_length_read_the_home_airport() {
-    let (mut w, mut a) = world();
-    let p = AtcRef(&mut *a);
+    let (mut w, p) = world();
     queue_request(p, &mut w, u(2), u(10), 0);
     queue_request(p, &mut w, u(2), u(11), 0);
     queue_request(p, &mut w, u(2), u(12), 1);
@@ -264,13 +257,12 @@ fn queue_position_and_length_read_the_home_airport() {
     assert!(remove_from_takeoff_queues(p, &mut w, u(10)));
     assert!(!remove_from_takeoff_queues(p, &mut w, u(10)));
     remove_plane(p, &mut w, u(2), u(12));
-    assert!(a.slots[1].landing.is_empty());
+    assert!(p.with(|a| a.slots[1].landing.is_empty()));
 }
 
 #[test]
 fn takeoffs_clear_until_the_first_still_leaving() {
-    let (mut w, mut a) = world();
-    let p = AtcRef(&mut *a);
+    let (mut w, p) = world();
     for n in 10..13 {
         queue_request(p, &mut w, u(2), u(n), 0);
     }
@@ -278,31 +270,32 @@ fn takeoffs_clear_until_the_first_still_leaving() {
     w.unit(u(11)).hp = 0; // dead: dropped
     w.unit(u(12)).loc = [0.0, 0.0, 0.5]; // still climbing
     assert!(!update_takeoffs(p, &mut w, 1));
-    assert_eq!(a.slots[1].takeoff.iter().map(|i| i.unit as usize).collect::<Vec<_>>(), vec![12]);
+    assert_eq!(p.with(|a| a.slots[1].takeoff.iter().map(|i| i.unit.raw()).collect::<Vec<_>>()), vec![12]);
     assert!(w.units[&12].clearance);
     assert!(!w.units[&10].clearance);
     // type 2: by distance (sqrt 6) from the airport
     w.unit(u(12)).traffic = 2;
     w.unit(u(12)).loc = [2.0, 1.0, 1.0];
-    assert!(!update_takeoffs(AtcRef(&mut *a), &mut w, 1));
+    assert!(!update_takeoffs(p, &mut w, 1));
     w.unit(u(12)).loc = [2.0, 1.0, 1.01];
-    assert!(update_takeoffs(AtcRef(&mut *a), &mut w, 1));
+    assert!(update_takeoffs(p, &mut w, 1));
 }
 
 #[test]
 fn landings_stop_at_the_first_landed_and_reroute_an_overfull_airport() {
-    let (mut w, mut a) = world();
-    a.slots[0].landing.push_back(Item { unit: u(10), kind: 1 });
-    a.slots[0].landing.push_back(Item { unit: u(11), kind: 1 });
-    a.slots[0].landing.push_back(Item { unit: u(12), kind: 1 });
+    let (mut w, p) = world();
+    p.with(|a| {
+        a.slots[0].landing.push_back(Item::new(u(10), 1));
+        a.slots[0].landing.push_back(Item::new(u(11), 1));
+        a.slots[0].landing.push_back(Item::new(u(12), 1));
+    });
     w.unit(u(1)).cargo_room = -4; // overfull: -4 - 6 < -2
     w.unit(u(11)).container = true;
-    let p = AtcRef(&mut *a);
     assert!(update_landings(p, &mut w, 0));
     // plane 10 went to the nearest airport with room (3), plane 11 landed and left the queue, 12 is untouched
     assert_eq!(w.units[&10].rerouted, Some(u(3)));
-    assert_eq!(a.slots[2].landing.iter().map(|i| i.unit as usize).collect::<Vec<_>>(), vec![10]);
-    assert_eq!(a.slots[0].landing.iter().map(|i| i.unit as usize).collect::<Vec<_>>(), vec![10, 12]);
+    assert_eq!(p.with(|a| a.slots[2].landing.iter().map(|i| i.unit.raw()).collect::<Vec<_>>()), vec![10]);
+    assert_eq!(p.with(|a| a.slots[0].landing.iter().map(|i| i.unit.raw()).collect::<Vec<_>>()), vec![10, 12]);
     // the requeue at airport 3 revoked plane 10's clearance; plane 11 had it when it landed
     assert!(!w.units[&10].clearance);
     assert!(w.units[&11].clearance);
@@ -311,27 +304,25 @@ fn landings_stop_at_the_first_landed_and_reroute_an_overfull_airport() {
 
 #[test]
 fn a_lost_airport_kills_low_departures_and_sends_landings_away() {
-    let (mut w, mut a) = world();
-    let p = AtcRef(&mut *a);
+    let (mut w, p) = world();
     w.unit(u(12)).weight = 20; // no airport has room for it
     add_cargo_weight(p, &mut w, u(10));
     add_cargo_weight(p, &mut w, u(11));
     add_cargo_weight(p, &mut w, u(12));
     queue_request(p, &mut w, u(1), u(10), 0);
     queue_request(p, &mut w, u(1), u(11), 1);
-    a.slots[0].landing.push_back(Item { unit: u(12), kind: 1 });
+    p.with(|a| a.slots[0].landing.push_back(Item::new(u(12), 1)));
     w.unit(u(12)).refs += 1;
     w.unit(u(1)).hp = 0;
-    let atc: *mut EeUnitsAtc = &mut *a;
-    w.atc = Some(atc);
-    update(AtcRef(atc), &mut w);
+    w.atc = Some(p.id());
+    update(p, &mut w);
     assert!(w.units[&10].killed);
     assert_eq!(w.units[&11].rerouted, Some(u(3)));
     assert!(w.units[&12].killed);
-    assert_eq!(a.slots.len(), 2);
-    assert_eq!(a.max_cargo, 20);
+    assert_eq!(p.with(|a| a.slots.len()), 2);
+    assert_eq!(p.with(|a| a.max_cargo), 20);
     // the kills took their weight off (reentering the control)
-    assert_eq!(a.used_cargo, 2);
+    assert_eq!(p.with(|a| a.used_cargo), 2);
     for n in [1, 10, 11, 12] {
         assert_eq!(w.units[&n].refs, 0, "unit {n}");
     }
@@ -339,21 +330,20 @@ fn a_lost_airport_kills_low_departures_and_sends_landings_away() {
 
 #[test]
 fn replaced_planes_hand_over_their_entries_and_weight() {
-    let (mut w, mut a) = world();
-    let p = AtcRef(&mut *a);
+    let (mut w, p) = world();
     add_cargo_weight(p, &mut w, u(10));
     queue_request(p, &mut w, u(1), u(10), 1);
     queue_request(p, &mut w, u(2), u(10), 0);
     w.unit(u(11)).weight = 3;
     replace_units(p, &mut w, &[(u(10), u(11))]);
-    assert_eq!(a.used_cargo, 3);
-    assert_eq!(a.slots[1].takeoff[0].unit, u(11));
+    assert_eq!(p.with(|a| a.used_cargo), 3);
+    assert_eq!(p.with(|a| a.slots[1].takeoff[0].unit_ptr()), u(11));
     assert_eq!((w.units[&10].refs, w.units[&11].refs), (0, 2));
     // no aircraft any more: out of every queue
     w.unit(u(12)).aircraft = false;
-    replace_units(AtcRef(&mut *a), &mut w, &[(u(11), u(12))]);
-    assert!(a.slots.iter().all(|s| s.landing.is_empty() && s.takeoff.is_empty()));
-    assert_eq!(a.used_cargo, 0);
+    replace_units(p, &mut w, &[(u(11), u(12))]);
+    assert!(p.with(|a| a.slots.iter().all(|s| s.landing.is_empty() && s.takeoff.is_empty())));
+    assert_eq!(p.with(|a| a.used_cargo), 0);
 }
 
 #[test]
@@ -363,25 +353,24 @@ fn repair_turns_ids_into_units_and_drops_the_missing() {
     w.add(10, plane(2));
     let mut a = EeUnitsAtc::default();
     let mut s = Slot::new(u(0x1001));
-    s.landing.push_back(Item { unit: u(0x1000 + 10), kind: 1 });
-    s.landing.push_back(Item { unit: u(0x1099), kind: 1 });
+    s.landing.push_back(Item::new(u(0x1000 + 10), 1));
+    s.landing.push_back(Item::new(u(0x1099), 1));
     a.slots.push(s);
     a.slots.push(Slot::new(u(0x1077)));
-    assert_eq!(repair_pointers(AtcRef(&mut a), &mut w), 0);
-    assert_eq!(a.slots.len(), 1);
-    assert_eq!(a.slots[0].airport, u(1));
-    assert_eq!(a.slots[0].landing.iter().map(|i| i.unit as usize).collect::<Vec<_>>(), vec![10]);
+    let p = AtcRef::new(alloc_atc(a));
+    assert_eq!(repair_pointers(p, &mut w), 0);
+    assert_eq!(p.with(|a| a.slots.len()), 1);
+    assert_eq!(p.with(|a| a.slots[0].airport_ptr()), u(1));
+    assert_eq!(p.with(|a| a.slots[0].landing.iter().map(|i| i.unit.raw()).collect::<Vec<_>>()), vec![10]);
     assert_eq!((w.units[&1].refs, w.units[&10].refs), (1, 1));
 }
 
 #[test]
 fn the_checksum_and_the_dump_read_every_entry() {
-    let (mut w, mut a) = world();
-    let p = AtcRef(&mut *a);
+    let (mut w, p) = world();
     queue_request(p, &mut w, u(2), u(10), 1);
     queue_request(p, &mut w, u(2), u(11), 0);
-    a.used_cargo = 3;
-    let p = AtcRef(&mut *a);
+    p.with(|a| a.used_cargo = 3);
     let ids = 0x1001 + 0x1002 + 0x1003 + 0x100a + 1 + 0x100b;
     assert_eq!(checksum(p, &mut w), 24 + 3 + ids);
     dump(p, &mut w);
@@ -400,11 +389,10 @@ fn the_checksum_and_the_dump_read_every_entry() {
 
 #[test]
 fn the_destructor_releases_every_plane_and_airport() {
-    let (mut w, mut a) = world();
-    let p = AtcRef(&mut *a);
+    let (mut w, p) = world();
     queue_request(p, &mut w, u(2), u(10), 1);
     queue_request(p, &mut w, u(2), u(11), 0);
     destroy(p, &mut w);
-    assert!(a.slots.is_empty());
+    assert!(p.with(|a| a.slots.is_empty()));
     assert!(w.units.values().all(|x| x.refs == 0));
 }

@@ -1511,3 +1511,114 @@ fn mesh_key_caches_steady_calls_and_invalidates_on_vertex_uv_and_index_writes() 
         EeGeModel::destroy(p);
     }
 }
+
+/// A procedural model built in Rust (`renderer::built_models`) is drawn as the GE model the same calls made: the same
+/// mesh (vertices with and without colours, triangles, LOD), the same material ranges and colours, the same bounding
+/// volumes to the bit (R4.5b step 3: the arrow, the rings, the shadow quad, the farm's copies...).
+#[test]
+fn a_built_model_draws_as_the_ge_model_the_same_calls_made() {
+    use crate::ge::smallobj::{ee_ge_mat_set, EeGeMatField};
+    use crate::geval::vertarr::{ee_ge_pa_set_index, ee_ge_va_set, EeGePolygonArray, EeGeVaField, EeGeVertexArray};
+    use crate::gfx::effects::{EeGfxColor, EeGfxTexCoord};
+    use crate::gfx::mesh::{
+        EeGfxMeshTriangle, EeGfxMeshVertex, EE_GFX_MESH_COLOR, EE_GFX_MESH_COORD, EE_GFX_MESH_NORMAL,
+        EE_GFX_MESH_OPACITY, EE_GFX_MESH_POINT,
+    };
+    use crate::renderer::built_models::{BuiltModels, ModelCounts};
+    use crate::renderer::models::MeshTable;
+
+    let all = EE_GFX_MESH_POINT | EE_GFX_MESH_NORMAL | EE_GFX_MESH_COORD | EE_GFX_MESH_COLOR | EE_GFX_MESH_OPACITY;
+    let vertices: Vec<EeGfxMeshVertex> = (0..5)
+        .map(|i| {
+            let f = i as f32;
+            EeGfxMeshVertex {
+                // the third vertex keeps its colour and opacity unset (a colour array's 0 there)
+                set: if i == 2 { EE_GFX_MESH_POINT | EE_GFX_MESH_COORD } else { all },
+                point: Ge3DPoint::new(f * 0.75 - 1.0, f * f * 0.125, 0.3 * f),
+                normal: GeVector::new(0.0, 0.0, 1.0),
+                coord: EeGfxTexCoord { u: f * 0.25, v: 1.0 - f * 0.25 },
+                color: EeGfxColor { red: 0.1 * f, green: 0.5, blue: 1.0 - 0.2 * f },
+                opacity: 0.2 * f,
+            }
+        })
+        .collect();
+    let triangles = [
+        EeGfxMeshTriangle { set: 1, v: [0, 1, 2] },
+        EeGfxMeshTriangle { set: 1, v: [0, 2, 3] },
+        EeGfxMeshTriangle { set: 1, v: [1, 4, 2] },
+    ];
+    for flags in [1, 0] {
+        let mut meshes = MeshTable::default();
+        let n = testing::new_ustring("procedural");
+        // SAFETY: real_array_host backs the model's arrays and material for the test
+        let ge = unsafe {
+            let h = testing::new_counted(std::ptr::null_mut());
+            let p = EeGeModel::create_with_counts(real_array_host, h, [3, 5, 1, 0, 1, 0], n, flags, MODEL_MANAGER + 1);
+            (*(h as *mut CppCounted)).rust = p as *mut c_void;
+            // `gfxops_direct::store_mesh`, `raster_direct::material_ranges`, `model_normals`, `model_bounds`
+            let va = (*(*ee_ge_mod_ptr(p, EeGeModPtr::VertexArrays).cast::<*const cppobj::CppArray>()))
+                .rust
+                .cast::<EeGeVertexArray>();
+            let pa = (*(*ee_ge_mod_ptr(p, EeGeModPtr::PolygonArrays).cast::<*const cppobj::CppArray>()))
+                .rust
+                .cast::<EeGePolygonArray>();
+            for (i, v) in vertices.iter().enumerate() {
+                let i = i as u32;
+                if v.set & EE_GFX_MESH_POINT != 0 {
+                    ee_ge_va_set(&mut *va, EeGeVaField::Point, i, &[v.point.x, v.point.y, v.point.z]);
+                }
+                if v.set & EE_GFX_MESH_NORMAL != 0 {
+                    ee_ge_va_set(&mut *va, EeGeVaField::Normal, i, &[v.normal.x, v.normal.y, v.normal.z]);
+                }
+                if v.set & EE_GFX_MESH_COORD != 0 {
+                    ee_ge_va_set(&mut *va, EeGeVaField::Uv, i, &[v.coord.u, v.coord.v]);
+                }
+                if v.set & EE_GFX_MESH_COLOR != 0 {
+                    ee_ge_va_set(&mut *va, EeGeVaField::Color, i, &[v.color.red, v.color.green, v.color.blue]);
+                }
+                if v.set & EE_GFX_MESH_OPACITY != 0 {
+                    ee_ge_va_set(&mut *va, EeGeVaField::Opacity, i, &[v.opacity]);
+                }
+            }
+            for (i, t) in triangles.iter().enumerate() {
+                for (corner, &index) in t.v.iter().enumerate() {
+                    ee_ge_pa_set_index(&mut *pa, i as u32, corner as u32, index);
+                }
+            }
+            let mat = cppobj::counted::<EeGeMat>(*ee_ge_mod_ptr(p, EeGeModPtr::Materials).cast::<usize>());
+            ee_ge_mat_set(mat, EeGeMatField::PolygonStart, 0, 0);
+            ee_ge_mat_set(mat, EeGeMatField::PolygonLength, 0, 2);
+            ee_ge_mat_set(mat, EeGeMatField::VertexStart, 0, 0);
+            ee_ge_mat_set(mat, EeGeMatField::VertexLength, 0, 5);
+            EeGeModel::compute_normals(p);
+            (*p).compute_bounding_volumes();
+            let key = (*p).mesh_key(&[]);
+            let node = (*p).build_loaded_node(&key, &mut meshes);
+            let data = meshes.get(node.mesh).and_then(|e| e.data.clone()).unwrap();
+            testing::delete_ustring(n);
+            (node, data)
+        };
+        let mut b = BuiltModels::default();
+        let id = b.create(ModelCounts { polygons: 3, vertices: 5, sub_models: 0 }, "procedural", flags == 1);
+        b.store_mesh(id, &vertices, &triangles);
+        b.material_ranges(id, 2, 5);
+        b.compute_normals(id);
+        b.compute_bounds(id);
+        let built = b.loaded(id, &mut meshes).unwrap().root;
+        let built_data = meshes.get(built.mesh).and_then(|e| e.data.clone()).unwrap();
+        let (ge, ge_data) = ge;
+        assert_eq!(built_data.vertices, ge_data.vertices, "flags {flags}");
+        assert_eq!((built_data.indices, built_data.lods), (ge_data.indices, ge_data.lods));
+        assert_eq!(built.lods, ge.lods);
+        let bits = |v: &[f32]| v.iter().map(|f| f.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&built.center), bits(&ge.center));
+        assert_eq!(bits(&built.frame_radii), bits(&ge.frame_radii));
+        assert_eq!(built.frame_boxes, ge.frame_boxes);
+        assert_eq!(built.internal_transforms, ge.internal_transforms);
+        assert_eq!((built.frame_count, built.vertex_count), (ge.frame_count, ge.vertex_count));
+        let (m, g) = (&built.materials[0], &ge.materials[0]);
+        assert_eq!((&m.lod_ranges, m.vertex_start, m.vertex_count), (&g.lod_ranges, g.vertex_start, g.vertex_count));
+        assert_eq!((m.texture, m.diffuse, m.opacity, m.specular), (g.texture, g.diffuse, g.opacity, g.specular));
+        assert_eq!(built.materials.len(), ge.materials.len());
+    }
+}

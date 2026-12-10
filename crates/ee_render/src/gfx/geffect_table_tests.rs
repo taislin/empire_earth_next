@@ -75,6 +75,15 @@ fn the_tables_and_the_loads() {
     assert_eq!(ee_gfx_geffect_get(3), std::ptr::null_mut());
     assert_eq!(ee_gfx_geffect_index_of(addr(&*second) as *const c_void), 2);
     assert_eq!(ee_gfx_geffect_index_of(addr(&*follow) as *const c_void), 3);
+    // the simulation's reads of a registered graphic effect by its handle (the scenario's EE_SCENARIO_WX_GFX_KIND):
+    // the effect's fields for one in the table, none for another address
+    {
+        use ee_sim::world::effects::Effects;
+        let effects = &crate::gfx::sim_effects::RENDER_EFFECTS;
+        assert_eq!(effects.graphic_effect_fields_by_handle(addr(&*second) as u64).map(|f| f.mKind), Some(1));
+        assert_eq!(effects.graphic_effect_fields_by_handle(addr(&*follow) as u64), None);
+        assert_eq!(effects.graphic_effect_fields_by_handle(0), None);
+    }
 
     CALLS.lock().unwrap().clear();
     // SAFETY: fake effects of the test layout

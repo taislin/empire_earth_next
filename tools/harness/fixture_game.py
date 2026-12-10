@@ -166,8 +166,9 @@ class Game(fixture_driver.Game):
     def __init__(self, a, out, label=None):
         env = harness_slot.game_env(os.environ, getattr(a, 'slot', None), label)
         for name in ('EE_TEST_TIME_FACTOR', 'EE_TEST_SEED', 'EE_TEST_NO_HUMAN_DEFEAT', 'EE_GX_NULL3D', 'EE_SIM_CAPTURE', 'EE_CONFIG',
-                     'EE_DATA_ROOT', 'EE_RENDER_STATS'):
+                     'EE_DATA_ROOT', 'EE_RENDER_STATS', 'EE_TEST_FAKE_ADAPTER'):
             env.pop(name, None)   # only this run's switches
+        env.update(getattr(a, 'extra_env', None) or {})   # a driver's own test switches (lan_game.py)
         if getattr(a, 'session', None) and a.session.get('render_stats'):
             env['EE_RENDER_STATS'] = str(a.session['render_stats'])
         if a.time_factor:
@@ -996,7 +997,12 @@ ICED_HALT_HUD_PT = 30
 ICED_HALT_SELECTED_PT = 1000
 ICED_HALT_ONE_UNIT_PT = 2000
 ICED_HALT_BUILDING_PT = 3000
+ICED_HALT_TRAINING_CHECK_PT = 3600   # the Citizen clicks checked (fixture_game iced: hud-training-queue)
 ICED_HALT_TRAINING_PT = 4000
+# the quit to the post-game summary: the communications ticks held at this server tick (the test profile's commhold)
+# from the hud-training-queue milestone on, so the quit given while halted executes here in every run (the summary's
+# end time and timeline); past ICED_HALT_TRAINING_PT and the lag the server has at that milestone (some 400 PTs)
+ICED_EXIT_PT = 5000
 ICED_PT_PER_CT = 8   # PTs per communications tick (7.3 measured: ct 77 -> 141 over PT 30 -> 500), rounded up
 ICED_TRAINED = 4   # citizens queued at the capitol (about 600 PTs each: the queue still trains at the milestone)
 ICED_CITIZEN_BUTTON = (246 / 1024, 674 / 768)   # the capitol's Citizen: the command grid's second button (control 79)
@@ -1208,6 +1214,24 @@ def combo_open_view(raw):
     if keys:
         return 'combo_open' if 'combo_popup' in keys else 'combo_closed'
     return 'combo_open' if any(line.split()[:1] == ['comboopen'] for line in raw.splitlines()) else 'combo_closed'
+
+
+CHAT_RADIO_KEYS = {'ally', 'all', 'enemy', 'custom'}   # the iced chat input's recipient radios (chat_input.rs)
+
+
+def chat_input_view(raw):
+    """'chat_input:observer' when the toolkit's chat input was opened as an observer's (the fixture's line: the
+    observer answer yes and none of its four recipient radios shown) and, when iced draws, no iced radio either;
+    'chat_input:player' with the radios; '...:iced=<keys>' when the iced screen draws other widgets."""
+    lines = [line.split() for line in raw.splitlines() if line.split()[:2] == ['chat_input', 'observer']]
+    if not lines or len(lines[-1]) < 5:
+        return 'none'
+    observer, radios = lines[-1][2] == '1', int(lines[-1][4])
+    view = 'chat_input:observer' if observer and radios == 0 else f'chat_input:player radios {radios}'
+    keys = iced_keys(raw)
+    if keys and (keys & CHAT_RADIO_KEYS) != (set() if observer else CHAT_RADIO_KEYS):
+        view += ':iced=' + ','.join(sorted(keys))
+    return view
 
 
 def forced_dialogs(g, a, cov, results):
@@ -1472,6 +1496,14 @@ def iced_tour(g, a, summary):
     left, top, right, bottom = bst['view']
     vw, vh = right - left, bottom - top
 
+    def comm_hold_state():
+        """The fixture's `commhold <pt> <server pt>` line -> (pt, server pt); -1 for none."""
+        for line in g.raw().splitlines():
+            p = line.split()
+            if len(p) == 3 and p[0] == 'commhold':
+                return int(p[1]), int(p[2])
+        raise RuntimeError('iced_tour: the fixture reports no commhold line (not a test-profile build?)')
+
     def hold_at(pt, what):
         """Moves the halt on to `pt` and waits for the simulation to stand there; raises, before moving it, when the
         input just given is scheduled past `pt` (its communications tick's PT, from the telemetry)."""
@@ -1552,10 +1584,24 @@ def iced_tour(g, a, summary):
     # grid's second: the first is the gather point flag), four times (the 200 food buy four; longer than the milestone's
     # PTs: the queue still trains there). The hotkey (C) is not used: the game reads keys only while its window has
     # the focus, which the other harness slots' games take.
+    # Each click's press and release (orders.rs lclick: 300 ms, then 200 ms) ends before the next starts. A loaded
+    # machine can starve the UI thread so that it never sees a press and its release: the clicks are checked at an
+    # earlier held tick (the queue grown) and given once more when none landed, before the milestone's tick.
     queue_before = kinds[bldg_sel[0]]['queue']
     win_w, win_h = g.state().get('window') or (1024, 768)
-    for _ in range(ICED_TRAINED):
-        lclick(g, GAME, ICED_CITIZEN_BUTTON[0] * win_w, ICED_CITIZEN_BUTTON[1] * win_h, 'the Citizen button', 0.4)
+
+    def citizen_clicks():
+        for _ in range(ICED_TRAINED):
+            lclick(g, GAME, ICED_CITIZEN_BUTTON[0] * win_w, ICED_CITIZEN_BUTTON[1] * win_h, 'the Citizen button', 1.0)
+
+    citizen_clicks()
+    hold_at(ICED_HALT_TRAINING_CHECK_PT, 'hud-training-queue (the clicks landed)')
+    queue_now = fixture_driver.box_state(g.raw())['kinds'].get(bldg_sel[0], {}).get('queue', 0)
+    if queue_now <= queue_before:
+        g.note(f'HUD hud-training-queue: no Citizen click landed by PT {ICED_HALT_TRAINING_CHECK_PT} (queue '
+               f'{queue_now}): the clicks again')
+        summary['hud_training_requeued'] = True
+        citizen_clicks()
     hold_at(ICED_HALT_TRAINING_PT, 'hud-training-queue')
     _, kinds = selected_kinds(
         'hud-training-queue',
@@ -1565,6 +1611,17 @@ def iced_tour(g, a, summary):
     cmd(f'freeze {GAME} 1 {ICED_FROZEN_MS}', ('frozen',))
     time.sleep(1.0)
     ms('hud-training-queue', GAME)
+    # the communications ticks held at ICED_EXIT_PT from here (the server stands well short of it: it runs some 32 PTs
+    # a second ahead of the halted simulation), so the quit to the post-game summary executes there in both runs
+    cmd(f'commhold {GAME} 0 {ICED_EXIT_PT}', ('comm-held',))
+    end = time.monotonic() + 30
+    while comm_hold_state()[1] < 0 and time.monotonic() < end:
+        time.sleep(0.2)
+    held_at = comm_hold_state()[1]
+    g.note(f'COMM HOLD at PT {ICED_EXIT_PT}: the server at PT {held_at}')
+    if not 0 <= held_at <= ICED_EXIT_PT:
+        raise RuntimeError(f'iced_tour: the communications tick hold at PT {ICED_EXIT_PT}: the server stands at PT '
+                           f'{held_at} (none or past it)')
 
     dialogs = (('pause-menu', 'hud_options', EV['mg_options'], PAUSE, 'return_to_game', EV['go_return']),
                ('chat-input', 'hud_chat', EV['mg_chat'], CHAT_INPUT, None, EV['ch_escape']),
@@ -1579,6 +1636,16 @@ def iced_tour(g, a, summary):
             g.wait(lambda s, f=form: s['command'] >= seq and s['form'] != f, f'{name} closed', 30)
         else:
             press(g, a, cov, form, close, close_event, (GAME,), f'{name} closed')
+    # the chat input as an observer's (the test profile's chatobserver: the toolkit's own open hides the recipients;
+    # a LAN game seats no observer), the same forced answer in both runs
+    fixture_driver.dismiss(g, g.state())
+    cmd(f'chatobserver {GAME} 0 1', ('chat-observer',))
+    press(g, a, cov, GAME, 'hud_chat', EV['mg_chat'], (CHAT_INPUT,), 'chat-input-observer')
+    time.sleep(1)
+    ms('chat-input-observer', CHAT_INPUT, view=chat_input_view)
+    seq = g.command(f'screenevent {CHAT_INPUT} {EV["ch_escape"]}')
+    g.wait(lambda s: s['command'] >= seq and s['form'] != CHAT_INPUT, 'chat-input-observer closed', 30)
+    cmd(f'chatobserver {GAME} 0 0', ('chat-observer',))
     # Previous Messages button is hidden in single-player on both HUD and Pause Menu; open form 29 via mg_prev
     # (0xb26) and close it via its own 'close' button (iclick when ui_iced.chat_log is on).
     fixture_driver.dismiss(g, g.state())
@@ -1639,7 +1706,10 @@ def iced_tour(g, a, summary):
         win_w, win_h = g.state().get('window') or (1024, 768)
         seq = g.command(f'lclick {MESSAGE_BOX} {int(win_w * 575 / 1024)} {int(win_h * 478 / 768)}')
         g.wait(lambda s: s['command'] >= seq and s['form'] in (PAUSE, GAME), 'confirm dialog dismissed', 60)
-    # unfreeze and unhalt before exiting to post-game summary (form 25) so leave_map completes cleanly
+    # unfreeze and unhalt before exiting to post-game summary (form 25) so leave_map completes cleanly. The quit
+    # executes at the local server's latest communications tick, which runs on in real time while the simulation is
+    # halted; held at ICED_EXIT_PT (commhold above), the summary ends at the same game time in both runs
+    g.wait(lambda s: comm_hold_state()[1] == ICED_EXIT_PT, f'the server at the held PT {ICED_EXIT_PT}', 120)
     cur_form = g.state()['form']
     cmd(f'freeze {cur_form} 0 0', ('frozen',))
     cmd(f'halt {cur_form} 0 0', ('halted',))
@@ -1647,6 +1717,7 @@ def iced_tour(g, a, summary):
         press(g, a, cov, GAME, 'hud_options', EV['mg_options'], (PAUSE,), 'pause menu for post-game')
     seq = g.command(f'screenevent {PAUSE} {EV["go_exit_yes"]}')
     g.wait(lambda s: s['command'] >= seq and s['form'] == POST_GAME, 'post-game summary', 120)
+    cmd(f'commhold {POST_GAME} 0 0', ('comm-held',))
     time.sleep(1.0)
     ms('post-game', POST_GAME)
     prev_pgs = 'post-game'
@@ -1659,7 +1730,8 @@ def iced_tour(g, a, summary):
         ('post-game-misc', 'tab_misc', 'pgs_misc'),
     ):
         press(g, a, cov, POST_GAME, key, EV[ev_key], (POST_GAME,), name)
-        time.sleep(0.5)
+        # the pointer off the tabs in both runs (an iced click leaves it on the tab, whose help then shows)
+        fixture_driver.pointer(g, POST_GAME, 0.02, 0.5)
         ms(name, POST_GAME, differ=prev_pgs)
         prev_pgs = name
     press(g, a, cov, POST_GAME, 'exit', EV['pgs_exit'], (SINGLE, MAIN), 'post-game closed', 120)

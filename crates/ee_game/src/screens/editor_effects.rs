@@ -774,11 +774,11 @@ impl<H: SeplHost + ?Sized, F> Fx<'_, H, F> {
     pub(crate) fn controls_free(&mut self) {
         self.op(EE_SCREENS_SEET_OP_CONTROLS_FREE, 0, 0, 0, 0);
     }
-    /// The scenario's entry `k`: its pointer and its numbers'.
-    pub(crate) fn entry(&mut self, k: i32) -> Option<(usize, usize)> {
-        let mut out = [0usize; 2];
-        self.call(EE_SCREENS_SEET_OP_ENTRY, [0, out.as_mut_ptr() as usize], [0, 0, k, 0], [0.0; 4]);
-        (out[0] != 0).then_some((out[0], out[1]))
+    /// The scenario's entry `k`: its packed store id.
+    pub(crate) fn entry(&mut self, k: i32) -> Option<usize> {
+        let mut out = 0usize;
+        self.call(EE_SCREENS_SEET_OP_ENTRY, [0, &mut out as *mut usize as usize], [0, 0, k, 0], [0.0; 4]);
+        (out != 0).then_some(out)
     }
     /// The list operation `op` (`EE_SCREENS_SEOB_SM_*`) on the entry `k`.
     pub(crate) fn list(&mut self, op: i32, k: i32) {

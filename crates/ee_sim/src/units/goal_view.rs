@@ -33,9 +33,8 @@ use std::os::raw::c_void;
 const RESOURCE_ANY: u64 = 1;
 
 thread_local! {
-    /// The statements' shared locals that were EEUGRust.cpp's file statics (units round 16): `CanCastAt`'s point (in
-    /// and out), the mining beam's effect, the line of fire's blocker and last tile.
-    static CAST: Cell<[f32; 3]> = const { Cell::new([0.0; 3]) };
+    /// The statements' shared locals that were EEUGRust.cpp's file statics (units round 16): the mining beam's
+    /// effect, the line of fire's blocker and last tile.
     static EFFECT: Cell<u32> = const { Cell::new(0) };
     static BLOCKER: Cell<u64> = const { Cell::new(0) };
     static BLOCK_TILE: Cell<[i32; 2]> = const { Cell::new([0; 2]) };
@@ -51,15 +50,10 @@ pub(crate) fn goal_view(op: i32, a: u64, b: u64, io: &mut EeUnitsGoalIo) -> Opti
     // SAFETY: a goal body runs inside the C++ call that handed out the host, which holds the world; the handles are
     // the live objects the C++ dereferenced as such
     {
-        // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
-        if let Some(v) = unsafe { crate::units::goal_fwd_view::goal_fwd(op, a, b, io) } {
+        if let Some(v) = crate::units::goal_fwd_view::goal_fwd(op, a, b, io) {
             return Some(v);
         }
         match op {
-            EE_UNITS_GOAL_HOST_CAN_CAST_AT => {
-                io.i[7] = addr(&CAST);
-                return None;
-            }
             EE_UNITS_GOAL_HOST_X_MINING_BEAM_EFFECT => {
                 io.i[7] = addr(&EFFECT);
                 return None;

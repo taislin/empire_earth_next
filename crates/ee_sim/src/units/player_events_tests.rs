@@ -233,3 +233,51 @@ fn the_digest_follows_the_captures_words() {
     }
     assert_eq!(empty, x);
 }
+
+std::thread_local! {
+    /// The player the test host adds an event on from inside a list operation (once), as a unit host call would.
+    static ADD_FROM_HOST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn adding_host(_list: &mut EeUnitsPlayerEventList, _player: u64, _op: i32, _e: &EeUnitsPlayerEvent) -> i32 {
+    let p = ADD_FROM_HOST.with(|c| c.replace(0));
+    if p != 0 {
+        player_add_from(p, (80, 80), NONE, 3, -1).expect("a live player");
+    }
+    0
+}
+
+/// An event added by a host call made inside an operation on the player's own list (here another add, whose host
+/// calls are the same as a tick's) lands on the list once the operation is done; it was dropped while the list was
+/// out of the World. Runs through the World lock.
+#[test]
+fn an_event_added_during_the_lists_own_operation_is_kept() {
+    let mut list = EeUnitsPlayerEventList::default();
+    ee_units_events_init(&mut list, adding_host);
+    let p = crate::world::game_hooks::with_world_mut(|w| {
+        let mut pl = Box::new(crate::world::player::Player::new());
+        pl.events = list;
+        w.register_unplaced_player(pl)
+    });
+    player_add_from(p, (1, 1), NONE, 3, -1).unwrap();
+    let tiles = || {
+        crate::units::player::with_player(p, |pl| {
+            pl.events
+                .events
+                .as_ref()
+                .map(|l| l.events.iter().map(|(_, e)| (e.source_x, e.source_y)).collect::<Vec<_>>())
+        })
+        .flatten()
+        .unwrap_or_default()
+    };
+    assert_eq!(tiles(), [(1, 1)]);
+    ADD_FROM_HOST.with(|c| c.set(p));
+    player_add_from(p, (40, 40), NONE, 3, -1).unwrap();
+    assert_eq!(ADD_FROM_HOST.with(std::cell::Cell::get), 0, "the host was called during the add");
+    assert_eq!(tiles(), [(80, 80), (40, 40), (1, 1)]);
+    // the list's own operations run with the list out of the World as well
+    player_call(p, p, EE_UNITS_EVENTS_CLEAR, 0.0).unwrap();
+    assert_eq!(tiles(), []);
+    assert!(crate::units::player::with_player(p, |pl| pl.events.deferred.is_none()).unwrap());
+    // (the player stays in this test thread's World, dropped with the thread)
+}

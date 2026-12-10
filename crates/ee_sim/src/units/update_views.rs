@@ -156,8 +156,7 @@ impl UpdateHost for ViewUpdateHost<'_> {
         if code == crate::units::update::EE_UNITS_UPD_PHYSICS_STEP {
             // `EEUpdateClass(ctx)->mPhysicsModel->Step(unit)` (pm.rs), noted first as the C++ act host noted it
             crate::units::notes::host_op(code, EE_UNITS_ACT_RELEASE_HEAL_EFFECT, a, b);
-            // SAFETY: the update's live class and unit
-            unsafe { crate::units::pm::step_of_class(self.host.class, self.unit) };
+            crate::units::pm::step_of_class(self.host.class, self.unit);
             return 0;
         }
         #[cfg(not(test))]
@@ -198,14 +197,60 @@ impl crate::units::upd_split::UpdSplitHost for RawUpdateHost<'_> {
         let mut c = self.0.ctx.get();
         // the record reads and stores and the one-call members first (cu_view.rs)
         #[cfg(not(test))]
-        // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
-        if let Some(v) = unsafe { crate::units::cu_view::upd_act_view(&mut c, code, a, b) } {
+        if let Some(v) = crate::units::cu_view::upd_act_view(&mut c, code, a, b) {
             self.0.ctx.set(c);
             return v;
         }
         let r = (self.0.act)(&mut c, code, a, b);
         self.0.ctx.set(c);
         r
+    }
+
+    #[cfg(not(test))]
+    fn location_matrix(&mut self) -> [f32; 16] {
+        let unit = self.0.ctx.get().mUnit as u64;
+        let m = crate::units::rec::with_unit(unit, |u| u.physical_model.location.m).unwrap_or_default();
+        [
+            m[0][0], m[0][1], m[0][2], m[0][3], m[1][0], m[1][1], m[1][2], m[1][3], m[2][0], m[2][1], m[2][2], m[2][3],
+            m[3][0], m[3][1], m[3][2], m[3][3],
+        ]
+    }
+
+    #[cfg(not(test))]
+    fn location(&mut self) -> [f32; 3] {
+        let unit = self.0.ctx.get().mUnit as u64;
+        crate::units::rec::with_unit(unit, |u| {
+            let m = &u.physical_model.location.m;
+            [m[0][3], m[1][3], m[2][3]]
+        })
+        .unwrap_or([0.0; 3])
+    }
+
+    #[cfg(not(test))]
+    fn set_contact_location(&mut self, point: [f32; 3]) {
+        let unit = self.0.ctx.get().mUnit as u64;
+        crate::units::rec::with_unit_mut(unit, |x| {
+            let cur = &mut x.complex.mInitialContactLocation;
+            if !(cur.x == point[0] && cur.y == point[1] && cur.z == point[2]) {
+                (cur.x, cur.y, cur.z) = (point[0], point[1], point[2]);
+            }
+        });
+    }
+
+    #[cfg(not(test))]
+    fn contact_location(&mut self) -> [f32; 3] {
+        let unit = self.0.ctx.get().mUnit as u64;
+        let cur = crate::units::rec::with_unit(unit, |x| x.complex.mInitialContactLocation).unwrap_or_default();
+        [cur.x, cur.y, cur.z]
+    }
+
+    #[cfg(not(test))]
+    fn store_contact_location(&mut self, point: [f32; 3]) {
+        let unit = self.0.ctx.get().mUnit as u64;
+        crate::units::rec::with_unit_mut(unit, |x| {
+            x.complex.mInitialContactLocation =
+                ee_base::math::types::Ge3DPoint { x: point[0], y: point[1], z: point[2] };
+        });
     }
 }
 

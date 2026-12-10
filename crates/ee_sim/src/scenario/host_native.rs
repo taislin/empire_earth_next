@@ -42,7 +42,6 @@ mod sys {
     pub use crate::units::player_kind::{detach_unit, unit_taken};
     pub use crate::units::player_rest::game::ee_units_player_rest;
     pub use crate::units::u12a_small::game::ee_units_cu_tiny;
-    pub use crate::units::uck_dispatch::game::ee_units_uck_dispatch;
     pub use crate::units::uck_kinds::game::ee_units_uck_call;
     pub use crate::units::unit_calls::game::ee_units_unit_call;
 }
@@ -122,8 +121,7 @@ pub fn world(
                 })
                 .unwrap_or(0)
         };
-        // SAFETY: the caller's contract: handles in `a` and the operation's live objects
-        unsafe {
+        {
             let effect = || {
                 crate::ids::ScenarioElementId::from_raw(ctx_host.effect as usize as u64)
                     .and_then(|id| crate::scenario::store::with_effect(id, |e| e.mFields))
@@ -145,8 +143,10 @@ pub fn world(
                 if class == 0 {
                     return 0;
                 }
-                let category =
-                    (*core::ptr::with_exposed_provenance::<crate::world::UnitClass>(class as usize)).fields.mCategory;
+                let Some(category) = read_world(|w| w.unit_classes().by_handle(class).map(|c| c.fields.mCategory))
+                else {
+                    return 0;
+                };
                 let kinds =
                     if category < 256 { crate::units::kinds::EE_UNIT_CLASS_KINDS[category as usize] } else { 0 };
                 if kinds & kind != 0 {
@@ -214,13 +214,22 @@ pub fn world(
                 // a class attribute's and Set AI Variable's (ca_compose.rs, ai_store.rs; on handles)
                 EE_SCENARIO_WK_CAPTURE => {
                     // TEST ONLY: SMCU
+                    let args: [i32; 7] = [
+                        a[0] as u32 as i32,
+                        (a[0] >> 32) as i32,
+                        a[1] as u32 as i32,
+                        (a[1] >> 32) as i32,
+                        a[2] as u32 as i32,
+                        (a[2] >> 32) as i32,
+                        0,
+                    ];
                     ee_scenario_en_cap_unit_change(
                         1,
-                        &*core::ptr::with_exposed_provenance::<[i32; 7]>(a[0] as usize),
+                        &args,
                         std::ptr::null(),
-                        p(a[1] as u64),
-                        p(a[2] as u64),
-                        a[3] as u32,
+                        p(a[3] as u64),
+                        p(a[4] as u64),
+                        a[5] as u32,
                     );
                     0
                 }
@@ -275,8 +284,8 @@ pub fn world(
                     0
                 }
                 EE_SCENARIO_WX_ACTION_CHANGED => {
-                    let (c, cls) =
-                        read_complex(unit(a[0]), |c, u| (c, crate::units::rec::class_handle(u.unit.mUnitClass)));
+                    let (c, cls_id) = read_complex(unit(a[0]), |c, u| (c, u.unit.mUnitClass));
+                    let cls = crate::units::rec::class_handle(cls_id);
                     sys::ee_units_uck_call(EE_UNITS_UCK_DO_ACTION_CHANGED, p(cls), p(c), 0, 0, 0, 0.0);
                     0
                 }
@@ -323,14 +332,11 @@ pub fn world(
                 }
                 EE_SCENARIO_WX_CLASS_FLIES_OVER => {
                     let class = crate::world::view::ClassView::by_index(t, a[0] as usize).map_or(0, |k| k.handle());
-                    let r = sys::ee_units_uck_dispatch(
+                    let r = crate::units::uck_dispatch::game::run_dispatch(
                         EE_UNITS_BODY_FLIES_OVER,
-                        p(class),
-                        std::ptr::null_mut(),
-                        0,
-                        0,
-                        0,
-                        std::ptr::null_mut(),
+                        (class, 0),
+                        (0, 0, 0),
+                        None,
                     );
                     (r != 0) as i64
                 }
@@ -344,9 +350,8 @@ pub fn world(
                     0
                 }
                 EE_SCENARIO_WY_CU_ACTION_CHANGED => {
-                    let (c, cls) = read_complex(ctx_host.unit as u64, |c, u| {
-                        (c, crate::units::rec::class_handle(u.unit.mUnitClass))
-                    });
+                    let (c, cls_id) = read_complex(ctx_host.unit as u64, |c, u| (c, u.unit.mUnitClass));
+                    let cls = crate::units::rec::class_handle(cls_id);
                     sys::ee_units_uck_call(EE_UNITS_UCK_DO_ACTION_CHANGED, p(cls), p(c), 0, 0, 0, 0.0);
                     0
                 }
@@ -594,12 +599,10 @@ pub fn world(
                 // the calamity's class
                 EE_SCENARIO_WX_CAL_HAS => !ctx_run.as_deref_mut().expect("effect run").mCalamity.is_null() as i64,
                 EE_SCENARIO_WX_CAL_KIND | EE_SCENARIO_WY_CAL_TARGET_KIND => {
-                    let class = ctx_run
-                        .as_deref_mut()
-                        .expect("effect run")
-                        .mCalamity
-                        .cast::<crate::tech::calamity_class::EeCalamityClassFields>();
-                    crate::tech::calamity_class::ee_calamity_class_target_kind((*class).mClassEnum as i32) as i32 as i64
+                    let class = ctx_run.as_deref_mut().expect("effect run").mCalamity as u64;
+                    let kind = (crate::host::game().ee_units_g_calamity_class_fields)(class)
+                        .map_or(0, |f| f.mClassEnum as i32);
+                    crate::tech::calamity_class::ee_calamity_class_target_kind(kind) as i32 as i64
                 }
                 // the calamity's tile walk: `gWorld.mMap->GetTile((long)x, (long)y)` (the task placement's point for
                 // PLACE_TILE), its height, its unit nodes (the members at the world layout's offsets)
@@ -660,14 +663,33 @@ pub fn world(
                 // the airport's controller: the complex unit's player's `mAirTraffic[class's mAirTrafficType - 1]`
                 EE_SCENARIO_WX_AIRPORT_REMOVE | EE_SCENARIO_WX_AIRPORT_ADD => {
                     let u = unit(a[0]);
-                    let (c, pid) = read_complex(u, |c, cu| (c, cu.rts.mPlayer));
-                    let pl = crate::units::rec::player_handle(pid);
-                    let kind = (*crate::units::rec::class(u)).mAirTrafficType as usize;
-                    let atc = (*crate::world::player_fields::objects_of(pl)).mAirTraffic[kind - 1].as_ptr();
-                    if op == EE_SCENARIO_WX_AIRPORT_REMOVE {
-                        crate::units::atc::ee_units_atc_remove_airport(atc, p(c));
-                    } else {
-                        crate::units::atc::host_add_airport(atc, p(c));
+                    let (c, atc) = read_world(|w| {
+                        let Some(uid) = unit_id_in(w, u) else {
+                            return (0, None);
+                        };
+                        let Some(unit_rec) = w.units().get(uid) else {
+                            return (0, None);
+                        };
+                        let kind = unit_rec
+                            .unit
+                            .mUnitClass
+                            .and_then(|cid| w.class(cid))
+                            .map_or(0, |k| k.fields.mAirTrafficType as usize);
+                        let Some((c, cid)) = complex_of_id_in(w, uid) else {
+                            return (0, None);
+                        };
+                        let pid = w.units().get(cid).and_then(|cu| cu.rts.mPlayer);
+                        let atc = pid
+                            .and_then(|id| w.player(id))
+                            .and_then(|pl| pl.objects.mAirTraffic.get(kind.wrapping_sub(1)).copied().flatten());
+                        (c, atc)
+                    });
+                    if let Some(atc) = atc {
+                        if op == EE_SCENARIO_WX_AIRPORT_REMOVE {
+                            crate::units::atc::ee_units_atc_remove_airport(atc, p(c));
+                        } else {
+                            crate::units::atc::host_add_airport(atc, p(c));
+                        }
                     }
                     0
                 }
@@ -675,14 +697,23 @@ pub fn world(
                 EE_SCENARIO_WX_OFF_MAP_INFO | EE_SCENARIO_WX_OFF_MAP_REASON => {
                     let (c, pid) = read_complex(unit(a[0]), |c, cu| (c, cu.rts.mPlayer));
                     let pl = crate::units::rec::player_handle(pid);
-                    let lists = &mut *(*crate::world::player_fields::objects_of(pl)).mLists.as_ptr();
-                    let info = crate::units::player_lists::ee_units_off_map_info(lists, c);
-                    if op == EE_SCENARIO_WX_OFF_MAP_INFO {
-                        info as i64
-                    } else {
-                        (*info).mReason = 2;
-                        2
-                    }
+                    write_world(|w| {
+                        let Some(lists) = w
+                            .player_id_of_addr(pl as usize)
+                            .and_then(|id| w.player_mut(id))
+                            .and_then(|p| p.lists.as_deref_mut())
+                        else {
+                            return 0;
+                        };
+                        if op == EE_SCENARIO_WX_OFF_MAP_INFO {
+                            crate::units::player_lists::ee_units_off_map_info(lists, c) as i64
+                        } else {
+                            if let Some(info) = lists.off_map_find(c) {
+                                info.mReason = 2;
+                            }
+                            2
+                        }
+                    })
                 }
                 // ---- sim round 1: the run's goals, town patrol and lists (run_state.rs), the units' refits
                 // `complex->GetComplexUnit()->SetFlightTime(complex->GetStats()->mFlightTime)` and its ammunition twin
@@ -701,9 +732,9 @@ pub fn world(
                         let Some(stats_h) = w.units().get(uid).and_then(|unit| unit.unit.mStats) else {
                             return;
                         };
-                        let stats =
-                            &(*std::ptr::with_exposed_provenance::<crate::world::UnitClassUpgrade>(stats_h.raw()))
-                                .fields;
+                        let Some(stats) = w.upgrade(stats_h.raw() as u64).map(|u| u.fields) else {
+                            return;
+                        };
                         if op == EE_SCENARIO_WC_SET_POWER {
                             let power = stats.mPower;
                             if let Some(unit) = w.units_mut().get_mut(cid) {
@@ -763,14 +794,11 @@ pub fn world(
                 EE_SCENARIO_WC_CREATE => {
                     let l = ctx_run.as_deref_mut().expect("effect run").mCreateLocation;
                     let xy = (l.x as i32 as u32) as i64 | (((l.y as i32 as u32) as u64) << 32) as i64;
-                    sys::ee_units_uck_dispatch(
+                    crate::units::uck_dispatch::game::run_dispatch(
                         crate::units::cls_dispatch::EE_UNITS_BODY_CREATE_UNIT,
-                        p(a[0] as u64),
-                        std::ptr::null_mut(),
-                        0,
-                        xy,
-                        (a[1] as i32 as i64) * 2,
-                        std::ptr::null_mut(),
+                        (a[0] as u64, 0),
+                        (0, xy, (a[1] as i32 as i64) * 2),
+                        None,
                     )
                 }
                 EE_SCENARIO_WC_T_APPLY | EE_SCENARIO_WX_T_APPLY | EE_SCENARIO_WX_FACE_APPLY => {
@@ -784,7 +812,7 @@ pub fn world(
                     0
                 }
                 EE_SCENARIO_WC_PUSH_CREATED => {
-                    let id = (*crate::units::rec::rts(a[0] as u64)).mUnitID;
+                    let id = read_unit(a[0] as u64, |u| u.rts.mUnitID);
                     ctx_run.as_deref_mut().expect("effect run").lists().created.push(id);
                     0
                 }
@@ -886,7 +914,7 @@ pub fn world(
                             9,
                             true,
                             EE_UNITS_GOAL_NEW_PATROL,
-                            s.mPatrol as u64,
+                            s.mPatrol.map_or(0, crate::ids::PatrolGroupId::to_raw),
                             s.mPatrolTarget as u64,
                             None,
                         ),
@@ -1036,40 +1064,33 @@ pub fn world(
                 // the patrol goal's group: its points, the first unit's player's patrol list
                 EE_SCENARIO_WX_PATROL_ADD_FIRST | EE_SCENARIO_WX_PATROL_ADD | EE_SCENARIO_WX_FIRST_ADD_PATROL => {
                     let s = ctx_run.as_deref_mut().expect("effect run");
-                    let group: *mut crate::units::patrol_group::EeUnitsPatrolGroup =
-                        core::ptr::with_exposed_provenance_mut(crate::units::goal_obj::ee_units_goal_call(
-                            crate::units::rust_goal::EE_UNITS_GOAL_PATROL_GROUP,
-                            s.mGroupGoal,
-                            0,
-                            0,
-                            std::ptr::null_mut(),
-                        ) as usize);
+                    // the goal's group crosses its integer answer (the id's `to_raw`)
+                    let group = crate::units::goal_obj::ee_units_goal_call(
+                        crate::units::rust_goal::EE_UNITS_GOAL_PATROL_GROUP,
+                        s.mGroupGoal,
+                        0,
+                        0,
+                        std::ptr::null_mut(),
+                    ) as u64;
                     let first = go::ee_units_group_unit(s.mGroup, 0) as u64;
                     match op {
                         EE_SCENARIO_WX_PATROL_ADD_FIRST => {
                             let (x, y) = tile_xy_of(first);
                             crate::units::patrol_group::game_add_point(
-                                group as usize as u64,
+                                group,
                                 x as i32 as f32,
                                 y as i32 as f32,
                                 a[0] as u32,
                             );
                         }
                         EE_SCENARIO_WX_PATROL_ADD => {
-                            crate::units::patrol_group::game_add_point(
-                                group as usize as u64,
-                                fb(a[1]),
-                                fb(a[2]),
-                                a[0] as u32,
-                            );
+                            crate::units::patrol_group::game_add_point(group, fb(a[1]), fb(a[2]), a[0] as u32);
                         }
                         _ => {
-                            let lists =
-                                &mut *(*crate::world::player_fields::objects_of(player_of(first))).mLists.as_ptr();
-                            crate::units::player_lists::ee_units_lists_add(
-                                lists,
+                            crate::units::player_lists::player_op(
+                                player_of(first),
                                 crate::units::player_lists::EE_UNITS_LISTS_PATROLS,
-                                group as u64,
+                                crate::units::player_lists::ListOp::Add(group as u64),
                             );
                         }
                     }
@@ -1107,17 +1128,9 @@ pub fn world(
                 EE_SCENARIO_WX_UNLOAD_CARGO => {
                     let (id, container_id) =
                         read_complex(unit(a[0]), |_, u| (u.rts.mUnitID as i64, u.complex.mContainer));
-                    let container = std::ptr::with_exposed_provenance_mut::<c_void>(crate::units::rec::unit_handle(
-                        container_id,
-                    ) as usize);
-                    let t = core::ptr::from_ref(&ctx_run.as_deref_mut().expect("effect run").mTransformation) as i64;
-                    sys::ee_units_cu_body(
-                        crate::units::cu_world::EE_UNITS_CU_DO_UNLOAD_CARGO_BY_ID,
-                        container,
-                        id,
-                        t,
-                        0,
-                    );
+                    let container = crate::units::rec::unit_handle(container_id);
+                    let t = ctx_run.as_deref_mut().expect("effect run").mTransformation.m;
+                    crate::units::cu_body::game::unload_cargo_by_id_matrix(container, id, &t);
                     0
                 }
                 // the town patrol: the complex unit's nearest town, its patrol group, the group's nearest unit
@@ -1134,27 +1147,31 @@ pub fn world(
                     ctx_run.as_deref_mut().expect("effect run").mTown as i64
                 }
                 EE_SCENARIO_WX_TOWN_PATROL => {
-                    let pg = (*crate::cp::town_game::ee_cp_town_record(
-                        ctx_run.as_deref_mut().expect("effect run").mTown as u64,
-                    ))
-                    .mPatrolGroup
-                    .map_or(0, crate::ids::PatrolGroupId::to_raw);
-                    ctx_run.as_deref_mut().expect("effect run").mPatrol =
-                        core::ptr::with_exposed_provenance_mut(pg as usize);
-                    pg as i64
+                    let town = ctx_run.as_deref_mut().expect("effect run").mTown as u64;
+                    let pg = crate::astar::objects::with_town_fields(town, |t| t.mPatrolGroup).flatten();
+                    ctx_run.as_deref_mut().expect("effect run").mPatrol = pg;
+                    // the group crosses the answer as its id (`to_raw`, 0 none)
+                    pg.map_or(0, crate::ids::PatrolGroupId::to_raw) as i64
                 }
                 EE_SCENARIO_WX_PATROL_NEAREST => {
                     let (x, y) = read_complex(unit(a[0]), |_, u| (u.rts.mTileX as i64, u.rts.mTileY as i64));
+                    let group =
+                        ctx_run.as_deref().expect("effect run").mPatrol.map_or(0, crate::ids::PatrolGroupId::to_raw);
+                    let target = crate::units::patrol_group::ee_units_pg_nearest(group, (x as i32, y as i32));
+                    // the point's unit (an `EEComplexUnit*`, as the run keeps it)
                     ctx_run.as_deref_mut().expect("effect run").mPatrolTarget =
-                        crate::units::patrol_group::ee_units_pg_nearest(
-                            ctx_run.as_deref_mut().expect("effect run").mPatrol,
-                            x as i32,
-                            y as i32,
-                        );
+                        core::ptr::with_exposed_provenance_mut(target as usize);
                     ctx_run.as_deref_mut().expect("effect run").mPatrolTarget as i64
                 }
                 EE_SCENARIO_WX_TASK_FIND_PLACEMENT => {
-                    let kind = (*crate::units::rec::class(unit(a[0]))).mUnitType;
+                    let u = unit(a[0]);
+                    let kind = read_world(|w| {
+                        unit_id_in(w, u)
+                            .and_then(|id| w.units().get(id))
+                            .and_then(|u| u.unit.mUnitClass)
+                            .and_then(|cid| w.class(cid))
+                            .map_or(0, |k| k.fields.mUnitType)
+                    });
                     let s = ctx_run.as_deref_mut().expect("effect run");
                     ee_scenario_en_find_placement(
                         p(object_at(effect().mObject as i64)),
@@ -1190,16 +1207,17 @@ pub fn world(
                     crate::scenario::entry::ee_scenario_en_area_contains_unit(p(a[0] as u64), p(a[1] as u64)) as i64
                 }
                 crate::scenario::object_reads::EE_SCENARIO_WZ_NEAREST_TILE => {
+                    let (mut tx, mut ty) = (0i32, 0i32);
                     crate::units::eu_body::game::ee_units_eu_nearest_footprint_tile(
                         a[0] as u64,
                         a[1] as u64,
-                        &mut *core::ptr::with_exposed_provenance_mut(a[2] as usize),
-                        &mut *core::ptr::with_exposed_provenance_mut(a[3] as usize),
+                        &mut tx,
+                        &mut ty,
                     );
-                    0
+                    crate::scenario::object_reads::pack(tx, ty)
                 }
                 crate::scenario::ca_compose::EE_SCENARIO_WK_HERD_ACTIVE => {
-                    (*crate::cp::herd_game::ee_cp_herd_record(a[0] as u64)).mIsActive = a[1] != 0;
+                    crate::astar::objects::with_herd_fields_mut(a[0] as u64, |h| h.mIsActive = a[1] != 0);
                     (a[1] != 0) as i64
                 }
                 // ---- the load goal's units and the units its transport refused (the run's lists)
@@ -1263,7 +1281,10 @@ pub fn world(
                     let (cls, transport) = read_world(|w| {
                         unit_id_in(w, u).and_then(|id| w.units().get(id)).map_or((0, 0), |unit| {
                             (
-                                crate::units::rec::class_handle(unit.unit.mUnitClass),
+                                unit.unit
+                                    .mUnitClass
+                                    .and_then(|cid| w.class(cid))
+                                    .map_or(0, crate::world::UnitClass::as_handle),
                                 w.units().handle_of_opt(unit.unit.mComplexUnit),
                             )
                         })
@@ -1284,8 +1305,8 @@ pub fn world(
                 }
                 // the gate's other parts (the class NULL for a class of another kind, as the C++ cast's)
                 EE_SCENARIO_WX_GATE_SECOND | EE_SCENARIO_WX_GATE_FOURTH => {
-                    let (c, cls) =
-                        read_complex(unit(a[0]), |c, u| (c, crate::units::rec::class_handle(u.unit.mUnitClass)));
+                    let (c, cls_id) = read_complex(unit(a[0]), |c, u| (c, u.unit.mUnitClass));
+                    let cls = crate::units::rec::class_handle(cls_id);
                     let what = if op == EE_SCENARIO_WX_GATE_SECOND {
                         crate::units::uc_rest::EE_UNITS_UC_DO_R_SECOND_PART
                     } else {

@@ -9,7 +9,7 @@ use crate::units::uu_world_ops;
 use ee_base::math::types::GeTransformation;
 
 use crate::units::rec::{unit_view, with_unit, with_unit_mut};
-use crate::units::uu::{EeUnitsUuClass, EeUnitsUuUnit, UuHost};
+use crate::units::uu::{EeUnitsUuClass, EeUnitsUuUnit, UuComplexFields, UuHost};
 use crate::units::uu_tiles::Tile;
 use crate::units::uu_world::UuWorld;
 use crate::world::{ClassView, GroupView, PlayerView, TileView, UnitView, WorldRead, WorldView};
@@ -113,7 +113,7 @@ const MOVEMENT_AIR: u8 = 1;
 /// A class's record (`ee_units_uu_host_class` was).
 fn class_record(c: &ClassView<'_>) -> EeUnitsUuClass {
     let (land_building, flies_over) = class_flags(c);
-    EeUnitsUuClass { obj: c.handle(), fields: c.fields().ptr(), land_building, flies_over }
+    EeUnitsUuClass { obj: c.handle(), fields: c.unit_class().fields, land_building, flies_over }
 }
 
 /// A unit's record (`ee_units_uu_host_unit` was): its records, pointers and the class's two virtuals' answers.
@@ -124,10 +124,10 @@ fn unit_record(u: &UnitView<'_>) -> EeUnitsUuUnit {
     let (land_building, flies_over) = class.as_ref().map_or((0, 0), class_flags);
     let mut out = EeUnitsUuUnit {
         obj: u.handle(),
-        rts: u.rts().ptr(),
-        unit: u.fields().ptr(),
-        cx: complex.as_ref().map_or(std::ptr::null(), |c| c.complex().ptr()),
-        class_fields: class.as_ref().map_or(std::ptr::null(), |c| c.fields().ptr()),
+        rts: *u.rts().get(),
+        unit: *u.fields().get(),
+        cx: complex.as_ref().map(|c| UuComplexFields::from_fields(c.complex().get())),
+        class_fields: class.as_ref().map(|c| c.unit_class().fields),
         class_obj: class.as_ref().map_or(0, |c| c.handle()),
         complex: u.complex_unit_handle(),
         player: player.as_ref().map_or(0, |p| p.handle()),
@@ -247,13 +247,12 @@ impl UuHost for Game {
         })
     }
     fn container_continent(&mut self, container: u64, unit: u64) -> u64 {
-        let Some((cls, cx)) = crate::units::rec::with_units(|units| {
-            units
-                .get_by_handle(container)
-                .map(|u| (crate::units::rec::class_handle(u.unit.mUnitClass), units.handle_of_opt(u.unit.mComplexUnit)))
+        let Some((cls_id, cx)) = crate::units::rec::with_units(|units| {
+            units.get_by_handle(container).map(|u| (u.unit.mUnitClass, units.handle_of_opt(u.unit.mComplexUnit)))
         }) else {
             return 0;
         };
+        let cls = crate::units::rec::class_handle(cls_id);
         crate::units::uc_rest::game::call(
             crate::units::uc_rest::EE_UNITS_UC_DO_R_CONTAINER_CONTINENT,
             (cls, cx),
@@ -728,16 +727,14 @@ impl UuWorld for Game {
     }
 }
 
-/// Allocates a temporary C++ tile vector, passes its address to `f`, reads the tiles out, and deletes it.
+/// Allocates a temporary tile vector slot, passes its handle to `f`, and returns the collected tiles.
 fn with_tile_vec(f: impl FnOnce(u64)) -> Vec<Tile> {
-    let h = (crate::host::game().ee_units_uu_host_tiles_new)();
+    let h = crate::units::uc_scratch_view::push_tile_list();
     f(h);
-    let tiles = tiles_of_handle(h);
-    (crate::host::game().ee_units_uu_host_tiles_delete)(h);
-    tiles
+    crate::units::uc_scratch_view::pop_tile_list(h)
 }
 
-/// `class->GetSurroundingTiles(unit, tiles, corners, false)` (ucn_noted.rs) into a fresh C++ list, as the
+/// `class->GetSurroundingTiles(unit, tiles, corners, false)` (ucn_noted.rs) into a fresh list, as the
 /// originals' locals: the tiles.
 pub(crate) fn surrounding_tiles_of(class: u64, unit: u64, corners: i32) -> Vec<Tile> {
     with_tile_vec(|list| {
@@ -745,34 +742,22 @@ pub(crate) fn surrounding_tiles_of(class: u64, unit: u64, corners: i32) -> Vec<T
     })
 }
 
-/// Tiles as `U2DPoint<long>` holds them (`long` pairs: 32 bits each on Windows, 64 elsewhere).
-#[allow(clippy::unnecessary_cast)]
-fn long_pairs(tiles: &[Tile]) -> Vec<[i32; 2]> {
-    tiles.iter().map(|t| [t[0] as i32, t[1] as i32]).collect()
-}
-
-/// A `std::vector<U2DPoint<long> >`'s tiles, read in place: a vector's first two words are its begin and end
-/// (EEWorldLayout.cpp checks that), a tile two longs.
-#[allow(clippy::unnecessary_cast)]
+/// Reads the tiles of a temporary tile vector handle.
 pub(crate) fn tiles_of_handle(h: u64) -> Vec<Tile> {
-    // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
-    let words = unsafe { crate::world::view::Record::<[usize; 2]>::at_offset(h as usize, 0) }.get();
-    let (begin, end) = (words[0], words[1]);
-    if begin == 0 || end <= begin {
+    if h == 0 {
         return Vec::new();
     }
-    let count = (end - begin) / std::mem::size_of::<[i32; 2]>();
-    // SAFETY: a live record (host contract, unverified: census-laundering.md)
-    unsafe { crate::world::unit_arrays::slice_at::<[i32; 2]>(begin, count) }
-        .iter()
-        .map(|t| [t[0] as i32, t[1] as i32])
-        .collect()
+    crate::units::uc_scratch_view::with_tile_list(h, |v| v.clone())
 }
 
-/// Replaces a `std::vector<U2DPoint<long> >`'s tiles.
+/// Replaces the tiles of a temporary tile vector handle.
 pub(crate) fn set_tiles_handle(h: u64, tiles: &[Tile]) {
-    let tiles = long_pairs(tiles);
-    (crate::host::game().ee_units_uu_host_tiles_set)(h, &tiles)
+    if h != 0 {
+        crate::units::uc_scratch_view::with_tile_list(h, |v| {
+            v.clear();
+            v.extend_from_slice(tiles);
+        });
+    }
 }
 
 /// Reads a `std::vector<EEUnit*>`'s handles by vector handle.

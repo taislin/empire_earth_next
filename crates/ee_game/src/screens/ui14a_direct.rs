@@ -579,8 +579,7 @@ fn player_register(player: u32, herds: i64) {
 /// `ee_units_player_areas(EEPlayerRefs(gWorld.mPlayers[player]), what, NULL)`.
 fn player_areas(player: u32, what: u32) {
     let refs = ee_sim::units::player::ee_units_player_refs(r::g_player(player as usize) as *const c_void);
-    // SAFETY: the live player's references
-    unsafe { ee_sim::units::player_areas::ee_units_player_areas(&refs, what, core::ptr::null_mut()) };
+    ee_sim::units::player_areas::ee_units_player_areas(&refs, what, core::ptr::null_mut());
 }
 pub(crate) fn player_register_herds(player: u32) {
     player_register(player, 1)
@@ -957,8 +956,7 @@ pub(crate) fn mf_calamity_target_kind(rec: usize) -> i64 {
 /// `ee_netmsg_player_trade_price(gWorld.GetCurrentPlayer(), resource, buy)`.
 pub(crate) fn sbt_trade_price(resource: i64, buy: bool) -> i64 {
     let player = es_direct::current_player() as *mut c_void;
-    // SAFETY: the world's live current player
-    unsafe { ee_sim::netmsg::execute::ffi::ee_netmsg_player_trade_price(player, resource as i32, buy as u8) as i64 }
+    ee_sim::netmsg::execute::ffi::ee_netmsg_player_trade_price(player, resource as i32, buy as u8) as i64
 }
 
 // ---- the tech tree's (ee_game tech_tree objects.rs: a tree's and a node's members as the C++ inline ones made them)
@@ -1260,22 +1258,15 @@ pub(crate) fn mf_gate_create_ghost(rec: usize) {
 pub(crate) fn mf_form_gate_create_ghost(rec: usize) {
     gate_ghost(&objects(form(rec)).mBuildGate)
 }
-/// `unit->mGoalQueues[queue].mGoals` (the complex unit's Rust queue; NULL past the queues).
-fn goal_queue(complex: usize, queue: usize) -> *mut ee_sim::units::goals::EeUnitsGoalQueue {
-    crate::gamecpp::records::try_with_unit(complex, |u| u.goal_queues().get(queue).copied()).flatten().unwrap_or(0)
-        as *mut _
-}
 pub(crate) fn mg_time_left(unit: usize, queue: i64) -> i64 {
-    // SAFETY: the unit's live queue
-    unsafe { (*goal_queue(complex_of(unit), queue as usize)).time_left_now() as i64 }
+    let now = ee_sim::units::goals::game_time_now();
+    ee_sim::units::goals::with_queue(complex_of(unit) as u64, queue as usize, |q| q.time_left(now)).unwrap_or(0) as i64
 }
 pub(crate) fn ib_goals_empty(unit: usize) -> bool {
-    // SAFETY: the unit's live queue
-    unsafe { (*goal_queue(unit, 1)).is_empty() }
+    ee_sim::units::goals::with_queue(unit as u64, 1, |q| q.is_empty()).unwrap_or(true)
 }
 pub(crate) fn ib_goal_front_none(unit: usize) -> bool {
-    // SAFETY: the unit's live queue
-    unsafe { (*goal_queue(unit, 1)).goal(0).unwrap_or(0) == 0 }
+    ee_sim::units::goals::with_queue(unit as u64, 1, |q| q.goal(0).unwrap_or(0) == 0).unwrap_or(true)
 }
 /// `mTarget->mTile->GetHeight()`.
 pub(crate) fn cur_t_tile_height(ctx: usize) -> f32 {

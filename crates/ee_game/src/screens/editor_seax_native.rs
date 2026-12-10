@@ -14,7 +14,7 @@ use crate::screens::editor_seax::*;
 use crate::screens::editor_whole as w;
 use ee_base::math::types::GeTransformation;
 use ee_sim::units::cls_dispatch::{
-    EE_UNITS_BODY_CREATE_UNIT, EE_UNITS_BODY_CREATE_UNIT_AT, EE_UNITS_BODY_FLIES_OVER, EE_UNITS_BODY_IS_LAND_BUILDING,
+    EE_UNITS_BODY_CREATE_UNIT, EE_UNITS_BODY_FLIES_OVER, EE_UNITS_BODY_IS_LAND_BUILDING,
 };
 use ee_sim::units::cu_body::{EE_UNITS_CU_DO_SET_ANIMATION, EE_UNITS_CU_DO_SET_BUILT};
 use ee_sim::units::cu_cargo::{EE_UNITS_CU_DO_KILL_CARGO, EE_UNITS_CU_DO_LOAD_CARGO};
@@ -29,12 +29,10 @@ mod sys {
     pub(crate) use crate::screens::game_actions_ffi::ee_screens_ga_paint_set_area;
     pub(crate) use crate::screens::ui_objects_ffi::ee_screens_ui_post_event;
     pub(crate) use ee_render::gfx::ffi_manager::ee_gfx_manager_elevation_changed;
-    pub(crate) use ee_sim::app::ghosts::ee_app_ghost_at;
     pub(crate) use ee_sim::app::ghosts::ee_app_ghost_count;
     pub(crate) use ee_sim::units::atc::ee_units_atc_remove_airport;
     pub(crate) use ee_sim::units::cls_level_host::ee_units_lv_level_ground;
     pub(crate) use ee_sim::units::cu_body::game::ee_units_cu_body;
-    pub(crate) use ee_sim::units::player_lists::ee_units_lists_len;
     pub(crate) use ee_sim::units::player_rest::game::ee_units_cloak_chain;
     pub(crate) use ee_sim::units::ucb_gate::game::ee_units_ucb_gate;
     pub(crate) use ee_sim::units::uck_dispatch::game::ee_units_uck_dispatch;
@@ -168,7 +166,8 @@ pub(crate) unsafe fn native(op: u32, p: usize, q: usize, t: *mut f32, i: *mut i3
                     as isize
             }
             SEP_GHOSTS | EE_SCREENS_SEAX_GHOST_COUNT => sys::ee_app_ghost_count() as u32 as isize,
-            EE_SCREENS_SEAX_GHOST => sys::ee_app_ghost_at(i(0) as usize) as isize,
+            // the ghost crosses the answer as its id (`to_raw`, 0 past the end)
+            EE_SCREENS_SEAX_GHOST => ee_sim::app::ghosts::at(i(0) as usize).map_or(0, |g| g.to_raw() as isize),
             CLEAR_GHOSTS => {
                 crate::gamecpp::world::ee_gamecpp_world_clear_ghosts(g_world() as *mut c_void);
                 0
@@ -239,10 +238,10 @@ pub(crate) unsafe fn native(op: u32, p: usize, q: usize, t: *mut f32, i: *mut i3
                 (ee_sim::units::player_kind::kind_of(p as u64)
                     == ee_sim::units::player_kind::EeUnitsPlayerKindTag::Human) as isize
             }
-            EE_SCREENS_SEAX_PLAYER_PENDING_COUNT => {
-                let lists = (*ee_sim::world::player_fields::objects_of(p as u64)).mLists;
-                sys::ee_units_lists_len(&*lists.as_ptr(), EE_UNITS_LISTS_PENDING) as u32 as isize
-            }
+            EE_SCREENS_SEAX_PLAYER_PENDING_COUNT => ee_sim::units::player_lists::with_player_lists(p as u64, |l| {
+                ee_sim::units::player_lists::ee_units_lists_len(l, EE_UNITS_LISTS_PENDING)
+            })
+            .unwrap_or(0) as u32 as isize,
             EE_SCREENS_SEAX_PENDING => crate::rts::units::ffi::ee_rts_player_pending_unit(pv, i(0) as u32) as isize,
             EE_SCREENS_SEAX_ADD_UNIT_ENTRY => {
                 let unit = crate::rts::units::ffi::ee_rts_player_pending_unit(pv, i(0) as u32);
@@ -277,10 +276,8 @@ pub(crate) unsafe fn native(op: u32, p: usize, q: usize, t: *mut f32, i: *mut i3
                 (ee_sim::units::cls_answers::ee_units_cls_can_enter(&*uc_fields(p), other) != 0) as isize
             }
             EE_SCREENS_SEAX_CREATE_AT_WORLD => {
-                let at = core::ptr::addr_of_mut!(g_rts().mTransformation) as i64;
-                let n = core::ptr::null_mut();
-                sys::ee_units_uck_dispatch(EE_UNITS_BODY_CREATE_UNIT_AT, pv, n, 0, at, i(0) as i64 * 2, n.cast())
-                    as isize
+                let mat = g_rts().mTransformation.m;
+                ee_sim::units::uck_dispatch::game::create_unit_at(p as u64, 0, Some(mat), i(0) as i64, 0) as isize
             }
             EE_SCREENS_SEAX_UNIT_CLOAKABLE | EE_SCREENS_SEAX_UNIT_CLOAKED => {
                 let which = (op == EE_SCREENS_SEAX_UNIT_CLOAKED) as u32;
@@ -333,7 +330,9 @@ pub(crate) unsafe fn native(op: u32, p: usize, q: usize, t: *mut f32, i: *mut i3
                 let player = crate::gamecpp::records::unit_player(p) as u64;
                 let kind = uc(crate::gamecpp::records::unit_class(p)).mAirTrafficType as usize;
                 let atc = (*ee_sim::world::player_fields::objects_of(player)).mAirTraffic[kind - 1];
-                sys::ee_units_atc_remove_airport(atc.cast(), pv);
+                if let Some(atc) = atc {
+                    sys::ee_units_atc_remove_airport(atc, pv);
+                }
                 0
             }
             // the terrain mesh's statements (GETerrainMesh's inline members over its Rust object)
@@ -432,8 +431,8 @@ pub(crate) unsafe fn native(op: u32, p: usize, q: usize, t: *mut f32, i: *mut i3
                 (land(class) && uc(class).mAirTrafficType != 0) as isize
             }
             EE_SCREENS_SEAX_CREATE_AT => {
-                sys::ee_units_uck_dispatch(EE_UNITS_BODY_CREATE_UNIT_AT, pv, n, 0, t as i64, i(0) as i64 * 2, n.cast())
-                    as isize
+                let mat = (!t.is_null()).then(|| *t.cast::<[[f32; 4]; 4]>());
+                ee_sim::units::uck_dispatch::game::create_unit_at(p as u64, 0, mat, i(0) as i64, 0) as isize
             }
             EE_SCREENS_SEAX_PLAYERS_CLEAR => {
                 SEAX_RMAP.lock().unwrap().0.clear();
@@ -450,13 +449,13 @@ pub(crate) unsafe fn native(op: u32, p: usize, q: usize, t: *mut f32, i: *mut i3
             EE_SCREENS_SEAX_RANDOM_MAP => {
                 let players = SEAX_RMAP.lock().unwrap().0.clone();
                 let seed = crate::gamecpp::records::user_interface().mRandomSeed as u32;
-                let gen = ee_sim::rmap::object::ee_rmap_generator_text(i(1) as u32 as u32, false);
+                let gen = ee_sim::rmap::object::generator_text(i(1) as u32, false);
                 let mut point = SEAX_RMAP.lock().unwrap().1;
                 crate::gamecpp::rmap_host::create_random_map(
-                    p,
+                    crate::gamecpp::records::opt_mut(p).mEpochStart,
                     &players,
                     i(0) as u32,
-                    gen,
+                    gen.as_ptr(),
                     seed,
                     map() as usize,
                     &mut point,

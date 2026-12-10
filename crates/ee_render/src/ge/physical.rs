@@ -8,6 +8,7 @@
 
 use crate::ge::viewport::GeViewport;
 use ee_base::math::types::{Ge3DPoint, GeBoundingBox, GeTransformation, GeVector};
+use ee_sim::world::unit::ModelVolumes;
 
 /// `GEPhysicalModel::Intersects(viewport, orthographic)`: whether a model placed at `location` with `scale`, at a
 /// frame with `internal` transform, `center`, bounding `radius` and `bbox`, can be visible in the viewport: its
@@ -62,6 +63,19 @@ pub fn model_visible(
             || b.top_right_back.z < r.bottom * scale
             || b.bottom_left_front.z > r.top * scale)
     }
+}
+
+/// [`model_visible`] of a built model a unit's physical model keeps as its bounding volumes (the farm's ground): its
+/// internal transform is the identity.
+pub fn volumes_visible(
+    location: &GeTransformation,
+    scale: f32,
+    volumes: &ModelVolumes,
+    viewport: &GeViewport,
+    orthographic: bool,
+) -> bool {
+    let internal = GeTransformation::IDENTITY;
+    model_visible(location, scale, &internal, volumes.center, volumes.radius, &volumes.bbox, viewport, orthographic)
 }
 
 #[cfg(test)]

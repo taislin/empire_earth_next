@@ -112,9 +112,9 @@ impl TechStore {
     pub fn tree_fields_mut(&mut self, id: TechTreeId) -> &mut EeTechTreeFields {
         self.trees.get_mut(id).expect("live tech tree")
     }
-    /// `EETechTree::Get` for a tree in this store: the node (or epoch) of `node_id` in its epoch, or `None`.
-    pub fn tree_get(&self, tree: TechTreeId, node_id: i32) -> Option<TechNodeId> {
-        let e = self.trees.get(tree)?.epoch(tech_ids::epoch_of(node_id) as i64)?;
+    /// `EETechTree::Get` for a tree in this store: the node (or epoch) of `node_id` in `epoch`, or `None`.
+    pub fn tree_get_in_epoch(&self, tree: TechTreeId, node_id: i32, epoch: i32) -> Option<TechNodeId> {
+        let e = self.trees.get(tree)?.epoch(epoch as i64)?;
         if self.node_data(e).is_some_and(|d| d.fields.mID == node_id) {
             Some(e)
         } else {
@@ -233,7 +233,10 @@ pub fn with_tree_mut<R>(id: TechTreeId, f: impl FnOnce(&mut EeTechTreeFields) ->
 /// `EETechTree::Get` on a tree in the world's tech store.
 #[track_caller]
 pub fn tree_get(tree: TechTreeId, id: i32) -> Option<TechNodeId> {
-    with(|s| s.tree_get(tree, id))
+    crate::world::game_hooks::with_world(|w| {
+        let epoch = tech_ids::epoch_of_in(&w.tech_node_epochs, id);
+        w.tech().tree_get_in_epoch(tree, id, epoch)
+    })
 }
 
 /// A copy of the node's plain members.

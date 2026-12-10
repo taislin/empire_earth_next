@@ -32,32 +32,81 @@ struct World {
     players: Vec<Vec<u64>>,
     buckets: BTreeMap<(i64, i64), u64>,
     ghosts: Vec<u64>,
-    after: Vec<i64>,
+    after: Vec<Pending>,
     parts: Vec<(i32, i64)>,
     debug: Vec<String>,
     links: Vec<(u64, u64)>,
 }
 
 impl World {
-    fn fill(io: &mut EeUnitsWorldIo, items: &[u64]) -> i64 {
-        for (i, &x) in items.iter().enumerate().take(io.cap) {
-            // SAFETY: the list the caller gave, `cap` long
-            unsafe { *io.list.add(i) = x };
-        }
-        items.len() as i64
-    }
-    fn given(io: &EeUnitsWorldIo) -> Vec<u64> {
-        // SAFETY: the caller's list, `cap` long
-        (0..io.cap).map(|i| unsafe { *io.list.add(i) }).collect()
-    }
     fn exists(&self, u: u64) -> bool {
         self.chain.contains(&u) || self.players.iter().any(|p| p.contains(&u))
     }
 }
 
-impl WorldHost for World {
-    fn call(&mut self, op: i32, io: &mut EeUnitsWorldIo) -> i64 {
+impl World {
+    /// The lists the host fills (the trait's default `list` asks them through `call`).
+    fn list_of(&self, op: i32, a: i64) -> Option<Vec<u64>> {
+        Some(match op {
+            EE_UNITS_WORLD_CHAIN => self.chain.clone(),
+            EE_UNITS_WORLD_STEP_LIST => self.steps[a as usize].clone(),
+            EE_UNITS_WORLD_FORESTS => {
+                let mut all: Vec<u64> = self.forests.iter().map(|f| f.0).collect();
+                all.insert(1, 0);
+                all
+            }
+            EE_UNITS_WORLD_FOREST_TILES => {
+                let f = self.forests.iter().find(|f| f.0 == a as u64).unwrap();
+                f.2.iter().map(|&(x, y)| (x as u32 as u64) | ((y as u32 as u64) << 32)).collect()
+            }
+            EE_UNITS_WORLD_TILE_UNITS => self.tiles[a as usize].clone(),
+            EE_UNITS_WORLD_REGION_ORDER => vec![2, 3, 2, 7, 0xffff_ffff, 5, 0],
+            EE_UNITS_WORLD_PLAYER_UNITS => self.players[a as usize].clone(),
+            EE_UNITS_WORLD_GHOSTS => self.ghosts.clone(),
+            _ => return None,
+        })
+    }
+
+    /// The lists the host reads (the trait's default `give`).
+    fn give_to(&mut self, op: i32, a: i64, b: i64, items: &[u64]) -> Option<i64> {
         match op {
+            EE_UNITS_WORLD_STEP_SET => self.steps[a as usize] = items.to_vec(),
+            EE_UNITS_WORLD_TILE_SET => self.tiles[a as usize][b as usize] = items[0],
+            EE_UNITS_WORLD_REGION_RESTORE => {
+                self.parts.push((op, a));
+                return Some(1);
+            }
+            EE_UNITS_WORLD_PLAYER_SET_LIST => self.players[a as usize] = items.to_vec(),
+            EE_UNITS_WORLD_PLAYER_SET_BUCKET => {
+                self.buckets.insert((a, b), items[0]);
+            }
+            _ => return None,
+        }
+        Some(0)
+    }
+}
+
+impl WorldHost for World {
+    fn after_load(&mut self, pending: Pending) {
+        self.after.push(pending);
+    }
+
+    // the lists, the ghosts and the debug lines through the trait's own protocol (`list`, `give`, `ghosts`,
+    // `debug` over `call`), as the game's host answers them
+    fn call(&mut self, op: i32, io: &mut EeUnitsWorldIo) -> i64 {
+        if op == EE_UNITS_WORLD_GHOSTS {
+            io.a = 1;
+        }
+        if let Some(list) = self.list_of(op, io.a) {
+            io.list = list;
+            return io.list.len() as i64;
+        }
+        let items = std::mem::take(&mut io.list);
+        if let Some(r) = self.give_to(op, io.a, io.b, &items) {
+            return r;
+        }
+        match op {
+            EE_UNITS_WORLD_DEBUG => self.debug.push(String::from_utf8_lossy(&io.text).into_owned()),
             EE_UNITS_PLAYER_SAVE_WRITE_ULONG | EE_UNITS_PLAYER_SAVE_WRITE_LONG => self.file.push_back(io.a),
             EE_UNITS_PLAYER_SAVE_WRITE_FLOAT => self.file.push_back(io.f.to_bits() as i64),
             EE_UNITS_PLAYER_SAVE_WRITE_BOOL => self.file.push_back(io.b),
@@ -80,14 +129,7 @@ impl WorldHost for World {
             }
             EE_UNITS_WORLD_HAS => return (io.a <= self.has_upto) as i64,
             EE_UNITS_WORLD_PART_LOAD | EE_UNITS_WORLD_PART_SAVE => self.parts.push((op, io.a)),
-            EE_UNITS_WORLD_AFTER_LOAD => self.after.push(io.a),
-            EE_UNITS_WORLD_DEBUG => {
-                // SAFETY: the NUL-terminated text debug() passes
-                let t = unsafe { std::ffi::CStr::from_ptr(io.list as *const std::os::raw::c_char) };
-                self.debug.push(t.to_string_lossy().into_owned());
-            }
             EE_UNITS_WORLD_UNIT_ID => return io.a - 0x100,
-            EE_UNITS_WORLD_CHAIN => return Self::fill(io, &self.chain.clone()),
             EE_UNITS_WORLD_UNIT => {
                 let u = unit(io.a as u64);
                 return if self.chain.contains(&u) { u as i64 } else { 0 };
@@ -95,7 +137,6 @@ impl WorldHost for World {
             EE_UNITS_WORLD_IN_CHAIN => return self.chain.contains(&(io.a as u64)) as i64,
             EE_UNITS_WORLD_TILE_X => return self.tile_x.get(&(io.a as u64)).copied().unwrap_or(0),
             EE_UNITS_WORLD_LINK => self.links.push((io.a as u64, io.b as u64)),
-            EE_UNITS_WORLD_STEP_LIST => return Self::fill(io, &self.steps[io.a as usize].clone()),
             EE_UNITS_WORLD_COMPLEX => {
                 let u = unit(io.a as u64);
                 return if self.exists(u) { u as i64 } else { 0 };
@@ -112,19 +153,8 @@ impl WorldHost for World {
                     }
                 }
             }
-            EE_UNITS_WORLD_STEP_SET => self.steps[io.a as usize] = Self::given(io),
-            EE_UNITS_WORLD_FORESTS => {
-                let mut all: Vec<u64> = self.forests.iter().map(|f| f.0).collect();
-                all.insert(1, 0);
-                return Self::fill(io, &all);
-            }
             EE_UNITS_WORLD_FOREST_RENEWAL => {
                 return self.forests.iter().find(|f| f.0 == io.a as u64).map_or(0, |f| f.1 as i64)
-            }
-            EE_UNITS_WORLD_FOREST_TILES => {
-                let f = self.forests.iter().find(|f| f.0 == io.a as u64).unwrap();
-                let tiles: Vec<u64> = f.2.iter().map(|&(x, y)| (x as u32 as u64) | ((y as u32 as u64) << 32)).collect();
-                return Self::fill(io, &tiles);
             }
             EE_UNITS_WORLD_FOREST_AT => {
                 return self.forests.iter().find(|f| f.2.contains(&(io.a, io.b))).map_or(0, |f| f.0 as i64)
@@ -145,17 +175,6 @@ impl WorldHost for World {
                 self.ai.1 = io.b;
             }
             EE_UNITS_WORLD_TILE_COUNT => return self.tiles.len() as i64,
-            EE_UNITS_WORLD_TILE_UNITS => return Self::fill(io, &self.tiles[io.a as usize].clone()),
-            EE_UNITS_WORLD_TILE_SET => self.tiles[io.a as usize][io.b as usize] = Self::given(io)[0],
-            EE_UNITS_WORLD_REGION_ORDER => return Self::fill(io, &[2, 3, 2, 7, 0xffff_ffff, 5, 0]),
-            EE_UNITS_WORLD_REGION_RESTORE => {
-                self.parts.push((op, io.a));
-                return 1;
-            }
-            EE_UNITS_WORLD_GHOSTS => {
-                io.a = 1;
-                return Self::fill(io, &self.ghosts.clone());
-            }
             EE_UNITS_WORLD_GHOST_FIELDS => {
                 let id = io.a - 0x100;
                 io.v = [id, 7, 2, 50, 3, 4, 1, 1];
@@ -164,14 +183,9 @@ impl WorldHost for World {
             }
             EE_UNITS_WORLD_DEREFERENCE => *self.refs.entry(io.a as u64).or_default() -= 1,
             EE_UNITS_WORLD_PLAYER_COUNT => return self.players.len() as i64,
-            EE_UNITS_WORLD_PLAYER_UNITS => return Self::fill(io, &self.players[io.a as usize].clone()),
             EE_UNITS_WORLD_PLAYER_UNIT => {
                 let u = unit(io.b as u64);
                 return if self.players[io.a as usize].contains(&u) { u as i64 } else { 0 };
-            }
-            EE_UNITS_WORLD_PLAYER_SET_LIST => self.players[io.a as usize] = Self::given(io),
-            EE_UNITS_WORLD_PLAYER_SET_BUCKET => {
-                self.buckets.insert((io.a, io.b), Self::given(io)[0]);
             }
             _ => panic!("op {op}"),
         }
@@ -231,16 +245,15 @@ fn a_load_reads_the_parts_and_queues_their_restores_in_order() {
     load_live(&mut l);
     assert!(l.file.is_empty());
     assert_eq!(l.parts.iter().map(|p| p.1).collect::<Vec<_>>(), vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
-    let pending: Vec<Box<Pending>> =
-        l.after.iter().map(|&p| unsafe { Box::from_raw(p as usize as *mut Pending) }).collect();
+    let pending = &l.after;
     assert_eq!(pending.len(), 7);
-    assert_eq!(*pending[0], Pending::UnitOrder(vec![5, 2, 9], [vec![2, 5], vec![9], vec![]]));
-    assert_eq!(*pending[1], Pending::Forests(vec![(1200, vec![(1, 2), (1, 3)]), (3400, vec![(8, -1)])]));
-    assert_eq!(*pending[2], Pending::AiSchedule(1, 4500));
-    assert_eq!(*pending[3], Pending::TileOrder(vec![(1, vec![5, 2]), (3, vec![2, u32::MAX, 9])]));
-    assert_eq!(*pending[4], Pending::RegionOrder(vec![(3, vec![7, u32::MAX]), (5, vec![])]));
-    assert_eq!(*pending[5], Pending::Ghosts);
-    assert_eq!(*pending[6], Pending::PlayerUnitOrder(vec![vec![], vec![2, 0x82, 5]]));
+    assert_eq!(pending[0], Pending::UnitOrder(vec![5, 2, 9], [vec![2, 5], vec![9], vec![]]));
+    assert_eq!(pending[1], Pending::Forests(vec![(1200, vec![(1, 2), (1, 3)]), (3400, vec![(8, -1)])]));
+    assert_eq!(pending[2], Pending::AiSchedule(1, 4500));
+    assert_eq!(pending[3], Pending::TileOrder(vec![(1, vec![5, 2]), (3, vec![2, u32::MAX, 9])]));
+    assert_eq!(pending[4], Pending::RegionOrder(vec![(3, vec![7, u32::MAX]), (5, vec![])]));
+    assert_eq!(pending[5], Pending::Ghosts);
+    assert_eq!(pending[6], Pending::PlayerUnitOrder(vec![vec![], vec![2, 0x82, 5]]));
     let found = ghost_find(41).expect("ghost 41");
     assert!(!found.is_complex && !found.is_built);
     assert_eq!((found.unit_type, found.hit_points, found.resource_amount), (7, 50, 125));
@@ -266,15 +279,6 @@ fn the_tech_flags_follow_the_graph_searches_from_0_282_only() {
     load_live(&mut n);
     assert_eq!(n.parts.len(), 10);
     assert_eq!(n.parts.last(), Some(&(EE_UNITS_WORLD_PART_LOAD, EE_UNITS_WORLD_PART_TECH_ALLOWED)));
-    drop_pending(&l.after);
-    drop_pending(&n.after);
-}
-
-fn drop_pending(list: &[i64]) {
-    for &p in list {
-        // SAFETY: pending boxes allocated by load_live in these tests
-        drop(unsafe { Box::from_raw(p as usize as *mut Pending) });
-    }
 }
 
 #[test]
@@ -296,8 +300,6 @@ fn the_tile_types_follow_the_tech_flags_from_0_283_only() {
     load_live(&mut n);
     assert_eq!(n.parts.len(), 11);
     assert_eq!(n.parts.last(), Some(&(EE_UNITS_WORLD_PART_LOAD, EE_UNITS_WORLD_PART_TILE_TYPES)));
-    drop_pending(&l.after);
-    drop_pending(&n.after);
 }
 
 #[test]
@@ -317,7 +319,6 @@ fn a_failed_read_stops_the_parts_after_it() {
     let mut l = World { file: v.file.clone(), has_upto: 0, ..Default::default() };
     load_live(&mut l);
     assert_eq!(l.after.len(), 2);
-    drop_pending(&l.after);
 }
 
 #[test]
@@ -360,4 +361,19 @@ fn tiles_forests_schedule_and_players_are_put_back() {
     assert_eq!(w.players[1], vec![unit(5), unit(2), unit(0x82)]);
     assert_eq!(w.buckets.get(&(1, 2)), Some(&unit(2)));
     assert_eq!(w.buckets.get(&(1, 5)), Some(&unit(5)));
+}
+
+/// The protocol's lists hold any length (a list past 64 units comes back whole) and the given lists reach the host
+/// whole; a debug line's text arrives as its bytes.
+#[test]
+fn the_host_protocol_carries_long_lists_whole() {
+    let mut w = World { chain: (0..100).map(unit).collect(), players: vec![Vec::new()], ..Default::default() };
+    assert_eq!(w.list(EE_UNITS_WORLD_CHAIN, 0, 0), w.chain.clone());
+    let order: Vec<u64> = (0..70).map(unit).collect();
+    w.give(EE_UNITS_WORLD_PLAYER_SET_LIST, 0, 0, &order);
+    assert_eq!(w.players[0], order);
+    w.ghosts = (0..65).map(unit).collect();
+    assert_eq!(w.ghosts(), (w.ghosts.clone(), 1));
+    w.debug("EE-WORLD a line");
+    assert_eq!(w.debug, ["EE-WORLD a line"]);
 }

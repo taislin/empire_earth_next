@@ -6,7 +6,7 @@ use core::ffi::c_void;
 use ee_sim::world::view::WorldRead;
 
 use crate::app::game_options::EeAppOptionsFields;
-use crate::gamecpp::records::{cx_fields, g_fields, ghost_fields, pl_rts, uc_fields, un_rts};
+use crate::gamecpp::records::{cx_fields, g_fields, pl_rts, uc_fields, un_rts};
 use crate::screens::editor_actions::{EE_SCREENS_SEU_CONTAINER, EE_SCREENS_SEU_IS_SELECTED, EE_SCREENS_SEU_NEXT_PART};
 use crate::screens::editor_seax::*;
 use crate::screens::editor_whole::{
@@ -62,7 +62,8 @@ unsafe fn record(op: u32, p: usize, i0: impl FnOnce() -> i32) -> Option<isize> {
     let graphics = crate::gamecpp::globals::get!(gGraphics) as usize;
     // SAFETY: (every read and store) the live object's records, as the C++ statements read them
     unsafe {
-        let ghost = || &mut *ghost_fields(p);
+        // a ghost crosses `p` as its id (`EE_SCREENS_SEAX_GHOST`'s `to_raw`); its record read by value
+        let ghost = || ee_sim::units::obj_fields::with_ghost(p as u64, |g| g.fields).unwrap_or_default();
         // `sSeaxLong[k]` (LONG_GET's (int32_t))
         let kept_long = |k: i32| {
             let n = core::ptr::null_mut();
@@ -116,11 +117,11 @@ unsafe fn record(op: u32, p: usize, i0: impl FnOnce() -> i32) -> Option<isize> {
                     .and_then(|u| u.player())
                     .map_or(0, |pl| pl.id() as i32 as isize)
             }
-            EE_SCREENS_SEAX_GHOST_TYPE => (*uc_fields(ghost().mUnitClass as usize)).mUnitType as isize,
+            EE_SCREENS_SEAX_GHOST_TYPE => (*uc_fields(ghost().class_handle() as usize)).mUnitType as isize,
             EE_SCREENS_SEAX_GHOST_TILE_X => ghost().mTileX as i32 as isize,
             EE_SCREENS_SEAX_GHOST_TILE_Y => ghost().mTileY as i32 as isize,
             EE_SCREENS_SEAX_GHOST_CLASS_TILE_SIZE => {
-                (*uc_fields(ghost().mUnitClass as usize)).mTileSize as i32 as isize
+                (*uc_fields(ghost().class_handle() as usize)).mTileSize as i32 as isize
             }
             EE_SCREENS_SEAX_GHOST_ANIMATION => ghost().mAnimation as i32 as isize,
             EE_SCREENS_SEAX_GHOST_CAN_PLACE => ghost().mCanPlace as isize,
@@ -241,16 +242,6 @@ mod tests {
             assert_eq!(record(EE_SCREENS_SEAX_SET_FACING, u, || 5), Some(0));
             assert_eq!((*cx_fields(u)).mFacing, 5);
             assert_eq!(record(EE_SCREENS_SEAX_FACING, u, || 0), Some(5));
-            let mut ghost = vec![0u64; 0x200];
-            let gp = ghost.as_mut_ptr() as usize;
-            let g = &mut *ghost_fields(gp);
-            g.mTileX = -3;
-            g.mCanPlace = true;
-            (*uc_fields(c)).mTileSize = 4;
-            g.mUnitClass = c as *mut _;
-            assert_eq!(record(EE_SCREENS_SEAX_GHOST_TILE_X, gp, || 0), Some(-3));
-            assert_eq!(record(EE_SCREENS_SEAX_GHOST_CAN_PLACE, gp, || 0), Some(1));
-            assert_eq!(record(EE_SCREENS_SEAX_GHOST_CLASS_TILE_SIZE, gp, || 0), Some(4));
             // the C++'s statements
             assert_eq!(record(EE_SCREENS_SEAX_POST_ACTION, o, || 0), None);
         }

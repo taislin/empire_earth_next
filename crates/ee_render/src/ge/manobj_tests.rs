@@ -36,6 +36,17 @@ pub(crate) fn cat(parts: &[&[u8]]) -> Vec<u8> {
 }
 
 /// The seven numbers of a replayed `create` / `create_sub` as the forwarders' record.
+/// `CreateModel`'s and `CreateSubModel`'s counts (polygons, vertices, materials, tag points, frames, sub-models) and
+/// flags: `EeGeManOp::ModelNew`'s `a`, which the C++ constructor takes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct EeGeModelCreate {
+    pub counts: [u32; 6],
+    pub flags: u32,
+}
+
+/// The original's buffer for a created model's name (`char theBuffer[1024]`): the name is cut to 1,023 bytes.
+const CREATED_NAME_CAPACITY: usize = 1024;
+
 fn create_args(n: &[u32]) -> EeGeModelCreate {
     EeGeModelCreate { counts: [n[0], n[1], n[2], n[3], n[4], n[5]], flags: n[6] }
 }
@@ -77,6 +88,8 @@ struct Replay {
     last_dump: usize,
     /// A mock host's failure (a panic cannot unwind through the Rust object's `extern "C"` host call).
     failed: Option<String>,
+    /// the original's created models' counter (`sModelNumber`): the number of the next created name
+    created: u32,
 }
 
 impl Replay {
@@ -293,39 +306,42 @@ impl Replay {
                     ee_ge_modman_free(p);
                     Vec::new()
                 }
+                // `CreateModel(polygons, vertices, materials, tag points, frames, sub-models, name, flags)` as the
+                // original made it (the game creates no GE model since R4.5b step 3; the sequences create the models
+                // they load, remove and dump): named "GEModelManager::CreateModel(<name>_N)", cut to 1,023 bytes
                 b"create" => {
                     let (before, name, _) = split_named(&line);
                     let n: Vec<u32> = before[2..].iter().map(|v| num(v) as u32).collect();
-                    let cname = c_string(&name);
                     let a = create_args(&n);
-                    tok(ee_ge_modman_create(
-                        p,
-                        a.counts[0],
-                        a.counts[1],
-                        a.counts[2],
-                        a.counts[3],
-                        a.counts[4],
-                        a.counts[5],
-                        cname.as_ptr().cast(),
-                        a.flags,
-                    ) as usize)
+                    let mgr = &mut *p;
+                    mgr.op(EeGeManOp::LockEnter, mgr.lock, 0, 0, 0);
+                    let mut created = b"GEModelManager::CreateModel(".to_vec();
+                    created.extend_from_slice(&name);
+                    created.extend_from_slice(format!("_{})", self.created).as_bytes());
+                    self.created += 1;
+                    created.truncate(CREATED_NAME_CAPACITY - 1);
+                    let key = c_string(&created);
+                    let args = std::ptr::from_ref(&a) as isize;
+                    let model = mgr.op(EeGeManOp::ModelNew, 0, args, key.as_ptr() as isize, 0) as usize;
+                    mgr.models.insert(key[..key.len() - 1].to_vec(), model);
+                    mgr.op(EeGeManOp::LockLeave, mgr.lock, 0, 0, 0);
+                    tok(model)
                 }
+                // `CreateSubModel(polygons, vertices, materials, tag points, frames, sub-models, flags, index,
+                // parent)` as the original made it
                 b"create_sub" => {
                     let n: Vec<u32> = t[2..9].iter().map(|v| num(v) as u32).collect();
-                    let index = num(t[9]) as u32;
+                    let index = num(t[9]) as isize;
                     let a = create_args(&n);
-                    tok(ee_ge_modman_create_sub(
-                        p,
-                        a.counts[0],
-                        a.counts[1],
-                        a.counts[2],
-                        a.counts[3],
-                        a.counts[4],
-                        a.counts[5],
-                        a.flags,
-                        index,
-                        id(t[10]) as *mut c_void,
-                    ) as usize)
+                    let parent = id(t[10]);
+                    let mgr = &*p;
+                    mgr.op(EeGeManOp::LockEnter, mgr.lock, 0, 0, 0);
+                    let name = mgr.op(EeGeManOp::ModelName, parent, 0, 0, 0);
+                    let model = mgr.op(EeGeManOp::ModelNewSub, 0, std::ptr::from_ref(&a) as isize, name, 0) as usize;
+                    mgr.op(EeGeManOp::ModelSetSub, parent, model as isize, index, 0);
+                    mgr.op(EeGeManOp::BaseDereference, model, 0, 0, 0);
+                    mgr.op(EeGeManOp::LockLeave, mgr.lock, 0, 0, 0);
+                    tok(model)
                 }
                 b"load" => {
                     let (_, name, after) = split_named(&line);
@@ -445,12 +461,17 @@ fn the_model_managers_golden_sequences_replay() {
     let _globals = managers::test_globals();
     let mut lines_replayed = 0;
     for (n, lines) in seqs {
-        if let Some(number) = first_created_number(&lines) {
-            managers::set_numbers_for_test(None, Some(number));
-        }
+        let created = first_created_number(&lines).unwrap_or(1);
         let count = lines.len();
-        let mut r =
-            Replay { lines, at: 0, world: World::default(), mgr: std::ptr::null_mut(), last_dump: 0, failed: None };
+        let mut r = Replay {
+            lines,
+            at: 0,
+            world: World::default(),
+            mgr: std::ptr::null_mut(),
+            last_dump: 0,
+            failed: None,
+            created,
+        };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| r.sequence()));
         if let Err(e) = result {
             let what = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()));

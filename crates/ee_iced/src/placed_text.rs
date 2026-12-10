@@ -40,6 +40,17 @@ pub struct PlacedGlyph {
     pub baseline: f32,
 }
 
+/// The glyphs drawn once as a picture, whole pixels on or off (the WON lobby's text: its platform font draws without
+/// smoothing at its own size, as GDI drew small sizes at `DEFAULT_QUALITY`): the picture's top-left `offset` from
+/// the text's origin, its `size` in pixels. The picture holds the text in its colour; another colour (a hover) draws
+/// the glyphs instead.
+#[derive(Clone, Debug)]
+pub struct MonoBitmap {
+    pub handle: iced_core::image::Handle,
+    pub offset: Vector,
+    pub size: Size,
+}
+
 /// A run of [`PlacedGlyph`]s in one font, size and colour, with an optional drop shadow (the toolkit's shadowed
 /// fonts: the text again in the shadow colour, offset).
 pub struct PlacedText {
@@ -49,13 +60,35 @@ pub struct PlacedText {
     metrics: LineMetrics,
     color: Color,
     shadow: Option<(Color, Vector)>,
+    mono: Option<MonoBitmap>,
     width: Length,
     height: Length,
 }
 
 impl PlacedText {
     pub fn new(glyphs: Vec<PlacedGlyph>, font: Font, size: f32, metrics: LineMetrics, color: Color) -> Self {
-        PlacedText { glyphs, font, size, metrics, color, shadow: None, width: Length::Fill, height: Length::Fill }
+        PlacedText {
+            glyphs,
+            font,
+            size,
+            metrics,
+            color,
+            shadow: None,
+            mono: None,
+            width: Length::Fill,
+            height: Length::Fill,
+        }
+    }
+
+    /// Draws the text (in its own colour, without a shadow) as `bitmap` instead of glyph by glyph.
+    pub fn mono(mut self, bitmap: MonoBitmap) -> Self {
+        self.mono = Some(bitmap);
+        self
+    }
+
+    /// The picture the text draws as, if any ([`PlacedText::mono`]).
+    pub fn mono_bitmap(&self) -> Option<&MonoBitmap> {
+        self.mono.as_ref()
     }
 
     /// Draws the glyphs first in `color`, offset by `offset`.
@@ -114,13 +147,20 @@ impl PlacedText {
 
     /// Draws the text (and its shadow) with its glyph positions taken from `origin`, in `color`: how a widget draws
     /// the label it was given laid out (its hover or focus colour instead of the text's own).
-    pub fn draw_at<R: iced_core::text::Renderer<Font = Font>>(
-        &self,
-        renderer: &mut R,
-        origin: Point,
-        color: Color,
-        clip: Rectangle,
-    ) {
+    pub fn draw_at<R: crate::UiRenderer>(&self, renderer: &mut R, origin: Point, color: Color, clip: Rectangle) {
+        if let Some(mono) = self.mono.as_ref().filter(|_| color == self.color && self.shadow.is_none()) {
+            let bounds = Rectangle {
+                x: (origin.x + mono.offset.x).round(),
+                y: (origin.y + mono.offset.y).round(),
+                width: mono.size.width,
+                height: mono.size.height,
+            };
+            let picture = iced_core::image::Image::new(mono.handle.clone())
+                .filter_method(iced_core::image::FilterMethod::Nearest)
+                .snap(true);
+            renderer.draw_image(picture, bounds, clip);
+            return;
+        }
         if let Some((shadow, offset)) = self.shadow {
             self.draw_glyphs(renderer, origin + offset, shadow, clip);
         }

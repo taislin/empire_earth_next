@@ -47,11 +47,10 @@ impl FilePrims for Mem {
             0
         })
     }
-    fn read_bytes(&mut self, data: *mut u8, len: u32, read: &mut u32) -> i32 {
-        self.take(len as usize).map_or(1, |b| {
-            // SAFETY: the test's buffer of `len` bytes
-            unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), data, b.len()) };
-            *read = len;
+    fn read_bytes(&mut self, data: &mut [u8], read: &mut u32) -> i32 {
+        self.take(data.len()).map_or(1, |b| {
+            data.copy_from_slice(&b);
+            *read = data.len() as u32;
             0
         })
     }
@@ -75,10 +74,9 @@ impl FilePrims for Mem {
         self.bytes.extend_from_slice(&v.to_le_bytes());
         0
     }
-    fn write_bytes(&mut self, data: *const u8, len: u32, written: &mut u32) -> i32 {
-        // SAFETY: the test's buffer of `len` bytes
-        self.bytes.extend_from_slice(unsafe { std::slice::from_raw_parts(data, len as usize) });
-        *written = len;
+    fn write_bytes(&mut self, data: &[u8], written: &mut u32) -> i32 {
+        self.bytes.extend_from_slice(data);
+        *written = data.len() as u32;
         0
     }
 }
@@ -132,10 +130,11 @@ fn a_failed_read_keeps_the_old_value_through_the_copy() {
 #[test]
 fn levels_are_0x40_raw_bytes_and_other_operations_answer_minus_one() {
     let mut m = Mem::default();
-    let out: Vec<u8> = (0..0x40).collect();
-    assert_eq!(primitive(&mut m, EE_UNITS_PLAYER_SAVE_WRITE_LEVELS, &mut io(out.as_ptr() as i64)), 0);
-    let mut back = [0u8; 0x40];
-    assert_eq!(primitive(&mut m, EE_UNITS_PLAYER_SAVE_READ_LEVELS, &mut io(back.as_mut_ptr() as i64)), 0);
-    assert_eq!(back.to_vec(), out);
+    let out: [i32; 16] = core::array::from_fn(|i| (i as i32) * 3 - 5);
+    assert_eq!(write_levels(&mut m, &out), 0);
+    assert_eq!(m.bytes.len(), 0x40);
+    let mut back = [0i32; 16];
+    assert_eq!(read_levels(&mut m, &mut back), 0);
+    assert_eq!(back, out);
     assert_eq!(primitive(&mut m, 50, &mut io(0)), -1);
 }

@@ -660,7 +660,6 @@ pub(crate) fn cbh_campaign_name() -> bool {
 mod cb_sys {
 
     pub(crate) use ee_sim::units::player_econ::game::ee_units_player_virtual;
-    pub(crate) use ee_sim::units::player_lists::ee_units_lists_add;
     pub(crate) use ee_ui::lle_hosts::ee_ui_font_table_host;
     pub(crate) use ee_ui::lle_hosts::ee_ui_table_setup_text;
 }
@@ -1065,15 +1064,11 @@ pub(crate) fn civh_add_effect(player: i32, effect: usize) {
     if p == 0 || effect == 0 {
         return;
     }
-    // SAFETY: live player's objects record and media list
-    unsafe {
-        let lists = (*objects_of(p)).mLists;
-        cb_sys::ee_units_lists_add(
-            &mut *lists.cast(),
-            ee_sim::units::player_lists::EE_UNITS_LISTS_MEDIA,
-            effect_to_media(effect) as u64,
-        );
-    }
+    ee_sim::units::player_lists::player_op(
+        p,
+        ee_sim::units::player_lists::EE_UNITS_LISTS_MEDIA,
+        ee_sim::units::player_lists::ListOp::Add(effect_to_media(effect) as u64),
+    );
 }
 
 pub(crate) fn civm_powers_cost() -> i64 {

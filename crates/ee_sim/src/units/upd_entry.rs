@@ -12,12 +12,14 @@ use crate::World;
 /// (`EE_UNITS_ACT_FIND_NEAREST_AIRPORT`).
 /// Update callback context (pure Rust).
 #[allow(non_snake_case)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EeUnitsUpdateContext {
     pub mClass: *mut EeCxxUnitClass,
     pub mUnit: *mut EeCxxComplexUnit,
     pub mHealee: *mut EeCxxUnit,
     pub mAirport: *mut EeCxxComplexUnit,
+    pub sound_params: [f32; 3],
+    pub waypoint_point: Option<[f32; 3]>,
 }
 
 impl EeUnitsUpdateContext {
@@ -28,6 +30,8 @@ impl EeUnitsUpdateContext {
             mUnit: unit as usize as *mut EeCxxComplexUnit,
             mHealee: std::ptr::null_mut(),
             mAirport: std::ptr::null_mut(),
+            sound_params: [0.0; 3],
+            waypoint_point: None,
         }
     }
 }
@@ -93,7 +97,7 @@ mod game {
     fn act(ctx: &mut EeUnitsUpdateContext, code: i32, a: i64, b: i64) -> i64 {
         crate::units::upd_calls::upd_call(ctx, code, a, b)
             // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
-            .or_else(|| unsafe { crate::units::uai_fwd_view::upd_act_fwd(ctx, code, a, b) })
+            .or_else(|| crate::units::uai_fwd_view::upd_act_fwd(ctx, code, a, b))
             .unwrap_or(0)
     }
 

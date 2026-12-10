@@ -69,6 +69,27 @@ fn format(f: isize, texts: &[isize]) -> isize {
 }
 
 /// The adapters' list of the dialog's fill (AdaptersGet's).
+/// `LobbyGetNetAddresses(aList, true)`: this machine's adapters, each its name and address (host order). TEST ONLY:
+/// in the test profile, `EE_TEST_FAKE_ADAPTER=<name>,<a.b.c.d>` adds one adapter after them (the UI fixture's
+/// adapter dialog shows the same rows on every run and machine; tools/harness/lan_game.py sets it for both ends).
+pub(crate) fn adapter_list() -> Vec<(Vec<u8>, u32)> {
+    #[allow(unused_mut)]
+    let mut list = ee_won_net::ipaddr::local_addresses(true);
+    #[cfg(feature = "test_profile")]
+    if let Some(fake) = std::env::var("EE_TEST_FAKE_ADAPTER").ok().as_deref().and_then(fake_adapter) {
+        list.push(fake);
+    }
+    list
+}
+
+/// `<name>,<a.b.c.d>` -> the adapter's name and host-order address.
+#[cfg(any(test, feature = "test_profile"))]
+fn fake_adapter(spec: &str) -> Option<(Vec<u8>, u32)> {
+    let (name, address) = spec.rsplit_once(',')?;
+    let ip: std::net::Ipv4Addr = address.trim().parse().ok()?;
+    Some((name.trim().as_bytes().to_vec(), u32::from(ip)))
+}
+
 fn adapters<'a>(a: isize) -> &'a [(Vec<u8>, u32)] {
     // SAFETY: a live list AdaptersGet made
     unsafe { &*(a as *const Vec<(Vec<u8>, u32)>) }
@@ -630,7 +651,7 @@ pub(crate) fn dlg_op(_dialog: isize, op: DOp, a: isize, b: isize, c: isize) -> O
         // ChooseNetworkAdapterDialog's adapters (WONLobbyPrv.cpp's LobbyDialogHost until R6 WON round 54): the list
         // with details (a Rust list for the dialog's fill), its size, an adapter's handle and its name's length, its
         // row, its name, address and the default and unknown names in the newest row, the list freed
-        DOp::AdaptersGet => Box::into_raw(Box::new(ee_won_net::ipaddr::local_addresses(true))) as isize,
+        DOp::AdaptersGet => Box::into_raw(Box::new(adapter_list())) as isize,
         DOp::AdaptersCount => adapters(a).len() as isize,
         DOp::AdapterHandle => adapters(a)[b as usize].1 as i32 as isize,
         DOp::AdapterNameLength => {
@@ -762,4 +783,17 @@ pub(crate) fn popup_op(popup: isize, op: POp, a: isize, b: isize, c: isize) -> O
         POp::ClosePopup => ee_won_gui::gamewin::end_popup(popup).unwrap_or(0),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod fake_adapter_tests {
+    #[test]
+    fn a_fake_adapter_is_a_name_and_a_dotted_address() {
+        assert_eq!(
+            super::fake_adapter("Fixture Adapter,10.11.12.13"),
+            Some((b"Fixture Adapter".to_vec(), 0x0a0b_0c0d))
+        );
+        assert_eq!(super::fake_adapter("no address"), None);
+        assert_eq!(super::fake_adapter("x,300.1.1.1"), None);
+    }
 }

@@ -318,7 +318,7 @@ pub(crate) fn value(op: u32, a: u32, v: &EeScreensGameView) -> u32 {
         EE_SCREENS_GAME_DS_CURRENT => v.current as u32,
         EE_SCREENS_GAME_DS_TEAMS_LOCKED => b(v.teams_locked),
         EE_SCREENS_GAME_CH_CHEATS => b(v.cheats),
-        EE_SCREENS_GAME_CH_OBSERVER => b(v.observer),
+        EE_SCREENS_GAME_CH_OBSERVER => b(v.observer || crate::fixture::force::chat_observer_forced()),
         EE_SCREENS_GAME_CH_PLAYER_TYPE => v.chat_type,
         EE_SCREENS_GAME_MG_AIRPORT_SELECTED => b(v.airport_selected),
         EE_SCREENS_GAME_CAMPAIGN_CHECKSUM => v.campaign_checksum,

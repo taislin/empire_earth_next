@@ -232,8 +232,13 @@ fn create_at<H: UcHost + ?Sized>(
     foundation: bool,
     creator: u64,
 ) -> u64 {
-    s.abc(EE_UNITS_UCG_BASE_CREATE_AT, addr(&mut t.m), player.wrapping_mul(2) | i64::from(foundation), creator as i64)
-        as u64
+    s.h.uc_typed(UcTypedOp::BaseCreateAt {
+        class: s.class,
+        unit: s.unit,
+        m: t.m,
+        player_flag: player.wrapping_mul(2) | i64::from(foundation),
+        creator,
+    }) as u64
 }
 
 /// `SubmergedNavalCreateUnitAt(t, player, foundation, creator)`: the unit at the grounded point of `t`, then on the
@@ -328,7 +333,7 @@ pub fn submerged_has_arrived<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u6
 pub fn sea_animal_adjust_path<H: UcHost + ?Sized>(h: &mut H, class: u64, unit: u64, path: &mut [[f32; 3]]) {
     let mut s = S { h, class, unit };
     let mut t = GeTransformation::IDENTITY;
-    s.ab(EE_UNITS_UC_LOCATION_MATRIX, unit, addr(&mut t.m) as i64);
+    s.location_matrix(EE_UNITS_UC_LOCATION_MATRIX, unit, &mut t.m);
     let mut depth = t.m[2][3];
     let mut surfaced = true;
     for i in (0..path.len()).rev() {
@@ -458,6 +463,9 @@ pub(crate) mod game {
         #[allow(clippy::too_many_arguments)]
         fn uc(&mut self, op: i32, class: u64, unit: u64, a: u64, b: i64, c: i64, f: &mut [f32; 4]) -> i64 {
             crate::units::ucg_ground::GameG.uc(op, class, unit, a, b, c, f)
+        }
+        fn uc_typed(&mut self, op: UcTypedOp<'_>) -> i64 {
+            crate::units::uc_scratch_view::run_typed(op)
         }
     }
 

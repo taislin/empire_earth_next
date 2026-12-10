@@ -827,7 +827,22 @@ fn init_failed_state_and_retry_init_dispatch() {
     let mut s = WonRootScreen::new(Assets::synthetic(), snap);
     let mut ui = simulator_at(&s, SIZE_1024);
     ui.find(t.init_failed_title.as_str()).expect("Init Failed title");
-    ui.find(t.init_failed_desc.as_str()).expect("Init Failed description");
+    // InitFailedCtrl's DescLabel wraps (its lines centred, 30 narrower than the panel): each line a text
+    let default = LobbyFonts::for_language("en").get(LobbyFontId::Default);
+    let desc = crate::iced_ui::won::fonts::lobby_paragraph(
+        &FontCache::default(),
+        default,
+        1.0,
+        &t.init_failed_desc,
+        Color::WHITE,
+        345.0 - 30.0,
+        true,
+    )
+    .expect("the faces");
+    assert!(desc.lines().len() > 1, "the description wraps: {:?}", desc.lines());
+    for line in desc.lines() {
+        ui.find(line.as_str()).expect("an Init Failed description line");
+    }
     ui.find(t.init_failed_status.as_str()).expect("Init Failed status");
     drop(ui);
     assert_eq!(click_key(&s, SIZE_1024, "won_login_retry"), vec![Message::RetryInit]);

@@ -718,7 +718,7 @@ pub unsafe fn ee_gfx_fill_unit_drawn(
 pub struct EeGfxOpacityHost {
     pub context: *mut c_void,
     /// `Fn23CEE2(complex, translucent, opacity)`: the complex unit's own translucency (`opacity` in and out)
-    pub own: fn(*mut c_void, u64, bool, *mut f32) -> bool,
+    pub own: fn(*mut c_void, u64, bool, &mut f32) -> bool,
     /// the class's `IsLandBuilding()`
     pub land_building: fn(*mut c_void, u64) -> bool,
     /// the unit's `GetModel()->mModels[index]`: its centre point and its bounding radius at `frame`

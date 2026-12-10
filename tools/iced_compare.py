@@ -82,11 +82,22 @@ EXPECTED_VIEWS = {
     'modal-password': 'modal_dialog:password',
     'modal-cancel': 'modal_dialog:cancel',
     'random-map-combo-open': 'combo_open',
+    'chat-input-observer': 'chat_input:observer',
     'joiner-lan-password': 'lan_password_prompt',
     'joiner-dialog-error': 'message_box',
     'host-dialog-confirm': 'yes_no',
     'host-dialog-lan-name': 'lan_name',
     'host-dialog-lan-port': 'lan_port',
+    'host-dialog-adapter': 'choose_adapter',
+    'host-dialog-file': 'lobby_file',
+    'host-dialog-direct-connect': 'direct_connect',
+    'host-connect-wait': 'connect_wait',
+    'joiner-connect-wait': 'connect_wait',
+    # the launched LAN game (lan_game.py --launch-holds): both ends' load held at the same frame, then both halted at
+    # one tick with the host's pause menu open
+    'host-splash-mp': 'splash_multiplayer',
+    'joiner-splash-mp': 'splash_multiplayer',
+    'host-pause-menu-mp': 'pause_menu_multiplayer',
 }
 
 # Expected WON Internet sub-view and active modal dialog kind for each WON Internet milestone.
@@ -103,6 +114,11 @@ EXPECTED_WON_INTERNET_STATE = {
     'host-dialog-confirm': dict(won_dialog='yes_no'),
     'host-dialog-lan-name': dict(won_subview='lan', won_dialog='lan_name'),
     'host-dialog-lan-port': dict(won_subview='lan', won_dialog='lan_port'),
+    'host-dialog-adapter': dict(won_subview='lan', won_dialog='choose_adapter'),
+    'host-dialog-file': dict(won_dialog='lobby_file'),
+    'host-dialog-direct-connect': dict(won_subview='lan', won_dialog='direct_connect'),
+    'host-connect-wait': dict(won_dialog='connect_wait'),
+    'joiner-connect-wait': dict(won_dialog='connect_wait'),
 }
 
 # Groups of milestones representing distinct screens/tabs/sub-tabs that MUST NOT be pixel-identical
@@ -149,9 +165,12 @@ DISTINCT_MILESTONE_GROUPS = (
     ),
     ('confirm-dialog', 'modal-message', 'modal-yes-no-cancel', 'modal-password', 'modal-cancel'),
     ('random-map-setup', 'random-map-combo-open'),
+    ('chat-input', 'chat-input-observer'),
     ('joiner-lan-list', 'joiner-lan-password', 'joiner-dialog-error'),
     ('host-staging-ready', 'host-staging-team-chat', 'host-dialog-confirm'),
-    ('host-lobby-options', 'host-dialog-lan-name', 'host-dialog-lan-port'),
+    ('host-lobby-options', 'host-dialog-lan-name', 'host-dialog-lan-port', 'host-dialog-adapter'),
+    ('host-staging-team-chat', 'host-dialog-file', 'host-dialog-confirm', 'host-connect-wait'),
+    ('host-direct-connect', 'host-dialog-direct-connect'),
 )
 
 # Trigger sub-tab milestones whose right-hand detail workbench (x=328..1016, y=454..602 at 1024x768)
@@ -289,6 +308,7 @@ EXPECTED_MILESTONES = {
         'campaign-picker',
         'campaign-scenario',
         'chat-input',
+        'chat-input-observer',
         'chat-log',
         'civ-builder',
         'civ-choice',
@@ -354,9 +374,13 @@ EXPECTED_MILESTONES = {
     'won': (
         'host-create-dialog',
         'host-dialog-add-friend',
+        'host-connect-wait',
+        'host-dialog-adapter',
         'host-dialog-confirm',
+        'host-dialog-file',
         'host-dialog-lan-name',
         'host-dialog-lan-port',
+        'host-dialog-direct-connect',
         'host-direct-connect',
         'host-internet-create-account',
         'host-internet-credits',
@@ -367,14 +391,18 @@ EXPECTED_MILESTONES = {
         'host-lobby-help',
         'host-lobby-open',
         'host-lobby-options',
+        'host-pause-menu-mp',
+        'host-splash-mp',
         'host-staging-host',
         'host-staging-ready',
         'host-staging-team-chat',
+        'joiner-connect-wait',
         'joiner-dialog-error',
         'joiner-lan-list',
         'joiner-lan-password',
         'joiner-lan-screen',
         'joiner-lobby-open',
+        'joiner-splash-mp',
         'joiner-staging-joiner',
         'joiner-staging-team-chat',
     ),
@@ -1034,7 +1062,7 @@ def parse_size(spec):
 def run(exercise, switches, on, data, extra, owner, size=DEFAULT_SIZE, blank=False):
     if exercise == 'won':
         driver_cmd = [sys.executable, '-I', 'tools/harness/lan_game.py', '--lobby-only', '--password-join',
-                      '--timeout', '900']
+                      '--launch-holds', '--timeout', '1200']
     else:
         driver_cmd = [sys.executable, '-I', 'tools/harness/fixture_game.py', '--exercise', exercise, '--timeout', '900']
         if exercise == 'tour' and '--seed' not in extra:

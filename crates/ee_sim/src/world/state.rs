@@ -12,9 +12,14 @@
 //! - **WP-D (Goals & groups):** `Arena<GoalId, Goal>`, `Arena<GroupId, Group>`.
 //! - **WP-E (Units & effects):** `Arena<UnitId, Unit>`, `BTreeMap<SavedUnitId, UnitId>`, `Arena<EffectId, Effect>`.
 
-use crate::astar::objects::{Area, AreaTable};
+use crate::ai::units_state::{UnitsState, UnitsStateId};
+use crate::arena::Arena;
+use crate::astar::objects::{Area, AreaTable, TownTable};
 use crate::geom::collision::CollisionStore;
-use crate::ids::{AreaId, ClassId, GoalId, GroupId, PlayerId, SavedUnitId, UnitId};
+use crate::ids::{AreaId, AtcId, ClassId, DoppelgangerId, GhostId, GoalId, GroupId, PlayerId, SavedUnitId, UnitId};
+use crate::scenario::store::ScenarioStore;
+use crate::units::atc::EeUnitsAtc;
+use crate::units::obj_fields::{DoppelgangerObj, GhostObj};
 use crate::units::patrol_group::PatrolGroups;
 use crate::world::goal::Goals;
 use crate::world::group::Groups;
@@ -22,14 +27,22 @@ use crate::world::map::Map;
 use crate::world::player::{ComputerPlayer, Player};
 use crate::world::unit::{UnitLife, Units};
 use crate::world::unit_class::{UnitClass, UnitClassTable};
+use crate::world::unit_class_upgrade::UnitClassUpgrade;
+use std::collections::HashMap;
 /// The simulation world owned by `ee_game` and passed `&mut World` into simulation entry points.
 #[derive(Debug)]
 pub struct World {
     // ---- WP-A: Unit classes and stats (ClassId -> UnitClass) ----
     unit_classes: UnitClassTable,
+    /// Owned per-player unit-class upgrades (`mStats`), keyed by their stable `Box` address.
+    /// Freed individually via [`World::remove_upgrade`] when their owning player/class tears down.
+    upgrades: HashMap<u64, Box<UnitClassUpgrade>>,
 
     // ---- WP-B: Players and computer players (PlayerId -> Option<Player>) ----
     players: [Option<Box<Player>>; PlayerId::MAX_SLOTS],
+    /// Live players allocated by `player_alloc::new` before `set_player` moves them into `players[id]`.
+    #[allow(clippy::vec_box)] // each player's heap address is its stable transitional handle
+    unplaced_players: Vec<Box<Player>>,
     /// Non-owning addresses of players staged in `EEGameState` during map generation or save loading,
     /// before `set_player` transfers ownership into `players`.
     staging_players: [usize; PlayerId::MAX_SLOTS],
@@ -56,15 +69,122 @@ pub struct World {
     // ---- the tech trees' nodes, epochs and node data (Arena<TechNodeId, _>, Arena<TechDataId, _>) ----
     /// Outlives a game ([`World::clear`] keeps it): the database's tree is loaded once.
     tech: crate::tech::store::TechStore,
+
+    // ---- Wave 4 Lane 1: owned stores folded from legacy module globals ----
+    /// Owned `EEDoppelganger` / `EEComplexDoppelganger` objects, addressed by [`DoppelgangerId`].
+    /// Freed individually via [`World::remove_doppelganger`] on destroy.
+    doppelgangers: Arena<DoppelgangerId, DoppelgangerObj>,
+    /// Owned `EEGhostUnit` objects, addressed by [`GhostId`].
+    /// Freed individually via [`World::remove_ghost`] on destroy.
+    ghosts: Arena<GhostId, GhostObj>,
+    /// Owned air traffic controllers (`EEAirTrafficControl`), addressed by generational [`AtcId`].
+    atcs: Arena<AtcId, EeUnitsAtc>,
+    /// Owned per-player AI Lua unit states (`EEComputerPlayer::mUnitsState`), addressed by [`UnitsStateId`].
+    ai_units_states: Arena<UnitsStateId, UnitsState>,
+    /// Owned CP towns (`EeCpTownObj`), folded from `astar::objects::TOWN_STORE`.
+    towns: TownTable,
+    /// Owned scenario managers, elements, trigger wrappers, and dialog messages.
+    scenario: ScenarioStore,
+
     /// Number of simulation ticks processed through this `World` (WP0 placeholder state).
     tick_count: u64,
+
+    // ---- Wave 4 Lane 2: migrated sim registries ----
+    /// Active unit lists (`mActivateQueue`, `mDeactivateQueue`, `mActiveUnits`; moved from `app::active::LISTS`).
+    pub(crate) active_lists: crate::app::active::ActiveLists,
+    /// Placement ghost units (`EEWorld::mGhostUnits`; moved from `app::ghosts::GHOSTS`).
+    pub(crate) app_ghosts: Vec<GhostId>,
+    /// World teams (`EEWorld::mTeams`; moved from `app::teams_ffi::TEAMS`).
+    pub(crate) teams: crate::app::teams::Teams,
+    /// Group formations registry (`EEFormation`; moved from `formations::units::FORMATIONS`).
+    pub(crate) formations: crate::formations::units::FormationStore,
+    /// Random map generators (`EERandomMap::sRandomMapGenerators`; outlives a game; moved from `rmap::object::GENERATORS`).
+    pub(crate) rmap_generators: Vec<crate::rmap::object::Generator>,
+    /// Stepped unit update order (`EEWorld::mUpdateUnits`; moved from `units::order::ORDER`).
+    pub(crate) update_order: crate::units::order::UpdateOrder,
+    /// Pathfinding auto-path requests (`EEAutoPathRequest`; moved from `astar::request::REQUESTS`).
+    pub(crate) path_requests: Arena<crate::ids::PathRequestId, crate::astar::request::PathRequest>,
+    /// Choke-point pass grids (moved from `astar::choke::GRIDS`).
+    pub(crate) choke_grids: Option<crate::astar::choke::Grids>,
+    /// Loaded continent-region save block pending restore (moved from `astar::cm_file::LOADED`).
+    pub(crate) cm_loaded_regions: Vec<u8>,
+    /// Deferred computer-player restores during save loading (moved from `cp::player_game::DEFERRED`).
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) cp_deferred_restores: Vec<(u64, i32)>,
+    /// Data-driven event/effect tables (`gEventEffects`, `EEEvent::sEvents`; outlives a game; moved from `scenario::event::TABLE`).
+    pub(crate) event_table: crate::scenario::event::EvTable,
+    /// Player diplomacy tables (moved from `units::players::PLAYERS`).
+    pub(crate) unit_players: crate::units::players::Players,
+    /// Unit plain-state store (moved from `units::store::STORE`).
+    pub(crate) unit_store: crate::units::store::Store,
+    /// Shadowed live units during world reload/clear (moved from `units::ffi::SHADOWED`).
+    pub(crate) unit_shadowed: Vec<(u32, usize)>,
+    /// Invalidated but still-referenced units (moved from `units::ffi::DYING`).
+    pub(crate) unit_dying: Vec<(u32, usize)>,
+    /// Test-only unit sweep scratch point (moved from `units::unit_sweep::POINT`).
+    pub(crate) sweep_point: [f32; 4],
+    /// Test-only unit sweep producer unit ids per player (moved from `units::unit_sweep::PRODUCERS`).
+    pub(crate) sweep_producers: Vec<[u32; 5]>,
+    /// Pending saved towns awaiting player `RepairPointers` (moved from `units::town_save::PENDING`).
+    pub(crate) pending_towns: Option<crate::units::town_save::PendingTowns>,
+    /// Loaded unit contact lists awaiting first-tick restore (moved from `units::dop_contacts::LOADED`).
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) dop_contacts_loaded: Vec<(u64, u32, Vec<u32>)>,
+    /// Unit contact lists currently being restored on first tick (moved from `units::dop_contacts::TAKEN`).
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) dop_contacts_taken: Vec<(u64, u32, Vec<u32>)>,
+    /// Loaded ghost unit records and made handles (moved from `units::world_save::GHOSTS`).
+    pub(crate) world_save_ghosts: crate::units::world_save::Ghosts,
+    /// Fanaticism pulsing color cache (moved from `units::cu_life::FANATICISM`).
+    pub(crate) fanaticism_colors: crate::units::cu_life::FanaticismColors,
+    /// Cached world-table reload time random range (outlives a game; moved from `units::cu_world::RELOAD_RANGE`).
+    pub(crate) reload_range: Option<(i64, i64)>,
+
+    // ---- Wave 5 Lane 1: remaining sim/AI/netmsg/scenario state ----
+    /// Per-player AI citizen loss traces (`EECPNextArmy`; moved from `ai::next_game::LOSSES`).
+    #[cfg(not(test))]
+    pub(crate) ai_losses: Vec<crate::ai::next_game::Losses>,
+    /// Per-player AI militia reflex cool-down timestamps (moved from `ai::next_reflex::MILITIA_LAST`).
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) ai_militia_last: [u32; 64],
+    /// Per-player AI naval-flee reflex cool-down timestamps (moved from `ai::next_reflex::NAVAL_LAST`).
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) ai_naval_last: [u32; 64],
+    /// Computer-player update schedule (`EEArtificialIntelligence`; moved from `ai::next_schedule::SCHEDULE`).
+    #[cfg(not(test))]
+    pub(crate) ai_schedule: crate::ai::next_game::schedule::Schedule,
+    /// Server load-main-screen response tally (moved from `netmsg::bodies::LOAD_MAIN_SCREEN`).
+    pub(crate) netmsg_load_main_screen: (Vec<u8>, u8),
+    /// Server start-loading response tally (moved from `netmsg::bodies::START_LOADING`).
+    pub(crate) netmsg_start_loading: Vec<u8>,
+    /// Scenario event name text buffer (`sEvText`; moved from `scenario::event_native::EV_TEXT`).
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) scenario_ev_text: Vec<u8>,
+
+    // ---- Wave 5 Lane 2: loaded DB/script lookup tables (outlive a game; preserved across `World::clear`) ----
+    /// Database unit sets (`gUnitSetManager`; moved from `app::unit_sets::TABLE`).
+    pub(crate) unit_sets: crate::app::unit_sets::UnitSetTable,
+    /// Combat damage multiplier tables (`gDamageTable` and difficulty twins; moved from `combat::damage_table::TABLES`).
+    pub(crate) damage_tables: Option<crate::combat::damage_table::DamageTables>,
+    /// Civilization builder and civ powers tables (`gCivilizationManager`, `gCivPowersManager`; moved from `tech::civ::TABLES`).
+    pub(crate) civ_tables: crate::tech::civ::CivTables,
+    /// Tech node id -> epoch block index (`sNodeEpochs`; moved from `tech::tech_ids::NODE_EPOCHS`).
+    pub(crate) tech_node_epochs: std::collections::BTreeMap<i32, i32>,
+    /// Tech tree epoch title string ids (`gTechTree.mEpochs[e].mTitleID`; moved from `tech::tech_ids::TITLES`).
+    pub(crate) tech_titles: Vec<i32>,
+    /// Loaded unit AI scripts and action lookup cache (`EEUnitAction`; moved from `units::script::SCRIPTS`).
+    pub(crate) scripts: crate::units::script::Scripts,
+    /// Per-unit-type tech media info built by `EETechTree::BuildUnitClassInfo` (moved from `world::unit_class::TECH_CLASS_INFO`).
+    pub(crate) tech_class_info: std::collections::BTreeMap<i32, crate::tech::nodes::UnitClassInfo>,
 }
 
 impl Default for World {
     fn default() -> Self {
         Self {
             unit_classes: UnitClassTable::default(),
+            upgrades: HashMap::new(),
             players: std::array::from_fn(|_| None),
+            unplaced_players: Vec::new(),
             staging_players: [0; PlayerId::MAX_SLOTS],
             cp_timers: crate::cp::timers::State::new(),
             maps: Vec::new(),
@@ -75,7 +195,52 @@ impl Default for World {
             units: Units::new(),
             collision: CollisionStore::new(),
             tech: crate::tech::store::TechStore::default(),
+            doppelgangers: Arena::new(),
+            ghosts: Arena::new(),
+            atcs: Arena::new(),
+            ai_units_states: Arena::new(),
+            towns: TownTable::default(),
+            scenario: ScenarioStore::new(),
             tick_count: 0,
+            active_lists: crate::app::active::ActiveLists::new(),
+            app_ghosts: Vec::new(),
+            teams: Vec::new(),
+            formations: crate::formations::units::FormationStore::new(),
+            rmap_generators: Vec::new(),
+            update_order: crate::units::order::UpdateOrder::new(),
+            path_requests: Arena::new(),
+            choke_grids: None,
+            cm_loaded_regions: Vec::new(),
+            cp_deferred_restores: Vec::new(),
+            event_table: crate::scenario::event::EvTable::default(),
+            unit_players: crate::units::players::Players::new(),
+            unit_store: crate::units::store::Store::new(),
+            unit_shadowed: Vec::new(),
+            unit_dying: Vec::new(),
+            sweep_point: [0.0; 4],
+            sweep_producers: Vec::new(),
+            pending_towns: None,
+            dop_contacts_loaded: Vec::new(),
+            dop_contacts_taken: Vec::new(),
+            world_save_ghosts: crate::units::world_save::Ghosts::default(),
+            fanaticism_colors: crate::units::cu_life::FanaticismColors::START,
+            reload_range: None,
+            #[cfg(not(test))]
+            ai_losses: Vec::new(),
+            ai_militia_last: [0; 64],
+            ai_naval_last: [0; 64],
+            #[cfg(not(test))]
+            ai_schedule: crate::ai::next_game::schedule::Schedule::new(),
+            netmsg_load_main_screen: (Vec::new(), 0),
+            netmsg_start_loading: Vec::new(),
+            scenario_ev_text: Vec::new(),
+            unit_sets: crate::app::unit_sets::UnitSetTable::default(),
+            damage_tables: None,
+            civ_tables: crate::tech::civ::CivTables::default(),
+            tech_node_epochs: std::collections::BTreeMap::new(),
+            tech_titles: Vec::new(),
+            scripts: crate::units::script::Scripts::default(),
+            tech_class_info: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -122,6 +287,42 @@ impl World {
         &self.collision
     }
 
+    /// Registers an owned [`UnitClassUpgrade`] in this world and returns its stable handle address.
+    pub fn register_upgrade(&mut self, obj: Box<UnitClassUpgrade>) -> u64 {
+        let handle = std::ptr::from_ref(&*obj) as usize as u64;
+        self.upgrades.insert(handle, obj);
+        handle
+    }
+
+    /// Returns `true` if `handle` names a live [`UnitClassUpgrade`] owned by this world.
+    pub fn is_live_upgrade(&self, handle: u64) -> bool {
+        handle != 0 && self.upgrades.contains_key(&handle)
+    }
+
+    /// Shared checked access to a live [`UnitClassUpgrade`] by handle.
+    pub fn upgrade(&self, handle: u64) -> Option<&UnitClassUpgrade> {
+        if handle == 0 {
+            return None;
+        }
+        self.upgrades.get(&handle).map(Box::as_ref)
+    }
+
+    /// Mutable checked access to a live [`UnitClassUpgrade`] by handle.
+    pub fn upgrade_mut(&mut self, handle: u64) -> Option<&mut UnitClassUpgrade> {
+        if handle == 0 {
+            return None;
+        }
+        self.upgrades.get_mut(&handle).map(Box::as_mut)
+    }
+
+    /// Removes a live [`UnitClassUpgrade`] from this world and returns ownership to the caller.
+    pub fn remove_upgrade(&mut self, handle: u64) -> Option<Box<UnitClassUpgrade>> {
+        if handle == 0 {
+            return None;
+        }
+        self.upgrades.remove(&handle)
+    }
+
     /// Mutable access to the world-owned [`CollisionStore`].
     pub fn collision_mut(&mut self) -> &mut CollisionStore {
         &mut self.collision
@@ -155,6 +356,53 @@ impl World {
         self.players[id.index()].replace(player)
     }
 
+    /// Registers a newly constructed [`Player`] in `World` before it is assigned to a player slot, returning its
+    /// stable transitional handle address.
+    pub fn register_unplaced_player(&mut self, player: Box<Player>) -> u64 {
+        let handle = player.as_handle();
+        self.unplaced_players.push(player);
+        handle
+    }
+
+    /// Moves a registered unplaced [`Player`] (matching `handle`) into slot `id`, returning any previously stored
+    /// player in that slot. If `handle` is already in slot `id`, returns `None`.
+    pub fn install_player_from_handle(&mut self, id: PlayerId, handle: u64) -> Option<Box<Player>> {
+        if self.players[id.index()].as_deref().is_some_and(|p| p.as_handle() == handle) {
+            self.staging_players[id.index()] = 0;
+            return None;
+        }
+        if let Some(pos) = self.unplaced_players.iter().position(|p| p.as_handle() == handle) {
+            let player = self.unplaced_players.swap_remove(pos);
+            return self.set_player(id, player);
+        }
+        None
+    }
+
+    /// Shared access to a live [`Player`] by transitional handle (placed in `players` or `unplaced_players`).
+    pub fn player_by_handle(&self, handle: u64) -> Option<&Player> {
+        if handle == 0 {
+            return None;
+        }
+        self.players
+            .iter()
+            .filter_map(|slot| slot.as_deref())
+            .find(|p| p.as_handle() == handle)
+            .or_else(|| self.unplaced_players.iter().map(|p| &**p).find(|p| p.as_handle() == handle))
+    }
+
+    /// Mutable access to a live [`Player`] by transitional handle (placed in `players` or `unplaced_players`).
+    pub fn player_by_handle_mut(&mut self, handle: u64) -> Option<&mut Player> {
+        if handle == 0 {
+            return None;
+        }
+        if let Some(pl) =
+            self.players.iter_mut().filter_map(|slot| slot.as_deref_mut()).find(|p| p.as_handle() == handle)
+        {
+            return Some(pl);
+        }
+        self.unplaced_players.iter_mut().map(|p| &mut **p).find(|p| p.as_handle() == handle)
+    }
+
     /// Records the transitional address of a player staged in `EEGameState` before ownership moves to [`World`].
     pub fn stage_player(&mut self, id: PlayerId, addr: usize) {
         if self.players[id.index()].is_none() {
@@ -181,6 +429,9 @@ impl World {
                 self.staging_players[i] = 0;
                 return slot.take();
             }
+        }
+        if let Some(pos) = self.unplaced_players.iter().position(|p| (std::ptr::from_ref(&**p) as usize) == addr) {
+            return Some(self.unplaced_players.swap_remove(pos));
         }
         None
     }
@@ -272,6 +523,16 @@ impl World {
     /// Mutable access to the active map, if one exists.
     pub fn map_mut(&mut self) -> Option<&mut Map> {
         self.maps.last_mut().map(|m| &mut **m)
+    }
+
+    /// Shared access to the installed [`Map`] whose handle is `handle`, if present.
+    pub fn map_by_handle(&self, handle: u64) -> Option<&Map> {
+        self.maps.iter().find(|m| m.as_handle() == handle).map(|m| &**m)
+    }
+
+    /// Mutable access to the installed [`Map`] whose handle is `handle`, if present.
+    pub fn map_by_handle_mut(&mut self, handle: u64) -> Option<&mut Map> {
+        self.maps.iter_mut().find(|m| m.as_handle() == handle).map(|m| &mut **m)
     }
 
     /// Installs an owned [`Map`] in this world, returning its stable transitional handle. The maps installed before
@@ -410,6 +671,101 @@ impl World {
     /// Unregisters `saved` from `BTreeMap<SavedUnitId, UnitId>` if it still maps to `id`.
     pub fn unregister_unit_saved_id(&mut self, saved: SavedUnitId, id: UnitId) {
         self.units.unregister_saved_id(saved, id);
+    }
+
+    // ---- Wave 4 Lane 1: owned stores folded from legacy module globals ----
+
+    /// Registers an owned [`DoppelgangerObj`] in this world and returns its id.
+    pub fn register_doppelganger(&mut self, obj: DoppelgangerObj) -> DoppelgangerId {
+        self.doppelgangers.insert(obj)
+    }
+
+    /// Shared checked access to a live [`DoppelgangerObj`].
+    pub fn doppelganger(&self, id: DoppelgangerId) -> Option<&DoppelgangerObj> {
+        self.doppelgangers.get(id)
+    }
+
+    /// Mutable checked access to a live [`DoppelgangerObj`].
+    pub fn doppelganger_mut(&mut self, id: DoppelgangerId) -> Option<&mut DoppelgangerObj> {
+        self.doppelgangers.get_mut(id)
+    }
+
+    /// Removes a live [`DoppelgangerObj`] from this world and returns it.
+    pub fn remove_doppelganger(&mut self, id: DoppelgangerId) -> Option<DoppelgangerObj> {
+        self.doppelgangers.remove(id)
+    }
+
+    /// Registers an owned [`GhostObj`] in this world and returns its id.
+    pub fn register_ghost(&mut self, obj: GhostObj) -> GhostId {
+        self.ghosts.insert(obj)
+    }
+
+    /// Shared checked access to a live [`GhostObj`].
+    pub fn ghost(&self, id: GhostId) -> Option<&GhostObj> {
+        self.ghosts.get(id)
+    }
+
+    /// Mutable checked access to a live [`GhostObj`].
+    pub fn ghost_mut(&mut self, id: GhostId) -> Option<&mut GhostObj> {
+        self.ghosts.get_mut(id)
+    }
+
+    /// Removes a live [`GhostObj`] from this world and returns it.
+    pub fn remove_ghost(&mut self, id: GhostId) -> Option<GhostObj> {
+        self.ghosts.remove(id)
+    }
+
+    /// Shared access to the owned air-traffic-control arena.
+    pub fn atcs(&self) -> &Arena<AtcId, EeUnitsAtc> {
+        &self.atcs
+    }
+
+    /// Mutable access to the owned air-traffic-control arena.
+    pub fn atcs_mut(&mut self) -> &mut Arena<AtcId, EeUnitsAtc> {
+        &mut self.atcs
+    }
+
+    /// Shared access to the owned AI per-unit state arena.
+    pub fn ai_units_states(&self) -> &Arena<UnitsStateId, UnitsState> {
+        &self.ai_units_states
+    }
+
+    /// Mutable access to the owned AI per-unit state arena.
+    pub fn ai_units_states_mut(&mut self) -> &mut Arena<UnitsStateId, UnitsState> {
+        &mut self.ai_units_states
+    }
+
+    /// Shared access to the owned CP town table.
+    pub fn towns(&self) -> &TownTable {
+        &self.towns
+    }
+
+    /// Mutable access to the owned CP town table.
+    pub fn towns_mut(&mut self) -> &mut TownTable {
+        &mut self.towns
+    }
+
+    /// Shared access to the owned scenario store.
+    pub fn scenario(&self) -> &ScenarioStore {
+        &self.scenario
+    }
+
+    /// Mutable access to the owned scenario store.
+    pub fn scenario_mut(&mut self) -> &mut ScenarioStore {
+        &mut self.scenario
+    }
+
+    /// Runs `f` on `unit_store` with disjoint borrows of `goals` and `units` so store
+    /// refreshes and saved-id syncs never re-enter `with_world`.
+    pub(crate) fn with_unit_store_ctx<R>(&mut self, f: impl FnOnce(&mut crate::units::store::StoreCtx<'_>) -> R) -> R {
+        let mut ctx = crate::units::store::StoreCtx::new(
+            &mut self.unit_store,
+            &self.goals,
+            &mut self.units,
+            &self.unit_classes,
+            &self.scripts,
+        );
+        f(&mut ctx)
     }
 }
 

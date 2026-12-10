@@ -332,7 +332,7 @@ These are the ones that keep coming back:
 | `tools/port_metrics.py` | The measures above. |
 | `tools/port/resurrect_check.py MERGE` | Files a merge brought back after one side deleted them. |
 | `tools/port/gemini_sweep.py handles\|hoist\|release\|ops\|tls\|all` | The bug patterns of the fast end of the port (2026-12-01..05): handle-table values dereferenced as pointers, an op's argument read before its `match`, a member released by a free fn and the type's `Drop`, op variants sent that no arm matches, object tables made `thread_local`. Candidates only: each hit needs a verdict. `hoist` and `tls` compare with d1e58522c (`--base`). |
-| `tools/port/unsafe_census.py` | The per-crate unsafe census and ratchet. |
+| `tools/port/unsafe_census.py` | The per-crate census and ratchet: unsafe forms, "crust" forms and global World access (`[world]`: `world_hook`, `world_token`, `world_wrapped`; `--world-sites [CRATE]` lists them; docs/progress/world-threading-plan.md). `--selftest` checks the tool. |
 | `tools/port/vtable_census.py OUT.json` | The polymorphic C++ classes: family, area, virtuals, overrides, Rust mentions. |
 | `tools/port/records_census/census.py` | C++ fields against Rust records: host field cases and bridges that can go. |
 | `tools/port/pl_union.py FILE` | A PORT_LEARNINGS conflict, resolved by union. |

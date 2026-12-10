@@ -155,29 +155,35 @@ impl<H: TownSplitHost> TownHost for TownSplit<H> {
                 let p = self.player(player);
                 let town = self.town(p, index) as i64;
                 self.ask(EE_UNITS_TOWN_X_AREA_CLEAR, 0);
-                self.ask(EE_UNITS_TOWN_X_AREA_WRITE, town);
-                io.len = self.ask(EE_UNITS_TOWN_X_AREA_SIZE, 0) as usize;
-                io.bytes = if io.len == 0 {
-                    std::ptr::null_mut()
-                } else {
-                    self.ask(EE_UNITS_TOWN_X_AREA_DATA, 0) as usize as *mut u8
+                let mut tmp = EeUnitsTownIo {
+                    prim: crate::units::player_save::EeUnitsPlayerSaveIo { i: town, ..Default::default() },
+                    ..Default::default()
                 };
+                self.h.town(EE_UNITS_TOWN_X_AREA_WRITE, 0, 0, &mut tmp);
+                io.bytes = tmp.bytes;
                 0
             }
             EE_UNITS_TOWN_READ_BYTES => {
                 let mut read: u32 = 0;
-                let r = self.h.file().read_bytes(io.bytes, io.len as u32, &mut read);
+                let r = self.h.file().read_bytes(&mut io.bytes, &mut read);
                 io.prim.i = read as i64;
                 r
             }
             EE_UNITS_TOWN_WRITE_BYTES => {
                 let mut written: u32 = 0;
-                self.h.file().write_bytes(io.bytes, io.len as u32, &mut written)
+                self.h.file().write_bytes(&io.bytes, &mut written)
             }
             EE_UNITS_TOWN_MAKE => {
                 let p = self.player(player);
                 let town = self.h.body(EE_UNITS_PLAYER_BODY_TOWN_NEW, p, 0, io.id as i64, 0) as u64;
-                if self.h.body(EE_UNITS_PLAYER_BODY_TOWN_READ_AREA, p, town, io.bytes as i64, io.len as i64) == 0 {
+                if self.h.body(
+                    EE_UNITS_PLAYER_BODY_TOWN_READ_AREA,
+                    p,
+                    town,
+                    io.bytes.as_ptr() as usize as i64,
+                    io.bytes.len() as i64,
+                ) == 0
+                {
                     self.h.body(EE_UNITS_PLAYER_BODY_TOWN_DELETE, p, town, 0, 0);
                     return 0;
                 }
@@ -272,6 +278,7 @@ pub mod game {
                 EE_UNITS_TOWN_X_AREA_WRITE => {
                     // SAFETY: town `prim.i` (an `EETown*`, its `EEAIArea` base first) is live
                     self.area = crate::astar::cm_io::area_bytes(io.prim.i as u64);
+                    io.bytes = self.area.clone();
                 }
                 EE_UNITS_TOWN_X_AREA_DATA => io.prim.i = self.area.as_ptr() as i64,
                 EE_UNITS_TOWN_X_AREA_SIZE => io.prim.i = self.area.len() as i64,

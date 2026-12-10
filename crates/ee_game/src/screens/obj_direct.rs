@@ -1560,11 +1560,6 @@ pub(crate) fn ref_release(object: usize) {
     // SAFETY: a live counted object the caller holds a reference to
     unsafe { cppobj::release(object) }
 }
-/// `model->Dereference()`: `GEModel`'s own (its manager's count; ee_render modobj.rs).
-pub(crate) fn model_dereference(model: usize) {
-    // SAFETY: a live GEModel (its Rust object)
-    unsafe { ee_render::ge::modobj::ee_ge_mod_dereference(cppobj::counted(model)) }
-}
 /// `EEScratch<T*>(slot)->Dereference()` (the message box's cell and image surfaces, the dialog's font).
 fn scratch_release(slot: EeScreensScratch) {
     ref_release(scratch::<usize>(slot))
@@ -1599,11 +1594,25 @@ pub(crate) fn cu_listener_reference(cu: usize) {
 pub(crate) fn cu_listener_dereference(cu: usize) {
     ref_release(with_rec!(cu, CommandUnits, CuO, |r| r.mListener) as usize)
 }
+/// The control's arrow model (`CU(ctl)->mModel`: a model built in Rust, kept as its id; none before it is made).
+pub(crate) fn arrow_model(ctl: usize) -> ee_render::gfx::raster::EeGfxModel {
+    use ee_render::gfx::raster::EeGfxModel;
+    let raw = with_rec!(ctl, CommandUnits, CuO, |r| r.mModel);
+    ee_render::renderer::built_models::BuiltModelId::from_raw(raw).map_or(EeGfxModel::NULL, EeGfxModel::Built)
+}
 pub(crate) fn cu_model_reference(cu: usize) {
-    ref_reference(with_rec!(cu, CommandUnits, CuO, |r| r.mModel) as usize)
+    use ee_render::gfx::raster::Raster;
+    let model = arrow_model(cu);
+    if !model.is_null() {
+        crate::gamecpp::ro_raster::ee_gamecpp_ro_raster().model_reference(model);
+    }
 }
 pub(crate) fn cu_model_dereference(cu: usize) {
-    model_dereference(with_rec!(cu, CommandUnits, CuO, |r| r.mModel) as usize)
+    use ee_render::gfx::raster::Raster;
+    let model = arrow_model(cu);
+    if !model.is_null() {
+        crate::gamecpp::ro_raster::ee_gamecpp_ro_raster().model_dereference(model);
+    }
 }
 /// The portrait's bitmap.
 pub(crate) fn pt_bitmap_release(p: usize) {

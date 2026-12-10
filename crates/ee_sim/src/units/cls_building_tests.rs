@@ -68,9 +68,9 @@ impl BuildingHost for Mock {
         let u = self.u(obj);
         EeUnitsUuUnit {
             obj,
-            rts: &*u.rts,
-            unit: &*u.unit,
-            class_fields: &*u.class,
+            rts: *u.rts,
+            unit: *u.unit,
+            class_fields: Some(*u.class),
             complex: obj,
             player: u.player,
             player_id: u.player_id,

@@ -596,7 +596,7 @@ pub fn step_aside_from_site<H: UuWorld + ?Sized>(h: &mut H, unit: u64, class: u6
             }
             let c = h.unit(o.complex);
             let valid = UuView(o).is_valid();
-            if !valid || o.tile == 0 || c.has_stats == 0 || c.class_fields.is_null() {
+            if !valid || o.tile == 0 || c.has_stats == 0 || c.class_fields.is_none() {
                 continue;
             }
             let cc = UuView(c).class();

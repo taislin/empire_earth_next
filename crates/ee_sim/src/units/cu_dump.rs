@@ -208,7 +208,7 @@ pub fn describe_text(action: Option<&str>, collision: u16, tile: (i32, i32), vel
 }
 
 #[cfg(not(test))]
-pub(crate) mod game {
+pub mod game {
     use super::*;
     use crate::units::cu_body::game::Game;
     use std::os::raw::c_void;
@@ -219,12 +219,14 @@ pub(crate) mod game {
     }
 
     /// `EEComplexUnit::Describe(text)` on `unit`.
-    pub fn ee_units_cu_describe(unit: *mut c_void, text: *mut c_void) {
-        use crate::units::eu_describe::game::{append, ee_units_eu_describe};
-        let (u, t) = (unit as usize as u64, text as usize as u64);
+    pub fn ee_units_cu_describe(unit: crate::ids::UnitId, text: &mut ee_base::ustring::EeUWideStringObj) {
+        use crate::units::eu_describe::game::ee_units_eu_describe;
         ee_units_eu_describe(unit, text, false);
-        let Some((has_cmd, tile, collision_state, velocity, has_goal)) = crate::units::rec::with_unit(u, |unit| {
-            let cx = &unit.complex;
+        let Some(unit) = crate::world::game_hooks::with_world(|w| w.units().handle_of(unit)) else {
+            return;
+        };
+        let Some((has_cmd, tile, collision_state, velocity, has_goal)) = crate::units::rec::with_unit(unit, |u| {
+            let cx = &u.complex;
             (
                 cx.mCommand.is_some(),
                 (cx.mCollisionTile.mX, cx.mCollisionTile.mY),
@@ -236,14 +238,15 @@ pub(crate) mod game {
             return;
         };
         let action = has_cmd.then(|| {
-            let name =
-                crate::units::script::action_name(Game.cu(EE_UNITS_CU_COMMAND_TYPE, u, 0, 0, 0, &mut [0.0; 4]) as u32);
+            let name = crate::units::script::action_name(
+                Game.cu(EE_UNITS_CU_COMMAND_TYPE, unit, 0, 0, 0, &mut [0.0; 4]) as u32,
+            );
             String::from_utf8_lossy(name.strip_suffix(b"\0").unwrap_or(name)).into_owned()
         });
-        // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
-        unsafe { append(t, &describe_text(action.as_deref(), collision_state, tile, velocity)) };
+        text.append_str(&describe_text(action.as_deref(), collision_state, tile, velocity));
         if has_goal {
-            Game.cu(EE_UNITS_CU_DESCRIBE_GOAL, u, t, 0, 0, &mut [0.0; 4]);
+            let t = std::ptr::from_mut(text).addr() as u64;
+            Game.cu(EE_UNITS_CU_DESCRIBE_GOAL, unit, t, 0, 0, &mut [0.0; 4]);
         }
     }
 }

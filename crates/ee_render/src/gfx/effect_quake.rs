@@ -50,7 +50,7 @@ pub struct EeGfxEffectQuake {
 impl Default for EeGfxEffectQuake {
     fn default() -> EeGfxEffectQuake {
         EeGfxEffectQuake {
-            model: std::ptr::null_mut(),
+            model: EeGfxModel::NULL,
             distance: 0.0,
             speed: 0.0,
             length: 0.0,

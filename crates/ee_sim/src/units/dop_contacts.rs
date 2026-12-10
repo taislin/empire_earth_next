@@ -13,18 +13,6 @@
 use crate::units::dop_file::*;
 use crate::units::dop_load::*;
 use crate::world::game_hooks;
-use std::sync::Mutex;
-
-/// A loaded unit (its `EEComplexUnit*`, its id) and its contacts' ids as saved.
-type Loaded = (u64, u32, Vec<u32>);
-
-/// the lists read so far (the load's), and those being restored (the first tick's)
-static LOADED: Mutex<Vec<Loaded>> = Mutex::new(Vec::new());
-static TAKEN: Mutex<Vec<Loaded>> = Mutex::new(Vec::new());
-
-fn lock(m: &'static Mutex<Vec<Loaded>>) -> std::sync::MutexGuard<'static, Vec<Loaded>> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 /// The load's statements on the lists and the fixups (`EE_UNITS_UNIT_LOAD_SET`'s and `_GET`'s) for the complex unit
 /// `unit` being read (None: not one of them).
@@ -32,7 +20,9 @@ fn lock(m: &'static Mutex<Vec<Loaded>>) -> std::sync::MutexGuard<'static, Vec<Lo
 pub(crate) fn load_op(unit: u64, op: i32, index: u32, value: i64) -> Option<i64> {
     use crate::units::unit_load::EE_UNITS_UNIT_LOAD_SET;
     Some(match (op, index) {
-        (EE_UNITS_UNIT_LOAD_GET, EE_UNITS_UNIT_LOAD_GET_CONTACTS_EMPTY) => i64::from(lock(&LOADED).is_empty()),
+        (EE_UNITS_UNIT_LOAD_GET, EE_UNITS_UNIT_LOAD_GET_CONTACTS_EMPTY) => {
+            i64::from(game_hooks::with_world(|w| w.dop_contacts_loaded.is_empty()))
+        }
         (EE_UNITS_UNIT_LOAD_SET, EE_UNITS_UNIT_LOAD_SET_CONTACTS_REGISTER) => {
             game_hooks::after_load(Box::new(|| {
                 restore_loaded_contacts(&mut crate::units::dop_repair::game::Game);
@@ -41,41 +31,40 @@ pub(crate) fn load_op(unit: u64, op: i32, index: u32, value: i64) -> Option<i64>
         }
         (EE_UNITS_UNIT_LOAD_SET, EE_UNITS_UNIT_LOAD_SET_CONTACTS_BEGIN) => {
             let id = crate::units::rec::with_unit(unit, |u| u.rts.mUnitID).unwrap_or(0);
-            lock(&LOADED).push((unit, id, Vec::new()));
+            game_hooks::with_world_mut(|w| w.dop_contacts_loaded.push((unit, id, Vec::new())));
             0
         }
         (EE_UNITS_UNIT_LOAD_SET, EE_UNITS_UNIT_LOAD_SET_CONTACT_ID) => {
-            if let Some(last) = lock(&LOADED).last_mut() {
-                last.2.push(value as u32);
-            }
-            0
-        }
-        (EE_UNITS_UNIT_LOAD_SET, EE_UNITS_UNIT_LOAD_SET_LIVE_REGISTER) => {
-            let id = crate::units::rec::with_unit(unit, |u| u.rts.mUnitID).unwrap_or(0);
-            let live = value as usize;
-            game_hooks::after_load(Box::new(move || {
-                if live == 0 {
-                    return;
+            game_hooks::with_world_mut(|w| {
+                if let Some(last) = w.dop_contacts_loaded.last_mut() {
+                    last.2.push(value as u32);
                 }
-                // SAFETY: the state the load boxed for this fixup
-                let state = unsafe { Box::from_raw(live as *mut crate::units::dop_load::EeUnitsLiveState) };
-                crate::units::dop_load::game::apply(unit, id, &state);
-            }));
+            });
             0
         }
         _ => return None,
     })
 }
 
+/// Registers `state` to be applied to `unit` on the loaded game's first tick.
+pub(crate) fn register_live_state(unit: u64, state: crate::units::dop_load::EeUnitsLiveState) {
+    let id = crate::units::rec::with_unit(unit, |u| u.rts.mUnitID).unwrap_or(0);
+    game_hooks::after_load(Box::new(move || {
+        crate::units::dop_load::game::apply(unit, id, &state);
+    }));
+}
+
 /// The first tick's statements on the lists being restored (`EE_UNITS_DOP_CONTACTS_*`; None: not one of them).
 pub(crate) fn restore_op(op: i32, a: u64, b: i64, c: i64) -> Option<i64> {
-    let at = |i: i64| lock(&TAKEN)[i as usize].clone();
+    let at = |i: i64| game_hooks::with_world(|w| w.dop_contacts_taken[i as usize].clone());
     Some(match op {
         EE_UNITS_DOP_CONTACTS_TAKE => {
-            *lock(&TAKEN) = std::mem::take(&mut *lock(&LOADED));
+            game_hooks::with_world_mut(|w| {
+                w.dop_contacts_taken = std::mem::take(&mut w.dop_contacts_loaded);
+            });
             0
         }
-        EE_UNITS_DOP_CONTACTS_COUNT => lock(&TAKEN).len() as i64,
+        EE_UNITS_DOP_CONTACTS_COUNT => game_hooks::with_world(|w| w.dop_contacts_taken.len() as i64),
         EE_UNITS_DOP_CONTACTS_VALID => {
             let (unit, id, _) = at(b);
             i64::from(game_hooks::world_unit(id) == unit)

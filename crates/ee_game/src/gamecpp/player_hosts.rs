@@ -143,7 +143,7 @@ pub(crate) mod hosts {
         EE_CP_PLAYER_BASE_LOAD, EE_CP_PLAYER_BASE_SAVE, EE_CP_PLAYER_CIV_APPLY, EE_CP_PLAYER_DEFER_RESTORE,
         EE_CP_PLAYER_EXPLORE_UNSEEN, EE_CP_PLAYER_SPACE_MAP,
     };
-    use ee_sim::units::player::{EeUnitsPlayerIo, EeUnitsPlayerRefs, EE_UNITS_PLAYER_UPDATE_JIT};
+    use ee_sim::units::player::{EeUnitsPlayerIo, EE_UNITS_PLAYER_UPDATE_JIT};
     use ee_sim::units::player_body::*;
     use ee_sim::units::player_rest::*;
     use ee_sim::units::player_save::*;
@@ -225,7 +225,7 @@ pub(crate) mod hosts {
             game_time,
             pl.statistics.mStats.as_ptr().cast(),
             pl.statistics.mEndTime,
-            pl.events.mList.as_ptr().cast(),
+            pl.events.events.as_deref().map_or(std::ptr::null(), std::ptr::from_ref).cast(),
         );
         ee_sim::units::player_tick::ee_units_player_update(&mut pl.saved, &mut pl.fields);
     }
@@ -235,33 +235,17 @@ pub(crate) mod hosts {
     /// EEWorld::ApplyShareBonus (`remove` false) and RemoveShareBonus over every player's records (ee_units
     /// player_units.rs; was EEPlayer.cpp's EEPlayerShareBonus).
     pub fn share_bonus(remove: bool) {
-        let w = records::g_world();
         let n = crate::gamecpp::map::num_players() as usize;
-        let refs: Vec<EeUnitsPlayerRefs> = (0..n)
-            .map(|i| {
-                let pl = records::world_player(w, i);
-                (if pl != 0 { ee_sim::units::player::refs_of(pl as u64) } else { None }).unwrap_or(EeUnitsPlayerRefs {
-                    player: std::ptr::null_mut(),
-                    host: ee_plcpp_host,
-                    saved: std::ptr::null_mut(),
-                    fields: std::ptr::null_mut(),
-                    stats: std::ptr::null(),
-                })
-            })
-            .collect();
-        if refs.is_empty() {
+        if n == 0 {
             return;
         }
         let e = ee_data::tables::ee_data_world_entry(
             ee_data::world_constants::EEWorldConstant::kWorldWonderPopulationBonus as u32,
         );
-        ee_sim::units::player_units::ee_units_player_share_bonus(
-            &refs,
-            remove,
-            e.mFloatValue,
-            e.mFloatValue2,
-            records::g_rts().mPlayerPopulationLimit,
-        )
+        let limit = records::g_rts().mPlayerPopulationLimit;
+        crate::sim_world::with_world_mut(|world| {
+            ee_sim::units::player_units::apply_share_bonus(world, n, remove, e.mFloatValue, e.mFloatValue2, limit);
+        });
     }
 
     // ---- the player's host (ee_units player.rs: the economy, the units, the compound operations)
@@ -345,7 +329,7 @@ pub(crate) mod hosts {
                 EE_UNITS_PLAYER_BODY_ATC_REPLACE => {
                     // the physics' swaps (physics.rs: the (old, new) pairs and their count, game core round 27)
                     let list = &*(swaps as usize as *const crate::physics::EePhysicsSwapList);
-                    let atc = player_mut(p).objects.mAirTraffic[b as usize].as_ptr();
+                    let atc = player_mut(p).objects.mAirTraffic[b as usize];
                     let swaps = if list.len == 0 || list.data.is_null() {
                         &[]
                     } else {
@@ -354,7 +338,9 @@ pub(crate) mod hosts {
                             list.len,
                         )
                     };
-                    ee_sim::units::atc::ee_units_atc_replace(atc, swaps);
+                    if let Some(atc) = atc {
+                        ee_sim::units::atc::ee_units_atc_replace(atc, swaps);
+                    }
                 }
                 EE_UNITS_PLAYER_BODY_UPGRADE_NEW => {
                     let class = records::uc_at(b as usize);
@@ -367,7 +353,8 @@ pub(crate) mod hosts {
                         ee_units_upgrade_call(UPGRADE_DELETE, [up as u64, 0], 0);
                     }
                 }
-                EE_UNITS_PLAYER_BODY_ATC_NEW => return ee_sim::units::atc::ee_units_atc_new_game() as i64,
+                // the control's id crosses the body's integer answer (`EE_UNITS_PLAYER_BODY_ATC_SET` decodes it)
+                EE_UNITS_PLAYER_BODY_ATC_NEW => return ee_sim::units::atc::ee_units_atc_new_game().to_raw() as i64,
                 EE_UNITS_PLAYER_BODY_EFFECT => {
                     let eff = ee_render::gfx::geffect_table::ee_gfx_geffect_get(b as u32) as usize;
                     return if eff == 0 {
@@ -429,8 +416,10 @@ pub(crate) mod hosts {
                     }
                 }
                 EE_UNITS_PLAYER_BODY_CAMOUFLAGE_SET => {
-                    let power = ee_sim::tech::civ::ee_tech_civ_power_record(CIV_POWER_CAMOUFLAGE);
-                    return ee_sim::app::unit_sets::ee_unit_sets_get((*power).mUnitSet as u32 as usize) as i64;
+                    let Some(power) = ee_sim::tech::civ::ee_tech_civ_power_record(CIV_POWER_CAMOUFLAGE) else {
+                        return 0;
+                    };
+                    return ee_sim::app::unit_sets::set_handle(power.mUnitSet as u32 as usize) as i64;
                 }
                 EE_UNITS_PLAYER_BODY_TILE_VISIBILITY => {
                     let t = crate::gamecpp::map::map_tile(crate::gamecpp::map::world_map(), b, c);
@@ -438,7 +427,7 @@ pub(crate) mod hosts {
                     terrain().set_tile_reference_count(b as u32, c as u32, v as u16);
                 }
                 EE_UNITS_PLAYER_BODY_TECH_CHECKSUM => {
-                    let tree = player_mut(p).objects.mTechnologies.raw();
+                    let tree = ee_sim::tech::tree_objects::tree_raw(player_mut(p).objects.mTechnologies);
                     let sum =
                         crate::tech_tree::objects::tree_walk(tree, ee_sim::tech::nodes::EeTechTreeOp::Checksum, 0, 0);
                     let name = c"EETechTree".as_ptr();
@@ -506,7 +495,7 @@ pub(crate) mod hosts {
                         as usize as i64;
                 }
                 EE_UNITS_PLAYER_BODY_DUMP_HEADER => {
-                    let name = crate::gamecpp::wstr::bytes(std::ptr::from_ref(&player_mut(p).names.mName) as P);
+                    let name = player_mut(p).names.mName.bytes_vec();
                     let head = format!("Media Information For Player {}, The Players Name is ", player_id(p) as i32);
                     crate::preload_media::print(ua, &[head.as_bytes(), &name, b"\n\n"].concat());
                 }
@@ -618,37 +607,25 @@ pub(crate) mod hosts {
     /// `EEPlayer::Load` (the mirror of [`player_save`]): the read status.
     pub fn player_load(p: P, major: u32, minor: u32, file: P) -> i32 {
         let mut c = SaveCtx { player: p, file, major: major as u32, minor: minor as u32, unit: 0, dummy: 0 };
-        let pl = player_mut(p);
-        // SAFETY: a live player and an open file
-        {
-            ee_sim::units::player_save::ee_units_player_load(
-                std::ptr::from_mut(&mut c).cast(),
-                save_op,
-                &mut pl.saved,
-                &mut pl.fields.mQueued,
-                major,
-                minor,
-                ptr(file),
-            )
-        }
+        ee_sim::units::player_save::ee_units_player_load(
+            std::ptr::from_mut(&mut c).cast(),
+            save_op,
+            p as u64,
+            (major, minor),
+            ptr(file),
+        )
     }
 
     /// `EEPlayer::Save`: the write status.
     pub fn player_save(p: P, major: u32, minor: u32, file: P) -> i32 {
         let mut c = SaveCtx { player: p, file, major: major as u32, minor: minor as u32, unit: 0, dummy: 0 };
-        let pl = player_mut(p);
-        // SAFETY: a live player and an open file
-        {
-            ee_sim::units::player_save::ee_units_player_save(
-                std::ptr::from_mut(&mut c).cast(),
-                save_op,
-                &mut pl.saved,
-                &mut pl.fields.mQueued,
-                major,
-                minor,
-                ptr(file),
-            )
-        }
+        ee_sim::units::player_save::ee_units_player_save(
+            std::ptr::from_mut(&mut c).cast(),
+            save_op,
+            p as u64,
+            (major, minor),
+            ptr(file),
+        )
     }
 
     /// The load's and save's C++ parts: the file's primitives, the upgrades' load and save, the load's stand-in.

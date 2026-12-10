@@ -23,7 +23,7 @@ use ee_ui::obj::EeUiOp;
 use ee_audio::sound::managerobj::{ee_sound_manager_load, ee_sound_manager_play, ee_sound_manager_unload};
 use ee_base::math::types::Ge2DPoint;
 use ee_net::net::ffi_comms::EeNetCommsField;
-use ee_sim::app::unit_sets::{ee_unit_sets_contains, ee_unit_sets_get, unit_types};
+use ee_sim::app::unit_sets::{ee_unit_sets_contains, unit_types};
 use ee_sim::tech::area_effect::{EeAreaEffectFields, EeAreaEffectTemplateFields, EeCxxAreaEffectTemplate};
 use ee_sim::tech::civ::ee_tech_civ_power_record;
 use ee_sim::tech_consts::EECivPowerID;
@@ -470,9 +470,11 @@ pub(crate) fn civh_recompute_area_effects(player: i32) {
 /// `ee_units_lists_add(gWorld.mPlayers[player]->mLists, EE_UNITS_LISTS_MEDIA, sound)` (an `EESoundObject*` is its
 /// `EEMedia*`: its first base; player/tech round 12: was EECivilizationBuilder.cpp's shim)
 pub(crate) fn civh_add_sound(player: i32, sound: usize) {
-    let lists = player_lists::player_lists(player_handle(player as i64) as u64);
-    // SAFETY: the live player's lists
-    player_lists::ee_units_lists_add(unsafe { &mut *lists }, player_lists::EE_UNITS_LISTS_MEDIA, sound as u64);
+    player_lists::player_op(
+        player_handle(player as i64) as u64,
+        player_lists::EE_UNITS_LISTS_MEDIA,
+        player_lists::ListOp::Add(sound as u64),
+    );
 }
 
 /// `unit->mNext`.
@@ -788,7 +790,7 @@ pub(crate) fn civf_scenario_game() -> bool {
 
 /// `gUnitSetManager.GetSet(set) != NULL`.
 pub(crate) fn civh_set_exists(set: i64) -> bool {
-    !ee_unit_sets_get(set as u32 as usize).is_null()
+    ee_sim::app::unit_sets::set_handle(set as u32 as usize) != 0
 }
 
 /// `gUnitSetManager.GetSet(set)->Contains(kind)` (the callers ask civh_set_exists first).
@@ -858,17 +860,13 @@ pub(crate) fn aeh_has_camouflage(t: usize) -> bool {
 
 /// The camouflage power's unit set (`GetPowerRecord(kCivPowerCamouflage)->mUnitSet`).
 fn camouflage_set() -> usize {
-    let p = ee_tech_civ_power_record(EECivPowerID::kCivPowerCamouflage as i32);
-    if p.is_null() {
-        return usize::MAX;
-    }
-    // SAFETY: a power record of the table (the C++ read it without a check)
-    unsafe { (*p).mUnitSet as u32 as usize }
+    ee_tech_civ_power_record(EECivPowerID::kCivPowerCamouflage as i32)
+        .map_or(usize::MAX, |p| p.mUnitSet as u32 as usize)
 }
 
 /// `gUnitSetManager.GetSet(camouflage's set) != NULL`.
 pub(crate) fn aeh_camouflage_set_exists() -> bool {
-    !ee_unit_sets_get(camouflage_set()).is_null()
+    ee_sim::app::unit_sets::set_handle(camouflage_set()) != 0
 }
 
 /// `GetSet(camouflage's set)->Contains(t->mUnitClass->mUnitType)`.

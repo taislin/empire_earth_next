@@ -229,9 +229,7 @@ const OFF_MAP: i32 = -10000;
 impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
     /// unit `unit`'s record now
     fn unit(&mut self, unit: i64) -> EeUnitsPlayerUnit {
-        let mut u = EeUnitsPlayerUnit::default();
-        self.h.ask(EE_UNITS_PLAYER_UNIT_INFO, &[unit, &mut u as *mut EeUnitsPlayerUnit as i64]);
-        u
+        self.h.unit_info(unit as u64)
     }
     fn container_category(&mut self, container: u64) -> i32 {
         self.h.ask(EE_UNITS_PLAYER_CONTAINER_CATEGORY, &[container as i64]) as i32
@@ -240,15 +238,40 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
         self.h.ask(EE_UNITS_PLAYER_STATE, &[]) & bit != 0
     }
     pub(crate) fn saved_ref<R>(&mut self, f: impl FnOnce(&EeUnitsPlayerSaved) -> R) -> R {
-        self.saved_mut(|s| f(s))
+        match &self.backing {
+            crate::units::player::PlayerBacking::World(handle) => crate::world::game_hooks::with_world(|w| {
+                let pl = w.player_by_handle(*handle).expect("player_units: player handle not in World");
+                f(&pl.saved)
+            }),
+            #[cfg(test)]
+            crate::units::player::PlayerBacking::Test { saved, .. } => f(&saved.borrow()),
+            #[cfg(not(test))]
+            crate::units::player::PlayerBacking::_Marker(_) => unreachable!(),
+        }
     }
     pub(crate) fn saved_mut<R>(&mut self, f: impl FnOnce(&mut EeUnitsPlayerSaved) -> R) -> R {
-        // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-        f(unsafe { crate::world::unit_arrays::mut_at::<EeUnitsPlayerSaved>(self.saved as usize) })
+        match &self.backing {
+            crate::units::player::PlayerBacking::World(handle) => crate::world::game_hooks::with_world_mut(|w| {
+                let pl = w.player_by_handle_mut(*handle).expect("player_units: player handle not in World");
+                f(&mut pl.saved)
+            }),
+            #[cfg(test)]
+            crate::units::player::PlayerBacking::Test { saved, .. } => f(&mut saved.borrow_mut()),
+            #[cfg(not(test))]
+            crate::units::player::PlayerBacking::_Marker(_) => unreachable!(),
+        }
     }
     pub(crate) fn fields_mut<R>(&mut self, f: impl FnOnce(&mut EeUnitsPlayerFields) -> R) -> R {
-        // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-        f(unsafe { crate::world::unit_arrays::mut_at::<EeUnitsPlayerFields>(self.fields as usize) })
+        match &self.backing {
+            crate::units::player::PlayerBacking::World(handle) => crate::world::game_hooks::with_world_mut(|w| {
+                let pl = w.player_by_handle_mut(*handle).expect("player_units: player handle not in World");
+                f(&mut pl.fields)
+            }),
+            #[cfg(test)]
+            crate::units::player::PlayerBacking::Test { fields, .. } => f(&mut fields.borrow_mut()),
+            #[cfg(not(test))]
+            crate::units::player::PlayerBacking::_Marker(_) => unreachable!(),
+        }
     }
     pub(crate) fn wonders<R>(&mut self, f: impl FnOnce(&mut EeUnitsPlayerWonders) -> R) -> R {
         self.fields_mut(|fl| f(&mut fl.mWonderState))
@@ -975,30 +998,54 @@ pub fn ee_units_player_units(refs: &EeUnitsPlayerRefs, what: u32, unit: *mut c_v
     run_units(refs, what, unit as u64, (a, b))
 }
 
-/// `EEWorld::ApplyShareBonus` (`remove` false) and `RemoveShareBonus`: each player from 1 of `refs`
-/// (by id; a null `fields` for no player) has its `mShareBonus` changed by its balance
-/// ([`share_balance`], [`share_change`]).
-pub fn ee_units_player_share_bonus(refs: &[EeUnitsPlayerRefs], remove: bool, bonus: f32, bonus2: f32, limit: i32) {
-    use crate::world::unit_arrays::{mut_at, ref_at};
-    let views: Vec<Option<ShareView>> = refs
-        .iter()
-        .map(|r| {
-            (!r.fields.is_null()).then(|| ShareView {
-                // SAFETY: a live record (host contract, unverified: census-laundering.md)
-                holds: unsafe { ref_at::<EeUnitsPlayerFields>(r.fields as usize) }.mWonderState.powers.contains(&4),
-                // SAFETY: a live record (host contract, unverified: census-laundering.md)
-                enemies: unsafe { ref_at::<EeUnitsPlayerSaved>(r.saved as usize) }.mEnemies,
-            })
+/// `EEWorld::ApplyShareBonus` (`remove` false) and `RemoveShareBonus` over `World`'s owned players `0..num_players`.
+pub fn apply_share_bonus(
+    world: &mut crate::world::World,
+    num_players: usize,
+    remove: bool,
+    bonus: f32,
+    bonus2: f32,
+    limit: i32,
+) {
+    let views: Vec<Option<ShareView>> = (0..num_players)
+        .map(|i| {
+            let id = crate::ids::PlayerId::from_index(i)?;
+            let pl = world.player(id)?;
+            Some(ShareView { holds: pl.fields.mWonderState.powers.contains(&4), enemies: pl.saved.mEnemies })
         })
         .collect();
-    for i in 1..refs.len() {
+    for i in 1..num_players {
         if views[i].is_none() {
             continue;
         }
         let change = share_change(share_balance(&views, i), remove, bonus, bonus2, limit);
-        // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-        let f = unsafe { mut_at::<EeUnitsPlayerFields>(refs[i].fields as usize) };
-        f.mShareBonus = f.mShareBonus.wrapping_add(change);
+        if let Some(pl) = crate::ids::PlayerId::from_index(i).and_then(|id| world.player_mut(id)) {
+            pl.fields.mShareBonus = pl.fields.mShareBonus.wrapping_add(change);
+        }
+    }
+}
+
+/// Applies or removes the share bonus across a slice of player record pairs (used by unit tests).
+pub fn share_bonus_records(
+    players: &mut [Option<(&EeUnitsPlayerSaved, &mut EeUnitsPlayerFields)>],
+    remove: bool,
+    bonus: f32,
+    bonus2: f32,
+    limit: i32,
+) {
+    let views: Vec<Option<ShareView>> = players
+        .iter()
+        .map(|p| {
+            p.as_ref().map(|(saved, fields)| ShareView {
+                holds: fields.mWonderState.powers.contains(&4),
+                enemies: saved.mEnemies,
+            })
+        })
+        .collect();
+    for (i, slot) in players.iter_mut().enumerate().skip(1) {
+        let Some((_, fields)) = slot else { continue };
+        let change = share_change(share_balance(&views, i), remove, bonus, bonus2, limit);
+        fields.mShareBonus = fields.mShareBonus.wrapping_add(change);
     }
 }
 

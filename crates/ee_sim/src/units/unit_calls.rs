@@ -96,7 +96,7 @@ pub mod game {
 
     use crate::units::cu_body::game::ee_units_cu_body;
     use crate::units::cu_body::{EE_UNITS_CU_DO_INVALIDATE, EE_UNITS_CU_DO_KILL};
-    use crate::units::cu_dump::game::{ee_units_cu_describe, ee_units_cu_out_of_synch_dump};
+    use crate::units::cu_dump::game::ee_units_cu_out_of_synch_dump;
     use crate::units::cu_life::{EE_UNITS_CU_DO_COPY_FROM, EE_UNITS_CU_DO_FREE_NODE, EE_UNITS_CU_DO_GET_CHECKSUM};
     use crate::units::cu_misc::EE_UNITS_CU_DO_LOAD_MEDIA;
     use crate::units::cu_small::game::ee_units_cu_small;
@@ -108,7 +108,6 @@ pub mod game {
     use crate::units::dop_repair::game::ee_units_dop_repair_pointers;
     use crate::units::eu_body::game::ee_units_eu_body;
     use crate::units::eu_body::{EE_UNITS_EU_DO_FIND_AREA_TILE, EE_UNITS_EU_DO_KILL};
-    use crate::units::eu_describe::game::ee_units_eu_describe;
     use crate::units::eu_more::game::ee_units_eu_more;
     use crate::units::eu_more::{
         EE_UNITS_EUM_DO_CLEAR, EE_UNITS_EUM_DO_COPY_FROM, EE_UNITS_EUM_DO_LAST_DEREFERENCE, EE_UNITS_EUM_DO_LOAD_MEDIA,
@@ -148,9 +147,6 @@ pub mod game {
                     rec::with_unit(u, |unit| (unit.rts.mTileX as u32, unit.rts.mTileY as u32)).unwrap_or((0, 0));
                 ee_units_sight(u, tx, ty, u8::from(call == EE_UNITS_VC_SIGHT_ON_HERE));
             }
-            (EE_UNITS_VC_DESCRIBE, true) => ee_units_cu_describe(unit, p(a)),
-            (EE_UNITS_VC_DESCRIBE, false) => ee_units_eu_describe(unit, p(a), false),
-            (EE_UNITS_VC_DESCRIBE_LONG, false) => ee_units_eu_describe(unit, p(a), true),
             (EE_UNITS_VC_REPAIR_POINTERS, true) => return ee_units_dop_repair_pointers(unit, a as u32, b as u32),
             (EE_UNITS_VC_CLEAR, true) => {
                 ee_units_cu_small(EE_UNITS_CU_S_DO_CLEAR, unit, null_mut(), 0);
@@ -192,7 +188,9 @@ pub mod game {
                 ee_units_cu_body(EE_UNITS_CU_DO_LOAD_MEDIA, unit, a, 0, 0);
             }
             (EE_UNITS_VC_LOAD_MEDIA, false) => ee_units_eu_more(EE_UNITS_EUM_DO_LOAD_MEDIA, unit, null_mut(), a, 0),
-            (EE_UNITS_VC_FINISH_LOAD, true) => return ee_units_dop_more(EE_UNITS_DOPX_DO_FINISH_LOAD, unit, a, b),
+            (EE_UNITS_VC_FINISH_LOAD, true) => {
+                return ee_units_dop_more(EE_UNITS_DOPX_DO_FINISH_LOAD, unit as usize as u64, a, b)
+            }
             (EE_UNITS_VC_FINISH_LOAD, false) => return unit_finish_load(u),
             // EEUnit's empty bodies (SightOnHere, SightOffHere, SightOn, SightOff, SightMoved, OutOfSynchDump),
             // its 0 answers (RepairPointers, GetChecksum) and EEComplexUnit's empty DescribeLong

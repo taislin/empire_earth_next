@@ -41,12 +41,40 @@ impl CaptureWorld for Game {
         if let Some(v) = crate::scenario::host_native::capture(op, p) {
             return v;
         }
-        world_views::capture(op, p, a, &entry::element_record)
-            .unwrap_or_else(|| (crate::host::game().ee_scenariocpp_capture)(op, p, a, b))
+        world_views::capture(op, p, a).unwrap_or_else(|| (crate::host::game().ee_scenariocpp_capture)(op, p, a, b))
     }
     fn readf(&mut self, op: u32, p: u64) -> f32 {
-        crate::scenario::world_views::capture_f(op, p, &crate::scenario::entry::element_record)
+        crate::scenario::world_views::capture_f(op, p)
             .unwrap_or_else(|| (crate::host::game().ee_scenariocpp_capture_f)(op) as f32)
+    }
+    fn text_bytes(&mut self, query: sm_capture::CaptureText) -> Option<Vec<u8>> {
+        use crate::ids::{ScenarioElementId, ScenarioManagerId};
+        use crate::scenario::sm_capture::CaptureText;
+        use crate::scenario::store;
+        match query {
+            CaptureText::ConditionChat(p) => {
+                ScenarioElementId::from_raw(p).and_then(|id| store::with_condition(id, |c| c.mChatText.bytes_vec()))
+            }
+            CaptureText::LastChat(p) => ScenarioManagerId::from_raw(p)
+                .and_then(|mid| store::with_manager(mid, |m| m.data.mLastChatText.bytes_vec())),
+            CaptureText::MediaSection(p, a) => ScenarioManagerId::from_raw(p)
+                .and_then(|mid| store::with_manager_mut(mid, |m| m.media_strings.section(a as usize).bytes_vec())),
+            CaptureText::UnitName(p) => Some((crate::host::game().ee_scenario_cap_unit_name)(p)),
+        }
+    }
+    fn location(&mut self, complex: u64) -> [f32; 16] {
+        crate::scenario::world_views::read_unit(complex, |u| {
+            let m = u.physical_model.location.m;
+            [
+                m[0][0], m[0][1], m[0][2], m[0][3], m[1][0], m[1][1], m[1][2], m[1][3], m[2][0], m[2][1], m[2][2],
+                m[2][3], m[3][0], m[3][1], m[3][2], m[3][3],
+            ]
+        })
+        .unwrap_or([0.0; 16])
+    }
+    fn upgrade_fields(&mut self, upgrade: u64) -> crate::world::stats_fields::EeUnitsUnitClassUpgradeFields {
+        crate::scenario::world_views::with_read(|t| crate::world::StatsView::of(t, upgrade).map(|s| *s.fields().get()))
+            .unwrap_or_default()
     }
 }
 
@@ -64,7 +92,7 @@ pub fn ee_scenario_cap_condition(condition: *const c_void, result: bool, seed: u
 
 /// The trigger's state before its Evaluate (`trigger` an `EESMTrigger*`).
 pub fn ee_scenario_cap_trigger_before(trigger: *const c_void) -> EeScenarioCapTriggerBefore {
-    sm_capture::trigger_before(&mut Game, h(trigger))
+    sm_capture::trigger_before(h(trigger))
 }
 
 /// SMTE.

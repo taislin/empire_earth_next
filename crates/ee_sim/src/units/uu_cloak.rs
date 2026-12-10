@@ -123,29 +123,25 @@ fn trunc(v: f32) -> i32 {
     v as i32
 }
 
-/// `Fn23CEE2(unit, translucent, opacity)`: whether the unit is drawn translucent; its opacity (at the `float*`
-/// `opacity`): the rotting fade, or its cloak opacity (dimmed and clamped for an enemy viewer). A translucent unit
+/// `Fn23CEE2(unit, translucent, opacity)`: whether the unit is drawn translucent; writes its opacity to
+/// `opacity`: the rotting fade, or its cloak opacity (dimmed and clamped for an enemy viewer). A translucent unit
 /// that is not cloaked is left as it is.
-pub fn translucent<H: CkHost + ?Sized>(h: &mut H, unit: u64, translucent: bool, opacity: u64) -> bool {
+pub fn translucent<H: CkHost + ?Sized>(h: &mut H, unit: u64, translucent: bool, opacity: &mut f32) -> bool {
     let mut result = translucent;
     if translucent && !(yes(sa(h, EE_UNITS_CK_IS_CLOAKABLE, unit)) && yes(sa(h, EE_UNITS_CK_IS_CLOAKED, unit))) {
         return result;
     }
-    let set = |h: &mut H, v: f32| {
-        h.ck(EE_UNITS_CK_SET_FLOAT, opacity, 0, 0, &mut [v, 0.0, 0.0, 0.0]);
-    };
     if sa(h, EE_UNITS_CK_COMMAND_TYPE, unit) == ACTION_UNIT_ROTTING {
         if yes(sa(h, EE_UNITS_CK_HAS_ROTTING_TIME, unit)) {
-            let v = flt(sa(h, EE_UNITS_CK_ROT_FRACTION, unit));
-            set(h, v);
+            *opacity = flt(sa(h, EE_UNITS_CK_ROT_FRACTION, unit));
         } else {
-            set(h, 0.0);
+            *opacity = 0.0;
         }
     } else if !yes(sa(h, EE_UNITS_CK_IS_CLOAKABLE, unit)) || yes(s(h, EE_UNITS_CK_FREE_CAMERA)) {
-        set(h, 1.0);
+        *opacity = 1.0;
     } else {
         let value = flt(sa(h, EE_UNITS_CK_OPACITY, unit));
-        set(h, value);
+        *opacity = value;
         if value < 1.0 {
             result = true;
         }
@@ -161,7 +157,7 @@ pub fn translucent<H: CkHost + ?Sized>(h: &mut H, unit: u64, translucent: bool, 
             } else if v > CLOAKED_OPACITY {
                 v = CLOAKED_OPACITY;
             }
-            set(h, v);
+            *opacity = v;
         }
     }
     result
@@ -431,9 +427,8 @@ pub fn update_land_continents<H: CkHost + ?Sized>(h: &mut H) {
 }
 
 /// Runs body `what` (`EE_UNITS_CK_DO_*`).
-pub fn run<H: CkHost + ?Sized>(h: &mut H, what: i32, a: u64, b: u64, c: i64, d: i64) -> i64 {
+pub fn run<H: CkHost + ?Sized>(h: &mut H, what: i32, a: u64, _b: u64, c: i64, d: i64) -> i64 {
     match what {
-        EE_UNITS_CK_DO_TRANSLUCENT => i64::from(translucent(h, a, c & 0xff != 0, b)),
         EE_UNITS_CK_DO_SPACE_DOCK_YAW => i64::from(space_dock_yaw(h, c as i32, d as i32).to_bits()),
         EE_UNITS_CK_DO_SPACE_DOCK_SITE_OPEN => i64::from(space_dock_site_open(h, c as i32, d as i32, a)),
         EE_UNITS_CK_DO_COUNT_TILES_AROUND => i64::from(count_tiles_around(h, c as i32, d as i32, a & 0xff != 0)),
@@ -478,19 +473,17 @@ pub mod game {
                             crate::units::host_fwd::graphic_effect(
                                 crate::game_ids::EEGraphicEffectID::kGraphicEffectMarketTicketTape as u32,
                             ),
-                            std::ptr::addr_of_mut!(handle) as u64,
+                            Some(&mut handle),
                             false,
                         );
                         CK_HANDLE.store(handle, Ordering::Relaxed);
                         return v;
                     }
-                    // the store of the kept handle (cu_view.rs)
+                    // the store of the kept handle
                     EE_UNITS_CK_KEEP_CLOAK => {
-                        // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
-                        return unsafe {
-                            crate::units::cu_view::ck_view(op, a, i64::from(CK_HANDLE.load(Ordering::Relaxed)), d, f)
-                        }
-                        .unwrap_or(0);
+                        let handle = CK_HANDLE.load(Ordering::Relaxed);
+                        crate::units::rec::with_unit_mut(a, |u| u.complex.mCloaked = handle);
+                        return 0;
                     }
                     EE_UNITS_CK_DESTROY_EFFECT => {
                         CK_HANDLE.store(c as u32, Ordering::Relaxed);
@@ -516,8 +509,7 @@ pub mod game {
                     }
                     _ => {}
                 }
-                // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
-                if let Some(v) = unsafe { crate::units::cu_view::ck_view(op, a, c, d, f) } {
+                if let Some(v) = crate::units::cu_view::ck_view(op, a, c, d) {
                     return v;
                 }
                 if let Some(v) = crate::units::host_fwd::sight(op, a, 0, c, d, &mut [0.0; 3]) {
@@ -528,10 +520,12 @@ pub mod game {
         }
     }
 
+    /// `Fn23CEE2(unit, is_translucent, opacity)`: whether the unit is drawn translucent, writing its opacity.
+    pub fn translucent_of(unit: u64, is_translucent: bool, opacity: &mut f32) -> bool {
+        translucent(&mut Game, unit, is_translucent, opacity)
+    }
+
     /// The cloaking utility `what` (`EE_UNITS_CK_DO_*`).
-    ///
-    /// # Safety
-    /// The objects are live game objects.
     pub fn ee_units_ck_body(what: i32, a: u64, b: u64, c: i64, d: i64) -> i64 {
         run(&mut Game, what, a, b, c, d)
     }
@@ -631,17 +625,18 @@ mod tests {
         h.answers.insert((EE_UNITS_CK_CURRENT_PLAYER, 0), 2);
         h.answers.insert((EE_UNITS_CK_PLAYER, 1), 3);
         h.answers.insert((EE_UNITS_CK_ENEMY_OF_VIEWER, 1), 1);
-        assert!(translucent(&mut h, 1, true, 77));
-        let sets: Vec<f32> = h.log.iter().filter(|e| e.0 == EE_UNITS_CK_SET_FLOAT).map(|e| e.4).collect();
+        let mut opacity = 0.0f32;
+        assert!(translucent(&mut h, 1, true, &mut opacity));
         let range = CLOAKED_FULL_OPACITY - CLOAKED_OPACITY;
-        assert_eq!(sets, vec![0.8, ((0.8f32 - 0.6) / range * 0.6).clamp(0.0, 0.6)]);
+        assert_eq!(opacity, ((0.8f32 - 0.6) / range * 0.6).clamp(0.0, 0.6));
     }
 
     #[test]
     fn a_translucent_uncloaked_unit_is_left_alone() {
         let mut h = Mock::default();
-        assert!(translucent(&mut h, 1, true, 77));
-        assert!(h.log.iter().all(|e| e.0 != EE_UNITS_CK_SET_FLOAT));
+        let mut opacity = 0.75f32;
+        assert!(translucent(&mut h, 1, true, &mut opacity));
+        assert_eq!(opacity, 0.75f32);
     }
 
     #[test]

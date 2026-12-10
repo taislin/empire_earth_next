@@ -32,24 +32,28 @@ fn init_stats_are_the_given_players_while_a_reload_shares_the_id() {
     let id = PlayerId::new(1).unwrap();
     let class = ClassId::new(3);
     let loaded = player(NEW_UPGRADE);
-    let unit = with_world_mut(|w| {
+    let (loaded_handle, unit) = with_world_mut(|w| {
         let mut c = UnitClass::new();
         c.fields.mUnitType = 2;
         w.unit_classes_mut().insert(class, c);
         w.set_player(id, player(OLD_UPGRADE));
-        w.stage_player(id, loaded.as_handle() as usize); // occupied: the old player still answers the id
+        let loaded_handle = w.register_unplaced_player(loaded);
+        w.stage_player(id, loaded_handle as usize); // occupied: the old player still answers the id
         let (uid, handle) = w.units_mut().insert(Box::new(Unit::new(true)), true);
         let u = w.units_mut().get_mut(uid).unwrap();
         u.rts.mPlayer = Some(id);
         u.unit.mUnitClass = Some(class);
-        handle
+        (loaded_handle, handle)
     });
     assert_eq!(with_world(|w| w.player_handle(id)), with_world(|w| w.player(id).unwrap().as_handle()));
 
-    assert_eq!(eum(EE_UNITS_EUM_SET_STATS, unit, loaded.as_handle()), Some(0));
+    assert_eq!(eum(EE_UNITS_EUM_SET_STATS, unit, loaded_handle), Some(0));
     assert_eq!(stats(unit), NEW_UPGRADE);
     // without a player given: the unit's own player (the id's)
     assert_eq!(eum(EE_UNITS_EUM_SET_STATS, unit, 0), Some(0));
     assert_eq!(stats(unit), OLD_UPGRADE);
-    with_world_mut(crate::World::clear);
+    with_world_mut(|w| {
+        let _ = w.take_player_by_addr(loaded_handle as usize);
+        w.clear();
+    });
 }

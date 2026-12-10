@@ -180,7 +180,7 @@ const FILE_ORDER: [i64; 7] = [0, 1, 2, 3, 4, 5, EE_UNITS_DOP_FIELD_FOUNDATION];
 
 fn sample() -> EeUnitsComplexDopFields {
     EeUnitsComplexDopFields {
-        mModel: 0x40 as *mut _,
+        mModel: crate::world::unit_class_fields::GraphicObjectHandle::from_raw(0x40),
         mAnimation: 3,
         mScale: 1.5,
         mPackedHitPoints: -0x7fff_ff9c, // the built flag and 100 hit points

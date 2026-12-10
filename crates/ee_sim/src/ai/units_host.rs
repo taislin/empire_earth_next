@@ -113,7 +113,13 @@ pub(super) fn facts(me: *mut c_void, unit: u64, f: &mut EeAiUnitsFacts) {
         if g != 0 {
             f.has_goal = true;
             let mut place = [0.0f32; 3];
-            cpp(EE_AI_UNITS_HOST_GOAL_LOCATION, me, g as i64, 0, 0, place.as_mut_ptr().cast());
+            crate::units::goal_calls::ee_units_goal_point(
+                crate::units::rust_goal::EE_UNITS_GOAL_LOCATION,
+                std::ptr::with_exposed_provenance(g as usize),
+                0,
+                &mut place,
+                true,
+            );
             f.tx = ee_base::math::um::floor(place[0]) as i32;
             f.ty = ee_base::math::um::floor(place[1]) as i32;
             target = match u.goal().map(|k| k.0) {

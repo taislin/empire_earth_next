@@ -41,24 +41,33 @@ const OK: i32 = 0;
 /// The id buckets the save walks (`RTSPlayer::mUnitBuckets`).
 const BUCKETS: u32 = 0x80;
 
-/// The record behind its raw pointer: read and written field by field, never by a reference held across a host call.
-struct Rec(*mut EeUnitsRtsPlayerFields);
+/// Access to a player's `EeUnitsRtsPlayerFields`: either via `World` by player handle (releasing the `World` borrow
+/// around every host call) or directly via `&mut` (unit tests).
+pub enum Rec<'a> {
+    Player(u64),
+    Direct(&'a mut EeUnitsRtsPlayerFields),
+}
 
-impl Rec {
+impl Rec<'_> {
     fn get(&self) -> EeUnitsRtsPlayerFields {
-        let mut out = EeUnitsRtsPlayerFields::default();
-        self.set(|r| out = *r);
-        out
+        match self {
+            Rec::Player(p) => crate::units::player::with_player(*p, |pl| pl.rts).unwrap_or_default(),
+            Rec::Direct(r) => **r,
+        }
     }
-    fn set(&self, f: impl FnOnce(&mut EeUnitsRtsPlayerFields)) {
-        // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-        f(unsafe { crate::world::unit_arrays::mut_at::<EeUnitsRtsPlayerFields>(self.0 as usize) })
+    fn set(&mut self, f: impl FnOnce(&mut EeUnitsRtsPlayerFields)) {
+        match self {
+            Rec::Player(p) => {
+                crate::units::player::with_player_mut(*p, |pl| f(&mut pl.rts));
+            }
+            Rec::Direct(r) => f(r),
+        }
     }
 }
 
 fn read_bool<H: PlayerSaveHost + ?Sized>(
     h: &mut H,
-    rec: &Rec,
+    rec: &mut Rec<'_>,
     field: fn(&mut EeUnitsRtsPlayerFields) -> &mut bool,
 ) -> i32 {
     let mut v = *field(&mut rec.get());
@@ -69,7 +78,7 @@ fn read_bool<H: PlayerSaveHost + ?Sized>(
 
 fn read_ulong<H: PlayerSaveHost + ?Sized>(
     h: &mut H,
-    rec: &Rec,
+    rec: &mut Rec<'_>,
     field: fn(&mut EeUnitsRtsPlayerFields) -> &mut u32,
 ) -> i32 {
     let mut v = *field(&mut rec.get());
@@ -80,22 +89,21 @@ fn read_ulong<H: PlayerSaveHost + ?Sized>(
 
 /// `RTSPlayer::Load`: the flags, the ids, the colour (and the shade from it), the name, every bucket's units, the
 /// observer flag; the first read error.
-pub fn load<H: PlayerSaveHost + ?Sized>(h: &mut H, rec: *mut EeUnitsRtsPlayerFields, major: u32, minor: u32) -> i32 {
-    let rec = Rec(rec);
+pub fn load<H: PlayerSaveHost + ?Sized>(h: &mut H, mut rec: Rec<'_>, major: u32, minor: u32) -> i32 {
     let mut hash_bucket_length: u32 = 0;
     let mut unit_count: u32 = 0;
-    let mut result = read_bool(h, &rec, |s| &mut s.mSaveVisMap);
+    let mut result = read_bool(h, &mut rec, |s| &mut s.mSaveVisMap);
     if result == OK {
-        result = read_bool(h, &rec, |s| &mut s.mSeesAll);
+        result = read_bool(h, &mut rec, |s| &mut s.mSeesAll);
     }
     if result == OK {
         if major == 0 && minor <= 0xcf {
             rec.set(|s| s.mSeesAll = false);
         }
-        result = read_ulong(h, &rec, |s| &mut s.mNextUniqueID);
+        result = read_ulong(h, &mut rec, |s| &mut s.mNextUniqueID);
     }
     if result == OK {
-        result = read_ulong(h, &rec, |s| &mut s.mPlayerID);
+        result = read_ulong(h, &mut rec, |s| &mut s.mPlayerID);
     }
     if result == OK {
         result = h.op(EE_UNITS_RTS_PLAYER_SAVE_COLOR_LOAD);
@@ -124,15 +132,14 @@ pub fn load<H: PlayerSaveHost + ?Sized>(h: &mut H, rec: *mut EeUnitsRtsPlayerFie
     }
     h.op(EE_UNITS_RTS_PLAYER_SAVE_ADD_PENDING);
     if result == OK {
-        result = read_bool(h, &rec, |s| &mut s.mObserverMode);
+        result = read_bool(h, &mut rec, |s| &mut s.mObserverMode);
     }
     result
 }
 
 /// `RTSPlayer::Save`: the flags, the ids, the colour, the name, the unit count, the units, the observer flag; the
 /// first write error.
-pub fn save<H: PlayerSaveHost + ?Sized>(h: &mut H, rec: *mut EeUnitsRtsPlayerFields) -> i32 {
-    let s = Rec(rec).get();
+pub fn save<H: PlayerSaveHost + ?Sized>(h: &mut H, s: &EeUnitsRtsPlayerFields) -> i32 {
     let steps: [&mut dyn FnMut(&mut H) -> i32; 9] = [
         &mut |h| h.write_bool(s.mSaveVisMap),
         &mut |h| h.write_bool(s.mSeesAll),
@@ -189,42 +196,32 @@ impl PlayerSaveHost for FfiHost {
     }
 }
 
-/// The player whose record (its `EeUnitsRtsPlayerFields` base) is `rec`.
-fn player_of(rec: *mut EeUnitsRtsPlayerFields) -> u64 {
-    (rec as usize).wrapping_sub(std::mem::offset_of!(crate::world::player_fields::EePlayerHead, rts)) as u64
-}
-
-/// `RTSPlayer::Load`: the record `rec` (the player's `EeUnitsRtsPlayerFields` base) and its parts over `file`; a
+/// `RTSPlayer::Load`: the player handle `player` and its parts over `file`; a
 /// unit's load through `f` on `ctx` (`EEPlayerUnitOperation`).
-///
-/// # Safety
-/// `rec` points to the player's live record; `file` is its saved game's open `FSFile`; `f` is valid with `ctx`.
 pub fn ee_units_rts_player_load(
     ctx: *mut c_void,
     f: EeUnitsPlayerSaveFn,
-    rec: *mut EeUnitsRtsPlayerFields,
-    major: u32,
-    minor: u32,
+    player: u64,
+    version: (u32, u32),
     file: *mut c_void,
 ) -> i32 {
+    let (major, minor) = version;
     let file = crate::units::player_save::SaveFile { file: file as usize, major, minor };
-    load(&mut FfiHost { ctx, f, player: player_of(rec), file }, rec, major, minor)
+    load(&mut FfiHost { ctx, f, player, file }, Rec::Player(player), major, minor)
 }
 
 /// `RTSPlayer::Save`: as [`ee_units_rts_player_load`].
-///
-/// # Safety
-/// As [`ee_units_rts_player_load`].
 pub fn ee_units_rts_player_save(
     ctx: *mut c_void,
     f: EeUnitsPlayerSaveFn,
-    rec: *mut EeUnitsRtsPlayerFields,
-    major: u32,
-    minor: u32,
+    player: u64,
+    version: (u32, u32),
     file: *mut c_void,
 ) -> i32 {
+    let (major, minor) = version;
     let file = crate::units::player_save::SaveFile { file: file as usize, major, minor };
-    save(&mut FfiHost { ctx, f, player: player_of(rec), file }, rec)
+    let s = crate::units::player::with_player(player, |pl| pl.rts).unwrap_or_default();
+    save(&mut FfiHost { ctx, f, player, file }, &s)
 }
 
 #[cfg(test)]
@@ -299,8 +296,8 @@ mod tests {
     #[test]
     fn save_then_load_round_trips_with_the_parts_in_order() {
         let mut f = File::default();
-        let mut rec = sample();
-        assert_eq!(save(&mut f, &mut rec), OK);
+        let rec = sample();
+        assert_eq!(save(&mut f, &rec), OK);
         assert_eq!(
             f.log,
             vec![
@@ -318,7 +315,7 @@ mod tests {
         // the save writes the unit count where the load reads the hash bucket length
         let mut back = EeUnitsRtsPlayerFields { mSlot: 9, ..Default::default() };
         f.log.clear();
-        assert_eq!(load(&mut f, &mut back, 0, 0x118), OK);
+        assert_eq!(load(&mut f, Rec::Direct(&mut back), 0, 0x118), OK);
         assert_eq!(f.loaded_units, 2);
         assert_eq!(back, EeUnitsRtsPlayerFields { mSlot: 9, mUnitCount: 0, ..sample() });
         let shade = f.log.iter().position(|&o| o == EE_UNITS_RTS_PLAYER_SAVE_SHADE).unwrap();
@@ -331,10 +328,10 @@ mod tests {
     #[test]
     fn old_saves_clear_sees_all() {
         let mut f = File::default();
-        let mut rec = sample();
-        save(&mut f, &mut rec);
+        let rec = sample();
+        save(&mut f, &rec);
         let mut back = EeUnitsRtsPlayerFields::default();
-        assert_eq!(load(&mut f, &mut back, 0, 0xcf), OK);
+        assert_eq!(load(&mut f, Rec::Direct(&mut back), 0, 0xcf), OK);
         assert!(!back.mSeesAll);
         assert!(back.mSaveVisMap && back.mObserverMode);
     }
@@ -343,20 +340,20 @@ mod tests {
     fn a_failed_read_stops_where_the_original_did() {
         // the third read (the next unique id) fails: no colour, no units, no pending units
         let mut f = File::default();
-        save(&mut f, &mut sample());
+        save(&mut f, &sample());
         f.log.clear();
         f.fail_read = Some(3);
         let mut back = EeUnitsRtsPlayerFields::default();
-        assert_eq!(load(&mut f, &mut back, 0, 0x118), 3);
+        assert_eq!(load(&mut f, Rec::Direct(&mut back), 0, 0x118), 3);
         assert!(!f.log.contains(&EE_UNITS_RTS_PLAYER_SAVE_COLOR_LOAD));
         assert!(!f.log.contains(&EE_UNITS_RTS_PLAYER_SAVE_ADD_PENDING));
         // a failed bucket count: the pending units are added, the observer flag is not read
         let mut f = File::default();
-        save(&mut f, &mut sample());
+        save(&mut f, &sample());
         f.log.clear();
         f.fail_read = Some(8);
         let mut back = EeUnitsRtsPlayerFields::default();
-        assert_eq!(load(&mut f, &mut back, 0, 0x118), 3);
+        assert_eq!(load(&mut f, Rec::Direct(&mut back), 0, 0x118), 3);
         assert!(f.log.contains(&EE_UNITS_RTS_PLAYER_SAVE_ADD_PENDING));
         assert!(!back.mObserverMode);
         assert_eq!(f.loaded_units, 0);
@@ -372,7 +369,7 @@ mod tests {
             }
         }
         let mut f = Fails(Vec::new());
-        assert_eq!(save(&mut f, &mut sample()), 5);
+        assert_eq!(save(&mut f, &sample()), 5);
         assert_eq!(f.0.last(), Some(&EE_UNITS_RTS_PLAYER_SAVE_NAME_SAVE));
         assert_eq!(f.0.len(), 6);
     }

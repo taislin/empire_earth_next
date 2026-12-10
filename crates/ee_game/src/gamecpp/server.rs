@@ -315,7 +315,7 @@ fn reg(f: P, v: &[i64; 8]) -> i64 {
         EE_NETMSG_SESS_REG_NAME_ICMP => return sd::name_iequal(name(r), name(other())) as i64,
         EE_NETMSG_SESS_REG_NAME_EQ => return sd::wide_equal(name(r), name(other())) as i64,
         EE_NETMSG_SESS_REG_NAME_FROM_MSG => wstr::assign_from(name(r), super::mrecord::string(x as P)),
-        _ => return sd::name_iequal(name(r), super::player_name(x as P)) as i64,
+        _ => return sd::name_iequal_bytes(name(r), &super::player_name(x as P)) as i64,
     }
     0
 }
@@ -522,7 +522,7 @@ fn ui(f: P, v: &[i64; 8]) -> i64 {
             // the game's line about player v2 (string v1 formats its name)
             let (text, format, name) = (WStr::new(), WStr::new(), WStr::new());
             wstr::resource(format.0, v[1]);
-            sd::sprintf(text.0, &wstr::bytes(format.0), &[Arg::Text(&wstr::bytes(super::player_name(v[2] as P)))]);
+            sd::sprintf(text.0, &wstr::bytes(format.0), &[Arg::Text(&super::player_name(v[2] as P))]);
             wstr::resource(name.0, SS_IDS_MSG_GAME);
             wstr::add_chat_game_line(text.0, name.0);
         }

@@ -5,7 +5,7 @@
 //! are ee_game civilization.rs's; the lists' storage is here, freed by the class's destructor
 //! ([`ee_civ_free`]).
 
-use crate::units::player_objects::UWideStringHandle;
+use crate::wide_text::WideText;
 
 /// A civilization's upgrade list: its elements and count.
 #[allow(non_snake_case)]
@@ -49,7 +49,7 @@ pub struct EeGameCivFields {
     /// the bought upgrades of the deferred kind a loaded game applies at its first tick (`Reapply`, `ApplyDeferred`)
     pub mDeferredUpgrades: EeCivUpgradeList,
     /// the civilization's name (saved)
-    pub mName: UWideStringHandle,
+    pub mName: WideText,
     /// the points left to spend (`unsigned long`: they wrap as the C++'s did)
     pub mAvailablePoints: u32,
     pub mMaxPoints: u32,
@@ -63,7 +63,7 @@ impl Default for EeGameCivFields {
         EeGameCivFields {
             mPurchasedUpgrades: EeCivUpgradeList::default(),
             mDeferredUpgrades: EeCivUpgradeList::default(),
-            mName: UWideStringHandle::null(),
+            mName: WideText::null(),
             mAvailablePoints: 0,
             mMaxPoints: 0,
             mNoPointsAdded: false,

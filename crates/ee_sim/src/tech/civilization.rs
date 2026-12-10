@@ -3,7 +3,7 @@
 //! its members (the purchased and deferred upgrade vectors, the points, the name) and its save format; the upgrades
 //! apply through `EECivilizationManager::ApplyUpgrade` (the callback), which is Rust's `civ_apply` behind the C++'s
 //! capture hooks.
-use super::civ::{tables, EeTechCivLevel, EeTechCivUpgrade, LEVEL_BITS, LEVEL_MASK};
+use super::civ::{with_tables, EeTechCivLevel, EeTechCivUpgrade, LEVEL_BITS, LEVEL_MASK};
 
 /// The attribute index of the upgrades a loaded civilization applies last (`ApplyDeferred`) and the world takes from
 /// player 0 (`ApplyLevel21ToWorld`): the population limit's.
@@ -23,9 +23,10 @@ pub fn upgrade_cost(base: i32, step: i32, list: &[EeTechCivUpgrade], upgrade: Ee
 
 /// The cost of `upgrade` against `list` with the loaded tables.
 fn cost_now(list: &[EeTechCivUpgrade], upgrade: EeTechCivUpgrade) -> u32 {
-    let t = tables();
-    let base = base_cost(t.category_level(upgrade >> LEVEL_BITS, upgrade & LEVEL_MASK));
-    upgrade_cost(base, t.extra_cost(upgrade), list, upgrade)
+    with_tables(|t| {
+        let base = base_cost(t.category_level(upgrade >> LEVEL_BITS, upgrade & LEVEL_MASK));
+        upgrade_cost(base, t.extra_cost(upgrade), list, upgrade)
+    })
 }
 
 /// `CanAffordAll`: each of `upgrades` affordable in turn (each one bought adds to the list the next is counted
@@ -88,7 +89,7 @@ pub fn ee_tech_civ_can_afford(
 
 /// `GetBaseCost`.
 pub fn ee_tech_civ_base_cost(upgrade: EeTechCivUpgrade) -> i32 {
-    base_cost(tables().category_level(upgrade >> LEVEL_BITS, upgrade & LEVEL_MASK))
+    base_cost(with_tables(|t| t.category_level(upgrade >> LEVEL_BITS, upgrade & LEVEL_MASK)))
 }
 
 /// [`can_afford_all`] with the loaded tables.

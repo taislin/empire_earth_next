@@ -2120,26 +2120,13 @@ pub enum PathDump {
     OutOfSynch,
 }
 
-/// The dump's text written to the C++ stream `file`.
-///
-/// # Safety
-/// `file` an open `FILE*`.
-#[cfg(not(test))]
-pub unsafe fn dump_file(dump: PathDump, file: *mut std::ffi::c_void) {
-    let s = dump_text(dump);
-    if !s.is_empty() {
-        // SAFETY: the caller's open stream
-        libc::fwrite(s.as_ptr().cast(), 1, s.len(), file.cast());
-    }
-}
-
 #[cfg(test)]
 #[path = "pm_tests.rs"]
 mod tests;
 
 /// A dump's text (empty before the manager is made).
 #[cfg(not(test))]
-fn dump_text(dump: PathDump) -> String {
+pub fn dump_text(dump: PathDump) -> String {
     let bounded = bounded();
     with_manager(|m, host| match dump {
         PathDump::Sim => m.dump(host) + &dump_bounded(bounded),

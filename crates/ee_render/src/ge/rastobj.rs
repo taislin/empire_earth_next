@@ -21,6 +21,7 @@ use std::sync::Mutex;
 
 use crate::ge::viewport::GeViewport;
 use ee_base::math::types::{Ge3DPoint, GeTransformation};
+use ee_sim::world::unit::ModelVolumes;
 
 /// `GEColor`: red, green, blue.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -303,6 +304,32 @@ fn perspective_x(v: &GeViewport, p: Ge3DPoint) -> (f32, f32) {
 /// `GEViewport::NormalizeOrthographicCameraPoint`'s x.
 fn orthographic_x(v: &GeViewport, p: Ge3DPoint) -> f32 {
     p.x * v.orthographic_scale
+}
+
+/// A placed model's transformation: its location times its frame's internal transform, scaled about its location.
+fn placed_transformation(location: &GeTransformation, internal: &GeTransformation, scale: f32) -> GeTransformation {
+    let mut t = location.compose(internal);
+    if scale != 1.0 {
+        t.scale(scale, scale, scale);
+        t.m[0][3] = location.m[0][3];
+        t.m[1][3] = location.m[1][3];
+        t.m[2][3] = location.m[2][3];
+    }
+    t
+}
+
+/// `GetPixelSize(placed model, viewport, orthographic)` of a built model a unit's physical model keeps as its
+/// bounding volumes (the farm's ground; its internal transform the identity).
+pub fn volumes_pixel_size(
+    location: &GeTransformation,
+    scale: f32,
+    volumes: &ModelVolumes,
+    v: &GeViewport,
+    orthographic: bool,
+) -> f32 {
+    let t = placed_transformation(location, &GeTransformation::IDENTITY, scale);
+    let camera = v.camera_inverse.apply_point(t.apply_point(volumes.center));
+    pixel_width(v, camera, volumes.radius * scale, orthographic)
 }
 
 /// The width in pixels of a sphere of `radius` around the camera point `camera` (the end of both `GetPixelSize`s).
@@ -634,13 +661,7 @@ impl EeGeRasterizer {
         self.op(EeGeRastOp::PlacedLocation, placed, std::ptr::from_mut(&mut location) as isize, 0);
         let mut internal = GeTransformation::IDENTITY;
         self.op(EeGeRastOp::ModelInternalTransform, model, frame, std::ptr::from_mut(&mut internal) as isize);
-        let mut t = location.compose(&internal);
-        if scale != 1.0 {
-            t.scale(scale, scale, scale);
-            t.m[0][3] = location.m[0][3];
-            t.m[1][3] = location.m[1][3];
-            t.m[2][3] = location.m[2][3];
-        }
+        let t = placed_transformation(&location, &internal, scale);
         let camera = self.camera_center(model, v, &t);
         let radius = self.float(EeGeRastOp::ModelBoundingRadius, model, frame) * scale;
         pixel_width(v, camera, radius, orthographic)

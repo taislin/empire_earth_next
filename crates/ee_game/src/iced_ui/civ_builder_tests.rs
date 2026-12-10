@@ -1006,3 +1006,15 @@ fn wheel_delta_rows_matches_toolkit_one_row_per_notch() {
     assert_eq!(wheel_delta_rows(ScrollDelta::Pixels { x: 0.0, y: -45.0 }, 15.0), 1);
     assert_eq!(wheel_delta_rows(ScrollDelta::Pixels { x: 0.0, y: 0.0 }, 15.0), 0);
 }
+
+/// The bottom medallions draw within their controls (measured against the toolkit at 1024 x 768: a picture a pixel
+/// wider and taller put each medallion's right and bottom edges a pixel past the toolkit's).
+#[test]
+fn the_bottom_medallions_cover_their_controls() {
+    let size = Size::new(1024.0, 768.0);
+    for rect in [RECT_LOAD_BTN, RECT_SAVE_BTN, RECT_ACCEPT_BTN, RECT_EXIT_BTN] {
+        assert_eq!(bitmap_rect(rect, size), control_rect(rect, size));
+    }
+    let load = bitmap_rect(RECT_LOAD_BTN, size);
+    assert_eq!((load.x, load.y), (312.0, 676.0));
+}

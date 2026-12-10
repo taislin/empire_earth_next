@@ -398,8 +398,7 @@ pub mod game {
                 }
                 _ => {}
             }
-            // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
-            if let Some(v) = unsafe { crate::units::cu_view::ai_view(op, unit, a, b) } {
+            if let Some(v) = crate::units::cu_view::ai_view(op, unit, a, b) {
                 return v;
             }
             ee_units_cls_cond_host(op, unit, a, b, 0, None)

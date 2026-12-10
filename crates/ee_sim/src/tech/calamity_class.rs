@@ -314,9 +314,6 @@ impl Default for EeCalamityClassFields {
     }
 }
 
-// SAFETY: the pointers are the C++ class's members, read and written only on the simulation thread
-unsafe impl Send for EeCalamityClassFields {}
-
 /// `EEContagionFunctor` (opaque; rust/cbindgen.toml's rename)
 pub struct EeCxxContagionFunctor {
     _opaque: [u8; 0],

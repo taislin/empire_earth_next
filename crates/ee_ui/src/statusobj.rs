@@ -61,6 +61,8 @@ struct State {
     text_rect: UiRect,
     copied_text_rect: UiRect,
     text_color: [f32; 3],
+    /// the bar's colour (`SetStatusBarColor`; black from the constructor)
+    bar_color: [f32; 3],
     text: isize,
     copied_text: isize,
     current: i32,
@@ -125,6 +127,7 @@ impl EeUiStatusBar {
                 text_rect: status::inset(rect, border),
                 copied_text_rect: UiRect::default(),
                 text_color: [1.0, 1.0, 1.0],
+                bar_color: [0.0; 3],
                 text: 0,
                 copied_text: 0,
                 current: 0,
@@ -162,6 +165,7 @@ impl EeUiStatusBar {
         });
     }
     fn set_color(&self, c: [f32; 3]) {
+        self.with_st(|s| s.bar_color = c);
         let p = self.rh.bar;
         draw2d::rhombus_set_color(p, c, || {
             self.host.op_f(Op::RhombusSetColor, p, 0, 0, 0, &mut [c[0], c[1], c[2], 0.0])
@@ -173,6 +177,12 @@ impl EeUiStatusBar {
     }
     fn with_st<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
         f(&mut self.s.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// The bar's colour (the last `SetStatusBarColor`, black before one): read by the iced screens that stand in for
+    /// the control.
+    pub fn bar_color(&self) -> [f32; 3] {
+        self.st().bar_color
     }
 
     /// The destructor: the two texts, when made, and the rhombi.

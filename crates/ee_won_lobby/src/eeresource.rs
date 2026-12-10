@@ -163,6 +163,12 @@ pub(crate) fn ee_won_eeresource_string(index: usize) -> *mut c_void {
     slot.ptr().cast()
 }
 
+/// The text of a global's string (`EELobbyResource_Named`'s, as characters).
+pub(crate) fn named_text(name: &CStr) -> String {
+    let data = string_data(index(name, STRINGS.len())) as isize;
+    crate::lobbytext::units(data).into_iter().filter_map(char::from_u32).collect()
+}
+
 /// String `index`'s current `EeWonGstr*` (initializing to the empty text if unset).
 pub(crate) fn string_data(index: usize) -> *mut ee_won_gui::guistrobj::EeWonGstr {
     let Some(slot) = STRINGS.get(index) else {

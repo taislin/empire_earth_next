@@ -205,10 +205,9 @@ pub(crate) fn host<C: Cpp + ?Sized>(c: &mut C, call: &EeTechCivCall, r: &mut EeT
 /// (`<era>/0/Category`) and a line per premade civilization of that era with a name (`<era>/<name>/ / / / / `),
 /// then line 0 selected when the list takes tabs.
 pub(crate) fn fill_civilization_list<C: Cpp + ?Sized, H: CbHost>(c: &mut C, h: &mut H, list: usize) {
-    let (eras, civilizations): (Vec<i32>, Vec<(i32, i32)>) = {
-        let tables = civ::tables();
+    let (eras, civilizations): (Vec<i32>, Vec<(i32, i32)>) = civ::with_tables(|tables| {
         (tables.eras.clone(), tables.civilizations.iter().map(|e| (e.mEraNameID, e.mNameID)).collect())
-    };
+    });
     c.cbl_delete_all(list);
     for era in eras {
         if c.cbh_string_load(era as u32) != 0 {

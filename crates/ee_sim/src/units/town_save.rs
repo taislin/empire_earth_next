@@ -7,7 +7,6 @@
 //! towns of a player by slot, a hull vertex, a town's area as bytes, the making and the matching's writes.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 
 use crate::units::player_save::{
     EeUnitsPlayerSaveIo, EE_UNITS_PLAYER_SAVE_READ_BOOL, EE_UNITS_PLAYER_SAVE_READ_LONG,
@@ -55,7 +54,7 @@ pub const EE_UNITS_TOWN_REORDER: i32 = 314;
 pub const EE_UNITS_TOWN_DEBUG: i32 = 315;
 
 /// One town as the host reads, writes or makes it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct EeUnitsTownIo {
     /// the file's primitives (player_save.rs's operations)
     pub prim: EeUnitsPlayerSaveIo,
@@ -68,30 +67,9 @@ pub struct EeUnitsTownIo {
     pub continent: i32,
     pub x: i32,
     pub y: i32,
-    pub bytes: *mut u8,
-    pub len: usize,
+    pub bytes: Vec<u8>,
     pub slots: Vec<i32>,
     pub text: Vec<u8>,
-}
-
-impl Default for EeUnitsTownIo {
-    fn default() -> Self {
-        EeUnitsTownIo {
-            prim: EeUnitsPlayerSaveIo::default(),
-            id: 0,
-            points: 0,
-            counters: [0; 8],
-            near_water: 0,
-            near_map_edge: 0,
-            continent: 0,
-            x: 0,
-            y: 0,
-            bytes: std::ptr::null_mut(),
-            len: 0,
-            slots: Vec::new(),
-            text: Vec::new(),
-        }
-    }
 }
 
 /// The host as the walks call it.
@@ -120,12 +98,6 @@ pub struct PendingTowns {
     pub counter: i32,
     /// the towns have their areas (0.268 on)
     pub areas: bool,
-}
-
-static PENDING: Mutex<Option<PendingTowns>> = Mutex::new(None);
-
-fn pending() -> std::sync::MutexGuard<'static, Option<PendingTowns>> {
-    PENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn prim(host: &mut dyn TownHost, op: i32, value: i64) -> (i32, i64) {
@@ -198,9 +170,9 @@ pub fn save(host: &mut dyn TownHost) -> i32 {
             let mut area = EeUnitsTownIo::default();
             host.call(EE_UNITS_TOWN_AREA, p, t, &mut area);
             if r == OK {
-                r = prim(host, EE_UNITS_PLAYER_SAVE_WRITE_ULONG, area.len as i64).0;
+                r = prim(host, EE_UNITS_PLAYER_SAVE_WRITE_ULONG, area.bytes.len() as i64).0;
             }
-            if r == OK && area.len > 0 {
+            if r == OK && !area.bytes.is_empty() {
                 r = host.call(EE_UNITS_TOWN_WRITE_BYTES, p, t, &mut area);
             }
             t += 1;
@@ -273,10 +245,9 @@ pub fn load(host: &mut dyn TownHost, areas: bool) -> (i32, Option<PendingTowns>)
                     (r, size) = read_ulong(host);
                 }
                 if r == OK && size > 0 {
-                    town.area = vec![0u8; size as usize];
-                    let mut io =
-                        EeUnitsTownIo { bytes: town.area.as_mut_ptr(), len: town.area.len(), ..Default::default() };
+                    let mut io = EeUnitsTownIo { bytes: vec![0u8; size as usize], ..Default::default() };
                     r = host.call(EE_UNITS_TOWN_READ_BYTES, 0, 0, &mut io);
+                    town.area = io.bytes;
                     if r == OK && io.prim.i as u64 != size {
                         r = EE_UNITS_TOWN_BEYOND_END;
                     }
@@ -316,8 +287,7 @@ pub fn make(host: &mut dyn TownHost, pending: Option<&PendingTowns>, player: u32
         return false;
     };
     for saved in pending.players.get(&player).map_or(&[][..], Vec::as_slice) {
-        let mut area = saved.area.clone();
-        let mut io = EeUnitsTownIo { bytes: area.as_mut_ptr(), len: area.len(), ..town_io(saved) };
+        let mut io = EeUnitsTownIo { bytes: saved.area.clone(), ..town_io(saved) };
         if host.call(EE_UNITS_TOWN_MAKE, player, 0, &mut io) == 0 {
             debug(
                 host,
@@ -409,14 +379,14 @@ pub fn load_file(file: usize, areas: bool) -> (i32, bool) {
     let (r, towns) = load(&mut crate::units::town_split::game::host(file, 0), areas);
     let pending = towns.is_some();
     if pending {
-        *self::pending() = towns;
+        crate::world::game_hooks::with_world_mut(|w| w.pending_towns = towns);
     }
     (r, pending)
 }
 
 /// The loaded game's own towns from here on (the pending towns dropped).
 pub fn ee_units_towns_clear() {
-    *pending() = None;
+    crate::world::game_hooks::with_world_mut(|w| w.pending_towns = None);
 }
 
 /// `EEMakeSavedTowns` (`apply` false: the player's towns made from the save, else false) or `EEApplySavedTowns`
@@ -424,7 +394,7 @@ pub fn ee_units_towns_clear() {
 #[cfg(not(test))]
 pub fn repair(p: u64, player: u32, apply: bool) -> bool {
     // the pending towns are a copy while the host runs (it never comes back here)
-    let towns = pending().clone();
+    let towns = crate::world::game_hooks::with_world(|w| w.pending_towns.clone());
     let mut host = crate::units::town_split::game::host(0, p);
     if apply {
         self::apply(&mut host, towns.as_ref(), player);

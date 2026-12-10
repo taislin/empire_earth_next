@@ -189,7 +189,7 @@ unsafe fn scenario(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -
     let none = core::ptr::null_mut();
     // SAFETY: (every read and write) the live element or manager the statement names, as the C++ statements did
     unsafe {
-        let with_effect_text = |k: u32, f: &mut dyn FnMut(&mut ee_sim::units::player_objects::UWideStringHandle)| {
+        let with_effect_text = |k: u32, f: &mut dyn FnMut(&mut ee_sim::wide_text::WideText)| {
             store::with_effect_mut(eid(), |r| {
                 let s = match k {
                     0 => &mut r.mNewName,
@@ -202,7 +202,7 @@ unsafe fn scenario(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -
                 f(s);
             });
         };
-        let with_condition_text = |k: u32, f: &mut dyn FnMut(&mut ee_sim::units::player_objects::UWideStringHandle)| {
+        let with_condition_text = |k: u32, f: &mut dyn FnMut(&mut ee_sim::wide_text::WideText)| {
             store::with_condition_mut(eid(), |r| {
                 let s = match k {
                     0 => &mut r.mChatText,
@@ -231,8 +231,6 @@ unsafe fn scenario(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -
             }
             EE_SCREENS_SEETX_EFFECT_ENTRY => found(p, scenario_entry(EE_SCENARIO_LIST_EFFECTS, index(i[0]))),
             EE_SCREENS_SEETX_CONDITION_ENTRY => found(p, scenario_entry(EE_SCENARIO_LIST_CONDITIONS, index(i[0]))),
-            EE_SCREENS_SEETX_EFFECT_FIELDS => found(p, p[0]),
-            EE_SCREENS_SEETX_CONDITION_FIELDS => found(p, p[0]),
             EE_SCREENS_SEETX_EFFECT_TEXT..=EFFECT_TEXT_END => {
                 let mut b = Vec::new();
                 with_effect_text(op - EE_SCREENS_SEETX_EFFECT_TEXT, &mut |s| b.extend_from_slice(&s.bytes_vec()));
@@ -240,7 +238,7 @@ unsafe fn scenario(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -
             }
             EE_SCREENS_SEETX_SET_EFFECT_TEXT..=SET_EFFECT_TEXT_END => {
                 let t = text_in();
-                with_effect_text(op - EE_SCREENS_SEETX_SET_EFFECT_TEXT, &mut |s| wide_set(&mut s.as_obj(), &t));
+                with_effect_text(op - EE_SCREENS_SEETX_SET_EFFECT_TEXT, &mut |s| s.assign_bytes(&t));
                 0
             }
             EE_SCREENS_SEETX_CONDITION_TEXT..=CONDITION_TEXT_END => {
@@ -250,7 +248,7 @@ unsafe fn scenario(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -
             }
             EE_SCREENS_SEETX_SET_CONDITION_TEXT..=SET_CONDITION_TEXT_END => {
                 let t = text_in();
-                with_condition_text(op - EE_SCREENS_SEETX_SET_CONDITION_TEXT, &mut |s| wide_set(&mut s.as_obj(), &t));
+                with_condition_text(op - EE_SCREENS_SEETX_SET_CONDITION_TEXT, &mut |s| s.assign_bytes(&t));
                 0
             }
             EE_SCREENS_SEETX_SET_OBJECTS => {
@@ -296,9 +294,7 @@ unsafe fn scenario(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -
                 0
             }
             EE_SCREENS_SEOBX_SET_NAME => {
-                let mut name = EeUWideStringObj::from_bytes(&text_in());
-                ee_scenario_en_object_set_name(e, &name);
-                name.free();
+                ee_scenario_en_object_set_name(e, &text_in());
                 0
             }
             EE_SCREENS_SEOBX_SET_UNITS => {
@@ -316,12 +312,12 @@ unsafe fn scenario(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -
             // ee_screenscpp_setrx: the trigger and its entries
             EE_SCREENS_SETRX_SET_NAME => {
                 let t = text_in();
-                store::with_trigger_mut(eid(), |tr| wide_set(&mut tr.mName.as_obj(), &t));
+                store::with_trigger_mut(eid(), |tr| tr.mName.assign_bytes(&t));
                 0
             }
             EE_SCREENS_SETRX_SET_TEXT => {
                 let t = text_in();
-                store::with_trigger_mut(eid(), |tr| wide_set(&mut tr.mText.as_obj(), &t));
+                store::with_trigger_mut(eid(), |tr| tr.mText.assign_bytes(&t));
                 0
             }
             EE_SCREENS_SETRX_NAME => {
@@ -421,12 +417,12 @@ unsafe fn scenario(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -
             EE_SCREENS_SEARX_SELECT_MODE => store::with_area(eid(), |a| a.mFields.mSelectMode as i32).unwrap_or(0),
             EE_SCREENS_SEARX_SET_NAME => {
                 let t = text_in();
-                store::with_area_mut(eid(), |a| wide_set(&mut a.mName.as_obj(), &t));
+                store::with_area_mut(eid(), |a| a.mName.assign_bytes(&t));
                 0
             }
             EE_SCREENS_SEARX_SET_TEXT => {
                 let t = text_in();
-                store::with_area_mut(eid(), |a| wide_set(&mut a.mText.as_obj(), &t));
+                store::with_area_mut(eid(), |a| a.mText.assign_bytes(&t));
                 0
             }
             EE_SCREENS_SEARX_SET_RECT => {
@@ -502,10 +498,6 @@ fn statement(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 
                 Some(t) => out(p, i, t),
                 None => -1,
             },
-            EE_SCREENS_SEOBX_RECORD => {
-                use ee_sim::scenario::entry::{element_record, EE_SCENARIO_EN_OBJECT_FIELDS};
-                found(p, element_record(EE_SCENARIO_EN_OBJECT_FIELDS, p[0] as u64) as usize)
-            }
             EE_SCREENS_TRGX_R_SLOT => {
                 let s = crate::screens::editor_direct::slot(p[0], i[0] != 0, i[1] as u32, i[2] as u32);
                 found(p, if s.is_null() { 0 } else { *s })

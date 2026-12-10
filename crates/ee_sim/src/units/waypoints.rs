@@ -224,22 +224,40 @@ mod game {
         std::ptr::with_exposed_provenance_mut(h as usize)
     }
 
-    /// the path bodies' C++ calls (`EE_UNITS_WP_*`: statements of the unit host, EEComplexUnit.cpp)
+    /// the path bodies' calls (`EE_UNITS_WP_*`)
     fn ee_units_wp_host(op: i32, unit: u64, arg: u64, point: Option<&mut [f32; 3]>) -> i64 {
-        let mut f = [0.0f32; 4];
-        if let Some(p) = point.as_deref() {
-            f[..3].copy_from_slice(p);
+        match op {
+            EE_UNITS_WP_REGION_SIZE => {
+                let mut io = crate::astar::cm_io::EeAStarCmIo::default();
+                crate::astar::cm_io::call_host(crate::astar::cm_io::EE_ASTAR_CM_REGION_SIZE, &mut io)
+            }
+            EE_UNITS_WP_SET_GOAL => {
+                crate::units::goals::ee_units_unit_set_goal(unit, arg, true, 0);
+                0
+            }
+            EE_UNITS_WP_INSERT_GOAL => {
+                crate::units::goals::add_goal(unit, 0, 1, arg);
+                0
+            }
+            EE_UNITS_WP_GOAL_POINT => {
+                let pt = crate::units::goal_calls::ee_units_goal_location_point_any(arg as usize as *const _);
+                if let Some(p) = point {
+                    *p = [pt.x, pt.y, pt.z];
+                }
+                0
+            }
+            _ => {
+                let mut f = [0.0f32; 4];
+                if let Some(p) = point.as_deref() {
+                    f[..3].copy_from_slice(p);
+                }
+                let r = (crate::host::game().ee_units_cu_host)(op, unit, arg, 0, 0, Some(&mut f));
+                if let Some(p) = point {
+                    p.copy_from_slice(&f[..3]);
+                }
+                r
+            }
         }
-        // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
-        let r = if let Some(v) = unsafe { crate::units::host_fwd::cu(op, unit, arg, 0, 0, &mut f) } {
-            v
-        } else {
-            (crate::host::game().ee_units_cu_host)(op, unit, arg, 0, 0, Some(&mut f))
-        };
-        if let Some(p) = point {
-            p.copy_from_slice(&f[..3]);
-        }
-        r
     }
 
     fn read<R>(f: impl FnOnce(&WorldRead) -> R) -> R {
@@ -323,9 +341,6 @@ mod game {
     }
 
     /// `ShouldMoveToNextAutoWaypoint()`.
-    ///
-    /// # Safety
-    /// `unit` a live complex unit.
     pub fn next_auto(unit: u64) -> bool {
         let (goal, location) = read(|t| {
             let Some(u) = unit_view(t, unit) else { return (0, false) };
@@ -368,9 +383,6 @@ mod game {
 
     /// The trigger host's waypoint step (`EE_UNITS_COND_WAYPOINT_STEP`, `c`): no more waypoints (0), the next one
     /// retrieved (1), arrived (2), one left with the path done (3).
-    ///
-    /// # Safety
-    /// `unit` a live complex unit.
     pub fn waypoint_step(unit: u64, c: i64) -> i64 {
         let len = || with_list(unit, |l| l.len()).unwrap_or(0);
         let flag = match c {
@@ -584,16 +596,6 @@ mod game {
         with_unit_mut(unit, |u| u.waypoints.as_deref_mut().map(f)).flatten()
     }
 
-    /// The unit's list (`unit` a live `EEComplexUnit*`).
-    ///
-    /// # Safety
-    /// `unit` is a live complex unit; the list is not used across a call that could delete the unit.
-    pub unsafe fn list<'a>(unit: u64) -> &'a mut EeUnitsWaypoints {
-        let ptr = with_unit_mut(unit, |u| u.waypoints_mut_ptr()).expect("live complex unit waypoints");
-        // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-        unsafe { crate::world::unit_arrays::mut_at(ptr as usize) }
-    }
-
     fn reset_collision_count(u: &UnitView<'_>) {
         with_unit_mut(u.handle(), |unit| {
             unit.complex.mCollisionResolutionCount = 0.0;
@@ -621,9 +623,6 @@ mod game {
     }
 
     /// `AddWaypoint(at, snap)`: off-map points are refused unless snapped (the snap's closest tile is not read).
-    ///
-    /// # Safety
-    /// `unit` is a live complex unit.
     pub fn add(unit: u64, at: [f32; 3], snap: bool) {
         add_safe(unit, at, snap);
     }
@@ -639,9 +638,6 @@ mod game {
     }
 
     /// `NextWaypoint()`: the first dropped (7: none); the collision count reset either way.
-    ///
-    /// # Safety
-    /// `unit` is a live complex unit.
     pub fn next(unit: u64) -> i32 {
         next_safe(unit)
     }
@@ -656,9 +652,6 @@ mod game {
     }
 
     /// `DropPath()`
-    ///
-    /// # Safety
-    /// `unit` is a live complex unit.
     pub fn drop_path(unit: u64) {
         drop_path_safe(unit);
     }
@@ -690,9 +683,6 @@ mod game {
     }
 
     /// The path manager's `EE_PATH_UNIT_SNAP`: the snap, then the goal's `PathTaken(unit)` when `taken`.
-    ///
-    /// # Safety
-    /// `unit` is a live complex unit.
     pub fn snap_and_take(unit: u64, taken: bool) {
         snap_last(unit);
         if taken {
@@ -756,18 +746,12 @@ mod game {
 // ---- the complex unit's path members by unit address (EEComplexUnit's inline members)
 
 /// `NextWaypoint()` of the complex unit `unit`: 0, or 7 without one.
-///
-/// # Safety
-/// `unit` is a live complex unit.
 #[cfg(not(test))]
 pub fn ee_units_waypoints_next(unit: u64) -> i32 {
     next_safe(unit)
 }
 
 /// `DropPath()` of the complex unit `unit`.
-///
-/// # Safety
-/// `unit` is a live complex unit.
 #[cfg(not(test))]
 pub fn ee_units_waypoints_drop(unit: u64) {
     drop_path_safe(unit)
@@ -780,9 +764,6 @@ pub fn ee_units_waypoints_group_path_goals(unit: u64, path: &[[f32; 3]]) {
 }
 
 /// `FindWaypointAtTile(x, y)` of complex unit `unit`: the waypoint, if one is on the tile.
-///
-/// # Safety
-/// `unit` is a live complex unit.
 #[cfg(not(test))]
 pub fn waypoint_at_tile(unit: u64, x: i32, y: i32) -> Option<EeUnitsWaypoint> {
     let i = at_tile(unit, x as i64, y as i64)?;

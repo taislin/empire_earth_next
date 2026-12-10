@@ -9,8 +9,6 @@
 //!
 //! Determinism: a `Vec` in the deque's order; nothing here draws, sorts or hashes.
 
-use std::sync::Mutex;
-
 /// The ids in the deque's order.
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub struct UpdateOrder {
@@ -73,14 +71,9 @@ impl UpdateOrder {
     }
 }
 
-/// The process's list. Written under the world's write lock (the physics tick, the loads, the editor); the mutex
-/// keeps a read from another thread whole.
-pub static ORDER: Mutex<UpdateOrder> = Mutex::new(UpdateOrder::new());
-
-/// Runs `f` over the process's list (a poisoned lock is taken over: the list holds plain ids only).
+/// Runs `f` over the world's stepped-unit order list.
 pub fn with_order<R>(f: impl FnOnce(&mut UpdateOrder) -> R) -> R {
-    let mut guard = ORDER.lock().unwrap_or_else(|e| e.into_inner());
-    f(&mut guard)
+    crate::world::game_hooks::with_world_mut(|w| f(&mut w.update_order))
 }
 
 #[cfg(test)]

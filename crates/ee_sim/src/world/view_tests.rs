@@ -13,7 +13,6 @@ use super::view::{
 };
 use crate::records::{EeRtsWorldFields, EeWorldFields};
 
-pub(crate) type FakeClass = UnitClass;
 pub(crate) type FakeStats = UnitClassUpgrade;
 
 #[repr(C)]
@@ -73,14 +72,16 @@ pub(crate) struct Fixture {
     pub(crate) cargo_id: crate::ids::UnitId,
     pub(crate) tree_addr: usize,
     pub(crate) soldier_addr: usize,
-    pub(crate) class: Box<FakeClass>,
+    /// The soldier's class (in the World's class table) and its plain members' address.
+    pub(crate) class_addr: usize,
+    pub(crate) class_fields_addr: usize,
     pub(crate) stats: Box<FakeStats>,
     pub(crate) goal: u64,
     pub(crate) action: Box<u32>,
     pub(crate) map_addr: usize,
     pub(crate) player_addr: usize,
     pub(crate) tile_array: Box<[usize; 4]>,
-    _class_guard: crate::world::unit_class::TestClassHandles,
+    _class_guard: crate::world::unit_class::TestClassTable,
 }
 
 impl Drop for Fixture {
@@ -113,8 +114,9 @@ pub(crate) fn fixture() -> Fixture {
     class.fields.mUnloadRange = 2.0;
     class.fields.mTechnology = 12;
     class.fields.mIsWall = true;
-    let class_addr = addr(&*class);
-    let class_guard = crate::world::unit_class::with_test_class_handles(&[class_addr]);
+    let class_fields_addr = addr(&class.fields);
+    let (class_guard, class_handles) = crate::world::unit_class::install_test_classes(vec![Some(class)]);
+    let class_addr = class_handles[0] as usize;
 
     let mut map = Box::new(crate::world::Map::new(1.0));
     // the map: 2 x 2, tile (1, 0) missing
@@ -168,7 +170,8 @@ pub(crate) fn fixture() -> Fixture {
         cargo_id,
         tree_addr: tree_h as usize,
         soldier_addr: soldier_h as usize,
-        class,
+        class_addr,
+        class_fields_addr,
         stats: UnitClassUpgrade::new(None),
         goal,
         action: Box::new(5000),
@@ -318,7 +321,7 @@ fn a_unit_view_reads_its_records_and_pointer_members() {
     assert!({ UnitView::of(&t, 0) }.is_none());
     // the class and stats views of their own handles
     // SAFETY: the fixture's
-    assert_eq!({ ClassView::of(&t, addr(&*f.class) as u64) }.map(|c| c.family()), Some(9));
+    assert_eq!({ ClassView::of(&t, f.class_addr as u64) }.map(|c| c.family()), Some(9));
 }
 
 #[test]
@@ -520,23 +523,22 @@ fn the_world_by_address_the_class_table_and_the_lane_s_members() {
     let mut p = Box::<FakePlayer>::default();
     p.head.objects.mComputerPlayer = crate::units::player_objects::ComputerPlayerHandle::from_raw(0x1234);
     w.rts.mPlayers[1] = addr(&*p) as *mut _;
-    let classes = [UnitClass::new(), UnitClass::new()];
-    let table: Vec<usize> = vec![addr(&*classes[0]), 0, addr(&*classes[1])];
     let _guard = with_test_world_offsets(fake_world_offsets(addr(&*w) as u64));
-    let _classes_guard = crate::world::unit_class::with_test_class_handles(&table);
+    let (classes_guard, classes) =
+        crate::world::unit_class::install_test_classes(vec![Some(UnitClass::new()), None, Some(UnitClass::new())]);
     let t = read_token();
     let world = WorldView::global(&t).unwrap();
     assert_eq!(world.num_players(), 3);
     assert!(world.teams_locked());
     assert!(world.player(1).unwrap().has_computer_player());
     assert_eq!(ClassView::count(&t), 3);
-    assert_eq!(ClassView::by_index(&t, 0).unwrap().handle(), addr(&*classes[0]) as u64);
+    assert_eq!(ClassView::by_index(&t, 0).unwrap().handle(), classes[0]);
     assert!(ClassView::by_index(&t, 1).is_none());
-    assert_eq!(ClassView::by_index(&t, 2).unwrap().handle(), addr(&*classes[1]) as u64);
+    assert_eq!(ClassView::by_index(&t, 2).unwrap().handle(), classes[2]);
     assert!(ClassView::by_index(&t, 3).is_none());
     // no registered table: an empty one
-    drop(_classes_guard);
-    let _empty_guard = crate::world::unit_class::with_test_class_handles(&[]);
+    drop(classes_guard);
+    let (_empty_guard, _) = crate::world::unit_class::install_test_classes(Vec::new());
     assert_eq!(ClassView::count(&t), 0);
 }
 
@@ -547,8 +549,8 @@ fn group_and_stats_links() {
     let empty = crate::units::group_obj::detached(&[]);
     let mut p = Box::<FakePlayer>::default();
     p.head.objects.mSelectedGroup = crate::units::player_objects::SelectedGroupHandle::from_raw(g as usize);
-    let class = UnitClass::new();
-    let _classes_guard = crate::world::unit_class::with_test_class_handles(&[addr(&*class)]);
+    let (_classes_guard, classes) = crate::world::unit_class::install_test_classes(vec![Some(UnitClass::new())]);
+    let class = classes[0];
     let mut s = UnitClassUpgrade::new(Some(crate::ids::ClassId::new(0)));
     s.links.mButton = crate::world::unit_class_fields::ButtonHandle::from_raw(0x7700);
     let t = read_token();
@@ -565,8 +567,8 @@ fn group_and_stats_links() {
     assert!(group.is_empty());
     assert_eq!(group.first_unit_handle(), 0);
     let stats = { super::view::StatsView::of(&t, addr(&*s) as u64) }.unwrap();
-    assert_eq!(stats.class_handle(), addr(&*class) as u64);
-    assert_eq!(stats.class().unwrap().handle(), addr(&*class) as u64);
+    assert_eq!(stats.class_handle(), class);
+    assert_eq!(stats.class().unwrap().handle(), class);
     assert_eq!(stats.button_handle(), 0x7700);
     p.head.objects.mSelectedGroup = crate::units::player_objects::SelectedGroupHandle::NONE;
     assert!(player.selected_group().is_none());

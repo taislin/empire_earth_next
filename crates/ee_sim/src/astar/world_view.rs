@@ -87,7 +87,7 @@ pub fn cm_ptr() -> *mut EeAStarCmRecord {
 pub fn cm() -> Option<&'static EeAStarCmRecord> {
     let p = CM_RECORD.load(Ordering::Acquire);
     // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
-    (!p.is_null()).then(|| unsafe { crate::world::view::Record::<EeAStarCmRecord>::at_offset(p as usize, 0) }.get())
+    (!p.is_null()).then(|| unsafe { &*p })
 }
 
 /// The registered record, once the game has made it (its queries' callers run after).

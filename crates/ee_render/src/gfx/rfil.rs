@@ -131,7 +131,7 @@ impl Default for EeGfxListGhost {
 #[derive(Clone, Debug, Default)]
 pub struct EeGfxListLine {
     pub points: Vec<[f32; 4]>,
-    pub texture: usize,
+    pub texture: crate::gfx::raster::EeGfxTexture,
     pub width: f32,
 }
 
@@ -469,7 +469,8 @@ impl Ctx<'_> {
         for p in &line.points {
             d.floats(p);
         }
-        d.pointer(line.texture, 0);
+        // (the texture's place among the frame's textures, as its pointer's was)
+        d.pointer(line.texture.material().map_or(0, |m| m.texture.to_raw() as usize), 0);
         d.f32(line.width);
         d.hash
     }

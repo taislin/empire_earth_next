@@ -168,11 +168,68 @@ const ACTION_RESOURCES_ROTTING: i64 = 6001;
 const ACTION_UNIT_ROTTING: i64 = 6002;
 const ACTION_ADVANCE: i64 = 10003;
 
+/// Typed host operations that pass Rust structs/matrices by reference instead of raw stack pointers.
+pub enum UcTypedOp<'a> {
+    ClassFill { class: u64, record: u64, input: &'a crate::units::unit_class_fields::EeUnitsUnitClassFillIn },
+    LocationMatrix { op: i32, class: u64, unit: u64, target: u64, out: &'a mut [[f32; 4]; 4] },
+    AlignYaw { class: u64, unit: u64, target: u64, placement: &'a [[f32; 4]; 4], adjusted: &'a mut [[f32; 4]; 4] },
+    BaseCreateAt { class: u64, unit: u64, m: [[f32; 4]; 4], player_flag: i64, creator: u64 },
+    CreateUnitAt { op: i32, class: u64, unit: u64, target_class: u64, m: [[f32; 4]; 4], player: i64 },
+    TurnGatePart { class: u64, unit: u64, m: &'a mut [[f32; 4]; 4], direction: i64, index: i64 },
+    UnloadById { class: u64, unit: u64, m: &'a [[f32; 4]; 4], cargo_id: i64 },
+}
+
 /// The C++ statements of the bodies.
 pub trait UcHost {
     /// one statement (`EE_UNITS_UC_*`) of class `class`'s body on unit `unit`
     #[allow(clippy::too_many_arguments)]
     fn uc(&mut self, op: i32, class: u64, unit: u64, a: u64, b: i64, c: i64, f: &mut [f32; 4]) -> i64;
+
+    /// Typed statement carrying a Rust struct or matrix directly (default forwards to `uc` for test mocks).
+    fn uc_typed(&mut self, op: UcTypedOp<'_>) -> i64 {
+        match op {
+            UcTypedOp::ClassFill { class, record, .. } => {
+                self.uc(crate::units::uc_class::EE_UNITS_UC_CLASS_FILL, class, record, 0, 0, 0, &mut [0.0; 4])
+            }
+            UcTypedOp::LocationMatrix { op, class, unit, target, .. } => {
+                let a = if op == crate::units::uca_air::EE_UNITS_UCA_LOCATION_MATRIX { 0 } else { target };
+                self.uc(op, class, unit, a, 0, 0, &mut [0.0; 4])
+            }
+            UcTypedOp::AlignYaw { class, unit, target, .. } => {
+                self.uc(crate::units::uc_produce::EE_UNITS_UC_ALIGN_YAW, class, unit, target, 0, 0, &mut [0.0; 4])
+            }
+            UcTypedOp::BaseCreateAt { class, unit, player_flag, creator, .. } => self.uc(
+                crate::units::ucg_sea::EE_UNITS_UCG_BASE_CREATE_AT,
+                class,
+                unit,
+                0,
+                player_flag,
+                creator as i64,
+                &mut [0.0; 4],
+            ),
+            UcTypedOp::CreateUnitAt { op, class, unit, target_class, player, .. } => {
+                self.uc(op, class, unit, target_class, 0, player, &mut [0.0; 4])
+            }
+            UcTypedOp::TurnGatePart { class, unit, direction, index, .. } => self.uc(
+                crate::units::ucb_gate::EE_UNITS_UCB_TURN_GATE_PART,
+                class,
+                unit,
+                0,
+                direction,
+                index,
+                &mut [0.0; 4],
+            ),
+            UcTypedOp::UnloadById { class, unit, m, cargo_id } => self.uc(
+                crate::units::ucb_release::EE_UNITS_UCB_UNLOAD_BY_ID,
+                class,
+                unit,
+                std::ptr::from_ref(m) as usize as u64,
+                cargo_id,
+                0,
+                &mut [0.0; 4],
+            ),
+        }
+    }
 }
 
 /// One body's statements on its class and unit.
@@ -415,6 +472,9 @@ pub(crate) mod game {
                 return v;
             }
             uc_host(op, [class, unit, a], [b, c], f)
+        }
+        fn uc_typed(&mut self, op: UcTypedOp<'_>) -> i64 {
+            crate::units::uc_scratch_view::run_typed(op)
         }
     }
 

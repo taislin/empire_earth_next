@@ -8,7 +8,26 @@
 //!   kind itself (a save over a file, the editor's unsaved changes, a protected saved game's password, a network
 //!   wait); the command only opens them without their causes.
 //!
-//! The verdict is `dialog-shown` (poll.rs).
+//! - `chatobserver <form> 0 <on>`: the chat's observer question (`EE_SCREENS_GAME_CH_OBSERVER`) answered yes (`on`
+//!   1) or as the game answers it (0), so the in-game chat input opens as an observer's (its recipients hidden, the
+//!   toolkit's own `EEUIECEOpenChat` path); a LAN game seats no observer.
+//!
+//! The verdicts are `dialog-shown` and `chat-observer` (poll.rs).
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// `chatobserver`: the chat input opens as an observer's.
+static CHAT_OBSERVER: AtomicBool = AtomicBool::new(false);
+
+/// `chatobserver`: the chat's observer question answered yes (`true`) or as the game answers it.
+pub fn force_chat_observer(on: bool) {
+    CHAT_OBSERVER.store(on, Ordering::SeqCst);
+}
+
+/// Whether the chat's observer question is forced to yes (always `false` outside the test profile).
+pub fn chat_observer_forced() -> bool {
+    cfg!(feature = "test_profile") && CHAT_OBSERVER.load(Ordering::SeqCst)
+}
 
 /// The forced box's message (the same in both runs).
 pub const DIALOG_TEXT: &[u8] = b"Fixture dialog: the same message in both runs.";
@@ -97,6 +116,14 @@ mod tests {
             dialog(forced);
         }
         assert!(ForcedDialog::try_from(5).is_err());
+    }
+
+    #[test]
+    fn the_chat_observer_is_forced_only_in_the_test_profile() {
+        force_chat_observer(true);
+        assert_eq!(chat_observer_forced(), cfg!(feature = "test_profile"));
+        force_chat_observer(false);
+        assert!(!chat_observer_forced());
     }
 
     #[test]

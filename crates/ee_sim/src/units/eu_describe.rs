@@ -67,24 +67,17 @@ pub fn describe_long_text(f: &DescribeFields) -> String {
 }
 
 #[cfg(not(test))]
-pub(crate) mod game {
+pub mod game {
     use super::*;
     use crate::units::eu_more::{game::Game, EumHost};
     use crate::units::rec;
-    use std::os::raw::c_void;
-
-    /// `text += s` on the `UWideString` at `text` (a C++ handle: its state pointer).
-    ///
-    /// # Safety
-    /// `text` is a live `UWideString`.
-    pub(crate) unsafe fn append(text: u64, s: &str) {
-        // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-        unsafe { crate::world::unit_arrays::mut_at::<ee_base::ustring::EeUWideStringObj>(text as usize) }.append_str(s);
-    }
+    use ee_base::ustring::EeUWideStringObj;
 
     /// `EEUnit::Describe(text)` (`long` false) or `DescribeLong(text)` on `unit`.
-    pub fn ee_units_eu_describe(unit: *mut c_void, text: *mut c_void, long: bool) {
-        let (unit, t) = (unit as usize as u64, text as usize as u64);
+    pub fn ee_units_eu_describe(unit: crate::ids::UnitId, text: &mut EeUWideStringObj, long: bool) {
+        let Some(unit) = crate::world::game_hooks::with_world(|w| w.units().handle_of(unit)) else {
+            return;
+        };
         let Some((id, tile, resource_type, resource_amount, hit_points, complex, unit_type, max_hit_points)) =
             rec::with_read(|tok| {
                 let uv = rec::unit_view(tok, unit)?;
@@ -122,8 +115,7 @@ pub(crate) mod game {
             has_resource,
             class_name,
         };
-        // SAFETY: the statement on the objects its body passed (unverified: census-laundering.md)
-        unsafe { append(t, &if long { describe_long_text(&f) } else { describe_text(&f) }) };
+        text.append_str(&if long { describe_long_text(&f) } else { describe_text(&f) });
     }
 }
 

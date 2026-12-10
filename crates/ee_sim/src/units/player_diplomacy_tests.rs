@@ -47,8 +47,19 @@ impl Records {
         r
     }
     fn run(&mut self, w: &mut World, body: impl FnOnce(&mut Player<World>)) {
-        let mut p = Player { h: w, saved: &mut *self.saved, fields: &mut *self.fields, stats: &self.stats };
-        body(&mut p)
+        let saved = std::rc::Rc::new(std::cell::RefCell::new(std::mem::take(&mut *self.saved)));
+        let fields = std::rc::Rc::new(std::cell::RefCell::new(std::mem::take(&mut *self.fields)));
+        let mut p = Player {
+            h: w,
+            backing: crate::units::player::PlayerBacking::Test {
+                saved: std::rc::Rc::clone(&saved),
+                fields: std::rc::Rc::clone(&fields),
+                stats: Some(&self.stats),
+            },
+        };
+        body(&mut p);
+        *self.saved = saved.take();
+        *self.fields = fields.take();
     }
 }
 

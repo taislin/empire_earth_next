@@ -25,6 +25,12 @@ struct World {
 }
 
 impl PlayerHost for World {
+    fn unit_info(&mut self, unit: u64) -> EeUnitsPlayerUnit {
+        self.units[unit as usize - 1]
+    }
+    fn town_repatrol(&mut self, town: i64, old: &[i64]) {
+        self.log.push(format!("repatrol {town} {old:?}"));
+    }
     fn call(&mut self, op: i32, io: &mut EeUnitsPlayerIo) -> i64 {
         let a = io.i;
         let list = |w: &World, k: i64| if k == 0 { w.towns.clone() } else { w.herds.clone() };
@@ -47,11 +53,6 @@ impl PlayerHost for World {
                 io.i[1] = a[0] * 10 + 1;
                 0
             }
-            EE_UNITS_PLAYER_UNIT_INFO => {
-                // SAFETY: the caller's record
-                unsafe { *(a[1] as *mut EeUnitsPlayerUnit) = self.units[a[0] as usize - 1] };
-                0
-            }
             EE_UNITS_PLAYER_NEXT_UNIT => {
                 let next = a[0] + 1;
                 if next as usize <= self.units.len() {
@@ -64,12 +65,6 @@ impl PlayerHost for World {
                 self.log.push(format!("merge {} {}", a[0], a[1]));
                 self.towns.retain(|&t| t != a[1]);
                 self.groups.iter().find(|g| g.0 == a[1]).map_or(0, |g| g.1)
-            }
-            EE_UNITS_PLAYER_TOWN_REPATROL => {
-                // SAFETY: the caller's list
-                let groups = unsafe { std::slice::from_raw_parts(a[1] as *const i64, a[2] as usize) };
-                self.log.push(format!("repatrol {} {groups:?}", a[0]));
-                0
             }
             EE_UNITS_PLAYER_AREA_DROP => {
                 self.log.push(format!("drop {} {}", a[0], a[1]));
@@ -89,10 +84,11 @@ impl PlayerHost for World {
 }
 
 fn run<R>(w: &mut World, body: impl FnOnce(&mut Player<World>) -> R) -> R {
-    let mut saved = EeUnitsPlayerSaved::default();
-    let mut fields = EeUnitsPlayerFields::default();
+    let saved = std::rc::Rc::new(std::cell::RefCell::new(EeUnitsPlayerSaved::default()));
+    let fields = std::rc::Rc::new(std::cell::RefCell::new(EeUnitsPlayerFields::default()));
     let stats = EeUnitsPlayerStats::default();
-    let mut p = Player { h: w, saved: &mut saved, fields: &mut fields, stats: &stats };
+    let mut p =
+        Player { h: w, backing: crate::units::player::PlayerBacking::Test { saved, fields, stats: Some(&stats) } };
     body(&mut p)
 }
 

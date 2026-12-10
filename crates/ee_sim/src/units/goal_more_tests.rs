@@ -67,10 +67,9 @@ fn surrounding_tiles_go_onto_the_sink() {
         .answer(EE_UNITS_GOAL_HOST_X_TILE_Y, 0, 6)
         .answer(EE_UNITS_GOAL_HOST_X_TILE_X, 1, -1)
         .answer(EE_UNITS_GOAL_HOST_X_TILE_Y, 1, 7);
-    let mut tiles: Vec<(i32, i32)> = Vec::new();
-    let mut io = EeUnitsGoalIo { sink: (&mut tiles as *mut Vec<(i32, i32)>).cast(), ..Default::default() };
+    let mut io = EeUnitsGoalIo::default();
     split_more(&mut h, EE_UNITS_GOAL_HOST_SURROUNDING_TILES, 3, 0, &mut io);
-    assert_eq!(tiles, vec![(5, 6), (-1, 7)]);
+    assert_eq!(io.tiles, vec![(5, 6), (-1, 7)]);
     assert_eq!(h.log[1].0, EE_UNITS_GOAL_HOST_X_SURROUNDING_FILL);
     assert_eq!(h.log[1].1, 3);
 }
@@ -79,7 +78,7 @@ fn surrounding_tiles_go_onto_the_sink() {
 fn resource_searches_take_the_handed_units() {
     let passed = [21u64, 22];
     let mut h = Mock::default().answer(EE_UNITS_GOAL_HOST_X_NEXT_RESOURCE, 4, 99);
-    let mut io = EeUnitsGoalIo { list: passed.as_ptr(), list_len: 2, ..Default::default() };
+    let mut io = EeUnitsGoalIo { list: passed.to_vec(), ..Default::default() };
     io.i[0] = 4;
     assert_eq!(split_more(&mut h, EE_UNITS_GOAL_HOST_NEXT_RESOURCE, 1, 2, &mut io), Some(99));
     assert_eq!(
@@ -119,6 +118,6 @@ fn the_mining_beam_starts_at_the_resource() {
 fn the_rendezvous_units() {
     let units = [31u64];
     let mut h = Mock::default();
-    complexes_in(&mut h, &EeUnitsGoalIo { list: units.as_ptr(), list_len: 1, ..Default::default() });
+    complexes_in(&mut h, &EeUnitsGoalIo { list: units.to_vec(), ..Default::default() });
     assert_eq!(h.ops(), vec![EE_UNITS_GOAL_HOST_X_COMPLEXES_CLEAR, EE_UNITS_GOAL_HOST_X_COMPLEXES_PUSH]);
 }

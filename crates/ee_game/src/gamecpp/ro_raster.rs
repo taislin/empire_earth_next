@@ -1,6 +1,5 @@
 //! The rasterizer table the Rust draws call and the units' opacity host in Rust (game core lane, round 11; were
-//! EERenderObject.cpp's `gEERustRaster` and its lambdas, EERasterCreateModel, EERasterCreateSubModel,
-//! EERasterStoreMesh, EEEffect.cpp's batch draw, EEROUnits.cpp's bar draw, and `EEGetUnitOpacity` with its
+//! EERenderObject.cpp's `gEERustRaster` and its lambdas, EEEffect.cpp's batch draw, EEROUnits.cpp's bar draw, and `EEGetUnitOpacity` with its
 //! `EEOpacityHost`). Each C++ call is a case of EERenderObject.cpp's `EECore9OpA` (the bar's EEROUnits.cpp's, the
 //! batch's EEEffectHost.cpp's); the C++ that hands the table to ee_gfx asks [`ee_gamecpp_ro_raster`]. Only a game with
 //! a window draws (the tour).
@@ -11,12 +10,11 @@ use ee_base::math::types::{Ge3DPoint, GeRectangle, GeTransformation};
 use ee_render::gfx::effects::EeGfxColor;
 use ee_render::gfx::fill::EeGfxOpacityHost;
 use ee_render::gfx::lighting::EeGfxLighting;
-use ee_render::gfx::mesh::{EeGfxMeshTriangle, EeGfxMeshVertex};
-use ee_render::gfx::raster::{EeGfxModel, EeGfxRaster, EeGfxScreenLine, EeGfxTextureLoad};
+use ee_render::gfx::raster::{EeGfxModel, EeGfxRaster, EeGfxScreenLine, EeGfxTexture};
 
 use super::render_object::{
     ee_gamecpp_ro_depth_range, ee_gamecpp_ro_draw_text, ee_gamecpp_ro_fog_factor, ee_gamecpp_ro_lighting,
-    ee_gamecpp_ro_load_texture, ee_gamecpp_ro_rear_clipping, ee_gamecpp_ro_screen_line, ee_gamecpp_ro_screen_point,
+    ee_gamecpp_ro_rear_clipping, ee_gamecpp_ro_screen_line, ee_gamecpp_ro_screen_point,
 };
 use super::ro_units::{ee_gamecpp_ru_bar_set, ee_gamecpp_ru_label, ee_gamecpp_ru_screen_lines};
 use super::P;
@@ -46,28 +44,6 @@ fn screen_point(point: *const Ge3DPoint, x: *mut f32, y: *mut f32) {
 }
 fn draw_text(x: f32, y: f32, text: *const u8, color: EeGfxColor) {
     ee_gamecpp_ro_draw_text(x, y, text, color.red, color.green, color.blue)
-}
-fn create_model(polygons: u32, vertices: u32, sub_models: u32, name: *const u8, flags: u32) -> EeGfxModel {
-    super::gfxops_direct::create_model(polygons, vertices, sub_models, name.cast(), flags, None) as EeGfxModel
-}
-fn create_sub_model(polygons: u32, vertices: u32, parent: EeGfxModel) -> EeGfxModel {
-    super::gfxops_direct::create_model(polygons, vertices, 0, core::ptr::null(), 0, Some(parent as P)) as EeGfxModel
-}
-fn store_mesh(
-    model: EeGfxModel,
-    vertices: *const EeGfxMeshVertex,
-    vertex_count: usize,
-    triangles: *const EeGfxMeshTriangle,
-    triangle_count: usize,
-) {
-    super::gfxops_direct::store_mesh(
-        model as P,
-        super::slice_from_raw(vertices, vertex_count),
-        super::slice_from_raw(triangles, triangle_count),
-    );
-}
-fn load_texture(name: *const u8, load: *const EeGfxTextureLoad) -> EeGfxModel {
-    ee_gamecpp_ro_load_texture(name, super::records::ref_of(load))
 }
 fn draw_sky(_model: EeGfxModel, _sorted: bool) -> i32 {
     0
@@ -112,9 +88,9 @@ fn camera_pitch() -> f32 {
 fn batch_draw(
     batch: ee_render::renderer::effects::EffectBatchKind,
     vertices: &[ee_render::renderer::effects::EffectVertex],
-    texture: EeGfxModel,
+    texture: EeGfxTexture,
 ) -> i32 {
-    super::ro_models::record_batch(batch, vertices, texture as usize);
+    super::ro_models::record_batch(batch, vertices, texture);
     0
 }
 fn screen() -> u32 {
@@ -137,10 +113,7 @@ static RASTER: EeGfxRaster = EeGfxRaster {
     camera_yaw,
     screen_point,
     draw_text,
-    create_model,
-    create_sub_model,
-    store_mesh,
-    load_texture,
+    load_texture: super::ro_models::load_texture,
     screen_line: ee_gamecpp_ro_screen_line,
     rear_clipping: ee_gamecpp_ro_rear_clipping,
     draw_sky,
@@ -153,6 +126,7 @@ static RASTER: EeGfxRaster = EeGfxRaster {
     camera_pitch,
     batch_draw,
     screen,
+    ge_texture: super::ro_models::ge_texture,
     rasterizer,
 };
 
@@ -163,8 +137,8 @@ pub fn ee_gamecpp_ro_raster() -> &'static EeGfxRaster {
 
 // ---- the units' opacity (ee_gfx fill.rs EeGfxOpacityHost; was EERenderObject.cpp's EEOpacity*)
 
-fn opacity_own(_: *mut c_void, complex: u64, translucent: bool, opacity: *mut f32) -> bool {
-    crate::gamecpp::sim_calls::ck_translucent(complex as usize, opacity as usize as u64, translucent) != 0
+fn opacity_own(_: *mut c_void, complex: u64, translucent: bool, opacity: &mut f32) -> bool {
+    crate::gamecpp::sim_calls::ck_translucent(complex as usize, opacity, translucent)
 }
 fn opacity_land_building(_: *mut c_void, class: u64) -> bool {
     crate::gamecpp::gameops_direct::uc_is_land_building(class as P, &[], &[]) != 0

@@ -101,6 +101,27 @@ const ACTION_IDLE: i64 = 5000;
 /// The host's statements (`EEUpdateAct`, not noted).
 pub trait UpdSplitHost {
     fn act(&mut self, code: i32, a: i64, b: i64) -> i64;
+    fn location_matrix(&mut self) -> [f32; 16] {
+        let mut m = [0.0f32; 16];
+        self.act(EE_UNITS_UPD_X_LOCATION_MATRIX, m.as_mut_ptr() as i64, 0);
+        m
+    }
+    fn location(&mut self) -> [f32; 3] {
+        let mut p = [0.0f32; 3];
+        self.act(EE_UNITS_UPD_X_LOCATION, p.as_mut_ptr() as i64, 0);
+        p
+    }
+    fn set_contact_location(&mut self, mut point: [f32; 3]) {
+        self.act(EE_UNITS_UPD_X_SET_CONTACT_LOCATION, point.as_mut_ptr() as i64, 0);
+    }
+    fn contact_location(&mut self) -> [f32; 3] {
+        let mut current = [0.0f32; 3];
+        self.act(EE_UNITS_UPD_X_CONTACT_LOCATION, current.as_mut_ptr() as i64, 0);
+        current
+    }
+    fn store_contact_location(&mut self, mut point: [f32; 3]) {
+        self.act(EE_UNITS_UPD_X_STORE_CONTACT_LOCATION, point.as_mut_ptr() as i64, 0);
+    }
 }
 
 fn s<H: UpdSplitHost + ?Sized>(h: &mut H, code: i32) -> i64 {
@@ -108,28 +129,24 @@ fn s<H: UpdSplitHost + ?Sized>(h: &mut H, code: i32) -> i64 {
 }
 
 fn sound<H: UpdSplitHost + ?Sized>(h: &mut H, sound: i64, play: i32) {
-    let mut p = [0.0f32; 3];
-    let at = p.as_mut_ptr() as i64;
-    h.act(EE_UNITS_UPD_X_SOUND_PARAMETERS, sound, at);
-    h.act(play, sound, at);
+    h.act(EE_UNITS_UPD_X_SOUND_PARAMETERS, sound, 0);
+    h.act(play, sound, 0);
 }
 
 /// The initial contact location (the unit's x, y and z 0) and heading (its forward vector's yaw), from its location
 /// (EEUnitClass::ActionChanged's two copies, `EEUpdateContact`): through the setter, or a store when it differs.
 fn update_contact<H: UpdSplitHost + ?Sized>(h: &mut H, through_setter: bool) {
-    let mut m = [0.0f32; 16];
-    h.act(EE_UNITS_UPD_X_LOCATION_MATRIX, m.as_mut_ptr() as i64, 0);
+    let m = h.location_matrix();
     let t = crate::combat::geometry::matrix(&m);
-    let mut point = [t.x(), t.y(), 0.0];
+    let point = [t.x(), t.y(), 0.0];
     let d = t.apply_vector(GeVector { x: 0.0, y: 1.0, z: 0.0 });
     let yaw = um_arctan2(-d.x, d.y);
     if through_setter {
-        h.act(EE_UNITS_UPD_X_SET_CONTACT_LOCATION, point.as_mut_ptr() as i64, 0);
+        h.set_contact_location(point);
     } else {
-        let mut current = [0.0f32; 3];
-        h.act(EE_UNITS_UPD_X_CONTACT_LOCATION, current.as_mut_ptr() as i64, 0);
+        let current = h.contact_location();
         if current != point {
-            h.act(EE_UNITS_UPD_X_STORE_CONTACT_LOCATION, point.as_mut_ptr() as i64, 0);
+            h.store_contact_location(point);
         }
     }
     if f32::from_bits(h.act(EE_UNITS_UPD_X_CONTACT_HEADING, 0, 0) as u32) != yaw {
@@ -230,11 +247,11 @@ pub fn split<H: UpdSplitHost + ?Sized>(h: &mut H, code: i32, a: i64) -> Option<i
             }
         }
         EE_UNITS_ACT_HEIGHT_HERE | EE_UNITS_ACT_HEIGHT_AT_NEXT_WAYPOINT => {
-            let mut p = [0.0f32; 3];
-            let at = p.as_mut_ptr() as i64;
-            h.act(EE_UNITS_UPD_X_LOCATION, at, 0);
-            if code == EE_UNITS_ACT_HEIGHT_HERE || h.act(EE_UNITS_UPD_X_NEXT_WAYPOINT_POINT, at, 0) == 0 {
-                h.act(EE_UNITS_UPD_X_SET_HEIGHT_AT, at, 0);
+            let p = h.location();
+            if code == EE_UNITS_ACT_HEIGHT_HERE || h.act(EE_UNITS_UPD_X_NEXT_WAYPOINT_POINT, 0, 0) == 0 {
+                let xy = (u64::from(p[0].to_bits()) | (u64::from(p[1].to_bits()) << 32)) as i64;
+                let z = i64::from(p[2].to_bits());
+                h.act(EE_UNITS_UPD_X_SET_HEIGHT_AT, xy, z);
             }
         }
         EE_UNITS_ACT_DEATH_ROLL => {

@@ -550,12 +550,9 @@ pub(crate) fn answer(op: O, p: usize, a: &[i64; 4]) -> i64 {
             }
             O::HeaderListMedia => {
                 let src = crate::gamecpp::persist_parts::hdr_media(p) as *const [EeUWideStringObj; 7];
-                let mut copy = core::mem::MaybeUninit::<EESMMediaStrings>::zeroed().assume_init();
-                let dst = (&mut copy as *mut EESMMediaStrings).cast::<EeUWideStringObj>();
-                for i in 0..7 {
-                    let mut w = EeUWideStringObj::new();
-                    w.assign((*src).get_unchecked(i));
-                    dst.add(i).write(w);
+                let mut copy = EESMMediaStrings::new();
+                for (k, s) in (*src).iter().enumerate() {
+                    copy.string(k).assign_bytes(s.bytes());
                 }
                 let dir = wstr::WStr::from_text(cbytes(a[0]));
                 let ok = ee_sim::scenario::entry::ee_scenario_en_media_files(
@@ -565,9 +562,6 @@ pub(crate) fn answer(op: O, p: usize, a: &[i64; 4]) -> i64 {
                     core::ptr::with_exposed_provenance_mut::<c_void>(a[2] as usize),
                     a[3] != 0,
                 );
-                for i in 0..7 {
-                    (*dst.add(i)).free();
-                }
                 ok as i64
             }
             O::PersistentLoad => {

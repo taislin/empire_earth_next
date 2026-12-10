@@ -302,20 +302,21 @@ pub mod game {
 
     /// Safe handle-based `EEComplexUnit::SetTransformation(m, update_tiles)`.
     pub(crate) fn set_transformation_of(unit: u64, m: &[[f32; 4]; 4], update_tiles: bool) {
-        set_transformation(&mut Game, unit, std::ptr::from_ref(m) as usize as u64, [m[0][3], m[1][3]], update_tiles);
+        move_to(&mut Game, unit, m[0][3], m[1][3], update_tiles);
+        crate::units::host_fwd::set_unit_transform(unit, *m);
     }
 
     /// `EEComplexUnit::SetTransformation(*m, update_tiles)` from a live transformation matrix handle.
     pub(crate) fn set_transformation_handle(unit: u64, m: u64, update_tiles: bool) {
         // SAFETY: `m` is a live row-major 4x4 transformation matrix on the simulation thread.
-        let rows = unsafe { crate::world::view::Record::<[[f32; 4]; 4]>::at_offset(m as usize, 0) }.get();
-        set_transformation(&mut Game, unit, m, [rows[0][3], rows[1][3]], update_tiles);
+        let rows = *unsafe { crate::world::view::Record::<[[f32; 4]; 4]>::at_offset(m as usize, 0) }.get();
+        set_transformation_of(unit, &rows, update_tiles);
     }
 
     /// `EEComplexUnit::SetTransformation(transformation, update tiles)`: the unit moved to the transformation's x and
     /// y (its row-major matrix's translation), then its model's transformation.
     pub fn ee_units_cu_set_transformation(unit: u64, m: &[[f32; 4]; 4], update_tiles: bool) {
-        set_transformation(&mut Game, unit, std::ptr::from_ref(m) as usize as u64, [m[0][3], m[1][3]], update_tiles);
+        set_transformation_of(unit, m, update_tiles);
     }
 
     /// `EEComplexUnit::SetLocation(point, update tiles)`: the unit moved, then its model's 3D location.
@@ -325,8 +326,17 @@ pub mod game {
 
     /// `EEComplexUnit::Create(class, transformation, player, goal queue count)`: the new unit.
     pub fn cu_create_init(class: u64, transformation: u64, player: u64, goal_queues: u32) -> u64 {
-        let args = [class, transformation, player, u64::from(goal_queues)];
-        create_init(&mut Game, heap(), args.as_ptr() as usize as u64)
+        let unit = crate::units::cu_body::CuHost::cu(
+            &mut Game,
+            EE_UNITS_CU_T_POOL_NEW,
+            0,
+            0,
+            i64::from(heap()),
+            0,
+            &mut [0.0; 4],
+        ) as u64;
+        crate::units::cu_life::game::ee_units_cu_init(unit, (class, transformation, player, goal_queues));
+        unit
     }
 
     /// `EEComplexUnit::DistanceSquaredTo`: between two transformations' positions (row-major 4 x 4: x and y are

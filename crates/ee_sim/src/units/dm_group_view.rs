@@ -36,54 +36,57 @@ fn set_hit_points(unit: u64, value: i64) {
 fn dop_plain(op: i32, a: u64, b: i64) -> Option<i64> {
     use crate::units::dm_body::*;
     use crate::units::dm_dop::*;
-    use crate::units::obj_fields::EeUnitsDopFields;
+    use crate::units::obj_fields::{with_doppelganger, with_doppelganger_mut};
     use crate::units::rec;
-    // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-    let d = || unsafe { crate::world::unit_arrays::mut_at::<EeUnitsDopFields>(EeUnitsDopFields::of(a) as usize) };
-    let unit = || d().mUnit as usize as u64;
+    let unit = || with_doppelganger(a, |d| d.base.mUnit.raw() as u64).unwrap_or(0);
     Some(match op {
-        EE_UNITS_DM_DOPPELGANGER_PLAYER => d().mPlayer as usize as i64,
-        EE_UNITS_DM_DOPPELGANGER_UNIT => unit() as i64,
+        EE_UNITS_DM_DOPPELGANGER_PLAYER => with_doppelganger(a, |d| d.base.mPlayer.raw() as i64)?,
+        EE_UNITS_DM_DOPPELGANGER_UNIT => with_doppelganger(a, |d| d.base.mUnit.raw() as i64)?,
         // `GetTile()` (no class overrides it)
-        EE_UNITS_DM_DOPPELGANGER_TILE => d().mTile as usize as i64,
+        EE_UNITS_DM_DOPPELGANGER_TILE => {
+            let idx = with_doppelganger(a, |d| d.base.mTile)?;
+            idx.and_then(|i| {
+                crate::world::game_hooks::with_world(|w| {
+                    w.map()?.tile_by_array_index(i as usize).map(crate::world::map::Tile::as_handle)
+                })
+            })
+            .unwrap_or(0) as i64
+        }
         EE_UNITS_DM_COMPLEX_TILE => {
-            // SAFETY: a live record (host contract, unverified: census-laundering.md)
-            let r = unsafe {
-                crate::world::unit_arrays::ref_at::<crate::units::obj_fields::EeUnitsComplexDopFields>(
-                    crate::units::obj_fields::EeUnitsComplexDopFields::of(a) as usize,
-                )
-            };
-            (if b == 0 { r.mTileX } else { r.mTileY }) as i64
+            with_doppelganger(a, |d| (if b == 0 { d.complex.mTileX } else { d.complex.mTileY }) as i64)?
         }
         EE_UNITS_DM_DG_SET_UNIT => {
-            d().mUnit = b as usize as *mut _;
+            with_doppelganger_mut(a, |d| {
+                d.base.mUnit = crate::units::player_objects::UnitPtrHandle::from_raw(b as usize)
+            })?;
             0
         }
         EE_UNITS_DM_DG_SET_PLAYER => {
-            d().mPlayer = b as usize as *mut _;
+            with_doppelganger_mut(a, |d| {
+                d.base.mPlayer = crate::units::player_objects::HumanPlayerHandle::from_raw(b as usize)
+            })?;
             0
         }
         EE_UNITS_DM_DG_SET_TILE => {
-            d().mTile = b as usize as *mut _;
+            let idx = if b == 0 {
+                None
+            } else {
+                crate::world::game_hooks::with_world(|w| w.map()?.array_index_of_handle(b as u64))
+            };
+            with_doppelganger_mut(a, |d| d.base.mTile = idx)?;
             0
         }
         EE_UNITS_DM_DOPPELGANGER_TILE_SIZE => {
-            // SAFETY: a live record (host contract, unverified: census-laundering.md)
-            unsafe {
-                crate::world::unit_arrays::ref_at::<crate::world::unit_class_fields::EeUnitsUnitClassFields>(
-                    rec::class(unit()) as usize,
-                )
-            }
-            .mTileSize as i64
+            let class = rec::unit_class_handle(unit());
+            crate::world::game_hooks::with_world(|w| {
+                w.unit_classes().by_handle(class).map(|c| c.fields.mTileSize as i64)
+            })?
         }
         EE_UNITS_DM_DOPPELGANGER_UNIT_TYPE => {
-            // SAFETY: a live record (host contract, unverified: census-laundering.md)
-            unsafe {
-                crate::world::unit_arrays::ref_at::<crate::world::unit_class_fields::EeUnitsUnitClassFields>(
-                    rec::class(unit()) as usize,
-                )
-            }
-            .mUnitType as i64
+            let class = rec::unit_class_handle(unit());
+            crate::world::game_hooks::with_world(|w| {
+                w.unit_classes().by_handle(class).map(|c| c.fields.mUnitType as i64)
+            })?
         }
         EE_UNITS_DM_DOPPELGANGER_FACING => {
             crate::units::host_fwd::with_complex_unit(unit(), |c| c.complex.mFacing as i64).unwrap_or(0)

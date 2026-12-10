@@ -9,12 +9,18 @@
 //! and the option tabs `MediumFont` (`_LobbySkin.cfg`), everything else `DefaultFont` (`_LobbySkin.cfg`
 //! `SetDefaultFont`).
 
+use ee_iced::PlacedText;
+use iced_core::{Color, Size};
+
+use super::super::toolkit_text::{Face, FontCache};
+
 /// The lobby resource file's named fonts the iced lobby screens draw with (their place in the file's six:
 /// `DefaultFont`, `BoldFont`, `TitleFont`, `MediumFont`, `LargeFont`, `HugeFont`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LobbyFontId {
     Default = 0,
     Bold = 1,
+    Title = 2,
     Medium = 3,
 }
 
@@ -45,6 +51,71 @@ impl LobbyFont {
         }
         ((base as f32 * scale + 0.5).floor() as i32).max(1) as u32
     }
+}
+
+/// A one-line lobby text, its glyphs placed from the line's top-left by the lobby's font metrics: whole pixels on or
+/// off where the lobby's surface is drawn 1:1 (`EeWonPlatFont::new`: the logical font without smoothing), smoothed
+/// on a scaled surface (`EeWonPlatFont::for_scale`). `None` when the built-in faces are not registered.
+pub fn lobby_text(cache: &FontCache, font: LobbyFont, scale: f32, content: &str, color: Color) -> Option<PlacedText> {
+    let f = cache.get(Face::Sans, font.px(scale), font.bold)?;
+    let mut glyphs = Vec::new();
+    f.place(content, 0.0, f.ascent() as f32, &mut glyphs);
+    Some(if scale * cache.render_scale() == 1.0 { f.mono_text(glyphs, color) } else { f.text(glyphs, color) })
+}
+
+/// [`lobby_text`] with its size: the text's width and the font's line height (a button centres it).
+pub fn lobby_label(
+    cache: &FontCache,
+    font: LobbyFont,
+    scale: f32,
+    content: &str,
+    color: Color,
+) -> Option<(PlacedText, Size)> {
+    let f = cache.get(Face::Sans, font.px(scale), font.bold)?;
+    let size = Size::new(f.measure(content) as f32, f.line_height() as f32);
+    Some((lobby_text(cache, font, scale, content, color)?, size))
+}
+
+/// [`lobby_label`] as an element its own size (the text's width, the font's line height), so a container places it
+/// as the lobby's `Label` places its text in a taller control (`VertAlign: Center`, `HorzAlign: Center`).
+pub fn lobby_sized_label(
+    cache: &FontCache,
+    font: LobbyFont,
+    scale: f32,
+    content: &str,
+    color: Color,
+) -> Option<PlacedText> {
+    let (text, size) = lobby_label(cache, font, scale, content, color)?;
+    Some(text.width(size.width).height(size.height))
+}
+
+/// A wrapping lobby label's text (`Label` with `Wrap: true`, a text area): each paragraph of `content` (its `\n`
+/// lines) broken at `width` pixels by the toolkit's word wrap, a line every line height from the top, each line
+/// centred in `width` when `centred` (`HorzAlign: Center`); mono where the lobby draws 1:1, as [`lobby_text`]. The
+/// element is `width` wide and its lines tall (a container centres it vertically, `VertCenterLayout`).
+pub fn lobby_paragraph(
+    cache: &FontCache,
+    font: LobbyFont,
+    scale: f32,
+    content: &str,
+    color: Color,
+    width: f32,
+    centred: bool,
+) -> Option<PlacedText> {
+    let f = cache.get(Face::Sans, font.px(scale), font.bold)?;
+    let line_height = f.line_height() as f32;
+    let mut glyphs = Vec::new();
+    let mut lines = 0usize;
+    for paragraph in content.split('\n').map(|p| p.trim_end_matches('\r')) {
+        let broken = if paragraph.trim().is_empty() { vec![String::new()] } else { f.wrap(paragraph, width) };
+        for line in broken {
+            let x = if centred { ((width - f.measure(&line) as f32) / 2.0).floor().max(0.0) } else { 0.0 };
+            f.place(&line, x, lines as f32 * line_height + f.ascent() as f32, &mut glyphs);
+            lines += 1;
+        }
+    }
+    let text = if scale * cache.render_scale() == 1.0 { f.mono_text(glyphs, color) } else { f.text(glyphs, color) };
+    Some(text.width(width).height(lines as f32 * line_height))
 }
 
 /// A point size as GDI's character height at 96 dpi (`MulDiv(points, 96, 72)`, rounded half away from zero, as

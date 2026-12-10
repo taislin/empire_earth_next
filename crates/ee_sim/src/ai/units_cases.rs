@@ -192,18 +192,15 @@ pub(super) fn improve_cost(me: *mut c_void, ty: i32, imp: i32, out: &mut more::E
     if !(0..16).contains(&imp) || table == 0 {
         return false;
     }
+    let Some(upg) = ee_data::tables::upgrade_by_addr(table as usize) else {
+        return false;
+    };
     let upgrade = cpp(EE_AI_UNITS_HOST_UPGRADE_AT, me, me as usize as i64, ty as i64, 0, null);
     out.level = cpp(EE_AI_UNITS_HOST_IMPROVE_LEVEL, me, ty as i64, imp as i64, 0, null) as i32;
-    // SAFETY: a live record of this type (host contract, unverified: census-laundering.md)
-    out.max =
-        unsafe { crate::world::view::Record::<ee_data::tables::EeDataUpgradeFields>::at_offset(table as usize, 0) }
-            .get()
-            .mMaxLevel as i32;
-    let mut cost_factor = 0.0f32;
-    cpp(EE_AI_UNITS_HOST_IMPROVE_FACTOR, me, table, imp as i64, 0, std::ptr::from_mut(&mut cost_factor).cast());
+    out.max = upg.mMaxLevel as i32;
+    let cost_factor = upg.mFactors[imp as usize].mScale;
     let factor = cost_factor * out.level as f32;
-    let mut scale = 0.0f32;
-    cpp(EE_AI_UNITS_HOST_COST_SCALE, me, upgrade, 0, 0, std::ptr::from_mut(&mut scale).cast());
+    let scale = crate::world::unit_class_upgrade::with_upgrade(upgrade as u64, |u| u.fields.mCostScale).unwrap_or(0.0);
     for i in 0..5 {
         let base = cpp(EE_AI_UNITS_HOST_NODE_COST_AT, me, node, i, 0, null) as i32;
         let value = ee_base::math::um::lrintf(base as f32 * scale * factor);

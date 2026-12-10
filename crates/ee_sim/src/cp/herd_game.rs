@@ -155,22 +155,26 @@ fn world_op(herd: u64, op: i32, a: u64, b: u64, io: &mut EeHerdIo) -> Option<i64
     })
 }
 
-/// Runs `body` over the live herd identified by handle `h`.
+/// Runs `body` over the live herd identified by handle `h`. The body runs host calls that take the World, so it works
+/// on a copy of the herd's record: the World keeps the record meanwhile (a nested reader, another herd's merge or a
+/// unit's herd lookup, sees the herd as it was, never an empty one), and afterwards only the members the body changed
+/// are written back, so a nested write to another member is kept.
 fn with_herd<R>(h: u64, body: impl FnOnce(&mut Herd<'_, Game>) -> R) -> R {
-    let f = fields_ptr(h);
+    let before = crate::astar::objects::with_herd_fields(h, EeHerdFields::clone);
+    let mut fields = before.clone().unwrap_or_default();
     let mut game = Game { herd: h };
-    // SAFETY: a live, unaliased record (host contract, unverified: census-laundering.md)
-    let mut herd = Herd::new(&mut game, unsafe { crate::world::unit_arrays::mut_at(f as usize) });
-    body(&mut herd)
+    let result = {
+        let mut herd = Herd::new(&mut game, &mut fields);
+        body(&mut herd)
+    };
+    if let Some(before) = before {
+        crate::astar::objects::with_herd_fields_mut(h, |stored| stored.merge_changed(&before, fields));
+    }
+    result
 }
 
 /// `kAIAreaHerd` (ee/EEAIKindIDs.h)
 const AREA_KIND_HERD: i32 = 9;
-
-/// A herd's record (`h` its handle, owned by `AreaTable`).
-fn fields_ptr(h: u64) -> *mut EeHerdFields {
-    crate::astar::objects::herd_fields_ptr(h)
-}
 
 /// `new EEHerd()`: no units, leader, target or path request, then `Clear`. Its handle (the `EEAIArea*`).
 pub fn new_default() -> u64 {
@@ -200,7 +204,7 @@ pub fn delete_herd(h: u64) {
 
 /// Herd `h`'s record (the C++ reads `mIsActive` and `mAnimal` in place).
 pub fn ee_cp_herd_record(h: u64) -> *mut EeHerdFields {
-    fields_ptr(h)
+    crate::astar::objects::herd_fields_ptr(h)
 }
 
 /// The unit's herd's `AttackBack(unit, true)` (`inAll`) or `HandleUnitHit(unit)` (ActionChanged's; was the update
