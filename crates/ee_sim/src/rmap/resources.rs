@@ -419,9 +419,10 @@ fn spacing_error(distance: f32, target: f32) -> f32 {
 fn place_objects_for_player(map: &mut Map, sites: &mut [Vec<Point>], kind: u32, player: u32) {
     let p = player as usize;
     let position = map.players[p].position;
-    let last = map.players[p].tile_count.wrapping_sub(1);
+    // the list is what is indexed; `tile_count` can disagree after the map's water moved
+    let last = map.players[p].tiles.len() as i32 - 1;
     let tries = map.s.max_loop_count;
-    if map.players[p].tile_count == 0 {
+    if last < 0 {
         return;
     }
     let mut n = map.s.resource_per_player[kind as usize];
