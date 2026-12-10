@@ -406,6 +406,16 @@ pub fn aoi_land(map: &mut Map) {
             }
         }
     }
+    #[cfg(not(test))]
+    if layout >= 7 {
+        crate::rmap::object::debug_out(&format!(
+            "Age of AI planets: space {} bodies {} starts {} + {} left/right\n",
+            map.s.is_space_map,
+            blobs.len(),
+            west.len(),
+            east.len()
+        ));
+    }
     if blobs.is_empty() {
         blobs.push(AoiBlob { cx: e * 0.5, cy: e * 0.5, rx: e * 0.40, ry: e * 0.40, bite: false });
     }
