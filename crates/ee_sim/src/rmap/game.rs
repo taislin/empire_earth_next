@@ -816,17 +816,21 @@ impl<'a> Game<'a> {
         }
     }
 
-    /// Stage 7 slice: read "Age of AI" map options from a text file, and use them to shape the generator.
+    /// "Age of AI" map options from a text file, shaping the generator.
     /// The file is `Data/Random Map Scripts/AgeOfAI Options.txt` with one `key value` per line; absent file = defaults.
-    /// Returns [layout, rotation, land, climate, rivers]; defaults [0, -1, 1, 1, 1].
+    /// Returns [layout, rotation, land, climate + 3 * climate_zones, rivers + 3 * lakes];
+    /// defaults [0 (two continents), -1 (random rotation), 2 (land 1.0), 1 (temperate), 1 (normal rivers)].
+    /// The layout is Grille's numbering (0 two, 1 one, 2 old/new world, 3 donut, 4 archipelago, 5 land, 6 lakes,
+    /// 7 planets, 8 new planet; 7 and 8 are used only on the game's space maps and fall back otherwise).
     pub(crate) fn aoi_options(script_directory: &[u8]) -> [i32; 5] {
-        let mut opts = [0i32, -1, 1, 1, 1];
+        let mut opts = [0i32, -1, 2, 1, 1];
         let mut path = script_directory.to_vec();
         if !path.ends_with(b"\\") && !path.ends_with(b"/") {
             path.push(b'\\');
         }
         path.extend_from_slice(b"AgeOfAI Options.txt\0");
         let Some(text) = crate::rmap::object::read_text(&path) else { return opts };
+        let (mut climate, mut zones, mut rivers, mut lakes) = (1i32, 0i32, 1i32, 0i32);
         for line in text.split(|&c| c == b'\n') {
             // a comment starts at ; or #, a key and value are split on spaces, tabs and =
             let line = line.iter().copied().take_while(|&c| c != b'\r' && c != b';' && c != b'#').collect::<Vec<u8>>();
@@ -835,14 +839,25 @@ impl<'a> Game<'a> {
             let Some(val) = it.next() else { continue };
             let value = std::str::from_utf8(val).ok().and_then(|s| s.trim().parse::<i32>().ok()).unwrap_or(0);
             match key {
-                b"layout" => opts[0] = value.clamp(0, 4),
-                b"rotation" => opts[1] = value.clamp(-1, 3),
-                b"land" => opts[2] = value.clamp(0, 2),
-                b"climate" => opts[3] = value.clamp(0, 2),
-                b"rivers" => opts[4] = value.clamp(0, 2),
+                b"layout" | b"map_layout" => opts[0] = value.clamp(0, 8),
+                b"rotation" | b"map_rotation" => opts[1] = value.clamp(-1, 3),
+                b"land" | b"map_land" => opts[2] = value.clamp(0, 4),
+                b"climate" | b"map_climate" => climate = value.clamp(0, 2),
+                b"climate_zones" | b"map_climate_zones" => {
+                    zones = match val.to_ascii_lowercase().as_slice() {
+                        b"north_south" | b"northsouth" | b"north-south" => 0,
+                        b"poles" | b"polar" => 1,
+                        b"mixed" => 2,
+                        _ => value.clamp(0, 2),
+                    }
+                }
+                b"rivers" | b"map_rivers" => rivers = value.clamp(0, 2),
+                b"lakes" | b"map_lakes" => lakes = value.clamp(0, 2),
                 _ => {}
             }
         }
+        opts[3] = climate + 3 * zones;
+        opts[4] = rivers + 3 * lakes;
         opts
     }
 
@@ -864,7 +879,8 @@ impl<'a> Game<'a> {
         let mut moisture = EeUtilFractal::new(dim);
         moisture.compute(0.5, 1.0, seed ^ 0xA01F_0003);
         let noise_scale = dim as f32 / e;
-        let climate = match opts[3].clamp(0, 2) {
+        let (climate, zones) = crate::rmap::generator::aoi_climate(opts);
+        let climate = match climate {
             0 => -0.18,
             2 => 0.18,
             _ => 0.0,
@@ -875,7 +891,15 @@ impl<'a> Game<'a> {
                 if tile.height < 0.0 || tile.terrain_type == TERRAIN_SPACE {
                     continue;
                 }
-                let t = (1.0 - y as f32 / e
+                let north_south = 1.0 - y as f32 / e;
+                // the poles: hot at the equator and cold at both ends; the mixed zones are half way between
+                let poles = 1.0 - (2.0 * y as f32 / e - 1.0).abs();
+                let base = match zones {
+                    1 => poles,
+                    2 => 0.5 * (north_south + poles),
+                    _ => north_south,
+                };
+                let t = (base
                     + (aoi_noise(&temperature, dim, x as f32 * noise_scale, y as f32 * noise_scale) - 0.5) * 0.5
                     + climate)
                     .clamp(0.0, 1.0);

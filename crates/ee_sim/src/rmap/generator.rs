@@ -171,6 +171,33 @@ pub(crate) fn aoi_hash(x: i32, y: i32, seed: u32) -> f32 {
     (h >> 8) as f32 * (1.0 / 16_777_216.0)
 }
 
+/// The "Age of AI" layout option clamped (Grille's numbering): 0 two continents, 1 one continent, 2 the old and the
+/// new world, 3 the donut, 4 the archipelago, 5 one landmass, 6 land with lakes. 7 (planets) and 8 (a new planet) need
+/// the game's space maps, which place their own bodies, so they fall back to two continents and the new world here.
+pub(crate) fn aoi_layout(opts: [i32; 5]) -> i32 {
+    match opts[0] {
+        0..=6 => opts[0],
+        7 => 0,
+        _ => 2,
+    }
+}
+
+/// The land amount (0..4) as upstream's `land` table: 0.6, 0.8, 1, 1.15, 1.3.
+pub(crate) fn aoi_land_scale(opts: [i32; 5]) -> f32 {
+    [0.6f32, 0.8, 1.0, 1.15, 1.3][opts[2].clamp(0, 4) as usize]
+}
+
+/// The climate (0 cold .. 2 hot) and its zones (0 north to south, 1 poles, 2 mixed), packed in `opts[3]` as
+/// `climate + 3 * zones`.
+pub(crate) fn aoi_climate(opts: [i32; 5]) -> (i32, i32) {
+    (opts[3].rem_euclid(3), (opts[3] / 3).rem_euclid(3))
+}
+
+/// The rivers (0..2, more rivers) and the lakes (0..2), packed in `opts[4]` as `rivers + 3 * lakes`.
+pub(crate) fn aoi_lake_opts(opts: [i32; 5]) -> (i32, i32) {
+    (opts[4].rem_euclid(3), (opts[4] / 3).rem_euclid(3))
+}
+
 /// A continent: an ellipse around a set of starts, its coast warped by [`aoi_noise`].
 #[derive(Clone, Copy)]
 struct AoiBlob {
@@ -196,7 +223,8 @@ pub fn aoi_land(map: &mut Map) {
     }
     let e = extent as f32;
     let seed = map.s.seed;
-    let land_scale = [0.88f32, 1.0, 1.12][opts[2].clamp(0, 2) as usize];
+    let land_scale = aoi_land_scale(opts);
+    let layout = aoi_layout(opts);
     // a smooth coast: one fractal value per 8 cells, sampled bilinearly (the grids are powers of two)
     let dim = (((extent / 8) as u32) | 1).next_power_of_two().max(4);
     let mut coast = EeUtilFractal::new(dim);
@@ -242,18 +270,18 @@ pub fn aoi_land(map: &mut Map) {
     let mut blobs: Vec<AoiBlob> = Vec::new();
     let mut hole: Option<AoiBlob> = None;
     if !all.is_empty() {
-        match opts[0].clamp(0, 4) {
+        match layout {
             // one continent across the map
             1 => blobs.push(box_blob(&all, e * 0.08, e * 0.92)),
             // the archipelago: one island round each start, deep water between them
-            3 => {
+            4 => {
                 for p in &all {
                     let r = e * 0.105;
                     blobs.push(AoiBlob { cx: p.x, cy: p.y, rx: r, ry: r, bite: false });
                 }
             }
             // the donut: one wide continent round a central sea, the starts kept on the ring
-            4 => {
+            3 => {
                 blobs.push(AoiBlob { cx: e * 0.5, cy: e * 0.5, rx: e * 0.70, ry: e * 0.70 * land_scale, bite: false });
                 let nearest = all
                     .iter()
@@ -265,6 +293,14 @@ pub fn aoi_land(map: &mut Map) {
                 let r = (nearest * 0.55).min(e * 0.22);
                 hole = Some(AoiBlob { cx: e * 0.5, cy: e * 0.5, rx: r, ry: r, bite: false });
             }
+            // one wide landmass (the lakes layout carves its basins later, upstream's land with water in it)
+            5 | 6 => blobs.push(AoiBlob {
+                cx: e * 0.5,
+                cy: e * 0.5,
+                rx: e * 0.48,
+                ry: (e * 0.48 * land_scale).clamp(e * 0.30, e * 0.55),
+                bite: false,
+            }),
             // the old world a wide strip, the new world a smaller one
             2 => {
                 if west.is_empty() || east.is_empty() {
@@ -296,7 +332,7 @@ pub fn aoi_land(map: &mut Map) {
     }
     // an islet around every other start (the neutral players the borrowed script would have given islands); the
     // archipelago already has a full island round every player's start
-    let ring_layout = matches!(opts[0].clamp(0, 4), 3 | 4);
+    let ring_layout = layout == 4;
     let islands = blobs.len();
     for p in &map.players {
         if ring_layout && !p.is_neutral {
@@ -457,11 +493,13 @@ pub fn aoi_land(map: &mut Map) {
 /// the water tiles and the shorelines are the map's own; the rest of the map is built on them.
 pub fn aoi_rivers(map: &mut Map) {
     let opts = map.aoi_opts;
-    if opts[4] <= 0 {
+    let (rivers, _lakes) = aoi_lake_opts(opts);
+    if rivers <= 0 {
         return;
     }
-    // rivers only make sense on the continent layouts (upstream carves into continental land)
-    if matches!(opts[0].clamp(0, 4), 3 | 4) {
+    let layout = aoi_layout(opts);
+    // rivers only make sense on the continent layouts (the archipelago's islets are too small)
+    if layout == 4 {
         return;
     }
     let extent = map.s.maximum_x as i32;
@@ -496,12 +534,12 @@ pub fn aoi_rivers(map: &mut Map) {
             v.iter().sum::<f32>() / v.len() as f32
         }
     };
-    let centres: Vec<f32> = match opts[0].clamp(0, 2) {
+    let centres: Vec<f32> = match layout {
         1 => vec![e * 0.5],
         2 => vec![mean(&west, e * 0.30), mean(&east, e * 0.80)],
         _ => vec![mean(&west, e * 0.25), mean(&east, e * 0.75)],
     };
-    let per = if opts[4] >= 2 { 2 } else { 1 };
+    let per = if rivers >= 2 { 2 } else { 1 };
     for centre in centres {
         for k in 0..per {
             let offset = (k as f32 - (per as f32 - 1.0) * 0.5) * e * 0.10;
@@ -561,12 +599,127 @@ fn aoi_carve_river(map: &mut Map, start: f32, extent: i32, seed: u32, deep: f32)
     }
 }
 
+/// "Age of AI": the lakes layout's basins (upstream `mg_lakes`): small round lakes scattered over the land, each
+/// lowered below the sea and marked as water, never through a player's start. Called after the rivers, so a lake
+/// is the map's own water like a river is.
+pub fn aoi_lakes(map: &mut Map) {
+    let opts = map.aoi_opts;
+    let (_rivers, lakes) = aoi_lake_opts(opts);
+    if aoi_layout(opts) != 6 {
+        return;
+    }
+    let extent = map.s.maximum_x as i32;
+    if extent < 32 {
+        return;
+    }
+    let range = (map.s.max_int_elevation.wrapping_sub(map.s.min_int_elevation)) as f32;
+    if range <= 0.0 {
+        return;
+    }
+    let sea = -(map.s.min_int_elevation as f32 / range);
+    let deep = sea - 1.0 / range;
+    let count = 3 + lakes * 4;
+    let mut placed: Vec<(f32, f32, f32)> = Vec::new();
+    let mut k = 0;
+    let mut made = 0;
+    // a bounded search: a basin that finds no room is skipped
+    while made < count && k < count * 4 {
+        k += 1;
+        let mut at: Option<(i32, i32, i32)> = None;
+        for attempt in 0..12 {
+            let hx = aoi_hash(k, attempt, map.s.seed ^ 0xA01F_4EA7);
+            let hy = aoi_hash(attempt, k, map.s.seed ^ 0xA01F_4EA8);
+            let cx = (extent as f32 * (0.12 + 0.76 * hx)) as i32;
+            let cy = (extent as f32 * (0.12 + 0.76 * hy)) as i32;
+            let r = 3 + (aoi_hash(k, 100 + attempt, map.s.seed ^ 0xA01F_4EA9) * 4.0) as i32;
+            if cx - r < 1 || cy - r < 1 || cx + r >= extent || cy + r >= extent {
+                continue;
+            }
+            if map.tiles.get(cx as u32, cy as u32) & 0x7fff == 0 {
+                continue;
+            }
+            // clear of the starts and of the lakes already made
+            let clear = map.players.iter().all(|p| {
+                let (dx, dy) = (p.position.x - cx as f32, p.position.y - cy as f32);
+                p.is_neutral || (dx * dx + dy * dy).sqrt() >= r as f32 + 8.0
+            });
+            if !clear {
+                continue;
+            }
+            let apart = placed.iter().all(|&(px, py, pr)| {
+                let (dx, dy) = (px - cx as f32, py - cy as f32);
+                (dx * dx + dy * dy).sqrt() >= pr + r as f32 + 2.0
+            });
+            if !apart {
+                continue;
+            }
+            at = Some((cx, cy, r));
+            break;
+        }
+        let Some((cx, cy, r)) = at else { continue };
+        let rf = r as f32;
+        // the basin: the heights fall to the sea at the rim and below it in the middle
+        for dy in -r..=r {
+            for dx in -r..=r {
+                let d = ((dx * dx + dy * dy) as f32).sqrt() / rf;
+                if d > 1.0 {
+                    continue;
+                }
+                let (x, y) = (cx + dx, cy + dy);
+                let (ux, uy) = (x as u32, y as u32);
+                if map.valid_tiles.get(ux, uy) == 0 || map.flat_tiles.get(ux, uy) != 0 {
+                    continue;
+                }
+                if map.tiles.get(ux, uy) & 0x7fff == 0 {
+                    continue;
+                }
+                // a smooth falloff, deep in the middle
+                let t = (1.0 - d).clamp(0.0, 1.0);
+                let smooth = t * t * (3.0 - 2.0 * t);
+                let want = deep + (sea - deep) * (1.0 - smooth);
+                let h = map.heights.get(ux, uy);
+                map.heights.set(ux, uy, h.min(want).max(deep));
+            }
+        }
+        // the water itself and the tiles touching it (the river's rule: any low corner)
+        for dy in -r..=r {
+            for dx in -r..=r {
+                let d = ((dx * dx + dy * dy) as f32).sqrt() / rf;
+                if d > 0.75 {
+                    continue;
+                }
+                let (x, y) = (cx + dx, cy + dy);
+                if x < 0 || y < 0 || x > extent || y > extent {
+                    continue;
+                }
+                if map.valid_tiles.get(x as u32, y as u32) == 0 {
+                    continue;
+                }
+                map.tiles.set(x as u32, y as u32, 0);
+                for tx in (x - 1)..=x {
+                    for ty in (y - 1)..=y {
+                        if tx < 0 || ty < 0 || tx > extent || ty > extent {
+                            continue;
+                        }
+                        if map.valid_tiles.get(tx as u32, ty as u32) == 0 {
+                            continue;
+                        }
+                        map.tiles.set(tx as u32, ty as u32, 0);
+                    }
+                }
+            }
+        }
+        placed.push((cx as f32, cy as f32, rf));
+        made += 1;
+    }
+}
+
 /// "Age of AI": a plateau on each player's land, away from the start: a raised disc whose edge falls off
 /// smoothly (upstream `mg_heights`' plateau fade), so a continent has high ground and cliffs. Only the
 /// continent layouts get one (the islands are too small), and it never rises over the start's flat disc.
 pub fn aoi_highlands(map: &mut Map) {
     let opts = map.aoi_opts;
-    if matches!(opts[0].clamp(0, 4), 3 | 4) {
+    if aoi_layout(opts) == 4 {
         return;
     }
     let extent = map.s.maximum_x as i32;
@@ -1173,6 +1326,7 @@ pub enum Step {
     FilterHeightMap,
     Shallows,
     AoiRivers,
+    AoiLakes,
     AoiHighlands,
     Resources,
     Trees,
@@ -1189,6 +1343,7 @@ pub fn run_step(map: &mut Map, step: Step) {
         Step::FilterHeightMap => fractal::filter_height_map(map),
         Step::Shallows => generate_shallows(map),
         Step::AoiRivers => aoi_rivers(map),
+        Step::AoiLakes => aoi_lakes(map),
         Step::AoiHighlands => aoi_highlands(map),
         Step::Resources => generate_resources(map),
         Step::Trees => create_trees(map),
@@ -1392,13 +1547,23 @@ mod tests {
                 .filter(|&(x, y)| map.tiles.get(x, y) & 0x7fff != 0)
                 .count()
         };
-        let counts: Vec<usize> = (0..5).map(run).collect();
+        let counts: Vec<usize> = (0..7).map(run).collect();
         // every layout makes some land
         assert!(counts.iter().all(|&c| c > 100), "a layout made almost no land: {counts:?}");
-        // the archipelago (islands) is the least land of the set
-        assert_eq!(counts[3], *counts.iter().min().unwrap(), "archipelago is not the least land: {counts:?}");
-        // the one continent and donut are the most
-        assert!(counts[1] > counts[3] && counts[4] > counts[3], "layout land counts: {counts:?}");
+        // the archipelago (its islets) is the least land of the set
+        assert_eq!(counts[4], *counts.iter().min().unwrap(), "archipelago is not the least land: {counts:?}");
+        // one landmass, the lakes map and the one continent/donut are the most
+        assert!(
+            counts[5] > counts[4] && counts[6] > counts[4] && counts[1] > counts[4] && counts[3] > counts[4],
+            "layout land counts: {counts:?}"
+        );
+        // a single landmass leaves almost no channel: far more land than two continents
+        assert!(
+            counts[5] > counts[0],
+            "one landmass ({}) is not larger than two continents ({})",
+            counts[5],
+            counts[0]
+        );
     }
 
     #[test]
@@ -1429,7 +1594,7 @@ mod tests {
     fn aoi_one_continent_has_no_central_channel() {
         let mut map = test_map(64);
         map.aoi = true;
-        map.aoi_opts = [1, 0, 1, 1, 0];
+        map.aoi_opts = [1, 0, 2, 1, 0];
         map.players = vec![
             Player { position: Point::new(20.0, 32.0), index: 1, ..Player::default() },
             Player { position: Point::new(44.0, 32.0), index: 2, ..Player::default() },
@@ -1579,7 +1744,7 @@ mod tests {
     fn aoi_archipelago_gives_each_start_its_own_island() {
         let mut map = test_map(64);
         map.aoi = true;
-        map.aoi_opts = [3, -1, 1, 1, 1];
+        map.aoi_opts = [4, -1, 1, 1, 1];
         map.players = vec![
             Player { position: Point::new(20.0, 20.0), index: 1, ..Player::default() },
             Player { position: Point::new(44.0, 44.0), index: 2, ..Player::default() },
@@ -1598,7 +1763,7 @@ mod tests {
     fn aoi_donut_keeps_the_centre_at_sea() {
         let mut map = test_map(64);
         map.aoi = true;
-        map.aoi_opts = [4, -1, 1, 1, 1];
+        map.aoi_opts = [3, -1, 1, 1, 1];
         map.players = vec![
             Player { position: Point::new(20.0, 20.0), index: 1, ..Player::default() },
             Player { position: Point::new(44.0, 20.0), index: 2, ..Player::default() },
@@ -1627,5 +1792,45 @@ mod tests {
         // a water cell in the river and none in the ford rows
         assert!((8..=20).any(|x| map.heights.get(x, 10) < map.s.land_elevation_threshold));
         assert!((0..64).all(|x| map.heights.get(x, 1) >= map.s.land_elevation_threshold));
+    }
+
+    #[test]
+    fn aoi_land_layout_is_one_landmass_without_a_channel() {
+        let mut map = test_map(64);
+        map.aoi = true;
+        map.aoi_opts = [5, 0, 2, 1, 0];
+        map.players = vec![
+            Player { position: Point::new(14.0, 32.0), index: 1, ..Player::default() },
+            Player { position: Point::new(50.0, 32.0), index: 2, ..Player::default() },
+        ];
+        aoi_land(&mut map);
+        let dry = (4..60).filter(|&y| map.tiles.get(32, y) & 0x7fff != 0).count();
+        assert!(dry > 40, "the land layout has a channel: only {dry} dry of 56");
+    }
+
+    #[test]
+    fn aoi_lakes_layout_carves_basins() {
+        let run = |layout: i32, lakes: i32| {
+            let mut map = test_map(64);
+            map.aoi = true;
+            map.s.min_int_elevation = -10;
+            map.s.max_int_elevation = 10;
+            map.s.land_elevation_threshold = 0.5;
+            // rivers 0, lakes `lakes`
+            map.aoi_opts = [layout, 0, 2, 1, lakes * 3];
+            map.players = vec![Player { position: Point::new(32.0, 32.0), index: 1, ..Player::default() }];
+            aoi_land(&mut map);
+            aoi_lakes(&mut map);
+            let sea = -(map.s.min_int_elevation as f32 / 20.0);
+            (0..64)
+                .flat_map(|x| (0..64).map(move |y| (x, y)))
+                .filter(|&(x, y)| map.tiles.get(x, y) & 0x7fff == 0 && map.heights.get(x, y) < sea)
+                .count()
+        };
+        let land = run(5, 0);
+        let few = run(6, 0);
+        let more = run(6, 2);
+        assert!(few > land, "the lakes layout carved no basin (land {land}, few {few})");
+        assert!(more > few, "more lakes carved no more (few {few}, more {more})");
     }
 }

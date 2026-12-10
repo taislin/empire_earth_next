@@ -410,9 +410,12 @@ fn aoi_options_read_layout_and_the_other_keys() {
     std::fs::write(&file, "layout\t4\nrotation = 1\n; rivers 0\n").unwrap();
     let opts = read();
     assert_eq!((opts[0], opts[1]), (4, 1), "tab/equals separators");
+    // the lakes layout, a climate zone by name, and the land amount
+    std::fs::write(&file, "layout 6\nland 4\nclimate_zones poles\nlakes 2\n").unwrap();
+    assert_eq!(read(), [6, -1, 4, 4, 7], "the newer keys were not read");
     // an absent file keeps the defaults
     std::fs::remove_file(&file).unwrap();
-    assert_eq!(read(), [0, -1, 1, 1, 1]);
+    assert_eq!(read(), [0, -1, 2, 1, 1]);
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -430,6 +433,34 @@ fn aoi_biomes_paints_land_with_the_nine_biome_textures() {
     // the plain texture and its variants both appear, so a biome is not one flat colour
     assert!(h.painted.iter().any(|&(_, _, t)| (10..19).contains(&t)), "no plain biome texture");
     assert!(h.painted.iter().any(|&(_, _, t)| (110..119).contains(&t)), "no biome texture variant");
+}
+
+#[test]
+fn aoi_climate_zones_change_the_latitude_bands() {
+    let tex: Vec<Vec<i32>> = (10..19).map(|t| vec![t, t + 100]).collect();
+    let run = |zones: i32| {
+        let mut f = Fixture::new(64);
+        let mut h = Fake::new(64);
+        f.run(&mut h, |g, h| g.aoi_biomes(h, &tex, [0, -1, 2, 1 + 3 * zones, 1]));
+        h.painted
+    };
+    // a texture's band: 0 cold (10..12), 1 mild (13..15), 2 hot (16..18)
+    let band = |t: i32| ((t % 100 - 10) / 3) as f32;
+    let mean = |p: &[(i32, i32, i32)], lo: i32, hi: i32| {
+        let v: Vec<f32> = p.iter().filter(|&&(_, y, _)| (lo..hi).contains(&y)).map(|&(_, _, t)| band(t)).collect();
+        v.iter().sum::<f32>() / v.len() as f32
+    };
+    let north_south = run(0);
+    let poles = run(1);
+    // north to south: the north is the hot end; the poles cool both ends
+    let north_ns = mean(&north_south, 0, 12);
+    let north_poles = mean(&poles, 0, 12);
+    let south_poles = mean(&poles, 52, 64);
+    assert!(north_ns > north_poles + 0.4, "poles did not cool the north: {north_ns} vs {north_poles}");
+    assert!(
+        (north_poles - south_poles).abs() < 0.6,
+        "the poles are not alike: north {north_poles}, south {south_poles}"
+    );
 }
 
 #[test]

@@ -1090,6 +1090,7 @@ impl RandomMap {
             // before the mesh. The rivers carve through the plateaus.
             self.run_step(Step::AoiHighlands);
             self.run_step(Step::AoiRivers);
+            self.run_step(Step::AoiLakes);
         }
         h(O::MapSetCliffTexture, c, &[self.sc.cliff_texture as i64]);
         self.pass(world, |g, host| g.apply_heights(host));
