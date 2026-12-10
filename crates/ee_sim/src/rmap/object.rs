@@ -1162,7 +1162,7 @@ pub fn register_load_progress(f: fn(f32)) {
     let _ = LOAD_PROGRESS.set(f);
 }
 
-fn debug_out(line: &str) {
+pub(crate) fn debug_out(line: &str) {
     let mut bytes = line.as_bytes().to_vec();
     bytes.push(0);
     h(O::DebugOut, 0, &[bytes.as_ptr() as usize as i64]);

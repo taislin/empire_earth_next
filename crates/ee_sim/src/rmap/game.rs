@@ -858,6 +858,11 @@ impl<'a> Game<'a> {
         }
         opts[3] = climate + 3 * zones;
         opts[4] = rivers + 3 * lakes;
+        #[cfg(not(test))]
+        crate::rmap::object::debug_out(&format!(
+            "Age of AI map options: layout {} rotation {} land {} climate {} zones {} rivers {} lakes {}\n",
+            opts[0], opts[1], opts[2], climate, zones, rivers, lakes
+        ));
         opts
     }
 
