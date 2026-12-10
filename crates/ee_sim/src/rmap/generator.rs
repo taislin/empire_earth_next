@@ -264,6 +264,19 @@ struct AoiBlob {
     bite: bool,
 }
 
+/// A planet: a round body round a set of starts (the planet layouts on a space map).
+fn aoi_planet_blob(pts: &[Point], e: f32) -> AoiBlob {
+    if pts.is_empty() {
+        return AoiBlob { cx: e * 0.5, cy: e * 0.5, rx: e * 0.30, ry: e * 0.30, bite: false };
+    }
+    let x0 = pts.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
+    let x1 = pts.iter().map(|p| p.x).fold(0.0f32, f32::max);
+    let y0 = pts.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
+    let y1 = pts.iter().map(|p| p.y).fold(0.0f32, f32::max);
+    let r = (((x1 - x0) * 0.5).max((y1 - y0) * 0.5) + e * 0.06).max(e * 0.12);
+    AoiBlob { cx: (x0 + x1) * 0.5, cy: (y0 + y1) * 0.5, rx: r, ry: r, bite: false }
+}
+
 /// "Age of AI": the land and the water. Two organic continents, one continent, an old world and a new one, an
 /// archipelago, or a donut (per the options: `[layout, rotation, land, climate, rivers]`) laid out around the players' starts,
 /// an islet around every other start (the borrowed script's neutrals) and dry ground under every player. It replaces
@@ -323,33 +336,46 @@ pub fn aoi_land(map: &mut Map) {
         let b = pts.iter().map(|p| p.x).fold(0.0f32, f32::max) + e * 0.04;
         (a.min(plain.0).max(low), b.max(plain.1).min(high))
     };
-    // a planet: a round body round a half's starts (the planet layouts on a space map)
-    let planet_blob = |pts: &[Point]| -> AoiBlob {
-        if pts.is_empty() {
-            return AoiBlob { cx: e * 0.5, cy: e * 0.5, rx: e * 0.30, ry: e * 0.30, bite: false };
-        }
-        let x0 = pts.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
-        let x1 = pts.iter().map(|p| p.x).fold(0.0f32, f32::max);
-        let y0 = pts.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
-        let y1 = pts.iter().map(|p| p.y).fold(0.0f32, f32::max);
-        let r = (((x1 - x0) * 0.5).max((y1 - y0) * 0.5) + e * 0.06).max(e * 0.12);
-        AoiBlob { cx: (x0 + x1) * 0.5, cy: (y0 + y1) * 0.5, rx: r, ry: r, bite: false }
-    };
     let mut blobs: Vec<AoiBlob> = Vec::new();
     let mut hole: Option<AoiBlob> = None;
+    let mut moons = 0;
     if !all.is_empty() {
         match layout {
-            // the planets: two round bodies, each with a half's starts, and space between (a space map's script)
+            // the planets: two round bodies, each with a half's starts, a moon beside each, space between (a space
+            // map's script)
             7 if map.s.is_space_map != 0 => {
+                let mut planets = Vec::new();
                 if west.is_empty() || east.is_empty() {
-                    blobs.push(planet_blob(&all));
+                    planets.push(aoi_planet_blob(&all, e));
                 } else {
-                    blobs.push(planet_blob(&west));
-                    blobs.push(planet_blob(&east));
+                    planets.push(aoi_planet_blob(&west, e));
+                    planets.push(aoi_planet_blob(&east, e));
+                }
+                for (i, b) in planets.iter().enumerate() {
+                    blobs.push(*b);
+                    let mr = (e * 0.10).max(4.0);
+                    let off = b.rx + mr + e * 0.05;
+                    // the west planet's moon below, the east's above
+                    let dir = if i == 0 { -1.5707964f32 } else { 1.5707964f32 };
+                    let (mx, my) = (b.cx + um_cos(dir) * off, b.cy + um_sin(dir) * off);
+                    if mx - mr > e * 0.03 && mx + mr < e * 0.97 && my - mr > e * 0.03 && my + mr < e * 0.97 {
+                        blobs.push(AoiBlob { cx: mx, cy: my, rx: mr, ry: mr, bite: false });
+                        moons += 1;
+                    }
                 }
             }
-            // the new planet: one round body for everyone
-            8 if map.s.is_space_map != 0 => blobs.push(planet_blob(&all)),
+            // the new planet: one round body for everyone, a moon below it
+            8 if map.s.is_space_map != 0 => {
+                let b = aoi_planet_blob(&all, e);
+                blobs.push(b);
+                let mr = (e * 0.10).max(4.0);
+                let off = b.rx + mr + e * 0.05;
+                let my = b.cy - off;
+                if my - mr > e * 0.03 && my + mr < e * 0.97 {
+                    blobs.push(AoiBlob { cx: b.cx, cy: my, rx: mr, ry: mr, bite: false });
+                    moons += 1;
+                }
+            }
             // one continent across the map
             1 => blobs.push(box_blob(&all, e * 0.08, e * 0.92)),
             // the archipelago: one island round each start, deep water between them
@@ -409,13 +435,16 @@ pub fn aoi_land(map: &mut Map) {
     #[cfg(not(test))]
     if layout >= 7 {
         crate::rmap::object::debug_out(&format!(
-            "Age of AI planets: space {} bodies {} starts {} + {} left/right\n",
+            "Age of AI planets: space {} bodies {} moons {} starts {} + {} left/right\n",
             map.s.is_space_map,
             blobs.len(),
+            moons,
             west.len(),
             east.len()
         ));
     }
+    #[cfg(test)]
+    let _ = moons;
     if blobs.is_empty() {
         blobs.push(AoiBlob { cx: e * 0.5, cy: e * 0.5, rx: e * 0.40, ry: e * 0.40, bite: false });
     }
@@ -1281,6 +1310,87 @@ pub fn aoi_erosion(map: &mut Map) -> usize {
     made as usize
 }
 
+/// "Age of AI": the planets' seas (upstream `mg_planet_sea`): a wide band across each planet body, its line through
+/// the middle, lowered under the water and left owned (a free tile on a space map is space, not sea). The starts' flat
+/// discs are kept dry, so the band has a land bridge at every start. The engine clamps a space map's heights to 0 in
+/// `apply_heights`; AoI space maps are exempt, so the band is a real sea (water color, water tiles).
+pub fn aoi_planet_seas(map: &mut Map) -> usize {
+    let opts = map.aoi_opts;
+    let layout = aoi_layout(opts);
+    if map.s.is_space_map == 0 || layout < 7 {
+        return 0;
+    }
+    let extent = map.s.maximum_x as i32;
+    if extent < 32 {
+        return 0;
+    }
+    let range = (map.s.max_int_elevation.wrapping_sub(map.s.min_int_elevation)) as f32;
+    if range <= 0.0 {
+        return 0;
+    }
+    let sea = -(map.s.min_int_elevation as f32 / range);
+    let deep = sea - 1.0 / range;
+    let e = extent as f32;
+    let (mut west, mut east, mut all) = (Vec::new(), Vec::new(), Vec::new());
+    for p in &map.players {
+        if p.is_neutral {
+            continue;
+        }
+        all.push(p.position);
+        if p.position.x < e * 0.5 {
+            west.push(p.position);
+        } else {
+            east.push(p.position);
+        }
+    }
+    let mut planets = Vec::new();
+    if layout == 7 {
+        if west.is_empty() || east.is_empty() {
+            planets.push(aoi_planet_blob(&all, e));
+        } else {
+            planets.push(aoi_planet_blob(&west, e));
+            planets.push(aoi_planet_blob(&east, e));
+        }
+    } else {
+        planets.push(aoi_planet_blob(&all, e));
+    }
+    let mut seas = 0;
+    for b in planets {
+        let wide = 0.32 * b.rx;
+        let x0 = ((b.cx - b.rx) as i32).max(1);
+        let x1 = ((b.cx + b.rx) as i32).min(extent - 1);
+        let y0 = ((b.cy - b.rx) as i32).max(1);
+        let y1 = ((b.cy + b.rx) as i32).min(extent - 1);
+        for x in x0..=x1 {
+            for y in y0..=y1 {
+                let dx = x as f32 - b.cx;
+                let dy = y as f32 - b.cy;
+                if dx * dx + dy * dy > b.rx * b.rx {
+                    continue;
+                }
+                // the band's half width across its line (slope 1 through the middle)
+                if (dx - dy).abs() * 0.70710678 > wide {
+                    continue;
+                }
+                let (ux, uy) = (x as u32, y as u32);
+                if map.valid_tiles.get(ux, uy) == 0 || map.tiles.get(ux, uy) & 0x7fff == 0 {
+                    continue;
+                }
+                if map.flat_tiles.get(ux, uy) != 0 {
+                    continue;
+                }
+                map.heights.set(ux, uy, deep);
+            }
+        }
+        seas += 1;
+    }
+    #[cfg(not(test))]
+    if seas > 0 {
+        crate::rmap::object::debug_out(&format!("Age of AI planet seas: {} bodies\n", seas));
+    }
+    seas
+}
+
 /// "Age of AI": the hill lands (upstream `mg_hill_lands`): small rises over the player's land, on top of the
 /// plateaus and away from the start disc. The amount is the land slot's upper digit (`land + 5 * hills`).
 pub fn aoi_hills(map: &mut Map) {
@@ -1956,6 +2066,7 @@ pub enum Step {
     AoiHighlands,
     AoiHills,
     AoiErosion,
+    AoiPlanetSeas,
     Resources,
     Trees,
 }
@@ -1983,6 +2094,9 @@ pub fn run_step(map: &mut Map, step: Step) {
         Step::AoiHills => aoi_hills(map),
         Step::AoiErosion => {
             aoi_erosion(map);
+        }
+        Step::AoiPlanetSeas => {
+            aoi_planet_seas(map);
         }
         Step::Resources => generate_resources(map),
         Step::Trees => create_trees(map),
@@ -2520,6 +2634,74 @@ mod tests {
         }
         // the space between the bodies is not land
         assert_eq!(map.tiles.get(48, 48) & 0x7fff, 0, "no space between the planets");
+    }
+
+    #[test]
+    fn aoi_planets_have_moons_beside_them() {
+        let mut map = test_map(96);
+        map.aoi = true;
+        map.s.is_space_map = 1;
+        map.aoi_opts = [7, 0, 2, 1, 0];
+        map.players = vec![
+            Player { position: Point::new(24.0, 48.0), index: 1, ..Player::default() },
+            Player { position: Point::new(72.0, 48.0), index: 2, ..Player::default() },
+        ];
+        aoi_land(&mut map);
+        // 4-connected land regions: two planets and two moons
+        let mut seen = vec![false; 96 * 97];
+        let mut regions = 0;
+        for x in 0..96u32 {
+            for y in 0..96u32 {
+                let i = (x * 97 + y) as usize;
+                if seen[i] || map.tiles.get(x, y) & 0x7fff == 0 {
+                    continue;
+                }
+                regions += 1;
+                let mut stack = vec![(x, y)];
+                seen[i] = true;
+                while let Some((cx, cy)) = stack.pop() {
+                    for (nx, ny) in [(cx.wrapping_sub(1), cy), (cx + 1, cy), (cx, cy.wrapping_sub(1)), (cx, cy + 1)] {
+                        if nx >= 96 || ny >= 96 {
+                            continue;
+                        }
+                        let j = (nx * 97 + ny) as usize;
+                        if !seen[j] && map.tiles.get(nx, ny) & 0x7fff != 0 {
+                            seen[j] = true;
+                            stack.push((nx, ny));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(regions >= 4, "only {regions} bodies (two planets and two moons expected)");
+    }
+
+    #[test]
+    fn aoi_planet_seas_carve_a_band_but_keep_the_starts_dry() {
+        let mut map = test_map(96);
+        map.aoi = true;
+        map.s.is_space_map = 1;
+        map.s.min_int_elevation = -10;
+        map.s.max_int_elevation = 10;
+        map.s.land_elevation_threshold = 0.5;
+        map.aoi_opts = [7, 0, 2, 1, 0];
+        map.players = vec![
+            Player { position: Point::new(24.0, 48.0), index: 1, ..Player::default() },
+            Player { position: Point::new(72.0, 48.0), index: 2, ..Player::default() },
+        ];
+        aoi_land(&mut map);
+        let seas = aoi_planet_seas(&mut map);
+        assert_eq!(seas, 2, "a planet got no sea");
+        let sea = -(map.s.min_int_elevation as f32 / 20.0);
+        let water = (0..96)
+            .flat_map(|x| (0..96).map(move |y| (x, y)))
+            .filter(|&(x, y)| map.tiles.get(x, y) & 0x7fff != 0 && map.heights.get(x, y) < sea)
+            .count();
+        assert!(water > 0, "the seas carved no water");
+        for p in &map.players {
+            let (x, y) = (p.position.x as u32, p.position.y as u32);
+            assert!(map.heights.get(x, y) >= sea, "a start is in the sea");
+        }
     }
 
     #[test]

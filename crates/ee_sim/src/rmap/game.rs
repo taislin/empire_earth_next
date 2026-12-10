@@ -570,7 +570,8 @@ impl<'a> Game<'a> {
                 } else if z < min_z {
                     z = min_z;
                 }
-                if z < 0.0 && (z > -0.25 || self.is_space_map()) {
+                // (an Age of AI space map keeps its planets' seas: the free cells are space either way)
+                if z < 0.0 && (z > -0.25 || (self.is_space_map() && !self.aoi)) {
                     z = 0.0;
                 }
                 z *= scale;

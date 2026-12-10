@@ -46804,3 +46804,12 @@ one planet round each half's starts (a circle covering their bounding box) with 
 layout 8 builds one around every start. If the space script is missing the settings stay Continental and the layouts
 fall back to the old shapes. The water features (rivers, lakes, oases, swamps, fjords) are skipped on a space map:
 they mark their water by zeroing the tile (space!), not by height alone.
+
+- **A space map flattens every negative height to 0; AoI planets need them.** `apply_heights` had `z < 0 && (z >
+  -0.25 || is_space_map) -> 0`, so a planet's sea (a band under the sea level) became flat land. The clamp now exempts
+  `aoi` space maps only (`is_space_map && !aoi`), where the free cells are space anyway and the sea is an owned band
+  with a negative mesh z (water color and water tiles). The sea is carved after the height map like the lakes, and its
+  band skips the starts' flat discs, leaving a dry bridge at each start.
+- **A moon is a second round blob.** Beside each planet, offset by planet radius + moon radius + 5%, a small body
+  (`0.10 * extent`); the owner mask gives it to the nearest player, so it is a separate landmass of theirs. The moons
+  count in the `Age of AI planets:` line, and a live layout-7 run must show `bodies 2 moons 2`.
