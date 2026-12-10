@@ -435,6 +435,11 @@ fn place_objects_for_player(map: &mut Map, sites: &mut [Vec<Point>], kind: u32, 
         while t < tries && !done {
             t += 1;
             let (candidate, x, y, usable) = if kind as i32 == OBJECT_FISH {
+                // a map still without water points (the lobby's preview, a map whose sea the game has not made)
+                // has nowhere to put a fish; the rest of the kinds go on
+                if map.water_points.is_empty() {
+                    return;
+                }
                 let last_water = map.water_points.len() as i32 - 1;
                 let candidate = map.water_points[map.random_integers.generate_int(0, last_water) as usize];
                 let (x, y) = (floor_unsigned(candidate.x), floor_unsigned(candidate.y));
