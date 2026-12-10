@@ -46709,3 +46709,32 @@ docs/progress/scenario-rts.md "Round 6" has the round. What cost time or would h
   manager golden's 40 sequences create the models they load, remove and dump. The create calls became the replay's
   own steps (inside its existing `unsafe` block, the created-name counter a replay field instead of a global), so the
   manager's production code keeps its coverage without keeping dead production code.
+
+## Age of AI: the mapgen's layouts and climate zones, and the scenario's AI toggles (branch ageofai, 2026-12-10)
+
+- **Packing new options into the old five-int array.** `aoi_opts` is `[i32; 5]` and the tests build literals, so a new
+  dimension went into an unused range of an existing slot: `climate + 3 * zones` in slot 3 and `rivers + 3 * lakes`
+  in slot 4. Decode with `rem_euclid`, never `/` alone (a negative option would alias). The file parser reads the short
+  and `map_*` spellings and a climate zone by name.
+- **An option table's index is a decision, not a default.** Grille's `land` table is `{0.6, 0.8, 1, 1.15, 1.3}`, so
+  index 2 is normal; the port's old three-step table had 1 normal. Tests that wrote `land 1` then lost a fifth of the
+  continent and the one-continent test fell under its dry-tile threshold. Fix the test's option, not the table: the
+  upstream index is what a player's dialog sends.
+- **A lake carves like a river, then marks.** Lowering `heights` alone leaves `tiles` owned (land); mark the inner disc
+  water and its touching tiles (the river's "any low corner" rule) or `ApplyHeights` has nothing to agree with. Lower
+  with `h.min(want)`, not `h > sea`: a test map's heights sit exactly at the sea and `>` skips every cell.
+- **The climate's latitude is inverted relative to the y axis.** `1 - y/e` is hot at y=0 and cold at y=e; the "poles"
+  zone is `1 - |2y/e - 1|` (hot equator, cold ends) and mixed is their mean. The noise and the climate bias are added
+  before the band test. A zones test that assumes north is y=0 fails on the first branch: read the existing formula
+  before writing the assertion.
+- **A Lua binding lives in three places**: the function (`units_more.rs`), the count *and* the dispatch-table index
+  list in `units_bind.rs` (`UNITS_FUNCTION_COUNT` and the `0..N` literals `dispatch_table!` expands), and the
+  `docs/AI_LUA_UNITS.md` row. Bumping only the count leaves the traced/untraced arrays 96 long and the crate fails to
+  compile with an array-length note.
+- **`ai.toggle` reads the trigger's Set AI Toggle in place.** The engine already applies it to `EeCpFields`
+  (`mCanAttack`, `mCanExplore`, ...), so the binding is `fields_of(me).mCanAttack`; no new state. `explore.lua` and
+  `stations.lua` read it nil-safely (`ai.toggle ~= nil and ai.toggle("explore") == false`) so an older engine still
+  runs the scripts.
+- **A Lua syntax check is a 30-line test.** `LuaHost::new` + `LuaCtx::load_buffer_text` over every `data/ai/**/*.lua`
+  catches a syntax error the Rust build never sees, with the parser's message. It loads the chunk, it does not run it,
+  so the requires and the `ai` globals stay the game's.

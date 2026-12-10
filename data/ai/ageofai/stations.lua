@@ -75,8 +75,9 @@
 -- A BREACH (the route search ar_route over armies.c's cells), THE CALL, THE RESERVE and THE LOADS (Fortress stashes,
 -- bunker.c), QUARANTINE (the plague, a Hospital/Temple cure), AN ESCORT (holy.c's prophet), A STANDING FORMATION (the
 -- patches' formation move), THE CLEARED GROUND (holding a cleared territory until a building of its claims it; the push
--- ends and the shares say where the soldiers stand), A SCENARIO'S TOGGLES and TARGETS (scen_targets.c, player_ai_toggle:
--- the port has no trigger API), THROUGH THE TERRITORY (explore.c's goals inside a scout's territory), the anti-air pool
+-- ends and the shares say where the soldiers stand), A SCENARIO'S TOGGLES and TARGETS (scen_targets.c: the Explore and
+-- Attack toggles are read through ai.toggle; the trigger's target lists are the gap), THROUGH THE TERRITORY (explore.c's
+-- goals inside a scout's territory), the anti-air pool
 -- and THE SQUADRON AHEAD (squadrons.c: not ported; the ferry's waves log it).
 --
 -- ACROSS THE WATER (ACROSS: upstream's push_across, measured worse than the landings - OFF in the port; it runs only when
@@ -1231,7 +1232,7 @@ local function scouts(c, mem, view, memory, now)
         end
     end
     local want = 0
-    -- (upstream also asks the scenario's Explore toggle here: the port has no trigger API - a gap)
+    -- (upstream also asks the scenario's Explore toggle here: the look's caller reads it through ai.toggle)
     if due_n > 0 and c.main + c.scouts >= 3 and now >= mem.scout_off then
         want = 1 + due_n // 8
         if want > s("sn_scouts", SN_SCOUTS) then
@@ -1609,11 +1610,17 @@ local function look(view, memory, mem, now)
         give(c, mem, tcs, count_stationed(c, mem, SNP_SIEGE), SNP_SIEGE, left, now)
     end
     mem.ac = count_stationed(c, mem, nil)
-    -- A PUSH (and ACROSS: the ferry's waves, the bridgehead)
-    pushes_on(c, mem, view, memory, now)
-    pushes_new(c, mem, mem.ac, now)
-    -- SCOUTS and PATROLS
-    scouts(c, mem, view, memory, now)
+    -- A PUSH (and ACROSS: the ferry's waves, the bridgehead); the scenario's Attack toggle (the trigger's Set AI
+    -- Toggle, upstream player_ai_toggle) may forbid attacks - the territories still hold and defend
+    local attack = ai.toggle == nil or ai.toggle("attack") ~= false
+    if attack then
+        pushes_on(c, mem, view, memory, now)
+        pushes_new(c, mem, mem.ac, now)
+    end
+    -- SCOUTS and PATROLS (the scenario's Explore toggle, as explore.lua)
+    if ai.toggle == nil or ai.toggle("explore") ~= false then
+        scouts(c, mem, view, memory, now)
+    end
     patrols(c, mem, view, memory, now)
     -- ORDERS
     orders(c, mem, view, memory, now)

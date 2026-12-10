@@ -1728,6 +1728,53 @@ mod tests {
     }
 
     #[test]
+    fn the_age_of_ai_scripts_parse() {
+        // every Lua module the port ships must at least compile: load each, run nothing (the requires and the
+        // globals are the game's). The path is the checkout's data/ai beside crates/ee_sim.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/ai");
+        let config = Config {
+            seed: 1,
+            budget: 4_000_000,
+            memory_limit: 32 << 20,
+            check_memory: false,
+            read: None,
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let host = LuaHost::new(config);
+        let l = {
+            let h = host.host.borrow();
+            h.l
+        };
+        let ctx = LuaCtx::from_raw(l);
+        let mut checked = 0;
+        let mut stack: Vec<std::path::PathBuf> = vec![root.clone()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).expect("data/ai") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "lua") {
+                    let bytes = std::fs::read(&path).expect("read");
+                    let name = std::ffi::CString::new(path.display().to_string()).expect("name");
+                    ctx.set_top(0);
+                    let status = ctx.load_buffer_text(&bytes, &name);
+                    let error = if status == 0 {
+                        String::new()
+                    } else {
+                        String::from_utf8_lossy(ctx.to_bytes(-1).unwrap_or(&[])).into_owned()
+                    };
+                    assert_eq!(status, 0, "{}: {error}", path.display());
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked >= 40, "only {checked} Lua scripts found under {}", root.display());
+    }
+
+    #[test]
     fn module_names_and_paths() {
         assert!(module_name(b"lib.util") && module_name(&[b'a'; 96]) && !module_name(&[b'a'; 97]));
         for bad in [&b""[..], b".a", b"a.", b"a..b", b"a/b", b"a\\b", b"C:", b"a-b"] {

@@ -50,8 +50,8 @@
 --   hook_train_units on the unit manager, past the Town Center queue's depth); "an order that got no dog" is counted
 --   from a dog that did not appear after XP_EVERY, since the train verb answers at once.
 -- Not ported: the log line ("# explore:", the land tiles unexplored of all, the per-kind counts), the [autotest]
--- variants, the scenario's Explore toggle (player_ai_toggle SM_AIT_EXPLORE: no per-scenario AI toggles in this
--- engine), the explorers' claim timeout (a claim here lasts until the release: XP_CLAIM_T has no counterpart).
+-- variants, the explorers' claim timeout (a claim here lasts until the release: XP_CLAIM_T has no counterpart).
+-- The scenario's Explore toggle is read through ai.toggle("explore") (the trigger's Set AI Toggle).
 local S = require("ageofai.settings")
 local V = require("lib.view")
 
@@ -499,7 +499,8 @@ end
 function M.step(view, memory)
     local s = state(memory)
     local now = view.time
-    if S.explore == false then
+    -- the scenario's Explore toggle (the trigger's Set AI Toggle, upstream player_ai_toggle SM_AIT_EXPLORE)
+    if S.explore == false or (ai.toggle ~= nil and ai.toggle("explore") == false) then
         for k = #s.units, 1, -1 do
             release(s, k, false)
         end

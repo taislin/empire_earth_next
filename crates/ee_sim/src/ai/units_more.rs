@@ -975,6 +975,33 @@ pub(super) fn lua_name(l: LuaCtx<'_>) -> i32 {
     1
 }
 
+/// `ai.toggle(kind)`: the scenario's AI toggle `kind` on this seat (the trigger's Set AI Toggle; upstream
+/// `player_ai_toggle`, which `scen_targets.c` and the modules reading it use): "active", "cheat", "attack", "defend",
+/// "build", "explore", "ignore", "gather". An unknown kind answers true (the game's default: allowed).
+pub(super) fn lua_toggle(l: LuaCtx<'_>) -> i32 {
+    let me_ptr = me_of(l);
+    let s = StateRef::of(me_ptr);
+    charge(l, s, COST_CALL);
+    let f = crate::cp::fields::fields_of(me_ptr.0);
+    let kind = l.to_bytes(1).unwrap_or_default();
+    // SAFETY: the live computer player's record
+    let on = unsafe {
+        match kind {
+            b"active" => (*f).mActive,
+            b"cheat" => (*f).mIsCheating,
+            b"attack" => (*f).mCanAttack,
+            b"defend" => (*f).mCanDefend,
+            b"build" => (*f).mCanBuild,
+            b"explore" => (*f).mCanExplore,
+            b"ignore" => (*f).mIgnoreOthers,
+            b"gather" => (*f).mCanGather,
+            _ => true,
+        }
+    };
+    l.push_boolean(on);
+    1
+}
+
 /// `ai.color(r, g, b)` -> whether the player's colour was set (0..1, or 0..255 when any is above 1)
 pub(super) fn lua_color(l: LuaCtx<'_>) -> i32 {
     let me_ptr = me_of(l);

@@ -411,6 +411,7 @@ route skips:
 | `ai.say(text)` | a chat line as the computer player (the game's in-game chat); false in the headless simulation. | this port |
 | `ai.chat()` | the next in-game chat line since the last call: `text, player`, or nil. The inbox keeps the last 32 lines; the AI's own lines are in it too (`voice.lua` skips by the player id). | this port | |
 | `ai.name(text)` / `ai.color(r, g, b)` / `ai.civ(text)` | the AI's identity in the game's UI and chat: its player name, its colour, and the civilization name the game shows (upstream persona.c's `civilization =>`, e.g. "Walled Cities"; the civilization's upgrades and bonuses stay the game's random premade pick). | this port | |
+| `ai.toggle(kind)` | the scenario's AI toggle `kind` on this seat (the trigger's Set AI Toggle; upstream `player_ai_toggle`): `"active"`, `"cheat"`, `"attack"`, `"defend"`, `"build"`, `"explore"`, `"ignore"`, `"gather"`; an unknown kind answers true. `explore.lua` and `stations.lua` read Explore and Attack, stationing and defending either way. | this port | |
 
 **The ownership calls (§7):**
 - `ai.take(ids)`, `ai.release(ids)`;

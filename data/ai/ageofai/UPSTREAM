@@ -310,7 +310,7 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 3 tries: a citizen stands in), THE NEXT GOAL AT ONCE (every step: a goal its sight took in gets the
                 next, a goal given up is avoided), the explorers claimed as CLW_EXPLORE, and the territory scouts'
                 goals as M.territory_goal / M.stale for stations.lua (not ported). Missing/ENGINE: XP_CLAIM_T (a
-                claim lasts until the release), the scenario's Explore toggle (no player_ai_toggle), the log line.
+                claim lasts until the release), the log line. (The scenario's Explore toggle is read now: ai.toggle, below.)
                 Deviations: the dark map is ai.unexplored (12 searches a look, 4 a step at most); the goal is an
                 unexplored grid point, not the explored edge tile; XP_STALE reads the explorers' own cell stamps;
                 the dog's base is the town; the dog is a direct ai.train with the reserve checked here.
@@ -855,3 +855,15 @@ the module that carries the decision.
 Settings: settings.lua carries the [ai_base] defaults of config/ageofai.ini at the commit in UPSTREAM, with the
 deviations noted there (each marked why: an engine difference, or a measured call of the owner's). The keys of the
 port forward are there too, each marked with the module that reads it or "not read yet".
+
+THE SCENARIO'S TOGGLES (2026-12-10): ai.toggle(kind) reads the trigger's Set AI Toggle on the seat (upstream
+player_ai_toggle): active, cheat, attack, defend, build, explore, ignore, gather. explore.lua and stations.lua read
+Explore and Attack; the trigger's attack/defend TARGET lists (scen_targets.c) are still the gap: this engine's combat
+manager keeps no such list for a script.
+
+THE MAPGEN (2026-12-10): the "Age of AI" type's generator is the engine's (ee_sim::rmap, dll/engine/mapgen.c ported so
+far): the two/one continent, old and new world, donut, archipelago, one landmass and land-with-lakes layouts, the
+land amount's five steps, the three climate zones, biomes, rivers and plateau highlands. The options file
+Data/Random Map Scripts/AgeOfAI Options.txt carries them. Not ported: the planet layouts' own bodies (they fall back
+to two continents/the new world off a space map), the fjords, swamps, oases, the erosion and hill lands, the starts'
+own resources presets and the nomad/capitol placement.
