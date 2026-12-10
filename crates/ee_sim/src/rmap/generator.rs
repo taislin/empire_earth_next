@@ -351,16 +351,19 @@ pub fn aoi_land(map: &mut Map) {
                     planets.push(aoi_planet_blob(&west, e));
                     planets.push(aoi_planet_blob(&east, e));
                 }
-                for (i, b) in planets.iter().enumerate() {
+                for b in planets.iter() {
                     blobs.push(*b);
                     let mr = (e * 0.10).max(4.0);
                     let off = b.rx + mr + e * 0.05;
-                    // the west planet's moon below, the east's above
-                    let dir = if i == 0 { -1.5707964f32 } else { 1.5707964f32 };
-                    let (mx, my) = (b.cx + um_cos(dir) * off, b.cy + um_sin(dir) * off);
-                    if mx - mr > e * 0.03 && mx + mr < e * 0.97 && my - mr > e * 0.03 && my + mr < e * 0.97 {
-                        blobs.push(AoiBlob { cx: mx, cy: my, rx: mr, ry: mr, bite: false });
-                        moons += 1;
+                    // a moon beside it, the first of four sides that fits (the west planet's below, the east's above,
+                    // then the map's sides)
+                    for dir in [-1.5707964f32, 1.5707964f32, 3.1415927f32, 0.0f32] {
+                        let (mx, my) = (b.cx + um_cos(dir) * off, b.cy + um_sin(dir) * off);
+                        if mx - mr > e * 0.03 && mx + mr < e * 0.97 && my - mr > e * 0.03 && my + mr < e * 0.97 {
+                            blobs.push(AoiBlob { cx: mx, cy: my, rx: mr, ry: mr, bite: false });
+                            moons += 1;
+                            break;
+                        }
                     }
                 }
             }
@@ -370,10 +373,13 @@ pub fn aoi_land(map: &mut Map) {
                 blobs.push(b);
                 let mr = (e * 0.10).max(4.0);
                 let off = b.rx + mr + e * 0.05;
-                let my = b.cy - off;
-                if my - mr > e * 0.03 && my + mr < e * 0.97 {
-                    blobs.push(AoiBlob { cx: b.cx, cy: my, rx: mr, ry: mr, bite: false });
-                    moons += 1;
+                for dir in [-1.5707964f32, 1.5707964f32, 3.1415927f32, 0.0f32] {
+                    let (mx, my) = (b.cx + um_cos(dir) * off, b.cy + um_sin(dir) * off);
+                    if mx - mr > e * 0.03 && mx + mr < e * 0.97 && my - mr > e * 0.03 && my + mr < e * 0.97 {
+                        blobs.push(AoiBlob { cx: mx, cy: my, rx: mr, ry: mr, bite: false });
+                        moons += 1;
+                        break;
+                    }
                 }
             }
             // one continent across the map
