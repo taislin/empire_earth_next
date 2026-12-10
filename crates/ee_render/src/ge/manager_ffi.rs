@@ -3,7 +3,7 @@
 
 use std::ffi::{c_char, c_void, CStr};
 
-use crate::renderer::texture_files::with_pack;
+use crate::renderer::texture_files::{with_model_pack, with_pack};
 
 /// The C string at `s` as bytes (empty for NULL).
 ///
@@ -55,4 +55,9 @@ pub fn ee_ge_texpack_logical_shift() -> i32 {
 /// `GetTexturePackMipLevelsToDrop`.
 pub fn ee_ge_texpack_mip_levels_to_drop() -> i32 {
     with_pack(|p| p.mip_levels_to_drop)
+}
+
+/// The Goliath model pack (`Data/Models-goliath`): on with the settings' Goliath texture line.
+pub fn ee_ge_modelpack_set(enabled: bool) {
+    with_model_pack(|p| p.enabled = enabled);
 }

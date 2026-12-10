@@ -209,3 +209,15 @@ fn the_pack_is_not_asked_when_off_refused_or_for_a_data_picture() {
         assert_eq!(asked, [name], "{name}");
     }
 }
+
+#[test]
+fn the_model_pack_names_replace_the_models_directory() {
+    let off = ModelPack::default();
+    assert_eq!(off.pack_name(b"models\\x"), None); // off
+    let on = ModelPack { enabled: true };
+    assert_eq!(on.pack_name(b"models\\x").unwrap(), b"models-goliath\\x");
+    assert_eq!(on.pack_name(b"MODELS\\Ab.gltf").unwrap(), b"models-goliath\\Ab.gltf");
+    assert_eq!(on.pack_name(b"models\\"), None);
+    assert_eq!(on.pack_name(b"textures\\x"), None);
+    assert_eq!(on.pack_name(b"models/x"), None); // the separator is part of the prefix
+}

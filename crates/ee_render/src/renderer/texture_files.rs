@@ -42,6 +42,7 @@ pub struct TexturePack {
 /// `sTexturePackDirectory`'s size: the directory, its separator and the NUL must fit.
 const DIRECTORY_CAPACITY: usize = 64;
 const TEXTURES: &[u8] = b"textures\\";
+const MODELS: &[u8] = b"models\\";
 /// The pictures the game reads as data (their pixels are values, not art): never from the pack.
 const DATA_PICTURES: [&[u8]; 3] = [b"colorpalette", b"waterpalette", b"volcano"];
 
@@ -122,6 +123,40 @@ static PACK: Mutex<TexturePack> =
 pub fn with_pack<R>(f: impl FnOnce(&mut TexturePack) -> R) -> R {
     let mut pack = PACK.lock().unwrap_or_else(|e| e.into_inner());
     f(&mut pack)
+}
+
+/// The models' pack (the settings' "Goliath Models" line): while on, a model under "models\\" is looked for in
+/// `Data\Models-goliath\` first. Unlike a texture, a model the pack does not have comes from `Data\Models\`, so
+/// one pack may be dropped in alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ModelPack {
+    /// Whether the pack is on.
+    pub enabled: bool,
+}
+
+impl ModelPack {
+    /// `models\x` -> `models-goliath\x`; none when the pack is off or the name is outside "models\\".
+    pub fn pack_name(&self, name: &[u8]) -> Option<Vec<u8>> {
+        if !self.enabled || name.len() <= MODELS.len() || !name[..MODELS.len()].eq_ignore_ascii_case(MODELS) {
+            return None;
+        }
+        let mut out = b"models-goliath\\".to_vec();
+        out.extend_from_slice(&name[MODELS.len()..]);
+        Some(out)
+    }
+}
+
+static MODEL_PACK: Mutex<ModelPack> = Mutex::new(ModelPack { enabled: false });
+
+/// The game's one model pack.
+pub fn with_model_pack<R>(f: impl FnOnce(&mut ModelPack) -> R) -> R {
+    let mut pack = MODEL_PACK.lock().unwrap_or_else(|e| e.into_inner());
+    f(&mut pack)
+}
+
+/// The model pack's name of a model (none while the pack is off).
+pub fn model_pack_name(name: &[u8]) -> Option<Vec<u8>> {
+    with_model_pack(|p| p.pack_name(name))
 }
 /// What a loader asks of a texture: the fields of `GETextureDescription` the texture manager's decisions read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
