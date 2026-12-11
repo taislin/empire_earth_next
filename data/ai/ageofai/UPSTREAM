@@ -808,8 +808,11 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 walks every tile of the rings 2..32; a non-touching spot scores -r and would beat a touching one only
                 8 rings further out), sorted by the score, at most 40 a call (the charge); a resource is one tile;
                 the enemy near the spot is the threat layer (ai.danger) for build_mgr_enemy_near; the walkable tile
-                is ai.tile's land id (a tile under a building, a tree or water has none) for rm_tile_ok. Not ported:
-                tb_layout (the log line). Measured in the 90-minute Small games: the first barracks has no kin, the
+                is ai.tile's land id (a tile under a building, a tree or water has none) for rm_tile_ok. NO SHUT-IN
+                PLACES (pack_neighbours_ok, pack_leads_out): a neighbour keeps its free ring's way out (its side plus
+                two) and the spot's free tiles lead out (a walk TB_REACH 16 tiles; upstream PK_REACH 24, the port's
+                charge), a pocket otherwise; the log's `pocket` count. Not ported: tb_layout (the log line). Measured
+                in the 90-minute Small games: the first barracks has no kin, the
                 archery range's 15 touching spots all fell to the drop sites' box (the engine put the barracks by the
                 town centre) - the verb placed them.
   priority.c    PORTED -> priority.lua (the rows in upstream's order and conditions: epoch, farms, wants, landing,
@@ -895,7 +898,7 @@ Still not ported of the files modified since 0ac6495 (their lines above describe
 name a newer piece): defence.c's anti-air record (airguard.lua builds and counts the AA itself) and aa_strong's
 blocks, bunker.c's stash_by_territory, let-out-few and territory reserve, airstrike.c's bomber harassment,
 expand.c's THE LANDING AS THE PLAYER DOES IT, fleet.c's busy-dock bookkeeping and its kill/loss counters,
-packing.c's NO SHUT-IN PLACES (the engine's placement), and the newer parts of intel.c,
+and the newer parts of intel.c,
 cover.c, sites.c, stage.c, forces.c, stats.c, metal.c, diplo.c and skirmish.c, which are engine-level or named in
 the module that carries the decision.
 

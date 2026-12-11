@@ -1817,6 +1817,112 @@ mod tests {
     }
 
     #[test]
+    fn the_packing_keeps_a_neighbours_way_out() {
+        // packing.c's pack_neighbours_ok/pack_leads_out over a fake map: the one placeable spot would shut an old
+        // house in (its last free ring tile is the new footprint), so it is refused (the log's pocket=1) and no spot
+        // is chosen; with the house and its blockers gone the same search finds one. The map is plain Lua: packing.lua
+        // reads the game only through `ai`, so the test states the ground itself.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 4_000_000,
+            memory_limit: 32 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            local logs = {}
+            print = function(...)
+                local parts = {}
+                for i = 1, select('#', ...) do parts[i] = tostring(select(i, ...)) end
+                logs[#logs + 1] = table.concat(parts, " ")
+            end
+            -- the old house O at 10,10, its ring blocked except (11,11), a kin house K at 13,10 for the search
+            local blds = {
+                {type = "b_house", x = 10, y = 10},
+                {type = "b_house", x = 13, y = 10},
+                {type = "b_tower", x = 9, y = 9}, {type = "b_tower", x = 10, y = 9},
+                {type = "b_tower", x = 11, y = 9}, {type = "b_tower", x = 9, y = 10},
+                {type = "b_tower", x = 11, y = 10}, {type = "b_tower", x = 12, y = 10},
+                {type = "b_tower", x = 9, y = 11}, {type = "b_tower", x = 10, y = 11},
+            }
+            local under = {}
+            local function relist()
+                under = {}
+                for _, b in ipairs(blds) do
+                    for ty = b.y, b.y + 0 do for tx = b.x, b.x + 0 do under[tx * 4096 + ty] = true end end
+                end
+            end
+            relist()
+            local mode = "pocket"
+            ai = {
+                class = function(t)
+                    if t == "b_barracks" then return {size = 2} end
+                    return {size = 1}
+                end,
+                units = function()
+                    local ids = {}
+                    for i = 1, #blds do ids[i] = i end
+                    return ids
+                end,
+                get = function(ids, _cols)
+                    local out = {type = {}, x = {}, y = {}}
+                    for k, id in ipairs(ids) do
+                        out.type[k], out.x[k], out.y[k] = blds[id].type, blds[id].x, blds[id].y
+                    end
+                    return out
+                end,
+                tile = function(x, y)
+                    if x < 1 or y < 1 or x > 48 or y > 48 then return nil end
+                    return {explored = true, continent = under[x * 4096 + y] and 0 or 7}
+                end,
+                can_place = function(_t, x, y)
+                    if mode == "pocket" then return x == 11 and y == 11 end
+                    for ty = y, y + 1 do
+                        for tx = x, x + 1 do
+                            if tx < 1 or ty < 1 or tx > 48 or ty > 48 or under[tx * 4096 + ty] then return false end
+                        end
+                    end
+                    return true
+                end,
+                resources = function() return {} end,
+                seen = function() return {} end,
+                danger = function() return 0 end,
+            }
+            local P = require("ageofai.packing")
+            local view = {town_x = 20, town_y = 20, time = 100000}
+            local spot = P.spot(view, {}, "b_barracks")
+            local pocket = logs[#logs] or ""
+            -- control: only the kin house stands; a spot must be found
+            blds = {{type = "b_house", x = 13, y = 10}}
+            relist()
+            mode = "free"
+            local spot2 = P.spot(view, {}, "b_barracks")
+            local found = logs[#logs] or ""
+            return string.format("%s|%s|%s|%s", tostring(spot == nil),
+                tostring(string.find(pocket, "pocket=1", 1, true) ~= nil),
+                tostring(spot2 ~= nil), tostring(string.find(found, "packing spot", 1, true) ~= nil))
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"packing", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        assert_eq!(r, Value::Str(b"true|true|true|true".to_vec()), "the shut-in spot and the control spot: {r:?}");
+    }
+
+    #[test]
     fn the_army_view_sums_and_links() {
         // army_view.c's pure parts: the summary of members, its damage a second at a target, and the linking of
         // known enemies into armies (the game records are the caller's; these are plain tables).

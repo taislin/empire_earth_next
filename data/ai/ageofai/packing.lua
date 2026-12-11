@@ -9,8 +9,11 @@
 -- TB_RING_MIN (s + 2) walkable tiles for the builders' and the new units' way out. A row of buildings ends at
 -- TB_BLOCK tiles (the row and the column through the footprint's middle). Drop sites keep TB_CLEAR_DROP tiles for
 -- their fields and carriers, mines and forage TB_CLEAR_MINE for their gatherers, trees TB_CLEAR_TREE, a gate
--- TB_CLEAR_GATE. Not where enemy soldiers are seen within 12 tiles or the threat layer is not 0. No spot: the
--- engine's own search (the build verb), as upstream falls back to the game's.
+-- TB_CLEAR_GATE. NO SHUT-IN PLACES (pack_neighbours_ok, pack_leads_out): a building beside the spot keeps its own
+-- free ring's way out (up to its side plus two tiles), and the spot's free tiles must lead TB_REACH tiles out (a
+-- pocket among old buildings is no way out either; a small island is the land, not a pocket). Not where enemy
+-- soldiers are seen within 12 tiles or the threat layer is not 0. No spot: the engine's own search (the build
+-- verb), as upstream falls back to the game's.
 --
 -- In this engine: the build verb's placement keeps a tile free round every building (CanBuildAt's margin), so a
 -- packed spot is built through ai.build (econ.lua's build_direct: three held citizens), whose placement is the
@@ -20,7 +23,8 @@
 -- a kin building (a non-touching spot scores -r upstream and would beat a touching one only 8 rings further out),
 -- sorted by upstream's score, at most TB_TESTED a call, so the search stays within the step's charge; a resource
 -- is one tile (upstream walks a mine's every tile); the enemy near the spot is the threat layer (ai.danger) for
--- build_mgr_enemy_near.
+-- build_mgr_enemy_near. NO SHUT-IN's walk looks TB_REACH 16 tiles out (upstream PK_REACH 24): the walk cache makes
+-- a spot's windows nearly free, and a pocket that wide is rare.
 local M = {}
 
 local TB_R = 32            -- tiles from the base looked at
@@ -76,6 +80,101 @@ local function land_near(bx, by)
         end
     end
     return 0
+end
+
+-- the 4-way steps and the reach a free tile must get away (PK_REACH upstream; the port looks 16 to stay in the
+-- step's charge: the walk cache makes a spot's windows free after the first)
+local SX, SY = {1, -1, 0, 0}, {0, 0, 1, -1}
+local TB_REACH = 16
+local TB_NEAR = 16         -- the player's buildings beside a spot looked at (upstream PK_NEAR)
+
+-- pack_leads_out: the free tiles round a footprint lead out - a 4-way walk from them, the planned building (bx, by,
+-- bs) shut, gets TB_REACH tiles away (the window's edge: out); a walk that ends inside the window is a pocket only
+-- when it is half or more of the land's free tiles there (a small island is no pocket, an oracle calls it the land)
+local function leads_out(walk, x0, y0, x1, y1, bx, by, bs)
+    local ox, oy = x0 - TB_REACH, y0 - TB_REACH
+    local wx, wy = (x1 - x0 + 1) + 2 * TB_REACH, (y1 - y0 + 1) + 2 * TB_REACH
+    local mark, queue = {}, {}
+    local function free(tx, ty)
+        return not (tx >= bx and ty >= by and tx < bx + bs and ty < by + bs) and walk(tx, ty)
+    end
+    for ty = y0 - 1, y1 + 1 do
+        for tx = x0 - 1, x1 + 1 do
+            if not (tx >= x0 and ty >= y0 and tx <= x1 and ty <= y1) and free(tx, ty) then
+                local k = key(tx, ty)
+                if not mark[k] then
+                    mark[k] = true
+                    queue[#queue + 1] = {tx, ty}
+                end
+            end
+        end
+    end
+    local head = 1
+    while head <= #queue do
+        local cx, cy = queue[head][1], queue[head][2]
+        head = head + 1
+        for d = 1, 4 do
+            local nx, ny = cx + SX[d], cy + SY[d]
+            if nx < ox or ny < oy or nx >= ox + wx or ny >= oy + wy then
+                return true   -- out of the window: a way out
+            end
+            local k = key(nx, ny)
+            if not mark[k] and free(nx, ny) then
+                mark[k] = true
+                queue[#queue + 1] = {nx, ny}
+            end
+        end
+    end
+    local all = 0
+    for ty = oy, oy + wy - 1 do
+        for tx = ox, ox + wx - 1 do
+            if free(tx, ty) then all = all + 1 end
+        end
+    end
+    return #queue > 0 and 2 * #queue >= all
+end
+
+-- pack_neighbours_ok: the buildings beside the spot keep their way out (a building whose free tiles lie where the new
+-- one stands is shut in), and the new one's own free tiles lead out. A crowd of buildings beside it (over TB_NEAR) is
+-- no place to pack into.
+local function neighbours_ok(walk, bld, x, y, s)
+    local seen, n = {}, 0
+    for ty = y - 1, y + s do
+        for tx = x - 1, x + s do
+            if not (tx >= x and ty >= y and tx < x + s and ty < y + s) then
+                for _, b in ipairs(bld) do
+                    if not b.gate and not seen[b] and tx >= b.x and ty >= b.y and tx < b.x + b.s and ty < b.y + b.s then
+                        seen[b] = true
+                        n = n + 1
+                        if n > TB_NEAR then
+                            return false
+                        end
+                        local before, after = 0, 0
+                        for ry = b.y - 1, b.y + b.s do
+                            for rx = b.x - 1, b.x + b.s do
+                                if not (rx >= b.x and ry >= b.y and rx < b.x + b.s and ry < b.y + b.s)
+                                        and walk(rx, ry) then
+                                    before = before + 1
+                                    if not (rx >= x and ry >= y and rx < x + s and ry < y + s) then
+                                        after = after + 1
+                                    end
+                                end
+                            end
+                        end
+                        -- its builders' and new units' way out (its side plus two) must survive, or the free tiles it
+                        -- still has must lead out
+                        if after < math.min(before, b.s + 2) then
+                            return false
+                        end
+                        if after < before and not leads_out(walk, b.x, b.y, b.x + b.s - 1, b.y + b.s - 1, x, y, s) then
+                            return false
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return leads_out(walk, x, y, x + s - 1, y + s - 1, x, y, s)
 end
 
 -- the ring round the footprint (x, y, s): one arc of walkable tiles, no lane a tile wide, s + 2 walkable; returns
@@ -269,7 +368,7 @@ function M.spot(view, mem, type)
         end
         return a.x < b.x
     end)
-    local tested, why = 0, {place = 0, ring = 0, drop = 0, gate = 0, tree = 0, mine = 0, row = 0, enemy = 0}
+    local tested, why = 0, {place = 0, ring = 0, drop = 0, gate = 0, tree = 0, mine = 0, row = 0, pocket = 0, enemy = 0}
     for _, c in ipairs(cands) do
         if tested >= TB_TESTED then
             break
@@ -291,6 +390,8 @@ function M.spot(view, mem, type)
                 why[what] = why[what] + 1
             elseif not row_ok(walk, x, y, s) then
                 why.row = why.row + 1
+            elseif not neighbours_ok(walk, bld, x, y, s) then
+                why.pocket = why.pocket + 1
             elseif #ai.seen{enemy = true, armed = true, category = "soldier", near = {x, y, 12}, limit = 1} > 0
                     or ai.danger(x, y) ~= 0 then
                 why.enemy = why.enemy + 1
@@ -305,8 +406,9 @@ function M.spot(view, mem, type)
     mem.packed_none = (mem.packed_none or 0) + 1
     if view.time - (mem.packed_log_t or -100000) >= 60000 then
         mem.packed_log_t = view.time
-        print(string.format("packing none type=%s size=%d kin=%d cands=%d tested=%d place=%d ring=%d drop=%d gate=%d tree=%d mine=%d row=%d enemy=%d",
-            type, s, #kins, #cands, tested, why.place, why.ring, why.drop, why.gate, why.tree, why.mine, why.row, why.enemy))
+        print(string.format("packing none type=%s size=%d kin=%d cands=%d tested=%d place=%d ring=%d drop=%d gate=%d tree=%d mine=%d row=%d pocket=%d enemy=%d",
+            type, s, #kins, #cands, tested, why.place, why.ring, why.drop, why.gate, why.tree, why.mine, why.row,
+            why.pocket, why.enemy))
     end
     return nil
 end

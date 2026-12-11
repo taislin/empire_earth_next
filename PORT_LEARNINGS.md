@@ -47143,3 +47143,14 @@ they mark their water by zeroing the tile (space!), not by height alone.
   `world_scan` knows an enemy's power only from memory (seen units and buildings), while its own power is exact - an
   engine stats gap, not the offer path. Forcing the threshold in a test showed p3 accepting p2's and p4's offers and
   both stances turning allied.
+
+- **Packing's NO SHUT-IN is a walk over the ground the port already reads.** `pack_neighbours_ok` keeps each neighbour
+  beside a spot from losing its free ring's way out (its side plus two tiles) and `pack_leads_out` requires the spot's
+  free tiles to get PK_REACH tiles away, with a small land whole (half or more of the free tiles in the window) no
+  pocket. `packing.lua` already had the ring arc/lane rule; the walk is `ai.tile`'s land (its cache makes the
+  windows nearly free) and the neighbour list is the buildings `ai.units` gave the search. The live map is fog-honest:
+  a tile under a building, a tree or water has no land id, so it closes a yard as upstream's reach map would. The look
+  is 16 tiles (upstream 24) to bound the charge. A Lua test (`the_packing_keeps_a_neighbours_way_out`) builds a map
+  where the one placeable spot would shut an old house in: the spot is refused (log `pocket=1`) and no spot chosen; the
+  same search without the house and its blockers finds one. In EE-SIM the module runs on the real map (a temporary
+  probe called it once a minute: `packing none ...`), though those seeds had no kin building near the base yet.
