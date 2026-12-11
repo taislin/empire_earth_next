@@ -312,7 +312,7 @@ pub fn set_switches(s: &EeSimDriverSwitches) {
 /// --map-start 1: per player, its first town's buildings standing (the TOWN start's Capitol, granary, farms, houses,
 /// production buildings, Temple/Hospital/University, the mine's Settlement and towers).
 pub fn town_report() -> Vec<(u32, Vec<(String, u32)>)> {
-    const NAMES: [&str; 12] = [
+    const NAMES: [&str; 16] = [
         "b_capitol",
         "b_granary",
         "b_farm",
@@ -325,6 +325,10 @@ pub fn town_report() -> Vec<(u32, Vec<(String, u32)>)> {
         "b_hospital",
         "b_university",
         "b_settlement",
+        "b_guard_tower_paleo",
+        "b_guard_tower_copper",
+        "b_guard_tower_bronze",
+        "b_guard_tower_middle",
     ];
     let ids: Vec<u32> = NAMES.iter().map(|n| ee_sim::ai::names_db::class_by_name(n.as_bytes()).max(0) as u32).collect();
     let players = h(O::NumPlayers, 0, &[]) as u32;

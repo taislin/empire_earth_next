@@ -927,12 +927,15 @@ than the map's (`LoadCargo` with the units still off the map segfaults). The TOW
 `--map-start 1`) is in, the first part: the borrowed script's Capitol and citizens, then round the Capitol a granary
 and its farms, one of each production building the start epoch has, a Settlement by the nearest mine (or the town's
 own drop site) with two towers of its line, the Temple, Hospital and University and six Houses - each on free land
-within reach, one the town has no room for left out. DEVIATIONS: no silo block (farms are scattered), a settlement at
-one mine not every mine, no packing/levelling beyond the game's create, and the citizens' work orders are the AI
-economy's. Its buildings are made at the first safe point, not with the map (a granary's create while the map is made
-sends a message before the players exist). Verified: `--map-start 1` Middle Ages seed 43, every computer player a
-Capitol, granary, farms, houses, production and a Settlement, `cmd gather`/`cp trips` 4-5 gatherers a player, units
-9/17 by 120 s. Not ported: the planetfall start; the planet layouts' TOWN variant. The AI's own landing from a
+within reach, one the town has no room for left out. THE SILO: the granary in the middle cell of a 3x3 block of
+cells, a farm in each other cell (a 6x6 block, farms 2 tiles apart; fewer than four places loose farms). THE MINES: a
+Settlement and two towers of the epoch's line at every start mine within 20 tiles (a mine within 5 of a settlement
+already laid shares it; up to 16), none near: the town's own drop site with its towers. DEVIATIONS: no packing or
+levelling beyond the game's create, and the citizens' work orders are the AI economy's (the mapgen places them in the
+Capitol's crescent). Its buildings are made at the first safe point, not with the map (a granary's create while the
+map is made sends a message before the players exist). Verified: `--map-start 1` Middle Ages seed 43, every computer
+player a Capitol, granary, farms, houses, production, 2-6 Settlements and 2-10 towers, `cmd gather`/`cp trips` 1-4
+gatherers a player, units 9/22 by 120 s. Not ported: the planetfall start; the planet layouts' TOWN variant. The AI's own landing from a
 landfall is main.lua's nomad
 bootstrap (the nomad start's): the first shore stays the landing, and a buildable Settlement place is sought 2..16
 tiles inland from it - never on it, or the citizens put off on the site's footprint can never start its building

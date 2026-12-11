@@ -1381,7 +1381,6 @@ impl<'a> Game<'a> {
         cy: i32,
         radius: i32,
     ) -> Option<(i32, i32)> {
-        let n = self.s.grid_size as i32;
         let mut best = None;
         let mut bd = i64::MAX;
         for y in (cy - radius)..=(cy + radius) {
@@ -1392,41 +1391,69 @@ impl<'a> Game<'a> {
                 if d > i64::from(radius) * i64::from(radius) || (best.is_some() && d >= bd) {
                     continue;
                 }
-                let mut ok = true;
-                'footprint: for ty in 0..size as i32 {
-                    for tx in 0..size as i32 {
-                        let (px, py) = (x + tx, y + ty);
-                        if px < 0 || py < 0 || px >= n || py >= n {
-                            ok = false;
-                            break 'footprint;
-                        }
-                        let (ux, uy) = (px as u32, py as u32);
-                        let Some(tile) = host.tile(ux, uy) else {
-                            ok = false;
-                            break 'footprint;
-                        };
-                        if host.is_edge_tile(px, py)
-                            || self.is_near_edge(ux, uy, 1)
-                            || !host.class_allows_terrain(class, tile.terrain_type)
-                            || !self.is_area_free(ux, uy, 1)
-                        {
-                            ok = false;
-                            break 'footprint;
-                        }
-                        // (a mine or a tree of the map's: its object is made after the features)
-                        if self.objects.iter().any(|o| floor(o.location.x) == px && floor(o.location.y) == py) {
-                            ok = false;
-                            break 'footprint;
-                        }
-                    }
-                }
-                if ok {
+                if self.town_fits_at(host, class, x, y, size) {
                     best = Some((x, y));
                     bd = d;
                 }
             }
         }
         best
+    }
+
+    /// Whether a building of `class` and `size` tiles a side may stand with its low corner at (x, y): its footprint
+    /// on the player's land, clear of the edge, another building and a mine or a tree.
+    fn town_fits_at(&self, host: &mut impl GameHost, class: u32, x: i32, y: i32, size: u32) -> bool {
+        let n = self.s.grid_size as i32;
+        for ty in 0..size as i32 {
+            for tx in 0..size as i32 {
+                let (px, py) = (x + tx, y + ty);
+                if px < 0 || py < 0 || px >= n || py >= n {
+                    return false;
+                }
+                let (ux, uy) = (px as u32, py as u32);
+                let Some(tile) = host.tile(ux, uy) else { return false };
+                if host.is_edge_tile(px, py)
+                    || self.is_near_edge(ux, uy, 1)
+                    || !host.class_allows_terrain(class, tile.terrain_type)
+                    || !self.is_area_free(ux, uy, 1)
+                {
+                    return false;
+                }
+                // (a mine or a tree of the map's: its object is made after the features)
+                if self.objects.iter().any(|o| floor(o.location.x) == px && floor(o.location.y) == py) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// A town building of the data `name` with its low corner at (x, y), when its epoch has it and the footprint is
+    /// free; claimed and listed for the safe point. Returns its low corner.
+    fn town_build_at(
+        &mut self,
+        host: &mut impl GameHost,
+        player: u32,
+        name: &[u8],
+        x: i32,
+        y: i32,
+    ) -> Option<(i32, i32)> {
+        let id = crate::ai::names_db::class_by_name(name);
+        if id < 0 {
+            return None;
+        }
+        let class = id as u32;
+        let c = host.unit_class(class)?;
+        if c.epoch > self.s.start_epoch.max(0) {
+            return None;
+        }
+        let size = c.tile_size.max(1) as u32;
+        if !self.town_fits_at(host, class, x, y, size) {
+            return None;
+        }
+        self.claim_area(x as u32, y as u32, size);
+        crate::units::town_place::enqueue(player, class, x as f32 + size as f32 * 0.5, y as f32 + size as f32 * 0.5);
+        Some((x, y))
     }
 
     /// A town building of the data `name` near (cx, cy): the class by its name, left out when the data has none or
@@ -1452,33 +1479,83 @@ impl<'a> Game<'a> {
         }
         let size = c.tile_size.max(1) as u32;
         let (x, y) = self.town_spot(host, class, size, cx, cy, radius)?;
-        self.claim_area(x as u32, y as u32, size);
-        // (made at the game's safe point: a granary's create while the map is made sends a message before the
-        // players exist - see units::town_place)
-        crate::units::town_place::enqueue(player, class, x as f32 + size as f32 * 0.5, y as f32 + size as f32 * 0.5);
-        Some((x, y))
+        self.town_build_at(host, player, name, x, y)
     }
 
-    /// The nearest stone, gold or iron mine within `radius` (the generator's objects, made as units later).
-    fn nearest_mine(&self, cx: i32, cy: i32, radius: i32) -> Option<(i32, i32)> {
-        let mut best = None;
-        let mut bd = i64::MAX;
-        for o in self.objects {
-            if !matches!(o.kind, 0 | 1 | 6) {
-                continue;
+    /// The start's mines (gold, iron, stone) within `radius` of the Capitol, nearest first.
+    fn start_mines(&self, cx: i32, cy: i32, radius: i32) -> Vec<(i32, i32)> {
+        let mut mines: Vec<(i64, i32, i32)> = self
+            .objects
+            .iter()
+            .filter(|o| matches!(o.kind, 0 | 1 | 6))
+            .map(|o| (floor(o.location.x), floor(o.location.y)))
+            .filter_map(|(x, y)| {
+                let (dx, dy) = (i64::from(x - cx), i64::from(y - cy));
+                let d = dx * dx + dy * dy;
+                (d <= i64::from(radius) * i64::from(radius)).then_some((d, x, y))
+            })
+            .collect();
+        mines.sort();
+        mines.into_iter().map(|(_, x, y)| (x, y)).collect()
+    }
+
+    /// The guard tower of the game's start epoch (`b_guard_tower_paleo` before the Copper Age).
+    fn town_tower(&self) -> &'static [u8] {
+        if self.s.start_epoch >= 4 {
+            b"b_guard_tower_middle"
+        } else if self.s.start_epoch >= 3 {
+            b"b_guard_tower_bronze"
+        } else if self.s.start_epoch >= 2 {
+            b"b_guard_tower_copper"
+        } else {
+            b"b_guard_tower_paleo"
+        }
+    }
+
+    /// THE SILO (`mg_start_town`): a granary in the middle cell of a 3x3 block of cells, a farm in each other cell -
+    /// a 6x6 block, the farms 2 tiles apart. A farm with no room is left out; fewer than four places loose farms.
+    fn place_silo(&mut self, host: &mut impl GameHost, player: u32, cx: i32, cy: i32) {
+        let Some((gx, gy)) = self.town_build(host, player, b"b_granary", cx, cy, 22) else {
+            for _ in 0..6 {
+                self.town_build(host, player, b"b_farm", cx, cy, 16);
             }
-            let (x, y) = (floor(o.location.x), floor(o.location.y));
-            let (dx, dy) = (i64::from(x - cx), i64::from(y - cy));
-            let d = dx * dx + dy * dy;
-            if d > i64::from(radius) * i64::from(radius) {
-                continue;
-            }
-            if d < bd {
-                bd = d;
-                best = Some((x, y));
+            return;
+        };
+        let mut farms = 0;
+        for (dx, dy) in [(-2, -2), (0, -2), (2, -2), (-2, 0), (2, 0), (-2, 2), (0, 2), (2, 2)] {
+            if self.town_build_at(host, player, b"b_farm", gx + dx, gy + dy).is_some() {
+                farms += 1;
             }
         }
-        best
+        for _ in farms..4 {
+            self.town_build(host, player, b"b_farm", gx, gy, 12);
+        }
+    }
+
+    /// A Settlement and two towers of the epoch's line at every start mine within 20 tiles (`mg_start_town`): a mine
+    /// within 5 tiles of a Settlement already laid shares it. None near: the town's own drop site, with its towers.
+    fn place_mines(&mut self, host: &mut impl GameHost, player: u32, cx: i32, cy: i32) {
+        let mut sites: Vec<(i32, i32)> = Vec::new();
+        for (mx, my) in self.start_mines(cx, cy, 20) {
+            if sites.len() >= 16 {
+                break;
+            }
+            if sites.iter().any(|(sx, sy)| (mx - sx).abs() <= 5 && (my - sy).abs() <= 5) {
+                continue;
+            }
+            let Some((sx, sy)) = self.town_build(host, player, b"b_settlement", mx, my, 10) else { continue };
+            sites.push((sx, sy));
+            let tower = self.town_tower();
+            self.town_build(host, player, tower, sx, sy, 3);
+            self.town_build(host, player, tower, sx, sy, 3);
+        }
+        if sites.is_empty() {
+            if let Some((sx, sy)) = self.town_build(host, player, b"b_settlement", cx, cy, 20) {
+                let tower = self.town_tower();
+                self.town_build(host, player, tower, sx, sy, 3);
+                self.town_build(host, player, tower, sx, sy, 3);
+            }
+        }
     }
 
     /// The TOWN start (`mg_start_town`, the first part): round the borrowed script's Capitol a granary and its farms,
@@ -1492,34 +1569,8 @@ impl<'a> Game<'a> {
         // the Capitol comes from the borrowed script's start (the feature loop); reserve its 2x2 so the town's buildings
         // keep off it
         self.claim_area(cx as u32, cy as u32, 2);
-        if let Some((gx, gy)) = self.town_build(host, player, b"b_granary", cx, cy, 12) {
-            for _ in 0..6 {
-                self.town_build(host, player, b"b_farm", gx, gy, 8);
-            }
-        } else {
-            for _ in 0..6 {
-                self.town_build(host, player, b"b_farm", cx, cy, 12);
-            }
-        }
-        // a Settlement at the start's mine, two towers of the epoch's line flanking it; no mine near (or no room
-        // there): the town's own drop site, so a town always has one
-        let at_mine = self
-            .nearest_mine(cx, cy, 24)
-            .and_then(|(mx, my)| self.town_build(host, player, b"b_settlement", mx, my, 10));
-        let settlement = at_mine.or_else(|| self.town_build(host, player, b"b_settlement", cx, cy, 20));
-        if let Some((sx, sy)) = settlement {
-            let tower: &[u8] = if self.s.start_epoch >= 4 {
-                b"b_guard_tower_middle"
-            } else if self.s.start_epoch >= 3 {
-                b"b_guard_tower_bronze"
-            } else if self.s.start_epoch >= 2 {
-                b"b_guard_tower_copper"
-            } else {
-                b"b_guard_tower_paleo"
-            };
-            self.town_build(host, player, tower, sx, sy, 3);
-            self.town_build(host, player, tower, sx, sy, 3);
-        }
+        self.place_silo(host, player, cx, cy);
+        self.place_mines(host, player, cx, cy);
         for name in [
             &b"b_barracks"[..],
             b"b_archery_range",

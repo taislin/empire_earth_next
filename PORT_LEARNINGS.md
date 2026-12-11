@@ -47085,5 +47085,8 @@ they mark their water by zeroing the tile (space!), not by height alone.
   (`ClassView::by_index(...).handle()`); passing the index crashed in `body_of`. The buildings are made as the
   editor's Create does (`SetBuilt(1,1,1)`, `mIsPaidFor`), at the game clock's 2 s. The Capitol and citizens stay the
   borrowed script's feature-loop ones (a town start skips only the walls), so the human seat gets the same citizens.
-  Verified: `--map-start 1` Middle Ages seed 43, `TOWN P2/P3/P4` list capitol/granary/farms/houses/production/
-  settlement, `cmd gather` and `cp trips` 4-5 gatherers a player, units 9/17 by 120 s.
+  The silo is the granary in the middle cell of a 3x3 block of 2x2 cells, a farm in each other cell (the game's
+  create levels each); the mines are a Settlement + two epoch towers at every gold/iron/stone mine within 20 tiles
+  (a mine within 5 of a laid settlement shares it). Verified: `--map-start 1` Middle Ages seed 43, `TOWN P2/P3/P4`
+  list capitol/granary/farms/houses/production, 2-6 settlements and 2-10 towers, `cmd gather` and `cp trips` 1-4
+  gatherers a player, units 9/22 by 120 s.
