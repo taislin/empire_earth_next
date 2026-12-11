@@ -2830,6 +2830,84 @@ mod tests {
     }
 
     #[test]
+    fn aa_strong_lays_its_maker() {
+        // defence.c aa_strong's maker: when the land AA units have no producer of their own, the building that makes
+        // them is laid near the base with two builders (the port's own producer search stands in for the tech tree's).
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 8_000_000,
+            memory_limit: 64 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            local builds, logs = {}, {}
+            print = function(...) local parts = {}; for i = 1, select('#', ...) do parts[i] = tostring(select(i, ...)) end
+                logs[#logs + 1] = table.concat(parts, " ") end
+            ai = {
+                units = function(f)
+                    if f ~= nil and f.category == "citizen" then return {10, 11} end
+                    return {}
+                end,
+                get = function(ids, _cols)
+                    local out = {x = {}, y = {}, inside = {}}
+                    for k, id in ipairs(ids) do
+                        if id == 10 then out.x[k], out.y[k] = 9, 9 end
+                        if id == 11 then out.x[k], out.y[k] = 11, 11 end
+                    end
+                    return out
+                end,
+                class = function(t)
+                    if t == "aa10_stinger_soldier" then return {family = 32, epoch = 10, building = false, cost = {food = 0, wood = 10, stone = 0, gold = 10, iron = 0}} end
+                    if t == "b_tank_factory" then return {family = 46, epoch = 10, building = true, cost = {food = 0, wood = 20, stone = 40, gold = 0, iron = 0}} end
+                    if t == "b_aa10_gun_88mm" then return {family = 46, epoch = 10, building = true, cost = {food = 0, wood = 30, stone = 30, gold = 0, iron = 0}} end
+                    return {family = 0, building = false}
+                end,
+                find_site = function() return 5, 5 end,
+                build = function(ids, t, x, y)
+                    builds[#builds + 1] = string.format("%s@%d,%d n=%d", t, x, y, #ids)
+                    return "ok", "none", 1, 700 + #builds
+                end,
+            }
+            local T = require("ageofai.airguard")
+            local S = require("ageofai.settings")
+            local was = S.aa_strong
+            S.aa_strong = true
+            local view = {
+                town_x = 10, town_y = 10, time = 100000, epoch = 10, population_cap = 200,
+                costs = {
+                    {type = "aa10_stinger_soldier", building = false, cost = {food = 0, wood = 10, stone = 0, gold = 10, iron = 0}},
+                    {type = "b_aa10_gun_88mm", building = true, cost = {food = 0, wood = 30, stone = 30, gold = 0, iron = 0}},
+                    {type = "b_tank_factory", building = true, cost = {food = 0, wood = 20, stone = 40, gold = 0, iron = 0}},
+                },
+                stock = {food = 0, wood = 1000, stone = 1000, gold = 1000, iron = 1000},
+            }
+            local prod = T._aa_producer(view)
+            T._aa_maker_tick(view, {aa_urgent = 1}, 100000)
+            S.aa_strong = was
+            return string.format("%s|%s", prod, table.concat(builds, " "))
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"aamaker", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        assert_eq!(r, Value::Str(b"b_tank_factory|b_tank_factory@5,5 n=2".to_vec()), "the maker: {r:?}");
+    }
+
+    #[test]
     fn the_army_view_sums_and_links() {
         // army_view.c's pure parts: the summary of members, its damage a second at a target, and the linking of
         // known enemies into armies (the game records are the caller's; these are plain tables).

@@ -206,9 +206,10 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 threat) AA buildings gets the missing ones at the nearest free spots 3..8 out, a 2x2 of the footprint
                 else a line, two builders on each, every 20 s). AA UNITS: the newest land AA type (family 32), 2 + the
                 aircraft seen (a quarter of the unit limit at most), up to 5 every 10 s through the train verb; the row
-                holds their cost. Not ported: the maker is not laid (the train verb's producer search stands in), and
-                the full threat model (aa_weight/aa_threat_expected: the port counts the aircraft seen and an enemy
-                Airport).
+                holds their cost. THE MAKER: when its land AA units have no producer of their own, the building that
+                makes them (the first of the game's makers the AI can make now) is laid near the base with two
+                builders, every 10 s. Not ported: the full threat model (aa_weight/aa_threat_expected: the port counts
+                the aircraft seen and an enemy Airport).
   armies.c      PARTLY -> army.lua: the force (one land army ordered as one: home at the station, the push at the
                 The raid answer as upstream (the fidelity pass): every 4 s with 3 soldiers, the raider nearest home
                 with a band of 3 within 14 of an own building or one hitting ours, seen there twice running, the
@@ -940,8 +941,8 @@ upstream's voice: llm_ai_decide between the AIs (the model answering another AI'
 through ai.offer/ai.offers, not the model).
 
 Still not ported of the files modified since 0ac6495 (their lines above describe the port at 0ac6495 unless they
-name a newer piece): defence.c's land AA units and maker (airguard.lua builds and counts the AA buildings itself),
-airstrike.c's bomber harassment,
+name a newer piece): defence.c's full threat model (aa_weight/aa_threat_expected: the port counts the aircraft
+seen and an enemy Airport), airstrike.c's bomber harassment,
 expand.c's THE LANDING AS THE PLAYER DOES IT, fleet.c's busy-dock bookkeeping and its kill/loss counters,
 and the newer parts of intel.c,
 cover.c, sites.c, stage.c, forces.c, stats.c, metal.c, diplo.c and skirmish.c, which are engine-level or named in

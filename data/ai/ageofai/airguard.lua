@@ -430,6 +430,19 @@ local function aa_units_tick(view, s, orders, air, now)
     print(string.format("anti-air strong: %d %s (has %d of %d)", n, best.type, have, want))
 end
 
+-- the building that makes its land AA units: the first of the game's makers that the AI can make now (upstream's
+-- aa_producer reads the tech tree's makers; the port has no tech tree, so it picks from the makers that exist)
+local AA_MAKERS = {"b_tank_factory", "b_mech_factory", "b_cyber_factory", "b_stable", "b_archery_range",
+                   "b_barracks", "b_navy_yard"}
+local function aa_producer(view)
+    for _, t in ipairs(AA_MAKERS) do
+        if V.cost(view, t) ~= nil then
+            return t
+        end
+    end
+    return nil
+end
+
 -- the newest anti-air building the game offers it now (aa_type_of KIND_AA_BUILDING: the newest epoch, the last of a
 -- tie) - its view.costs entry, or nil
 local function aa_newest(view)
@@ -1150,9 +1163,47 @@ M._aa_block_at = aa_block_at
 M._aa_strong_blocks = aa_strong_blocks
 M._aa_unit_newest = aa_unit_newest
 M._aa_units_tick = aa_units_tick
+M._aa_producer = aa_producer
 
 -- ---------------------------------------------------------------------------------------------------------------
 -- The step (airguard_tick): every AG_EVERY
+
+-- the maker's tick: when its land AA units have no producer of their own, lay one near the base with two builders
+local function aa_maker_tick(view, s, now)
+    if not S.aa_strong or not s.aa_urgent then
+        return
+    end
+    if s.aa_maker_t ~= nil and now - s.aa_maker_t < 10000 then
+        return
+    end
+    local ut = aa_unit_newest(view)
+    if ut == nil then
+        return
+    end
+    local mk = aa_producer(view)
+    if mk == nil then
+        return
+    end
+    local built = ai.units{type = mk, built = true}
+    local going = ai.units{type = mk, unfinished = true}
+    if #built > 0 or #going > 0 then
+        return
+    end
+    local x, y = ai.find_site(mk, view.town_x, view.town_y, {min = 0, max = 16})
+    if x == nil then
+        return
+    end
+    local builders = aa_builders(x, y, AAS_BUILDERS)
+    if #builders == 0 then
+        return
+    end
+    local code, _, _, id = ai.build(builders, mk, x, y)
+    if code == "ok" and id ~= nil then
+        s.aa_maker_t = now > 0 and now or 1
+        print(string.format("anti-air strong: maker %s at %d,%d", mk, x, y))
+    end
+end
+
 
 function M.step(view, memory, orders, budget, events)
     local s = state(memory)
@@ -1181,6 +1232,7 @@ function M.step(view, memory, orders, budget, events)
     aa_publish(view, s, have_aa, air)
     aa_strong_blocks(view, s, now)
     aa_units_tick(view, s, orders, air, now)
+    aa_maker_tick(view, s, now)
     -- THE AIR FORCE'S SIZE and the Airports for it
     local nm = #ids
     local pct = S.air_force_share or 0
@@ -1272,4 +1324,5 @@ function M.step(view, memory, orders, budget, events)
     end
 end
 
+M._aa_maker_tick = aa_maker_tick
 return M

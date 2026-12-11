@@ -47276,3 +47276,10 @@ they mark their water by zeroing the tile (space!), not by height alone.
   attack, at the force's middle (the razed site itself is not in the event). Pinned by
   `the_taken_mine_founds_its_claim` (1 mine; drop + 3 towers becomes 5 projects, 4 towers, claim true). The crew behind
   the push, walls/FORT and `site_taken` are not ported; the bit is off upstream's default.
+
+- **aa_strong's maker is a build near the base when the AA units have no producer.** `aa_producer` picks the first of
+  the game's makers that the AI can make (tank/mach/cyber factory, stable, archery range, barracks, navy yard);
+  `aa_maker_tick` lays one within 16 tiles with two builders every 10 s. Live EE-SIM with `aa_strong` and the urgent
+  state forced (both reverted): `anti-air strong: maker b_tank_factory at 33,68` for p3. The focused Lua test
+  (`aa_strong_lays_its_maker`) pins it. Upstream's `aa_producer` reads the tech tree's makers; the port's list is a
+  stand-in. Still unported: `aa_weight`/`aa_threat_expected` (the port counts aircraft seen and an enemy Airport).
