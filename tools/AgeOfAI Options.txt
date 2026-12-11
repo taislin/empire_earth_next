@@ -31,6 +31,10 @@ erosion 0
 #start_resources normal
 # start_citizens: script (the borrowed script's ring) or crescent (round the Capitol, the camera's side)
 start_citizens script
+# start_kind: capitol, nomads (no Capitol; the citizens spread over the start's land and the AI founds its
+#             settlement there), or landfall (no town: a transport of the start epoch off the start's water, the
+#             citizens aboard). town and planetfall are not made yet; without the key start_nomads decides.
+#start_kind capitol
 # start_nomads: capitol (the borrowed script's Capitol) or settlement (no Capitol; the citizens spread over the
-#               start's land and the AI founds its settlement there)
+#               start's land and the AI founds its settlement there); the old form of start_kind nomads
 start_nomads capitol

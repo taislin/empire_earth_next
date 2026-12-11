@@ -185,6 +185,40 @@ impl<H: EuHost + ?Sized> S<'_, H> {
     }
 }
 
+/// `MoveTo`'s tile/region/influence half, the minimap and the sight left alone: a map's ship put on its tile while
+/// the game starts (the minimap is not sized for this map yet). The tile, its region and the influence table updated;
+/// no minimap dot (the map's first draw makes them), no sight move.
+pub fn move_to_quiet<H: EuHost + ?Sized>(h: &mut H, unit: u64, x: i64, y: i64) {
+    let s = &mut S { h, unit };
+    let old_x = s.qa(EE_UNITS_EU_TILE_X, 0);
+    let old_y = s.qa(EE_UNITS_EU_TILE_Y, 0);
+    if old_x == x && old_y == y {
+        return;
+    }
+    if x != OFF_MAP {
+        s.q(EE_UNITS_EU_REMOVE_OFF_MAP);
+    }
+    s.qb(EE_UNITS_EU_SET_TILE_Y, y);
+    s.qb(EE_UNITS_EU_SET_TILE_X, x);
+    s.qbc(EE_UNITS_EU_SET_TILE, x, y);
+    let tile = s.q(EE_UNITS_EU_TILE);
+    if tile == 0 {
+        return;
+    }
+    if old_x != OFF_MAP {
+        s.q(EE_UNITS_EU_REMOVE_FROM_TILE);
+        s.q(EE_UNITS_EU_REMOVE_FROM_REGION);
+        if s.yes(EE_UNITS_EU_HAS_INFLUENCE) {
+            s.q(EE_UNITS_EU_INFLUENCE_REMOVE);
+        }
+    }
+    s.q(EE_UNITS_EU_ADD_TO_TILE);
+    s.q(EE_UNITS_EU_ADD_TO_REGION);
+    if s.yes(EE_UNITS_EU_HAS_INFLUENCE) {
+        s.qbc(EE_UNITS_EU_INFLUENCE_ADD, x, y);
+    }
+}
+
 /// `MoveTo(x, y, update_tiles)`: the unit to a tile; with `update_tiles` also the off-map list, the minimap, sight,
 /// the tile, region and influence tables, activation and the world's sort order.
 pub fn move_to<H: EuHost + ?Sized>(h: &mut H, unit: u64, x: i64, y: i64, update: bool) {
@@ -509,6 +543,11 @@ pub mod game {
     /// Safe internal entry for `EE_UNITS_EU_DO_*` bodies on `unit`.
     pub(crate) fn run_eu(action: i32, unit: u64, args: (i64, i64, i64)) -> i64 {
         run(&mut Game, action, unit, args.0, args.1, args.2)
+    }
+
+    /// Safe internal entry for [`move_to_quiet`]: a map's unit put on its tile (no minimap).
+    pub fn ee_units_eu_place(unit: *mut c_void, x: i64, y: i64) {
+        move_to_quiet(&mut Game, unit as usize as u64, x, y);
     }
 
     /// Safe internal entry for `EEUnit::CanGather`.

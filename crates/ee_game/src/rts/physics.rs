@@ -598,9 +598,14 @@ pub fn handle_message<C: PhysicsCpp, P: PhysicsPlat>(c: &mut C, p: &mut P, physi
     }
 }
 
-/// One step of the loop's tick: a tick run and counted (`Tick`, `mTicksRun++`).
+/// One step of the loop's tick: a tick run and counted (`Tick`, `mTicksRun++`); a landfall map's citizens aboard
+/// once the game runs (upstream `mapgen_safe_point`, between the map's making and the first steps' units).
 fn tick_once<C: PhysicsCpp>(c: &mut C, physics: usize) {
     c.tick(physics);
+    #[cfg(not(test))]
+    {
+        ee_sim::units::start_board::board_if_pending();
+    }
     let f = pf(c, physics);
     f.mTicksRun = f.mTicksRun.wrapping_add(1);
 }

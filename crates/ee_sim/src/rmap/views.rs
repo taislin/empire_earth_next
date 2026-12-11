@@ -61,6 +61,8 @@ pub struct RmapClassReads {
     pub is_wall: bool,
     pub ai_kind: i32,
     pub terrain_types: [bool; 17],
+    /// `mTransportCapacity` (a start's landfall ships take the citizens aboard)
+    pub transport_capacity: i32,
 }
 
 /// The class `class`'s members.
@@ -72,6 +74,7 @@ pub fn class_of(class: usize) -> RmapClassReads {
             is_wall: k.wall(),
             ai_kind: k.ai_kind() as i32,
             terrain_types: k.fields().get().mTerrainTypes,
+            transport_capacity: k.fields().get().mTransportCapacity,
         })
     })
 }

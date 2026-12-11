@@ -35,6 +35,8 @@ pub struct EeSimDriverSwitches {
     /// -1: any free port (kPlatSimAnyPort)
     pub port_offset: i32,
     pub scenario_dialogs: bool,
+    /// `--map-start` (the "Age of AI" start kind; -1 none)
+    pub map_start: i32,
 }
 
 /// The sweeps and capture hooks of the game (`kind`, ee/EESimCapture.h and the sweeps EESim.cpp calls).
@@ -97,6 +99,10 @@ pub trait Game: Send + Sync {
     /// --contact: the nearest pair of the computer players' soldiers ordered to their middle (the units moved)
     fn contact(&self) -> u32 {
         0
+    }
+    /// --map-start: per player, the transports, the citizens and how many are aboard (a landfall start's ships)
+    fn landfall_report(&self) -> Vec<(u32, u32, u32, u32)> {
+        Vec::new()
     }
     fn cancel_game(&self);
     fn editor_step(&self, words: &[String]) -> super::editor::Step;
@@ -206,6 +212,9 @@ impl Game for CppGame {
     }
     fn contact(&self) -> u32 {
         super::sim_host::contact()
+    }
+    fn landfall_report(&self) -> Vec<(u32, u32, u32, u32)> {
+        super::sim_host::landfall_report()
     }
     fn cancel_game(&self) {
         super::sim_host::cancel_game()

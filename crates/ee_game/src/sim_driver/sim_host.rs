@@ -305,6 +305,37 @@ pub fn set_switches(s: &EeSimDriverSwitches) {
     h(O::SetScenarioDialogs, 0, &[s.scenario_dialogs as i64]);
     // kPlatSimAnyPort (-1): every port the protocol binds 0
     plat::gPlatSimPortOffset.set(if s.port_offset >= 0 { s.port_offset } else { -1 });
+    // the "Age of AI" map's start kind (upstream's map_start setting; a file's own when -1)
+    ee_sim::rmap::game::set_aoi_start_override(s.map_start);
+}
+
+/// --map-start: per player, the transports, the citizens and how many are aboard (the landfall start's safe point).
+pub fn landfall_report() -> Vec<(u32, u32, u32, u32)> {
+    let players = h(O::NumPlayers, 0, &[]) as u32;
+    let mut out = Vec::new();
+    for player in 1..=players {
+        let (ships, citizens, aboard) = crate::sim_world::with_world(|w| {
+            let (mut ships, mut citizens, mut aboard) = (0u32, 0u32, 0u32);
+            for (_, u) in w.units().iter() {
+                if (u.rts.mUnitID >> 24) != player || u.unit.mHitPoints <= 0 {
+                    continue;
+                }
+                let Some(cid) = u.unit.mUnitClass else { continue };
+                let Some(c) = w.class(cid) else { continue };
+                if c.fields.mCategory == 0x12 {
+                    ships += 1;
+                } else if c.fields.mCategory == 6 {
+                    citizens += 1;
+                    if u.complex.mContainer.is_some() {
+                        aboard += 1;
+                    }
+                }
+            }
+            (ships, citizens, aboard)
+        });
+        out.push((player, ships, citizens, aboard));
+    }
+    out
 }
 
 /// `gPlatSimNoHumanDefeatHits`; a negative argument reads, 0 clears.

@@ -186,6 +186,7 @@ pub mod select;
 pub mod selection;
 pub mod sight;
 pub mod sight_host;
+pub mod start_board;
 pub mod stats;
 pub mod step;
 pub mod store;

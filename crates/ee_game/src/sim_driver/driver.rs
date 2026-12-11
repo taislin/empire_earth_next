@@ -137,6 +137,7 @@ struct Run {
     volcano_total: u32,
     volcano_seen: Vec<u32>,
     next_contact: i32,
+    map_start_reported: bool,
 }
 
 /// The after-tick's schedules, kept over a batch's games (the C++ driver's function statics).
@@ -668,6 +669,23 @@ impl Driver {
             if options.app_sweep && ticks.app_sweeps == 1 && time >= 600000 {
                 ticks.app_sweeps = 2;
                 self.game.sweep(EE_SIM_DRIVER_SWEEP_STORMS, 0);
+            }
+        }
+        // --map-start: the landfall start's ships and how many citizens are aboard once the game runs
+        if options.map_start >= 0 {
+            // the report once the engine's safe-point boarding has had its ticks
+            if time >= 10000 {
+                let report = {
+                    let mut run = lock(&self.run);
+                    let due = !run.map_start_reported;
+                    run.map_start_reported = true;
+                    due
+                };
+                if report {
+                    for (p, ships, citizens, aboard) in self.game.landfall_report() {
+                        self.note(&format!("MAP-START-aboard P{p} ships {ships} citizens {citizens} aboard {aboard}"));
+                    }
+                }
             }
         }
         let due = time >= lock(&self.run).next_sample_ms;
@@ -1242,6 +1260,7 @@ impl Driver {
             no_human_defeat: i32::from(o.no_human_defeat),
             port_offset: if o.port_offset >= 0 { o.port_offset as i32 } else { -1 },
             scenario_dialogs: !o.scenario.is_empty() || !o.campaign.is_empty(),
+            map_start: o.map_start,
         }
     }
 
@@ -1311,6 +1330,12 @@ impl Driver {
         for (p, unit_type, x, y) in &options.spawns {
             let id = self.game.spawn_unit(*p, unit_type, *x, *y);
             self.note(&format!("SPAWN P{p} {unit_type} {x},{y} -> {id}"));
+        }
+        if options.map_start >= 0 {
+            self.note(&format!("MAP-START kind {}", options.map_start));
+            for (p, ships, citizens, aboard) in self.game.landfall_report() {
+                self.note(&format!("MAP-START P{p} ships {ships} citizens {citizens} aboard {aboard}"));
+            }
         }
         self.game.lock(EE_SIM_DRIVER_WRITE_LOCK);
         let (count, current) = {

@@ -68,6 +68,9 @@ pub struct Options {
     /// `--spawn PLAYER:TYPE:X:Y`: a unit made for a player at a tile before the AI's first step (the AI test seam of
     /// upstream's `spawn` command: a contact forced for the counters/escort/creep paths)
     pub spawns: Vec<(u32, String, i32, i32)>,
+    /// `--map-start KIND`: the "Age of AI" start kind for the map (0 capitol, 2 nomads, 3 landfall; -1 the file's),
+    /// as upstream's `map_start` random map setting
+    pub map_start: i32,
     /// `--games`: the game's stderr ("" the process's)
     pub err: String,
     /// `--games`: the game's name in the batch's markers
@@ -120,6 +123,7 @@ impl Default for Options {
             contact_ms: -1,
             scen_targets: Vec::new(),
             spawns: Vec::new(),
+            map_start: -1,
             err: String::new(),
             id: String::new(),
         }
@@ -273,7 +277,7 @@ pub enum Taken {
     Bad(String),
 }
 
-const WITH_VALUE: [&str; 21] = [
+const WITH_VALUE: [&str; 22] = [
     "--seed",
     "--ai",
     "--map-size",
@@ -287,6 +291,7 @@ const WITH_VALUE: [&str; 21] = [
     "--volcano",
     "--scen-target",
     "--spawn",
+    "--map-start",
     "--contact",
     "--engine",
     "--report",
@@ -370,6 +375,7 @@ pub fn game_option(args: &[String], index: &mut usize, o: &mut Options, make_dir
             Ok(t) => o.spawns.push(t),
             Err(e) => return Taken::Bad(e),
         },
+        "--map-start" => o.map_start = c_atol(&v),
         "--engine" => o.engine = v,
         "--report" => o.report = absolute(&v),
         "--trace" => o.trace = absolute(&v),

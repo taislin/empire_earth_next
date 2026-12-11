@@ -24,8 +24,23 @@ const ELEVATION_OFFSET: f32 = -10.0;
 /// `kHeightEpsilon` (EECPAttackSubGroup.cpp): a terrain's ambient unit chance is a percentage.
 const HEIGHT_EPSILON: f32 = 0.01;
 
+/// EE-SIM's `--map-start`: the start kind the options file would carry (0 capitol .. 4 planetfall), -1 none.
+pub static AOI_START_OVERRIDE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+/// `--map-start KIND` (EE-SIM): the start kind for the next map; a negative value clears it.
+pub fn set_aoi_start_override(kind: i32) {
+    AOI_START_OVERRIDE.store(kind, std::sync::atomic::Ordering::Relaxed);
+}
+
 const TERRAIN_CLIFF: i32 = 9;
+const TERRAIN_DEEP_WATER: i32 = 1;
+const TERRAIN_SHALLOW_WATER: i32 = 10;
 const TERRAIN_SPACE: i32 = 12;
+
+/// The game's water terrains (`EETerrainTable`: deep water 1, shallow water 10).
+fn terrain_is_water(terrain: i32) -> bool {
+    terrain == TERRAIN_DEEP_WATER || terrain == TERRAIN_SHALLOW_WATER
+}
 
 const RESOURCE_FOOD: i32 = 2;
 const RESOURCE_WOOD: i32 = 3;
@@ -160,6 +175,8 @@ pub struct EeRmapGameState {
     pub random_seed: u32,
     pub random_integers_seed: u32,
     pub resource_terrain_texture: [i32; 7],
+    /// `EEGameOptions::mEpochStart` (the start epoch: the landfall transport is the player's epoch's).
+    pub start_epoch: i32,
     /// Port: the "Age of AI" map type: no ambient units and no inherited script walls from the generator it borrows.
     pub aoi: u8,
 }
@@ -199,6 +216,8 @@ pub struct EeRmapGameClass {
     pub tile_size: i32,
     pub is_land_citizen: u8,
     pub is_wall: u8,
+    /// `mTransportCapacity` (a start's ships take the citizens aboard; 0: none)
+    pub transport_capacity: i32,
 }
 
 /// The map, the mesh, the tables and the units, for the passes.
@@ -231,6 +250,11 @@ pub trait GameHost {
     /// `CreateUnitAtPoint` for `(*mGamePlayers)[owner]`; a complex unit is built and paid for. Returns the resource
     /// type (food 2 .. iron 6) of a new resource unit with an amount, else -1.
     fn create_unit_at_point(&mut self, owner: u32, class: u32, x: f32, y: f32, heading: f32) -> i32;
+    /// The unit `CreateUnitAtPoint` made (its handle; 0: none). The landfall start boards its citizens on its ships
+    /// with it (`EEComplexUnit::LoadCargo`).
+    fn create_unit_at_point_handle(&mut self, _owner: u32, _class: u32, _x: f32, _y: f32, _heading: f32) -> u64 {
+        0
+    }
     /// `CreateUnitAtTile` for `(*mGamePlayers)[owner]`.
     fn create_unit_at_tile(&mut self, owner: u32, class: u32, x: i32, y: i32, heading: f32);
     /// `EERandomMap::PlaceWall` for `(*mGamePlayers)[player]`.
@@ -834,7 +858,14 @@ impl<'a> Game<'a> {
             path.push(b'\\');
         }
         path.extend_from_slice(b"AgeOfAI Options.txt\0");
-        let Some(text) = crate::rmap::object::read_text(&path) else { return opts };
+        let forced = AOI_START_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed);
+        let Some(text) = crate::rmap::object::read_text(&path) else {
+            // (no options file: the defaults, and EE-SIM's start kind still applies)
+            if forced >= 0 {
+                opts[0] = 54 * forced;
+            }
+            return opts;
+        };
         let (mut climate, mut zones, mut rivers, mut lakes) = (1i32, 0i32, 1i32, 0i32);
         let (mut land, mut hills, mut oases) = (2i32, 0i32, 0i32);
         let (mut swamps, mut fjords) = (0i32, 0i32);
@@ -842,6 +873,7 @@ impl<'a> Game<'a> {
         let mut erosion = 0i32;
         let mut start_citizens = 0i32;
         let mut nomads = 0i32;
+        let mut start_kind = -1i32;
         for line in text.split(|&c| c == b'\n') {
             // a comment starts at ; or #, a key and value are split on spaces, tabs and =
             let line = line.iter().copied().take_while(|&c| c != b'\r' && c != b';' && c != b'#').collect::<Vec<u8>>();
@@ -878,6 +910,16 @@ impl<'a> Game<'a> {
                 b"lakes" | b"map_lakes" => lakes = value.clamp(0, 2),
                 b"oases" | b"map_oases" => oases = value.clamp(0, 2),
                 b"swamps" | b"map_swamps" => swamps = value.clamp(0, 2),
+                b"start_kind" | b"map_start" => {
+                    start_kind = match val.to_ascii_lowercase().as_slice() {
+                        b"capitol" => 0,
+                        b"town" => 1,
+                        b"nomad" | b"nomads" | b"settlement" => 2,
+                        b"landfall" | b"sea" => 3,
+                        b"planetfall" | b"space" => 4,
+                        _ => value.clamp(0, 4),
+                    }
+                }
                 b"start_nomads" | b"map_start_nomads" => {
                     nomads = match val.to_ascii_lowercase().as_slice() {
                         b"capitol" => 0,
@@ -896,14 +938,20 @@ impl<'a> Game<'a> {
                 _ => {}
             }
         }
-        opts[0] = layout + 9 * (start_resources + 1);
+        if start_kind < 0 {
+            start_kind = if nomads != 0 { 2 } else { 0 };
+        }
+        if forced >= 0 {
+            start_kind = forced;
+        }
+        opts[0] = layout + 9 * (start_resources + 1) + 54 * start_kind;
         opts[2] = land + 5 * (hills + 3 * erosion);
         opts[3] = climate + 3 * zones + 9 * swamps + 27 * start_citizens + 81 * nomads;
         opts[4] = rivers + 3 * lakes + 9 * oases + 27 * fjords;
         #[cfg(not(test))]
         crate::rmap::object::debug_out(&format!(
-            "Age of AI map options: layout {} rotation {} land {} climate {} zones {} rivers {} lakes {} hills {} erosion {} oases {} swamps {} fjords {} start_resources {} start_citizens {} start_nomads {}\n",
-            layout, opts[1], land, climate, zones, rivers, lakes, hills, erosion, oases, swamps, fjords, start_resources, start_citizens, nomads
+            "Age of AI map options: layout {} rotation {} land {} climate {} zones {} rivers {} lakes {} hills {} erosion {} oases {} swamps {} fjords {} start_resources {} start_citizens {} start_nomads {} start_kind {}\n",
+            layout, opts[1], land, climate, zones, rivers, lakes, hills, erosion, oases, swamps, fjords, start_resources, start_citizens, nomads, start_kind
         ));
         opts
     }
@@ -1055,14 +1103,286 @@ impl<'a> Game<'a> {
         None
     }
 
+    /// The water cells, 1 each: a tile the game painted deep or shallow water (`PaintTiles`' terrain; 1 and 10).
+    fn water_cells(&self, host: &mut impl GameHost) -> Vec<u8> {
+        // (the tiles' side: the height grid has one more row and column of mesh points)
+        let n = self.s.grid_size;
+        let mut water = vec![0u8; (n * n) as usize];
+        for x in 0..n {
+            for y in 0..n {
+                let Some(tile) = host.tile(x, y) else { continue };
+                if terrain_is_water(tile.terrain_type) {
+                    water[(y * n + x) as usize] = 1;
+                }
+            }
+        }
+        water
+    }
+
+    /// Tiles off the nearest land over the water, 8 ways (`mg_land_dist`): 0 on land, the distance off it on water
+    /// (255 past 254).
+    fn land_distances(&self, water: &[u8]) -> Vec<u8> {
+        let n = self.s.grid_size as i32;
+        let mut d = vec![0u8; (n * n) as usize];
+        let mut queue: std::collections::VecDeque<i32> = std::collections::VecDeque::new();
+        for i in 0..(n * n) {
+            if water[i as usize] != 0 {
+                d[i as usize] = 255;
+            } else {
+                queue.push_back(i);
+            }
+        }
+        while let Some(i) = queue.pop_front() {
+            let (x, y) = (i % n, i / n);
+            let di = d[i as usize];
+            for k in 0..9 {
+                let (tx, ty) = (x + k % 3 - 1, y + k / 3 - 1);
+                if tx < 0 || ty < 0 || tx >= n || ty >= n {
+                    continue;
+                }
+                let t = ty * n + tx;
+                if d[t as usize] <= di + 1 || di >= 254 {
+                    continue;
+                }
+                d[t as usize] = di + 1;
+                queue.push_back(t);
+            }
+        }
+        d
+    }
+
+    /// The starts' ships' water (`mg_start_ships`), per `self.players`' entry: the tile of that player's own water
+    /// the common distance off the land nearest its start, from deep water (all corners below the sea) when the map
+    /// has it, else any.
+    fn landfall_ships(&self, host: &mut impl GameHost) -> Vec<Option<(i32, i32)>> {
+        let n = self.s.grid_size as i32;
+        let mut out = vec![None; self.players.len()];
+        let seats: Vec<usize> =
+            self.players.iter().enumerate().filter(|(_, p)| p.is_neutral == 0).map(|(i, _)| i).collect();
+        if seats.is_empty() {
+            return out;
+        }
+        // deep water: terrain 1 (the shallows, 10, are next to the coast)
+        let mut deep = vec![0u8; (n * n) as usize];
+        for x in 0..n {
+            for y in 0..n {
+                if host.tile(x as u32, y as u32).is_some_and(|t| t.terrain_type == TERRAIN_DEEP_WATER) {
+                    deep[(y * n + x) as usize] = 1;
+                }
+            }
+        }
+        let all = self.land_distances(&self.water_cells(host));
+        for use_deep in [true, false] {
+            let water = if use_deep { &deep } else { &all };
+            let usable: Vec<u8> = water
+                .iter()
+                .enumerate()
+                .map(|(i, _)| u8::from(water[i] != 0 && all[i] != 0 && all[i] != 255))
+                .collect();
+            if !usable.iter().any(|&v| v != 0) {
+                continue;
+            }
+            // each player's own water: nearer its start than any other's; and its deepest
+            let mut deepest = vec![0u8; self.players.len()];
+            let mut any = 0u8;
+            for i in 0..(n * n) as usize {
+                if usable[i] == 0 {
+                    continue;
+                }
+                let (x, y) = ((i as i32) % n, (i as i32) / n);
+                let mut own = seats[0];
+                let mut od = -1i64;
+                for &p in &seats {
+                    let (sx, sy) = (self.players[p].position.x as i32, self.players[p].position.y as i32);
+                    let q = i64::from(x - sx) * i64::from(x - sx) + i64::from(y - sy) * i64::from(y - sy);
+                    if od < 0 || q < od {
+                        od = q;
+                        own = p;
+                    }
+                }
+                deepest[own] = deepest[own].max(all[i]);
+                any = any.max(all[i]);
+            }
+            if any == 0 {
+                continue;
+            }
+            let mut d = 255u8;
+            for &p in &seats {
+                let got = if deepest[p] > 0 { deepest[p] } else { any };
+                d = d.min(got);
+            }
+            if d == 0 {
+                continue;
+            }
+            // each player's tile at d nearest its start (its own water; else any, 8 tiles from the others)
+            let mut done = true;
+            let mut placed: Vec<(i32, i32)> = Vec::new();
+            for &p in &seats {
+                let (sx, sy) = (self.players[p].position.x as i32, self.players[p].position.y as i32);
+                let own_water = deepest[p] > 0;
+                let mut best = None;
+                let mut best_d = i64::MAX;
+                for i in 0..(n * n) as usize {
+                    if usable[i] == 0 || all[i] != d {
+                        continue;
+                    }
+                    let (x, y) = ((i as i32) % n, (i as i32) / n);
+                    if own_water {
+                        let mut own = seats[0];
+                        let mut od = -1i64;
+                        for &o in &seats {
+                            let (ox, oy) = (self.players[o].position.x as i32, self.players[o].position.y as i32);
+                            let q = i64::from(x - ox) * i64::from(x - ox) + i64::from(y - oy) * i64::from(y - oy);
+                            if od < 0 || q < od {
+                                od = q;
+                                own = o;
+                            }
+                        }
+                        if own != p {
+                            continue;
+                        }
+                    } else if placed.iter().any(|&(ox, oy)| {
+                        let dx = i64::from(x - ox);
+                        let dy = i64::from(y - oy);
+                        dx * dx + dy * dy < 8 * 8
+                    }) {
+                        continue;
+                    }
+                    let q = i64::from(x - sx) * i64::from(x - sx) + i64::from(y - sy) * i64::from(y - sy);
+                    if q < best_d {
+                        best_d = q;
+                        best = Some((x, y));
+                    }
+                }
+                let Some(at) = best else {
+                    done = false;
+                    break;
+                };
+                out[p] = Some(at);
+                placed.push(at);
+            }
+            if done {
+                return out;
+            }
+            out.iter_mut().for_each(|o| *o = None);
+        }
+        out
+    }
+
+    /// Another ship's water beside a start's (`mg_ship_beside`): the nearest water within 12 tiles that is 2 tiles
+    /// from the ships already there.
+    fn water_beside(&self, water: &[u8], x: i32, y: i32, ships: &[(i32, i32)]) -> Option<(i32, i32)> {
+        let n = self.s.grid_size as i32;
+        let mut best = None;
+        let mut best_d = i64::MAX;
+        for dy in -12..=12 {
+            for dx in -12..=12 {
+                let (tx, ty) = (x + dx, y + dy);
+                let d2 = i64::from(dx) * i64::from(dx) + i64::from(dy) * i64::from(dy);
+                if tx < 0 || ty < 0 || tx >= n || ty >= n || d2 >= best_d {
+                    continue;
+                }
+                if water[(ty * n + tx) as usize] == 0 {
+                    continue;
+                }
+                if ships.iter().any(|&(ox, oy)| {
+                    let (ux, uy) = (tx - ox, ty - oy);
+                    ux * ux + uy * uy < 4
+                }) {
+                    continue;
+                }
+                best_d = d2;
+                best = Some((tx, ty));
+            }
+        }
+        best
+    }
+
+    /// The landfall transport of the game's start epoch (`mg_start_ship`): the six transports of the game, the raft
+    /// before the Stone Age too.
+    fn landfall_ship_class(&self) -> Option<u32> {
+        const NAMES: [&[u8]; 6] = [
+            b"s02_stone_transport",
+            b"s03_copper_transport",
+            b"s04_bronze_transport",
+            b"s08_imperial_transport",
+            b"s10_atomic_age_transport",
+            b"s13_gargantua_transport",
+        ];
+        const EPOCH: [i32; 6] = [2, 3, 4, 8, 10, 13];
+        let mut best = None;
+        for k in 0..NAMES.len() {
+            if k > 0 && self.s.start_epoch < EPOCH[k] {
+                continue;
+            }
+            let id = crate::ai::names_db::class_by_name(NAMES[k]);
+            if id >= 0 {
+                best = Some(id as u32);
+            }
+        }
+        best
+    }
+
+    /// A start unit at the point: `CreateUnitAtPoint` (the mapgen's create; the safe point puts a ship on its tile).
+    fn place_at(host: &mut impl GameHost, player: u32, class: u32, x: f32, y: f32) -> u64 {
+        host.create_unit_at_point_handle(player, class, x, y, 0.0)
+    }
+
+    /// The landfall start (`mg_start_aboard`): no Capitol; a transport of the player's epoch on its own water (another
+    /// beside when one is full), the citizens on its tile, listed for the boarding once the map is made.
+    fn place_landfall(&mut self, host: &mut impl GameHost, ships: &[Option<(i32, i32)>]) {
+        let Some(ship_class) = self.landfall_ship_class() else { return };
+        let citizen = crate::ai::names_db::class_by_name(b"citizen");
+        let female = crate::ai::names_db::class_by_name(b"female_citizen");
+        if citizen < 0 {
+            return;
+        }
+        let capacity = host.unit_class(ship_class).map_or(0, |c| c.transport_capacity).max(1);
+        let water = self.water_cells(host);
+        for (i, p) in self.players.iter().enumerate() {
+            if p.is_neutral != 0 {
+                continue;
+            }
+            let Some((sx, sy)) = ships.get(i).copied().flatten() else { continue };
+            let want = host.max_starting_citizens(p.index).max(0);
+            let mut taken: Vec<(i32, i32)> = vec![(sx, sy)];
+            let mut at = (sx, sy);
+            let mut room = 0i32;
+            for k in 0..want {
+                let class = if k % 2 == 1 && female >= 0 { female } else { citizen };
+                if room < 1 {
+                    if k > 0 {
+                        let Some(next) = self.water_beside(&water, sx, sy, &taken) else { break };
+                        taken.push(next);
+                        at = next;
+                    }
+                    let (x, y) = (at.0 as f32 + 0.5, at.1 as f32 + 0.5);
+                    Self::place_at(host, p.index, ship_class, x, y);
+                    crate::units::start_board::enqueue(p.index, ship_class, at.0, at.1);
+                    room = capacity;
+                }
+                let (x, y) = (at.0 as f32 + 0.5, at.1 as f32 + 0.5);
+                Self::place_at(host, p.index, class as u32, x, y);
+                room -= 1;
+            }
+        }
+    }
+
     /// `EERandomMap::PlaceFeatures`: each player's start units (citizens up to the player's limit, ring units on
     /// random free tiles) and walls, then the herds, owned by nature.
     pub fn place_features(&mut self, host: &mut impl GameHost) {
         let class_count = host.unit_class_count();
-        // "Age of AI": the start citizens in the crescent round the Capitol (upstream mg_start_capitol) instead of the
-        // borrowed script's ring
-        let crescent = self.aoi && crate::rmap::generator::aoi_citizens_opt(self.aoi_opts) > 0;
-        let nomads = self.aoi && crate::rmap::generator::aoi_nomads_opt(self.aoi_opts) > 0;
+        // "Age of AI": the start kind (upstream map_start): capitol, nomads or landfall (a transport of the start
+        // epoch off the start's water); the crescent round the Capitol replaces the borrowed script's ring
+        let start_kind = if self.aoi { crate::rmap::generator::aoi_start_kind(self.aoi_opts) } else { 0 };
+        let crescent = self.aoi && start_kind != 2 && crate::rmap::generator::aoi_citizens_opt(self.aoi_opts) > 0;
+        let nomads = self.aoi && start_kind == 2;
+        let ships =
+            if self.aoi && start_kind == 3 && !self.is_space_map() { self.landfall_ships(host) } else { Vec::new() };
+        let landfall = ships.iter().any(|s| s.is_some());
+        if landfall {
+            self.place_landfall(host, &ships);
+        }
         for p in self.players {
             if p.is_neutral != 0 {
                 continue;
@@ -1074,6 +1394,10 @@ impl<'a> Game<'a> {
             for f in self.features {
                 let Some(entry) = self.unit_name(f.unit_type) else { continue };
                 if f.is_herd != 0 || entry.unit_class as u32 >= class_count {
+                    continue;
+                }
+                // a landfall start is its ships and their citizens (upstream mg_start_aboard): no script units
+                if landfall && f.is_herd == 0 {
                     continue;
                 }
                 let class_index = entry.unit_class as u32;
@@ -1165,8 +1489,8 @@ impl<'a> Game<'a> {
                 self.create_feature_unit(host, owner, class_index, x, y, f.angle);
             }
             // the borrowed script's start walls are placed on a normal "Age of AI" map; on a space map they can
-            // be space walls (buildings), so they are skipped there
-            if !self.aoi || !self.is_space_map() {
+            // be space walls (buildings), so they are skipped there; a landfall start has no town
+            if !landfall && (!self.aoi || !self.is_space_map()) {
                 for w in self.walls {
                     let Some(entry) = self.unit_name(w.unit_type) else { continue };
                     if entry.unit_class as u32 >= class_count {

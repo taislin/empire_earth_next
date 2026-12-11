@@ -91,6 +91,7 @@ impl Fixture {
                 random_seed: 11,
                 random_integers_seed: 13,
                 resource_terrain_texture: [10, 11, 12, 13, -1, -1, 16],
+                start_epoch: 0,
                 aoi: 0,
             },
         }
@@ -255,7 +256,7 @@ impl GameHost for Fake {
 }
 
 fn class(tile_size: i32) -> Option<EeRmapGameClass> {
-    Some(EeRmapGameClass { tile_size, is_land_citizen: 0, is_wall: 0 })
+    Some(EeRmapGameClass { tile_size, is_land_citizen: 0, is_wall: 0, transport_capacity: 0 })
 }
 
 #[test]
@@ -432,10 +433,51 @@ fn aoi_options_read_layout_and_the_other_keys() {
     // the nomad start rides above the crescent
     std::fs::write(&file, "start_nomads settlement\n").unwrap();
     assert_eq!(read()[3], 1 + 81, "start_nomads was not packed");
+    // the start kind rides above the resource preset: layout 1, landfall
+    std::fs::write(&file, "layout 1\nstart_kind landfall\n").unwrap();
+    let opts = read();
+    assert_eq!(opts[0], 1 + 54 * 3, "start_kind was not packed");
+    assert_eq!(crate::rmap::generator::aoi_start_kind(opts), 3, "the start kind was not read");
+    // start_nomads without start_kind is the nomad start
+    std::fs::write(&file, "start_nomads settlement\n").unwrap();
+    assert_eq!(crate::rmap::generator::aoi_start_kind(read()), 2);
     // an absent file keeps the defaults
     std::fs::remove_file(&file).unwrap();
     assert_eq!(read(), [0, -1, 2, 1, 1]);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn landfall_finds_each_players_water() {
+    // water on both flanks (deep water, terrain 1), the middle land: each player's own water
+    let mut f = Fixture::new(48);
+    f.players = vec![
+        EeRmapGamePlayer { position: Point::new(16.0, 24.0), index: 1, is_neutral: 0 },
+        EeRmapGamePlayer { position: Point::new(32.0, 24.0), index: 2, is_neutral: 0 },
+    ];
+    let mut h = Fake::new(48);
+    for x in 0..48 {
+        for y in 0..48 {
+            let i = h.at(x, y);
+            h.terrain[i] = if (8..40).contains(&x) { 0 } else { 1 };
+        }
+    }
+    let ships = f.run(&mut h, |g, h| g.landfall_ships(h));
+    assert_eq!(ships.len(), 2, "a ship per player");
+    let (a, b) = (ships[0].expect("player 1's water"), ships[1].expect("player 2's water"));
+    assert!(a.0 < 8 && b.0 >= 40, "each ship on its own flank: {a:?} {b:?}");
+    assert_eq!((a.1, b.1), (24, 24), "the water nearest each start");
+    // another ship beside a full one: 2 tiles from it, on the water
+    let beside = f.run(&mut h, |g, h| g.water_beside(&g.water_cells(h), a.0, a.1, &[a]));
+    let (bx, by) = beside.expect("water beside the ship");
+    assert!(bx < 8 && (bx - a.0).abs() + (by - a.1).abs() >= 2, "not 2 tiles off: {bx},{by}");
+}
+
+#[test]
+fn landfall_ship_class_follows_the_start_epoch() {
+    let mut f = Fixture::new(8);
+    f.state.start_epoch = 0;
+    assert_eq!(f.run(&mut Fake::new(8), |g, _| g.landfall_ship_class()), None, "no data here: no transport");
 }
 
 #[test]
@@ -622,7 +664,7 @@ fn age_of_ai_maps_skip_ambient_units_and_space_map_walls() {
     f.players = vec![EeRmapGamePlayer { position: Point::new(4.0, 4.0), index: 2, is_neutral: 0 }];
     f.unit_names = vec![EeRmapGameUnitName { unit_class: 2, size: 1 }];
     f.walls = vec![EeRmapGameWall { start_x: 1, start_y: 1, end_x: 3, end_y: 1, unit_type: 0 }];
-    h.classes[2] = Some(EeRmapGameClass { tile_size: 1, is_land_citizen: 0, is_wall: 1 });
+    h.classes[2] = Some(EeRmapGameClass { tile_size: 1, is_land_citizen: 0, is_wall: 1, transport_capacity: 0 });
     f.run(&mut h, |g, h| g.place_features(h));
     assert_eq!(h.walls.len(), 1, "a normal map places the script's wall");
     h.walls.clear();
@@ -682,8 +724,13 @@ fn trees_take_a_random_type_of_their_forest_and_its_texture() {
 fn start_units_respect_the_citizen_limit_and_paint_resources() {
     let mut f = Fixture::new(16);
     let mut h = Fake::new(16);
-    h.classes = vec![None, Some(EeRmapGameClass { tile_size: 1, is_land_citizen: 1, is_wall: 0 }), class(1), None];
-    h.classes.push(Some(EeRmapGameClass { tile_size: 1, is_land_citizen: 0, is_wall: 1 }));
+    h.classes = vec![
+        None,
+        Some(EeRmapGameClass { tile_size: 1, is_land_citizen: 1, is_wall: 0, transport_capacity: 0 }),
+        class(1),
+        None,
+    ];
+    h.classes.push(Some(EeRmapGameClass { tile_size: 1, is_land_citizen: 0, is_wall: 1, transport_capacity: 0 }));
     h.citizens = 1;
     h.resource_of = vec![(2, RESOURCE_GOLD)];
     f.unit_names = vec![
@@ -718,8 +765,8 @@ fn a_nomad_start_places_no_capitol_and_scatters_the_citizens_on_the_land() {
     // class 1 a citizen, class 2 the Capitol (a 2-tile building that is no citizen)
     h.classes = vec![
         None,
-        Some(EeRmapGameClass { tile_size: 1, is_land_citizen: 1, is_wall: 0 }),
-        Some(EeRmapGameClass { tile_size: 2, is_land_citizen: 0, is_wall: 0 }),
+        Some(EeRmapGameClass { tile_size: 1, is_land_citizen: 1, is_wall: 0, transport_capacity: 0 }),
+        Some(EeRmapGameClass { tile_size: 2, is_land_citizen: 0, is_wall: 0, transport_capacity: 0 }),
     ];
     h.citizens = 2;
     f.unit_names = vec![EeRmapGameUnitName { unit_class: 1, size: 1 }, EeRmapGameUnitName { unit_class: 2, size: 2 }];

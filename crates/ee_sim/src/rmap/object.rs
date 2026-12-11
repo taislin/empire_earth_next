@@ -500,6 +500,7 @@ impl GameHost for PassHost<'_> {
             tile_size: views::class_of(c).tile_size,
             is_land_citizen: h(O::ClassIsLandCitizen, c, &[]) as u8,
             is_wall: views::class_of(c).is_wall as u8,
+            transport_capacity: views::class_of(c).transport_capacity,
         })
     }
     fn class_allows_terrain(&mut self, class: u32, terrain_type: i32) -> bool {
@@ -510,19 +511,12 @@ impl GameHost for PassHost<'_> {
         h(O::PlayerMaxStartingCitizens, self.world.player(player), &[]) as i32
     }
     fn create_unit_at_point(&mut self, owner: u32, class: u32, x: f32, y: f32, heading: f32) -> i32 {
-        let c = views::class(class as i64);
-        let player = self.world.player(owner) as i64;
-        let unit = hf(O::ClassCreateAtPoint, c, &[player, self.world.map as i64], &[x, y, heading]) as usize;
+        let unit = self.create_unit_at_point_handle(owner, class, x, y, heading) as usize;
         if unit == 0 {
             return -1;
         }
         let u = views::unit(unit);
-        let complex = u.complex;
-        if complex != 0 {
-            h(O::CxSetBuilt, complex, &[1, 0, 0]);
-            if !views::unit(complex).paid_for {
-                crate::units::rec::with_unit_mut(complex as u64, |u| u.complex.mIsPaidFor = true);
-            }
+        if u.complex != 0 {
             return -1;
         }
         let resource = u.resource_type;
@@ -530,6 +524,22 @@ impl GameHost for PassHost<'_> {
             return resource;
         }
         -1
+    }
+    fn create_unit_at_point_handle(&mut self, owner: u32, class: u32, x: f32, y: f32, heading: f32) -> u64 {
+        let c = views::class(class as i64);
+        let player = self.world.player(owner) as i64;
+        let unit = hf(O::ClassCreateAtPoint, c, &[player, self.world.map as i64], &[x, y, heading]) as usize;
+        if unit == 0 {
+            return 0;
+        }
+        let complex = views::unit(unit).complex;
+        if complex != 0 {
+            h(O::CxSetBuilt, complex, &[1, 0, 0]);
+            if !views::unit(complex).paid_for {
+                crate::units::rec::with_unit_mut(complex as u64, |u| u.complex.mIsPaidFor = true);
+            }
+        }
+        unit as u64
     }
     fn create_unit_at_tile(&mut self, owner: u32, class: u32, x: i32, y: i32, heading: f32) {
         let c = views::class(class as i64);
@@ -1022,6 +1032,7 @@ impl RandomMap {
             random_seed: self.random.0.seed,
             random_integers_seed: self.random_integers.0.seed,
             resource_terrain_texture: std::array::from_fn(|i| m.resource_terrain_texture[i] as i32),
+            start_epoch: m.start_epoch as i32,
             aoi: self.aoi as u8,
         };
         let lists = EeRmapGameLists {

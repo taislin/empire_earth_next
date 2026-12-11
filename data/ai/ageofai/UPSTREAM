@@ -915,8 +915,19 @@ test command), and `--scen-target` is how a live run checks them without a scena
 THE MAPGEN (2026-12-10): the "Age of AI" type's generator is the engine's (ee_sim::rmap, dll/engine/mapgen.c ported so
 far): the two/one continent, old and new world, donut, archipelago, one landmass and land-with-lakes layouts, the
 land amount's five steps, the three climate zones, biomes, rivers, lakes, oases, swamps, fjords, plateau highlands
-and hill lands. The options file Data/Random Map Scripts/AgeOfAI Options.txt carries them. Not ported: the planet
-layouts' TOWN start (the Capitol plus a town round it) and the landfall/planetfall starts. The nomad start is in: no
+and hill lands. The options file Data/Random Map Scripts/AgeOfAI Options.txt carries them. The start kind
+(`start_kind`: capitol, nomads, landfall; EE-SIM's `--map-start KIND`) is in: a **landfall** start has no town - a
+transport of the game's start epoch on the player's own water, as far off the land as every player's water allows
+(mg_start_ships: deep water when the map has it, each player's water nearest its start, 8 tiles apart when a player
+has none), the citizens on its tile and put aboard at the game's safe point (`EEComplexUnit::LoadCargo`, upstream's
+`mapgen_safe_point`), another transport beside when one is full. Port deviations: the water is the game's painted
+water terrains (deep 1, shallow 10), not a height test; the ship is put on its tile at the safe point (`MoveTo`'s
+tile/region half, the minimap left alone - it is not sized for the map yet); the boarding is the first ticks' rather
+than the map's (`LoadCargo` with the units still off the map segfaults). Not ported: the planet layouts' TOWN start
+(the Capitol plus a town round it) and the planetfall start. The AI's own landing from it is main.lua's nomad
+bootstrap (the nomad start's): it sails the loaded transport to a shore and unloads, then founds a settlement; a
+landfall shore may be too cramped for `find_site` (the start's own site is the sea start's, founding.c) - the first
+town is still the weak part of a sea start. The nomad start is in: no
 Capitol, the citizens spread over the start's land, the AI's first settlement built from one of them
 (`start_nomads`). The planet layouts are in: layout 7 borrows AoC's "Small Planets" space
 script and makes two round planets (a half's starts each) with a moon beside each and space between; layout 8 one new

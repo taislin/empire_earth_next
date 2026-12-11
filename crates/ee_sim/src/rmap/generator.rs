@@ -237,6 +237,18 @@ pub(crate) fn aoi_nomads_opt(opts: [i32; 5]) -> i32 {
     (opts[3] / 81).rem_euclid(2)
 }
 
+/// The start kind (upstream `map_start`): 0 Capitol, 1 town (not made yet), 2 nomads, 3 landfall, 4 planetfall
+/// (not made yet), packed above the start's resource preset as `layout + 9 * (preset + 1) + 54 * kind`.
+pub(crate) fn aoi_start_kind(opts: [i32; 5]) -> i32 {
+    let kind = (opts[0] / 54).rem_euclid(5);
+    // a `start_nomads` option without `start_kind` packed the nomads in opts[3], not opts[0]
+    if kind == 0 && aoi_nomads_opt(opts) != 0 {
+        2
+    } else {
+        kind
+    }
+}
+
 /// A citizen `k`'s place in the crescent round the Capitol at `(px, py)` (upstream `mg_start_capitol`): the camera's
 /// side of the map (+x, -y), rows 0.45 tiles apart, the first 1.7 tiles off the Capitol's middle, the slots as far
 /// apart along a row, filled from the middle out (a thick crescent that widens into the half ring).

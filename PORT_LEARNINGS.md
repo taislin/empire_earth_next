@@ -47046,3 +47046,25 @@ they mark their water by zeroing the tile (space!), not by height alone.
   first (`ep > bep`) and only compares hit points x attack within it. Picking the strongest over every epoch instead
   chose a lancer (`cav05_cataphract`) over the long sword for the same class 4 at Middle Ages, and the two AIs'
   lines disagreed about the same enemy. With the epoch rule both read `inf06_longsword`.
+
+## The landfall start (mapgen's sea start)
+
+- **A unit made by `CreateUnitAtPoint` while the map is made has no tile.** Its `mTileX/mTileY` are -10000 (`NO_TILE`)
+  until the game's start puts it on one; land units are placed by the normal start anyway, but a ship stays off the
+  map and the AI sees `x = -10000`. `EEUnit::MoveTo(x, y, update = true)` fixes that, but its minimap step crashes:
+  the minimap's dot array is not sized for the map yet (`index 4527 > 4096`). Use `eu_body::move_to_quiet` (`MoveTo`'s
+  tile/region/influence half, no minimap, no sight) at the game's first ticks.
+- **Water is the painted terrain, not the height rule.** The mesh's water is `lowest < 0` after `apply_heights`'
+  negative-z clamp (a height just below the sea becomes 0), so a height test puts the ship on a beach; the game's
+  water terrains are deep 1 and shallow 10. The mapgen test fixture sets the terrain array.
+- **Board during the game, not while the map is made.** `EEComplexUnit::LoadCargo` (`cu_body`'s
+  `EE_UNITS_CU_DO_LOAD_CARGO`) during mapgen segfaults at `GetOffMapInfo`/the graphics (upstream's safe point exists
+  for the same reason). At the first physics ticks, with `mCargo`/`mContainer` and ids live, it works: 5 citizens a
+  ship, the transport `cargo=5` in the AI's view.
+- **The map side is `grid_size`, not `maximum_y + 1`.** `maximum_y` is the mesh points' last index (the grid has one
+  more row/column); using it made the water grid one tile too large and a ship landed at `y = 116` on a 116-tile map
+  (the minimap index proved it). The tiles are `0 .. grid_size - 1`.
+- **The AI landing is the existing nomad bootstrap.** main.lua's `nomad_containers`/`nomad_sail` sees the ship
+  (`category = "transport"`, `cargo = 5`), sails to `ai.shore` and unloads; some starts unload on the ship's own tile
+  (`ai.shore` returning it) or find no `b_settlement` site within 8 tiles, so the first town on a landfall start is
+  still a gap. A clean run: ships beside the start's water, 5 citizens aboard each, outcome time-cap, exit 0.
