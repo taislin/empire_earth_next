@@ -914,5 +914,313 @@ class IcedCompareGateTests(unittest.TestCase):
                           rep['milestones']['gameplay']['state_mismatch_reason'])
 
 
+
+import iced_compare_reference as icref  # noqa: E402
+
+
+def reference_runs(base, frames, size=(20, 10), txt=''):
+    """Four evidence folders (A, B, A blank, B blank) from `frames`: {milestone: (a_fn, b_fn, ab_fn, bb_fn)}."""
+    dirs = [base / d for d in ('a', 'b', 'ab', 'bb')]
+    for d in dirs:
+        d.mkdir(parents=True, exist_ok=True)
+    for name, fns in frames.items():
+        for d, fn in zip(dirs, fns):
+            write_bmp24(d / f'{name}.bmp', size[0], size[1], fn)
+            (d / f'{name}.txt').write_text(txt, encoding='latin-1', newline='\n')
+    return dirs
+
+
+GREY = lambda x, y: (40, 40, 40)   # noqa: E731
+# "text": a white glyph at (2..5, 2..4); its blank capture is the grey background
+TEXT = lambda x, y: (250, 250, 250) if 2 <= x < 5 and 2 <= y < 4 else (40, 40, 40)   # noqa: E731
+
+
+class IcedReferenceTests(unittest.TestCase):
+    """The frozen references (tools/iced_compare_reference.py): the PNG codec, the freeze, the gate, the ratchet."""
+
+    def test_png_roundtrip_rgb_and_grey(self):
+        rows = [bytes((x * 7 + y * 13 + c) & 0xff for x in range(9) for c in range(3)) for y in range(5)]
+        w, h, ch, back = icref.read_png(icref.png_bytes(9, 5, rows))
+        self.assertEqual((w, h, ch), (9, 5, 3))
+        self.assertEqual(back, rows)
+        mask = bytearray((x + y) % 3 == 0 for y in range(4) for x in range(6))
+        self.assertEqual(icref.mask_of_png(icref.mask_png(6, 4, mask)), (6, 4, mask))
+
+    def test_delta_restores_b(self):
+        a = (3, 2, [bytes([1, 2, 3] * 3), bytes([250, 251, 252] * 3)])
+        b = (3, 2, [bytes([1, 2, 3] * 3), bytes([4, 5, 6] * 3)])
+        self.assertEqual(icref.undelta(a, icref.delta_rows(a, b)), b)
+        self.assertEqual(icref.delta_rows(a, a), [bytes(9), bytes(9)])
+
+    def freeze(self, base, frames, **k):
+        root = base / 'refs'
+        dirs = reference_runs(base / 'freeze', frames, **{key: v for key, v in k.items() if key == 'txt'})
+        iced_compare.freeze('t', *dirs, source='test', root=root, expected=tuple(frames), size=(20, 10))
+        return root
+
+    def gate(self, base, root, frames, name='live', txt=''):
+        dirs = reference_runs(base / name, {n: (GREY, b, GREY, bb) for n, (b, bb) in frames.items()}, txt=txt)
+        return iced_compare.reference_gate('t', dirs[1], dirs[3], base / f'out-{name}', root=root,
+                                           expected=tuple(frames))
+
+    def test_freeze_then_the_same_b_passes_with_no_drift(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = pathlib.Path(td)
+            root = self.freeze(base, {'m': (TEXT, TEXT, GREY, GREY)})
+            manifest = icref.load_manifest(root / 'manifest.json')
+            entry = manifest['exercises']['t']['milestones']['m']
+            self.assertEqual(entry['measured']['total_pct'], 0.0)
+            self.assertEqual(icref.verify_hashes(manifest, root), [])
+            rep = self.gate(base, root, {'m': (TEXT, GREY)})
+            self.assertTrue(rep['passed'], rep['failures'])
+            self.assertEqual(rep['milestones']['m']['drift'], dict(total_pct=0.0, text_pct=0.0, non_text_pct=0.0,
+                                                                   world_pct=0.0))
+
+    def test_text_change_fails_the_drift_check_only(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = pathlib.Path(td)
+            root = self.freeze(base, {'m': (TEXT, TEXT, GREY, GREY)})
+            # the glyph drawn brighter: 6 of 200 pixels differ, all text (3% > the drift's 0.20% text)
+            bright = lambda x, y: (200, 120, 250) if 2 <= x < 5 and 2 <= y < 4 else (40, 40, 40)   # noqa: E731
+            rep = self.gate(base, root, {'m': (bright, GREY)})
+            self.assertFalse(rep['passed'])
+            issues = rep['milestones']['m']['issues']
+            self.assertTrue(any('drift from frozen B: text' in i for i in issues), issues)
+            self.assertFalse(any('non-text' in i for i in issues), issues)
+
+    def test_non_text_change_fails_parity_and_drift(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = pathlib.Path(td)
+            root = self.freeze(base, {'m': (GREY, GREY, GREY, GREY)})
+            box = lambda x, y: (40, 200, 40) if x >= 15 and y >= 5 else (40, 40, 40)   # noqa: E731
+            rep = self.gate(base, root, {'m': (box, box)})
+            issues = rep['milestones']['m']['issues']
+            self.assertFalse(rep['passed'])
+            self.assertTrue(any(i.startswith('total ') for i in issues), issues)
+            self.assertTrue(any('drift from frozen B: non-text' in i for i in issues), issues)
+            self.assertTrue(any(i.startswith('non-text ') for i in issues), issues)
+
+    def test_text_only_exception_is_fixed_at_the_freeze(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = pathlib.Path(td)
+            # A's text and B's differ (8 of 200 pixels: 4%, all text): an approved text-only exception
+            b_text = lambda x, y: (250, 250, 250) if 4 <= x < 7 and 2 <= y < 4 else (40, 40, 40)   # noqa: E731
+            root = self.freeze(base, {'m': (TEXT, b_text, GREY, GREY)})
+            entry = icref.load_manifest(root / 'manifest.json')['exercises']['t']['milestones']['m']
+            self.assertTrue(entry['text_exception'])
+            self.assertEqual(entry['measured']['non_text_pct'], 0.0)
+            rep = self.gate(base, root, {'m': (b_text, GREY)})
+            self.assertTrue(rep['passed'], rep['failures'])
+
+    def test_a_rebaselined_b_passes_with_no_drift_and_stores_a_shared_a_as_a_difference(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = pathlib.Path(td)
+            root = self.freeze(base, {'m': (TEXT, TEXT, GREY, GREY), 'n': (TEXT, TEXT, GREY, GREY)})
+            manifest = icref.load_manifest(root / 'manifest.json')
+            # n's A equals m's: stored as its (zero) difference from m's
+            self.assertEqual(manifest['exercises']['t']['milestones']['n'].get('a_base'), 'm')
+            # one glyph column drawn brighter: 2 of 200 pixels (1%, within A's limit), all text
+            bright = lambda x, y: (200, 120, 250) if x == 2 and 2 <= y < 4 else TEXT(x, y)   # noqa: E731
+            dirs = reference_runs(base / 'new', {'m': (GREY, bright, GREY, GREY)})
+            iced_compare.rebaseline_b('t', ['m'], dirs[1], dirs[3], root=root)
+            rep = self.gate(base, root, {'m': (bright, GREY), 'n': (TEXT, GREY)})
+            self.assertTrue(rep['passed'], rep['failures'])
+            self.assertEqual(rep['milestones']['m']['drift']['total_pct'], 0.0)
+            old, new = manifest, icref.load_manifest(root / 'manifest.json')
+            self.assertEqual([k for k, _ in icref.ratchet_violations(old, new)], ['approval'])
+
+    def test_a_new_milestone_is_added_beside_the_frozen_ones_and_is_no_loosening(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = pathlib.Path(td)
+            root = self.freeze(base, {'m': (TEXT, TEXT, GREY, GREY)})
+            old = icref.load_manifest(root / 'manifest.json')
+            dirs = reference_runs(base / 'new', {'m': (GREY, GREY, GREY, GREY), 'n': (TEXT, TEXT, GREY, GREY)})
+            iced_compare.freeze('t', *dirs, source='later', root=root, expected=('m', 'n'), size=(20, 10), add=['n'])
+            new = icref.load_manifest(root / 'manifest.json')
+            self.assertEqual(new['exercises']['t']['milestones']['m'], old['exercises']['t']['milestones']['m'])
+            self.assertIn('n', new['exercises']['t']['milestones'])
+            # its A equals the frozen m's: stored as the difference from it, and read back whole
+            ms = new['exercises']['t']['milestones']
+            self.assertEqual(ms['n'].get('a_base'), 'm')
+            self.assertEqual(icref.load_a(ms['n'], root, ms), icref.load_a(ms['m'], root, ms))
+            self.assertEqual(icref.ratchet_violations(old, new), [])
+            self.assertEqual(icref.verify_hashes(new, root), [])
+            with self.assertRaisesRegex(ValueError, 'never replaced'):
+                iced_compare.freeze('t', *dirs, root=root, expected=('m', 'n'), size=(20, 10), add=['m'])
+
+    def test_freeze_refuses_a_failing_milestone_and_a_second_freeze(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = pathlib.Path(td)
+            box = lambda x, y: (40, 200, 40) if x >= 15 and y >= 5 else (40, 40, 40)   # noqa: E731
+            dirs = reference_runs(base / 'bad', {'m': (GREY, box, GREY, box)})
+            with self.assertRaisesRegex(ValueError, 'cannot freeze'):
+                iced_compare.freeze('t', *dirs, root=base / 'refs', expected=('m',), size=(20, 10))
+            root = self.freeze(base, {'m': (GREY, GREY, GREY, GREY)})
+            dirs = reference_runs(base / 'again', {'m': (GREY, GREY, GREY, GREY)})
+            with self.assertRaisesRegex(ValueError, 'never replaced'):
+                iced_compare.freeze('t', *dirs, root=root, expected=('m',), size=(20, 10))
+
+    def test_tampered_reference_fails(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = pathlib.Path(td)
+            root = self.freeze(base, {'m': (GREY, GREY, GREY, GREY)})
+            manifest = icref.load_manifest(root / 'manifest.json')
+            a = root / manifest['exercises']['t']['milestones']['m']['files']['a']['path']
+            a.write_bytes(icref.png_bytes(20, 10, [bytes([90] * 60)] * 10))
+            self.assertTrue(icref.verify_hashes(manifest, root))
+            with self.assertRaisesRegex(ValueError, 'does not match its hash'):
+                self.gate(base, root, {'m': (GREY, GREY)})
+
+    def test_missing_live_milestone_fails(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = pathlib.Path(td)
+            root = self.freeze(base, {'m': (GREY, GREY, GREY, GREY), 'n': (TEXT, TEXT, GREY, GREY)})
+            rep = self.gate(base, root, {'m': (GREY, GREY)})
+            self.assertFalse(rep['passed'])
+            self.assertIn('missing in the live run', rep['milestones']['n']['issues'])
+
+    def test_in_game_milestone_compares_its_ui_regions_only(self):
+        """A difference in the world (outside the HUD's panels and the top screen's widgets) is reported, not
+        failed; one inside a panel fails."""
+        hud = 'iced_drawn 9 Hud\niced 0 hud_food 400 300 200 40\niced 1 hud_minimap 860 560 160 160\n'
+        regions, holes = icref.ui_regions(True, False, hud)
+        self.assertIn([400, 300, 600, 340], regions)
+        self.assertNotIn([860, 560, 1020, 720], regions)
+        # a dialog over the world: its widgets' box grown by the panel's margin
+        dialog = 'iced_drawn 9 Hud PauseMenu\niced 0 a 400 300 200 40\niced 1 b 400 360 200 40\n'
+        self.assertIn([376, 276, 624, 424], icref.ui_regions(True, False, dialog)[0])
+        # all UI: the post-game, a screen covering the frame, a milestone not in game
+        self.assertEqual(icref.ui_regions(True, True, '')[0], None)
+        self.assertEqual(icref.ui_regions(True, False, 'iced_drawn 9 Hud SaveGame\n')[0], None)
+        self.assertEqual(icref.ui_regions(False, False, 'iced 0 x 1 1 1 1\n')[0], None)
+        regions, holes = icref.ui_regions(True, False, hud)
+        w, h = 1024, 768
+        mask = icref.region_mask(w, h, regions, holes)
+        self.assertEqual(mask[10 * w + 500], 1)      # the top bar
+        self.assertEqual(mask[300 * w + 100], 0)     # the world
+        self.assertEqual(mask[320 * w + 500], 1)     # the dialog's button
+        self.assertEqual(mask[600 * w + 900], 0)     # the minimap's picture
+        self.assertEqual(mask[600 * w + 840], 1)     # the minimap's frame
+        diff = bytearray(w * h)
+        diff[300 * w + 100] = diff[10 * w + 500] = 1
+        st = icref.split_stats(diff, bytearray(w * h), mask, float(w * h))
+        self.assertEqual(st['total_pct'], round(100.0 / (w * h), 4))
+        self.assertEqual(st['world_pct'], round(100.0 / (w * h), 4))
+
+
+def manifest_of(**milestones):
+    files = lambda tag: {k: dict(path=f'{k}.png', sha256=f'{k}-{tag}', bytes=1) for k in   # noqa: E731
+                         ('a', 'a_ink', 'b_delta', 'b_ink')}
+    ms = {}
+    for name, spec in milestones.items():
+        spec = dict(spec)
+        f = files('0')
+        for k in ('a', 'b_delta'):
+            if k in spec:
+                f[k]['sha256'] = spec.pop(k)
+        ms[name] = dict(files=f, measured=dict(non_text_pct=spec.pop('non_text', 0.1)), state_a={},
+                        text_exception=spec.pop('exception', False), ui_regions=spec.pop('regions', None),
+                        ui_holes=None)
+    return dict(format=1, limits=dict(icref.LIMITS), exercises=dict(iced=dict(milestones=ms)))
+
+
+class IcedReferenceRatchetTests(unittest.TestCase):
+    """The gate cannot be loosened silently."""
+
+    def test_unchanged_manifest_has_no_violation(self):
+        m = manifest_of(x={})
+        self.assertEqual(icref.ratchet_violations(m, m), [])
+
+    def test_each_loosening_is_a_violation(self):
+        old = manifest_of(x={}, y={})
+        cases = []
+        grown = manifest_of(x={}, y={})
+        grown['limits']['max_diff_pct'] = 2.5
+        cases.append((grown, 'limit max_diff_pct grew'))
+        gone = manifest_of(x={})
+        cases.append((gone, 'milestone iced/y removed'))
+        noisy = manifest_of(x={'non_text': 0.3}, y={})
+        cases.append((noisy, 'frozen non-text grew'))
+        excepted = manifest_of(x={'exception': True}, y={})
+        cases.append((excepted, 'text-only exception added'))
+        narrowed = manifest_of(x={'regions': [[0, 0, 10, 10]]}, y={})
+        cases.append((narrowed, 'UI regions changed'))
+        rebased = manifest_of(x={'b_delta': 'new'}, y={})
+        cases.append((rebased, 'frozen B (b_delta) changed'))
+        for new, text in cases:
+            v = icref.ratchet_violations(old, new)
+            self.assertTrue(any(kind == 'approval' and text in t for kind, t in v), (text, v))
+        tighter = manifest_of(x={}, y={})
+        tighter['limits']['drift_text_pct'] = 0.1
+        self.assertEqual(icref.ratchet_violations(old, tighter), [])
+
+    def test_frozen_a_is_never_replaced(self):
+        v = icref.ratchet_violations(manifest_of(x={}), manifest_of(x={'a': 'other'}))
+        self.assertEqual([k for k, _ in v], ['never'])
+
+    def test_overrides_region_limits_and_expected_milestones(self):
+        m = manifest_of(x={})
+        v = icref.ratchet_violations(m, m, overrides_old={}, overrides_new={'x': dict(max_diff=3.0, reason='r')})
+        self.assertTrue(any('override added' in t for _, t in v))
+        rl = {'editor': (('tab body', (0, 0, 1, 1), 5.0),)}
+        v = icref.ratchet_violations(m, m, region_limits_old=rl,
+                                     region_limits_new={'editor': (('tab body', (0, 0, 1, 1), 6.0),)})
+        self.assertTrue(any('region limit editor/tab body' in t for _, t in v))
+        v = icref.ratchet_violations(m, m, expected_old={'iced': ('a', 'b')}, expected_new={'iced': ('a',)})
+        self.assertTrue(any('expected milestone iced/b removed' in t for _, t in v))
+
+    def test_default_overrides_stay_empty(self):
+        self.assertEqual(iced_compare.DEFAULT_OVERRIDES, {})
+
+    def test_reference_mode_takes_no_limit_from_the_command_line(self):
+        for flags in (['--max-diff', '3'], ['--tolerance', '12'], ['--override', 'x=5:why'], ['--mask-pad', '3']):
+            with self.assertRaises(SystemExit) as cm, open(os.devnull, 'w') as null:
+                stderr, sys.stderr = sys.stderr, null
+                try:
+                    iced_compare.main(['--reference', '--exercise', 'iced', '--b', '.', '--b-blank', '.'] + flags)
+                finally:
+                    sys.stderr = stderr
+            self.assertEqual(cm.exception.code, 2, flags)
+
+    def test_committed_references_match_the_manifest(self):
+        self.assertTrue(icref.MANIFEST.is_file(), f'{icref.MANIFEST_REL} missing')
+        manifest = icref.load_manifest()
+        self.assertEqual(icref.verify_hashes(manifest), [])
+        self.assertEqual(manifest['limits'], icref.LIMITS)
+        for exercise, ex in manifest['exercises'].items():
+            self.assertEqual(sorted(ex['milestones']), sorted(iced_compare.EXPECTED_MILESTONES[exercise]), exercise)
+
+    def test_ratchet_against_the_branches(self):
+        """The committed manifest and iced_compare's limits against origin/main's and origin/rust's (each that has a
+        manifest): a loosening fails unless a commit since that base carries an `Owner-approved:` line; a changed
+        frozen A always fails. EE_ICED_RATCHET_BASES names other bases (comma-separated)."""
+        bases = [b for b in os.environ.get('EE_ICED_RATCHET_BASES', 'origin/main,origin/rust').split(',') if b]
+        manifest = icref.load_manifest()
+        checked = 0
+        for base in bases:
+            text = icref.file_at(base, icref.MANIFEST_REL)
+            if text is None:
+                continue
+            checked += 1
+            # (its __file__ is this checkout's: the base's module finds its folder, and only its constants are read)
+            ns = {'__name__': 'iced_compare_base', '__file__': iced_compare.__file__}
+            source = icref.file_at(base, 'tools/iced_compare.py')
+            if source:
+                exec(compile(source, f'{base}:tools/iced_compare.py', 'exec'), ns)
+            v = icref.ratchet_violations(
+                json.loads(text), manifest, overrides_old=ns.get('DEFAULT_OVERRIDES', {}),
+                overrides_new=iced_compare.DEFAULT_OVERRIDES, region_limits_old=ns.get('REGION_LIMITS'),
+                region_limits_new=iced_compare.REGION_LIMITS, expected_old=ns.get('EXPECTED_MILESTONES'),
+                expected_new=iced_compare.EXPECTED_MILESTONES)
+            never = [t for k, t in v if k == 'never']
+            self.assertEqual(never, [], f'against {base}')
+            approved = icref.owner_approved(base)
+            if v and not approved:
+                self.fail(f'against {base}: the gate loosened without an Owner-approved: line: '
+                          + '; '.join(t for _, t in v))
+        if not checked:
+            self.skipTest(f'no base with {icref.MANIFEST_REL} among {bases}')
+
+
 if __name__ == '__main__':
     unittest.main()

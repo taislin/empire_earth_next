@@ -21,26 +21,18 @@ use std::ffi::c_void;
 
 /// Allocates owned [`EeUnitsPlayerLists`] directly on `Player`, installing its transitional pointer.
 #[cfg(not(test))]
-pub(crate) fn alloc_for_player(p: u64) {
+pub(crate) fn alloc_for_player_in(pl: &mut crate::world::Player) -> Option<Box<EeUnitsPlayerLists>> {
     let mut boxed = Box::new(EeUnitsPlayerLists::default());
     let ptr = std::ptr::from_mut(&mut *boxed);
-    // a player is registered in the World before its constructor makes its lists: one outside it is a bug, not a
-    // player without lists
-    let _old = crate::world::game_hooks::with_world_mut(|w| {
-        let pl = w.player_by_handle_mut(p).expect("the player's lists made for a player in the World");
-        pl.objects.mLists = crate::units::player_objects::PlayerListsHandle::from_ptr(ptr);
-        pl.lists.replace(boxed)
-    });
+    pl.objects.mLists = crate::units::player_objects::PlayerListsHandle::from_ptr(ptr);
+    pl.lists.replace(boxed)
 }
 
 /// Frees the owned [`EeUnitsPlayerLists`] on `Player` and clears its transitional pointer.
 #[cfg(not(test))]
-pub(crate) fn free_for_player(p: u64) {
-    let _old = crate::world::game_hooks::with_world_mut(|w| {
-        let pl = w.player_by_handle_mut(p)?;
-        pl.objects.mLists = crate::units::player_objects::PlayerListsHandle::NONE;
-        pl.lists.take()
-    });
+pub(crate) fn free_for_player_in(pl: &mut crate::world::Player) -> Option<Box<EeUnitsPlayerLists>> {
+    pl.objects.mLists = crate::units::player_objects::PlayerListsHandle::NONE;
+    pl.lists.take()
 }
 
 /// `EEWUnitsOffMapInfo`: a unit taken off the map (the callers set `mReason`).
@@ -491,10 +483,21 @@ pub fn player_off_map(p: u64, op: OffMapOp) {
 /// One [`ListOp`] on player `p`'s list `list` (the game's hosts').
 #[cfg(not(test))]
 pub fn player_op(p: u64, list: u32, op: ListOp) -> u64 {
-    let mut host = Ffi::deferred();
-    let result = with_lists_mut(p, |l| l.apply(&mut host, list, op));
-    host.flush();
-    result
+    match op {
+        ListOp::Len | ListOp::At(_) | ListOp::Has(_) => with_player_lists(p, |l| match op {
+            ListOp::Len => l.lists.get(list as usize).map_or(0, Vec::len) as u64,
+            ListOp::At(i) => l.lists.get(list as usize).and_then(|v| v.get(i)).copied().unwrap_or(0),
+            ListOp::Has(v) => u64::from(l.has(list, v)),
+            _ => unreachable!(),
+        })
+        .expect("live player for mLists"),
+        _ => {
+            let mut host = Ffi::deferred();
+            let result = with_lists_mut(p, |l| l.apply(&mut host, list, op));
+            host.flush();
+            result
+        }
+    }
 }
 
 /// The player host's container operations (player.rs `EE_UNITS_PLAYER_*`: were EEPlayer.cpp's `EEPlayerHost` cases)

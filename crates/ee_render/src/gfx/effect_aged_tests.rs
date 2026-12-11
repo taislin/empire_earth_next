@@ -130,7 +130,6 @@ fn the_splash_draw_eases_flattens_and_fades() {
             "scale 2.5",
             "transform 4 0 0 scaled 1 1 0.75",
             "opacity 1",
-            "prepare",
             "draw 1"
         ]
     );
@@ -178,7 +177,6 @@ fn the_flash_sits_on_its_unit_and_draws_in_front() {
             "transform 7 8 9",
             "scale 3",
             "texture",
-            "prepare",
             "draw 1",
             "fog 1",
             "depth 0 1",

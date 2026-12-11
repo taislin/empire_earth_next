@@ -34,7 +34,7 @@ fn the_kinds_bases_and_names() {
     // an op of another kind does nothing
     assert_eq!(ee_won_shell_op(s, EeWonShellOp::SetDirection, 3, 0), 0);
     ee_won_shell_free(s);
-    ee_won_shell_free(crate::handles::Handle::NONE);
+    ee_won_shell_free(ee_won_core::handles::Handle::NONE);
 
     assert_eq!(ee_won_shell_base(EeWonShellKind::MsInputBox), EeWonShellBase::Input);
     assert_eq!(ee_won_shell_base(EeWonShellKind::MaxSplitterButton), EeWonShellBase::Button);

@@ -1,7 +1,7 @@
 //! The lobby controls', dialogs' and popups' host cases answered in Rust in the game (R6 WON lobby and network round
 //! 45): LobbyNetCtrlHost.cpp's statements on the WONGUI widgets (each a one-line forward to the widget's Rust
 //! object), the saved settings, the resource and EE strings, the addresses and the glue, and the lobby events the
-//! controls deliver, made in Rust ([`crate::lobbyevt::new_event`]). Each answer is the C++ case's statements in
+//! controls deliver, made in Rust ([`new_event`]). Each answer is the C++ case's statements in
 //! order; an op that is not one, or not in the real game (a driver's world answers it with its own host), is `None`.
 
 use ee_won_gui::comboobj::EeWonComboCall as CC;
@@ -11,7 +11,7 @@ use ee_won_net::ipobj::EeWonIpAddr;
 
 use crate::lobbyctl::EeWonLobbyCtlOp as Op;
 use crate::lobbydlg::EeWonLobbyDlgOp as DOp;
-use crate::lobbyevt::{new_event, EeWonLobbyEvtKind as EK};
+use crate::lobbyevt::EeWonLobbyEvtKind as EK;
 use crate::lobbyids::*;
 use crate::lobbypopup::EeWonLobbyPopupOp as POp;
 use crate::lobbytext as lt;
@@ -19,6 +19,25 @@ use crate::persistobj::EeWonPersistCall as PC;
 use crate::prefsobj::EeWonPrefsText as PT;
 use crate::resource::EeWonLobbyRes as R;
 use crate::widgets::{self as w, kcall, kcall3};
+
+/// The game's references of a Rust-made event's objects (`AddRef`, `Release`).
+fn game_refs(op: crate::lobbyevt::EeWonLobbyEvtRef, obj: isize) {
+    crate::hostops::rc(op == crate::lobbyevt::EeWonLobbyEvtRef::AddRef, obj);
+}
+
+/// A Rust-made event's end: its Rust event freed (and unbound).
+fn free_made(evt: isize) {
+    crate::lobbyevt::ee_won_lobbyevt_free(evt as usize);
+}
+
+/// A new lobby event of type `ty` and class `kind` over its maker's values, made in Rust in the game: the lobby's
+/// event (lobbyevt.rs) in a component event the controls deliver.
+pub(crate) fn new_event(ty: i32, kind: EK, args: &[isize]) -> isize {
+    let evt = crate::lobbyevt::ee_won_lobbyevt_new(kind, args, Some(game_refs));
+    let e = ee_won_gui::compobj::new_comp_event_ext(0, ty, 0, evt as isize, Some(free_made));
+    crate::lobbyevt::ee_won_lobbyevt_bind(evt, e as usize);
+    e
+}
 
 /// A `GUIString` argument over the text `data` (one text pointer), for a widget call taking `const GUIString*`.
 fn gs(data: &isize) -> isize {
@@ -166,7 +185,7 @@ fn wide_bytes(data: isize) -> Vec<u8> {
 
 /// `(std::string)GUIString(data)`.
 fn narrow_bytes(data: isize) -> Vec<u8> {
-    ee_won_gui::guistring::narrow(&lt::units(data), ee_won_gui::guistrobj::EE_WON_GSTR_WCHAR as u32)
+    ee_won_core::guistring::narrow(&lt::units(data), ee_won_gui::guistrobj::EE_WON_GSTR_WCHAR as u32)
 }
 
 /// `*(SmartPtr<T>*)(obj + at) = p`: the new pointer referenced, then the old one released.
@@ -755,7 +774,7 @@ pub(crate) fn popup_op(popup: isize, op: POp, a: isize, b: isize, c: isize) -> O
         }
         POp::MenuTitleClient | POp::MenuTitleGame | POp::MenuTitleFriend => {
             let name = crate::modelobj::name_of(b, op == POp::MenuTitleClient, op == POp::MenuTitleGame);
-            menu_title(a, name);
+            menu_title(a, crate::lobbytext::GuiText::new(&name).data());
             0
         }
         POp::MenuTitleNumber => {

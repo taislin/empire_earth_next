@@ -26,6 +26,7 @@
 pub mod beam;
 pub mod camera;
 pub mod capture;
+pub mod draw_list;
 pub mod effect_2d;
 #[cfg(test)]
 mod effect_2d_mock;

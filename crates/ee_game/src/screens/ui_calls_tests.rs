@@ -155,17 +155,10 @@ fn the_builder_music_and_choice() {
          form_set_music(7, \"menu.mp3\")"
     );
     let mut f = Fake::default();
-    f.answer("screen_event_new", &[5, 6]);
     ui_game(&mut f, 1, EE_SCREENS_UG_OP_CIV_CHOOSE, 0, 0);
-    let calls = f.calls();
-    assert!(calls.starts_with(
-        "manager_form(35)\nciv_builder_button_blinking(false)\nplayer_civilization_chosen()\nplayer_civilization_locked()\n"
-    ));
-    assert!(
-        calls.ends_with(
-            "manager_form_set_open_event(35, 5)\nevent_dereference(5)\nscreen_event_new(6915)\n\
-         manager_form_set_close_event(35, 6)\nevent_dereference(6)\nmanager_push(35)"
-        ) || calls.contains("manager_form_set_close_event(35, 6)\nevent_dereference(6)\nmanager_push(35)")
+    assert_eq!(
+        f.calls(),
+        "civ_builder_button_blinking(false)\nplayer_civilization_chosen()\nplayer_civilization_locked()\nciv_choice_push()"
     );
 }
 

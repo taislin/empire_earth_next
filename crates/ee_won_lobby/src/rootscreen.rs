@@ -504,11 +504,11 @@ fn zero(_: isize) -> isize {
 /// original's members, the scalars `fields`, the held controls (`mTabCtrl`, `mHelpTab`, `mNewsTab`) and the lower
 /// bar's six parts in `EeWonRootScreenPart` order.
 struct GameRoot {
-    fields: ee_won_gui::handles::StateCell<EeWonRootScreenFields>,
-    tab_ctrl: ee_won_gui::handles::SyncCell<isize>,
-    help_tab: ee_won_gui::handles::SyncCell<isize>,
-    news_tab: ee_won_gui::handles::SyncCell<isize>,
-    parts: [ee_won_gui::handles::SyncCell<isize>; 6],
+    fields: ee_won_core::handles::StateCell<EeWonRootScreenFields>,
+    tab_ctrl: ee_won_core::handles::SyncCell<isize>,
+    help_tab: ee_won_core::handles::SyncCell<isize>,
+    news_tab: ee_won_core::handles::SyncCell<isize>,
+    parts: [ee_won_core::handles::SyncCell<isize>; 6],
 }
 use std::sync::atomic::AtomicIsize;
 use std::sync::Arc;
@@ -520,7 +520,7 @@ static WINDOW_RECT: std::sync::Mutex<[i32; 4]> = std::sync::Mutex::new([0; 4]);
 static CLIENT_HEIGHT: AtomicI32 = AtomicI32::new(0);
 
 /// A `SmartPtr` assignment: the new object held, then the old one released.
-fn assign(slot: &ee_won_gui::handles::SyncCell<isize>, v: isize) {
+fn assign(slot: &ee_won_core::handles::SyncCell<isize>, v: isize) {
     if v != 0 {
         crate::hostops::rc(true, v);
     }
@@ -532,7 +532,7 @@ fn assign(slot: &ee_won_gui::handles::SyncCell<isize>, v: isize) {
 
 /// The static tab's assignment.
 fn assign_found(v: isize) {
-    let c = ee_won_gui::handles::SyncCell::new(FOUND_TAB.load(Ordering::Relaxed));
+    let c = ee_won_core::handles::SyncCell::new(FOUND_TAB.load(Ordering::Relaxed));
     assign(&c, v);
     FOUND_TAB.store(v, Ordering::Relaxed);
 }
@@ -703,7 +703,7 @@ fn game_call(screen: *mut c_void, root: &GameRoot, call: EeWonRootScreenCall, a:
         }),
         // `BroadcastEventDown(SetRoomSpecFlagsEvent(a))`
         Op::BroadcastRoomSpec => {
-            let e = crate::lobbyevt::new_event(
+            let e = crate::ctlgame::new_event(
                 crate::lobbyids::LobbyEvent_SetRoomSpecFlags,
                 crate::lobbyevt::EeWonLobbyEvtKind::SetRoomSpecFlags,
                 &[a as i32 as isize],
@@ -778,9 +778,9 @@ pub(crate) fn make(lan: bool) -> isize {
     let c = ee_won_gui::compmade::ee_won_comp_made_new(ee_won_gui::compmade::EeWonMadeClass::Container, 0);
     let root = Arc::new(GameRoot {
         fields: Default::default(),
-        tab_ctrl: ee_won_gui::handles::SyncCell::new(0),
-        help_tab: ee_won_gui::handles::SyncCell::new(0),
-        news_tab: ee_won_gui::handles::SyncCell::new(0),
+        tab_ctrl: ee_won_core::handles::SyncCell::new(0),
+        help_tab: ee_won_core::handles::SyncCell::new(0),
+        news_tab: ee_won_core::handles::SyncCell::new(0),
         parts: Default::default(),
     });
     ee_won_gui::compmade::set_sub_arc(c as isize, Arc::clone(&root), root_sub_free);

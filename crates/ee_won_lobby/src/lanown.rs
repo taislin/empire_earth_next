@@ -12,7 +12,7 @@
 use std::ffi::c_void;
 use std::ptr::null_mut;
 
-use ee_won_gui::handles::{StateCell, SyncCell};
+use ee_won_core::handles::{StateCell, SyncCell};
 
 use crate::lanlogic;
 use crate::lobbyhost::{EeWonLobbyOp as Op, EeWonLobbyResult, Host};
@@ -21,7 +21,6 @@ use ee_won_net::ipobj::EeWonIpAddr;
 
 const NETWORK_TIMER: isize = 0;
 const DISCOVERY_TIMER: isize = 1;
-const DIALOG_OK: isize = 0x186a1;
 
 /// LanLogic's held members (the original's 0x50, 0x54, 0x58, 0x64, 0x68, 0x70, 0x78, 0x7c, 0x80, 0xac, 0xb0).
 pub(crate) struct LanOwned {
@@ -120,6 +119,22 @@ impl LanOwned {
     /// Gives the next join `password` in place of the password dialog (`None`: no preset, the dialog asks).
     pub(crate) fn preset_password(&self, password: Option<Vec<u16>>) {
         *self.preset_password.borrow_mut() = password.map(Some);
+    }
+
+    /// The next join's preset password, taken: `Some(Some)` an outside UI's password (once), `Some(None)` after it
+    /// was used (a cancel: a wrong one ends the join instead of asking a dialog no one sees), None without a preset.
+    pub(crate) fn take_preset_password(&self) -> Option<Option<Vec<u16>>> {
+        self.preset_password.borrow_mut().as_mut().map(Option::take)
+    }
+
+    /// The host socket a join connects on.
+    pub(crate) fn server(&self) -> isize {
+        self.server.get()
+    }
+
+    /// The join's password (the password dialog's answer, or the preset).
+    pub(crate) fn set_join_password(&self, units: Vec<u16>) {
+        *self.join_password.borrow_mut() = units;
     }
 
     /// This player's client's id for the room event (the original read it through a NULL client when a join reply
@@ -288,13 +303,36 @@ impl LanOwned {
         h.on(Op::LanSyncGameList, self.direct_games as *mut c_void);
     }
 
-    /// `HandleChangeDirectConnect`'s add: an address asked for (and resolved), the game added or renamed and saved.
+    /// `HandleChangeDirectConnect`'s add: the direct connect dialog asked; [`LanOwned::direct_answered`] adds the
+    /// game.
     fn direct_add(&self, h: &Host) {
-        let mut address = EeWonIpAddr::default();
-        let addr = &mut address as *mut EeWonIpAddr;
-        if h.on(Op::LanDirectAsk, addr as *mut c_void) == 0 {
+        crate::logicshell::ask_direct_connect(h.logic, |answer| {
+            if let Some(lan) = crate::gameprv::lan_logic() {
+                lan.direct_connect_answered(&answer);
+            }
+        });
+    }
+
+    /// The direct connect dialog's answer: on its OK the address resolved, the game added or renamed (its name the
+    /// typed name, else the address as typed) and saved.
+    pub(crate) fn direct_answered(&self, h: &Host, answer: &crate::lanview::DialogAnswer) {
+        if !answer.accepted {
             return;
         }
+        let host = ee_won_core::text::WonText::from_units(&answer.units(1)).narrow();
+        // the address resolved behind the status box (asked: the game's), then the game added
+        let answer = answer.clone();
+        crate::lobbyops::begin_direct_address(&host, *h, move |address| {
+            if let (Some(address), Some(lan)) = (address, crate::gameprv::lan_logic()) {
+                lan.direct_address_resolved(&answer, address);
+            }
+        });
+    }
+
+    /// The direct connect dialog's game after its address resolved: added or renamed (its name the typed name, else
+    /// the address as typed) and saved.
+    pub(crate) fn direct_resolved(&self, h: &Host, answer: &crate::lanview::DialogAnswer, mut address: EeWonIpAddr) {
+        let addr = &mut address as *mut EeWonIpAddr;
         let mut existed = false;
         let game = modelobj::call(
             self.direct_games,
@@ -303,7 +341,10 @@ impl LanOwned {
             &mut existed as *mut bool as isize,
             0,
         );
-        h.op(Op::LanDirectSave, game as *mut c_void, addr as *mut c_void, 0, 0);
+        let field = usize::from(lanlogic::direct_name_is_address(answer.units(0).len()));
+        let name = answer.units(field);
+        modelobj::set_text(game, modelobj::ModelText::GameName, ee_won_core::text::WonText::from_units(&name));
+        crate::persistobj::add_direct(&address, name);
         h.op(Op::LanGameChanged, game as *mut c_void, null_mut(), lanlogic::direct_event(existed) as isize, 0);
     }
 
@@ -475,22 +516,6 @@ impl LanOwned {
                 self.join_password.borrow_mut().clear();
                 0
             }
-            Op::LanPasswordDialogRun => {
-                let preset = self.preset_password.borrow_mut().as_mut().map(Option::take);
-                if let Some(answer) = preset {
-                    // an outside UI's password: its answer once, then a cancel
-                    let Some(units) = answer else { return Some(0) };
-                    *self.join_password.borrow_mut() = units;
-                    return Some(DIALOG_OK);
-                }
-                let r = h.get(Op::LanPasswordDialog);
-                if r == DIALOG_OK {
-                    let bytes = take(h, Op::LanPasswordTake, 0);
-                    *self.join_password.borrow_mut() =
-                        bytes.as_chunks::<2>().0.iter().map(|p| u16::from_le_bytes(*p)).collect();
-                }
-                r
-            }
             Op::LanConnect => h.op(Op::LanConnectTo, a, self.server.get() as *mut c_void, c, 0),
             Op::LanJoinPasswordTake => {
                 let bytes: Vec<u8> = self.join_password.borrow().iter().flat_map(|u| u.to_le_bytes()).collect();
@@ -576,19 +601,9 @@ mod tests {
         let s = Box::into_raw(Box::new(Shell { vt: 0, rc: 0, model: None }));
         if let Some(k) = kind {
             // SAFETY: a new shell
-            unsafe { (*s).model = Some(ModelRef::new(s as *mut c_void, k, model_host, empty() as *mut c_void)) };
+            unsafe { (*s).model = Some(ModelRef::new(s as *mut c_void, k, model_host)) };
         }
         s as isize
-    }
-    fn empty() -> isize {
-        thread_local!(static E: Cell<isize> = const { Cell::new(0) });
-        E.with(|e| {
-            if e.get() == 0 {
-                let s = Box::into_raw(Box::new(Shell { vt: 0, rc: 1000, model: None }));
-                e.set(s as isize);
-            }
-            e.get()
-        })
     }
     fn rc(p: isize) -> i32 {
         // SAFETY: a live shell

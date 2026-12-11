@@ -160,7 +160,6 @@ fn queued_on_it_draws_additively() {
             "transform 7 0 0",
             "scale 1.5",
             "ambient 0.5 0.5 0.5",
-            "prepare",
             "draw 1",
             "fog 1"
         ]

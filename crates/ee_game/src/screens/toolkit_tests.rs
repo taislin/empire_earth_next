@@ -47,14 +47,11 @@ fn unknown_controls_answer_as_missing_ones() {
         EE_SCREENS_OP_RADIO,
         EE_SCREENS_OP_RANGE,
         EE_SCREENS_OP_CONTROL_ID,
-        EE_SCREENS_OP_LE_HAS_TRIGGER,
         EE_SCREENS_OP_LABEL_LINE_COUNT,
         EE_SCREENS_OP_LE_FORM_VISIBLE,
-        EE_SCREENS_OP_LE_KEYBOARD_CAPTURED,
         EE_SCREENS_OP_DSU_SLIDER,
         EE_SCREENS_OP_SHOW,
         EE_SCREENS_OP_PUSH,
-        EE_SCREENS_OP_LE_TYPE_SELECT,
     ] {
         assert_eq!(op(f, p(0x6400), o, 1, 1, 1), Some(0), "{o:#x}");
     }

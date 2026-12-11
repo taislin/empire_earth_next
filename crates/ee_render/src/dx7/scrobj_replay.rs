@@ -465,12 +465,6 @@ impl Gx for ReplayGx {
     fn device_set_stage_state(&mut self, _d: H, _stage: u32, _state: u32, _value: u32) -> i32 {
         unreachable!()
     }
-    fn device_set_light(&mut self, _d: H, _index: u32, _light: &Light) -> i32 {
-        unreachable!()
-    }
-    fn device_light_enable(&mut self, _d: H, _index: u32, _on: bool) -> i32 {
-        unreachable!()
-    }
     fn device_validate(&mut self, _d: H) -> (i32, u32) {
         unreachable!()
     }

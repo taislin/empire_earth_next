@@ -82,11 +82,6 @@ pub fn goal_b1d_in(w: &World, goal: u64) -> bool {
     w.goals().get_raw(goal).is_some_and(|x| x.b1d)
 }
 
-/// A goal object's `mB1D` flag (false for none/stale).
-pub fn goal_b1d(goal: u64) -> bool {
-    with_goals(|g| g.get_raw(goal).is_some_and(|x| x.b1d))
-}
-
 /// Sets a goal object's `mB1D` flag in `w`.
 pub fn goal_set_b1d_in(w: &mut World, goal: u64, value: bool) {
     if let Some(x) = w.goals_mut().get_raw_mut(goal) {
@@ -136,23 +131,9 @@ pub fn goal_add_path_attempts_in(w: &mut World, goal: u64, delta: i32) {
     }
 }
 
-/// Adds `delta` (wrapping) to a goal object's `mPathAttempts`.
-pub fn goal_add_path_attempts(goal: u64, delta: i32) {
-    with_goals_mut(|g| {
-        if let Some(x) = g.get_raw_mut(goal) {
-            x.path_attempts = x.path_attempts.wrapping_add(delta);
-        }
-    });
-}
-
 /// A goal object's `mIsActive` flag in `w` (false for none/stale).
 pub fn goal_is_active_in(w: &World, goal: u64) -> bool {
     w.goals().get_raw(goal).is_some_and(|x| x.is_active)
-}
-
-/// A goal object's `mIsActive` flag (false for none/stale).
-pub fn goal_is_active(goal: u64) -> bool {
-    with_goals(|g| g.get_raw(goal).is_some_and(|x| x.is_active))
 }
 
 /// A goal object's `mStartTime` in `w` (0 for none/stale).
@@ -336,9 +317,9 @@ pub fn base_host_op(inner: &EeUnitsGoalHost, op: i32, targets: [u64; 2], io: &mu
             0
         }
         EE_UNITS_GOAL_HOST_BASE_FIELDS => {
-            with_goals_mut(|goals| {
-                let Some(g) = goals.get_raw_mut(a) else { return };
-                if b == 0 {
+            if b == 0 {
+                with_goals(|goals| {
+                    let Some(g) = goals.get_raw(a) else { return };
                     io.i[..6].copy_from_slice(&[
                         g.action as i64,
                         i64::from(g.b1c),
@@ -347,15 +328,18 @@ pub fn base_host_op(inner: &EeUnitsGoalHost, op: i32, targets: [u64; 2], io: &mu
                         g.start_time as i64,
                         g.creation_time as i64,
                     ]);
-                } else {
+                });
+            } else {
+                with_goals_mut(|goals| {
+                    let Some(g) = goals.get_raw_mut(a) else { return };
                     g.action = io.i[0] as u32;
                     g.b1c = io.i[1] != 0;
                     g.id = io.i[2] as u32;
                     g.b1d = io.i[3] != 0;
                     g.start_time = io.i[4] as u32;
                     g.creation_time = io.i[5] as u32;
-                }
-            });
+                });
+            }
             0
         }
         EE_UNITS_GOAL_HOST_RESET_PATH_ATTEMPTS => {

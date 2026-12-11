@@ -28,8 +28,8 @@ use crate::guidraw::{EeWonDrawOp, EE_WON_DRAW_POP_CLIP, EE_WON_DRAW_PUSH_CLIP, E
 use crate::guievent;
 use crate::guifocus;
 use crate::guihost::{EeWonCtVirt as V, EeWonGuiHostFn, EeWonGuiOp as Op};
-use crate::handles::StateCell;
 use crate::layoutobj::{EeWonLayoutMgr, EeWonLayoutMgrCall};
+use ee_won_core::handles::StateCell;
 
 const FLAG_INVISIBLE: isize = 0x1;
 const FLAG_HAS_FOCUS: isize = 0x10;

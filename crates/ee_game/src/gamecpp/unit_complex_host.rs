@@ -20,7 +20,7 @@ fn gobj_of(a: u64) -> *const crate::preload_media::EeGameGraphicObject {
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct EeSubPart {
-    model: *mut c_void,
+    model: Option<ee_sim::geom::model_handle::ModelHandle>,
     a: f32,
     b: f32,
 }
@@ -188,11 +188,8 @@ pub fn cu_host(op: i32, unit: u64, a: u64, b: i64, c: i64, io_f: Option<&mut [f3
             EE_UNITS_CU_NEW_ORBITAL => {
                 let begin = (*gobj_of(a)).mOrbitals.first.cast::<*const EeSubPart>();
                 let src = *(*begin.add(b as usize));
-                rec::cx(u).mOrbitals[b as usize] = ee_sim::world::unit_fields::EeUnitsOrbital {
-                    model: src.model as usize,
-                    speed: src.a,
-                    angle: src.b,
-                };
+                rec::cx(u).mOrbitals[b as usize] =
+                    ee_sim::world::unit_fields::EeUnitsOrbital { model: src.model, speed: src.a, angle: src.b };
                 0
             }
             EE_UNITS_CU_MODEL_WHEEL_COUNT | EE_UNITS_CU_GRAPHIC_WHEEL_COUNT => {
@@ -207,7 +204,7 @@ pub fn cu_host(op: i32, unit: u64, a: u64, b: i64, c: i64, io_f: Option<&mut [f3
                 let begin = (*gobj_of(a)).mWheels.first.cast::<*const EeSubPart>();
                 let src = *(*begin.add(b as usize));
                 rec::cx(u).mWheels[b as usize] =
-                    ee_sim::world::unit_fields::EeUnitsWheel { model: src.model as usize, radius: src.a, angle: src.b };
+                    ee_sim::world::unit_fields::EeUnitsWheel { model: src.model, radius: src.a, angle: src.b };
                 0
             }
             EE_UNITS_CU_DUMP_PART => {
@@ -315,11 +312,7 @@ pub fn cu_host(op: i32, unit: u64, a: u64, b: i64, c: i64, io_f: Option<&mut [f3
                 let src = *(*begin.add(b as usize));
                 ee_sim::units::set_scratch_orbital(
                     b as usize,
-                    ee_sim::world::unit_fields::EeUnitsOrbital {
-                        model: src.model as usize,
-                        speed: src.a,
-                        angle: src.b,
-                    },
+                    ee_sim::world::unit_fields::EeUnitsOrbital { model: src.model, speed: src.a, angle: src.b },
                 );
                 0
             }
@@ -328,7 +321,7 @@ pub fn cu_host(op: i32, unit: u64, a: u64, b: i64, c: i64, io_f: Option<&mut [f3
                 let src = *(*begin.add(b as usize));
                 ee_sim::units::set_scratch_wheel(
                     b as usize,
-                    ee_sim::world::unit_fields::EeUnitsWheel { model: src.model as usize, radius: src.a, angle: src.b },
+                    ee_sim::world::unit_fields::EeUnitsWheel { model: src.model, radius: src.a, angle: src.b },
                 );
                 0
             }

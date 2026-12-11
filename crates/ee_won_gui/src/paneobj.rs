@@ -10,7 +10,7 @@
 //! ScrollPaint) is called through the C++ object, so the subclasses' overrides run. `guiscroll` keeps the
 //! clamp, view and size arithmetic, as before.
 
-use crate::handles::StateCell as RefCell;
+use ee_won_core::handles::StateCell as RefCell;
 use std::ffi::c_void;
 use std::ops::Deref;
 use std::sync::Arc;

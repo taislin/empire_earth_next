@@ -33,26 +33,23 @@ fn a_material_draws_the_frame_its_texture_shows_when_drawn() {
     assert_eq!(animated.resolve(held), Some((frames[2], wrap)), "the stage follows the texture");
 }
 
-/// A reloaded texture's frames are made again into the id its materials hold, its frame and stage kept; a stale id
-/// resolves to nothing.
+/// A texture's frame and addressing are set on its id; a stale id resolves to nothing.
 #[test]
-fn a_refill_keeps_the_id_and_a_stale_id_finds_nothing() {
+fn the_frame_and_addressing_follow_the_id_and_a_stale_id_finds_nothing() {
     let mut textures = Textures::default();
     let (a, b) = (textures.insert(image(1), TextureLoad::default()), textures.insert(image(2), TextureLoad::default()));
     let mut animated = AnimatedTextures::default();
-    let id = animated.insert(vec![Some(a), Some(a)], 0, TextureStage::default());
+    let id = animated.insert(vec![Some(a), Some(b)], 0, TextureStage::default());
     animated.set_frame(id, 1);
     animated.set_address_mode(id, AddressMode::Clamp);
     assert_eq!(animated.frame_count(id), 2);
-    assert!(animated.refill(id, vec![Some(a), Some(b)]));
     let (shown, stage) = animated.resolve(MaterialTexture::current(id)).unwrap();
-    assert_eq!((shown, stage.address_mode), (Some(b), AddressMode::Clamp), "the frame and stage are kept");
+    assert_eq!((shown, stage.address_mode), (Some(b), AddressMode::Clamp));
 
     let mut other = AnimatedTextures::default();
     let gone = other.insert(vec![Some(a)], 0, TextureStage::default());
     let _ = other.table.remove(gone);
     assert_eq!(other.resolve(MaterialTexture::current(gone)), None);
-    assert!(!other.refill(gone, vec![Some(b)]));
     assert_eq!(other.frame_count(gone), 0);
     assert_eq!(animated.len(), 1);
 }

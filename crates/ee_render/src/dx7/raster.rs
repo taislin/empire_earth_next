@@ -1,6 +1,7 @@
 //! `DX7Rasterizer` and `DX7TnLRasterizer` (`Common/DX7Rasterizer.cpp`, `DX7HRTnLDisplay/DX7TnLRasterizer.cpp`): the
 //! screen activation with its device creation and fixed render states, the vertex buffer, the screen validity probe,
-//! scene begin/end, the clears, the vertex buffer locks, the lights, the 2D/3D transforms and the frame statistics.
+//! scene begin/end, the clears, the vertex buffer locks, the 2D/3D transforms and the frame statistics (the lights are
+//! the renderer's: `renderer::lights`).
 //! The per-screen state is the pinned [`ScreenState`](crate::state::ScreenState) (the C++ draw code reads it); every
 //! object the algorithms need beyond GX comes in as plain data or a [`RasterHost`] call.
 //!
@@ -188,7 +189,7 @@ pub fn is_screen_valid<G: Gx>(gx: &mut G, host: &mut impl Host, dd: H, flavor: F
     result
 }
 
-// ---- scene, clears, vertex buffer, lights, transforms, presentation ------------------------------------------------
+// ---- scene, clears, vertex buffer, transforms, presentation ------------------------------------------------
 
 /// `UMFloor`: `lrintf`, then down when the rounded value is above the input (`(long)` compared as float).
 fn um_floor(value: f32) -> i32 {
@@ -321,83 +322,6 @@ pub fn unlock_vb<G: Gx>(gx: &mut G, host: &mut impl Host, buffer: H) -> i32 {
         host.record_native_error(error);
         K_NATIVE
     }
-}
-
-pub const LIGHT_SLOTS: usize = 8;
-const GXLIGHT_POINT: u32 = 1;
-const GXLIGHT_DIRECTIONAL: u32 = 3;
-
-/// `GELight`'s fields as `UpdateLight` reads them.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct LightParams {
-    pub location: [f32; 3],
-    pub direction: [f32; 3],
-    pub computed_color: [f32; 3],
-    pub style: u32,
-    pub attenuation: [f32; 3],
-    pub range: f32,
-}
-
-/// `DX7Rasterizer::UpdateLight`: 9 when the slot is not in use.
-pub fn update_light<G: Gx>(
-    gx: &mut G,
-    device: H,
-    in_use: &[u32; LIGHT_SLOTS],
-    index: u32,
-    params: &LightParams,
-) -> i32 {
-    if !(index < LIGHT_SLOTS as u32 && in_use[index as usize] == 1) {
-        return K_FAILED;
-    }
-    let light = Light {
-        kind: if params.style != 0 { GXLIGHT_DIRECTIONAL } else { GXLIGHT_POINT },
-        diffuse: params.computed_color,
-        position: params.location,
-        direction: [-params.direction[0], -params.direction[1], -params.direction[2]],
-        range: params.range,
-        attenuation: params.attenuation,
-    };
-    if gx.device_set_light(device, index, &light) != GX_OK {
-        K_NATIVE
-    } else {
-        K_OK
-    }
-}
-
-/// `DX7Rasterizer::AddLight`: (result, the index); 7 and index 8 when every slot is in use.
-pub fn add_light<G: Gx>(gx: &mut G, device: H, in_use: &mut [u32; LIGHT_SLOTS], params: &LightParams) -> (i32, u32) {
-    let Some(index) = in_use.iter().position(|&used| used == 0) else {
-        return (7, LIGHT_SLOTS as u32);
-    };
-    in_use[index] = 1;
-    let index = index as u32;
-    let mut result = update_light(gx, device, in_use, index, params);
-    if result == K_OK && gx.device_light_enable(device, index, true) != GX_OK {
-        result = K_NATIVE;
-    }
-    (result, index)
-}
-
-/// `DX7Rasterizer::RemoveLight`: 9 when the slot is not in use.
-pub fn remove_light<G: Gx>(gx: &mut G, device: H, in_use: &mut [u32; LIGHT_SLOTS], index: u32) -> i32 {
-    if index < LIGHT_SLOTS as u32 && in_use[index as usize] == 1 {
-        in_use[index as usize] = 0;
-        if gx.device_light_enable(device, index, false) != GX_OK {
-            K_NATIVE
-        } else {
-            K_OK
-        }
-    } else {
-        K_FAILED
-    }
-}
-
-/// `DX7Rasterizer::RemoveAllLights`.
-pub fn remove_all_lights<G: Gx>(gx: &mut G, device: H, in_use: &mut [u32; LIGHT_SLOTS]) -> i32 {
-    for index in 0..LIGHT_SLOTS as u32 {
-        remove_light(gx, device, in_use, index);
-    }
-    K_OK
 }
 
 const GXTS_WORLD: u32 = 1;
@@ -1022,22 +946,10 @@ mod tests {
 
     /// The rest of `golden_raster.txt`, in the generator's order with its persistent state.
     struct Bench {
-        in_use: [u32; LIGHT_SLOTS],
         state: ScreenState,
         target_width: u32,
         target_height: u32,
         stats: FrameStats,
-    }
-
-    fn light_params(style: u32) -> LightParams {
-        LightParams {
-            location: [1.0, 2.0, 3.0],
-            direction: [0.25, 0.5, 1.0],
-            computed_color: [0.1, 0.2, 0.3],
-            style,
-            attenuation: [1.5, 0.25, 0.125],
-            range: 99.0,
-        }
     }
 
     const RECT: [f32; 4] = [1.4, 2.5, 100.5, 200.6];
@@ -1134,38 +1046,7 @@ mod tests {
                 gx.queue("vb_unlock", &[0x79]);
                 unlock_vb(gx, h, 11 as H)
             }
-            "add_light_ok_point" => add_light(gx, d, &mut b.in_use, &light_params(0)).0,
-            "add_light_directional" => add_light(gx, d, &mut b.in_use, &light_params(1)).0,
-            "add_light_enable_fails" => {
-                gx.queue("light_enable", &[0x7a]);
-                add_light(gx, d, &mut b.in_use, &light_params(1)).0
-            }
-            "add_light_setlight_fails" => {
-                gx.queue("set_light", &[0x7b]);
-                add_light(gx, d, &mut b.in_use, &light_params(1)).0
-            }
-            "remove_light_ok" => remove_light(gx, d, &mut b.in_use, 0),
-            "remove_light_again" => remove_light(gx, d, &mut b.in_use, 0),
-            "remove_light_range" => remove_light(gx, d, &mut b.in_use, 9),
-            "update_light_unused" => update_light(gx, d, &b.in_use, 5, &light_params(1)),
-            "remove_light_enable_fails" => {
-                add_light(gx, d, &mut b.in_use, &light_params(1));
-                gx.log.borrow_mut().clear();
-                gx.queue("light_enable", &[0x7c]);
-                remove_light(gx, d, &mut b.in_use, 1)
-            }
-            "remove_all" => remove_all_lights(gx, d, &mut b.in_use),
-            "add_light_full" => {
-                for _ in 0..8 {
-                    add_light(gx, d, &mut b.in_use, &light_params(1));
-                }
-                gx.log.borrow_mut().clear();
-                let r = add_light(gx, d, &mut b.in_use, &light_params(1)).0;
-                assert_eq!(b.in_use.iter().filter(|&&u| u == 1).count(), 8);
-                r
-            }
             "set2d_from3d" => {
-                b.in_use = [0; LIGHT_SLOTS];
                 st.mIs3DMode = true;
                 st.mViewportChanged = false;
                 st.mViewport.dwWidth = 800;
@@ -1254,7 +1135,7 @@ mod tests {
     }
 
     #[test]
-    fn matches_cpp_golden_scene_clear_vb_lights_transforms_show() {
+    fn matches_cpp_golden_scene_clear_vb_transforms_show() {
         let sections = golden_sections(include_str!("golden_raster.txt"));
         let mut state = fresh_state(DD);
         state.mDirect3D = 100 as H;
@@ -1262,13 +1143,7 @@ mod tests {
         state.mVertexBuffer = 11 as H;
         state.mViewport =
             crate::dx7::state::Viewport { dwX: 0, dwY: 0, dwWidth: 640, dwHeight: 480, dvMinZ: 0.0, dvMaxZ: 1.0 };
-        let mut bench = Bench {
-            in_use: [0; LIGHT_SLOTS],
-            state,
-            target_width: 640,
-            target_height: 480,
-            stats: FrameStats::default(),
-        };
+        let mut bench = Bench { state, target_width: 640, target_height: 480, stats: FrameStats::default() };
         let mut run = 0;
         for section in &sections {
             let (mut gx, mut host) = Recorder::pair();

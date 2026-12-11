@@ -130,7 +130,7 @@ fn btn_ptr(id: isize) -> usize {
 }
 
 fn btn_of(id: isize) -> Option<std::sync::Arc<EeWonButton>> {
-    crate::handles::Handle::<EeWonButton>::from_raw(btn_ptr(id)).get()
+    ee_won_core::handles::Handle::<EeWonButton>::from_raw(btn_ptr(id)).get()
 }
 
 fn btn_call_of(n: i64) -> EeWonBtnCall {
@@ -198,7 +198,7 @@ fn word(w: &str, n: &[i64]) -> bool {
     match w {
         "btn-new" => {
             let id = n[0] as usize;
-            let b = crate::handles::insert_handle(EeWonButton::new(id as *mut c_void, Some(replay_host)));
+            let b = ee_won_core::handles::insert_handle(EeWonButton::new(id as *mut c_void, Some(replay_host)));
             BTNS.with(|t| t.borrow_mut()[id] = b.raw());
         }
         "sound" => SOUND.with(|s| s.borrow_mut()[n[0] as usize] = n[1] != 0),
@@ -214,7 +214,7 @@ fn word(w: &str, n: &[i64]) -> bool {
         }
         "free-btn" => {
             let p = BTNS.with(|t| std::mem::take(&mut t.borrow_mut()[n[0] as usize]));
-            ee_won_btn_free(crate::handles::Handle::from_raw(p));
+            ee_won_btn_free(ee_won_core::handles::Handle::from_raw(p));
         }
         _ => return false,
     }
@@ -224,7 +224,7 @@ fn word(w: &str, n: &[i64]) -> bool {
 fn cleanup() {
     let all = BTNS.with(|t| std::mem::take(&mut *t.borrow_mut()));
     for p in all {
-        ee_won_btn_free(crate::handles::Handle::from_raw(p));
+        ee_won_btn_free(ee_won_core::handles::Handle::from_raw(p));
     }
     forget_defaults();
     FREED.with(|f| f.set(true));

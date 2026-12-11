@@ -172,45 +172,6 @@ fn owner() -> *mut c_void {
 }
 
 #[test]
-fn material_textures_name_fields_and_destruction() {
-    take_log();
-    // SAFETY: the recording host serves the material
-    unsafe {
-        let m = ee_ge_mat_new(host, owner(), 2, 3);
-        assert_eq!(take_log(), ["StrNew 0"]);
-        assert_eq!(*ee_ge_mat_color(m).add(2), 1.0);
-        assert_eq!(ee_ge_mat_opacity(m), 1.0);
-        assert_eq!(ee_ge_mat_get(m, EeGeMatField::LodCount, 0), 3);
-        let (t1, t2) = (counted(std::ptr::null_mut()), counted(std::ptr::null_mut()));
-        ee_ge_mat_set_texture(m, t1 as *mut c_void, 1);
-        assert_eq!(refcount(t1), 2);
-        ee_ge_mat_set_texture(m, t2 as *mut c_void, 1);
-        ee_ge_mat_set_texture(m, std::ptr::null_mut(), 0);
-        assert_eq!(take_log(), ["deref 1"]);
-        assert_eq!((refcount(t1), refcount(t2)), (1, 2));
-        assert_eq!(ee_ge_mat_texture(m, 1), t2 as *mut c_void);
-        assert!(ee_ge_mat_texture(m, 5).is_null());
-        ee_ge_mat_set(m, EeGeMatField::PolygonStart, 2, 44);
-        ee_ge_mat_set(m, EeGeMatField::PolygonLength, 9, 1);
-        ee_ge_mat_set(m, EeGeMatField::VertexLength, 0, 7);
-        assert_eq!(ee_ge_mat_get(m, EeGeMatField::PolygonStart, 2), 44);
-        assert_eq!(ee_ge_mat_get(m, EeGeMatField::PolygonLength, 9), 0);
-        assert_eq!(ee_ge_mat_get(m, EeGeMatField::VertexLength, 0), 7);
-        let n = string(b"stone");
-        ee_ge_mat_set_name(m, n as *const c_void);
-        assert_eq!(text_of(ee_ge_mat_name(&*m) as usize), "stone");
-        let name_size = cppobj::str_size_of(ee_ge_mat_name(&*m) as usize);
-        let size = ee_ge_mat_size_of(m, 0x48, 0x10, 4, 4);
-        assert_eq!(size, crate::ge::texture::material_size_of(0x48, 0x10, name_size, 2, 4, 3, 4));
-        ee_ge_mat_destroy(m);
-        assert_eq!(take_log(), ["deref 1", "StrDelete 'stone'"]);
-        testing::delete_ustring(n);
-        testing::delete_counted(t1);
-        testing::delete_counted(t2);
-    }
-}
-
-#[test]
 fn font_creation_compare_bitmap_and_destruction() {
     take_log();
     // SAFETY: the recording host serves the fonts

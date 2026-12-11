@@ -11,5 +11,6 @@ pub mod collision;
 mod collision_tests;
 #[cfg(test)]
 mod golden_physical;
+pub mod model_handle;
 pub mod physical;
 pub mod physical_walk;

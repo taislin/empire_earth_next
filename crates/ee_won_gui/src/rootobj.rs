@@ -15,7 +15,7 @@
 //! the container's (FindChildAt, ChildInvalidated, MouseEnter) are gone: the container's own run.
 
 use crate::compmem as mem;
-use crate::handles::StateCell as RefCell;
+use ee_won_core::handles::StateCell as RefCell;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::ops::Deref;

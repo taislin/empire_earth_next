@@ -9,6 +9,7 @@ use ee_base::math::transform::RotationOrder;
 use ee_base::math::types::{Ge3DPoint, GeTransformation};
 use ee_base::math::um;
 
+use crate::gfx::draw_list::{DrawList, SpriteKind};
 use crate::gfx::effect_2d::Effect2DHost;
 use crate::gfx::effect_rising::{EeGfxEffect3DOp, EeGfxGraphicFacts};
 use crate::gfx::effect_state::{
@@ -17,10 +18,7 @@ use crate::gfx::effect_state::{
 };
 use crate::gfx::effects::EeGfxColor;
 use crate::gfx::lighting::EeGfxLighting;
-use crate::gfx::raster::{
-    Raster, BLEND_INV_SRC_ALPHA, BLEND_ONE, BLEND_SRC_ALPHA, EE_GFX_SPRITE_GLOW, EE_GFX_SPRITE_GROUND,
-    ZBUFFER_TEST_ONLY,
-};
+use crate::gfx::raster::{BLEND_INV_SRC_ALPHA, BLEND_ONE, BLEND_SRC_ALPHA, ZBUFFER_TEST_ONLY};
 
 /// `kEffect2DImpact` .. the kinds of this file.
 pub const EE_GFX_EFFECT_KIND_IMPACT: i32 = 6;
@@ -131,12 +129,12 @@ fn advance(frame: u32, time: f32, frame_time: u32) -> (u32, f32, bool) {
 ///
 /// # Safety
 /// As `effect_2d::effect2d`.
-pub fn sprite<H: Effect2DHost, R: Raster>(
+pub fn sprite<H: Effect2DHost>(
     op: EeGfxEffect3DOp,
     r: &mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    x: &mut DrawList,
 ) -> i32 {
     // SAFETY (every access below): the function's contract; no reference to the record lives across a host call
     let kind = r.kind;
@@ -321,12 +319,12 @@ fn impact_follow<H: Effect2DHost>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFac
 ///
 /// # Safety
 /// As `sprite`.
-fn impact<H: Effect2DHost, R: Raster>(
+fn impact<H: Effect2DHost>(
     op: EeGfxEffect3DOp,
     r: &mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    x: &mut DrawList,
 ) -> i32 {
     // SAFETY (every access below): the function's contract
     let kind = r.kind;
@@ -400,12 +398,7 @@ fn impact<H: Effect2DHost, R: Raster>(
 ///
 /// # Safety
 /// As `sprite`.
-fn impact_draw<H: Effect2DHost, R: Raster>(
-    r: &mut EeGfxEffectRecord,
-    g: &EeGfxGraphicFacts,
-    h: &mut H,
-    x: &mut R,
-) -> i32 {
+fn impact_draw<H: Effect2DHost>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut H, x: &mut DrawList) -> i32 {
     let camera = x.camera();
     let model = h.model();
     x.set_alpha_ref(alpha_ref(g));
@@ -432,7 +425,6 @@ fn impact_draw<H: Effect2DHost, R: Raster>(
         x.model_transform(model, &t);
     }
     x.model_scale(model, g.size);
-    x.model_prepare(model);
     let res = x.model_draw(model, 1.0);
     x.set_fog(fog);
     res
@@ -442,12 +434,7 @@ fn impact_draw<H: Effect2DHost, R: Raster>(
 ///
 /// # Safety
 /// As `sprite`.
-fn blood_draw<H: Effect2DHost, R: Raster>(
-    r: &mut EeGfxEffectRecord,
-    g: &EeGfxGraphicFacts,
-    h: &mut H,
-    x: &mut R,
-) -> i32 {
+fn blood_draw<H: Effect2DHost>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut H, x: &mut DrawList) -> i32 {
     if !h.draw_blood() {
         return 0;
     }
@@ -465,7 +452,6 @@ fn blood_draw<H: Effect2DHost, R: Raster>(
     x.model_texture(model, texture);
     x.model_transform(model, &at(camera, &start));
     x.model_scale(model, g.size);
-    x.model_prepare(model);
     x.model_color(model, EeGfxColor { red: 0.8, green: 0.0, blue: 0.0 });
     let res = x.model_draw(model, 1.0);
     x.model_color(model, EeGfxColor { red: 1.0, green: 1.0, blue: 1.0 });
@@ -528,12 +514,12 @@ fn impact_step<H: Effect2DHost>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts
 ///
 /// # Safety
 /// As `sprite`.
-fn lightning<H: Effect2DHost, R: Raster>(
+fn lightning<H: Effect2DHost>(
     op: EeGfxEffect3DOp,
     r: &mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    x: &mut DrawList,
 ) -> i32 {
     // SAFETY (every access below): the function's contract
     match op {
@@ -602,7 +588,6 @@ fn lightning<H: Effect2DHost, R: Raster>(
                 x.set_ambient(EeGfxColor { red: value, green: value, blue: value });
                 x.model_transform(model, &at(camera, &p));
                 x.model_scale(model, g.size);
-                x.model_prepare(model);
                 res = x.model_draw(model, 1.0);
             }
             x.set_fog(fog);
@@ -634,12 +619,12 @@ fn lightning<H: Effect2DHost, R: Raster>(
 ///
 /// # Safety
 /// As `sprite`.
-fn plasma<H: Effect2DHost, R: Raster>(
+fn plasma<H: Effect2DHost>(
     op: EeGfxEffect3DOp,
     r: &mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    x: &mut DrawList,
 ) -> i32 {
     // SAFETY (every access below): the function's contract
     match op {
@@ -691,7 +676,6 @@ fn plasma<H: Effect2DHost, R: Raster>(
             x.set_ambient(EeGfxColor { red: value, green: value, blue: value });
             x.model_transform(model, &at(camera, &p));
             x.model_scale(model, g.size);
-            x.model_prepare(model);
             let res = x.model_draw(model, 1.0);
             x.set_fog(fog);
             res
@@ -730,12 +714,12 @@ fn plasma<H: Effect2DHost, R: Raster>(
 ///
 /// # Safety
 /// As `sprite`.
-fn pulse_wave<H: Effect2DHost, R: Raster>(
+fn pulse_wave<H: Effect2DHost>(
     op: EeGfxEffect3DOp,
     r: &mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    x: &mut DrawList,
 ) -> i32 {
     // SAFETY (every access below): the function's contract
     match op {
@@ -795,7 +779,6 @@ fn pulse_wave<H: Effect2DHost, R: Raster>(
             let value = x.fog_factor(&p, fog);
             let light = if age < 0.9 { value } else { (1.0 - age) * value * 10.0 };
             x.set_ambient(EeGfxColor { red: light, green: light, blue: light });
-            x.model_prepare(model);
             let res = x.model_draw(model, 1.0);
             x.set_fog(fog);
             res
@@ -838,12 +821,12 @@ fn pulse_wave<H: Effect2DHost, R: Raster>(
 ///
 /// # Safety
 /// As `sprite`.
-fn ripple<H: Effect2DHost, R: Raster>(
+fn ripple<H: Effect2DHost>(
     op: EeGfxEffect3DOp,
     r: &mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    x: &mut DrawList,
 ) -> i32 {
     // SAFETY (every access below): the function's contract
     match op {
@@ -887,7 +870,7 @@ fn ripple<H: Effect2DHost, R: Raster>(
             let alpha = if age < 0.5 { 1.0 } else { (1.0 - age) * 2.0 };
             let size = (g.size - g.start_size) * age + g.start_size;
             let white = EeGfxColor { red: 1.0, green: 1.0, blue: 1.0 };
-            x.sprite(EE_GFX_SPRITE_GROUND, &p, white, 0.0, size, alpha, 1.0, alpha_ref(g));
+            x.sprite(SpriteKind::Ground, &p, white, 0.0, size, alpha, 1.0, alpha_ref(g));
             0
         }
         // 0xe80c0: the age; 7 once over or when its tile is no longer blocked
@@ -912,12 +895,12 @@ fn ripple<H: Effect2DHost, R: Raster>(
 ///
 /// # Safety
 /// As `sprite`.
-fn fire_trail<H: Effect2DHost, R: Raster>(
+fn fire_trail<H: Effect2DHost>(
     op: EeGfxEffect3DOp,
     r: &mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    x: &mut DrawList,
 ) -> i32 {
     // SAFETY (every access below): the function's contract
     match op {
@@ -985,12 +968,12 @@ fn fire_trail<H: Effect2DHost, R: Raster>(
 ///
 /// # Safety
 /// As `sprite`.
-fn fire_trail_draw<R: Raster>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, x: &mut R) -> i32 {
+fn fire_trail_draw(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, x: &mut DrawList) -> i32 {
     // SAFETY: the function's contract
     let s = r.sprite;
     let size = (g.size - g.start_size) * s.draw_age + g.start_size;
     let white = EeGfxColor { red: 1.0, green: 1.0, blue: 1.0 };
-    x.sprite(EE_GFX_SPRITE_GLOW, &s.draw_position, white, s.rotation, size, 1.0 - s.draw_age, 1.0, alpha_ref(g));
+    x.sprite(SpriteKind::Glow, &s.draw_position, white, s.rotation, size, 1.0 - s.draw_age, 1.0, alpha_ref(g));
     0
 }
 

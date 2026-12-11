@@ -92,10 +92,16 @@ fn outer_radius_in(world: &crate::World, unit: u64) -> f32 {
     world.class(cid).expect("a formation's unit has a class").fields.mOuterCollisionSphere
 }
 
-/// Places `units` and writes one `EEFormationSlot` per unit into `out`.
-fn place_into(kind: i32, min_radius: f32, frame: &EeFormationFrame, units: &[u64], out: &mut [EeFormationUnitSlot]) {
-    let radii: Vec<f32> =
-        crate::world::game_hooks::with_world(|w| units.iter().map(|&u| outer_radius_in(w, u)).collect());
+/// Places `units` in `world` and writes one `EEFormationSlot` per unit into `out`.
+fn place_into_in(
+    world: &crate::World,
+    kind: i32,
+    min_radius: f32,
+    frame: &EeFormationFrame,
+    units: &[u64],
+    out: &mut [EeFormationUnitSlot],
+) {
+    let radii: Vec<f32> = units.iter().map(|&u| outer_radius_in(world, u)).collect();
     let Some(slots) = place(kind, min_radius, frame, &radii, &|j, k| units[j] == units[k]) else { return };
     debug_assert!(slots.len() == units.len(), "a Place fills one slot per unit");
     for (dst, slot) in out.iter_mut().zip(slots.iter()) {
@@ -200,6 +206,14 @@ pub fn formation_dereference(formation: u64) {
 }
 
 /// Runs `f` on the fields of the live formation `formation` (a [`formation_new`] handle).
+pub fn with_formation_fields_ref<R>(formation: u64, f: impl FnOnce(&EeFormationFields) -> R) -> R {
+    crate::world::game_hooks::with_world(|w| {
+        let entry = w.formations.entries.get(&formation).expect("live formation handle");
+        f(&entry.fields)
+    })
+}
+
+/// Runs `f` mutably on the fields of the live formation `formation` (a [`formation_new`] handle).
 pub fn with_formation_fields<R>(formation: u64, f: impl FnOnce(&mut EeFormationFields) -> R) -> R {
     crate::world::game_hooks::with_world_mut(|w| {
         let entry = w.formations.entries.get_mut(&formation).expect("live formation handle");
@@ -207,27 +221,30 @@ pub fn with_formation_fields<R>(formation: u64, f: impl FnOnce(&mut EeFormationF
     })
 }
 
+/// `EEFormation::Place(units, slots)` in `world` into a fresh slot list (one slot per unit; a circle's appending
+/// is the same into an empty list), and the capture's record of the call. An empty circle places and records nothing.
+pub fn formation_place_in(world: &crate::World, formation: u64, units: &[u64]) -> Vec<EeFormationUnitSlot> {
+    let f = &world.formations.entries.get(&formation).expect("live formation handle").fields;
+    let frame = frame_of(&GeTransformation { m: f.mOrientation }, f.mCenter, f.mHeading);
+    let mut out =
+        vec![EeFormationUnitSlot { position: [0.0; 3], unit: std::ptr::null_mut(), heading: 0.0 }; units.len()];
+    place_into_in(world, f.mType, f.mMinRadius, &frame, units, &mut out);
+    out
+}
+
 /// `EEFormation::Place(units, slots)` into a fresh slot list (one slot per unit; a circle's appending is the
 /// same into an empty list), and the capture's record of the call. An empty circle places and records nothing.
 pub fn formation_place(formation: u64, units: &[u64]) -> Vec<EeFormationUnitSlot> {
-    let (kind, min_radius, frame) = with_formation_fields(formation, |f| {
-        (f.mType, f.mMinRadius, frame_of(&GeTransformation { m: f.mOrientation }, f.mCenter, f.mHeading))
-    });
-    let mut out =
-        vec![EeFormationUnitSlot { position: [0.0; 3], unit: std::ptr::null_mut(), heading: 0.0 }; units.len()];
-    place_into(kind, min_radius, &frame, units, &mut out);
-    out
+    crate::world::game_hooks::with_world(|w| formation_place_in(w, formation, units))
 }
 
 /// `EEFormation::Arrange(group, slots)`: `Place` over the group's units, in the group's order.
 pub fn formation_arrange(formation: u64, group: u64) -> Vec<EeFormationUnitSlot> {
-    let units: Vec<u64> = if group != 0 {
-        let g = group as crate::units::group_obj::G;
-        (0..crate::units::group_obj::len(g)).map(|i| crate::units::group_obj::unit_at(g, i)).collect()
-    } else {
-        Vec::new()
-    };
-    formation_place(formation, &units)
+    crate::world::game_hooks::with_world(|w| {
+        let units: &[u64] =
+            if group != 0 { w.groups().get_raw(group).map_or(&[], |gr| gr.units.as_slice()) } else { &[] };
+        formation_place_in(w, formation, units)
+    })
 }
 
 /// `EEGetHeadingBetween` as the C++ sweep called it: the export, which keeps the leaf's note.

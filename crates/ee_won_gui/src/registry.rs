@@ -117,7 +117,7 @@ pub fn find(widget: isize, kind: EeWonGuiKind) -> *const c_void {
     maps().by_widget.get(&(widget as usize, kind)).map_or(std::ptr::null(), |&o| o as *const c_void)
 }
 
-/// A type the registry records: its kind. Every registered type is [`crate::handles::Handled`]: its object is a
+/// A type the registry records: its kind. Every registered type is [`ee_won_core::handles::Handled`]: its object is a
 /// handle-table value, looked up with [`lookup`] by the type alone, so a kind/type mismatch does not compile.
 pub trait Registered: 'static {
     /// The kind the type is registered under.
@@ -241,12 +241,12 @@ pub(crate) fn cleanup_dead<T: Registered>(widget: usize) {
 }
 
 /// `widget`'s object of `T`'s kind as a safe handle-table `Arc`.
-pub fn lookup<T: crate::handles::Handled + Registered>(widget: isize) -> Option<std::sync::Arc<T>> {
-    crate::handles::lookup::<T>(find(widget, T::KIND) as usize)
+pub fn lookup<T: ee_won_core::handles::Handled + Registered>(widget: isize) -> Option<std::sync::Arc<T>> {
+    ee_won_core::handles::lookup::<T>(find(widget, T::KIND) as usize)
 }
 
 /// `widget`'s handle-table object of `T`'s kind as its raw handle value (0: none).
-pub fn handle_of<T: crate::handles::Handled + Registered>(widget: isize) -> usize {
+pub fn handle_of<T: ee_won_core::handles::Handled + Registered>(widget: isize) -> usize {
     find(widget, T::KIND) as usize
 }
 

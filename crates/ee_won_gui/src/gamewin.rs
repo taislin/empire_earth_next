@@ -691,6 +691,20 @@ pub mod made {
     /// `GetNextEvent()`: one platform event, the queued events, the paint (platloop.rs), with the platform's wait,
     /// clock and sleep (`kLoopFns`, WindowManager.cpp's until R6 WON round 54).
     pub fn next_event(m: isize) {
+        pass(m, u32::MAX);
+    }
+
+    /// One pass of the manager `m` over the events waiting now (no wait: the lobby driver's, from the game's pump):
+    /// the events handled, the queued ones processed, the paint; then its ended dialogs and its driven loop's end.
+    pub fn drive(m: isize) {
+        pass(m, 0);
+        if let Some(wm) = wm_obj(m) {
+            wm.run_ended_dialogs();
+            wm.run_ended_loop();
+        }
+    }
+
+    fn pass(m: isize, max_wait: u32) {
         static LOOP_FNS: crate::platloop::EeWonPlatLoopFns = crate::platloop::EeWonPlatLoopFns {
             wait: crate::gamehost::plat::PlatWindowWaitEvent,
             now: ee_base::plat_core::time::PlatTimeMilliseconds64,
@@ -699,7 +713,7 @@ pub mod made {
         let s = of(m);
         let (Some(plat), Some(wm)) = (s.plat.clone(), s.wm.clone()) else { return };
         // SAFETY: its live parts, the platform's calls
-        unsafe { crate::platloop::ee_won_plat_wm_next_event(&plat, &LOOP_FNS, &wm, s.forward) };
+        unsafe { crate::platloop::ee_won_plat_wm_next_event(&plat, &LOOP_FNS, &wm, s.forward, max_wait) };
     }
 }
 
@@ -863,6 +877,57 @@ pub(crate) fn wm_field(f: EeWonWmField) -> Option<isize> {
 /// Whether the game's window manager has a modal dialog up (`GetField(ModalComponent)`); false without a manager.
 pub fn modal_open() -> bool {
     wm_field(EeWonWmField::ModalComponent).is_some_and(|component| component != 0)
+}
+
+/// `DoDialog(window, component)` of the game's window manager without its message loop
+/// ([`crate::wmobj::EeWonWm::begin_dialog`]): `on_end` runs with the result once the dialog has ended. Without a
+/// manager nothing is shown and `on_end` comes back (`DoDialog` there was 0).
+pub fn begin_dialog(
+    window: isize,
+    component: isize,
+    on_end: crate::wmobj::DialogEnd,
+) -> Result<(), crate::wmobj::DialogEnd> {
+    match made::wm_obj(ee_won_wm_default() as isize) {
+        Some(wm) => {
+            wm.begin_dialog(window, component, on_end);
+            Ok(())
+        }
+        None => Err(on_end),
+    }
+}
+
+/// `MessageLoop()` of the game's window manager without its loop ([`crate::wmobj::EeWonWm::begin_loop`]): the
+/// game's pump drives it ([`drive`]) and `on_end` runs with the result once it is exited. Without a manager or its
+/// windows `on_end` comes back.
+pub fn begin_loop(on_end: crate::wmobj::DialogEnd) -> Result<(), crate::wmobj::DialogEnd> {
+    match made::wm_obj(ee_won_wm_default() as isize) {
+        Some(wm) => wm.begin_loop(on_end),
+        None => Err(on_end),
+    }
+}
+
+/// `ExitMessageLoop()` of the game's window manager (its driven loop's end, at the next pass).
+pub fn exit_loop() {
+    if let Some(wm) = made::wm_obj(ee_won_wm_default() as isize) {
+        wm.exit_message_loop();
+    }
+}
+
+/// The game's window manager is driven from the game's pump (a loop begun and not yet over).
+pub fn driving() -> bool {
+    made::wm_obj(ee_won_wm_default() as isize).is_some_and(|wm| wm.driving())
+}
+
+/// One driven pass of the game's window manager ([`made::drive`]).
+pub fn drive() {
+    made::drive(ee_won_wm_default() as isize);
+}
+
+/// The game's window manager's ended dialogs run ([`crate::wmobj::EeWonWm::run_ended_dialogs`]).
+pub fn run_ended_dialogs() {
+    if let Some(wm) = made::wm_obj(ee_won_wm_default() as isize) {
+        wm.run_ended_dialogs();
+    }
 }
 
 /// The window's entry gone (its Rust window freed).

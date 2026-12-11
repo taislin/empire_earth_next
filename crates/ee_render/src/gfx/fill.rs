@@ -14,7 +14,7 @@ use ee_sim::World;
 
 use crate::gfx::capture::{object_place, object_scale, sway_fraction};
 use crate::gfx::effects::EeGfxColor;
-use crate::gfx::walk::{owned_food, unit_drawn, waypoint_tint, EeGfxDrawnHost, EeGfxUnitFacts};
+use crate::gfx::walk::{owned_food, waypoint_tint, EeGfxUnitFacts};
 
 const EE_GFX_FILL_RESOURCE_FOOD: u64 = 2;
 const EE_GFX_FILL_TECH_NONE: i32 = 100000;
@@ -691,29 +691,6 @@ pub fn unit_drawn_facts(
     f
 }
 
-/// `IsUnitDrawn` (EERenderObject.cpp) through Rust: the facts over the views, the decision walk.rs's.
-///
-/// # Safety
-/// `host` is a valid pointer.
-pub unsafe fn ee_gfx_fill_unit_drawn(
-    unit: u64,
-    tile: u64,
-    player: u64,
-    free_camera: bool,
-    unit_count: u32,
-    object_count: u32,
-    host: *mut EeGfxDrawnHost,
-) -> bool {
-    let facts = ee_sim::world::game_hooks::with_world(|world| {
-        let unit = UnitView::from_world_handle(world, unit).expect("a unit");
-        let tile = TileView::from_world_handle(world, tile).expect("a tile");
-        let current = PlayerView::from_world_handle(world, player).expect("a current player");
-        unit_drawn_facts(world, unit, tile, current, free_camera, unit_count, object_count)
-    });
-    // SAFETY: the function's contract
-    unsafe { unit_drawn(&facts, &mut *host) }
-}
-
 /// `GetUnitOpacity`'s calls that are not views.
 pub struct EeGfxOpacityHost {
     pub context: *mut c_void,
@@ -746,27 +723,33 @@ fn point3(p: ee_base::math::types::Ge3DPoint) -> [f32; 3] {
 const EE_GFX_FILL_HIDDEN_MOVED: u8 = 0x10;
 const EE_GFX_FILL_SEE_THROUGH: f32 = 0.35;
 
-/// Snapshot of the unit fields read by [`unit_opacity_from_facts`] so the `&World` borrow ends before
-/// `ee_units_update_hidden` or host callbacks run.
-struct UnitOpacityFacts {
+/// Snapshot of the unit fields read by [`unit_opacity_from_facts`] under `&World` so the `World` borrow ends before
+/// host callbacks run.
+pub struct EeGfxUnitOpacityFacts {
     unit_handle: u64,
     class_handle: u64,
     obstacle: bool,
-    hidden_flags: u8,
+    hidden_see_through: bool,
     complex: Option<(u64, u32, [[f32; 4]; 4])>,
     tile_xy: (i64, i64),
     stats_scale: f32,
 }
 
-impl UnitOpacityFacts {
-    fn of(world: &World, unit: UnitView<'_>) -> Self {
+impl EeGfxUnitOpacityFacts {
+    pub fn of(world: &World, unit: UnitView<'_>, show_hidden: i32) -> Self {
         let complex = unit.complex_unit_in(world);
         let class = unit.class_in(world).expect("a unit's class");
+        let obstacle = class.unit_class().fields.mIsObstacle;
+        let hidden_flags = unit.hidden_flags();
+        let unit_handle = unit.handle();
+        let hidden_see_through = show_hidden == 1
+            && (obstacle || hidden_flags & EE_GFX_FILL_HIDDEN_MOVED == EE_GFX_FILL_HIDDEN_MOVED)
+            && ee_sim::units::hidden::update_hidden_in(world, unit_handle);
         Self {
-            unit_handle: unit.handle(),
+            unit_handle,
             class_handle: class.handle(),
-            obstacle: class.unit_class().fields.mIsObstacle,
-            hidden_flags: unit.hidden_flags(),
+            obstacle,
+            hidden_see_through,
             complex: complex.map(|c| (c.handle(), c.complex_fields().mAnimation, c.transform_in(world))),
             tile_xy: unit.tile_xy(),
             stats_scale: if complex.is_none() { unit.stats().expect("a unit's stats").scale() } else { 0.0 },
@@ -778,7 +761,7 @@ impl UnitOpacityFacts {
 /// front of the near clipping plane) and whether it is drawn translucent.
 #[allow(clippy::too_many_arguments)]
 fn unit_opacity_from_facts(
-    facts: &UnitOpacityFacts,
+    facts: &EeGfxUnitOpacityFacts,
     show_hidden: i32,
     in_cinematic: bool,
     orthographic: bool,
@@ -790,10 +773,7 @@ fn unit_opacity_from_facts(
     let mut result = false;
     *opacity = 1.0;
     if show_hidden == 1 {
-        if (facts.obstacle || facts.hidden_flags & EE_GFX_FILL_HIDDEN_MOVED == EE_GFX_FILL_HIDDEN_MOVED)
-            // the unit's `UpdateHidden()` (ee_sim units hidden.rs; it may write the hidden flags)
-            && ee_sim::units::hidden::ee_units_update_hidden(facts.unit_handle)
-        {
+        if facts.hidden_see_through {
             result = true;
             *opacity = EE_GFX_FILL_SEE_THROUGH;
         }
@@ -829,12 +809,12 @@ fn unit_opacity_from_facts(
     result
 }
 
-/// `GetUnitOpacity` (EERenderObject.cpp) through Rust.
+/// `GetUnitOpacity` (EERenderObject.cpp) through Rust from pre-read [`EeGfxUnitOpacityFacts`].
 ///
 /// # Safety
 /// `viewport`, `host` and `opacity` are valid pointers.
 pub unsafe fn ee_gfx_fill_unit_opacity(
-    unit: u64,
+    facts: &EeGfxUnitOpacityFacts,
     show_hidden: i32,
     in_cinematic: bool,
     orthographic: bool,
@@ -842,12 +822,8 @@ pub unsafe fn ee_gfx_fill_unit_opacity(
     host: *const EeGfxOpacityHost,
     opacity: *mut f32,
 ) -> bool {
-    let facts = ee_sim::world::game_hooks::with_world(|world| {
-        let unit = UnitView::from_world_handle(world, unit).expect("a unit");
-        UnitOpacityFacts::of(world, unit)
-    });
     // SAFETY: the function's contract
     unsafe {
-        unit_opacity_from_facts(&facts, show_hidden, in_cinematic, orthographic, &*viewport, &*host, &mut *opacity)
+        unit_opacity_from_facts(facts, show_hidden, in_cinematic, orthographic, &*viewport, &*host, &mut *opacity)
     }
 }

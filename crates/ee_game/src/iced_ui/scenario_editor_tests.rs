@@ -24,6 +24,61 @@ struct FakeEditorHost {
     terrain_color_ramps: Vec<Vec<[f32; 3]>>,
     active_tab: usize,
     ui_hidden: bool,
+    /// The shown controls' rectangles, texts, lines and checks (`controls`).
+    controls: Vec<DetailControl>,
+    thumbs: BTreeMap<u32, [i32; 4]>,
+}
+
+fn ctl(id: u32, kind: DetailControlKind, rect: [f32; 4], text: &str) -> DetailControl {
+    DetailControl {
+        id,
+        kind,
+        rect,
+        text: text.into(),
+        checked: false,
+        centered: false,
+        lines: Vec::new(),
+        selected: None,
+        thumb: None,
+    }
+}
+
+/// The map tab as the toolkit shows a blank map's controls at 1024 x 768 (`editor_map.rs`), or a random one's.
+fn map_tab_controls(random: bool) -> Vec<DetailControl> {
+    use DetailControlKind as K;
+    let combo = |id, rect, lines: &[&str], sel: usize| {
+        let mut c = ctl(id, K::Combo, rect, lines[sel]);
+        c.lines = lines.iter().map(|s| s.to_string()).collect();
+        c.selected = Some(sel);
+        c
+    };
+    let radio = |id, y: f32, text, on| {
+        let mut c = ctl(id, K::Radio, [25.0, y, 125.0, y + 20.0], text);
+        c.checked = on;
+        c
+    };
+    let sizes = ["15", "25", "35", "45", "55", "65"];
+    let mut v = vec![
+        radio(CTL_MAP_BLANK_RADIO, 616.0, "Blank", !random),
+        radio(CTL_MAP_RANDOM_RADIO, 636.0, "Random", random),
+        radio(CTL_MAP_SEED_RADIO, 656.0, "Seed", false),
+    ];
+    if random {
+        v.push(ctl(0x73, K::Label, [130.0, 616.0, 285.0, 627.0], "Map Size"));
+        v.push(combo(0x72, [130.0, 631.0, 285.0, 651.0], &["Tiny", "Small", "Medium", "Large"], 1));
+        v.push(ctl(0x68, K::Label, [130.0, 654.0, 284.0, 665.0], "Map Style"));
+        v.push(combo(CTL_MAP_STYLE, [130.0, 669.0, 285.0, 689.0], &["Continental", "Islands"], 0));
+    } else {
+        v.push(ctl(0x66, K::Label, [130.0, 616.0, 205.0, 627.0], "Map Width"));
+        v.push(ctl(0x67, K::Label, [210.0, 616.0, 285.0, 627.0], "Map Height"));
+        v.push(combo(CTL_MAP_WIDTH, [130.0, 631.0, 205.0, 651.0], &sizes, 0));
+        v.push(combo(CTL_MAP_HEIGHT, [210.0, 631.0, 285.0, 651.0], &sizes, 0));
+        v.push(ctl(0x64, K::Label, [130.0, 654.0, 284.0, 665.0], "Default Terrain"));
+        v.push(combo(CTL_MAP_DEFAULT_TERRAIN, [130.0, 669.0, 285.0, 689.0], &["Grass"], 0));
+    }
+    v.push(ctl(0x74, K::Label, [299.0, 616.0, 499.0, 627.0], "Elevation File"));
+    v.push(combo(CTL_MAP_ELEVATION_FILE, [299.0, 631.0, 499.0, 651.0], &["<NONE>"], 0));
+    v
 }
 
 impl FakeEditorHost {
@@ -125,6 +180,14 @@ impl ScenarioEditorHost for FakeEditorHost {
 
     fn terrain_color_ramps(&mut self) -> Vec<Vec<[f32; 3]>> {
         self.terrain_color_ramps.clone()
+    }
+
+    fn controls(&mut self, wanted: &[(u32, DetailControlKind)]) -> Vec<DetailControl> {
+        self.controls.iter().filter(|c| wanted.iter().any(|&(id, k)| id == c.id && k == c.kind)).cloned().collect()
+    }
+
+    fn slider_thumb(&mut self, control: u32) -> Option<[i32; 4]> {
+        self.thumbs.get(&control).copied()
     }
 }
 
@@ -615,4 +678,217 @@ fn both_editor_screens_read_hide_ui_from_the_box_alike() {
     {
         assert_eq!(ui_hidden(visible, checked), hidden, "visible {visible} checked {checked}");
     }
+}
+
+// ---- P3-5b: the map tab, the units tab, the elevation slider and the toolbar made live
+
+fn map_screen(random: bool) -> ScenarioEditorScreen {
+    let mut host = FakeEditorHost::sample();
+    host.active_tab = 0;
+    host.controls = map_tab_controls(random);
+    if random {
+        host.checked.insert(CTL_MAP_RANDOM_RADIO);
+    }
+    ScenarioEditorScreen::new(synthetic_assets(), Snapshot::read(&mut host))
+}
+
+fn click_at(ui: &mut Simulator<'_, Message, Theme, Cpu>, at: Point) {
+    ui.point_at(at);
+    ui.simulate(ee_iced::events::click_at(at));
+}
+
+#[test]
+fn the_map_tab_reads_the_shown_controls_only_while_it_shows() {
+    let screen = map_screen(false);
+    let ids: Vec<u32> = screen.snapshot().map_controls.iter().map(|c| c.id).collect();
+    assert!(ids.contains(&CTL_MAP_WIDTH) && ids.contains(&CTL_MAP_BLANK_RADIO));
+    assert!(!ids.contains(&CTL_MAP_STYLE), "the random map's style box is hidden on a blank map");
+    let mut host = FakeEditorHost::sample();
+    host.controls = map_tab_controls(false);
+    assert!(Snapshot::read(&mut host).map_controls.is_empty(), "the terrain tab reads none");
+}
+
+#[test]
+fn map_tab_radios_combos_boxes_and_create_reach_the_toolkit() {
+    let mut screen = map_screen(false);
+    assert_eq!(
+        screen.update(Message::PressControl(CTL_MAP_RANDOM_RADIO)),
+        vec![Action::TriggerControl(CTL_MAP_RANDOM_RADIO)]
+    );
+    assert_eq!(screen.update(Message::PressControl(CTL_MAP_CREATE)), vec![Action::TriggerControl(CTL_MAP_CREATE)]);
+    // a combo box opens, picks a line and commits it; a second click closes it; another message closes it
+    assert_eq!(screen.update(Message::ToggleCombo(CTL_MAP_WIDTH)), vec![]);
+    assert_eq!(screen.open_combo(), Some(CTL_MAP_WIDTH));
+    screen.update(Message::ToggleCombo(CTL_MAP_WIDTH));
+    assert_eq!(screen.open_combo(), None);
+    screen.update(Message::ToggleCombo(CTL_MAP_WIDTH));
+    assert_eq!(
+        screen.update(Message::SelectComboLine { control: CTL_MAP_WIDTH, line: 3 }),
+        vec![Action::CommitComboLine { control: CTL_MAP_WIDTH, line: 3 }]
+    );
+    assert_eq!(screen.open_combo(), None);
+    let width = screen.snapshot().map_controls.iter().find(|c| c.id == CTL_MAP_WIDTH).unwrap();
+    assert_eq!((width.text.as_str(), width.selected), ("45", Some(3)));
+    assert_eq!(screen.update(Message::SelectComboLine { control: CTL_MAP_WIDTH, line: 6 }), vec![]);
+    // a hidden box does not open
+    screen.update(Message::ToggleCombo(CTL_MAP_STYLE));
+    assert_eq!(screen.open_combo(), None);
+    // the number boxes keep six digits; other controls are no boxes
+    assert_eq!(map_edit_filter(0x70, "12a3456789"), Some("123456".into()));
+    assert_eq!(map_edit_filter(CTL_MAP_WIDTH, "1"), None);
+    assert_eq!(screen.update(Message::EditText { control: CTL_MAP_WIDTH, text: "1".into() }), vec![]);
+    assert_eq!(
+        screen.update(Message::EditText { control: 0x7c, text: "4x2".into() }),
+        vec![Action::SetEditText { control: 0x7c, text: "42".into() }]
+    );
+}
+
+#[test]
+fn units_tab_list_radios_player_box_and_colours_reach_the_toolkit() {
+    let mut host = FakeEditorHost::sample();
+    host.active_tab = 3;
+    let mut screen = ScenarioEditorScreen::new(synthetic_assets(), Snapshot::read(&mut host));
+    assert_eq!(
+        screen.update(Message::SelectUnit(1)),
+        vec![Action::SelectListLine { control: CTL_UNIT_LIST, line: 1 }],
+        "the unit to place is the toolkit list's line"
+    );
+    assert_eq!(
+        screen.update(Message::PressControl(CTL_UNIT_PLAYERS_RADIO)),
+        vec![Action::TriggerControl(CTL_UNIT_PLAYERS_RADIO)]
+    );
+    screen.update(Message::ToggleCombo(CTL_PLAYER_COMBO));
+    assert_eq!(screen.open_combo(), Some(CTL_PLAYER_COMBO));
+    assert_eq!(
+        screen.update(Message::SelectComboLine { control: CTL_PLAYER_COMBO, line: 1 }),
+        vec![Action::CommitComboLine { control: CTL_PLAYER_COMBO, line: 1 }]
+    );
+    assert_eq!(screen.snapshot().active_player, 1);
+    assert_eq!(
+        screen.update(Message::SelectTerrainColor(1)),
+        vec![Action::SelectListLine { control: CTL_TERRAIN_COLOR_LIST, line: 1 }]
+    );
+    assert_eq!(screen.update(Message::SelectTerrainColor(5)), vec![]);
+    assert_eq!(
+        screen.update(Message::SliderDrag { control: CTL_ELEV_SLIDER, x: 300, y: 660 }),
+        vec![Action::SliderDragTo { control: CTL_ELEV_SLIDER, x: 300, y: 660 }]
+    );
+}
+
+#[test]
+fn the_toolbar_does_the_same_on_every_tab() {
+    assert_eq!(toolbar_call(ToolbarAction::Save), ToolbarCall::Event(EE_SCREENS_SE_SAVE_SCENARIO));
+    assert_eq!(toolbar_call(ToolbarAction::QuickSave), ToolbarCall::Control(CTL_TOOLBAR_QUICK_SAVE));
+    assert_eq!(toolbar_call(ToolbarAction::MenuExit), ToolbarCall::Event(EE_SCREENS_SE_EXIT_SCENARIO));
+}
+
+#[test]
+fn simulator_clicks_the_map_tab_and_picks_a_size() {
+    theme::load_test_fonts();
+    let mut screen = map_screen(false);
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    click_at(&mut ui, Point::new(60.0, 646.0));
+    click_at(&mut ui, Point::new(150.0, 640.0));
+    click_at(&mut ui, Point::new(100.0, 709.0));
+    let msgs: Vec<Message> = ui.into_messages().collect();
+    assert_eq!(
+        msgs,
+        vec![
+            Message::PressControl(CTL_MAP_RANDOM_RADIO),
+            Message::ToggleCombo(CTL_MAP_WIDTH),
+            Message::PressControl(CTL_MAP_CREATE)
+        ]
+    );
+    screen.update(Message::ToggleCombo(CTL_MAP_WIDTH));
+    // the list opens above the box (no room below): six lines of 17 from 2 px in, ending a pixel above it
+    let mut renderer = Cpu::new(Font::with_name("Fira Sans"), Pixels(16.0));
+    let probed = ee_iced::probe::probe(screen.view::<Cpu>(SIZE), SIZE, &mut renderer);
+    let popup = probed.iter().find(|p| p.key == "combo_popup").expect("the drop-down is probed");
+    let (top, h) = editor_subscreens::dropdown_rect(631.0, 6, 384.0);
+    assert_eq!((popup.bounds.x, popup.bounds.y, popup.bounds.height), (130.0, top, h));
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    click_at(&mut ui, Point::new(160.0, top + 2.0 + 2.0 * 17.0 + 8.0));
+    let msgs: Vec<Message> = ui.into_messages().collect();
+    assert_eq!(msgs, vec![Message::SelectComboLine { control: CTL_MAP_WIDTH, line: 2 }]);
+}
+
+#[test]
+fn simulator_drags_the_elevation_slider_and_clicks_the_units_tab() {
+    theme::load_test_fonts();
+    let mut host = FakeEditorHost::sample();
+    host.active_tab = 1;
+    host.thumbs.insert(CTL_ELEV_SLIDER, [297, 650, 316, 669]);
+    let screen = ScenarioEditorScreen::new(synthetic_assets(), Snapshot::read(&mut host));
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    ui.point_at(Point::new(306.0, 655.0));
+    ui.simulate([iced_core::Event::Mouse(iced_core::mouse::Event::ButtonPressed(iced_core::mouse::Button::Left))]);
+    ui.point_at(Point::new(306.0, 690.0));
+    ui.simulate([iced_core::Event::Mouse(iced_core::mouse::Event::CursorMoved { position: Point::new(306.0, 690.0) })]);
+    ui.simulate([iced_core::Event::Mouse(iced_core::mouse::Event::ButtonReleased(iced_core::mouse::Button::Left))]);
+    let msgs: Vec<Message> = ui.into_messages().collect();
+    assert_eq!(msgs, vec![Message::SliderDrag { control: CTL_ELEV_SLIDER, x: 306, y: 685 }]);
+
+    let mut host = FakeEditorHost::sample();
+    host.active_tab = 3;
+    let screen = ScenarioEditorScreen::new(synthetic_assets(), Snapshot::read(&mut host));
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    click_at(&mut ui, Point::new(60.0, 61.0));
+    click_at(&mut ui, Point::new(60.0, 81.0));
+    click_at(&mut ui, Point::new(170.0, 78.0));
+    click_at(&mut ui, Point::new(80.0, 12.0));
+    let msgs: Vec<Message> = ui.into_messages().collect();
+    assert_eq!(
+        msgs,
+        vec![
+            Message::PressControl(CTL_UNIT_PLAYERS_RADIO),
+            Message::ToggleCombo(CTL_PLAYER_COMBO),
+            Message::PressControl(CTL_UNIT_EPOCH_RADIO),
+            Message::PressControl(CTL_UNIT_TYPE_FIRST + 2),
+        ]
+    );
+}
+
+#[test]
+fn golden_snapshots_for_the_live_map_tab() {
+    theme::load_test_fonts();
+    let mut screen = map_screen(false);
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    let blank = check_snapshot(&mut ui, "scenario_editor_map_blank");
+    drop(ui);
+    screen.update(Message::ToggleCombo(CTL_MAP_WIDTH));
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    let open = check_snapshot(&mut ui, "scenario_editor_map_width_list");
+    let screen = map_screen(true);
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    let random = check_snapshot(&mut ui, "scenario_editor_map_random");
+    assert_ne!(blank, open);
+    assert_ne!(blank, random);
+}
+
+#[test]
+fn wide_window_tiles_the_panel_and_keeps_the_controls_places() {
+    // 1226 x 768: the panel art repeats its 256-pixel tiles to the right edge; the mini map, the hide-UI box and the
+    // tabs' controls stay at their 1024-pixel places
+    theme::load_test_fonts();
+    let wide = Size::new(1226.0, 768.0);
+    let screen = map_screen(false);
+    let mm = editor_rect(RECT_MINIMAP, wide);
+    assert!((mm.x - (1024.0 - 169.84)).abs() < 1e-3 && (mm.width - 169.84).abs() < 1e-3, "{mm:?}");
+    let hide = editor_rect(RECT_HIDE_UI_CHECKBOX, wide);
+    assert_eq!((hide.x, hide.y), (849.0, 718.0));
+    assert_eq!(screen.hit_rects(wide)[0].width, 1226.0, "the panel reaches the right edge");
+    let mut renderer = Cpu::new(Font::with_name("Fira Sans"), Pixels(16.0));
+    let probed = ee_iced::probe::probe(screen.view::<Cpu>(wide), wide, &mut renderer);
+    let create = probed.iter().find(|p| p.key == "se_btn_create_map").expect("create").bounds;
+    assert_eq!((create.x, create.y), (25.0, 699.0));
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), wide, screen.view::<Cpu>(wide));
+    check_snapshot(&mut ui, "scenario_editor_map_wide");
 }

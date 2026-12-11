@@ -12,7 +12,7 @@
 //! through the C++ object.
 
 use crate::compmem as mem;
-use crate::handles::StateCell as RefCell;
+use ee_won_core::handles::StateCell as RefCell;
 use std::ffi::c_void;
 use std::ops::Deref;
 use std::sync::Arc;

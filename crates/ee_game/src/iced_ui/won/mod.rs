@@ -17,9 +17,9 @@ mod staging;
 #[cfg(not(test))]
 pub(super) use lan::{dispatch_lan_lobby_action, read_lan_lobby_snapshot};
 #[cfg(not(test))]
-pub use live::install_lobby_filter;
-#[cfg(not(test))]
 pub(super) use live::*;
+#[cfg(not(test))]
+pub use live::{drive_lobby, install_lobby_filter};
 #[cfg(not(test))]
 pub(super) use staging::{dispatch_won_staging_action, read_won_staging_snapshot};
 
@@ -93,6 +93,21 @@ pub(super) struct ModalPumpState {
 impl ModalPumpState {
     pub(super) const fn new() -> Self {
         ModalPumpState { active_depth: std::cell::Cell::new(None) }
+    }
+
+    /// Runs `pass` as the pump at `dialog_depth` (the lobby driver's pass from the game's pump: the iced screens
+    /// pumped there, then the lobby's events): the platform waits inside it see a pump at that depth running, so
+    /// only a deeper `WonDialogs` dialog's nested loop pumps again.
+    pub(super) fn drive(&self, dialog_depth: usize, pass: impl FnOnce()) {
+        struct Restore<'a>(&'a std::cell::Cell<Option<usize>>, Option<usize>);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.1);
+            }
+        }
+        let prev = self.active_depth.replace(Some(dialog_depth));
+        let _guard = Restore(&self.active_depth, prev);
+        pass();
     }
 
     /// Runs one wait-filter tick (`event == None`).
@@ -200,6 +215,21 @@ mod tests {
         }
         assert!(!is_lobby_screen(ScreenId::MainMenu));
         assert!(!is_lobby_screen(ScreenId::Hud));
+    }
+
+    #[test]
+    fn the_driven_pass_is_the_pump_at_its_dialog_depth() {
+        // the lobby driver's pass at dialog depth 1 (a WonDialogs dialog up): the waits inside it pump only a deeper
+        // dialog's nested loop, and the state is back to idle after it
+        let state = ModalPumpState::new();
+        let pumped = std::cell::RefCell::new(Vec::new());
+        state.drive(1, || {
+            state.on_wait(1, true, true, false, || pumped.borrow_mut().push(1), || {});
+            state.on_wait(2, true, true, false, || pumped.borrow_mut().push(2), || {});
+        });
+        assert_eq!(*pumped.borrow(), [2]);
+        state.on_wait(0, true, false, false, || pumped.borrow_mut().push(0), || {});
+        assert_eq!(*pumped.borrow(), [2, 0], "idle again after the pass: a wait pumps at depth 0");
     }
 
     #[test]

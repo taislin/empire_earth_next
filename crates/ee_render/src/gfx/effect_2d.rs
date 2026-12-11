@@ -14,6 +14,7 @@ use std::ffi::c_void;
 
 use ee_base::math::types::{Ge3DPoint, GeTransformation};
 
+use crate::gfx::draw_list::drawn_into;
 use crate::gfx::effect_confirm::{
     confirm, EeGfxConfirmGoal, EeGfxConfirmUnit, EE_GFX_EFFECT_KIND_COMMAND_CONFIRMATION,
 };
@@ -36,7 +37,7 @@ use crate::gfx::effect_vent::EeGfxFrames;
 use crate::gfx::effect_views;
 use crate::gfx::effect_vortex::{vortex, vortex_file};
 use crate::gfx::ffi_effect::EeGfxParticleGround;
-use crate::gfx::raster::{EeGfxGeTexture, EeGfxModel, EeGfxTexture, Raster};
+use crate::gfx::raster::{EeGfxModel, EeGfxTexture, Raster};
 
 /// The C++'s answers for an `EEE2DRust`.
 pub struct EeGfxEffect2DHost {
@@ -80,7 +81,7 @@ pub struct EeGfxEffect2DHost {
     pub part: fn(context: *mut c_void, index: u32) -> EeGfx2DPart,
     pub set_part: fn(context: *mut c_void, index: u32, part: *const EeGfx2DPart),
     pub part_frames: fn(context: *mut c_void, index: u32) -> EeGfxFrames,
-    pub part_texture: fn(context: *mut c_void, index: u32) -> EeGfxGeTexture,
+    pub part_texture: fn(context: *mut c_void, index: u32) -> EeGfxTexture,
     /// every part's frame copied for the draw
     pub parts_snapshot: fn(context: *mut c_void),
     /// part `index` on the unit's current frame: its model's tag point (the unit itself for tag 10000) under the
@@ -312,8 +313,7 @@ impl Effect2DHost for &EeGfxEffect2DHost {
         (self.object_media)(self.context)
     }
     fn object_texture(&mut self, index: u32) -> EeGfxTexture {
-        // SAFETY: the effect's graphic object's texture, kept by the object while the effect lives
-        unsafe { (crate::gfx::effect_obj::world().ge_texture)(self.ask().texture_at(index)) }
+        self.ask().texture_at(index)
     }
     fn tag_count(&mut self, kind: u32) -> i32 {
         self.ask().tag_count(kind)
@@ -361,8 +361,7 @@ impl Effect2DHost for &EeGfxEffect2DHost {
         (self.part_frames)(self.context, index)
     }
     fn part_texture(&mut self, index: u32) -> EeGfxTexture {
-        // SAFETY: a part's graphic object's texture, kept by the object while the part lives
-        unsafe { (crate::gfx::effect_obj::world().ge_texture)((self.part_texture)(self.context, index)) }
+        (self.part_texture)(self.context, index)
     }
     fn parts_snapshot(&mut self) {
         (self.parts_snapshot)(self.context)
@@ -448,7 +447,7 @@ pub fn effect2d<H: Effect2DHost, R: Raster>(
     x: &mut R,
 ) -> i32 {
     match r.kind {
-        EE_GFX_EFFECT_KIND_COMMAND_CONFIRMATION => confirm(op, r, g, h, x),
+        EE_GFX_EFFECT_KIND_COMMAND_CONFIRMATION => drawn_into(x, op.draws(), |l| confirm(op, r, g, h, l)),
         // the damage controller draws nothing (its queue's 10, 0x1020dc) and sets up nothing; its tick is the C++'s
         crate::gfx::effect_state::EE_GFX_EFFECT_KIND_DAMAGED => {
             if op == EeGfxEffect3DOp::Queue {
@@ -457,14 +456,18 @@ pub fn effect2d<H: Effect2DHost, R: Raster>(
                 0
             }
         }
-        EE_GFX_EFFECT_KIND_SHOCKWAVE => shockwave(op, r, g, h, x),
-        3 | 4 | 5 | 0xb | 0xc | 0x14 => parts(op, r, g, h, x),
-        0x16 | 0x30 => trail(op, r, g, h, x),
-        0x31 => vortex(op, r, g, h, x),
-        EE_GFX_EFFECT_KIND_SQUARE_ICONS | EE_GFX_EFFECT_KIND_CIRCULAR_ICONS => marching(op, r, g, h, x),
-        EE_GFX_EFFECT_KIND_LIGHT_GLOW => glow(op, r, g, h, x),
-        EE_GFX_EFFECT_KIND_DECAL | EE_GFX_EFFECT_KIND_PARTICLE_2D => decal(op, r, g, h, x),
-        _ => sprite(op, r, g, h, x),
+        EE_GFX_EFFECT_KIND_SHOCKWAVE => drawn_into(x, op.draws(), |l| shockwave(op, r, g, h, l)),
+        3 | 4 | 5 | 0xb | 0xc | 0x14 => drawn_into(x, op.draws(), |l| parts(op, r, g, h, l)),
+        0x16 | 0x30 => drawn_into(x, op.draws(), |l| trail(op, r, g, h, l)),
+        0x31 => drawn_into(x, op.draws(), |l| vortex(op, r, g, h, l)),
+        EE_GFX_EFFECT_KIND_SQUARE_ICONS | EE_GFX_EFFECT_KIND_CIRCULAR_ICONS => {
+            drawn_into(x, op.draws(), |l| marching(op, r, g, h, l))
+        }
+        EE_GFX_EFFECT_KIND_LIGHT_GLOW => drawn_into(x, op.draws(), |l| glow(op, r, g, h, l)),
+        EE_GFX_EFFECT_KIND_DECAL | EE_GFX_EFFECT_KIND_PARTICLE_2D => {
+            drawn_into(x, op.draws(), |l| decal(op, r, g, h, l))
+        }
+        _ => drawn_into(x, op.draws(), |l| sprite(op, r, g, h, l)),
     }
 }
 

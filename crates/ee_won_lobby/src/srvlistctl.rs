@@ -11,7 +11,7 @@
 //! forward each into [`EeWonLobbyCtl::row_call`]. Every call on a game or a game list is the model's (`MGet`,
 //! `MSet`, `MCall`: answered by modelobj.rs in the game, by the host in the drivers).
 
-use ee_won_gui::handles::{StateCell as RefCell, SyncCell as Cell};
+use ee_won_core::handles::{StateCell as RefCell, SyncCell as Cell};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
@@ -19,7 +19,7 @@ use crate::eeglue::EeWonEeGlueCall as GL;
 use crate::lobbyctl::{
     pack, EeWonLobbyCtl, EeWonLobbyCtlEvent as Ev, EeWonLobbyCtlItemField as F, EeWonLobbyCtlOp as Op,
 };
-use crate::modelobj::{EeWonModelCall as MC, EeWonModelField as MF};
+use crate::modelobj::{EeWonModelCall as MC, EeWonModelField as MF, ModelText};
 use crate::resource::EeWonLobbyRes as R;
 
 /// A column's handlers (the original's paint, compare and filter function pointers).
@@ -346,9 +346,9 @@ impl EeWonLobbyCtl {
             Col::Icon => (self.item_get(a, F::IconId) as i32).wrapping_sub(self.item_get(b, F::IconId) as i32),
             Col::Skill => self.game_num(a, MF::GameSkill).wrapping_sub(self.game_num(b, MF::GameSkill)),
             Col::GameName => {
-                let na = self.mget(self.row_game(a), MF::GameName);
-                let nb = self.mget(self.row_game(b), MF::GameName);
-                self.op(Op::TextCompareNoCase, na, nb, 0) as i32
+                let na = self.mtext(self.row_game(a), ModelText::GameName);
+                let nb = self.mtext(self.row_game(b), ModelText::GameName);
+                self.op(Op::TextCompareNoCase, na.data(), nb.data(), 0) as i32
             }
             Col::Address => self.op(Op::GameCompareAddress, self.row_game(a), self.row_game(b), 0) as i32,
             Col::NumPlayers => {
@@ -394,8 +394,8 @@ impl EeWonLobbyCtl {
             }
             Col::GameName => {
                 self.op(Op::GfxSetFont, g, self.m(L_FONT), 0);
-                let name = self.mget(self.row_game(item), MF::GameName);
-                self.op(Op::GfxDrawText, g, name, pack(5, 0));
+                let name = self.mtext(self.row_game(item), ModelText::GameName);
+                self.op(Op::GfxDrawText, g, name.data(), pack(5, 0));
             }
             Col::Address => {
                 let text = self.op(Op::RowAddrText, item, 0, 0);
@@ -445,8 +445,8 @@ impl EeWonLobbyCtl {
                 });
             }
             Col::GameName => list.retain(|&item| {
-                let name = self.mget(self.row_game(item), MF::GameName);
-                self.op(Op::TextFindNoCase, name, text, 0) as i32 >= 0
+                let name = self.mtext(self.row_game(item), ModelText::GameName);
+                self.op(Op::TextFindNoCase, name.data(), text, 0) as i32 >= 0
             }),
             Col::Address => list.retain(|&item| {
                 let addr = self.op(Op::RowAddrText, item, 0, 0);

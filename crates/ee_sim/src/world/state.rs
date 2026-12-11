@@ -287,6 +287,11 @@ impl World {
         &self.collision
     }
 
+    /// Returns whether this world currently has at least one team (`!mTeams.is_empty()`).
+    pub fn has_teams(&self) -> bool {
+        !self.teams.is_empty()
+    }
+
     /// Registers an owned [`UnitClassUpgrade`] in this world and returns its stable handle address.
     pub fn register_upgrade(&mut self, obj: Box<UnitClassUpgrade>) -> u64 {
         let handle = std::ptr::from_ref(&*obj) as usize as u64;

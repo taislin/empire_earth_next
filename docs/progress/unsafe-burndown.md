@@ -141,7 +141,6 @@ What is left:
   `Rc` newtype, per the 2026-12-05 object-reference rule).
 - `tools/won_host_coverage.py` reads `include/rust/won_lobby/lobbyctl.h`, which no longer exists: it fails at the
   round's base already (the review lane is repairing it).
-||||||| 6a841526c
 
 ## Phase 3 WP0: Foundation (p3-wp0, 2026-12-05)
 

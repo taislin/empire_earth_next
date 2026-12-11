@@ -417,8 +417,13 @@ pub(crate) fn device_release(device: *mut c_void) -> u32 {
     count as u32
 }
 
+/// `BeginScene`; the renderer told whether the scene draws the 3D world (the null 3D device's key scenes).
 pub(crate) fn device_begin_scene() -> GxResult {
-    with(device::begin_scene)
+    let guard = lock();
+    let mut gx = guard.gx.borrow_mut();
+    let result = device::begin_scene(&mut gx);
+    guard.renderer.borrow_mut().set_world_drawn(gx.draw_scene);
+    result
 }
 
 pub(crate) fn device_set_render_target(device: *mut c_void, target: *mut c_void) -> GxResult {
@@ -474,48 +479,6 @@ pub(crate) fn device_set_texture(device: *mut c_void, stage: u32, texture: *mut 
     let dev = devices[slot_idx(device)].as_mut().expect("live Device");
     let texture = if texture.is_null() { None } else { Some(id(texture)) };
     device::set_texture(&mut gx, dev, stage, texture)
-}
-
-pub(crate) fn device_set_material(device: *mut c_void, material: GxMaterial) -> GxResult {
-    let guard = lock();
-    let mut devices = guard.devices.borrow_mut();
-    let object = devices[slot_idx(device)].as_mut().expect("live Device");
-    object.material = material;
-    object.uniform_dirty = true;
-    GX_OK
-}
-
-pub(crate) fn device_set_light(device: *mut c_void, index: u32, light: GxLight) -> GxResult {
-    let guard = lock();
-    if index >= 8 {
-        return GXERR_INVALIDPARAMS;
-    }
-    let mut devices = guard.devices.borrow_mut();
-    let object = devices[slot_idx(device)].as_mut().expect("live Device");
-    object.lights[index as usize] = light;
-    object.uniform_dirty = true;
-    GX_OK
-}
-
-pub(crate) fn device_get_light(device: *mut c_void, index: u32) -> Option<GxLight> {
-    let guard = lock();
-    if index >= 8 {
-        return None;
-    }
-    let devices = guard.devices.borrow();
-    Some(devices[slot_idx(device)].as_ref().expect("live Device").lights[index as usize])
-}
-
-pub(crate) fn device_light_enable(device: *mut c_void, index: u32, enable: bool) -> GxResult {
-    let guard = lock();
-    if index >= 8 {
-        return GXERR_INVALIDPARAMS;
-    }
-    let mut devices = guard.devices.borrow_mut();
-    let object = devices[slot_idx(device)].as_mut().expect("live Device");
-    object.light_on[index as usize] = enable;
-    object.uniform_dirty = true;
-    GX_OK
 }
 
 pub(crate) fn device_draw(

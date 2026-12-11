@@ -97,7 +97,7 @@ pub fn growth(new: i32, old: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ee_won_gui::itemobj::adapter_order;
+    use ee_won_core::items::adapter_order;
 
     #[test]
     fn forms() {

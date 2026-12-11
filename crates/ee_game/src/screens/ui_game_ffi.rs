@@ -69,7 +69,8 @@ pub fn ee_screens_ui_show_lag_status(player: u32, lagging: bool) {
     direct::manager_call(m, EeUiManagerCall::LockForCopy, 0, 0, 0);
     let current = direct::manager_call(m, EeUiManagerCall::CurrentForm, 0, 0, 0) as *mut c_void;
     let main_game = current == direct::form_by_id(m, FORM_MAIN_GAME);
-    let lobby = !main_game && current == direct::form_by_id(m, FORM_LOBBY);
+    // (the lobby's form is model-backed: the screen stack's top)
+    let lobby = !main_game && crate::iced_ui::nav_top_form() == Some(FORM_LOBBY);
     match ui_game::lag_status(main_game, lobby, player, lagging) {
         LagStatus::Nothing => {}
         LagStatus::WaitingMessage => {

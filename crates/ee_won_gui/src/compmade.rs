@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 
-use crate::handles::Handle;
+use ee_won_core::handles::Handle;
 
 use crate::compmem::EeWonCompMembers;
 use crate::compobj::{ee_won_comp_extra_free, EeWonCompCall as K, EeWonCompExtraData};

@@ -8,13 +8,12 @@ use super::rast::rast;
 use super::P;
 
 /// EEOrbital::Init: attached to `model`, its speed from the model's name (degrees per second; 0 first, as the C++).
-pub fn ee_gamecpp_ov_orbital_init(orbital: *mut c_void, model: *mut c_void) {
-    let (o, m) = (orbital as P, model as P);
+pub fn ee_gamecpp_ov_orbital_init(orbital: *mut c_void, model: ee_sim::geom::model_handle::ModelHandle) {
+    let o = orbital as P;
     super::records::at_head_mut::<crate::preload_media::EeOrbital>(o, 0).mSpeed = 0.0;
-    super::records::at_head_mut::<crate::preload_media::EeOrbital>(o, 0).mModel =
-        core::ptr::with_exposed_provenance_mut(m);
-    let name_ptr = super::mod_ptr(m, ee_render::ge::modobj::EeGeModPtr::Name) as usize;
-    let speed = super::orbital_speed_from_name(name_ptr);
+    super::records::at_head_mut::<crate::preload_media::EeOrbital>(o, 0).mModel = Some(model);
+    let speed =
+        ee_render::gfx::effect_orbit::orbital_speed(&ee_render::gfx::effect_reads::model_info(Some(model)).name);
     super::records::at_head_mut::<crate::preload_media::EeOrbital>(o, 0).mSpeed = speed;
 }
 

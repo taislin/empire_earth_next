@@ -10,6 +10,7 @@ crate-type = ["rlib"]
 
 [dependencies]
 ee_base = { path = "../ee_base" }
+ee_won_core = { path = "../ee_won_core" }
 ee_won_net = { path = "../ee_won_net" }
 
 [dev-dependencies]

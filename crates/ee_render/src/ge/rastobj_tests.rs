@@ -19,12 +19,6 @@ unsafe fn log_host(_owner: *mut c_void, op: EeGeRastOp, _obj: *mut c_void, a: is
         EeGeRastOp::FontNew => 0x100,
         EeGeRastOp::TextNew => 0x200,
         EeGeRastOp::NameNew => 0x300,
-        EeGeRastOp::ModelBoundingRadius | EeGeRastOp::ModelGraphicsRadius => 2.0f32.to_bits() as isize,
-        EeGeRastOp::ModelCenter => {
-            // SAFETY: a points at a point
-            unsafe { *(a as *mut Ge3DPoint) = Ge3DPoint { x: 0.0, y: 5.0, z: 0.0 } };
-            0
-        }
         _ => 0,
     }
 }

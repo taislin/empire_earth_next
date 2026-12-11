@@ -25,6 +25,18 @@ pub const FORM_CAMPAIGN_SCENARIO: u32 = SC_FORM_SELECT;
 pub const CTL_SCENARIO_LIST: u32 = 2;
 /// Difficulty combo box control ID (`dbuicontrols.csv`, `cs_difficulty_combo_box`).
 pub const CTL_DIFFICULTY_COMBO: u32 = 6;
+/// The Start Game and Back buttons (`cs_start_button`, `cs_back_button`).
+const CTL_START: u32 = 7;
+const CTL_BACK: u32 = 8;
+
+/// The screen event of form 33's control `control` (the fixture's `click 33 n`, EE-SIM's), if it has one.
+pub(crate) fn control_event(control: u32) -> Option<u32> {
+    match control {
+        CTL_START => Some(EE_SCREENS_CS_START),
+        CTL_BACK => Some(EE_SCREENS_CS_BACK),
+        _ => None,
+    }
+}
 
 /// String IDs (`dbuicontrols.csv` & `screens::scenario_screens`).
 const IDS_TITLE_FALLBACK: u32 = 7056;

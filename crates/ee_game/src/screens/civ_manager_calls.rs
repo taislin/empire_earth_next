@@ -3,14 +3,13 @@
 //! sight, the player's fields, the powers' research, media, sight pulse, camouflage and tech nodes, for
 //! `ee_sim::tech::civ_apply`), and `FillCivilizationList` (the premade civilizations' list, one header per era).
 
-use ee_sim::tech::civ;
 use ee_sim::tech::civ_apply::*;
 use ee_sim::world::player_fields::{EeUnitsPlayerFields, EeUnitsPlayerSaved};
 use ee_sim::world::stats_fields::EeUnitsUnitClassUpgradeFields;
 use ee_sim::world::unit_class_fields::EeUnitsUnitClassFields;
 
 use crate::screens::civ_whole::CbHost;
-use crate::screens::game_cpp::{Cpp, EeScreensShimOut};
+use crate::screens::game_cpp::Cpp;
 
 /// The class upgrade's record (`EEUnitClassUpgrade`'s `EeUnitsUnitClassUpgradeFields`), read and written in place.
 fn upgrade_fields<C: Cpp + ?Sized>(c: &mut C, u: usize) -> *mut EeUnitsUnitClassUpgradeFields {
@@ -200,37 +199,32 @@ pub(crate) fn host<C: Cpp + ?Sized>(c: &mut C, call: &EeTechCivCall, r: &mut EeT
     }
 }
 
-#[cfg_attr(test, allow(dead_code))]
-/// `FillCivilizationList`: the list `list` emptied, then per era with a name its header line
-/// (`<era>/0/Category`) and a line per premade civilization of that era with a name (`<era>/<name>/ / / / / `),
-/// then line 0 selected when the list takes tabs.
-pub(crate) fn fill_civilization_list<C: Cpp + ?Sized, H: CbHost>(c: &mut C, h: &mut H, list: usize) {
-    let (eras, civilizations): (Vec<i32>, Vec<(i32, i32)>) = civ::with_tables(|tables| {
-        (tables.eras.clone(), tables.civilizations.iter().map(|e| (e.mEraNameID, e.mNameID)).collect())
-    });
-    c.cbl_delete_all(list);
-    for era in eras {
-        if c.cbh_string_load(era as u32) != 0 {
+/// `FillCivilizationList` of the eras' name ids and the premade civilizations' era and name ids: the list `list`
+/// emptied, then per era with a name its header line (`<era>/0/Category`) and a line per civilization of that era
+/// with a name (`<era>/<name>/ / / / / `) (the list's ops through `h`: a model-backed screen's list,
+/// `civ_list_state::OwnList`; its line 0 selected by the caller when it takes tabs).
+pub(crate) fn fill_civilization_list_of<H: CbHost>(h: &mut H, list: usize, eras: &[i32], civilizations: &[(i32, i32)]) {
+    use crate::screens::civ_whole::{Cb, EE_SCREENS_CBW_L_DELETE_ALL};
+    h.v(EE_SCREENS_CBW_L_DELETE_ALL, list, 0, 0, 0);
+    for &era in eras {
+        let (error, category) = h.string(era as i64);
+        if error != 0 {
             continue;
         }
-        let mut category = Vec::new();
-        c.cbh_string_out(EeScreensShimOut::of(&mut category));
         let mut header = category.clone();
         header.extend_from_slice(b"/0/Category");
         crate::screens::civ_list::add_line(h, list, &header);
         for &(_, name_id) in civilizations.iter().filter(|&&(e, _)| e == era) {
-            if c.cbh_string_load(name_id as u32) != 0 {
+            let (error, name) = h.string(name_id as i64);
+            if error != 0 {
                 continue;
             }
             let mut line = category.clone();
             line.push(b'/');
-            c.cbh_string_out(EeScreensShimOut::of(&mut line));
+            line.extend_from_slice(&name);
             line.extend_from_slice(b"/ / / / / ");
             crate::screens::civ_list::add_line(h, list, &line);
         }
-    }
-    if c.cbl_tabable(list) {
-        crate::screens::civ_list::change_selection(h, list, 0, false, false);
     }
 }
 

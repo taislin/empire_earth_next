@@ -16,7 +16,8 @@ use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use ee_won_gui::guistrobj::{data_units, gstr_ref, gstr_release, EeWonGstr, EE_WON_GSTR_WCHAR};
+use ee_won_core::guistring::WCHAR as EE_WON_GSTR_WCHAR;
+use ee_won_core::text::WonText;
 use ee_won_net::status::{WS_FAILED_TO_OPEN_FILE, WS_SUCCESS, WS_TIMED_OUT};
 
 /// The saved games' directory (EELobbyFn2988E9's `sEELobbySavedGames`).
@@ -234,7 +235,7 @@ fn game_xfer_op(
         // R6 WON lobby and network round 45 (EELobbyGlueHost.cpp's cases, in the game only: the drivers' hosts log
         // them): the saved game's size and checksum are the glue's, the clock and the game's progress row Rust, the
         // file the C library's
-        _ if !ee_won_gui::compobj::is_real_game() => None,
+        _ if !ee_won_core::game::is_game() => None,
         // R6 WON round 53 (EELobbyGlueHost.cpp's transfer host, gone): the sockets, their completions and ops on
         // their Rust objects, the host's address the transfer's
         Op::Bind => Some(ee_won_net::cppnet::socket_bind_local(a as *mut c_void, b as u16) as isize),
@@ -341,8 +342,8 @@ struct XferState {
     size: u32,
     checksum: u32,
     last_progress: u32,
-    /// `mName` (+0x30): the host's file name, one counted reference to its text (0: the empty text).
-    name: usize,
+    /// `mName` (+0x30): the host's file name.
+    name: WonText,
     /// `mHost` (+0x3c): the host's address the download connects to.
     address: ee_won_net::ipobj::EeWonIpAddr,
 }
@@ -352,12 +353,6 @@ pub struct EeWonEeXfer {
     obj: usize,
     host: EeWonEeXferHostFn,
     state: Mutex<XferState>,
-}
-
-impl Drop for EeWonEeXfer {
-    fn drop(&mut self) {
-        self.set_name(0);
-    }
 }
 
 type Op = EeWonEeXferOp;
@@ -377,40 +372,22 @@ impl EeWonEeXfer {
         self.state.lock().unwrap().address.set_port(port);
     }
 
-    /// `mName = EELobbyStr(text)` (`text` a lobby text or 0, the empty text).
-    pub(crate) fn set_name(&self, text: isize) {
-        let p = text as *mut EeWonGstr;
-        if !p.is_null() {
-            // SAFETY: a live text (the caller's); the reference this now holds
-            unsafe { gstr_ref(p) };
-        }
-        let old = std::mem::replace(&mut self.state.lock().unwrap().name, p as usize) as *mut EeWonGstr;
-        if !old.is_null() {
-            // SAFETY: the reference this held
-            unsafe { gstr_release(old) };
-        }
+    /// `mName = EELobbyStr(text)`.
+    pub(crate) fn set_name(&self, text: WonText) {
+        self.state.lock().unwrap().name = text;
     }
 
-    /// `mName.mData.get()` (borrowed).
-    pub(crate) fn name(&self) -> isize {
-        let p = self.state.lock().unwrap().name;
-        if p == 0 {
-            ee_won_gui::guistrobj::ee_won_gstr_empty() as isize
-        } else {
-            p as isize
-        }
+    /// `mName`.
+    pub(crate) fn name(&self) -> WonText {
+        self.state.lock().unwrap().name.clone()
     }
 
     /// `SetPath(EELobbyFn2988E9() + mName)`: the saved games' directory (EELobbyGlueHost.cpp's sEELobbySavedGames)
     /// and the file's name, as the game's narrow text.
     pub(crate) fn set_saves_path(&self) {
         let mut path = SAVED_GAMES.to_vec();
-        let p = self.state.lock().unwrap().name as *mut EeWonGstr;
-        if !p.is_null() {
-            // SAFETY: the text this holds
-            let units = unsafe { data_units(p.cast()) };
-            path.extend(ee_won_gui::guistring::narrow(&units, EE_WON_GSTR_WCHAR as u32));
-        }
+        let name = self.name();
+        path.extend(ee_won_core::guistring::narrow(name.units(), EE_WON_GSTR_WCHAR as u32));
         self.set_path(&path);
     }
 

@@ -105,7 +105,7 @@ impl GaHost for Replay<'_> {
 
 fn load(h: &mut Handles, line: &str) -> EeScreensGaFields {
     let t: Vec<&str> = line.split_whitespace().skip(1).collect();
-    assert_eq!(t.len(), 37, "{line}");
+    assert_eq!(t.len(), 36, "{line}");
     let n = |k: usize| t[k].parse::<i64>().unwrap();
     let b = |k: usize| n(k) != 0;
     let mut r = EeScreensGaFields::zeroed(n(0) as u32);
@@ -140,9 +140,8 @@ fn load(h: &mut Handles, line: &str) -> EeScreensGaFields {
     r.mRaise = b(31);
     r.mIsInGame = b(32);
     r.mFlag = b(33);
-    r.mFromLocalPlayer = b(34);
-    r.mIsLoad = b(35);
-    r.mWriteToFile = b(36);
+    r.mIsLoad = b(34);
+    r.mWriteToFile = b(35);
     r
 }
 
@@ -150,7 +149,7 @@ fn show(h: &Handles, r: &EeScreensGaFields) -> String {
     let p = |v: *mut core::ffi::c_void| h.name(v as usize as i64);
     let f = |v: f32| format!("{:08x}", v.to_bits());
     format!(
-        "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+        "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
         r.mKind,
         p(r.mMessage),
         p(r.mCalamityClass),
@@ -185,7 +184,6 @@ fn show(h: &Handles, r: &EeScreensGaFields) -> String {
         r.mRaise as u8,
         r.mIsInGame as u8,
         r.mFlag as u8,
-        r.mFromLocalPlayer as u8,
         r.mIsLoad as u8,
         r.mWriteToFile as u8
     )

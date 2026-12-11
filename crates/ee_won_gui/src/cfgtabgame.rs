@@ -111,7 +111,7 @@ fn units(t: *const EeWonGstr) -> Vec<u32> {
 }
 /// `(std::string)text`.
 fn narrow(t: *const EeWonGstr) -> Vec<u8> {
-    crate::guistring::narrow(&units(t), crate::guistrobj::EE_WON_GSTR_WCHAR as u32)
+    ee_won_core::guistring::narrow(&units(t), crate::guistrobj::EE_WON_GSTR_WCHAR as u32)
 }
 /// `GUIString(std::string(bytes))`'s text, held (given back with `gstr_release`).
 pub(crate) fn narrow_text(bytes: &[u8]) -> *mut EeWonGstr {
@@ -237,7 +237,7 @@ fn read(p: *mut c_void, kind: Rd) -> bool {
         Rd::RawStr => {
             // `rs[nrs++] = ReadRawString(false)`: the GUIString's units as wchar_t, narrowed
             let u: Vec<u32> = cfg.read_raw_string(false).iter().map(|&u| u as crate::compcfg::WChar as u32).collect();
-            let n = crate::guistring::narrow(&u, crate::guistrobj::EE_WON_GSTR_WCHAR as u32);
+            let n = ee_won_core::guistring::narrow(&u, crate::guistrobj::EE_WON_GSTR_WCHAR as u32);
             with_frame(p, |a| {
                 a.rs[a.nrs as usize] = n;
                 a.nrs += 1;
@@ -480,7 +480,7 @@ fn op(p: *mut c_void, o: T, x: isize, y: isize, z: isize, ok: &mut bool) -> isiz
             let s = if c == 0 { 0 } else { crate::registry::handle_of::<crate::shell::EeWonShell>(c) };
             // SAFETY: the NUL-terminated name
             let name = unsafe { std::ffi::CStr::from_ptr(x as *const std::ffi::c_char) };
-            let ok = crate::shell::ee_won_shell_skin_part(crate::handles::Handle::from_raw(s), name);
+            let ok = crate::shell::ee_won_shell_skin_part(ee_won_core::handles::Handle::from_raw(s), name);
             checked(c, ok, name.to_bytes())
         }
         T::PointConfigNew => Ok(boxed(new_of(K::Component))),

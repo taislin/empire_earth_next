@@ -1225,9 +1225,9 @@ impl Driver {
         }
     }
 
-    /// The world's player count and map (the views; no lock: the driver polls).
+    /// The world's player count and map (under a scoped shared World read guard).
     fn world_ready(&self, loaded: bool, expected: usize) -> bool {
-        // SAFETY: a poll of two members between frames (the C++ driver read them unlocked as well)
+        let _world = crate::gamecpp::WorldReadGuard::acquire();
         let t = crate::gamecpp::records::world_read();
         let Some(w) = ee_sim::world::WorldView::global(&t) else { return false };
         let n = w.num_players() as usize;

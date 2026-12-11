@@ -281,7 +281,6 @@ fn build_ground<H: Effect3DHost, R: Raster>(r: &mut EeGfxEffectRecord, h: &mut H
     let transformation = at(place);
     x.model_transform(a.ground_copy, &transformation);
     x.model_scale(a.ground_copy, size);
-    x.model_prepare(a.ground_copy);
     let ground = a.ground;
     // SAFETY: as above
     r.transformation = transformation;
@@ -329,7 +328,6 @@ fn build_crops<H: Effect3DHost, R: Raster>(r: &mut EeGfxEffectRecord, g: &EeGfxG
     let transformation = at(place);
     x.model_transform(a.crops_copy, &transformation);
     x.model_scale(a.crops_copy, size);
-    x.model_prepare(a.crops_copy);
     let crops_copy = a.crops_copy;
     let frame = crop_frame(&h.farm_unit());
     let texture = h.texture_at(frame);

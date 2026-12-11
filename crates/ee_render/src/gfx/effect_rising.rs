@@ -12,6 +12,7 @@ use std::ffi::c_void;
 
 use ee_base::math::types::{Ge3DPoint, GeTransformation, GeVector};
 
+use crate::gfx::draw_list::{drawn_into, DrawList};
 use crate::gfx::effect_additive::{additive, EeGfxUnitFrame, EE_GFX_EFFECT_KIND_ADDITIVE_PASS};
 use crate::gfx::effect_aged::aged;
 use crate::gfx::effect_beam::{beam, load_beam, save_beam, EeGfxBeamUnit, EE_GFX_EFFECT_KIND_CITIZEN_BEAM};
@@ -87,6 +88,20 @@ pub enum EeGfxEffect3DOp {
     /// the farm's rebuild on its unit (`EEE3DRust::ElevationChanged` after its rectangle test): the area placed again,
     /// set up, the crops built if the farm is
     Rebuild = 16,
+}
+
+impl EeGfxEffect3DOp {
+    /// Whether the operation is a draw pass (2..6): the one whose draw list reads the scene (`draw_list.rs`).
+    pub fn draws(self) -> bool {
+        matches!(
+            self,
+            EeGfxEffect3DOp::DrawPass2
+                | EeGfxEffect3DOp::DrawPass3
+                | EeGfxEffect3DOp::DrawPass4
+                | EeGfxEffect3DOp::DrawPass5
+                | EeGfxEffect3DOp::DrawPass6
+        )
+    }
 }
 
 /// What the effects read of their graphic effect and the tick, gathered by the C++ for each call.
@@ -515,8 +530,7 @@ impl Effect3DHost for &EeGfxEffect3DHost {
         self.ask().model()
     }
     fn texture(&mut self) -> EeGfxTexture {
-        // SAFETY: the effect's graphic object's texture, kept by the object while the effect lives
-        unsafe { (crate::gfx::effect_obj::world().ge_texture)(self.ask().texture_at(0)) }
+        self.ask().texture_at(0)
     }
     fn follow_unit(&mut self, r: &mut EeGfxEffectRecord) {
         let (move_to, context) = (self.move_to, self.context);
@@ -583,8 +597,7 @@ impl Effect3DHost for &EeGfxEffect3DHost {
         (self.spawn)(self.context, point)
     }
     fn texture_at(&mut self, index: u32) -> EeGfxTexture {
-        // SAFETY: as `texture`
-        unsafe { (crate::gfx::effect_obj::world().ge_texture)(self.ask().texture_at(index)) }
+        self.ask().texture_at(index)
     }
     fn unit_tile(&mut self) -> EeGfxUnitTile {
         self.ask().with_views(|w, u, _| effect_views::unit_tile(w, u))
@@ -790,26 +803,36 @@ pub unsafe fn effect3d<H: Effect3DHost, R: Raster>(
             // SAFETY: non-volcano/weather 3D effects do not read `(*head(e).record)` during host callbacks
             let r = unsafe { &mut *r };
             match kind {
-                EE_GFX_EFFECT_KIND_TELEPORT | EE_GFX_EFFECT_KIND_TIME_WARP => rising(op, r, g, h, x),
-                EE_GFX_EFFECT_KIND_BLAST_WAVE | EE_GFX_EFFECT_KIND_SHIELD => follow(op, r, g, h, x),
-                k if is_shot(k) => shot(op, r, g, h, x),
-                EE_GFX_EFFECT_KIND_CITIZEN_BEAM => beam(op, r, g, h, x),
-                EE_GFX_EFFECT_KIND_WATER_SPLASH | EE_GFX_EFFECT_KIND_SCREEN_FLASH => aged(op, r, g, h, x),
-                EE_GFX_EFFECT_KIND_ADDITIVE_PASS => additive(op, r, g, h, x),
-                EE_GFX_EFFECT_KIND_LINEAR_PROJECTILE | EE_GFX_EFFECT_KIND_DISEASE | EE_GFX_EFFECT_KIND_VIRUS => {
-                    orbit(op, r, g, h, x)
+                EE_GFX_EFFECT_KIND_TELEPORT | EE_GFX_EFFECT_KIND_TIME_WARP => {
+                    drawn_into(x, op.draws(), |l| rising(op, r, g, h, l))
                 }
-                EE_GFX_EFFECT_KIND_HURRICANE => hurricane(op, r, g, h, x),
-                EE_GFX_EFFECT_KIND_NUCLEAR_EXPLOSION | EE_GFX_EFFECT_KIND_ENERGY_WAVE => blast(op, r, g, h, x),
-                EE_GFX_EFFECT_KIND_MULTI_EFFECT => multi(op, r, g, h, x),
-                EE_GFX_EFFECT_KIND_ENERGY_WALL => wall(op, r, g, h, x),
-                EE_GFX_EFFECT_KIND_DAMAGE_VENT => damage_vent(op, r, g, h, x),
-                EE_GFX_EFFECT_KIND_ICON | EE_GFX_EFFECT_KIND_GOAL => icon(op, r, g, h, x),
-                EE_GFX_EFFECT_KIND_TRACER_BEAM => tracer(op, r, g, h, x),
+                EE_GFX_EFFECT_KIND_BLAST_WAVE | EE_GFX_EFFECT_KIND_SHIELD => {
+                    drawn_into(x, op.draws(), |l| follow(op, r, g, h, l))
+                }
+                k if is_shot(k) => drawn_into(x, op.draws(), |l| shot(op, r, g, h, l)),
+                EE_GFX_EFFECT_KIND_CITIZEN_BEAM => drawn_into(x, op.draws(), |l| beam(op, r, g, h, l)),
+                EE_GFX_EFFECT_KIND_WATER_SPLASH | EE_GFX_EFFECT_KIND_SCREEN_FLASH => {
+                    drawn_into(x, op.draws(), |l| aged(op, r, g, h, l))
+                }
+                EE_GFX_EFFECT_KIND_ADDITIVE_PASS => drawn_into(x, op.draws(), |l| additive(op, r, g, h, l)),
+                EE_GFX_EFFECT_KIND_LINEAR_PROJECTILE | EE_GFX_EFFECT_KIND_DISEASE | EE_GFX_EFFECT_KIND_VIRUS => {
+                    drawn_into(x, op.draws(), |l| orbit(op, r, g, h, l))
+                }
+                EE_GFX_EFFECT_KIND_HURRICANE => drawn_into(x, op.draws(), |l| hurricane(op, r, g, h, l)),
+                EE_GFX_EFFECT_KIND_NUCLEAR_EXPLOSION | EE_GFX_EFFECT_KIND_ENERGY_WAVE => {
+                    drawn_into(x, op.draws(), |l| blast(op, r, g, h, l))
+                }
+                EE_GFX_EFFECT_KIND_MULTI_EFFECT => drawn_into(x, op.draws(), |l| multi(op, r, g, h, l)),
+                EE_GFX_EFFECT_KIND_ENERGY_WALL => drawn_into(x, op.draws(), |l| wall(op, r, g, h, l)),
+                EE_GFX_EFFECT_KIND_DAMAGE_VENT => drawn_into(x, op.draws(), |l| damage_vent(op, r, g, h, l)),
+                EE_GFX_EFFECT_KIND_ICON | EE_GFX_EFFECT_KIND_GOAL => {
+                    drawn_into(x, op.draws(), |l| icon(op, r, g, h, l))
+                }
+                EE_GFX_EFFECT_KIND_TRACER_BEAM => drawn_into(x, op.draws(), |l| tracer(op, r, g, h, l)),
                 EE_GFX_EFFECT_KIND_FARM => farm_effect(op, r, g, h, x),
                 EE_GFX_EFFECT_KIND_EARTHQUAKE => quake(op, r, g, h, x),
                 k if is_smoke(k) => smoke(op, r, g, h),
-                k if is_particle(k) => particles(op, r, g, h, x),
+                k if is_particle(k) => drawn_into(x, op.draws(), |l| particles(op, r, g, h, l)),
                 _ => 0,
             }
         }
@@ -956,12 +979,12 @@ pub fn effect3d_file<H: Effect3DHost, F: EffectFile>(
 ///
 /// # Safety
 /// As `effect3d`.
-fn rising<H: Effect3DHost, R: Raster>(
+fn rising<H: Effect3DHost>(
     op: EeGfxEffect3DOp,
     r: &mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    x: &mut DrawList,
 ) -> i32 {
     // SAFETY (every access below): the function's contract; no reference to the record is kept
     let warp = r.kind == EE_GFX_EFFECT_KIND_TIME_WARP;
@@ -1030,7 +1053,6 @@ fn rising<H: Effect3DHost, R: Raster>(
             t.m[2][3] = location.z;
             x.model_transform(model, &t);
             x.model_scale(model, g.size);
-            x.model_prepare(model);
             let result = x.model_draw(model, 1.0);
             x.set_ambient(ambient);
             x.set_fog(fog);
@@ -1207,7 +1229,6 @@ mod tests {
                 "fogfactor 1 2 3 1",
                 "transform 1 2 3",
                 "scale 1.5",
-                "prepare",
                 "draw 1",
                 "ambient 0 0 0",
                 "fog 1",

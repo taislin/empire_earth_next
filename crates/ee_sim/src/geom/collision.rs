@@ -7,9 +7,9 @@
 //! # Coverage & Mutation Invariants
 //!
 //! - **Decoded models only:** `CollisionStore` is populated exclusively from decoded `.cem`/glTF
-//!   models in `EeGeModel::store_loaded` and freed individually on `EeGeModel::destroy`. Persistent
+//!   models in the model cache's store (ee_render `model_cache.rs`) and freed individually when its node goes. Persistent
 //!   models outlive a single game, so `World::clear` does not clear `CollisionStore`.
-//! - **Procedural models:** Models constructed in code via `create_with_counts` / `ee_ge_modman_create`
+//! - **Procedural models:** Models built in Rust (ee_render `built_models.rs`)
 //!   (volcano, farm ground/stalks, earthquake, weather rain/snow, sky/cloud/star layers, selection and
 //!   area-effect rings, static shadow quad, horizontal effect plane, editor `"Unit Direction Model"`)
 //!   are visual-only renderer meshes and are never attached to a unit's `UnitPhysicalModel` or to an
@@ -81,36 +81,62 @@ struct Slot {
     model: Option<CollisionModel>,
 }
 
-/// Sim-owned generational registry of loaded [`CollisionModel`]s indexed by [`CollisionModelId`].
-///
-/// Entries live for the lifetime of their owning `EeGeModel` (`insert` / `insert_or_replace` in
-/// `EeGeModel::store_loaded`, `remove` in `EeGeModel::destroy`) and are retained across `World::clear`
-/// because persistent unit/building models outlive a single game. Stale handles from removed models
-/// fail generation checks and behave as null. [`Self::clear`] is reserved for explicit test resets.
 #[derive(Clone, Debug, Default)]
-pub struct CollisionStore {
+struct CollisionInner {
     slots: Vec<Slot>,
     free: Vec<u32>,
     len: usize,
 }
 
+/// Sim-owned generational registry of loaded [`CollisionModel`]s indexed by [`CollisionModelId`].
+///
+/// Entries live for the lifetime of their owning model cache node (`insert_or_replace` at its store, `remove` when
+/// it goes) and are retained across `World::clear`
+/// because persistent unit/building models outlive a single game. Stale handles from removed models
+/// fail generation checks and behave as null. [`Self::clear`] is reserved for explicit test resets.
+///
+/// Synchronized internally so on-demand model loads during Graphics Pass 0 (under a shared `&World`
+/// read guard) can register decoded glTF collision geometry without racing concurrent UI picking reads.
+#[derive(Debug, Default)]
+pub struct CollisionStore {
+    inner: std::sync::Arc<std::sync::RwLock<CollisionInner>>,
+}
+
+impl Clone for CollisionStore {
+    fn clone(&self) -> Self {
+        let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        Self { inner: std::sync::Arc::new(std::sync::RwLock::new(g.clone())) }
+    }
+}
+
 impl CollisionStore {
     pub fn new() -> Self {
-        Self { slots: Vec::new(), free: Vec::new(), len: 0 }
+        Self::default()
+    }
+
+    /// Returns an `O(1)` shared handle to this store so callers (such as unit picking) can release
+    /// their `&World` borrow before invoking host callbacks while still observing live model loads.
+    pub fn shared(&self) -> Self {
+        Self { inner: std::sync::Arc::clone(&self.inner) }
     }
 
     /// Inserts `model` and returns its newly allocated generational [`CollisionModelId`].
-    pub fn insert(&mut self, model: CollisionModel) -> CollisionModelId {
-        if let Some(index) = self.free.pop() {
-            let slot = &mut self.slots[index as usize];
+    pub fn insert(&self, model: CollisionModel) -> CollisionModelId {
+        let mut inner = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        Self::insert_inner(&mut inner, model)
+    }
+
+    fn insert_inner(inner: &mut CollisionInner, model: CollisionModel) -> CollisionModelId {
+        if let Some(index) = inner.free.pop() {
+            let slot = &mut inner.slots[index as usize];
             debug_assert!(slot.model.is_none(), "free CollisionStore slot {index} still occupied");
             slot.model = Some(model);
-            self.len += 1;
+            inner.len += 1;
             CollisionModelId { index, generation: slot.generation }
         } else {
-            let index = u32::try_from(self.slots.len()).expect("CollisionStore slot count exceeds u32::MAX");
-            self.slots.push(Slot { generation: 1, model: Some(model) });
-            self.len += 1;
+            let index = u32::try_from(inner.slots.len()).expect("CollisionStore slot count exceeds u32::MAX");
+            inner.slots.push(Slot { generation: 1, model: Some(model) });
+            inner.len += 1;
             CollisionModelId { index, generation: 1 }
         }
     }
@@ -118,71 +144,76 @@ impl CollisionStore {
     /// Updates `existing` in place if it is still live and its generation matches (keeping the same
     /// [`CollisionModelId`] so existing unit references never go stale); otherwise inserts `model` as
     /// a new entry.
-    pub fn insert_or_replace(&mut self, existing: CollisionModelId, model: CollisionModel) -> CollisionModelId {
+    pub fn insert_or_replace(&self, existing: CollisionModelId, model: CollisionModel) -> CollisionModelId {
+        let mut inner = self.inner.write().unwrap_or_else(|e| e.into_inner());
         if !existing.is_null() {
-            if let Some(slot) = self.slots.get_mut(existing.index as usize) {
+            if let Some(slot) = inner.slots.get_mut(existing.index as usize) {
                 if slot.generation == existing.generation && slot.model.is_some() {
                     slot.model = Some(model);
                     return existing;
                 }
             }
         }
-        self.insert(model)
+        Self::insert_inner(&mut inner, model)
     }
 
     /// Removes `id` if it is live and its generation matches, invalidating `id` for all future lookups.
-    pub fn remove(&mut self, id: CollisionModelId) -> Option<CollisionModel> {
+    pub fn remove(&self, id: CollisionModelId) -> Option<CollisionModel> {
         if id.is_null() {
             return None;
         }
-        let slot = self.slots.get_mut(id.index as usize)?;
+        let mut inner = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let slot = inner.slots.get_mut(id.index as usize)?;
         if slot.generation != id.generation || slot.model.is_none() {
             return None;
         }
         let removed = slot.model.take();
         slot.generation = next_generation(slot.generation);
-        self.free.push(id.index);
-        self.len -= 1;
+        inner.free.push(id.index);
+        inner.len -= 1;
         removed
     }
 
-    /// Returns whether `id` currently refers to a live model in this store.
-    pub fn contains(&self, id: CollisionModelId) -> bool {
-        self.get(id).is_some()
-    }
-
-    /// Looks up `id` if it is live and its generation matches.
-    pub fn get(&self, id: CollisionModelId) -> Option<&CollisionModel> {
+    /// Runs `f` with shared access to `id`'s model if it is live and its generation matches.
+    pub fn with_model<R>(&self, id: CollisionModelId, f: impl FnOnce(&CollisionModel) -> R) -> Option<R> {
         if id.is_null() {
             return None;
         }
-        let slot = self.slots.get(id.index as usize)?;
+        let inner = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let slot = inner.slots.get(id.index as usize)?;
         if slot.generation == id.generation {
-            slot.model.as_ref()
+            slot.model.as_ref().map(f)
         } else {
             None
         }
     }
 
+    /// Returns whether `id` currently refers to a live model in this store.
+    pub fn contains(&self, id: CollisionModelId) -> bool {
+        self.with_model(id, |_| ()).is_some()
+    }
+
     /// Removes every live model and bumps every slot's generation so all previously issued
     /// [`CollisionModelId`]s become stale.
-    pub fn clear(&mut self) {
-        self.free.clear();
-        for (i, slot) in self.slots.iter_mut().enumerate() {
-            if slot.model.take().is_some() {
-                slot.generation = next_generation(slot.generation);
+    pub fn clear(&self) {
+        let mut inner = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        inner.free.clear();
+        let n = inner.slots.len();
+        for i in 0..n {
+            if inner.slots[i].model.take().is_some() {
+                inner.slots[i].generation = next_generation(inner.slots[i].generation);
             }
-            self.free.push(i as u32);
         }
-        self.len = 0;
+        inner.free.extend(0..n as u32);
+        inner.len = 0;
     }
 
     pub fn len(&self) -> usize {
-        self.len
+        self.inner.read().unwrap_or_else(|e| e.into_inner()).len
     }
 
     pub fn is_empty(&self) -> bool {
-        self.len == 0
+        self.len() == 0
     }
 }
 
@@ -200,81 +231,80 @@ impl Models for CollisionStore {
     type M = CollisionModelId;
 
     fn is_null(&self, m: Self::M) -> bool {
-        self.get(m).is_none()
+        !self.contains(m)
     }
 
     fn has_parent(&self, m: Self::M) -> bool {
-        self.get(m).is_some_and(|cm| cm.has_parent)
+        self.with_model(m, |cm| cm.has_parent).unwrap_or(false)
     }
 
     fn internal_transform(&self, m: Self::M, frame: u32) -> GeTransformation {
-        self.get(m)
-            .and_then(|cm| cm.frames.get(frame as usize))
-            .map_or(GeTransformation::IDENTITY, |f| f.internal_transform)
+        self.with_model(m, |cm| cm.frames.get(frame as usize).map(|f| f.internal_transform))
+            .flatten()
+            .unwrap_or(GeTransformation::IDENTITY)
     }
 
     fn center(&self, m: Self::M) -> Ge3DPoint {
-        self.get(m).map_or(Ge3DPoint::default(), |cm| cm.center)
+        self.with_model(m, |cm| cm.center).unwrap_or_default()
     }
 
     fn radius(&self, m: Self::M, frame: u32) -> f32 {
-        self.get(m).and_then(|cm| cm.frames.get(frame as usize)).map_or(0.0, |f| f.radius)
+        self.with_model(m, |cm| cm.frames.get(frame as usize).map(|f| f.radius)).flatten().unwrap_or(0.0)
     }
 
     fn bbox(&self, m: Self::M, frame: u32) -> GeBoundingBox {
-        self.get(m).and_then(|cm| cm.frames.get(frame as usize)).map_or_else(GeBoundingBox::default, |f| f.bbox)
+        self.with_model(m, |cm| cm.frames.get(frame as usize).map(|f| f.bbox)).flatten().unwrap_or_default()
     }
 
     fn material_count(&self, m: Self::M) -> u32 {
-        self.get(m).map_or(0, |cm| cm.materials.len() as u32)
+        self.with_model(m, |cm| cm.materials.len() as u32).unwrap_or(0)
     }
 
     fn material(&self, m: Self::M, index: u32, lod: u32) -> GePhysicalMaterial {
-        let Some(mat) = self.get(m).and_then(|cm| cm.materials.get(index as usize)) else {
-            return GePhysicalMaterial::default();
-        };
-        let (polygon_start, polygon_length) = mat.lod_ranges.get(lod as usize).copied().unwrap_or((0, 0));
-        GePhysicalMaterial { vertex_start: mat.vertex_start, polygon_start, polygon_length }
+        self.with_model(m, |cm| {
+            let mat = cm.materials.get(index as usize)?;
+            let (polygon_start, polygon_length) = mat.lod_ranges.get(lod as usize).copied().unwrap_or((0, 0));
+            Some(GePhysicalMaterial { vertex_start: mat.vertex_start, polygon_start, polygon_length })
+        })
+        .flatten()
+        .unwrap_or_default()
     }
 
     fn triangle(&self, m: Self::M, key: TriangleKey) -> [Ge3DPoint; 3] {
-        let Some(cm) = self.get(m) else {
-            return [Ge3DPoint::default(); 3];
-        };
-        let Some(slot) = cm.frames.get(key.frame as usize).and_then(|f| f.vertex_slot) else {
-            return [Ge3DPoint::default(); 3];
-        };
-        let Some(verts) = cm.vertex_arrays.get(slot) else {
-            return [Ge3DPoint::default(); 3];
-        };
-        let Some(indices) = cm.lod_indices.get(key.lod as usize) else {
-            return [Ge3DPoint::default(); 3];
-        };
-        let base = key.polygon as usize * 3;
-        let corner = |c: usize| -> Ge3DPoint {
-            let idx = u32::from(indices.get(base + c).copied().unwrap_or(0)).wrapping_add(key.vertex_start);
-            verts.get(idx as usize).copied().unwrap_or_default()
-        };
-        [corner(0), corner(1), corner(2)]
+        self.with_model(m, |cm| {
+            let slot = cm.frames.get(key.frame as usize)?.vertex_slot?;
+            let verts = cm.vertex_arrays.get(slot)?;
+            let indices = cm.lod_indices.get(key.lod as usize)?;
+            let base = key.polygon as usize * 3;
+            let corner = |c: usize| -> Ge3DPoint {
+                let idx = u32::from(indices.get(base + c).copied().unwrap_or(0)).wrapping_add(key.vertex_start);
+                verts.get(idx as usize).copied().unwrap_or_default()
+            };
+            Some([corner(0), corner(1), corner(2)])
+        })
+        .flatten()
+        .unwrap_or_default()
     }
 
     fn sub_model_count(&self, m: Self::M) -> u32 {
-        self.get(m).map_or(0, |cm| cm.sub_models.len() as u32)
+        self.with_model(m, |cm| cm.sub_models.len() as u32).unwrap_or(0)
     }
 
     fn sub_model(&self, m: Self::M, index: u32) -> Self::M {
-        self.get(m).and_then(|cm| cm.sub_models.get(index as usize)).copied().unwrap_or(CollisionModelId::NULL)
+        self.with_model(m, |cm| cm.sub_models.get(index as usize).copied()).flatten().unwrap_or(CollisionModelId::NULL)
     }
 
     fn lod_count(&self, m: Self::M) -> u32 {
-        self.get(m).map_or(0, |cm| cm.lod_count)
+        self.with_model(m, |cm| cm.lod_count).unwrap_or(0)
     }
 
     fn polygon_count(&self, m: Self::M, lod: u32) -> u32 {
-        let Some(cm) = self.get(m) else {
-            return 0;
-        };
-        cm.materials.iter().fold(0u32, |acc, mat| acc.wrapping_add(mat.lod_ranges.get(lod as usize).map_or(0, |r| r.1)))
+        self.with_model(m, |cm| {
+            cm.materials
+                .iter()
+                .fold(0u32, |acc, mat| acc.wrapping_add(mat.lod_ranges.get(lod as usize).map_or(0, |r| r.1)))
+        })
+        .unwrap_or(0)
     }
 
     fn retry_line(
@@ -304,13 +334,13 @@ pub fn units_scaled_walk(
     let a = &a_unit.physical_model;
     let b = &b_unit.physical_model;
     debug_assert!(
-        a.model == 0 || !a.collision_model.is_null(),
-        "unit A has a live GEModel ({:#x}) without a registered CollisionModelId",
+        a.model.is_none() || !a.collision_model.is_null(),
+        "unit A has a loaded model ({:?}) without a registered CollisionModelId",
         a.model
     );
     debug_assert!(
-        b.model == 0 || !b.collision_model.is_null(),
-        "unit B has a live GEModel ({:#x}) without a registered CollisionModelId",
+        b.model.is_none() || !b.collision_model.is_null(),
+        "unit B has a loaded model ({:?}) without a registered CollisionModelId",
         b.model
     );
     let l = line.map_or(
@@ -382,7 +412,7 @@ mod tests {
 
     #[test]
     fn line_walk_hits_and_misses_triangles_and_shared_frames() {
-        let mut store = CollisionStore::new();
+        let store = CollisionStore::new();
         let id = store.insert(unit_cube_model(false, vec![]));
 
         // Ray straight through origin from z = 2 to z = -2 (length 4 -> hit at t = 0.5).
@@ -405,7 +435,7 @@ mod tests {
 
     #[test]
     fn line_walk_traverses_sub_models() {
-        let mut store = CollisionStore::new();
+        let store = CollisionStore::new();
         let mut child = unit_cube_model(true, vec![]);
         child.frames[0].internal_transform.m[0][3] = 10.0;
         let child_id = store.insert(child);
@@ -420,7 +450,7 @@ mod tests {
 
     #[test]
     fn scaled_walk_and_model_walk_match_overlap_and_retry_line() {
-        let mut store = CollisionStore::new();
+        let store = CollisionStore::new();
         let a_id = store.insert(unit_cube_model(false, vec![]));
         let b_id = store.insert(unit_cube_model(false, vec![]));
 
@@ -454,7 +484,7 @@ mod tests {
 
     #[test]
     fn generational_ids_invalidate_on_remove_reuse_and_clear() {
-        let mut store = CollisionStore::new();
+        let store = CollisionStore::new();
         let id1 = store.insert(unit_cube_model(false, vec![]));
         assert_eq!(id1, CollisionModelId { index: 0, generation: 1 });
         assert!(store.contains(id1));
@@ -512,9 +542,9 @@ mod tests {
         // Re-running store_loaded updates the live slot in place so existing unit handles stay valid.
         let mut m2 = unit_cube_model(false, vec![]);
         m2.center = Ge3DPoint::new(1.0, 2.0, 3.0);
-        let id_replaced = world.collision_mut().insert_or_replace(id, m2);
+        let id_replaced = world.collision().insert_or_replace(id, m2);
         assert_eq!(id_replaced, id);
-        assert_eq!(world.collision().get(id).unwrap().center, Ge3DPoint::new(1.0, 2.0, 3.0));
+        assert_eq!(world.collision().with_model(id, |m| m.center), Some(Ge3DPoint::new(1.0, 2.0, 3.0)));
         assert_eq!(world.collision().len(), 1);
 
         // World::clear retains persistent CollisionStore entries (freed individually on EeGeModel::destroy).

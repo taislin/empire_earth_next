@@ -198,7 +198,7 @@ fn kc(c: isize, k: K, a: isize, b: isize, cc: isize) -> isize {
 }
 
 /// `c`'s Rust object of `kind` as its type (handle-table backed, safe).
-fn hobj<T: crate::handles::Handled + crate::registry::Registered>(c: isize) -> Option<std::sync::Arc<T>> {
+fn hobj<T: ee_won_core::handles::Handled + crate::registry::Registered>(c: isize) -> Option<std::sync::Arc<T>> {
     crate::registry::lookup::<T>(c)
 }
 
@@ -211,7 +211,7 @@ fn member(c: isize, at: usize) -> isize {
 /// `WONShell::Op(c, op, a)`: 0 for a widget that is not a shell.
 fn shell_op(c: isize, op: crate::shell::EeWonShellOp, a: isize) -> isize {
     let s = crate::registry::handle_of::<crate::shell::EeWonShell>(c);
-    crate::shell::ee_won_shell_op(crate::handles::Handle::from_raw(s), op, a, 0)
+    crate::shell::ee_won_shell_op(ee_won_core::handles::Handle::from_raw(s), op, a, 0)
 }
 
 /// The part `p` of the game's component `c` (CcPart): a combo box's list and edit, a scrollbar's pieces, a tab

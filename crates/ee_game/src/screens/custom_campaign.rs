@@ -35,11 +35,13 @@ pub const EE_SCREENS_TEXT_CAMPAIGN_EXTENSION: u32 = 0x33; // gCampaignExtension
 pub const EE_SCREENS_TEXT_CAMPAIGN_BUILT_IN: u32 = 0x34; // put (a name) -> 1 for a built-in campaign
 pub const EE_SCREENS_TEXT_CAMPAIGN_ERROR: u32 = 0x35; // the last campaign load's error text
 pub const EE_SCREENS_TEXT_MESSAGE_NONE_FOUND: u32 = 0x36; // put: DisplayMessage(text, true, NULL, none found, true)
+pub const EE_SCREENS_TEXT_FORM_LABEL: u32 = 0x37; // (form << 16 | control) a text label's text (a model-backed form's)
 
 // the forms, controls, triggers and strings (ee/EEUIManager.h, lle/UIControl.h, ee/EEStringIDs.h)
 const CC_FORM: u32 = 34;
 const CC_FORM_SCENARIOS: u32 = 33;
-const CC_DESCRIPTION: u32 = 1;
+/// The description label (its text is the screen's model's: the dialog is model-backed, iced_ui::nav).
+pub const CC_DESCRIPTION: u32 = 1;
 const CC_LIST: u32 = 2;
 const CC_CANCEL_BUTTON: u32 = 3;
 const CC_OK_BUTTON: u32 = 4;

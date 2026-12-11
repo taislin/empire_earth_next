@@ -70,12 +70,6 @@ pub const EE_SCREENS_GAH_CAM_UPDATE: u32 = EE_SCREENS_GA_OP_CAMERA << 8 | 103;
 // the network's (only a LAN or WON game reaches these)
 /// The lobby's chat box (a `UITextLabel*`); `p` a chat box: `mText` appended, its scroll bar, its slider's maximum
 /// and current value, its starting display line set to i1.
-pub const EE_SCREENS_GAH_N_CHAT: u32 = EE_SCREENS_GA_OP_NET << 8 | 100;
-pub const EE_SCREENS_GAH_N_CHAT_APPEND: u32 = EE_SCREENS_GA_OP_NET << 8 | 101;
-pub const EE_SCREENS_GAH_N_CHAT_BAR: u32 = EE_SCREENS_GA_OP_NET << 8 | 102;
-pub const EE_SCREENS_GAH_N_CHAT_MAX: u32 = EE_SCREENS_GA_OP_NET << 8 | 103;
-pub const EE_SCREENS_GAH_N_CHAT_CURRENT: u32 = EE_SCREENS_GA_OP_NET << 8 | 104;
-pub const EE_SCREENS_GAH_N_CHAT_START_LINE: u32 = EE_SCREENS_GA_OP_NET << 8 | 105;
 /// `gWonNet` set; its game list cleared; its room rejoined.
 pub const EE_SCREENS_GAH_N_WON: u32 = EE_SCREENS_GA_OP_NET << 8 | 106;
 pub const EE_SCREENS_GAH_N_WON_CLEAR: u32 = EE_SCREENS_GA_OP_NET << 8 | 107;
@@ -419,24 +413,6 @@ impl<C: GaCpp> Run<'_, C> {
 /// The network's compound ops (only a LAN or WON game reaches them).
 fn net<C: GaCpp>(h: &mut Run<'_, C>, key: u32, field: i64, i: &mut [i64; 8], f: &mut [f32; 8]) -> i64 {
     match field {
-        EE_SCREENS_GA_N_CHAT_SCROLL | EE_SCREENS_GA_N_CHAT_APPEND | EE_SCREENS_GA_N_CHAT_TO_END => {
-            let chat = h.net(EE_SCREENS_GAH_N_CHAT) as usize;
-            if field == EE_SCREENS_GA_N_CHAT_APPEND {
-                h.net_on(EE_SCREENS_GAH_N_CHAT_APPEND, chat);
-                return 0;
-            }
-            if h.net_on(EE_SCREENS_GAH_N_CHAT_BAR, chat) == 0 {
-                return 0;
-            }
-            let max = h.net_on(EE_SCREENS_GAH_N_CHAT_MAX, chat);
-            if field == EE_SCREENS_GA_N_CHAT_TO_END {
-                h.k(EE_SCREENS_GAH_N_CHAT_START_LINE, chat, max);
-                return 0;
-            }
-            i[0] = max;
-            i[1] = h.net_on(EE_SCREENS_GAH_N_CHAT_CURRENT, chat);
-            1
-        }
         EE_SCREENS_GA_N_WON_REJOIN => {
             if h.net(EE_SCREENS_GAH_N_WON) != 0 {
                 h.net(EE_SCREENS_GAH_N_WON_CLEAR);
@@ -508,9 +484,8 @@ fn net<C: GaCpp>(h: &mut Run<'_, C>, key: u32, field: i64, i: &mut [i64; 8], f: 
         }
         EE_SCREENS_GA_N_LOBBY_EVENT => {
             let kind = if i[1] != 0 { EE_SCREENS_LE_ACTIVATE_CLIENT } else { EE_SCREENS_LE_ACTIVATE_SERVER };
-            let event = h.k(EE_SCREENS_GAH_N_EVENT, 0, i64::from(kind)) as usize;
-            h.net_on(EE_SCREENS_GAH_N_OPEN_EVENT, event);
-            h.net_on(EE_SCREENS_GAH_N_EVENT_RELEASE, event);
+            // the lobby's form is model-backed: its open event is the model's (an event code, no event object)
+            h.net_on(EE_SCREENS_GAH_N_OPEN_EVENT, kind as usize);
             0
         }
         EE_SCREENS_GA_N_SET_NAME => {
@@ -696,7 +671,7 @@ mod tests {
     #[test]
     fn keys_are_op_and_field() {
         assert_eq!(EE_SCREENS_GAH_U_LOC_X, 12 * 256 + 100);
-        assert_eq!(EE_SCREENS_GAH_N_CHAT, 30 * 256 + 100);
+        assert_eq!(EE_SCREENS_GAH_N_WON, 30 * 256 + 106);
         assert_eq!(EE_SCREENS_GAH_E_CLOSE, 31 * 256 + 125);
         let mut fake = Fake {
             answers: vec![(12 << 8 | EE_SCREENS_GA_U_ID as u32, 77), (EE_SCREENS_GA_OP_POST, 5)],
@@ -789,25 +764,6 @@ mod tests {
                 (EE_SCREENS_GAH_CAM_SET_MODE, 0, 2, 0),
             ]
         );
-    }
-
-    #[test]
-    fn chat_scroll_without_a_bar_answers_0() {
-        let mut fake = Fake { answers: vec![(EE_SCREENS_GAH_N_CHAT, 50)], ..Fake::default() };
-        assert_eq!(run(&mut fake, EE_SCREENS_GA_OP_NET, 0, &[EE_SCREENS_GA_N_CHAT_SCROLL], &[]).0, 0);
-        assert_eq!(keys(&fake), [EE_SCREENS_GAH_N_CHAT, EE_SCREENS_GAH_N_CHAT_BAR]);
-        let answers = vec![
-            (EE_SCREENS_GAH_N_CHAT, 50),
-            (EE_SCREENS_GAH_N_CHAT_BAR, 1),
-            (EE_SCREENS_GAH_N_CHAT_MAX, 30),
-            (EE_SCREENS_GAH_N_CHAT_CURRENT, 12),
-        ];
-        let mut fake = Fake { answers: answers.clone(), ..Fake::default() };
-        let (ret, i, _) = run(&mut fake, EE_SCREENS_GA_OP_NET, 0, &[EE_SCREENS_GA_N_CHAT_SCROLL], &[]);
-        assert_eq!((ret, i[0], i[1]), (1, 30, 12));
-        let mut fake = Fake { answers, ..Fake::default() };
-        run(&mut fake, EE_SCREENS_GA_OP_NET, 0, &[EE_SCREENS_GA_N_CHAT_TO_END], &[]);
-        assert_eq!(fake.log.last(), Some(&(EE_SCREENS_GAH_N_CHAT_START_LINE, 50, 30, 0)));
     }
 
     #[test]

@@ -359,6 +359,8 @@ pub struct AnimatedTextures {
     loaded: HashMap<String, (AnimatedTextureId, u32)>,
     /// Every loaded texture's cache name and first frame's load (kept for the session, as the textures are).
     files: HashMap<AnimatedTextureId, (String, TextureLoad)>,
+    /// The loaded textures decoded from the texture pack: the pack file and load of their first frame.
+    packed: HashMap<AnimatedTextureId, (String, TextureLoad)>,
 }
 
 impl AnimatedTextures {
@@ -399,6 +401,18 @@ impl AnimatedTextures {
         }
     }
 
+    /// A loaded texture's first frame decoded from the texture pack's `file` with `load` (the passes that decode a
+    /// loaded texture's file again, the terrain's and the sky's, read it: [`AnimatedTextures::packed_as`]).
+    pub fn set_packed(&mut self, texture: AnimatedTextureId, file: &str, load: TextureLoad) {
+        self.packed.insert(texture, (file.to_owned(), load));
+    }
+
+    /// The pack file and load a loaded texture's first frame was decoded from (None: the original's, or not loaded
+    /// by the renderer).
+    pub fn packed_as(&self, texture: AnimatedTextureId) -> Option<(&str, TextureLoad)> {
+        self.packed.get(&texture).map(|(file, load)| (file.as_str(), *load))
+    }
+
     /// The cache name and first frame's load a texture was loaded as (None: not loaded by the renderer).
     pub fn loaded_as(&self, texture: AnimatedTextureId) -> Option<(&str, TextureLoad)> {
         self.files.get(&texture).map(|(name, load)| (name.as_str(), *load))
@@ -407,14 +421,6 @@ impl AnimatedTextures {
     /// A texture of `frames`, showing `frame`, sampled as `stage`.
     pub fn insert(&mut self, frames: Vec<Option<TextureId>>, frame: u32, stage: TextureStage) -> AnimatedTextureId {
         self.table.insert(AnimatedTexture { frames, frame, stage })
-    }
-
-    /// `texture`'s frames made again (its file reloaded), the frame it shows and its stage kept (they are the
-    /// renderer's: the draws set them here); false for a stale id.
-    pub fn refill(&mut self, texture: AnimatedTextureId, frames: Vec<Option<TextureId>>) -> bool {
-        let Some(t) = self.table.get_mut(texture) else { return false };
-        t.frames = frames;
-        true
     }
 
     /// The number of `texture`'s frames (0 for a stale id).

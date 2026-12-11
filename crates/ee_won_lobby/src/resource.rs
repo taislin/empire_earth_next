@@ -1320,7 +1320,7 @@ fn glue(table: *mut std::ffi::c_void) -> isize {
 /// LobbyResource_Init in the game: the loader and the control ids (lobbyids.rs's rows, in the original's order)
 /// registered on the table's Rust object `table` (0: outside the game, the host's).
 pub(crate) fn game_init(table: isize) {
-    if table == 0 || !ee_won_gui::compobj::is_real_game() {
+    if table == 0 || !ee_won_core::game::is_game() {
         return;
     }
     // SAFETY: the game's live table

@@ -726,10 +726,12 @@ pub(crate) fn seltx(op: u32, p: [usize; 3], a: [i64; 4]) -> Option<i64> {
                 0
             }
             EE_SCREENS_SELTX_SET_CLASS_MEDIA => {
+                let _world = crate::screens::editor_selt_ffi::WorldWriteIfUnlocked::acquire();
                 crate::preload::set_unit_class_media(p[1], a[0]);
                 0
             }
             EE_SCREENS_SELTX_GHOST => {
+                let _world = crate::screens::editor_selt_ffi::WorldWriteIfUnlocked::acquire();
                 let rot = if a[1] != 0 {
                     let editor = crate::screens::editor_form_ffi::editor_rust() as usize;
                     let group = crate::screens::editor_calls::sefm_get(
@@ -802,7 +804,10 @@ pub(crate) fn seltx(op: u32, p: [usize; 3], a: [i64; 4]) -> Option<i64> {
                 ee_base::fs::cppfile::ee_fs_file_close(spec);
                 0
             }
-            EE_SCREENS_SELTX_CLASS_LAND_BUILDING => is_land_building(p[1]) as i64,
+            EE_SCREENS_SELTX_CLASS_LAND_BUILDING => {
+                let _world = crate::gamecpp::WorldReadGuard::acquire();
+                is_land_building(p[1]) as i64
+            }
             EE_SCREENS_SELTX_SPEC_FILE => {
                 // `SetFile(text)`: the text p2's a2 bytes
                 let t =

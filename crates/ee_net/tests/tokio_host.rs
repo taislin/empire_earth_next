@@ -193,15 +193,16 @@ fn udp_lan_query_collect_datagrams_real_time_window() {
     assert!(host.get_name(rx, &mut rx_addr));
     let rx_port = u16::from_be(rx_addr.port);
 
-    // Spawn async responder that delivers 2 datagrams during the 120 ms real-time window.
+    // The responder's two datagrams are sent (and waited for) before the window opens: sent during the 120 ms window
+    // from a tokio task, a loaded machine could schedule the task too late for them to land in it (the test failed
+    // about one run in five that way). The window still has to wait its whole length and hand over both.
     let responder = handle.spawn(async move {
         let sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.expect("bind responder");
         let target = format!("127.0.0.1:{rx_port}");
-        tokio::time::sleep(Duration::from_millis(15)).await;
         sock.send_to(b"announce-1", &target).await.expect("send 1");
-        tokio::time::sleep(Duration::from_millis(25)).await;
         sock.send_to(b"announce-2", &target).await.expect("send 2");
     });
+    handle.block_on(responder).expect("responder task");
 
     let start = Instant::now();
     let mut collected = Vec::new();
@@ -211,7 +212,6 @@ fn udp_lan_query_collect_datagrams_real_time_window() {
     });
     let elapsed = start.elapsed();
 
-    handle.block_on(responder).expect("responder task");
     assert_eq!(collected, vec![b"announce-1".to_vec(), b"announce-2".to_vec()]);
     assert!(
         elapsed >= Duration::from_millis(100) && elapsed < Duration::from_millis(1_500),

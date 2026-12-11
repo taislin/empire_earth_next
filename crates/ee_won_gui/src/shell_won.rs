@@ -11,7 +11,7 @@
 //! size, its duplicate) are the host's `Img` op, the frame's paint guidraw.rs's plan run with the image as its slot
 //! (`DrawImages`). A frame crosses between kinds and from the configs as an [`EeWonFrameIn`] (the image borrowed).
 
-use crate::handles::SyncCell as Cell;
+use ee_won_core::handles::SyncCell as Cell;
 use std::ffi::CStr;
 
 use crate::btnobj::{EeWonBtnCall as Bc, EeWonBtnField as Bf};

@@ -1002,12 +1002,6 @@ pub fn step(w: &[String]) -> Step {
             );
         }),
         "techstate" => Box::new(|out: &mut Vec<String>| d::tech_digest(out)),
-        "cb" => Box::new(|out: &mut Vec<String>| {
-            // cb ...: the civilization builder's steps (sed_civ.rs)
-            if !super::sed_civ::step(w, out) {
-                out.push(format!("  cb: unknown {}", w.get(1).map_or("", |s| s.as_str())));
-            }
-        }),
         "digest" => Box::new(|out: &mut Vec<String>| {
             // the world flushed first: the physics thread flushes it on its own clock otherwise
             crate::physics::ee_physics_flush_world(crate::gamecpp::globals::get!(gPhysics));

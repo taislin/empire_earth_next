@@ -9,9 +9,9 @@ discovery broadcasts), selects it, Join, Ready; the host presses Start; both go 
 game, and the game must run (physics ticks advancing in both, the same player count) for --play-seconds.
 
   python -I tools/harness/lan_game.py [--exe EXE] [--data TREE] [--out DIR] [--play-seconds 60] [--timeout 900] [--slot K]
-                                     [--config ui_iced.lan_lobby=true]
+                                     [--config ui_iced.lan_lobby=false]
 
-Iced: with --config ui_iced.lan_lobby=true the LAN screen and its game room are the iced screens
+Iced: the ui_iced switches are on by default (--config ui_iced.<screen>=false draws the toolkit's screen): the LAN screen and its game room are the iced screens
 (crates/ee_game/src/iced_ui/lan_lobby.rs) standing in for the lobby's windows: both ends set their name, host,
 join, ready and start through them ("iclick 30 <n>" on their probed widgets, "itype 30 <char>" into their inputs);
 the lobby's own windows still open the lobby and its LAN screen. The lobby lines (game, host, clients, ready) come
@@ -91,23 +91,23 @@ LAN_FORM = 30                # the iced LAN lobby's form (iced_ui/lan_lobby.rs F
 
 
 def iced_on(a):
-    """The run drives the iced LAN lobby (--config ui_iced.lan_lobby=true)."""
-    return any(c.replace(' ', '').lower() in ('ui_iced.lan_lobby=true', 'ui_iced.lan_lobby=1') for c in a.config)
+    """The run drives the iced LAN lobby (ui_iced.lan_lobby: on unless the run pins it off; fixture_game.iced_switches)."""
+    return 'lan_lobby' in fixture_game.iced_switches(a)
 
 
 def pause_iced_on(a):
-    """The run draws the iced pause menu (--config ui_iced.pause_menu=true)."""
-    return any(c.replace(' ', '').lower() in ('ui_iced.pause_menu=true', 'ui_iced.pause_menu=1') for c in a.config)
+    """The run draws the iced pause menu (ui_iced.pause_menu: on unless the run pins it off; fixture_game.iced_switches)."""
+    return 'pause_menu' in fixture_game.iced_switches(a)
 
 
 def dialogs_iced_on(a):
-    """The run draws the lobby's dialogs with iced WonDialogs (--config ui_iced.won_dialogs=true)."""
-    return any(c.replace(' ', '').lower() in ('ui_iced.won_dialogs=true', 'ui_iced.won_dialogs=1') for c in a.config)
+    """The run draws the lobby's dialogs with iced WonDialogs (ui_iced.won_dialogs: on unless the run pins it off; fixture_game.iced_switches)."""
+    return 'won_dialogs' in fixture_game.iced_switches(a)
 
 
 def staging_iced_on(a):
-    """The run drives the iced staging room (--config ui_iced.won_staging=true)."""
-    return any(c.replace(' ', '').lower() in ('ui_iced.won_staging=true', 'ui_iced.won_staging=1') for c in a.config)
+    """The run drives the iced staging room (ui_iced.won_staging: on unless the run pins it off; fixture_game.iced_switches)."""
+    return 'won_staging' in fixture_game.iced_switches(a)
 
 
 class End(fixture_game.Game):
@@ -425,6 +425,7 @@ def capture_file_dialog(g):
         raise RuntimeError(f'[{g.label}] Game Type -> Saved Game: the lobby says {verdict!r}')
     g.wait_lobby(lambda s: s.get('won_dialog') == 'lobby_file', 'the file dialog', 30)
     time.sleep(1)
+    fixture_game.wait_iced_synced(g, 'the file dialog drawn')
     g.capture('dialog-file', view=lobby_view)
     close_lobby_dialog(g, 'lobby_file', 'won_file_cancel')
 
@@ -600,6 +601,8 @@ def launch_holds(host, joiner, a, launch, summary):
         fixture_driver.pointer(g, SPLASH, *fixture_driver.PARK)
     time.sleep(1)
     for g in ends:
+        fixture_game.wait_iced_synced(g, 'the loading screen drawn loaded')
+    for g in ends:
         g.capture('splash-mp', view=splash_view)
         fixture_cmd(g, f'halt {SPLASH} 0 {MP_HALT_PT}', 'halted', 'the halt')
         fixture_cmd(g, f'freeze {SPLASH} 1 {MP_FROZEN_MS}', 'frozen', 'the frozen clock')
@@ -757,6 +760,10 @@ def scaled(g, at):
 
 def host_game_iced(g, name, launch_key='lan_launch', password=None):
     g.iclick('lan_host', 'Host Game')
+    # the capture waits for frames that drew the dialog (a capture taken at once can show the LAN screen without it):
+    # its name box probed (a frame laid it out), then frames drawn after that one (the dialog is the LAN screen's)
+    g.iced_index('lan_create_name', 'the Create Game dialog')
+    wait_iced_drawn(g, 'LanLobby', 'the Create Game dialog drawn')
     g.capture('create-dialog')
     g.itype('lan_create_name', name, 'the game name')
     if password:
@@ -769,21 +776,46 @@ def host_game_iced(g, name, launch_key='lan_launch', password=None):
     g.capture('staging-host')
 
 
-def iced_join_prompt(g, what, timeout=90):
-    """The first iced LAN game selected and joined until its password prompt shows: the iced Join does nothing while
-    the lobby lists the game as not yet joinable (its details still arriving on a loaded machine), so it is given
-    again until the prompt is there."""
+def iced_lan(raw):
+    """The iced LAN lobby's selection line ("iced_lan selected <0|1> joinable <0|1>", while it is the top screen) ->
+    (selected, joinable), None without it."""
+    for line in raw.splitlines():
+        p = line.split()
+        if p[:2] == ['iced_lan', 'selected'] and len(p) >= 5 and p[3] == 'joinable':
+            return int(p[2]), int(p[4])
+    return None
+
+
+def select_joinable_game(g, what, timeout=90):
+    """The first iced LAN game selected, then waited for until the lobby lists it as joinable (its details still
+    arriving on a loaded machine): Join is enabled before it is clicked, so one click starts the join. The row is
+    clicked again only when the screen says no game is selected (the selection is dropped when the game leaves the
+    list)."""
     end = time.monotonic() + timeout
     while True:
-        g.iclick('lan_game_row_0', f'the first LAN game ({what})')
-        g.iclick('lan_join', f'Join Game ({what})')
-        try:
-            g.iced_index('lan_join_password', f'the password prompt ({what})', timeout=8)
+        g.check_alive()
+        st = iced_lan(g.raw())
+        if st == (1, 1):
+            g.note(f'ICED {what}: the selected game is joinable')
             return
-        except RuntimeError:
-            if time.monotonic() > end:
-                raise
-            g.note(f'ICED {what}: no password prompt yet: Join again')
+        if time.monotonic() > end:
+            raise RuntimeError(f'[{g.label}] {what}: the iced LAN game is not selected and joinable in {timeout} s '
+                               f'(iced_lan {st})')
+        if st is not None and st[0] == 0:
+            g.iclick('lan_game_row_0', f'the first LAN game ({what})')
+            settle = time.monotonic() + 10
+            while (iced_lan(g.raw()) or (0, 0))[0] == 0 and time.monotonic() < settle:
+                g.check_alive()
+                time.sleep(0.1)
+        else:
+            time.sleep(0.2)
+
+
+def iced_join_prompt(g, what, timeout=90):
+    """The first iced LAN game selected and, once joinable, joined until its password prompt shows."""
+    select_joinable_game(g, what, timeout)
+    g.iclick('lan_join', f'Join Game ({what})')
+    g.iced_index('lan_join_password', f'the password prompt ({what})', timeout=30)
 
 
 def join_password_iced(g):
@@ -842,7 +874,7 @@ def join_game_iced(g, name, timeout, ready_key='lan_ready', password=False):
     if password:
         join_password_iced(g)
     else:
-        g.iclick('lan_game_row_0', 'the first LAN game')
+        select_joinable_game(g, 'the join')
         g.iclick('lan_join', 'Join Game')
     st = g.wait_lobby(lambda s: s['lobby'] is not None and s['lobby']['game'] == 1, 'the joined game', 90)
     if name and st['lobby']['name'] != name:

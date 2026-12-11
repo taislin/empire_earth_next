@@ -542,9 +542,6 @@ pub(crate) fn event_set_comp(r: *mut EeWonCompEventRec, c: isize) {
     }
 }
 
-/// The game's component host (`ee_won_guicpp_comp_call`, registered by ComponentLifetime.cpp at start).
-static GAME_HOST: std::sync::RwLock<EeWonGuiHostFn> = std::sync::RwLock::new(None);
-
 thread_local! {
     /// A world's component host (drivers and tests), ahead of the game's on its thread.
     static WORLD_HOST: Cell<EeWonGuiHostFn> = const { Cell::new(None) };
@@ -563,17 +560,23 @@ pub fn ee_won_comp_game_host(
     0
 }
 
-/// Registers the game's component host: the one C++ host every Rust object's call on a component goes through
-/// (its virtuals, its parent, window, events and extra data).
-pub fn ee_won_comp_host_register(host: EeWonGuiHostFn) {
-    if let Ok(mut g) = GAME_HOST.write() {
-        *g = host;
-    }
+/// Registers the game's component host, [`ee_won_comp_game_host`] (the one host every Rust object's call on a
+/// component goes through: its virtuals, its parent, window, events and extra data), and so marks the game
+/// (ee_won_core's `game`).
+pub fn register_game() {
+    ee_won_core::game::set_game();
     // the game's C++ members' offsets (R6 WON GUI round 46: no registration of their own)
-    if host.is_some() {
-        crate::gamehost::register_game_layouts();
-        // a plain ConfigObject's hooks are the base's in Rust (R6 WON round 54: ConfigObject's virtuals the drivers')
-        ee_won_net::cfgobject::set_game_base();
+    crate::gamehost::register_game_layouts();
+    // a plain ConfigObject's hooks are the base's in Rust (R6 WON round 54: ConfigObject's virtuals the drivers')
+    ee_won_net::cfgobject::set_game_base();
+}
+
+/// The game's component host once the game registered it.
+fn game_host() -> EeWonGuiHostFn {
+    if ee_won_core::game::is_game() {
+        Some(ee_won_comp_game_host)
+    } else {
+        None
     }
 }
 
@@ -590,14 +593,14 @@ pub fn is_game() -> bool {
     if FORCE_GAME.with(|f| f.get()) {
         return true;
     }
-    WORLD_HOST.with(|h| h.get()).is_none() && GAME_HOST.read().ok().and_then(|g| *g).is_some()
+    is_real_game()
 }
 
 /// The game itself: its component host registered and no world's on this thread, the crate's tests' forced game
 /// not included (the paths of R6 WON GUI round 44 that make C++-shaped objects or run the game's draws on
 /// pointers a test world fakes).
 pub fn is_real_game() -> bool {
-    WORLD_HOST.with(|h| h.get()).is_none() && GAME_HOST.read().ok().and_then(|g| *g).is_some()
+    WORLD_HOST.with(|h| h.get()).is_none() && ee_won_core::game::is_game()
 }
 
 #[cfg(test)]
@@ -617,7 +620,7 @@ pub fn host() -> EeWonGuiHostFn {
     if let Some(f) = WORLD_HOST.with(|h| h.get()) {
         return Some(f);
     }
-    GAME_HOST.read().ok().and_then(|g| *g)
+    game_host()
 }
 
 /// A test's component host on its thread, until the guard is dropped.
@@ -699,7 +702,7 @@ impl Comp {
         if OWN_EXTRA.with(|f| f.get()) {
             return true;
         }
-        let Some(game) = GAME_HOST.read().ok().and_then(|g| *g) else {
+        let Some(game) = game_host() else {
             return false;
         };
         self.host.is_some_and(|f| std::ptr::fn_addr_eq(f, game))

@@ -154,10 +154,6 @@ fn the_user_defined_controls() {
         .calls()
         .contains("ct_new_pgs_graph(2, 0)\nct_graph_font(30, 2)\nct_graph_font_color(30, 2)\num_strings_clear()"));
     let mut f = Fake::default();
-    f.answer("ct_type", &[EE_SCREENS_UMC_CB_LIST_BOX as i64]);
-    create_control(&mut f, 1, 2);
-    assert!(f.calls().contains("ct_setup_font(1, 2)\nct_new_cb_list_box(2, 0)"));
-    let mut f = Fake::default();
     f.answer("ct_type", &[0]);
     assert_eq!(create_control(&mut f, 1, 2), 0);
 }

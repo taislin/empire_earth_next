@@ -1,4 +1,4 @@
-"""Unit tests for tools/render_compare.py's region checks (the `stone-volcano-later` crater glow).
+"""Unit tests for tools/render_compare.py's region checks (the `stone-volcano-later` crater glow) and its iced pins.
 
   python -I -m pytest tools/render_compare_tests.py      (or: python -I tools/render_compare_tests.py)
 """
@@ -114,6 +114,29 @@ class GlowCheck(unittest.TestCase):
         self.assertIn('REGION CHECK FAILED', str(e.exception))
         report = json.loads((self.dir / 'out' / 'report.json').read_text())
         self.assertFalse(report['shots']['stone-volcano-later']['regions']['crater']['passed'])
+
+
+class IcedPinsTest(unittest.TestCase):
+    def switches(self, pins):
+        """The ui_iced switches a run's pins leave on, read as fixture_game.py reads them."""
+        import fixture_game
+
+        class Args:
+            config = pins
+        return fixture_game.iced_switches(Args)
+
+    def test_renderer_runs_pin_the_hud_and_editors_off(self):
+        on = self.switches(render_compare.session_configs({}, []))
+        for key in ('hud', 'scenario_editor', 'editor_subscreens', 'editor_triggers', 'campaign_editor'):
+            self.assertNotIn(key, on)
+
+    def test_iced_keeps_the_defaults(self):
+        self.assertEqual(render_compare.session_configs({}, [], iced=True), [])
+
+    def test_session_and_run_pins_come_later_and_win(self):
+        pins = render_compare.session_configs({'config': ['graphics.trilinear_filter=true']}, ['ui_iced.hud=true'])
+        self.assertEqual(pins[-2:], ['graphics.trilinear_filter=true', 'ui_iced.hud=true'])
+        self.assertIn('hud', self.switches(pins))
 
 
 if __name__ == '__main__':

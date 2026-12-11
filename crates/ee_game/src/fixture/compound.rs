@@ -191,6 +191,7 @@ pub(super) fn run(call: &mut EeFixtureCall, sink: &mut EeFixtureSink) -> Option<
                 }
             }
             Op::Click => {
+                let _world = crate::gamecpp::WorldReadGuard::acquire();
                 let control = control_of(c.h, i[0]);
                 if control == 0 || i64::from(sim_go(S::ControlTriggerEvent, control, &[TRIGGER_EVENT]) != 0) == 0 {
                     0
@@ -204,6 +205,7 @@ pub(super) fn run(call: &mut EeFixtureCall, sink: &mut EeFixtureSink) -> Option<
                 }
             }
             Op::ComboSelect => {
+                let _world = crate::gamecpp::WorldReadGuard::acquire();
                 let combo = sim_go(S::ComboOf, control_of(c.h, i[0]), &[]) as u64;
                 let box_ = if combo != 0 { sim_go(S::ComboList, combo, &[]) as u64 } else { 0 };
                 if box_ == 0 || (i[1] as u32 as i64) >= sim_go(S::ListLineCount, box_, &[]) {
@@ -214,6 +216,7 @@ pub(super) fn run(call: &mut EeFixtureCall, sink: &mut EeFixtureSink) -> Option<
                 }
             }
             Op::CheckSet => {
+                let _world = crate::gamecpp::WorldReadGuard::acquire();
                 let check = as_kind(control_of(c.h, i[0]), K::CheckBox);
                 if check != 0 {
                     sed_go(E::CheckSetChecked, check, &[i[1]]);
@@ -229,6 +232,7 @@ pub(super) fn run(call: &mut EeFixtureCall, sink: &mut EeFixtureSink) -> Option<
                 (edit != 0) as i64
             }
             Op::ListSelect => {
+                let _world = crate::gamecpp::WorldReadGuard::acquire();
                 let list = as_kind(control_of(c.h, i[0]), K::LBString);
                 if list == 0 || (i[1] as u32 as i64) >= sim_go(S::ListLineCount, list, &[]) {
                     0
@@ -238,6 +242,7 @@ pub(super) fn run(call: &mut EeFixtureCall, sink: &mut EeFixtureSink) -> Option<
                 }
             }
             Op::ClickEvent => {
+                let _world = crate::gamecpp::WorldReadGuard::acquire();
                 // the editor exercise: the main menu's Editors, the editors' Scenario Editor
                 let count = sim_go(S::FormControlCount, c.h, &[]);
                 let mut clicked = 0;
@@ -356,7 +361,7 @@ pub(super) fn run(call: &mut EeFixtureCall, sink: &mut EeFixtureSink) -> Option<
                 found
             }
             Op::WorldLock => {
-                if crate::sim_driver::sim_host::world_map_and_lock().1.is_null() {
+                if !crate::sim_driver::sim_host::world_map_and_lock().1 {
                     0
                 } else {
                     // 0 read, 1 read unlock, 2 write, 3 write unlock
@@ -375,7 +380,7 @@ pub(super) fn run(call: &mut EeFixtureCall, sink: &mut EeFixtureSink) -> Option<
                 if !crate::gamecpp::globals::have!(gPhysics) {
                     0
                 } else {
-                    for k in 0..3 {
+                    for k in 0..5 {
                         c.i[k] = go(Op::FxPhysicsValue, 0, &[k as i64]);
                     }
                     1
@@ -385,7 +390,7 @@ pub(super) fn run(call: &mut EeFixtureCall, sink: &mut EeFixtureSink) -> Option<
                 if go(Op::FxCommsPresent, 0, &[]) == 0 {
                     0
                 } else {
-                    for k in 0..4 {
+                    for k in 0..6 {
                         c.i[k] = go(Op::FxCommsValue, 0, &[k as i64]);
                     }
                     1
@@ -526,6 +531,7 @@ pub(super) fn run(call: &mut EeFixtureCall, sink: &mut EeFixtureSink) -> Option<
             #[cfg(not(test))]
             Op::ScreenEvent => {
                 // as a dialog's answer posts it (the editor exercise's "exit without saving")
+                let _world = crate::gamecpp::WorldReadGuard::acquire();
                 crate::screens::menus_ffi::ee_screens_event(
                     i[0] as u32,
                     core::ptr::with_exposed_provenance_mut::<c_void>(c.h as usize),
@@ -584,17 +590,27 @@ pub(super) fn run(call: &mut EeFixtureCall, sink: &mut EeFixtureSink) -> Option<
                 match i[0] {
                     0 => i64::from((*r).mGameTime),
                     1 => (*r).mNumTicksDone as i64,
-                    _ => i64::from((*r).mGameOver),
+                    2 => i64::from((*r).mGameOver),
+                    // the pace: the average physics tick's work in ms (what the server's CPU tuning reads) and the
+                    // PTs a second the server's ticks run the physics at (its timer)
+                    3 => i64::from((*r).mAveragePhysicsUpdateTime),
+                    _ => i64::from(gc::records::physics_rts(physics).mTicksPerSecond),
                 }
             }
             Op::FxCommsValue => {
                 use ee_net::net::ffi_comms::EeNetCommsField as N;
+                use ee_net::net::ffi_server::EeNetSvGet as S;
                 let net = gc::net::global();
                 match i[0] {
                     0 => i64::from(net.get(N::CtsProcessed)),
                     1 => i64::from(net.get(N::LastTickReceived) as i32),
                     2 => i64::from(net.get(N::IsGamePaused) != 0),
-                    _ => i64::from(net.get(N::IsMultiplayerSession) != 0),
+                    3 => i64::from(net.get(N::IsMultiplayerSession) != 0),
+                    // the local server's physics tick (the PT its latest communications tick lets the physics run
+                    // to) and its PTs a communications tick; -1 without a local server (a client)
+                    4 if net.server != 0 => i64::from(net.sv_get(S::CurrentPhysicsTick)),
+                    _ if net.server != 0 => i64::from(net.sv_get(S::PTsPerCt)),
+                    _ => -1,
                 }
             }
             Op::FxMyGame | Op::FxMyClient => {

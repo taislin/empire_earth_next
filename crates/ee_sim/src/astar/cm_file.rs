@@ -57,7 +57,6 @@ impl EeAStarCmRecord {
 /// # Safety
 /// `file` is the save's C++ `FSFile*`, open for reading.
 pub fn ee_astar_cm_load_regions(file: *mut c_void) -> i32 {
-    crate::world::game_hooks::with_world_mut(|w| w.cm_loaded_regions.clear());
     let (result, bytes) = load(&mut CppFile(file));
     crate::world::game_hooks::with_world_mut(|w| w.cm_loaded_regions = bytes);
     result

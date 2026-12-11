@@ -195,6 +195,9 @@ pub enum EeUiComboCall {
     SetListBoxAlwaysDirty = 28,
     /// The focus highlight's `SetColor(f[0..3])` (`SetListBoxSelectedBgColor`'s second half).
     SetSelectedColor = 29,
+    /// Line `a` committed as a click on it in the open list does (`combo::commit_line`): the virtual
+    /// `ChangeSelection` runs.
+    CommitLine = 30,
 }
 
 /// The Rust UIComboBox.
@@ -582,6 +585,10 @@ impl EeUiCombo {
             }
             C::SetCurrentSelection => {
                 combo::set_current_selection(h, a as u32);
+                0
+            }
+            C::CommitLine => {
+                combo::commit_line(h, a as u32);
                 0
             }
             C::SetLocation => {

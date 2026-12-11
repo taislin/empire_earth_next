@@ -571,14 +571,28 @@ pub fn ee_cp_pl_refresh_resource_centers(player: u64) {
 /// # Safety
 /// As [`ee_cp_pl_set_combat_state`].
 pub fn ee_cp_pl_population_limit(player: u64, arg: i32) -> i32 {
-    let cp = Cp::of(player);
-    if cp.fields().mIgnoreOthers {
-        return cp.q(EE_CP_PLAYER_BASE_POP_LIMIT_OF, 0, 0, &[arg as i64]) as i32;
+    let (ignore_others, pop_cap, active) = crate::units::player::with_player(player, |p| {
+        let f = &p.computer().expect("ee_sim::cp: player is not a computer player").fields;
+        (f.mIgnoreOthers, f.mPopulationCap, f.mActive)
+    })
+    .expect("ee_sim::cp: null player handle");
+    if ignore_others {
+        let Some(refs) = crate::units::player::refs_of(player) else { return 0 };
+        return crate::units::player_econ::ee_units_player_virtual(
+            &refs,
+            crate::units::player::EE_UNITS_PLAYER_POPULATION_LIMIT,
+            std::ptr::null_mut(),
+            arg as i64,
+            0,
+            true,
+        ) as i32;
     }
-    if cp.fields().mPopulationCap == 0 && !cp.fields().mActive {
+    if pop_cap == 0 && !active {
+        let cp = Cp::of(player);
         work_out_population(&cp);
+        return cp.fields().mPopulationCap as i32;
     }
-    cp.fields().mPopulationCap as i32
+    pop_cap as i32
 }
 
 /// `EECPPendingEpoch` with its CPEV scope.
@@ -618,12 +632,25 @@ fn tech_id(node: u64) -> i64 {
 /// # Safety
 /// As [`ee_cp_pl_set_combat_state`]; `node` is 0 or a live tech node.
 pub fn ee_cp_pl_can_afford(player: u64, node: u64, unit_type: i32, count: i32) -> bool {
-    let cp = Cp::of(player);
-    let epoch = node != 0 && cp.is_epoch(tech_id(node));
-    if epoch && cp.has_tree() && cp.cheat_on(ops::CHEAT_EPOCHS) {
+    let (player_id, has_tree) =
+        crate::units::player::with_player(player, |p| (p.raw_id() as u64, p.objects.mTechnologies.is_some()))
+            .expect("ee_sim::cp: null player handle");
+    let epoch = node != 0 && {
+        let id = tech_id(node);
+        id >= 0 && id < crate::tech::tech_ids::ee_tech_epoch_count() as i64
+    };
+    if epoch && has_tree && crate::ai::personality::cheat_on(player_id, ops::CHEAT_EPOCHS as i32) {
         return true;
     }
-    cp.q(EE_CP_PLAYER_BASE_CAN_AFFORD, node, 0, &[unit_type as i64, count as i64]) != 0
+    let Some(refs) = crate::units::player::refs_of(player) else { return false };
+    crate::units::player_econ::ee_units_player_virtual(
+        &refs,
+        crate::units::player::EE_UNITS_PLAYER_CAN_AFFORD,
+        ptr_mut(node),
+        unit_type as i64,
+        count as i64,
+        true,
+    ) != 0
 }
 
 /// `CanProduce`: an epoch technology always; else EEPlayer's answer, refusing a missing node or one of kind 5.
@@ -1773,8 +1800,7 @@ fn count_own(cp: &Cp, unit_type: i32) -> i32 {
 /// # Safety
 /// As [`ee_cp_pl_set_combat_state`].
 pub fn ee_cp_pl_hero_count(player: u64, by_class: bool, requests: bool) -> i32 {
-    let cp = Cp::of(player);
-    let own = cp.own_units();
+    let own: Vec<u64> = with_player_view(player, |p| p.units().map(|u| u.handle()).collect()).unwrap_or_default();
     let unit_ids: Vec<crate::ids::UnitId> =
         crate::cp::cp_world(|w| own.into_iter().filter_map(|u| crate::cp::unit_id_in(w, u)).collect());
     world_read(|t| {
@@ -1807,7 +1833,9 @@ pub fn ee_cp_pl_hero_count(player: u64, by_class: bool, requests: bool) -> i32 {
         let mut requested: i32 = 0;
         if requests {
             let made = |tech: i64| -> i64 {
-                cp.with_view(|p| p.tech_tree()?.node(tech).map(node_data_unit_class)).flatten().unwrap_or(0)
+                crate::cp::cp_player_view(t, player)
+                    .and_then(|p| p.tech_tree()?.node(tech).map(node_data_unit_class))
+                    .unwrap_or(0)
             };
             for u in &units {
                 let Some(c) = u.complex_unit() else { continue };

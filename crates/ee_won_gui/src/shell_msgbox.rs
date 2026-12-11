@@ -5,7 +5,7 @@
 //! in its own window (`MSMessageBox::Msg`: the native window, the modal run) is `ee_won_msgbox_run` over the shell
 //! host's statements (GuiShell.cpp's MSMessageBoxMsg until R6 WON GUI round 36).
 
-use crate::handles::SyncCell as Cell;
+use ee_won_core::handles::SyncCell as Cell;
 use std::ffi::CStr;
 
 use crate::btnobj::EeWonBtnCall as Bc;

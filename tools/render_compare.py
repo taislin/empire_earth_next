@@ -1,9 +1,10 @@
 """The renderer's reference scenes (docs/progress/renderer-simplification-plan.md R1): play a set, compare two runs.
 
   python -I tools/render_compare.py run --set core [--label A] [--config block.key=VALUE ...] [--data TREE]
-                                        [--only SESSION ...] [--into RUN]
+                                        [--only SESSION ...] [--into RUN] [--iced]
   python -I tools/render_compare.py compare RUN_A RUN_B [--out DIR] [--tolerance 8]
   python -I tools/render_compare.py ab --set core [--a-config KEY=VAL ...] [--b-config KEY=VAL ...] [--data TREE]
+                                       [--iced]
 
 `run` plays every session of a set (tools/harness/render_scenes.py SETS) through the fixture driver
 (fixture_game.py --exercise scenes, each through a harness slot: tools/harness/slot.py) into
@@ -15,6 +16,11 @@ off by more than --tolerance, their box and the largest channel difference). `ab
 
 Stability: two runs of one build (`ab` with no configs) must differ nowhere; a shot whose two captures in one run
 differed is flagged "unsteady" (the frame moved while everything was held: a time source not yet pinned).
+The iced switches: every run pins the in-game iced screens off (RENDERER_PINS: the HUD and the scenario editor's;
+the game's default since iced Phase 3 is every switch on), so a renderer comparison draws the old UI the references
+(build/render_compare/runs/20261208-*) show and compares the world, not the toolkit. `--iced` leaves the game's
+defaults (the re-baseline before P3-7: docs/progress/renderer-simplification-plan.md "render_compare and the iced
+switches"). A session's own or a --config pin of the same switch comes later and wins.
 Pure Python: no image library (tools/iced_compare.py's BMP reader and PNG writer).
 """
 
@@ -33,13 +39,32 @@ import iced_compare  # noqa: E402  (read_bmp, write_png)
 import render_scenes  # noqa: E402
 
 
-def run_set(set_name, label, configs, data, extra, owner, only=(), into=None):
+# the in-game iced screens pinned off in every renderer run (crates/ee_game/src/app/settings.rs `ui_iced`): the
+# HUD (iced Phase 3 turned it on: the references show the old one, and `ui-world2d`'s box select does not settle under
+# it) and the scenario editor's shell, subscreens and triggers, and the campaign editor
+RENDERER_PINS = (
+    'ui_iced.hud=false',
+    'ui_iced.scenario_editor=false',
+    'ui_iced.editor_subscreens=false',
+    'ui_iced.editor_triggers=false',
+    'ui_iced.campaign_editor=false',
+)
+
+
+def session_configs(session, configs, iced=False):
+    """A session's --config pins: the renderer pins (none with `iced`), the session's own, then the run's (the last
+    pin of a switch wins, as in the config file)."""
+    return ([] if iced else list(RENDERER_PINS)) + list(session.get('config', ())) + list(configs)
+
+
+def run_set(set_name, label, configs, data, extra, owner, only=(), into=None, iced=False):
     """Every session of the set (or those named in `only`) played into one run folder (a new one, or `into`: an
-    earlier run's, its other sessions kept) -> the folder."""
+    earlier run's, its other sessions kept) -> the folder. The iced screens are pinned off (RENDERER_PINS) unless
+    `iced`."""
     sessions = [s for s in render_scenes.SETS[set_name] if not only or s['name'] in only]
     out = into or ROOT / 'build' / 'render_compare' / 'runs' / f'{time.strftime("%Y%m%d-%H%M%S")}-{label}'
     out.mkdir(parents=True, exist_ok=True)
-    meta = dict(set=set_name, label=label, configs=configs, data=data, sessions={})
+    meta = dict(set=set_name, label=label, configs=configs, data=data, iced=iced, sessions={})
     if into and (into / 'run.json').exists():
         meta = json.loads((into / 'run.json').read_text())
     for session in sessions:
@@ -51,7 +76,7 @@ def run_set(set_name, label, configs, data, extra, owner, only=(), into=None):
                '--timeout', '1200', '--out', str(folder)]
         if data:
             cmd += ['--data', data]
-        for c in list(session.get('config', ())) + list(configs):
+        for c in session_configs(session, configs, iced):
             cmd += ['--config', c]
         cmd += extra
         print(f'run {label} {session["name"]}: {" ".join(cmd[9:])}', flush=True)
@@ -263,17 +288,19 @@ def main():
     for p in (r, b):
         p.add_argument('--data', help='the data tree (fixture_game.py --data)')
         p.add_argument('--owner', default='render-compare', help='the harness slot owner')
+        p.add_argument('--iced', action='store_true',
+                       help="the game's ui_iced defaults (every switch on), not RENDERER_PINS")
         p.add_argument('extra', nargs='*', help='after --: more fixture_game.py options')
     for p in (c, b):
         p.add_argument('--out', type=pathlib.Path, help='default build/render_compare/<time>')
         p.add_argument('--tolerance', type=int, default=8, help='a channel difference counted as equal (default 8)')
     a = ap.parse_args()
     if a.cmd == 'run':
-        run_set(a.set, a.label, a.config, a.data, a.extra, a.owner, a.only, a.into)
+        run_set(a.set, a.label, a.config, a.data, a.extra, a.owner, a.only, a.into, a.iced)
         return
     if a.cmd == 'ab':
-        run_a = run_set(a.set, 'A', a.a_config, a.data, a.extra, a.owner)
-        run_b = run_set(a.set, 'B', a.b_config, a.data, a.extra, a.owner)
+        run_a = run_set(a.set, 'A', a.a_config, a.data, a.extra, a.owner, iced=a.iced)
+        run_b = run_set(a.set, 'B', a.b_config, a.data, a.extra, a.owner, iced=a.iced)
     else:
         run_a, run_b = a.a, a.b
     out = a.out or ROOT / 'build' / 'render_compare' / time.strftime('%Y%m%d-%H%M%S')

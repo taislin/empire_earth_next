@@ -13,7 +13,7 @@
 //! through the C++ object, so the subclasses' overrides run. The bar calls its control's Rust object directly.
 
 use crate::compmem as mem;
-use crate::handles::StateCell;
+use ee_won_core::handles::StateCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ops::Deref;

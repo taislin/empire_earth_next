@@ -105,7 +105,7 @@ fn clip_fns() -> crate::clipobj::EeWonClipFns {
 }
 
 /// `c`'s Rust object of `kind` as its type (handle-table backed, safe).
-fn hobj<T: crate::handles::Handled + crate::registry::Registered>(c: isize) -> Option<std::sync::Arc<T>> {
+fn hobj<T: ee_won_core::handles::Handled + crate::registry::Registered>(c: isize) -> Option<std::sync::Arc<T>> {
     crate::registry::lookup::<T>(c)
 }
 
@@ -226,7 +226,9 @@ pub(crate) fn gui_op(comp: isize, op: Op, a: isize, b: isize, _c: isize, _d: isi
             z(crate::ctobj::ct_layout_call(ct, crate::layoutobj::EeWonLayoutMgrCall::AddLayoutPoint, a, 0, 0))
         }
         // `static_cast<Button*>(a)->GetText() == *(const GUIString*)b`
-        Op::TabTextIs => isize::from(crate::guistring::compare(&text(kc(a, KC::ButtonText, 0, 0, 0)), &text(b)) == 0),
+        Op::TabTextIs => {
+            isize::from(ee_won_core::guistring::compare(&text(kc(a, KC::ButtonText, 0, 0, 0)), &text(b)) == 0)
+        }
         // ---- the combo box's (ComboBox.cpp's host)
         // `mListArea->InsertString(*(const GUIString*)a, b)`: `InsertItem(new TextListItem(text), b)`
         Op::ComboInsertString => {

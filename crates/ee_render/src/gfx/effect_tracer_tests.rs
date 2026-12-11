@@ -179,7 +179,6 @@ fn the_draw_stretches_the_model_and_restores_it() {
             "own texture",
             "transform 3 4 0",
             "stretch 6 0.5 0.25",
-            "prepare",
             "draw 1",
             "fog 1",
             "unstretch"

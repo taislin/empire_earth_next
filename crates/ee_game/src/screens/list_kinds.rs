@@ -26,34 +26,14 @@ pub(crate) fn virt(
     slot: S,
     a: isize,
     b: isize,
-    c: isize,
+    _: isize,
     _: &mut [f32; 4],
 ) -> Option<isize> {
-    let l = list as usize;
     let won = |call: W| Some(ee_won_front_call(call, list, 0));
     // SAFETY: the live list box of the kind's class (its `this`)
     let setlb =
         |which: u32| Some(unsafe { crate::screens::editor_terrain_ffi::ee_screens_setlb_call(which, list) } as isize);
     match (kind, slot) {
-        (K::CivBuilder, S::AppendStringArray) => {
-            crate::screens::hud_bodies_ffi::ee_screens_cbb_append(l, c as usize);
-            Some(0)
-        }
-        (K::CivBuilder, S::ChangeSelectionIndex) => {
-            crate::screens::civ_whole_ffi::ee_screens_cbl_change_selection(list, a as u32, b & 1 != 0, b & 2 != 0);
-            Some(0)
-        }
-        (K::CivBuilder, S::CopyData) => Some(crate::screens::hud_bodies_ffi::ee_screens_cbb_copy_data(l) as isize),
-        (K::CivBuilder, S::DeleteLine) => {
-            crate::screens::civ_whole_ffi::ee_screens_cbl_delete_line(list, a as u32);
-            Some(0)
-        }
-        (K::CivBuilder, S::DrawText) => Some(crate::screens::civ_whole_ffi::ee_screens_cbl_draw_text(list) as isize),
-        (K::CivBuilder, S::Tabable) => Some(crate::screens::civ_list_state::ee_screens_cbl_tabable(l) as isize),
-        (K::CivBuilder, S::TabbedTo) => {
-            crate::screens::civ_whole_ffi::ee_screens_cbl_tabbed_to(list);
-            Some(0)
-        }
         (K::ShellList, S::ButtonUp) => {
             crate::screens::shells_ffi::virt_of(list, EE_SCREENS_SV_BUTTON_UP, 0, 0).map(|r| r as isize)
         }

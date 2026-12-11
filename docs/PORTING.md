@@ -279,7 +279,7 @@ The **full check** before a `main` merge runs all of them.
 | Saveload matrix | `python -I tools/sim_oracle.py saveload NAME --settings oracle,calamity,late,space,next,plains-medium-3ai --seeds 2 --at 1000,1900 --jobs 2 --clean --expect tools/saveload_expect.txt` | `saveload expect: PASS` |
 | Plain saveload (full check only) | `python -I tools/sim_oracle.py saveload NAME --seeds 2-7 --at 600,1350,2100 --jobs 2 --clean` | 17 of 18 `identical` is normal |
 | Scenarios | `python -I tools/scenario_check.py --jobs 2` | all pass (currently 28/28) |
-| Editor (when editor or civ builder code changed) | `python -I tools/sim_editor.py` and `... --civbuilder` | PASS |
+| Editor (when editor code changed) | `python -I tools/sim_editor.py` | PASS |
 | WON | `python -I tools/won_host_coverage.py` and `python -I tools/xbuild.py wontest` | PASS; every driver exits 0. WON drivers include game headers, so non-WON changes can break them. |
 | Network | `python -I tools/xbuild.py nettest` and `tcptest` | as the lane's progress file records |
 | Data (when tables, rules or the text compiler changed) | `python -I tools/eedata/eedata.py check` and `cppgate` | PASS |

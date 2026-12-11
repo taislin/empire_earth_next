@@ -115,7 +115,6 @@ fn ui_manager_ids() {
         (EE_SCREENS_UMC_COMMAND_UNITS, "kDbControlCommandUnits"),
         (EE_SCREENS_UMC_PORTRAIT, "kDbControlPortrait"),
         (EE_SCREENS_UMC_CHAT_LINE, "kDbControlChatLine"),
-        (EE_SCREENS_UMC_CB_LIST_BOX, "kDbControlCBListBox"),
         (EE_SCREENS_UMC_WON_STAT_BOX, "kDbControlWonNetStatBox"),
         (EE_SCREENS_UMC_UNIT_ICON_BAR, "kDbControlUnitIconBar"),
         (EE_SCREENS_UMC_SAVED_GROUP, "kDbControlSavedGroup"),

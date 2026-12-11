@@ -268,7 +268,7 @@ fn game_load(table: *mut c_void) -> isize {
 
 /// `RegisterGlueResourceFunc(EELobbyResource_Load)` on the table's Rust object `table` in the game (0: the host's).
 pub(crate) fn game_init(table: isize) {
-    if table != 0 && ee_won_gui::compobj::is_real_game() {
+    if table != 0 && ee_won_core::game::is_game() {
         // SAFETY: the game's live table
         unsafe { ee_won_gui::compcfg::register_rust_glue(table as *mut c_void, game_load) };
     }

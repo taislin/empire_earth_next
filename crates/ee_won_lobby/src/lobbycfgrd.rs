@@ -487,7 +487,7 @@ pub(crate) fn ee_won_lobbycfgrd_call(
         }
         match host {
             // a text's release in the game (ee_won_net rc.rs, R6 WON lobby and network round 44)
-            _ if ee_won_gui::compobj::is_game() && crate::hostops::cfgrd_ref(op, a).is_some() => 0,
+            _ if ee_won_core::game::is_game() && crate::hostops::cfgrd_ref(op, a).is_some() => 0,
             Some(f) => f(config, op, a, b, c),
             None => 0,
         }
@@ -499,7 +499,7 @@ pub(crate) fn ee_won_lobbycfgrd_call(
 /// channel (exc.rs; their C++ host cases until R6 WON round 54). None outside the game or for another op.
 fn game_op(config: *mut c_void, op: Op, a: isize, b: isize) -> Option<isize> {
     use ee_won_gui::compcfg::EeWonCcCall as C;
-    if !ee_won_gui::compobj::is_real_game() {
+    if !ee_won_core::game::is_game() {
         return None;
     }
     let cstr = |p: isize| {
@@ -509,7 +509,7 @@ fn game_op(config: *mut c_void, op: Op, a: isize, b: isize) -> Option<isize> {
     let narrow = |data: isize| {
         // SAFETY: a live text's data (`Txt(b)`), narrowed as `(std::string)` did
         let units = unsafe { ee_won_gui::guistrobj::data_units(data as *const c_void) };
-        ee_won_gui::guistring::narrow(&units, ee_won_gui::guistrobj::EE_WON_GSTR_WCHAR as u32)
+        ee_won_core::guistring::narrow(&units, ee_won_gui::guistrobj::EE_WON_GSTR_WCHAR as u32)
     };
     let throw = |m: Vec<u8>| {
         ee_won_net::exc::raise_config(&m, true);
@@ -573,7 +573,7 @@ fn game_more(config: *mut c_void, op: Op, a: isize, b: isize, c: isize, key: isi
     use ee_won_gui::compcfg::EeWonCcCall as C;
     use ee_won_gui::compmade::{ee_won_comp_made_is as made_is, EeWonMadeClass as M};
     use ee_won_gui::multiobj::EeWonMultiCall as Mc;
-    if !ee_won_gui::compobj::is_real_game() {
+    if !ee_won_core::game::is_game() {
         return None;
     }
     let cfg = ee_won_gui::compcfg::obj_of(config as isize).cast::<c_void>();
@@ -595,7 +595,7 @@ fn game_more(config: *mut c_void, op: Op, a: isize, b: isize, c: isize, key: isi
         o.map_or(0, |ctl| ctl.call(k, x, y, z))
     };
     let narrow = |t: isize| {
-        ee_won_gui::guistring::narrow(&crate::lobbytext::units(t), ee_won_gui::guistrobj::EE_WON_GSTR_WCHAR as u32)
+        ee_won_core::guistring::narrow(&crate::lobbytext::units(t), ee_won_gui::guistrobj::EE_WON_GSTR_WCHAR as u32)
     };
     // the game list's two slots (ServerListCtrlConfig's mHeader, mNumColumns)
     #[repr(C)]

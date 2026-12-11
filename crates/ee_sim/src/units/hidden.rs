@@ -288,7 +288,103 @@ impl HiddenHost for ViewHidden<'_> {
         self.unit(unit).map_or(0, |u| u.hidden_flags())
     }
     fn set_flags(&mut self, unit: u64, flags: u8) {
-        crate::units::rec::with_unit_mut(unit, |u| u.unit.mHiddenFlags = flags);
+        if let Some(u) = self.unit(unit) {
+            u.set_hidden_flags(flags);
+        }
+    }
+}
+
+/// World-backed [`HiddenHost`] reading and updating `Unit::hidden_flags` atomically under `&World`.
+struct WorldHidden<'w> {
+    world: &'w crate::World,
+    view: Option<WorldView<'w>>,
+}
+
+impl<'w> WorldHidden<'w> {
+    fn new(world: &'w crate::World) -> Self {
+        Self { world, view: WorldView::from_world(world) }
+    }
+    fn unit(&self, unit: u64) -> Option<UnitView<'w>> {
+        UnitView::from_world_handle(self.world, unit)
+    }
+    fn me(&self, unit: u64) -> Option<HiddenSelf> {
+        let u = self.unit(unit)?;
+        let class = u.class_in(self.world)?;
+        let mut me = HiddenSelf {
+            complex: u.is_complex(),
+            tile: u.tile_xy(),
+            tile_size: class.tile_size(),
+            ..HiddenSelf::default()
+        };
+        if me.complex {
+            let c = u.complex_fields();
+            me.can_be_hidden = c.mCanBeHidden;
+            me.cloaked = u.cloakable() && u.cloaked();
+            me.foundation = c.mIsFoundation;
+            me.next_part = u.next_part_id().and_then(|id| self.world.units().get(id)).map_or(0, |n| n.as_handle());
+            let local = self.view.and_then(|w| w.current_player_in(self.world));
+            me.seen_by_local = match (local, u.player_in(self.world)) {
+                (Some(l), Some(p)) => l.handle() == p.handle() || p.enemy(l.id() as usize) == 0,
+                (None, _) => true,
+                (Some(_), None) => false,
+            };
+        }
+        Some(me)
+    }
+}
+
+impl HiddenHost for WorldHidden<'_> {
+    fn in_cinematic(&self) -> bool {
+        self.view.is_some_and(|w| w.in_cinematic())
+    }
+    fn game_time(&self) -> i32 {
+        self.view.map_or(0, |w| w.game_time() as i32)
+    }
+    fn tile_units(&self, x: i64, y: i64) -> Option<Vec<u64>> {
+        let tile = self.view?.map()?.tile(x, y)?;
+        Some(tile.units_in(self.world).flatten().map(|u| u.handle()).collect())
+    }
+    fn facts(&self, unit: u64) -> HiddenFacts {
+        let Some(u) = self.unit(unit) else { return HiddenFacts::default() };
+        let mut f = HiddenFacts {
+            resource_type: u.resource_type(),
+            resource_amount: u.resource_amount(),
+            hit_points: u.hit_points(),
+            owner: u.player_in(self.world).map_or(0, |p| p.id()),
+            ..HiddenFacts::default()
+        };
+        if u.is_unit() {
+            f.complex = u.complex_unit_handle_in(self.world);
+            if let Some(c) = u.class_in(self.world) {
+                let cf = &c.unit_class().fields;
+                f.obstacle = cf.mIsObstacle;
+                f.projectile = cf.mIsProjectile;
+                f.max_velocity = cf.mMaxVelocity;
+                f.category = c.category();
+            }
+        }
+        if u.is_complex() {
+            f.can_be_hidden = u.complex_fields().mCanBeHidden;
+            f.next_part = u.next_part_id().and_then(|id| self.world.units().get(id)).map_or(0, |n| n.as_handle());
+        }
+        f
+    }
+    fn flags(&self, unit: u64) -> u8 {
+        self.unit(unit).map_or(0, |u| u.hidden_flags())
+    }
+    fn set_flags(&mut self, unit: u64, flags: u8) {
+        if let Some(u) = self.unit(unit) {
+            u.set_hidden_flags(flags);
+        }
+    }
+}
+
+/// Runs `UpdateHidden` directly over `&World` without acquiring any global hook or mutable `World` borrow.
+pub fn update_hidden_in(world: &crate::World, unit: u64) -> bool {
+    let mut host = WorldHidden::new(world);
+    match host.me(unit) {
+        Some(me) => update_hidden(&mut host, unit, &me),
+        None => false,
     }
 }
 

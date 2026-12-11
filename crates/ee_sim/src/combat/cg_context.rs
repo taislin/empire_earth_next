@@ -272,7 +272,7 @@ fn op(ctx: Option<&RefCell<QueryContext>>, code: i32, object: u64, other: u64, a
         }
         EE_COMBAT_W_DM_HAS_MODEL => {
             let model = crate::units::host_fwd::unit_model(object);
-            u64::from((crate::host::game().ee_units_gobj_main_model)(model) != 0)
+            u64::from((crate::host::game().ee_units_gobj_main_model)(model).is_some())
         }
         EE_COMBAT_W_DM_DEFAULT_POINT => {
             let model = crate::units::host_fwd::unit_model(object);

@@ -724,9 +724,9 @@ Replaced address-keyed `ModelStore` handles with generational `ModelId`s stored 
 1. **Per-frame setters -> `ModelDrawState`**: switch `ee_render/src/gfx/{ro_units.rs, shadows.rs, effect_*.rs}` (via `gfx/raster_direct.rs`) from mutating `EeGeModel` transforms, frames, opacity, and sub-model offsets (`beam::stretch`/`unstretch`, `sub_model_offset`) to building `ModelDrawState` + sparse `NodeOverride` directly.
 2. **Player colour & remaining `EeGeMat` reads**: resolve player-colour material indices and material overrides from `LoadedNode::materials` + `Textures` (`TextureId`), retiring `gfx/tags.rs::set_material_color`, `ro_models::read_mats`, and 3D `EeGeMat` usage.
 3. **Procedural meshes through `MeshTable` / `ModelStore`**: migrate selection rings, placement ghosts, farm meshes, the command-target arrow (`screens/cu_direct.rs`), and effect quad batches (`gamecpp/{gfxops_direct.rs, effect_host.rs}`) to direct `MeshTable`/`ModelStore` builders, retiring `manobj::ee_ge_modman_create*` and `geval/vertarr`.
-4. **Metadata, tag points & picking off `GEModel`**: serve `Center`, `BoundingBoxes`, `FrameCount`, `FrameTagPoints`, `InternalTransforms`, `Parent`, `Name`, and `PlacedModel` visibility (`ee_game/src/gamecpp/{camera_host.rs, unit_class_host.rs, unit_gfx.rs, render_object.rs, ro_misc.rs, picker.rs, unit_objs.rs}`, `preload_media.rs`, `ee_render/src/gfx/{effect_reads.rs, gobj_media.rs, rfil.rs, units_lists.rs}`) from `LoadedModel` / `CollisionStore`.
+4. **(Done: r45i, below.) Metadata, tag points & picking off `GEModel`**: serve `Center`, `BoundingBoxes`, `FrameCount`, `FrameTagPoints`, `InternalTransforms`, `Parent`, `Name`, and `PlacedModel` visibility (`ee_game/src/gamecpp/{camera_host.rs, unit_class_host.rs, unit_gfx.rs, render_object.rs, ro_misc.rs, picker.rs, unit_objs.rs}`, `preload_media.rs`, `ee_render/src/gfx/{effect_reads.rs, gobj_media.rs, rfil.rs, units_lists.rs}`) from `LoadedModel` / `CollisionStore`.
 5. **Split `smallobj` / `texobj`**: separate the old-UI 2D objects (`EeGeWin`, `EeGeText`, `EeGeFont`, 2D `texobj*` surfaces/sprites, kept until `iced` Phase 3) from the retired 3D material/texture objects (`EeGeMat`, 3D `EeGeTextureManager`).
-6. **Delete `modobj` / `manobj` / `vertarr`**: once steps 1–5 land, delete `ge/modobj*.rs`, `ge/manobj*.rs`, `geval/vertarr*.rs`, and the remaining 3D `ro_models.rs` GE-read bridge.
+6. **(Done for 3D: r45i, r45j below; vertarr stays for the 2D objects and the effect batches.) Delete `modobj` / `manobj` / `vertarr`**: once steps 1–5 land, delete `ge/modobj*.rs`, `ge/manobj*.rs`, `geval/vertarr*.rs`, and the remaining 3D `ro_models.rs` GE-read bridge.
 
 ### R4 Step 2 (leftover): Retiring `ge/tmobj.rs` (`EeGeTerrainMesh`) — inventory (2026-12-09, branch `r4-step2-tmobj`)
 
@@ -1250,3 +1250,549 @@ builds, clippy, the ratchet, the gates (PT 9936, lan 2930/2925), `core` and the 
 - the 4x pack present (a test pack of the 109 textures this lane moved, upscaled 4x, `texture_resolution: 4`): `core`
   A/B against an `origin/rust` build 0% on every shot but `industrial-home-near` 0.0222% (unsteady in both);
 - `two-games` PASS (static share 0.5, 0 dynamic rebuilds); the editor exercise PASS.
+
+### R4.5b Step 5 (part 3): graphic objects' media and loader materials off GE; GEMaterial split (2026-12-10, branch `r45h`)
+
+What moved:
+
+- **Graphic objects' textures are renderer ids.** `EEGraphicObject`'s `mTextures[14]`, `mTexture` and `mShadowTexture`
+  (`preload_media::EeGameGraphicObject`) are `Option<AnimatedTextureId>`. `gobj_media::ee_gfx_gobj_load` loads them
+  through the host's `load_texture` (`ro_models::load_animated`: `texture_files`' decisions, the stage the load asks for:
+  modulated, the record's MIP bias, wrapped) and `ee_gfx_gobj_unload` gives each use back (`release_loaded`; a part
+  without a texture name of its own shares `mTexture` and takes no use). Every reader takes the id: the units' and
+  objects' records (`units_lists`, through `Gobj::texture` / `shared_texture` / `shadow_texture`), the ground shadows
+  (`ro_views`), the effects' object and part textures (`texture_at`, `part_texture`), the effect model texture
+  (`effect_host`), the effect queues' keys (`Option<AnimatedTextureId>`) and the RFIL maps' keys (the raw id,
+  `terrain_state::texture_key`). `EeGfxGeTexture`, the raster table's and the effects world's `ge_texture`,
+  `ro_models::ge_texture` and `db_media::texture_animation` are gone.
+- **The facing arrow's texture** ("Unit Facing Arrow", `EEUICCommandUnits`) is loaded by the renderer
+  (`obj_direct::cu_load_texture`, no texture pack as its description asked) and held as a raw id in the control's zeroed
+  record. `EeGfxTextureLoad` gained `use_pack` (the description's `mUseTexturePack`); every other load keeps `true`.
+- **The old UI's epoch backgrounds** (the main game form's bitmaps 0x64..0x7c, `mf_bg_texture`) took the graphic
+  object's GE texture: they now load a GE texture of the same file with `LoadMedia`'s description and stage
+  (`preload_media::ui_texture`, unreferenced: the bitmap references it). Old UI only, until iced Phase 3.
+- **Loader materials.** GE's materials never get a texture in the game (`LoadTexturesForScreen` and
+  `GEModel::SetTexture` have no caller) and keep the constructor's white colour and opacity 1: exactly
+  `LoadedMaterial`'s defaults, which the glTF loader (`parse_materials`) and `build_loaded_node` give. So
+  `set_loaded_materials` (record_for's walk of the GE materials at a model's first draw) wrote back what was already
+  there: it is deleted with `ModelStore::{loaded_materials, needs_loaded_materials, set_loaded_materials}`,
+  `BaseMaterial` and `Renderer::set_loaded_materials`; `build_loaded_node` no longer reads GE's colour and opacity.
+- **GE textures no longer reach the renderer**: `EeGeTexture`'s `render_texture` link (`push_render_texture`, the
+  invalidations), `EeGeTStage::render_stage`, `AnimatedTextures::refill`, the texture manager's `name_of`/`entries` are
+  gone, with the GE-link test.
+- **The split.** `GEMaterial` (3D) moved from `ge/smallobj.rs` to `ge/material.rs`; `smallobj.rs` keeps the old UI's
+  `GEFont`, `GEText`, `GEWindow`. The GE texture manager (`texobj*.rs`) now serves only 2D (the old UI's bitmaps,
+  buttons, the editor's terrain-list previews, the epoch backgrounds).
+
+Behaviour notes:
+- Unit/object draw order within a pass follows the RFIL maps' keys, now the renderer's texture ids (allocation order)
+  where they were GE heap addresses (already run-dependent); the RFIL digest is order-independent (unchanged).
+- A graphic object's texture now shares one renderer texture with any other renderer load of the same name (the raster
+  table's, the terrain's), as GE's cache shared them before r45g; the last load's stage applies, as GE's setters did.
+- The epoch backgrounds' GE texture: when the GE cache already holds the file (the UI's own `UIManager::LoadTexture`,
+  clamped, biased -0.75), `ui_texture` keeps its stage, as the shared GE texture had it (a first version set
+  `LoadMedia`'s wrap again and showed one wrapped column at x=690 of the bottom bar: fixed, 0% against `origin/rust`).
+
+**The 4x pack in 3D (owner approval, 2026-12-10).** The owner approved the 3D drawing the texture pack's files (the
+one visible change of this round, its own commit after the no-visible-change work). `texture_files` gives, beside
+GE's facts (`frames`: the original's name and size, which `loaded_as` keeps), the files the renderer decodes
+(`decode`: `<packed>`, `<packed>@k` with every level GE's load dropped from the pack file, `pack_decode_loads`) when
+the pack is on, the request takes it and the pack has the texture; else the original's. Every 3D texture the renderer
+loads goes through `load_animated`: terrain, the raster table, graphic objects' media (the loader materials have no
+texture); the arrow (`use_pack` false, as its description) and data pictures never take the pack.
+
+Still on GE:
+- `EeGeMat` readers outside GE: `raster_direct::frame_textures` (the materials' texture index) and
+  `tags::CppModels::material_names`; plus GE's own (`store_loaded`, `build_loaded_node`, picking's polygon ranges).
+  They go with step 4: the same facts are in `LoadedNode::materials`, but a GE model's `LoadedModel` is registered
+  lazily at its first draw when it was loaded before DirectDraw (`render_model_id` None until `record_for`'s
+  `RegisterStatic`), so step 4 first needs every loaded model's `LoadedModel` (or a GE-free metadata record) made at
+  load, headless included.
+- Step 4 (model metadata off `GEModel`): not started this round (done in r45i, below).
+- 2D: the GE texture manager, `EeGeWin`/`EeGeText`/`EeGeFont`, `GEBitmap` (iced Phase 3).
+
+Census (origin/rust `34236dfc1` -> `r45h` before the merge; the ratchet is run again on the merged tip below):
+- `ee_render`: `unsafe_blocks` 495 -> 483, `unsafe_fn` 591 -> 589, `unsafe_total` 1092 -> 1076, `test_unsafe` 357 -> 355,
+  `c_types` 1250 -> 1249;
+- `ee_game`: `unsafe_blocks` 1992 -> 1991, `unsafe_fn` 401 -> 399, `unsafe_total` 2407 -> 2404, `c_types` 3997 -> 3992,
+  `ptr_casts` 2773 -> 2771, `untyped_fns` 1017 -> 1016; nothing rose.
+
+Verification (Windows; the no-visible-change work on `origin/rust` `34236dfc1`, A/B against an `origin/rust` build of
+the same test profile and data):
+- `core` vs `20261208-022505-A`: the same figures as r45g (all `<= 0.0072%` but `stone-volcano` 1.4385%, the jitter
+  mode; `industrial-home-near` 0.0237% unsteady; `middle-home-near` 0.0068%; crater PASS); `core` stone A/B 0% on
+  every shot (the 4x commits included, without the pack);
+- `extended` vs `20261208-024233-A`: all `<= 0.0100%` but `world2d-placement` 0.4640% (the iced placement text, the base
+  shows it too); `extended` A/B (incl. `ui-world2d`) 0% on every shot;
+- `procmodels` A/B 0% on every shot; `two-games` PASS (static share 0.5, 0 dynamic rebuilds);
+- oracle seed 2 PASS (106 digests, 4 without a golden); `effects` seed 2 PASS (3 digests);
+- the 4x pack (`open-textures-4x-cb74e27`, `graphics.texture_resolution: 4`): before the pack commits the pack changed
+  only the old UI's 2D frame (HUD, minimap: GE textures); after, `core` shows the pack's files on the terrain, units,
+  buildings and trees (`stone-home-mid` 21%, `middle-home-near` 28% of pixels, ...), the HUD and minimap frame
+  unchanged, the sky shots 0% (the pack has no sky texture), the crater check PASS.
+
+### R4.5b Step 4: model metadata off GEModel; step 6 (part): GEModel slimmed, GEMaterial deleted (2026-12-10, branch `r45i`)
+
+What moved:
+
+- **The loaded record** (`openformats/model_info.rs`, `ModelInfo`): what `GEModel` kept beside its meshes, as plain
+  immutable data: the name, the centre, the counts, each frame's internal transform, bounding radius, box and tag
+  points (a shared frame reading its source frame's array, as the GE arrays aliased), the tag point names, the
+  materials' names, texture file names, texture indices and ranges, the sub-models (by slot) and the parent (a
+  `Weak` link). `ModelInfo::from_cem` makes it from the decoded model in `store_loaded` for every root, **headless
+  `ee-sim` included** (no renderer, no device); each GE node holds its node (`Arc`). The values are those
+  `AllocateInternalData` + `StoreLoaded` left in the GE arrays, bit for bit: pinned by
+  `the_loaded_record_equals_the_ge_arrays` on the commit that added it (tag points, a shared frame, two levels of
+  detail, short boxes, a refused and a missing sub-model), then by `model_info_tests` and `find_tests`' retail
+  differential after the arrays went.
+- **Every metadata reader reads the record** (no `ee_ge_mod_get` / `ee_ge_mod_ptr` caller is left; both are deleted):
+  the units' and effects' hosts (`unit_gfx`: boxes, internal transforms, frame counts, tag points; `gfxops_direct`:
+  a graphic object's frame count and the weapon tag chain; `unit_class_host`: the launch tag chain, whose parent walk
+  is now `ModelInfo::chain_at`), the camera's unit point, the orbitals' speeds and the wheels (`preload_media`), the
+  tag point scan (`tags::CppModels`: names, points, transforms, frame counts, boxes, **material names**), the part
+  scan (`gobj_media`), the RFIL model names, the units' centres (`units_lists`), the effects' reads
+  (`effect_reads`), the rasterizer's pixel sizes (`rastobj`), the placed models' visibility (`ee_ge_pm_visible`),
+  and the raster table's `frame_textures` (**the materials' texture indices**), `own_texture`, `bounding_radius`,
+  `stretch` and `sub_model_offset`. The two `EeGeMat` readers outside GE are gone; `LoadedNode`s built from GE
+  meshes (`build_loaded_node`, `mesh_key`) take the centre, names, materials and volumes from the record too.
+- **What stays a GE handle:** the C++-shaped records still hold `GEModel*` (the graphic objects' `mModels`, the tag
+  points' `mModel`, the turrets, orbitals and wheels, the units' `GEPhysicalModel`), so a reader turns the handle into
+  the record once (`modobj::info_of`, `gamecpp::model_info`); the parent and sub-model *handles* the simulation's
+  tag-point walk (`EE_UNITS_LF_PARENT`) and the tag scan's lists hold stay the GE model's links
+  (`parent_handle`, `sub_model_handles`).
+
+Step 6 (part), deleted:
+
+- `GEModel`'s metadata arrays and state: the internal transforms, boxes, radii, frame and current tag points, the
+  name and texture file name strings, the centre, the materials, the graphics/pre/post transforms, scale, opacity,
+  fraction, current/next frame, clip flags. The model keeps its meshes (vertex arrays, a shared frame's its source's;
+  the polygon arrays: the effects' UV scrolls and the tracer beam still write them, and the Effects target rebuilds
+  its dynamic entry from them), the sub-models, the parent, the record, the collision and renderer handles and the
+  draw state. `modobj.rs` 2070 -> 1092 lines, `modobj_tests.rs` 1625 -> 686.
+- The members no game code called: `create_with_counts`, `ComputeBoundingVolumes` / `ComputeBoundingBoxes`,
+  `ComputeModelNormals`, `RemoveScale`, `SortTagPoints`, `LoadTexturesForScreen`, `SetTexture`, `PrepareTransforms`,
+  the frame and opacity setters, the header's get/getf/ptr/set accessors, `GEPhysicalModel::operator=`, the host's
+  string, material, texture and screen operations; the C++ class's golden replay (`golden_gmod.txt`,
+  `modobj_cemgen.rs`) and the GE-vs-built procedural parity test went with them (`built_models` keeps its own tests).
+- `GEMaterial` whole (`ge/material.rs`, `ee_ge_game_mat_new`, `cppobj::made::material_make`, `EeRefKind::GeMaterial`
+  / `GeMaterialRust`, `texture::material_size_of`, its test).
+- `vertarr_capture.rs`, the store gate's shadow of every array keyed by the array's address (no switch was left: the
+  C++ store gate does not build since the cargo-only build).
+- The rasterizer's unused `ModelGraphicsRadius` op; ee_game's `HostCmd::{ModGet, ModPtr, OrbitalSpeed}`.
+
+Behaviour notes (no pixel or sim change expected; see the checks):
+- The manager's `SizeOf` estimate (summed into its footprint, which nothing shows) counts what the model still holds
+  and the record's names; `Verify` (the manager's, uncalled in the game) reads the record's material ranges.
+- A reader asked for a frame or tag point past the model's (which read past the GE arrays) gets the arrays' default.
+
+Still on GE:
+- The records' `GEModel*` handles and the model manager (`manobj.rs`: the cache by name, the references); the mesh
+  arrays (`vertarr`): the loaded models' vertex and polygon arrays (UV scrolls, the tracer beam's stretch, the
+  Effects target's dynamic rebuild), the 2D objects' (`bmpobj`), the effect batches' colour array. Deleting
+  `modobj`/`manobj`/`vertarr` needs: the scroll and stretch as draw-state overrides (no mesh writes), then typed
+  handles in place of the GE addresses in the graphic objects, tag points, parts and placed models (the simulation's
+  tag walk included), then the loaded models' cache in Rust.
+- A loaded model's `LoadedModel` is still registered at its first draw when it was loaded before DirectDraw
+  (`RegisterStatic`): nothing reads it for metadata any more (the record does), so registering it at load in headless
+  `ee-sim` would only spend memory on meshes nothing draws.
+- 2D: the GE texture manager, `EeGeWin`/`EeGeText`/`EeGeFont`, `GEBitmap` (iced Phase 3).
+
+Census (origin/rust `b683bbcfd` -> `r45i`; ratchet PASS, nothing rose):
+- `ee_render`: `unsafe_blocks` 483 -> 465, `unsafe_fn` 588 -> 552, `extern_c_fn` 12 -> 11, `repr_c` 36 -> 35,
+  `unsafe_total` 1075 -> 1021, `test_unsafe` 358 -> 322; crust `untyped_fns` 206 -> 202, `int_dispatch` 103 -> 101,
+  `raw_ptr_fns` 735 -> 710, `c_named_fns` 416 -> 390, `ptr_casts` 330 -> 319, `c_types` 1249 -> 1218;
+- `ee_game`: unsafe forms unchanged (1989 / 399 / 2402); `ptr_casts` 2764 -> 2758, `c_types` 3987 -> 3985;
+  `[world]` unchanged.
+
+Verification (Windows, on `origin/rust` `b683bbcfd`; A = an `origin/rust` test-profile build, same data):
+- both builds link (`tools/build_game.py`, release and `--test-profile`); `cargo clippy --workspace --all-targets
+  -D warnings` clean; rustfmt clean; `rust_build.py gate` PASS;
+- `RETAIL_GLTF_DIFF: PASS (3 models)` (the GE-side reference now reads the record);
+- oracle seed 2 PASS (106 digests, 4 without a golden); `effects` seed 2 PASS (3 digests);
+- `gates.sh` GATES PASS: ai-game PT 9858, units [5, 28, 28], `alive_computers [2, 3]`, `classic_lua` x2; lan-game PT
+  3118/3107;
+- `core` vs `20261208-022505-A`: r45h's figures exactly (all `<= 0.0072%` but `stone-volcano` 1.4385%, the jitter
+  mode; `industrial-home-near` 0.0237% unsteady; crater 0% PASS); `core` A/B 0% on every shot but
+  `industrial-home-near`/`-far` 0.0002%/0.0001% (unsteady in both runs);
+- `extended` vs `20261208-024233-A`: all `<= 0.0100%` (`world2d-placement` 0.0071% this run); its first session
+  failed once under load (`halt at PT 1000: the simulation is at PT 1020`, clippy and the captures running) and
+  passed played again;
+- `procmodels` A/B 0% on every shot; `two-games` PASS (static share 0.5 in both games);
+- an EE-SIM headless game (seed 2, 1,200 game seconds, release `EE-SIM.exe`): exit 0, both computers growing (49
+  units each at the end).
+
+### R4.5b Step 6: the model cache in Rust by typed handle; GEModel and GEModelManager deleted (2026-12-10, branch `r45j`)
+
+In r45i's order:
+
+1. **The scrolls and the stretch in the draw state.** `model_scroll_u/v` + restores, `model_shift_v` (the nuclear
+   cloud's, kept) and the tracer beam's `model_stretch` / `unstretch` no longer write the loaded model's vertex array:
+   they set a frame-0 *vertex edit* in the root's `ModelDrawState` (`vertex_edits`: `push_vertex_edit` /
+   `pop_vertex_edit` / `set_vertex_uvs`, per node path, the root's `[]` included). The mesh key and the mesh build
+   apply the edit to frame 0 and to the frames sharing frame 0's array, hashing exactly as the written array did
+   (test: an array written and an edited copy give the same key and mesh). The built models keep their kept scroll per
+   model; the raster table's `KEPT_U`/`KEPT_V`/`KEPT_BEAM` statics are gone.
+2. **Typed handles.** `ee_sim::geom::model_handle::ModelHandle` (an index and a `NonZeroU32` generation;
+   `Option<ModelHandle>` is 8 bytes) replaces every `GEModel*`: the graphic objects' `mModels`/`mModel`/`mShadowModel`,
+   `EETurretPart`/`EEOrbital`/`EEWheel::mModel` and the units' orbital and wheel copies, the tag points
+   (`EeGfxTagPoint { model, index }`), the units' `physical_model.model`, the picker's entries, the render units' part
+   models; `EeGfxModel::{None, Loaded(ModelHandle), Built(BuiltModelId)}` replaces `Ge(*mut c_void)`. The sim's host
+   ops that pass a model as an integer carry `ModelHandle::to_raw` (0: none). The tag lists key by the root's handle
+   and walk the record (`TagModels::chain`, `root`); **the simulation's tag walk** (`EE_UNITS_LF_POINT_MODEL` +
+   `EE_UNITS_LF_PARENT`) is one host call (`LfHost::tag_chain` -> `ee_units_tag_chain` -> `ModelInfo::chain_at`).
+   The placed models' visibility and pixel size are `model_cache::PlacedModel::visible` and
+   `rastobj::placed_pixel_size` over the record (the rasterizer's model ops went).
+3. **The cache in Rust** (`ee_render/src/model_cache.rs`): a generational table of nodes (record `Arc<ModelInfo>`,
+   meshes `Arc<NodeMesh>` stored once at the load, parent and sub-model handles, the reference count, the collision
+   id, a root's renderer entries and draw state, the cached mesh key) and the roots by name. `load` (the data path
+   passed by the graphic object's load), `reference`, `dereference` (the original's counting: the cache's reference on
+   a root, a parent's on a sub-model; the last outside reference uncaches the root), `remove`, `remove_all`,
+   `dump_text`, the walks and `draw_view` (a draw's state, entries, node keys and its `LoadedModel`). The table lock is
+   a leaf; loads are serialized by their own lock; collision removals and renderer unregistrations are done after the
+   table lock is released. The cache is the one `static` replacing `gModelManager` (the global pointer and its heap
+   object are gone; the tests' threads each have their own cache). `LoadedModel` is still registered lazily at a
+   model's first static draw when no device was up at its load (headless `ee-sim` never holds one).
+4. **Deleted:** `ge/modobj.rs` + tests, `ge/manobj.rs` + tests and `golden_modman.txt` (the model manager's C++
+   replay; the cache's tests cover the counting, the dump and the walks; the texture manager keeps the shared ops in
+   `texobj.rs` and the trace helpers in its tests), `ge/model_ffi.rs`, `cppobj::made::{model_make_empty,
+   polygon_array_make/free}`, `EeRefKind::{GeModel, GeModelRust}`, the rasterizer's model and placed-model ops, the
+   effects' `model_release` hook, `HostCmd::{ModParent, ModInfo}`, `gModelManager`, vertarr's polygon arrays and the
+   arrays' write revisions.
+
+Pinning: the cache's meshes and mesh keys were compared node for node with `EeGeModel`'s arrays (fixtures with shared
+frames, two levels of detail, sub-models, and the retail differential's three models) on the commit that added the
+cache (`2b2e417cf`); the comparison went with `modobj.rs`. The collision differential (`find_tests`) now reads the
+cache's meshes.
+
+Behaviour notes (no pixel or sim change expected; see the checks):
+- Loads read `gDataPath` at the load (the manager kept its own reference to the path `ManagersSetPath` gave it, always
+  `gDataPath`).
+- The manager's footprint (`SizeOf` sums, shown nowhere) and `VerifyModels` (uncalled) went.
+- A model's identity in the RFIL digests is its handle (was its address); the tag lists' release walks roots in handle
+  order (was address order).
+- A sub-model beyond the slots its counts made is no longer stored (the original stored it and held it nowhere).
+
+Still on GE (2D, iced Phase 3): the texture manager (`texobj`, `texobj_tex`), `EeGeWin`/`EeGeText`/`EeGeFont`,
+`GEBitmap` (`bmpobj`) and the 2D bitmaps' and effect batches' vertex arrays (`vertarr`'s vertex arrays), the editor's
+terrain previews and the epoch backgrounds.
+
+Census (origin/rust `ad4e68f74` -> `r45j`; ratchet PASS, nothing rose):
+
+| Crate | `unsafe_blocks` | `unsafe_fn` | `repr_c` | `unsafe_total` | `test_unsafe` | `untyped_fns` | `raw_ptr_fns` | `c_named_fns` | `ptr_casts` | `c_types` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `ee_render` | 465 -> 432 | 552 -> 500 | 35 -> 34 | 1021 -> 936 | 322 -> 295 | 202 -> 189 | 710 -> 681 | 390 -> 368 | 319 -> 294 | 1218 -> 1169 |
+| `ee_game` | 1989 -> 1988 | 399 | 202 -> 201 | 2402 -> 2401 | 166 -> 164 | 1016 | 1410 -> 1409 | 1199 -> 1198 | 2758 -> 2747 | 3985 -> 3961 |
+| `ee_sim` | 56 -> 55 | 25 -> 24 | 3 | 93 -> 91 | 9 | 1667 | 413 | 786 | 169 -> 168 | 1283 -> 1278 |
+
+`[world]` unchanged (ee_render 12). Lines: `crates/` +2,758 / -11,794 (`golden_modman.txt` included).
+
+Verification (Windows; A = an `origin/rust` `ad4e68f74` test-profile build, same data: the main checkout's open tree):
+- both builds link (`tools/build_game.py`, release and `--test-profile`); `cargo clippy --workspace --all-targets
+  -D warnings` clean; `rust_build.py gate` PASS; `RETAIL_GLTF_DIFF: PASS (3 models)` (now over the cache's meshes);
+- oracle seed 2 PASS (106 digests, 4 without a golden); `effects` seed 2 PASS (3 digests);
+- `gates.sh` GATES PASS: tour; ai-game PT 9936, units [5, 28, 28], `alive_computers [2, 3]`, `classic_lua` x2; lan-game
+  PT 2913/2914;
+- `core` vs `20261208-022505-A`: r45i's figures exactly (all `<= 0.0072%` but `stone-volcano` 1.4385%, the jitter
+  mode, and `industrial-home-near` 0.0237%; crater 0% PASS); `core` A/B 0% on every shot but `stone-volcano` 1.4337%
+  (the base's own run-to-run mode, r4-step2);
+- `extended` vs `20261208-024233-A`: all `<= 0.0100%` (`world2d-labels` 0.0100%, `world2d-placement` 0.0071%);
+- `procmodels` A/B 0% on every shot; `two-games` PASS (static share 0.5 in both games);
+- an EE-SIM headless game (seed 2, 1,200 game seconds, release `EE-SIM.exe`): exit 0, both computers at 49 units.
+
+### R4 step 5 (part 1): what the 3D world and its glue no longer need (2026-12-10, branch `r4del`)
+
+Audited `dx7/`, `gx/`, `ge/`, `geval/`, the `Raster` trait, the render glue in `ee_game/src/gamecpp` and `rts/` against
+their readers under the wgpu renderer. Almost nothing was dead by name (a one-reference scan found only test helpers):
+what could go was what still had a writer but no reader.
+
+Deleted (one commit each):
+- `dx7/digest2d.rs` and `EE_DRAW2D_DIGEST` (the HUD 2D lane's check; nothing runs it).
+- The classic sky: the sky, star and cloud *models* `ro_terrain` still built and refilled every frame for a
+  `Raster::draw_sky` that drew nothing (the sky pass builds its meshes from the frame's facts, `sky_meshes`);
+  `Raster::draw_sky`, `Raster::rear_clipping` (it bracketed the sky draw alone) and `ee_gamecpp_ro_rear_clipping`;
+  the terrain scene's highlight, grid, grid-run and line hooks (no-ops since `TerrainPass` draws them) and the scene
+  facts only they read. The sky and area-effect textures are loaded and released as before. The sky meshes' test now
+  pins them against the frame's facts (`sky_frame`, `cloud_layer`) instead of the classic models.
+- The scene's lights off DX7 and GX: `renderer::lights::SceneLights` (eight slots: add to the first free, update one
+  in use, clear; the light as the device stored it) replaces DX7's `gLightsInUse` + `AddLight`/`UpdateLight`/
+  `RemoveLight`/`RemoveAllLights` (and their 13 golden cases in `golden_raster.txt`), the `Gx` trait's
+  `device_set_light`/`device_light_enable`, the GX device's light table and switches, and `device_light{,_specular}`.
+  `ge_model_state` and `ee_dx7r_light_terrain` read the renderer's slots. Also deleted: the GX device's material
+  (`SetShadingColorSource`'s white material: written, never read), `GxLight`, `GxMaterial`, `GxColorValue`,
+  `GxVector`. The scene light's record is a `Mutex` (was an `UnsafeCell` with an `unsafe impl Sync`).
+- `RTSGraphics::Render`'s test-only save-under pointer branch (production draws the sprite, `renderer::pointer`) with
+  its `GraphicsCpp` shims (`mouse_begin_frame`, `mouse_save_under`, `mouse_draw`, `mouse_restore_under`,
+  `mouse_end_frame`, `u38`) and `ge_direct`'s three origin-less wrappers.
+- `Raster::model_prepare` (GE's `PrepareTransforms`, a no-op since R4.5b step 1) and its 43 calls.
+- `ee_dx7r_clear` (no caller since the classic 3D clears went).
+
+Left, and who deletes it:
+- **Still live for the 3D world (the next R4 steps, each a port, not a deletion):**
+  - *The 3D draw state.* `ge_model_state` reads GE's per-screen render state (blend, depth, depth range, alpha test,
+    fog, the lighting flag, colour source, culling, specular, colour key) and GE's ambient; the `Raster` setters, the
+    lighting set-ups (`gfx/lighting.rs`) and the render objects write it through `gamecpp/rast.rs` and the DX7 `Set*`
+    filters into the GX device's render states. The old UI's 2D draws use the same records, so moving the 3D state into
+    a renderer-owned draw state (written by the setters, read by the recorders) is its own step; after it, DX7's state
+    filtering and GE's screen records serve 2D only.
+  - *The `Raster` trait* is the effects' and units' draw API (two impls: the production table and the tests'
+    `LogRaster`, which pins every effect's call sequence). It goes when the effects emit typed draw lists.
+  - *The render glue* (`gamecpp/render_object.rs`, `ro_views.rs`, `ro_models.rs`, `ro_lists.rs`, `ro_units.rs`,
+    `ro_raster.rs`, `rast.rs`, `effect_host.rs`, `gfxops_direct.rs`, `render_to.rs`): every function has a caller;
+    they are the render objects' scene bodies that fill the frame description, the recorders, the GE state access
+    and the screenshot / post-game map capture over GX surfaces. They shrink as the two items above land.
+  - *GX as the device owner.* The `Renderer` gets its colour and depth targets from GX (`gx::ffi::draw_into_frame`,
+    `with_renderer`); the swap chain, present, adapter selection and the `EE_WGPU_*` switches are GX's. The renderer
+    can own them once nothing draws through GX surfaces (after iced Phase 3).
+  - `ge/physical.rs` (the volumes' visibility tests), `ge/model_geom.rs` (the built models' bounds and normals),
+    `geval/` (the viewport, the value codecs, `vertarr`'s 2D and effect-batch arrays), `ge/light.rs` (the light's
+    record), the DX7 water clock (`ee_dx7r_transform_to_camera`).
+- **Old UI 2D, deleted by iced Phase 3 with `ee_ui`:** `dx7/` (screens, surfaces, `draw2d`, text, filters, the
+  rasterizer's activation, scene and 2D/3D transforms, `scrobj_replay`, `surfstore`), `gx/` (surfaces, blits, the 2D
+  pipeline and its keys, present, `EE_GX_STATS`, `EE_GX_CHECK_PRESENT`, `EE_GX_RENDER_SCALE`, `EE_GX_LOG`,
+  `EE_GX_STDERR`, `EE_GX_NOVSYNC`), `ge/`'s texture manager, textures, bitmaps, fonts, windows, primitives, `list2d`,
+  `game_hosts`, `cppobj`, the GE rasterizer object, `render_lobby`, the `GraphicsCpp` `cpp_shims!` (RTSGraphics' loop,
+  the lobby's), `screens/cu_direct.rs`, the editor's terrain previews, the epoch backgrounds, and the pointer thread
+  (`rts/mouse_pointer.rs`, `gfx/mouse_frame.rs`: it draws on the primary while the old UI waits; the sprite needs a
+  frame, winit's hardware cursor is MODERNIZATION_PLAN E2).
+- **Found:** `EE_GX_NULL3D` (`--no-render`) only skips GX's draws, which are now the old UI's 2D: the wgpu passes
+  ignore it, so `--no-render` games draw the whole 3D world. A successor (the renderer skipping its passes between
+  key scenes) is a test-speed change for the gates' AI games; not made here.
+
+Census (origin/rust `05b3b3a04` -> `r4del`; ratchet PASS, nothing rose; `[world]` unchanged):
+
+| Crate | `unsafe_blocks` | `unsafe_fn` | `unsafe_impl` | `repr_c` | `unsafe_total` | `raw_ptr_fns` | `c_named_fns` | `ptr_casts` | `c_types` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `ee_render` | 432 -> 428 | 500 -> 493 | | 34 -> 30 | 936 -> 925 | 681 -> 670 | 368 -> 366 | 294 -> 293 | 1169 -> 1158 |
+| `ee_game` | 1988 -> 1987 | 399 | 9 -> 8 | 201 | 2401 -> 2399 | 1409 -> 1405 | 1198 -> 1197 | 2747 -> 2746 | 3961 -> 3957 |
+
+Lines: `crates/` +285 / -1,235.
+
+Verification (Windows; A = an `origin/rust` `05b3b3a04` test-profile build, same data: the main checkout's open tree):
+- both builds link (`tools/build_game.py`, release and `--test-profile`); `cargo clippy --workspace --all-targets
+  -D warnings` clean; `rust_build.py gate` PASS; `RETAIL_GLTF_DIFF: PASS (3 models)`;
+- oracle seed 2 PASS (106 digests, 4 without a golden); `effects` seed 2 PASS (3 digests);
+- `gates.sh` GATES PASS: tour; ai-game PT 10082, units [5, 28, 28], `alive_computers [2, 3]`, `classic_lua` x2;
+  lan-game PT 2962/2965;
+- `core` vs `20261208-022505-A`: r45j's figures exactly (all `<= 0.0072%` but `stone-volcano` 1.4385%, the jitter mode,
+  and `industrial-home-near` 0.0237% unsteady; crater 0% PASS); `core` A/B 0% on every shot but `industrial-home-near`
+  0.0002% (unsteady in both runs);
+- `extended` vs `20261208-024233-A`: all `<= 0.0100%` (`world2d-labels` 0.0100%, `world2d-placement` 0.0071%);
+- `procmodels` A/B 0% on every shot; `two-games` PASS (static share 0.5 in both games, 0 rebuilds);
+- an EE-SIM headless game (seed 2, 1,200 game seconds, release `EE-SIM.exe`): exit 0, both computers at 49 units.
+
+### R4 step 5 (part 2): the 3D scene's draw state in the renderer; `--no-render` in the renderer (2026-12-10, branch `r4ds`)
+
+Done (one commit each):
+1. **The 3D scene's draw state is the renderer's** (`renderer::scene_state::SceneState`, a field of `Renderer`): the
+   lighting flag, the ambient colour and intensity (and their product), the fog (state, kind, colour, range and
+   scale), the blend pair, depth mode and compare, the alpha test (on, compare, reference), the shading colour source,
+   culling, specular, colour keying, the 3D viewport's view rectangle and depth range, and the water's ripple and
+   clock. Each field holds the last value set, as GE's record did.
+   - Writers: the lighting set-ups (`render_object::apply_lighting`), the effects' and units' raster table (its
+     setters, `raster_direct::scene`), the water scene, the picker's `GetFogFactor`, the depth range, the camera's
+     viewport, the command units' arrow (`cu_direct`), the start-up states and the render objects' alpha reset.
+   - Readers: `Renderer::model_state` (the models', effects' and shadows' recorders; was `ge_model_state` over GE's
+     record), `Renderer::gather_terrain_lights` (was `ee_dx7r_light_terrain`), `SceneState::transform_to_camera`
+     (was `ee_dx7r_transform_to_camera` with DX7's `WATER_TIME` static), the raster table's getters, the 3D goal
+     text's clip.
+   - Both: the UI's polygons scene (its 2D polygons, and the command units' arrow, a 3D model drawn among them) and
+     the start-up states write the rasterizer and the scene state. The 3D scenes keep setting the viewport on the
+     rasterizer too: the old UI reads it (the minimap, the pointer's view test).
+   - The effects' screen lines (`Raster::screen_line`: the marching order lines) are still drawn by DX7's 2D lines
+     inside the effects' scene: they set the scene's states on the rasterizer first (`Rast::set_scene_states`).
+   - Deleted: `ge_model_state`, `ee_dx7r_light_terrain`, `ee_dx7r_transform_to_camera`, DX7's water clock static,
+     GE's water ripple, DX7's unread debug colour, the forwarders the raster table used (`ee_dx7r_set`,
+     `ee_dx7r_set_float`, `ee_dx7r_set_color`, `ee_dx7r_set_culling`, `ee_dx7r_set_fog_range`, `EeDx7RastSet`,
+     `EeDx7RastColor`), `raster_direct::Rast`, the gamecpp `Rast` getters and setters only the 3D world used, and
+     the raster table's rasterizer/screen entries (one `can_modulate_alpha` entry: a card capability, not a state).
+   - **Proof:** a throw-away diagnostic build kept a third record written by every writer, as the shared one was,
+     and compared it at each 3D read with the scene state and at each DX7 2D draw with GE's record, over `core`,
+     `extended` and the orders exercise. No 3D read differed. The 2D bitmaps differed only in fog attributes and
+     ambient, which GX's 2D pipeline never reads (its uniform takes the alpha test, colour key and stage states; its
+     pipeline key the blend, cull, depth and shade mode). The marching lines differed in blend, depth and alpha test:
+     hence `set_scene_states`. PORT_LEARNINGS "R4 step 5, part 2".
+2. **`EE_GX_NULL3D` (`--no-render`) in the renderer.** GX still decides the key scenes at `BeginScene` and tells the
+   renderer (`Renderer::set_world_drawn`); between key scenes the renderer skips its world passes
+   (`Pass::draws_world`: sky, terrain, water, shadows, models, effects) and drops their recorded draws. The in-world
+   2D and the pointer still draw; a key scene draws everything, as before.
+3. **`ge/golden_model_geom`'s three functions deleted** (`scale_removal`, `tag_point_order`, `frame_is_sound`; their
+   class `GEModel` went in r45j) with their golden cases: the golden lines keep the C++'s first three digests (the
+   volumes, the normals, the graphics transform; the four printed lines' columns are the C++'s, the header digest
+   recomputed over the 500 truncated lines).
+
+Left, and who deletes it:
+- **The `Raster` trait and typed draw lists (not started here).** The effects (~30 `gfx/effect_*.rs` kinds), the
+  units' scene (`gfx/ro_units.rs`), the ground shadows and the terrain's scene still draw through the trait's 88
+  methods; `LogRaster` pins each effect's call sequence. The next step (a lane of its own): an effect draw list type
+  (model draws with their `ModelDrawState`, quad batches, sprites, screen lines, labels, the state changes as
+  values) that the effects push into and the renderer's recorders consume; first a test helper turning such a list
+  into today's `LogRaster` lines, so the pins carry over unchanged; then the effects kind by kind; then the trait.
+- **The render glue** shrinks with that: `rast.rs` keeps the 2D rasterizer calls and the scene accessor,
+  `ro_models.rs` the recorders, `ro_raster.rs` the table.
+- **DX7's state filters, GE's screen records and the GX device's render states** serve the old UI's 2D only: iced
+  Phase 3 deletes them with `ee_ui`; `set_scene_states` goes when the marching lines move to `Pass::World2d` (a port
+  with its own captures).
+- `ge/rastobj.rs` keeps the base's ambient and culling (DX7's filters read them), `geval::vertarr::float_to_long`
+  (the ambient's byte rounding) and `ge/light.rs` (the light record).
+
+Census (origin/rust `2eac7ab39` -> `r4ds`; ratchet PASS, nothing rose; `[world]` unchanged):
+
+| Crate | `unsafe_blocks` | `unsafe_fn` | `unsafe_total` | `raw_ptr_fns` | `c_named_fns` | `int_dispatch` | `untyped_fns` | `c_types` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `ee_render` | 428 -> 415 | 493 -> 476 | 925 -> 895 | 670 -> 653 | 366 -> 350 | 101 -> 100 | 189 -> 188 | 1158 -> 1156 |
+| `ee_game` | 1987 -> 1983 | 399 | 2399 -> 2395 | 1405 -> 1404 | 1197 | | | 3957 -> 3954 |
+
+Verification (Windows; A = an `origin/rust` `2eac7ab39` test-profile build, same data: the main checkout's open tree):
+- both builds link (`tools/build_game.py`, release and `--test-profile`); `rust_build.py gate` PASS (workspace tests,
+  `clippy --workspace --all-targets -D warnings`, rustfmt); `RETAIL_GLTF_DIFF: PASS (3 models)`;
+- oracle seed 2 PASS (106 digests, 4 without a golden); `effects` seed 2 PASS (3 digests);
+- `gates.sh` GATES PASS: tour; ai-game PT 9765, units [5, 28, 27], `alive_computers [2, 3]`, `classic_lua` x2 (the
+  first `--no-render` game with the world passes skipped between key scenes; the log's `GX: null 3D device, one
+  scene every 1000 ms`); lan-game PT 3016/3017. The ai-game alone on A and B the same evening: A PT 9713, units
+  [5, 28, 27]; B PT 9936, units [5, 28, 28] (r4del's B: 10082, [5, 28, 28]): the same outcome;
+- `core` A/B: 0% on all 27 shots (crater 0% PASS). Against `20261208-022505-A`, A and B give the same figures, which
+  are p3a's (`371d5a075` turned every `ui_iced` switch on: the iced HUD differs from the old one the reference shows,
+  0.50-17.91%), not this branch's;
+- `extended`: with the iced HUD on, `ui-world2d`'s box select does not settle on A either (p3a); with
+  `--config ui_iced.hud=false` every session passes. Against `20261208-024233-A`: all `<= 0.0100%` but `editor-grid`
+  17.64% (the iced scenario editor's panel, p3a, the same on A) and `ortho` 0.0266%/0.0205% (the strip below). A/B
+  (HUD off): 0% on every shot but that strip in B's first `ortho` run; three reruns of `ortho` on B: 0% vs A;
+- `procmodels` A/B: 0% on every shot in most runs (the strip below); `two-games` PASS (static share 0.5 in both
+  games, 0 rebuilds);
+- an EE-SIM headless game (seed 2, 1,200 game seconds, release `EE-SIM.exe`): exit 0, both computers at 49 units.
+- On the tip with `origin/rust` `1d6757196` merged (p3-0, p3-5a, p3-6a, p3-6b): both builds link, `rust_build.py
+  gate` PASS, the census ratchet PASS, `gates.sh` GATES PASS (ai-game PT 9944, units [5, 28, 28], `alive_computers
+  [2, 3]`; lan-game PT 2998/2998). Flakes met on the way, each passing on its rerun: the tour's view-move frame
+  byte-identical to the one before (a stale read-back: no null 3D device in its log), the lan-game joiner's time-out
+  (twice), `ee_net` `udp_lan_query_collect_datagrams_real_time_window` and `ee_won_net` `golden_asyncop`'s
+  "wait time below an hour+1" under load.
+- **Open: an intermittent one-row strip** (row 814, x 0..241, and 8 pixels of row 24: the view's edges under the
+  HUD's left panel) in some B sessions (`ortho` 1 of 4, `procmodels` 2 of 8); A showed it in none of 12 runs. A
+  session has it on every shot or on none, and B's other runs are pixel-identical to A. Making the UI scene start
+  from the 3D states (a trial) did not remove it (1 of 4). In the same series one B run lost a camera step (another
+  session-level timing slip of the harness under load). Not explained: reported, not hidden.
+
+### R4 step 5 (part 3): typed draw lists for the effects, the shadows and the terrain scene; render_compare pins the iced HUD off (2026-12-11, branch `r4dl`)
+
+Done (one commit each):
+1. **`render_compare` pins the in-game iced screens off** (`RENDERER_PINS`: `ui_iced.hud`, `scenario_editor`,
+   `editor_subscreens`, `editor_triggers`, `campaign_editor` = false, before the session's and the run's own pins, so
+   a later pin wins; `--iced` keeps the game's defaults). The references (`20261208-022505-A` core,
+   `20261208-024233-A` extended) show the old HUD and editor; since p3a turned every switch on, renderer runs differed
+   there and `ui-world2d`'s box select did not settle. Tests: `render_compare_tests.py` `IcedPinsTest`.
+2. **The draw list** (`gfx/draw_list.rs`): `DrawList` holds `DrawItem`s in order: the state changes (alpha
+   reference, fog, ambient, z-buffer and compare, blending, shading source, alpha test, culling, a lighting set-up),
+   `FogFactor` (its answer the list's; the fog turned off as the call does), the depth range, a model's operation or
+   draw (`ModelOp`: opacity, transforms, scale, textures, colour, frame, tween, scrolls, stretch, `Draw`), a texture's
+   frame or wrap, and the batches' `Sprite`, `GroundQuad` and `GroundStrip`. What a draw reads is answered from a
+   `SceneReads` taken before it (the renderer's `SceneState` as the draw found it, followed through the list's own
+   changes, a lighting set-up's included via `lighting::lighting`'s ops; the camera, its inverse, yaw and pitch; the
+   standing plane; the lighting inputs; the fog factor computed as `picker::fog_factor` does). Recording touches
+   nothing outside the list. `DrawList::replay` hands the items in order to a `Raster`: the raster table (the
+   production recorders) or `LogRaster`, whose lines are therefore every pin's as before (`log_lines`, the test
+   helper). The bridge while dispatchers still hold a rasterizer: `drawn_into(x, op.draws(), |l| kind(.., l))`
+   (reads only for the draw passes: `EeGfxEffect3DOp::draws`). `Raster` gained `scene_reads`, the raster table
+   `lighting_inputs`.
+3. **Kinds converted** (each takes `&mut DrawList`, no `R: Raster`): 2D: confirmation, shockwave, parts, trail,
+   vortex, marching icons, light glow, decal, sprites; 3D: rising, follow, shot, beam, aged, additive, orbit,
+   hurricane, blast, multi, energy wall, damage vent, tracer. Then the ground shadows' scene (one list, replayed
+   before the effects' draw) and the terrain scene's states (three lists around its two draws).
+
+Left, and who deletes it (the next round of this lane):
+- **Kinds still on `Raster`** (they build or query models, or draw screen-space): the effect batches
+  (`effect_batch.rs`: the planes, the batch quads and their flush), farm, earthquake, volcano, weather (built
+  meshes: `create_model`, `store_mesh`, vertex reads, bounds), icon/goal (`screen_point`, `draw_text`), particles
+  (`screen_point`, `screen_line`); the units' scene (`ro_units.rs`: labels, bars, screen lines, the selection rings
+  built in Rust); `ro_terrain`'s sky model and texture loads. They need two more list parts: model building as
+  values on the renderer's `BuiltModels` (the effect owns the `BuiltModelId` it gets back; the tests' `LogRaster`
+  `built` table becomes the list's), and the screen-space reads (`screen_point` from the frame's viewport, as
+  `SceneReads` carries the camera).
+- **Then the trait**: the dispatchers (`effect2d`, `effect3d`, `ee_gfx_effect_queues_draw`) make the list and hand it
+  to the recorders directly (`ro_models`), `LogRaster`'s formatting moves into `log_lines`, and `Raster`,
+  `impl Raster for &EeGfxRaster` and most of `EeGfxRaster` go; `rast.rs` keeps the 2D rasterizer calls and the scene
+  accessor, `ro_models.rs` the recorders, `ro_raster.rs` the table's remaining entries.
+
+Census (`origin/rust` -> `r4dl`): ratchet PASS; `ee_render` and `ee_game` unchanged in every column (`ee_render`
+`unsafe_total` 895, `crust_int_dispatch` 100: a `kind: u32` on the list's `sprite` had raised it to 101, fixed by
+`SpriteKind`).
+
+Verification (Windows; A = an `origin/rust` `6b3838013` test-profile build from a clean worktree, B = this branch;
+the main checkout's open tree; iced pinned off by `render_compare`):
+- every `LogRaster` pin unchanged (`ee_render` lib: 779 passed with `gx::gpu` and `renderer::` skipped; the GPU tests
+  ran in `rust_build.py gate`); `rust_build.py gate` PASS (workspace tests, clippy `-D warnings`, rustfmt); both
+  builds link (`tools/build_game.py`, release and `--test-profile`);
+- oracle seed 2 PASS (106 digests, 4 without a golden); `effects` seed 2 PASS (3 digests);
+- `core` A/B: 0% on every shot but the strip (below), `stone-volcano` (1.45%: A in the volcano's jitter mode, B in
+  the reference's, 0.0044% from `20261208-022505-A`) and `industrial-home-*` (unsteady in both runs). Against
+  `20261208-022505-A`, B's figures are r45j's/r4del's (all `<= 0.0072%`): the pins remove p3a's 0.5-17.9% HUD
+  differences;
+- `extended` A/B (`labels`, `ortho`, `editor-grid`, `space`, `trilinear`): 0% but the strip; against
+  `20261208-024233-A` all `<= 0.0302%` (`world2d-labels`, the same on A). `ui-world2d` fails on A and B alike with
+  the HUD pinned off (the box select's selection stays empty): not this branch's;
+- `procmodels` A/B: 0% but the strip;
+- `gates.sh` GATES PASS (on the tip with `origin/rust` `1bb786e5d` merged): tour; ai-game PT 9814, units [5, 28, 28],
+  `alive_computers [2, 3]`, `classic_lua` x2; lan-game PT 3270/3269;
+- harness flakes met (each on A as well): "the frame is blank" at a shot's second capture (`pm-quake` on A and B,
+  `middle-home-near` and `map-coast` on B), passing on rerun.
+
+**The strip** (row 814, x 0..241) is not B-only: with r4ds in `origin/rust` it shows in A's sessions as well (A: 4
+of 10 HUD sessions: `stone`, `revealed`, `nano`, `space`; B: 2 of 10: `industrial`, `procmodels`). It is one HUD image
+row in one of two variants (the reference's red/dark/light row or a lighter one), identical on every shot of a
+session whatever the camera, so the world (the z mask under the panels, the frame viewport, the scissor) is ruled
+out. A throw-away build logging every GX stage-state write and each textured 2D draw's sampler showed a strip
+session and a clean one draw every HUD texture clamped with the same filters, and the blits always sample clamped
+(`GxCore::blit_draw`): the device's sampler states are ruled out too. Not found: the old UI's composition of the two
+HUD images that share that row at session start (their order, or a dirty-rectangle redraw at the first frames). It
+goes with the old HUD in iced Phase 3; until then a renderer comparison reads a 0.0202% `0, 814, 241, 814` box as
+this strip.
+
+#### render_compare and the iced switches: re-baselining before P3-7
+
+P3-7 deletes the toolkit, after which `RENDERER_PINS` cannot draw the old HUD and editor. Before it, the references
+are taken again with the iced screens on, and the new ones are proved equal to the old ones outside the UI:
+1. On one `rust` tip, run `core`, `extended` and `procmodels` twice with the pins (`render_compare.py run --set S`)
+   and twice with `--iced`; each pair must compare 0% (the build is steady both ways).
+2. Compare a pinned run with an `--iced` run of the same build. Every difference must lie inside the UI regions: the
+   top bar, the bottom panel and the minimap, the editor's side panel (measured from the two HUDs' layouts at the
+   capture size and recorded as named boxes in `render_compare.py`, as the crater region is). A new `--mask` option
+   of `compare` reports the share outside the boxes; it must be 0% on every shot (the world under a transparent part
+   of a panel included: a strip there is a renderer difference, not the UI's).
+3. Shots whose world differs (the box select of `ui-world2d`, which does not settle under the iced HUD) are fixed in
+   the scene script (the iced HUD's drag) before the re-baseline, not masked.
+4. The `--iced` runs become the references (`build/render_compare/runs/<date>-A-iced`), named in this document with
+   the build they came from; `RENDERER_PINS` and `--iced` go with the toolkit in P3-7 (iced on is then the only way).
+
+### R4 step 5 (part 4): screen-space reads, icon/goal and particles, the units' scene on draw lists (2026-12-11, branch `r4dl2`)
+
+Done (one commit each):
+1. **The list's screen-space reads and the units' scene parts.** `SceneReads` gains `screen` (`ScreenAnswer`: the
+   main viewport and the orthographic flag, projected by `units::screen_point` as `GetScreenPoint` does),
+   `can_modulate_alpha` and `models` (`ModelAnswer`: a loaded model's sub-model offset read from the cache). New items:
+   `ScreenPoint` (kept for the log), `ScreenLine`, `Text`, `Label`, `BarSet`/`BarDraw`, `ScreenLines`, `GroupColor`,
+   `SubModelOffset`, `StoreMesh` (a built mesh stored in the list's order, the units' rings), the fog type, colour and
+   range and the ambient intensity; `ModelOp::FrameTextures`. Bars are named by `BarSlot`, the fog's attributes set back
+   as one value (`set_fog_attributes`). The raster table's `screen_point` (raw pointers) became
+   `frame_view` (the viewport by value); `ee_gamecpp_ro_screen_point` went.
+2. **Icon/goal and particles** draw into lists (`effect3d` replays them).
+3. **The units' scene** (`ro_units::render_scene`): three lists around its two hosts' calls (the models' recording
+   begun and ended, the effects' pass 5), and the labels (`draw_labels`) one list. `load_media`/`release_media` stay
+   on `Raster` (model building).
+
+Left on `Raster` (next round): model building as list values on `BuiltModels` for the effect batches' planes, farm,
+earthquake, volcano and weather, `ro_units`' media and `ro_terrain`'s sky model and texture loads; then the
+dispatchers hand lists straight to `ro_models`, `LogRaster`'s formatting moves into `log_lines`, and the trait goes.
+
+Census: ratchet PASS; `ee_render` unchanged in every column (`crust_int_dispatch` 100, `crust_raw_ptr_fns` 653: the
+table's raw-pointer `screen_point` went, the list's typed `frame_view` came).
+
+Verification (A = `origin/rust` `a7c598447`, B = this branch with `origin/rust` merged; iced pinned off):
+- `ee_render` lib 779 passed (`gx::gpu`/`renderer::` skipped; the GPU tests in the gate); `rust_build.py gate` PASS;
+  both builds link;
+- `core` A/B: 0% but the strip (`middle`), `stone-volcano` (the jitter mode, 1.43%) and `industrial-home-near`
+  (unsteady in both runs, 1 pixel); `procmodels` and `extended` (`labels`, `ortho`, `editor-grid`, `space`,
+  `trilinear`) A/B: 0% but the strip. A's `ortho` and `space` met "the frame is blank" once each and passed on rerun;
+- `gates.sh` GATES PASS: tour; ai-game PT 9944, units [5, 28, 28], `alive_computers [2, 3]`, `classic_lua` x2;
+  lan-game PT 3005/3006;
+- oracle and `effects` seed 2 **did not run**: EE-SIM stops at "timed out waiting for the lobby's combos (top form 26
+  none)" on A's EE-SIM as well: p3-2b (`7fa6b0aad`) made the random map form model-backed and the headless lobby
+  driver still waits for the toolkit's combos. Not the renderer's; reported to the iced lane.

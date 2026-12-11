@@ -8,15 +8,14 @@
 
 use ee_base::math::types::Ge3DPoint;
 
+use crate::gfx::draw_list::DrawList;
 use crate::gfx::effect_rising::{EeGfxEffect3DOp, EeGfxGraphicFacts, Effect3DHost};
 use crate::gfx::effect_state::{
     identity, timed_step, EeGfxEffectRecord, EeGfxTimedTick, EffectFile, EE_GFX_EFFECT_KIND_BLAST_WAVE,
 };
 use crate::gfx::effects::EeGfxColor;
 use crate::gfx::lighting::EeGfxLighting;
-use crate::gfx::raster::{
-    Raster, BLEND_INV_SRC_ALPHA, BLEND_ONE, BLEND_SRC_ALPHA, ZBUFFER_TEST_AND_WRITE, ZBUFFER_TEST_ONLY,
-};
+use crate::gfx::raster::{BLEND_INV_SRC_ALPHA, BLEND_ONE, BLEND_SRC_ALPHA, ZBUFFER_TEST_AND_WRITE, ZBUFFER_TEST_ONLY};
 
 /// The shield.
 pub const EE_GFX_EFFECT_KIND_SHIELD: i32 = 0x45;
@@ -37,12 +36,12 @@ fn win_max(a: f32, b: f32) -> f32 {
 ///
 /// # Safety
 /// As `effect_rising::effect3d`.
-pub(crate) fn follow<H: Effect3DHost, R: Raster>(
+pub(crate) fn follow<H: Effect3DHost>(
     op: EeGfxEffect3DOp,
     r: &mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    x: &mut DrawList,
 ) -> i32 {
     // SAFETY (every access below): the function's contract; no reference to the record is kept
     let blast = r.kind == EE_GFX_EFFECT_KIND_BLAST_WAVE;
@@ -143,7 +142,6 @@ pub(crate) fn follow<H: Effect3DHost, R: Raster>(
             x.model_scale(model, scale);
             let light = if draw_age >= 0.5 { (1.0 - draw_age) * value * 2.0 } else { value };
             x.set_ambient(EeGfxColor { red: light, green: light, blue: light });
-            x.model_prepare(model);
             let result = x.model_draw(model, 1.0);
             x.set_fog(fog);
             result
@@ -163,7 +161,6 @@ pub(crate) fn follow<H: Effect3DHost, R: Raster>(
             x.model_transform(model, &t);
             x.model_scale(model, g.size);
             x.model_scroll_v(model, s.draw_scroll);
-            x.model_prepare(model);
             let texture = h.texture();
             x.model_texture(model, texture);
             x.model_opacity(model, if draw_age >= 0.9 { (1.0 - draw_age) * 10.0 } else { s.draw_opacity });

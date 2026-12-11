@@ -49,6 +49,11 @@ def parse_telemetry(text):
                          local=int(p[12]))
             elif p[:2] == ['comm', 'ct'] and len(p) >= 9:
                 t.update(ct=int(p[2]), last_tick=int(p[4]), paused=int(p[6]), multiplayer=int(p[8]))
+            elif p[:2] == ['pace', 'tick_ms'] and len(p) >= 9:
+                # the pace: the physics' average tick work (ms, the server's CPU tuning input), the PTs a second it
+                # runs at, the local server's physics tick (how far its communications ticks let the physics run;
+                # -1 on a client) and its PTs a communications tick
+                t.update(tick_ms=int(p[2]), pt_rate=int(p[4]), server_pt=int(p[6]), per_ct=int(p[8]))
             elif p[:1] == ['player'] and len(p) >= 10:
                 row = dict(index=int(p[1]), observer=int(p[3]), result=int(p[5]), population=int(p[7]),
                            victory_units=int(p[9]))
@@ -226,7 +231,7 @@ class Game:
                     raise RuntimeError(f'{error} (after waiting {timeout} s for its lines)') from None
             time.sleep(0.25)
         if combo['sel'] != index:
-            seq = self.command(f'select {LOBBY} {control} {index}')
+            seq = self.command(f'mselect {LOBBY} {control} {index}')
             self.wait(lambda s: s['command'] >= seq and s['combos'].get(control, {}).get('sel') == index,
                       f'{label} = {value}', 30)
             time.sleep(0.5)
@@ -444,7 +449,7 @@ def setup_lobby(g, a):
         control, _, value = item.partition('=')
         control, value = int(control), int(value)
         if g.state()['checks'].get(control) != value:
-            seq = g.command(f'check {LOBBY} {control} {value}')
+            seq = g.command(f'mcheck {LOBBY} {control} {value}')
             g.wait(lambda s2: s2['command'] >= seq and s2['checks'].get(control) == value, f'check {control}', 30)
         g.note(f'LOBBY check {control} = {value}')
     time.sleep(2)

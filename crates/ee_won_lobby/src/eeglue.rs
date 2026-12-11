@@ -1203,6 +1203,38 @@ impl EeWonEeGlue {
         }
         let host = self.op1(Op::GameIsHost, game) != 0;
         let result = self.dialog(dialog, DC::ConnectRun, game, 0) != 0;
+        self.connect_ended(dialog, host, result)
+    }
+
+    /// EELobbyRunConnectDialog without the dialog's nested loop (the lobby driver, P3-6 step 3): the connect dialog
+    /// begun (`connect_begin`); `then` gets the launch's go-ahead once it has ended, after `connect_ended`.
+    fn begin_connect_dialog(&self, then: Box<dyn FnOnce(bool) + Send>) {
+        let dialog = self.connect_dialog.load(Ordering::Relaxed);
+        if dialog == 0 {
+            return then(false);
+        }
+        self.op1(Op::AddRef, dialog);
+        let game = self.op1(Op::MyGame, 0);
+        if game == 0 {
+            self.op1(Op::Release, dialog);
+            return then(false);
+        }
+        let host = self.op1(Op::GameIsHost, game) != 0;
+        let ended: Box<dyn FnOnce(bool) + Send> = Box::new(move |result| {
+            let go = GLUE.connect_ended(dialog, host, result);
+            GLUE.op1(Op::Release, dialog);
+            then(go);
+        });
+        let id = self.op1(Op::DialogRust, dialog);
+        match crate::lobbydlg::lookup(id) {
+            Some(d) => d.connect_begin(game, ended),
+            None => ended(false),
+        }
+    }
+
+    /// EELobbyRunConnectDialog after the dialog's `result`: no launch without the game; a failed wait cancels the
+    /// host's launch, or reports the client's and leaves (unless the dialog was ended for it). The launch's go-ahead.
+    fn connect_ended(&self, dialog: isize, host: bool, result: bool) -> bool {
         let game = self.op1(Op::MyGame, 0);
         if game == 0 {
             return false;
@@ -1253,7 +1285,7 @@ impl EeWonEeGlue {
                 let data = self.op2(Op::OptionsPlayerName, options, i);
                 let name = self.units(data);
                 self.op1(Op::Release, data);
-                if !names.iter().any(|n| ee_won_gui::guistring::compare(n, &name) == 0) {
+                if !names.iter().any(|n| ee_won_core::guistring::compare(n, &name) == 0) {
                     names.push(name);
                 }
             }
@@ -1261,7 +1293,7 @@ impl EeWonEeGlue {
         for i in 0..8 {
             if self.game(game, GC::SlotRawOption, i, 0) == 3 {
                 let name = self.units(self.game(game, GC::SlotGetName, i, 0));
-                if !names.iter().any(|n| ee_won_gui::guistring::compare(n, &name) == 0) {
+                if !names.iter().any(|n| ee_won_core::guistring::compare(n, &name) == 0) {
                     let data = self.game(game, GC::SlotGetName, i, 0);
                     self.op1(Op::BoxNotInGame, data);
                     return false;
@@ -1296,7 +1328,7 @@ impl EeWonEeGlue {
                 let data = self.op2(Op::OptionsPlayerName, options, i);
                 let name = self.units(data);
                 self.op1(Op::Release, data);
-                match names.iter_mut().find(|(n, _)| ee_won_gui::guistring::compare(n, &name) == 0) {
+                match names.iter_mut().find(|(n, _)| ee_won_core::guistring::compare(n, &name) == 0) {
                     Some(e) => e.1 = i,
                     None => names.push((name, i)),
                 }
@@ -1305,7 +1337,7 @@ impl EeWonEeGlue {
         for i in 0..8 {
             if self.game(game, GC::SlotRawOption, i, 0) == 3 {
                 let name = self.units(self.game(game, GC::SlotGetName, i, 0));
-                let index = match names.iter().find(|(n, _)| ee_won_gui::guistring::compare(n, &name) == 0) {
+                let index = match names.iter().find(|(n, _)| ee_won_core::guistring::compare(n, &name) == 0) {
                     Some(e) => e.1,
                     None => {
                         names.push((name, 0));
@@ -1537,10 +1569,21 @@ impl EeWonEeGlue {
 
     /// EELobbyRunLoop: the lobby runs until a hosted or joined game connects (the game screen shows) or it is left.
     fn run_loop(&self) {
+        self.run_loop_then(Box::new(|| {}));
+    }
+
+    /// EELobbyRunLoop, `finished` run once the run is over. In the game the lobby is driven from the game's pump
+    /// (P3-6 step 3): this returns at once, the lobby's loop and the launch's connect dialog begun
+    /// ([`EeWonEeGlue::drive_run`]); the action that opened the lobby has returned with its locks, so the driven run
+    /// neither gives them back nor takes them again. A driver's world runs the loop as it ran.
+    fn run_loop_then(&self, finished: Box<dyn FnOnce() + Send>) {
         if self.closing.load(Ordering::Relaxed) {
-            return;
+            return finished();
         }
         self.closing.store(true, Ordering::Relaxed);
+        if ee_won_core::game::is_game() {
+            return self.drive_run(finished);
+        }
         self.op1(Op::LocksRelease, 0);
         loop {
             let result = self.op1(Op::LobbyRun, 0) as i32;
@@ -1572,6 +1615,58 @@ impl EeWonEeGlue {
         self.game_done.store(false, Ordering::Relaxed);
         self.closing.store(false, Ordering::Relaxed);
         self.op1(Op::LocksRetake, 0);
+        finished();
+    }
+
+    /// One driven run of the lobby (`LobbyRun` begun: `lobbyrun::begin_game_run`), [`EeWonEeGlue::run_ended`] at
+    /// its end.
+    fn drive_run(&self, finished: Box<dyn FnOnce() + Send>) {
+        crate::lobbyrun::begin_game_run(Box::new(move |result| GLUE.run_ended(result as i32, finished)));
+    }
+
+    /// EELobbyRunLoop's turn after a driven run's `result`: a hosted (2) or joined (1) game's connect dialog, the
+    /// game screen once everyone connected (else the lobby runs again); otherwise the lobby shut down (3: the
+    /// update run).
+    fn run_ended(&self, result: i32, finished: Box<dyn FnOnce() + Send>) {
+        match result {
+            2 => self.begin_connect_dialog(Self::launch(true, finished)),
+            1 => {
+                self.op1(Op::JoinGame, 0);
+                self.begin_connect_dialog(Self::launch(false, finished));
+            }
+            _ => {
+                self.shutdown();
+                if result == 3 {
+                    self.op1(Op::SierraUpdate, 0);
+                }
+                self.run_over(finished);
+            }
+        }
+    }
+
+    /// The launch after the connect dialog: with every player connected the game screen (a hosted game started
+    /// first) and the run over; else the lobby runs again.
+    fn launch(hosted: bool, finished: Box<dyn FnOnce() + Send>) -> Box<dyn FnOnce(bool) + Send> {
+        Box::new(move |connected| {
+            if !connected {
+                GLUE.op1(Op::DeleteCommunications, 0);
+                return GLUE.drive_run(finished);
+            }
+            if hosted {
+                GLUE.op1(Op::PostStartHostedGame, 0);
+            }
+            GLUE.op1(Op::ShowGameScreen, 0);
+            GLUE.op1(Op::LobbySuspend, 0);
+            GLUE.op1(Op::Hide, 0);
+            GLUE.run_over(finished);
+        })
+    }
+
+    /// EELobbyRunLoop's end: the flags cleared, `finished` run.
+    fn run_over(&self, finished: Box<dyn FnOnce() + Send>) {
+        self.game_done.store(false, Ordering::Relaxed);
+        self.closing.store(false, Ordering::Relaxed);
+        finished();
     }
 
     /// EELobbyReturnFromGame: the open lobby back after a game (a dissolved game reported), run again.

@@ -12,17 +12,50 @@ use crate::screens::editor_selt::*;
 /// `kFPPrecision53` (`_PC_53`).
 const FP_PRECISION53: u32 = 0x10000;
 
+/// Acquires [`crate::gamecpp::world_write_lock`] when the calling thread holds no [`crate::sim_world`] guard yet.
+pub(crate) struct WorldWriteIfUnlocked {
+    acquired: bool,
+}
+
+impl WorldWriteIfUnlocked {
+    pub(crate) fn acquire() -> Self {
+        if crate::sim_world::is_locked_on_current_thread() {
+            Self { acquired: false }
+        } else {
+            crate::gamecpp::world_write_lock(true);
+            Self { acquired: true }
+        }
+    }
+}
+
+impl Drop for WorldWriteIfUnlocked {
+    fn drop(&mut self) {
+        if self.acquired {
+            crate::gamecpp::world_write_lock(false);
+        }
+    }
+}
+
 /// One statement: the `_R_` ones here, the others the C++'s.
 fn statement(op: u32, p: [usize; 3], a: [i64; 4]) -> i64 {
     use ee_base::util::fp;
     match op {
         // the class p1's name string and unit type (its record)
         // SAFETY: the statement's live class
-        EE_SCREENS_SELTX_CLASS_NAME_ID => unsafe { (*crate::gamecpp::records::uc_fields(p[1])).mNameStringID as i64 },
+        EE_SCREENS_SELTX_CLASS_NAME_ID => {
+            let _world = crate::gamecpp::WorldReadGuard::acquire();
+            unsafe { (*crate::gamecpp::records::uc_fields(p[1])).mNameStringID as i64 }
+        }
         // SAFETY: as above
-        EE_SCREENS_SELTX_CLASS_TYPE => unsafe { (*crate::gamecpp::records::uc_fields(p[1])).mUnitType as i64 },
+        EE_SCREENS_SELTX_CLASS_TYPE => {
+            let _world = crate::gamecpp::WorldReadGuard::acquire();
+            unsafe { (*crate::gamecpp::records::uc_fields(p[1])).mUnitType as i64 }
+        }
         // `gUnitClassTable[a0]`
-        EE_SCREENS_SELTX_CLASS => crate::gamecpp::records::uc_at(a[0] as usize) as i64,
+        EE_SCREENS_SELTX_CLASS => {
+            let _world = crate::gamecpp::WorldReadGuard::acquire();
+            crate::gamecpp::records::uc_at(a[0] as usize) as i64
+        }
         EE_SCREENS_SELTX_R_FP_IS53 => (fp::ee_util_fp_precision() == FP_PRECISION53) as i64,
         EE_SCREENS_SELTX_R_FP_SET53 => {
             fp::ee_util_fp_set_precision(FP_PRECISION53);
@@ -38,7 +71,10 @@ fn statement(op: u32, p: [usize; 3], a: [i64; 4]) -> i64 {
             crate::screens::obj_direct::ref_release(p[1]);
             0
         }
-        EE_SCREENS_SELTX_MAP_EXISTS => !crate::gamecpp::records::g_rts().mMap.is_null() as i64,
+        EE_SCREENS_SELTX_MAP_EXISTS => {
+            let _world = crate::gamecpp::WorldReadGuard::acquire();
+            !crate::gamecpp::records::g_rts().mMap.is_null() as i64
+        }
         EE_SCREENS_SELTX_R_SLEEP => {
             ee_base::plat_core::time::PlatSleep(1);
             0
@@ -68,6 +104,7 @@ fn statement(op: u32, p: [usize; 3], a: [i64; 4]) -> i64 {
         // player p1's mTechnologies->Get(a0)->LoadMedia(p1) / UnloadMedia(p1) (the tree is Rust's: tech_tree objects.rs)
         EE_SCREENS_SELTX_TECH_LOAD_MEDIA | EE_SCREENS_SELTX_TECH_UNLOAD_MEDIA => {
             use crate::tech_tree::objects::{ee_gamecpp_tech_obj_media, get, player_tree};
+            let _world = WorldWriteIfUnlocked::acquire();
             let node = get(player_tree(p[1]), a[0] as u32 as i32).expect("the tree's tech node");
             ee_gamecpp_tech_obj_media(node, p[1] as *mut c_void, op == EE_SCREENS_SELTX_TECH_LOAD_MEDIA);
             0
@@ -75,6 +112,7 @@ fn statement(op: u32, p: [usize; 3], a: [i64; 4]) -> i64 {
         // the manager's import errors (its Rust record): their count, error a0 into p2's a3 bytes
         EE_SCREENS_SELTX_ERROR_COUNT | EE_SCREENS_SELTX_ERROR => {
             use ee_sim::scenario::entry::{element_record, EE_SCENARIO_EN_MANAGER};
+            let _world = crate::gamecpp::WorldReadGuard::acquire();
             let mid = ee_sim::ids::ScenarioManagerId::from_raw(element_record(EE_SCENARIO_EN_MANAGER, 0))
                 .expect("live manager");
             ee_sim::scenario::store::with_manager(mid, |mgr| {
@@ -96,6 +134,7 @@ fn statement(op: u32, p: [usize; 3], a: [i64; 4]) -> i64 {
         EE_SCREENS_SELTX_NAME_CHANGED | EE_SCREENS_SELTX_SET_EXPORT_NAME => {
             use ee_base::ustring::EeUWideStringObj;
             use ee_sim::scenario::entry::{element_record, EE_SCENARIO_EN_MANAGER};
+            let _world = WorldWriteIfUnlocked::acquire();
             // SAFETY: the statement's live spec p1
             let file = unsafe { core::ffi::CStr::from_ptr(ee_base::fs::spec::file_name(p[1] as *const c_void)) };
             let mid = ee_sim::ids::ScenarioManagerId::from_raw(element_record(EE_SCENARIO_EN_MANAGER, 0))
@@ -170,38 +209,60 @@ fn world(op: u32, p: [usize; 3], a: [i64; 4]) -> Option<i64> {
             EE_SCREENS_SELTX_READ_UNLOCK => crate::screens::input_direct::world_read_unlock(),
             EE_SCREENS_SELTX_WRITE_LOCK => crate::screens::input_direct::world_write_lock(),
             EE_SCREENS_SELTX_WRITE_UNLOCK => crate::screens::input_direct::world_write_unlock(),
-            EE_SCREENS_SELTX_PLAYER => return Some(records::g_player(a[0] as usize) as i64),
+            EE_SCREENS_SELTX_PLAYER => {
+                let _world = crate::gamecpp::WorldReadGuard::acquire();
+                return Some(records::g_player(a[0] as usize) as i64);
+            }
             EE_SCREENS_SELTX_LOAD_ALL_MEDIA => {
+                let _world = WorldWriteIfUnlocked::acquire();
                 sys::ee_units_player_rest(player, LOAD_ALL, 0, 0, 0);
             }
             EE_SCREENS_SELTX_UNLOAD_ALL_MEDIA => {
+                let _world = WorldWriteIfUnlocked::acquire();
                 sys::ee_units_player_rest(player, UNLOAD_ALL, 0, 0, 0);
             }
             EE_SCREENS_SELTX_RELOAD_TECH => {
+                let _world = WorldWriteIfUnlocked::acquire();
                 sys::ee_units_player_rest(player, RELOAD, 0, (a[0] != 0) as i64, 0);
             }
-            EE_SCREENS_SELTX_TERRAIN_LOAD => crate::gamecpp::db_media::ee_gamecpp_db_terrain_mesh(player, mesh(), true),
+            EE_SCREENS_SELTX_TERRAIN_LOAD => {
+                let _world = WorldWriteIfUnlocked::acquire();
+                crate::gamecpp::db_media::ee_gamecpp_db_terrain_mesh(player, mesh(), true);
+            }
             EE_SCREENS_SELTX_TERRAIN_UNLOAD => {
-                crate::gamecpp::db_media::ee_gamecpp_db_terrain_mesh(player, mesh(), false)
+                let _world = WorldWriteIfUnlocked::acquire();
+                crate::gamecpp::db_media::ee_gamecpp_db_terrain_mesh(player, mesh(), false);
             }
             EE_SCREENS_SELTX_LOAD_CLASS_BUTTONS => {
+                let _world = WorldWriteIfUnlocked::acquire();
                 h(O::PlLoadButtons, p[1] as _, &[a[0] as i32 as i64]);
             }
             EE_SCREENS_SELTX_UNLOAD_CLASS_MEDIA => {
+                let _world = WorldWriteIfUnlocked::acquire();
                 h(O::PlUnloadClassMedia, p[1] as _, &[a[0] as i32 as i64]);
             }
             EE_SCREENS_SELTX_UNLOAD_CLASS_BUTTONS => {
+                let _world = WorldWriteIfUnlocked::acquire();
                 h(O::PlUnloadClassButtons, p[1] as _, &[a[0] as i32 as i64]);
             }
             EE_SCREENS_SELTX_ADD_PENDING => {
+                let _world = WorldWriteIfUnlocked::acquire();
                 h(O::PlAddPendingUnits, p[1] as _, &[0, 0]);
             }
-            EE_SCREENS_SELTX_FLUSH_PLACEMENTS => sys::ee_rts_world_flush_queued_placements(records::g_world() as _),
-            EE_SCREENS_SELTX_REMOVE_KILLED => sys::ee_rts_player_remove_killed_units(player),
+            EE_SCREENS_SELTX_FLUSH_PLACEMENTS => {
+                let _world = WorldWriteIfUnlocked::acquire();
+                sys::ee_rts_world_flush_queued_placements(records::g_world() as _);
+            }
+            EE_SCREENS_SELTX_REMOVE_KILLED => {
+                let _world = WorldWriteIfUnlocked::acquire();
+                sys::ee_rts_player_remove_killed_units(player);
+            }
             EE_SCREENS_SELTX_RELEASE_PENDING => {
+                let _world = WorldWriteIfUnlocked::acquire();
                 sys::ee_rts_eeplayer_release_pending_units(player);
             }
             EE_SCREENS_SELTX_EXPORT_TEXT | EE_SCREENS_SELTX_IMPORT_TEXT => {
+                let _world = WorldWriteIfUnlocked::acquire();
                 let manager = records::g_fields().mScenarioManager as *mut c_void;
                 let spec = p[1] as *mut c_void;
                 return Some(if op == EE_SCREENS_SELTX_EXPORT_TEXT {

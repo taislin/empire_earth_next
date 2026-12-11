@@ -328,6 +328,34 @@ pub struct ModelDrawState {
     pub materials: Vec<MaterialDrawOverride>,
     /// Sparse per-submodel overrides (empty for standard units/buildings/effects without per-part overrides).
     pub node_overrides: Vec<NodeOverride>,
+    /// Frame 0's vertices as the draws edited them (the effects' texture-coordinate scrolls, the tracer beam's
+    /// stretch), by node (the root's path `[]` included); empty for every model the draws leave as loaded.
+    pub vertex_edits: Vec<VertexEdit>,
+}
+
+/// A node's frame-0 vertices as the draws edited them: its points and texture coordinates in place of the loaded
+/// mesh's (`None`: the loaded ones), and what an edit made with [`ModelDrawState::push_vertex_edit`] replaced, which
+/// [`ModelDrawState::pop_vertex_edit`] gives back. The original wrote these into the model's vertex array; a mesh
+/// built from the model applies them to frame 0 and to every frame that shares frame 0's vertices.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VertexEdit {
+    pub path: Vec<u32>,
+    /// What a mesh built from the node shows.
+    pub shown: EditedVertices,
+    saved: Option<EditedVertices>,
+}
+
+/// Frame-0 points and texture coordinates in place of the loaded mesh's (`None`: the loaded ones).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EditedVertices {
+    pub points: Option<Vec<[f32; 3]>>,
+    pub uvs: Option<Vec<[f32; 2]>>,
+}
+
+impl EditedVertices {
+    fn is_empty(&self) -> bool {
+        self.points.is_none() && self.uvs.is_none()
+    }
 }
 
 impl Default for ModelDrawState {
@@ -343,6 +371,7 @@ impl Default for ModelDrawState {
             fraction: 0.0,
             materials: Vec::new(),
             node_overrides: Vec::new(),
+            vertex_edits: Vec::new(),
         }
     }
 }
@@ -477,6 +506,58 @@ impl ModelDrawState {
         }
         self.node_mut(path).internal_frame0 = t;
     }
+
+    /// The vertex edit of the node at `path` (`[]`: the root), when it has one.
+    pub fn vertex_edit(&self, path: &[u32]) -> Option<&VertexEdit> {
+        self.vertex_edits.iter().find(|e| e.path == path)
+    }
+
+    /// `f` on the vertex edit at `path` (made when missing); an edit left showing and saving nothing is dropped, so
+    /// a node given back its loaded vertices draws as one never edited.
+    fn edit_vertices<R>(&mut self, path: &[u32], f: impl FnOnce(&mut VertexEdit) -> R) -> R {
+        let at = match self.vertex_edits.iter().position(|e| e.path == path) {
+            Some(at) => at,
+            None => {
+                self.vertex_edits.push(VertexEdit { path: path.to_vec(), ..VertexEdit::default() });
+                self.vertex_edits.len() - 1
+            }
+        };
+        let result = f(&mut self.vertex_edits[at]);
+        let e = &self.vertex_edits[at];
+        if e.shown.is_empty() && e.saved.is_none() {
+            self.vertex_edits.swap_remove(at);
+        }
+        result
+    }
+
+    /// The node's frame-0 texture coordinates set to `uvs`, nothing saved (`EENuclear`'s scroll, which stays).
+    pub fn set_vertex_uvs(&mut self, path: &[u32], uvs: Vec<[f32; 2]>) {
+        self.edit_vertices(path, |e| e.shown.uvs = Some(uvs));
+    }
+
+    /// The node's frame-0 points (when given) and texture coordinates set, what they replaced saved for
+    /// [`Self::pop_vertex_edit`] (a scroll or the beam's stretch, given back after the draw).
+    pub fn push_vertex_edit(&mut self, path: &[u32], points: Option<Vec<[f32; 3]>>, uvs: Vec<[f32; 2]>) {
+        self.edit_vertices(path, |e| {
+            e.saved = Some(e.shown.clone());
+            if points.is_some() {
+                e.shown.points = points;
+            }
+            e.shown.uvs = Some(uvs);
+        });
+    }
+
+    /// The vertices a [`Self::push_vertex_edit`] replaced given back (nothing without one).
+    pub fn pop_vertex_edit(&mut self, path: &[u32]) {
+        if self.vertex_edit(path).is_none() {
+            return;
+        }
+        self.edit_vertices(path, |e| {
+            if let Some(saved) = e.saved.take() {
+                e.shown = saved;
+            }
+        });
+    }
 }
 
 /// Renderer-owned store of [`LoadedModel`] hierarchies, keyed by generational [`ModelId`].
@@ -489,22 +570,6 @@ pub struct ModelStore {
     /// [`Self::clear_dynamic`] remove dynamic slots via [`Table::remove`] so generations advance and stale ids never
     /// alias new models.
     slots: Vec<Option<(ModelId, bool)>>,
-    /// The models whose materials have what their loading model gave them ([`ModelStore::set_loaded_materials`]).
-    loaded_materials: HashSet<ModelId>,
-}
-
-/// A material as the model that loaded it left it: its texture, colour and opacity.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct BaseMaterial {
-    pub texture: Option<MaterialTexture>,
-    pub diffuse: [f32; 3],
-    pub opacity: f32,
-}
-
-impl Default for BaseMaterial {
-    fn default() -> Self {
-        BaseMaterial { texture: None, diffuse: [1.0; 3], opacity: 1.0 }
-    }
 }
 
 impl ModelStore {
@@ -537,7 +602,6 @@ impl ModelStore {
             if self.is_dynamic(id) {
                 if let Some(slot) = self.models.get_mut(id) {
                     *slot = model;
-                    self.loaded_materials.remove(&id);
                     return id;
                 }
             }
@@ -579,29 +643,6 @@ impl ModelStore {
         idx == keys.len()
     }
 
-    /// Whether `id` is live and its materials still lack what its loading model gave them (taken once, at its first
-    /// draw: the loader sets the textures after the model is registered).
-    pub fn needs_loaded_materials(&self, id: ModelId) -> bool {
-        self.models.get(id).is_some() && !self.loaded_materials.contains(&id)
-    }
-
-    /// The materials' textures, colours and opacities as the loading model left them, per node path (the walk's
-    /// base under what the draws set). The loader's materials have no specular: it is cleared.
-    pub fn set_loaded_materials(&mut self, id: ModelId, nodes: &[(Vec<u32>, Vec<BaseMaterial>)]) {
-        let Some(model) = self.models.get_mut(id) else { return };
-        for (path, materials) in nodes {
-            let Some(node) = model.root.node_at_mut(path) else { continue };
-            for (loaded, base) in node.materials.iter_mut().zip(materials) {
-                loaded.texture = base.texture;
-                loaded.diffuse = base.diffuse;
-                loaded.opacity = base.opacity;
-                loaded.specular = [0.0; 3];
-                loaded.specular_power = 0.0;
-            }
-        }
-        self.loaded_materials.insert(id);
-    }
-
     /// Borrows a [`LoadedModel`] by its typed [`ModelId`].
     pub fn get(&self, id: ModelId) -> Option<&LoadedModel> {
         self.models.get(id)
@@ -615,7 +656,6 @@ impl ModelStore {
     /// Removes a [`LoadedModel`] by its typed [`ModelId`].
     pub fn remove(&mut self, id: ModelId) -> Option<LoadedModel> {
         let removed = self.models.remove(id)?;
-        self.loaded_materials.remove(&id);
         if let Some(slot) = self.slots.get_mut(id.index() as usize) {
             *slot = None;
         }
@@ -637,7 +677,6 @@ impl ModelStore {
             if let Some((id, true)) = *entry {
                 *entry = None;
                 self.models.remove(id);
-                self.loaded_materials.remove(&id);
             }
         }
     }

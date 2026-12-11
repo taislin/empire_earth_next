@@ -453,6 +453,12 @@ pub fn slider_call(control: Cpp, call: EeUiSliderCall, a: isize, b: isize) -> Op
     Some(o.call_f(call, a, b, &mut f))
 }
 
+/// One of `UISlider`'s methods with the float buffer `f`; `None` when `control` is not a slider.
+pub fn slider_call_f(control: Cpp, call: EeUiSliderCall, a: isize, b: isize, f: &mut [f32; 4]) -> Option<isize> {
+    let o = get_ref::<EeUiSlider>(Kind::Slider, control)?;
+    Some(o.call_f(call, a, b, f))
+}
+
 /// One of `UIButton`'s (or a subclass's) methods with the float buffer `f`; `None` when `control` is not a button.
 pub fn button_call_f(control: Cpp, call: EeUiButtonCall, a: isize, b: isize, f: &mut [f32; 4]) -> Option<isize> {
     let o = get_ref::<EeUiButton>(Kind::Button, control)?;

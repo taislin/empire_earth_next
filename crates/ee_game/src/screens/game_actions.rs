@@ -25,7 +25,7 @@ use ee_base::math::types::{Ge3DLine, Ge3DPlane, Ge3DPoint, GeVector};
 use ee_base::math::um::{floor, um_arctan2};
 
 // ---- the kinds (ee/EEARust.h's kEEA*) ----
-pub const EE_SCREENS_GA_CHAT: u32 = 1;
+// (1, `kEEAAddChatMessage`, the multiplayer lobby's chat line, is gone: no game opens that lobby)
 pub const EE_SCREENS_GA_BOOT: u32 = 2;
 pub const EE_SCREENS_GA_BUILD: u32 = 3;
 pub const EE_SCREENS_GA_CALAMITY: u32 = 4;
@@ -122,8 +122,6 @@ pub struct EeScreensGaFields {
     pub mIsInGame: bool,
     /// The saved game's flag.
     pub mFlag: bool,
-    /// The chat line is the local player's.
-    pub mFromLocalPlayer: bool,
     /// The quick save/load: load (else save); a save also written to disk.
     pub mIsLoad: bool,
     pub mWriteToFile: bool,
@@ -167,7 +165,6 @@ impl EeScreensGaFields {
             mRaise: false,
             mIsInGame: false,
             mFlag: false,
-            mFromLocalPlayer: false,
             mIsLoad: false,
             mWriteToFile: false,
         }
@@ -423,14 +420,6 @@ pub const EE_SCREENS_GA_S_POLL_START: i64 = 4;
 pub const EE_SCREENS_GA_S_POLL_STOP: i64 = 5;
 
 // the screens', the lobby's and the network's
-/// The lobby is the current form.
-pub const EE_SCREENS_GA_N_LOBBY_CURRENT: i64 = 0;
-/// The lobby's chat box: whether it has a scroll bar; its slider's maximum and current value into i0, i1.
-pub const EE_SCREENS_GA_N_CHAT_SCROLL: i64 = 1;
-/// `mText` appended to the chat box.
-pub const EE_SCREENS_GA_N_CHAT_APPEND: i64 = 2;
-/// The chat box scrolled to its slider's maximum, when it has a scroll bar.
-pub const EE_SCREENS_GA_N_CHAT_TO_END: i64 = 3;
 /// `gWonNet` (if any): the game list cleared, the room rejoined.
 pub const EE_SCREENS_GA_N_WON_REJOIN: i64 = 4;
 /// `gUIManager->Pop()`.
@@ -854,7 +843,6 @@ impl<'a, H: GaHost> Ga<'a, H> {
     /// `Virtual4`: the kind's run.
     pub fn run(&mut self) {
         match self.get().mKind {
-            EE_SCREENS_GA_CHAT => self.chat(),
             EE_SCREENS_GA_BOOT => self.boot(),
             EE_SCREENS_GA_BUILD | EE_SCREENS_GA_LASSO | EE_SCREENS_GA_CALAMITY => {
                 let message = self.get().mMessage;
@@ -950,20 +938,6 @@ impl<'a, H: GaHost> Ga<'a, H> {
     /// The paint's `SetArea`: whether it queued the area (no paint record: no).
     pub fn paint_set_area(&mut self, area: [i32; 4]) -> bool {
         self.get().mPaint.is_some_and(|paint| self.h.editor_call(GaEditorCall::PaintSetArea(paint, area)) != 0)
-    }
-
-    /// `EEAAddChatMessage`: the line appended to the lobby's chat box, scrolled to the end when it was there already
-    /// or the line is ours.
-    fn chat(&mut self) {
-        if self.net(EE_SCREENS_GA_N_LOBBY_CURRENT, &[]) == 0 {
-            return;
-        }
-        let (has_bar, i, _) = self.call(EE_SCREENS_GA_OP_NET, 0, &[EE_SCREENS_GA_N_CHAT_SCROLL], &[]);
-        let at_end = !(!self.get().mFromLocalPlayer && has_bar != 0 && i[0] != i[1]);
-        self.net(EE_SCREENS_GA_N_CHAT_APPEND, &[]);
-        if at_end {
-            self.net(EE_SCREENS_GA_N_CHAT_TO_END, &[]);
-        }
     }
 
     /// `EEABootClientFromCanceledGame`: back to the WON room, the form left, the reason shown.

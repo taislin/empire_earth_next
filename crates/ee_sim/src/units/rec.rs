@@ -234,15 +234,6 @@ pub fn class(u: u64) -> *mut EeUnitsUnitClassFields {
     at(cls, std::mem::offset_of!(crate::world::UnitClass, fields) as u64)
 }
 
-/// `mStats`' record.
-pub fn stats(u: u64) -> *mut EeUnitsUnitClassUpgradeFields {
-    crate::world::game_hooks::with_world_mut(|w| {
-        let st = crate::ids::StatsHandle::opt_u64(unit_in(w, u)?.unit.mStats);
-        w.upgrade_mut(st).map(|upg| std::ptr::addr_of_mut!(upg.fields))
-    })
-    .unwrap_or(std::ptr::null_mut())
-}
-
 pub(crate) fn read_token() -> WorldRead {
     // SAFETY: the hosts' callers run on the thread that holds the world
     {
@@ -414,7 +405,7 @@ pub(crate) fn tick_random() -> i64 {
 
 /// Runs `f` on `handle`'s `mStats` (`EeUnitsUnitClassUpgradeFields`), returning `None` if absent.
 #[inline]
-pub(crate) fn with_unit_stats<R>(handle: u64, f: impl FnOnce(&EeUnitsUnitClassUpgradeFields) -> R) -> Option<R> {
+pub fn with_unit_stats<R>(handle: u64, f: impl FnOnce(&EeUnitsUnitClassUpgradeFields) -> R) -> Option<R> {
     crate::world::game_hooks::with_world(|w| {
         let st = crate::ids::StatsHandle::opt_u64(unit_in(w, handle)?.unit.mStats);
         Some(f(&w.upgrade(st)?.fields))

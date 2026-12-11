@@ -10,7 +10,6 @@
 #![allow(clippy::missing_safety_doc, clippy::unnecessary_cast)]
 
 use core::ffi::{c_char, c_void};
-use std::sync::Mutex;
 
 use crate::ge::rastobj::{
     ee_ge_rast_add_screen, ee_ge_rast_color, ee_ge_rast_get, ee_ge_rast_screen, ee_ge_rast_screen_set, ee_ge_rast_set,
@@ -22,9 +21,7 @@ use crate::ge::viewport::GeViewport;
 
 use crate::dx7::api::*;
 use crate::dx7::gx::{direct_draw_enumerate, RawDevice, RawGx, RawHost};
-use crate::dx7::raster::{
-    self, view_and_projection, EnumerationHost, Flavor, FrameStats, LightParams, RasterHost, LIGHT_SLOTS,
-};
+use crate::dx7::raster::{self, view_and_projection, EnumerationHost, Flavor, FrameStats, RasterHost};
 use crate::dx7::screen::VideoMode;
 use crate::dx7::state::{self, ScreenState, StageView};
 
@@ -111,16 +108,9 @@ pub struct EeDx7Rasterizer {
     /// `mDX7ScreenStates`: each record boxed (the draws hold its address for one call).
     #[allow(clippy::vec_box)]
     screens: Vec<Box<ScreenState>>,
-    /// `mDebugColor`.
-    debug_color: u32,
     /// The activation in progress (`ActivateScreen`/`ActivateRenderingSurface`): screen, manager, window.
     activation: (u32, usize, usize),
 }
-
-/// `gLightsInUse`: the D3D light slots in use, shared by every screen and rasterizer.
-static LIGHTS_IN_USE: Mutex<[u32; LIGHT_SLOTS]> = Mutex::new([0; LIGHT_SLOTS]);
-/// `sWaterTime`: the water animation clock `TransformToCamera` advances.
-static WATER_TIME: Mutex<f32> = Mutex::new(0.0);
 
 /// `kAlphaTestingRefValue`'s "force" seed: 2^32 (`4294967296.0f`).
 const FORCE_REF_VALUE: f32 = 4_294_967_296.0;
@@ -304,12 +294,6 @@ impl EeDx7Rasterizer {
         self.screens[screen as usize].as_mut()
     }
 
-    /// The base's record of screen `screen`.
-    pub(crate) fn ge_record(&self, screen: u32) -> *mut EeGeRastScreen {
-        // SAFETY: `self.base` is owned by the live rasterizer
-        unsafe { ee_ge_rast_screen(self.base, screen) }
-    }
-
     fn ge_screen(&self, screen: u32) -> &EeGeRastScreen {
         // SAFETY: `self.base` is live and `screen` is one of its screens
         unsafe { &*ee_ge_rast_screen(self.base, screen) }
@@ -338,7 +322,6 @@ impl EeDx7Rasterizer {
             base,
             flavor: if tnl { Flavor::Tnl } else { Flavor::Hal },
             screens: Vec::new(),
-            debug_color: 0xff00_0040,
             activation: (0, 0, 0),
         }))
     }
@@ -496,7 +479,8 @@ impl EeDx7Rasterizer {
                 dx(p, screen).mVertexBuffer = NULL;
             }
             if !dx(p, screen).mDevice.is_null() {
-                Self::remove_all_lights(p, screen);
+                // the device's lights (`RemoveAllLights`): the renderer's scene lights
+                crate::gx::ffi::with_renderer(|r| r.scene_lights_mut().clear());
                 RawGx.device_release(dx(p, screen).mDevice);
                 dx(p, screen).mDevice = NULL;
             }
@@ -555,58 +539,6 @@ impl EeDx7Rasterizer {
     pub fn card_flags(&self, screen: u32) -> (bool, bool) {
         let state = &self.screens[screen as usize];
         (state.mCanModulateTextureAlpha, state.mDirtyRectangleSupport)
-    }
-
-    // ---- lights ---------------------------------------------------------------------------------------------------------
-
-    /// The fields `AddLight`/`UpdateLight` read from a `GELight` (its record is Rust's: ee_render ge light.rs).
-    ///
-    /// # Safety
-    /// `light` is a live C++ `GELight`.
-    unsafe fn light_params(light: H) -> LightParams {
-        (*light.cast::<crate::ge::light::EeGeLight>()).params()
-    }
-
-    /// `AddLight`: (result, the slot).
-    ///
-    /// # Safety
-    /// As `begin_scene`; `light` is a C++ `GELight`.
-    pub unsafe fn add_light(p: *mut Self, light: H, screen: u32) -> (i32, u32) {
-        let (params, device) = (Self::light_params(light), rs(p).device_of(screen));
-        let mut in_use = LIGHTS_IN_USE.lock().unwrap_or_else(|e| e.into_inner());
-        raster::add_light(&mut RawGx, device, &mut in_use, &params)
-    }
-
-    /// `UpdateLight`.
-    ///
-    /// # Safety
-    /// As `add_light`.
-    pub unsafe fn update_light(p: *mut Self, index: u32, light: H, screen: u32) -> i32 {
-        let (params, device) = (Self::light_params(light), rs(p).device_of(screen));
-        let in_use = LIGHTS_IN_USE.lock().unwrap_or_else(|e| e.into_inner());
-        raster::update_light(&mut RawGx, device, &in_use, index, &params)
-    }
-
-    /// `RemoveLight`.
-    pub fn remove_light(&self, index: u32, screen: u32) -> i32 {
-        let device = self.device_of(screen);
-        let mut in_use = LIGHTS_IN_USE.lock().unwrap_or_else(|e| e.into_inner());
-        raster::remove_light(&mut RawGx, device, &mut in_use, index)
-    }
-
-    /// `RemoveAllLights`.
-    ///
-    /// # Safety
-    /// As `begin_scene`.
-    pub unsafe fn remove_all_lights(p: *mut Self, screen: u32) -> i32 {
-        let device = rs(p).device_of(screen);
-        let mut in_use = LIGHTS_IN_USE.lock().unwrap_or_else(|e| e.into_inner());
-        raster::remove_all_lights(&mut RawGx, device, &mut in_use)
-    }
-
-    /// Whether slot `index` is in use (`gLightsInUse[index] != 0`).
-    pub(crate) fn light_in_use(index: usize) -> bool {
-        LIGHTS_IN_USE.lock().unwrap_or_else(|e| e.into_inner())[index] != 0
     }
 
     // ---- transforms, target, viewport ----------------------------------------------------------------------------------
@@ -737,11 +669,6 @@ impl EeDx7Rasterizer {
         }
         // SAFETY: `self.base` is live
         unsafe { ee_ge_rast_set(self.base, EeGeRastVal::Culling, value as isize) };
-    }
-
-    /// `SetDebugColor`.
-    pub fn set_debug_color(&mut self, rgb: [f32; 3]) {
-        self.debug_color = state::debug_color(rgb);
     }
 
     /// `SetDithering`.
@@ -943,20 +870,6 @@ impl EeDx7Rasterizer {
             Self::op(p, EeDx7RastOp::SurfaceFlip, primary_surface, wait as isize, 0) as i32
         })
     }
-
-    // ---- the water clock --------------------------------------------------------------------------------------------
-
-    /// `sWaterTime`, for one `TransformToCamera`.
-    pub(crate) fn with_water_time<R>(f: impl FnOnce(&mut f32) -> R) -> R {
-        f(&mut WATER_TIME.lock().unwrap_or_else(|e| e.into_inner()))
-    }
-
-    /// TEST ONLY (the renderer's reference scenes: `ee_game` fixture/scene.rs's freeze): `sWaterTime` at 0. The
-    /// ripple's clock advances by each frame's scaled time since the game began, so a frozen frame showed the
-    /// waves of the run's history.
-    pub fn restart_water_time() {
-        Self::with_water_time(|t| *t = 0.0);
-    }
 }
 
 /// `ActivateScreen`'s host: the base record's screen and the activation's surfaces.
@@ -1077,34 +990,6 @@ unsafe extern "C" fn device_enumerated(
 
 // ---- the C ABI: DX7Rasterizer's forwarders ----------------------------------------------------------------------------
 
-/// A cached render state (`ee_dx7r_set`): the `unsigned long` setters.
-#[repr(u32)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EeDx7RastSet {
-    AlphaTesting = 1,
-    AlphaTestingCompareState,
-    AntiAliasing,
-    ColorKeying,
-    Dithering,
-    DrawStyle,
-    Fog,
-    Lighting,
-    Shading,
-    ShadingColorSource,
-    Specular,
-    ZBuffer,
-    ZCompare,
-}
-
-/// A colour setter (`ee_dx7r_set_color`).
-#[repr(u32)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EeDx7RastColor {
-    Ambient = 1,
-    Fog,
-    Debug,
-}
-
 /// `DX7Rasterizer(inName)`: `base` is the `GERasterizer`'s object.
 pub unsafe fn ee_dx7r_new(
     host: EeDx7RastHostFn,
@@ -1153,24 +1038,6 @@ pub unsafe fn ee_dx7r_deactivate(p: *mut EeDx7Rasterizer) -> i32 {
     K_OK
 }
 
-/// `Clear` (`color` a `GEColor`) or, `color` NULL, `ClearZBuffer` to `z`; `rect` is left, top, right, bottom.
-pub unsafe fn ee_dx7r_clear(
-    p: *mut EeDx7Rasterizer,
-    ge_rect: *const [f32; 4],
-    color: *const EeGeRastColor,
-    z: f32,
-    screen: u32,
-) -> i32 {
-    // a GERectangle's members (bottom, left, right, top) as left, top, right, bottom
-    let [bottom, left, right, top] = *ge_rect;
-    let rect = [left, top, right, bottom];
-    let r = &*p;
-    match color.as_ref() {
-        Some(c) => r.clear(rect, [c.red, c.green, c.blue], screen),
-        None => r.clear_z(rect, z, screen),
-    }
-}
-
 /// `GetTotalVideoMemory` (`total`) or `GetAvailableVideoMemory`: `out` is written on success only.
 pub unsafe fn ee_dx7r_video_memory(p: *mut EeDx7Rasterizer, screen: u32, total: bool, out: *mut u32) -> i32 {
     let (result, t, f) = EeDx7Rasterizer::video_memory(p, screen);
@@ -1190,75 +1057,10 @@ pub unsafe fn ee_dx7r_card_flag(p: *mut EeDx7Rasterizer, screen: u32, dirty: boo
     }
 }
 
-/// `AddLight`: `light` is a `GELight`.
-pub unsafe fn ee_dx7r_add_light(p: *mut EeDx7Rasterizer, light: *mut c_void, screen: u32, out_index: *mut u32) -> i32 {
-    let (result, index) = EeDx7Rasterizer::add_light(p, light, screen);
-    *out_index = index;
-    result
-}
-
-pub unsafe fn ee_dx7r_set(p: *mut EeDx7Rasterizer, which: EeDx7RastSet, value: u32, screen: u32) {
-    let r = &mut *p;
-    match which {
-        EeDx7RastSet::AlphaTesting => r.set_alpha_testing(value, screen),
-        EeDx7RastSet::AlphaTestingCompareState => r.set_alpha_testing_compare_state(value, screen),
-        EeDx7RastSet::AntiAliasing => r.set_anti_aliasing(value, screen),
-        EeDx7RastSet::ColorKeying => r.set_color_keying(value, screen),
-        EeDx7RastSet::Dithering => r.set_dithering(value, screen),
-        EeDx7RastSet::DrawStyle => r.set_draw_style(value, screen),
-        EeDx7RastSet::Fog => r.set_fog(value, screen),
-        EeDx7RastSet::Lighting => r.set_lighting(value, screen),
-        EeDx7RastSet::Shading => r.set_shading(value, screen),
-        EeDx7RastSet::ShadingColorSource => r.set_shading_color_source(value, screen),
-        EeDx7RastSet::Specular => r.set_specular(value, screen),
-        EeDx7RastSet::ZBuffer => r.set_z_buffer(value, screen),
-        EeDx7RastSet::ZCompare => r.set_z_compare(value, screen),
-    }
-}
-
-/// `SetAmbientIntensity` (`intensity`) or `SetAlphaTestingRefValue`.
-pub unsafe fn ee_dx7r_set_float(p: *mut EeDx7Rasterizer, intensity: bool, value: f32, screen: u32) {
-    let r = &*p;
-    if intensity {
-        r.set_ambient(None, value, screen);
-    } else {
-        r.set_alpha_testing_ref_value(value, screen);
-    }
-}
-
-/// `SetAmbientColor`, `SetFogColor`, `SetDebugColor`: `color` is a `GEColor`.
-pub unsafe fn ee_dx7r_set_color(
-    p: *mut EeDx7Rasterizer,
-    which: EeDx7RastColor,
-    color: *const EeGeRastColor,
-    screen: u32,
-) {
-    let r = &mut *p;
-    match which {
-        EeDx7RastColor::Ambient => r.set_ambient(color.as_ref(), 0.0, screen),
-        EeDx7RastColor::Fog => r.set_fog_color(&*color, screen),
-        EeDx7RastColor::Debug => {
-            let c = *color;
-            r.set_debug_color([c.red, c.green, c.blue])
-        }
-    }
-}
-
 pub unsafe fn ee_dx7r_set_blending(p: *mut EeDx7Rasterizer, source: u32, destination: u32, screen: u32) {
     (&mut *p).set_blending(source, destination, screen)
 }
 
-pub unsafe fn ee_dx7r_set_culling(p: *mut EeDx7Rasterizer, value: u32) {
-    (&*p).set_culling(value)
-}
-
-pub unsafe fn ee_dx7r_set_fog_range(p: *mut EeDx7Rasterizer, start: f32, end: f32, screen: u32) {
-    (&*p).set_fog_range(start, end, screen)
-}
-
 pub unsafe fn ee_dx7r_show_scene(p: *mut EeDx7Rasterizer, screen: u32) -> i32 {
-    if crate::dx7::digest2d::enabled() {
-        crate::dx7::digest2d::frame();
-    }
     EeDx7Rasterizer::show_scene(p, screen)
 }

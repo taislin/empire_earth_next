@@ -10,9 +10,13 @@
 # players alive (alive_computers [2, 3]) and both running classic_lua (engines in the game log); a LAN game between two instances through the WON lobby
 # (tools/harness/lan_game.py) "RESULT PASS lan-game"; the script ends "GATES PASS".
 #
-# --iced: the iced UI visual parity gate (tools/iced_compare.py, all 29 ui_iced switches off vs on at tolerance 8,
-# --max-diff 2.0, --size 1024x768) across --exercise tour, --exercise iced, and --exercise won. Writes report.md and
-# report.json under build/gates/iced_compare/{tour,iced,won} (reports are committable without retail PNGs).
+# --iced: the iced UI visual parity gate after the toolkit (docs/progress/iced-phase3-plan.md, "The parity gate after
+# the toolkit"): tools/iced_compare.py --reference runs iced live (and with blank glyphs) for --exercise tour, iced and
+# won and checks every milestone against the frozen references in tests/iced_references (parity against frozen A with
+# the manifest's limits: tolerance 8, 2% total or an approved text-only exception, non-text at most its frozen value
+# + 0.10; drift against frozen B: non-text 0.10%, text 0.20%). No limit is given here: they are the manifest's, and
+# tools/iced_compare_tests.py's ratchet (run first) fails any loosening without an Owner-approved: line. Writes
+# report.md and report.json under build/gates/iced_compare/{tour,iced,won}.
 # REQUIRED merge check for every merge touching iced (crates/ee_iced, crates/ee_game/src/iced_ui, or iced harness/gate
 # tooling): run `tools/gates.sh --iced` and state its result in the merge message.
 #
@@ -60,12 +64,18 @@ if [ "$1" = "--iced" ]; then
   FAILED=0
   iced_gate() {   # exercise, data option
     mkdir -p "build/gates/iced_compare/$1"
-    "$P" -I tools/iced_compare.py --exercise "$1" --all-switches --tolerance 8 --max-diff 2.0 --size 1024x768 \
-        --out "build/gates/iced_compare/$1" $2 > "build/gates/iced_$1.log" 2>&1
+    "$P" -I tools/iced_compare.py --reference --exercise "$1" --out "build/gates/iced_compare/$1" $2 \
+        > "build/gates/iced_$1.log" 2>&1
     RC=$?
     grep -E "^run |^   RESULT |^COMPARE " "build/gates/iced_$1.log"
     if [ "$RC" != 0 ]; then FAILED=1; fi
   }
+  echo "== iced reference ratchet and hashes"
+  if "$P" -I tools/iced_compare_tests.py IcedReferenceRatchetTests > build/gates/iced_ratchet.log 2>&1; then
+    echo "   RESULT PASS reference ratchet"
+  else
+    echo "   RESULT FAIL reference ratchet (build/gates/iced_ratchet.log)"; FAILED=1
+  fi
   echo "== iced parity gate: tour"; iced_gate tour "$DATA"
   echo "== iced parity gate: iced"; iced_gate iced "$DATA"
   # the region limits against this run's real captures: each wrong view (another screen or tab) must fail them

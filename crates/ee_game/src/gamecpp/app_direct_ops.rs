@@ -82,8 +82,6 @@ mod stubs {
     }
     pub(crate) fn new_texture_manager() {}
     pub(crate) fn delete_texture_manager() {}
-    pub(crate) fn new_model_manager() {}
-    pub(crate) fn delete_model_manager() {}
     pub(crate) fn create_game_window(_: f32, _: f32, _: u32, _: u32, _: u32) -> i64 {
         0
     }
@@ -225,8 +223,6 @@ mod imp {
         GeInitialize,
         NewTextureManager,
         DeleteTextureManager,
-        NewModelManager,
-        DeleteModelManager,
         CreateGameWindow(f32, f32, u32, u32, u32),
         DeleteGameWindow,
         FontCreate(P, bool, i64),
@@ -593,22 +589,6 @@ mod imp {
                     }
                     0
                 }
-                AppCmd::NewModelManager => {
-                    let slot =
-                        Box::into_raw(Box::new(core::ptr::null_mut::<ee_render::ge::manobj::EeGeModelManager>()));
-                    *slot = ee_render::ge::game_hosts::ee_ge_game_modman_new(slot.cast(), g::get!(gDataPath));
-                    g::set!(gModelManager, slot.cast());
-                    0
-                }
-                AppCmd::DeleteModelManager => {
-                    let old = g::swap!(gModelManager, core::ptr::null_mut());
-                    if !old.is_null() {
-                        let slot = old as *mut *mut ee_render::ge::manobj::EeGeModelManager;
-                        ee_render::ge::manobj::ee_ge_modman_free(*slot);
-                        drop(Box::from_raw(slot));
-                    }
-                    0
-                }
                 AppCmd::CreateGameWindow(x, y, w, h, flags) => {
                     let mut win = g::get!(gGameWindow);
                     let r = ee_render::ge::game_hosts::ee_dx7sc_game_create_window(
@@ -796,12 +776,6 @@ mod imp {
     }
     pub(crate) fn delete_texture_manager() {
         exec(AppCmd::DeleteTextureManager);
-    }
-    pub(crate) fn new_model_manager() {
-        exec(AppCmd::NewModelManager);
-    }
-    pub(crate) fn delete_model_manager() {
-        exec(AppCmd::DeleteModelManager);
     }
     pub(crate) fn create_game_window(x: f32, y: f32, w: u32, h: u32, flags: u32) -> i64 {
         exec(AppCmd::CreateGameWindow(x, y, w, h, flags))

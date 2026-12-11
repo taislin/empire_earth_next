@@ -158,7 +158,6 @@ fn the_draw_redraws_the_unit_model_additively() {
             "frame 6",
             "scale 1.25",
             "transform 4 0 0",
-            "prepare",
             "draw 1",
             "fog 1"
         ]

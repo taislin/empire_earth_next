@@ -9,14 +9,14 @@
 //! (the text view and the scroller, `SmartPtr`s) and the Container base; its methods are one-line forwarders and each
 //! of its host's ops (`EeWonBrowserOp`, WONGUI/BrowserComponent.cpp) one of the original's statements.
 
-use crate::handles::StateCell as RefCell;
+use ee_won_core::handles::StateCell as RefCell;
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void};
 use std::ops::Deref;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use crate::guistring::{narrow, widen};
+use ee_won_core::guistring::{narrow, widen};
 use ee_won_net::http::{Url, EE_WON_URL_FILE, EE_WON_URL_FTP, EE_WON_URL_HTTP, EE_WON_URL_NONE};
 use ee_won_net::wonfile::EeWonFile;
 

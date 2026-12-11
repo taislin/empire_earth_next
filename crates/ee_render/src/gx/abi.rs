@@ -188,51 +188,6 @@ impl GxMatrix {
     }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct GxColorValue {
-    pub r: f32,
-    pub g: f32,
-    pub b: f32,
-    pub a: f32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct GxVector {
-    pub x: f32,
-    pub y: f32,
-    pub z: f32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct GxMaterial {
-    pub diffuse: GxColorValue,
-    pub ambient: GxColorValue,
-    pub specular: GxColorValue,
-    pub emissive: GxColorValue,
-    pub power: f32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct GxLight {
-    pub dltType: u32,
-    pub dcvDiffuse: GxColorValue,
-    pub dcvSpecular: GxColorValue,
-    pub dcvAmbient: GxColorValue,
-    pub dvPosition: GxVector,
-    pub dvDirection: GxVector,
-    pub dvRange: f32,
-    pub dvFalloff: f32,
-    pub dvAttenuation0: f32,
-    pub dvAttenuation1: f32,
-    pub dvAttenuation2: f32,
-    pub dvTheta: f32,
-    pub dvPhi: f32,
-}
-
 /// cbindgen:ignore
 /// `platform/PlatFont.h`'s `PlatFontTarget`.
 #[repr(C)]
@@ -306,15 +261,11 @@ mod tests {
         assert_eq!(size_of::<Rect>(), 16);
         assert_eq!(size_of::<GxRect>(), 4 * size_of::<i32>());
         assert_eq!(size_of::<GxMatrix>(), 64);
-        assert_eq!(size_of::<GxColorValue>(), 16);
-        assert_eq!(size_of::<GxVector>(), 12);
-        assert_eq!(size_of::<GxMaterial>(), 4 * 16 + 4);
         assert_eq!(offset_of!(GxSurfaceDesc, lPitch), 4 * ul);
         assert_eq!(offset_of!(GxSurfaceDesc, lpSurface), if ul == 4 { 32 } else { 64 });
         assert_eq!(offset_of!(GxSurfaceDesc, ddpfPixelFormat), offset_of!(GxSurfaceDesc, ddckCKSrcBlt) + 2 * ul);
         assert_eq!(offset_of!(GxViewport, dvMinZ), 4 * ul);
         assert_eq!(size_of::<PlatFontTarget>(), 32);
-        assert_eq!(offset_of!(GxLight, dvRange) - ul.max(4), 16 * 3 + 12 * 2);
         assert_eq!(size_of::<GxDeviceIdentifier>(), 512 + 2 * ul);
     }
 

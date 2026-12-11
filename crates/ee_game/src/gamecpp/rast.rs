@@ -9,17 +9,17 @@
 use std::ffi::c_void;
 
 use ee_base::math::types::GeRectangle;
-use ee_render::dx7::draw_ffi::{ee_dx7r_light_terrain, ee_dx7r_transform_to_camera};
 use ee_render::dx7::rastobj::{ee_dx7r_deactivate, ee_dx7r_show_scene, ee_dx7r_video_memory, EeDx7Rasterizer};
 use ee_render::ge::cppobj;
 use ee_render::ge::rastobj::{
-    ee_ge_rast_get, ee_ge_rast_ripple_values, ee_ge_rast_screen, ee_ge_rast_screen_set, ee_ge_rast_set, EeGeRastColor,
-    EeGeRastScreen, EeGeRastState, EeGeRastVal, EeGeRasterizer,
+    ee_ge_rast_get, ee_ge_rast_screen, ee_ge_rast_screen_set, ee_ge_rast_set, EeGeRastColor, EeGeRastScreen,
+    EeGeRastState, EeGeRastVal, EeGeRasterizer,
 };
 pub(crate) use ee_render::ge::texobj_tex::EeGeTexStageField as TexStage;
 use ee_render::ge::texobj_tex::{ee_ge_tex_set_stage, ee_ge_tex_set_stage_bias, EeGeTexture};
 use ee_render::gestate::{GEBlendFactor, GECompareFunction, GECullMode, GEZBufferMode};
 use ee_render::geval::viewport::GeViewport;
+use ee_render::renderer::scene_state::SceneState;
 use ee_render::renderer::terrain_state::TerrainRender;
 use ee_sim::terrain::TerrainField;
 
@@ -95,17 +95,11 @@ enum RastCmd<'a> {
     Screen(Rast, &'a mut *mut EeGeRastScreen),
     ScreenSet(Rast, EeGeRastState, isize),
     GetVal(Rast, EeGeRastVal),
-    RemoveAllLights(Rast),
-    WaterRipple(Rast, [f32; 3]),
     ShowScene(Rast),
     Activate(Rast),
     Deactivate(Rast),
     VideoMemory(Rast, &'a mut u32),
     SetScreenId(Rast, u32),
-    LightTerrain(Rast, &'a TerrainRender, &'a mut Option<ee_render::renderer::terrain::TerrainLights>),
-    TransformToCamera(Rast, &'a TerrainRender, f32, bool, &'a mut (ee_render::renderer::terrain::Ripple, f32)),
-    AmbientColor(Rast, &'a mut [f32; 3]),
-    AmbientIntensity(Rast, &'a mut f32),
     DrawBitmap(Rast, usize),
     TexStage(usize, TexStage, u32),
     TexMipBias(usize, f32),
@@ -124,38 +118,12 @@ fn exec(cmd: RastCmd<'_>) -> isize {
                 0
             }
             RastCmd::GetVal(r, val) => ee_ge_rast_get(r.ge, val),
-            RastCmd::RemoveAllLights(r) => {
-                ee_render::dx7::rastobj::EeDx7Rasterizer::remove_all_lights(r.dx7, r.screen);
-                0
-            }
-            RastCmd::WaterRipple(r, v) => {
-                ee_ge_rast_ripple_values(r.ge, v[0], v[1], v[2]);
-                0
-            }
             RastCmd::ShowScene(r) => ee_dx7r_show_scene(r.dx7, r.screen) as isize,
             RastCmd::Activate(r) => ee_render::ge::rastobj::EeGeRasterizer::activate(r.ge) as isize,
             RastCmd::Deactivate(r) => ee_dx7r_deactivate(r.dx7) as isize,
             RastCmd::VideoMemory(r, out) => ee_dx7r_video_memory(r.dx7, r.screen, true, out) as isize,
             RastCmd::SetScreenId(r, id) => {
                 ee_ge_rast_set(r.ge, EeGeRastVal::ScreenId, id as isize);
-                0
-            }
-            RastCmd::LightTerrain(r, render, out) => {
-                *out = ee_dx7r_light_terrain(r.dx7, r.screen, render.visible_rows().len());
-                0
-            }
-            RastCmd::TransformToCamera(r, render, scale, water_only, out) => {
-                let (rows, water) = (render.visible_rows().len(), render.visible_water_percentage());
-                *out = ee_dx7r_transform_to_camera(r.dx7, rows, water, scale, water_only);
-                0
-            }
-            RastCmd::AmbientColor(r, out) => {
-                let c = &*ee_render::ge::rastobj::ee_ge_rast_color(r.ge, false);
-                *out = [c.red, c.green, c.blue];
-                0
-            }
-            RastCmd::AmbientIntensity(r, out) => {
-                *out = ee_render::ge::rastobj::ee_ge_rast_ambient_intensity(r.ge);
                 0
             }
             RastCmd::DrawBitmap(r, bitmap) => {
@@ -213,10 +181,6 @@ impl Rast {
         let color = EeGeRastColor { red: rgb[0], green: rgb[1], blue: rgb[2] };
         self.dx7_mut().set_fog_color(&color, self.screen);
     }
-    /// `SetFogRange`.
-    pub(crate) fn set_fog_range(self, start: f32, end: f32) {
-        self.dx7_mut().set_fog_range(start, end, self.screen);
-    }
     /// `SetFogType` (only recorded in the screen's state).
     pub(crate) fn set_fog_type(self, kind: u32) {
         self.set_screen_state(EeGeRastState::FogType, kind as isize)
@@ -241,10 +205,6 @@ impl Rast {
     /// `GetAlphaTestingRefValue`.
     pub(crate) fn alpha_ref(self) -> f32 {
         self.screen_state().alpha_testing_ref_value
-    }
-    /// `RemoveAllLights`.
-    pub(crate) fn remove_all_lights(self) {
-        exec(RastCmd::RemoveAllLights(self));
     }
     /// `SetLighting`.
     pub(crate) fn set_lighting(self, state: u32) {
@@ -281,10 +241,6 @@ impl Rast {
     /// `SetWaitForVSync` (only recorded in the screen's state).
     pub(crate) fn set_wait_for_vsync(self, state: bool) {
         self.set_screen_state(EeGeRastState::WaitForVSync, state as isize)
-    }
-    /// `SetWaterRippleEffect`.
-    pub(crate) fn set_water_ripple(self, ripple: &[f32; 3]) {
-        exec(RastCmd::WaterRipple(self, *ripple));
     }
     /// `ShowScene`.
     pub(crate) fn show_scene(self) -> i32 {
@@ -349,9 +305,24 @@ impl Rast {
     pub(crate) fn set_culling(self, mode: u32) {
         self.dx7_mut().set_culling(mode);
     }
-    /// `SetBlending`.
-    pub(crate) fn set_blending(self, source: u32, destination: u32) {
-        self.dx7_mut().set_blending(source, destination, self.screen);
+    /// The 3D scene's render states (`scene`) set on the rasterizer, for a draw of the 3D scene still made by the
+    /// old UI's 2D path (the effects' screen lines): it draws in the states the scene's draws set, as when the two
+    /// shared GE's record.
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) fn set_scene_states(self) {
+        let s = scene(|s| s.clone());
+        let d = self.dx7_mut();
+        d.set_lighting(s.lighting, self.screen);
+        d.set_fog(s.fog_state, self.screen);
+        d.set_blending(s.blending.0, s.blending.1, self.screen);
+        d.set_z_buffer(s.z_buffer, self.screen);
+        d.set_z_compare(s.z_compare, self.screen);
+        d.set_alpha_testing(s.alpha_testing, self.screen);
+        d.set_alpha_testing_compare_state(s.alpha_compare, self.screen);
+        d.set_alpha_testing_ref_value(s.alpha_ref, self.screen);
+        d.set_shading_color_source(s.shading_color_source, self.screen);
+        d.set_color_keying(s.color_keying, self.screen);
+        d.set_culling(s.culling);
     }
     /// `ClearZBuffer(z, rectangle)`.
     pub(crate) fn clear_z(self, z: f32, rectangle: &GeRectangle) {
@@ -361,68 +332,57 @@ impl Rast {
     pub(crate) fn clear_black(self, rectangle: &GeRectangle) {
         self.dx7_mut().clear(clear_rect(rectangle), [0.0, 0.0, 0.0], self.screen);
     }
-    /// `GetDirtyRectangleSupport` (the card flags' second; the first is `GetCanModulateTextureAlpha`).
+    /// `GetCanModulateTextureAlpha` (the card flags' first).
+    pub(crate) fn can_modulate_alpha(self) -> bool {
+        self.dx7_mut().card_flags(self.screen).0
+    }
+    /// `GetDirtyRectangleSupport` (the card flags' second).
     pub(crate) fn dirty_rectangle_support(self) -> bool {
         self.dx7_mut().card_flags(self.screen).1
-    }
-    /// `Light(mesh)`: the visible terrain's vertices lit.
-    /// The lights gathered (None with no visible tile row): the new renderer's terrain lights its points with them.
-    pub(crate) fn light_terrain(self, render: &TerrainRender) -> Option<ee_render::renderer::terrain::TerrainLights> {
-        let mut out = None;
-        exec(RastCmd::LightTerrain(self, render, &mut out));
-        out
-    }
-    /// `TransformToCamera(mesh, viewport, scale, water_only, orthographic)`.
-    pub(crate) fn transform_to_camera(
-        self,
-        render: &TerrainRender,
-        scale: f32,
-        water_only: bool,
-    ) -> (ee_render::renderer::terrain::Ripple, f32) {
-        let mut out = (ee_render::renderer::terrain::Ripple::default(), 0.0);
-        exec(RastCmd::TransformToCamera(self, render, scale, water_only, &mut out));
-        out
     }
     /// `SetViewport(viewport)`.
     pub(crate) fn set_viewport(self, viewport: *const GeViewport) {
         self.dx7_mut().set_viewport(viewport_ref(viewport), self.screen);
-    }
-    /// `GetLighting(screen)`, `GetZBuffer(screen)`, `GetZCompare(screen)`.
-    #[cfg_attr(test, allow(dead_code))]
-    pub(crate) fn lighting(self) -> u32 {
-        self.screen_state().lighting
-    }
-    #[cfg_attr(test, allow(dead_code))]
-    pub(crate) fn z_buffer(self) -> u32 {
-        self.screen_state().z_buffer
-    }
-    #[cfg_attr(test, allow(dead_code))]
-    pub(crate) fn z_compare(self) -> u32 {
-        self.screen_state().z_compare
-    }
-    /// `GetAmbientColor()` (the set colour, not the computed one).
-    #[cfg_attr(test, allow(dead_code))]
-    pub(crate) fn ambient_color(self) -> [f32; 3] {
-        let mut out = [0.0; 3];
-        exec(RastCmd::AmbientColor(self, &mut out));
-        out
-    }
-    /// `GetAmbientIntensity()`.
-    #[cfg_attr(test, allow(dead_code))]
-    pub(crate) fn ambient_intensity(self) -> f32 {
-        let mut out = 0.0;
-        exec(RastCmd::AmbientIntensity(self, &mut out));
-        out
     }
     /// `Draw(bitmap, screen)` of a `GEBitmap*` (its Rust bitmap's, read in place).
     #[cfg_attr(test, allow(dead_code))]
     pub(crate) fn draw_bitmap(self, bitmap: usize) -> i32 {
         exec(RastCmd::DrawBitmap(self, bitmap)) as i32
     }
-    /// `&GetViewport()`: the screen's viewport.
+    /// `&GetViewport()`: the screen's viewport (the old UI's: the minimap, the pointer's view test).
+    #[cfg_attr(test, allow(dead_code))]
     pub(crate) fn viewport(self) -> *mut GeViewport {
         &mut self.screen_state_mut().viewport
     }
+}
+
+// ---- the 3D scene's draw state (the renderer's: R4 step 5 part 2)
+
+/// The 3D scene's draw state, to read or set: the render states, ambient, fog, viewport and water clock the 3D draws
+/// set (the lighting set-ups, the render objects' scenes, the command units' arrow) and the renderer's recorders read.
+/// The `Rast` setters above write GE's screen records and DX7's device: the old UI's 2D draws' state.
+pub(crate) fn scene<R>(f: impl FnOnce(&mut SceneState) -> R) -> R {
+    ee_render::gx::ffi::with_renderer(|r| f(r.scene_state_mut()))
+}
+
+/// A viewport set for the 3D scene (its view rectangle and depth range), as `SetViewport` sets it on the rasterizer.
+pub(crate) fn scene_viewport(viewport: &GeViewport) {
+    scene(|s| s.set_viewport(viewport.view_rectangle, viewport.near_depth, viewport.far_depth));
+}
+
+/// `Light(mesh)`: the lights the visible terrain's points are lit with (None with no visible tile row).
+pub(crate) fn light_terrain(render: &TerrainRender) -> Option<ee_render::renderer::terrain::TerrainLights> {
+    ee_render::gx::ffi::with_renderer(|r| r.gather_terrain_lights(render.visible_rows().len()))
+}
+
+/// `TransformToCamera(mesh, viewport, scale, water_only, orthographic)`: the water's ripple and its clock.
+pub(crate) fn transform_to_camera(
+    render: &TerrainRender,
+    scale: f32,
+    water_only: bool,
+) -> (ee_render::renderer::terrain::Ripple, f32) {
+    let (rows, water) = (render.visible_rows().len(), render.visible_water_percentage());
+    scene(|s| s.transform_to_camera(rows, water, scale, water_only))
 }
 
 // ---- the viewports (GEViewport's inline members over its Rust record)

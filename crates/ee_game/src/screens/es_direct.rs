@@ -1981,7 +1981,7 @@ fn map_type_text(options: usize) -> *const core::ffi::c_char {
 pub fn find_generator(options: usize, line: crate::screens::game_cpp::EeScreensShimULongOut) -> i32 {
     // SAFETY: a C string; the out number of the call
     let name = unsafe { std::ffi::CStr::from_ptr(map_type_text(options)) }.to_bytes();
-    match ee_sim::rmap::object::find_generator_index(name) {
+    match crate::gamecpp::with_world_read_lock(|| ee_sim::rmap::object::find_generator_index(name)) {
         Some(index) => {
             // SAFETY: the out number of the call
             unsafe { *line.0 = index };
@@ -1996,18 +1996,22 @@ pub fn le_map_display(options: usize, o: EeScreensShimOut) {
     let raw = map_type_text(options);
     // SAFETY: a C string
     let name = unsafe { std::ffi::CStr::from_ptr(raw) }.to_bytes();
-    let display = ee_sim::rmap::object::generator_display_cstr(name).unwrap_or(raw);
-    str_direct::out_wide_of_text(o, display);
+    match crate::gamecpp::with_world_read_lock(|| ee_sim::rmap::object::generator_display_by_name(name)) {
+        Some(display) => str_direct::out_wide_of_text(o, display.as_ptr()),
+        None => str_direct::out_wide_of_text(o, raw),
+    }
 }
 
 /// `EEShimOut(out, UWideString(EERMGetGeneratorDisplayName(index)))`.
 pub fn tt_generator_display(index: u32, o: EeScreensShimOut) {
-    str_direct::out_wide_of_text(o, ee_sim::rmap::object::generator_text(index, true).as_ptr());
+    let text = crate::gamecpp::with_world_read_lock(|| ee_sim::rmap::object::generator_text(index, true));
+    str_direct::out_wide_of_text(o, text.as_ptr());
 }
 
 /// `EEShimOut(out, UWideString(EERMGetGeneratorName(index)))`.
 pub fn tt_generator_name(index: u32, o: EeScreensShimOut) {
-    str_direct::out_wide_of_text(o, ee_sim::rmap::object::generator_text(index, false).as_ptr());
+    let text = crate::gamecpp::with_world_read_lock(|| ee_sim::rmap::object::generator_text(index, false));
+    str_direct::out_wide_of_text(o, text.as_ptr());
 }
 
 /// `ee_gamecpp_server_refuse(server, EEScratch<EEGameOptionsPlayer*>(kScratchLobbyBoot))`.

@@ -1,9 +1,9 @@
 //! Direct glTF 2.0 / GLB -> [`MeshTable`] loading (R4.1, `docs/progress/renderer-simplification-plan.md`).
 //!
 //! Decodes `.glb` / `.gltf` assets via [`crate::openformats`] into [`MeshData`] and [`MeshKey`] entries inside
-//! [`MeshTable`] without routing mesh geometry through `GEModel` or `EeGeModel::mesh_data`.
+//! [`MeshTable`] without routing mesh geometry through the model cache's meshes.
 //!
-//! The [`MeshKey`] content hash and vertex/index layouts match `EeGeModel::mesh_key` / `EeGeModel::mesh_data`
+//! The [`MeshKey`] content hash and vertex/index layouts match the model cache's `NodeMesh::key` / `NodeMesh::data`
 //! bit-for-bit (including shared frames and per-LOD index ranges), so static models preloaded directly from glTF hit
 //! [`MeshTable`] and [`super::model_store::ModelStore`] on their first draw.
 
@@ -196,8 +196,7 @@ pub fn parse_materials(model: &CemModel, lod_count: u32) -> Vec<LoadedMaterial> 
 
 /// Converts one [`CemModel`] node directly into its [`MeshKey`] and [`MeshData`].
 ///
-/// Mirrors `EeGeModel::allocate(0, shared)` + `EeGeModel::store_loaded` and `EeGeModel::mesh_key` /
-/// `EeGeModel::mesh_data` exactly:
+/// Mirrors the model cache's `NodeMesh::store` and `NodeMesh::key` / `NodeMesh::data` exactly:
 /// - non-shared frames allocate their own `Standard` vertex buffers (white `0xffff_ffff` colour);
 /// - shared frames alias the vertex buffer at `(offset as u32).wrapping_add(frame)`;
 /// - each frame writes into `frame.target`'s vertex buffer;
@@ -215,7 +214,7 @@ pub fn cem_to_mesh(model: &CemModel, path: &[u32], shared: &[(u32, i32)]) -> Opt
         *dst = src;
     }
 
-    // 1. Frame slot allocation matching `EeGeModel::allocate(0, shared)`.
+    // 1. Frame slot allocation matching `NodeMesh::store`.
     let mut sorted = shared.to_vec();
     sorted.sort_by_key(|e| e.0);
     sorted.dedup_by_key(|e| e.0);
@@ -238,7 +237,7 @@ pub fn cem_to_mesh(model: &CemModel, path: &[u32], shared: &[(u32, i32)]) -> Opt
         frame_slot[i as usize] = frame_slot.get(source as usize).copied().flatten();
     }
 
-    // 2. Populate frame vertices matching `EeGeModel::store_loaded`.
+    // 2. Populate frame vertices matching `NodeMesh::store`.
     for i in 0..frame_count {
         let Some(frame) = model.frames.get(i as usize) else { continue };
         let Some(slot_idx) = frame_slot.get(frame.target as usize).copied().flatten() else { continue };
@@ -269,7 +268,7 @@ pub fn cem_to_mesh(model: &CemModel, path: &[u32], shared: &[(u32, i32)]) -> Opt
         }
     }
 
-    // 4. Build per-LOD index ranges matching `EeGeModel::allocate` + `store_loaded`.
+    // 4. Build per-LOD index ranges matching `NodeMesh::store`.
     let mut indices = Vec::new();
     let mut lods = Vec::with_capacity(lod_count as usize);
     for lod_idx in 0..lod_count {
@@ -288,7 +287,7 @@ pub fn cem_to_mesh(model: &CemModel, path: &[u32], shared: &[(u32, i32)]) -> Opt
         lods.push(start..indices.len() as u32);
     }
 
-    // 5. Compute `MeshKey` content hash matching `EeGeModel::mesh_key`.
+    // 5. Compute `MeshKey` content hash matching `NodeMesh::key`.
     let mut hasher = MeshHasher::default();
     for c in center {
         hasher.write_f32(c);

@@ -58,7 +58,6 @@ pub mod guitext;
 pub(crate) mod guitree;
 pub(crate) mod guiwin;
 pub(crate) mod guiwrap;
-pub mod handles;
 pub(crate) mod imgdec;
 pub(crate) mod imgfilter;
 pub mod imgobj;

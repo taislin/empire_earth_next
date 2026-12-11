@@ -81,7 +81,6 @@ fn graphic_effect_count() -> u32 {
     ee_render::gfx::geffect_table::ee_gfx_geffect_count()
 }
 enum FwCmd<'a> {
-    ModDeref(u64),
     Init(&'a EeGfxObjectLayout),
     ManagerIo(*mut EeGfxEffectManager, &'a EeGfxEffectFile, u32, u32, bool),
     ManagerCreate(*mut EeGfxEffectManager, &'a EeGfxEffectArgs, *mut u32),
@@ -91,10 +90,6 @@ fn exec_fw(cmd: FwCmd<'_>) -> i32 {
     // SAFETY: live GE model and gfx effect manager handles
     unsafe {
         match cmd {
-            FwCmd::ModDeref(m) => {
-                ee_render::ge::modobj::ee_ge_mod_dereference(ee_render::ge::cppobj::counted(m as usize));
-                0
-            }
             FwCmd::Init(layout) => {
                 ee_gfx_object_layout_set(layout);
                 ee_gfx_effect_world_set(Box::leak(Box::new(world())));
@@ -113,9 +108,6 @@ fn exec_fw(cmd: FwCmd<'_>) -> i32 {
     }
 }
 
-fn model_release(m: u64) {
-    exec_fw(FwCmd::ModDeref(m));
-}
 fn media_load(o: u64) -> i32 {
     super::media_load(o as P, true)
 }
@@ -263,7 +255,6 @@ fn glow_rows(_: *mut c_void) -> u32 {
 
 fn world() -> EeGfxEffectWorld {
     EeGfxEffectWorld {
-        ge_texture: super::ro_models::ge_texture,
         unit_reference,
         unit_release,
         unit_by_id,
@@ -274,7 +265,6 @@ fn world() -> EeGfxEffectWorld {
         graphic_effect_media,
         graphic_effect_by_id,
         graphic_effect_count,
-        model_release,
         media_load,
         media_unload,
         sound_release: ee_gamecpp_fx_sound_release,

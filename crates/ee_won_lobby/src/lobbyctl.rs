@@ -22,7 +22,7 @@ use std::ops::Deref;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use ee_won_gui::handles::SyncCell as Cell;
+use ee_won_core::handles::SyncCell as Cell;
 
 /// The control kinds (the original classes; LobbyOptionsCtrl's LAN and Internet tabs are two kinds).
 #[repr(u32)]
@@ -623,7 +623,8 @@ pub enum EeWonLobbyCtlOp {
     /// `LobbyEvtGet(a, LobbyEvtField::Value)` (a sync event's slot or option; R6 WON lobby and network round 37).
     EventParam,
     /// The saved game's choice: `EELobbyFn2988E9()`'s directory, `EELobbyGetFileDialog()`, its
-    /// `ListFiles(dir, ".ees")` and `LobbyDoDialog`'s result (-1 without a dialog).
+    /// `ListFiles(dir, ".ees")` and `LobbyDoDialog`'s result (-1 without a dialog). A test's host answers it; the
+    /// game's control asks the dialog (`choose_saved_game`).
     ChooseSavedGame,
     /// `((ComboBox*)a)->SetText(GUIString(b))` (`b` a `GUIStringData`, 0 the empty string; round 5:
     /// EELobbyPlayerOptionsCtrl).
@@ -1949,7 +1950,7 @@ impl EeWonLobbyCtl {
     fn game_find(&self, op: Op, config: isize, slot: isize) -> Option<isize> {
         use ee_won_gui::compmade::{ee_won_comp_made_is, EeWonMadeClass as M};
         use EeWonLobbyCtlType as T;
-        let real = ee_won_gui::compobj::is_real_game();
+        let real = ee_won_core::game::is_game();
         if real && (op == Op::ReportMissing || op == Op::ReportInvalidType) {
             // (the slot is the op's first argument)
             let s = SLOTS.get(usize::try_from(config).ok()?)?;
@@ -2025,7 +2026,7 @@ impl EeWonLobbyCtl {
     /// the browser sent home, the colour button's colour, the default fonts.
     fn game_small(&self, op: Op, a: isize, b: isize, c: isize) -> Option<isize> {
         use crate::eecolor::{ee_won_eecolor_of, EeWonEeColorCall as CC, EeWonEeColorKind};
-        if !ee_won_gui::compobj::is_real_game() {
+        if !ee_won_core::game::is_game() {
             return None;
         }
         let color = |call: CC, v: isize| {
@@ -2061,6 +2062,16 @@ impl EeWonLobbyCtl {
             Op::DefaultFontMod => ee_won_gui::gamewin::ee_won_wm_default_font_mod(b as i32, c as i32) as isize,
             _ => return None,
         })
+    }
+
+    /// The model text member `t` of `obj` as a text argument (P3-6b: the model keeps values; a driver's world
+    /// answers `MGet` with its own text).
+    pub(crate) fn mtext(&self, obj: isize, t: crate::modelobj::ModelText) -> crate::lobbytext::TextArg {
+        if self.model.get() {
+            crate::lobbytext::TextArg::model(obj, t)
+        } else {
+            crate::lobbytext::TextArg::Borrowed(self.host_op(Op::MGet, obj, t.field() as isize, 0))
+        }
     }
 
     fn host_op(&self, op: Op, a: isize, b: isize, c: isize) -> isize {
@@ -2859,16 +2870,7 @@ impl EeWonLobbyCtl {
         }
         let old = self.game(game, GC::GetOption, 0, 0) as i32;
         if self.op(Op::ComboGetSel, combo, 0, 0) == 1 {
-            let result = self.op(Op::ChooseSavedGame, 0, 0, 0);
-            let game = self.op(Op::MyGame, 0, 0, 0);
-            if game != 0 {
-                if result == 100001 {
-                    self.game(game, GC::SetOption, 0, 1);
-                    self.game(game, GC::SendGameState, 0, 0);
-                } else {
-                    self.op(Op::ComboSetSel, combo, old as isize, 0);
-                }
-            }
+            self.choose_saved_game(old);
         } else {
             self.op(Op::ComboSetSel, combo, 0, 0);
             self.game(game, GC::SetOption, 0, 0);
@@ -2879,6 +2881,53 @@ impl EeWonLobbyCtl {
                 }
             }
             self.game(game, GC::SendGameState, 0, 0);
+        }
+    }
+
+    /// ChangeGameType's saved game: the saved games directory's `.ees` files in the file dialog, asked (P3-6 step
+    /// 2: [`EeWonLobbyCtl::saved_game_chosen`] takes its result; -1 without the dialog). A test's control has its
+    /// host run the dialog (`ChooseSavedGame`).
+    fn choose_saved_game(&self, old: i32) {
+        if !self.model.get() {
+            let result = self.op(Op::ChooseSavedGame, 0, 0, 0);
+            return self.saved_game_chosen(old, result);
+        }
+        let dialog = self.op(Op::FileDialogGet, 0, 0, 0);
+        if dialog == 0 {
+            return self.saved_game_chosen(old, -1);
+        }
+        self.op(Op::AddRef, dialog, 0, 0);
+        self.op(Op::FileDialogListSaves, dialog, 0, 0);
+        let shown = crate::lanview::push_dialog_on(
+            crate::lanview::LobbyDialogKind::LobbyFile,
+            crate::lobbytext::dialog_rust(dialog),
+        );
+        let id = self.id as isize;
+        crate::lobbyprv::dlg_begin(
+            dialog,
+            Box::new(move |result| {
+                drop(shown);
+                crate::hostops::rc(false, dialog);
+                if let Some(ctl) = lookup(id) {
+                    ctl.saved_game_chosen(old, result as isize);
+                }
+            }),
+        );
+    }
+
+    /// ChangeGameType after the file dialog's `result`: a load (its OK) makes the game a saved game and sends it;
+    /// else the Game Type combo box goes back to the game's type `old`.
+    fn saved_game_chosen(&self, old: i32, result: isize) {
+        let game = self.op(Op::MyGame, 0, 0, 0);
+        if game == 0 {
+            return;
+        }
+        if result == 100001 {
+            self.game(game, GC::SetOption, 0, 1);
+            self.game(game, GC::SendGameState, 0, 0);
+        } else {
+            let combo = self.option_combo(0);
+            self.op(Op::ComboSetSel, combo, old as isize, 0);
         }
     }
 

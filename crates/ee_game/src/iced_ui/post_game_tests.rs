@@ -363,3 +363,22 @@ fn layout_fits_viewport_at_800x600_and_1920x1080() {
     let s = screen(true);
     crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080("post_game", |size| s.view::<Cpu>(size));
 }
+
+#[test]
+fn the_help_key_follows_the_hovered_help_and_the_banner_waits_its_delay() {
+    // the toolkit's post-game form shows a control's help after its mHelpTextTimeDelay (0.8 s); the runtime's wait
+    // runs while the help key stays the same
+    let mut s = screen(true);
+    assert_eq!(s.help_key(), None);
+    s.update(Message::Hover(Some("Help A".to_owned())));
+    let a = s.help_key().expect("a key while a control is hovered");
+    assert_eq!(s.help_key(), Some(a), "the same control keeps its key");
+    s.update(Message::Hover(Some("Help B".to_owned())));
+    assert_ne!(s.help_key(), Some(a), "another control starts the wait again");
+    s.set_pointer_rest(std::time::Duration::from_millis(799));
+    assert!(simulator(&s).find("Help B").is_err(), "no help before the delay");
+    s.set_pointer_rest(std::time::Duration::from_millis(800));
+    simulator(&s).find("Help B").expect("the banner after the delay");
+    s.update(Message::Hover(None));
+    assert_eq!(s.help_key(), None);
+}

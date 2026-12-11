@@ -117,17 +117,6 @@ pub struct Identifier {
     pub device: u32,
 }
 
-/// `GXLIGHT`'s fields the plug-in fills in.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Light {
-    pub kind: u32,
-    pub diffuse: [f32; 3],
-    pub position: [f32; 3],
-    pub direction: [f32; 3],
-    pub range: f32,
-    pub attenuation: [f32; 3],
-}
-
 /// `GESurfaceDescription` (`lle/GESurface.h`: the GE's `EeGeSurfaceDescription`, pinned below).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -219,8 +208,6 @@ pub trait Gx {
     fn device_set_transform(&mut self, d: H, state: u32, m: &[f32; 16]) -> i32;
     fn device_set_render_state(&mut self, d: H, state: u32, value: u32) -> i32;
     fn device_set_stage_state(&mut self, d: H, stage: u32, state: u32, value: u32) -> i32;
-    fn device_set_light(&mut self, d: H, index: u32, light: &Light) -> i32;
-    fn device_light_enable(&mut self, d: H, index: u32, on: bool) -> i32;
     fn device_validate(&mut self, d: H) -> (i32, u32);
 }
 
@@ -585,24 +572,6 @@ pub(crate) mod test_recorder {
         fn device_set_stage_state(&mut self, d: H, stage: u32, state: u32, value: u32) -> i32 {
             self.line(format!("device_set_stage_state {} {stage} {state} {value:x}", hx(d)));
             self.result("set_stage_state")
-        }
-        fn device_set_light(&mut self, d: H, index: u32, l: &Light) -> i32 {
-            let hexes = |v: &[f32]| v.iter().map(|x| format!("{:08x}", x.to_bits())).collect::<Vec<_>>().join(",");
-            self.line(format!(
-                "device_set_light {} {index} kind={} d={} p={} dr={} r={:08x} a={}",
-                hx(d),
-                l.kind,
-                hexes(&l.diffuse),
-                hexes(&l.position),
-                hexes(&l.direction),
-                l.range.to_bits(),
-                hexes(&l.attenuation)
-            ));
-            self.result("set_light")
-        }
-        fn device_light_enable(&mut self, d: H, index: u32, on: bool) -> i32 {
-            self.line(format!("device_light_enable {} {index} {}", hx(d), on as u32));
-            self.result("light_enable")
         }
         fn device_validate(&mut self, d: H) -> (i32, u32) {
             self.line(format!("device_validate {}", hx(d)));

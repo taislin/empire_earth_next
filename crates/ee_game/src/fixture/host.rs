@@ -404,30 +404,45 @@ pub fn exit(code: i32) -> ! {
 
 /// The world's read lock taken for the closure's time (none when the world has no lock: the closure is not run).
 pub fn with_read_lock<T>(f: impl FnOnce() -> T) -> Option<T> {
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            Call::new(EeFixtureOp::WorldLock).i(&[1]).go();
+        }
+    }
     if Call::new(EeFixtureOp::WorldLock).i(&[0]).go() == 0 {
         return None;
     }
-    let v = f();
-    Call::new(EeFixtureOp::WorldLock).i(&[1]).go();
-    Some(v)
+    let _guard = Guard;
+    Some(f())
 }
 
 /// The world's write lock taken for the closure's time.
 pub fn with_write_lock<T>(f: impl FnOnce() -> T) -> Option<T> {
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            Call::new(EeFixtureOp::WorldLock).i(&[3]).go();
+        }
+    }
     if Call::new(EeFixtureOp::WorldLock).i(&[2]).go() == 0 {
         return None;
     }
-    let v = f();
-    Call::new(EeFixtureOp::WorldLock).i(&[3]).go();
-    Some(v)
+    let _guard = Guard;
+    Some(f())
 }
 
 /// The UI's copy lock taken for the closure's time.
 pub fn with_ui_lock<T>(f: impl FnOnce() -> T) -> T {
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            Call::new(EeFixtureOp::UiLock).i(&[0]).go();
+        }
+    }
     Call::new(EeFixtureOp::UiLock).i(&[1]).go();
-    let v = f();
-    Call::new(EeFixtureOp::UiLock).i(&[0]).go();
-    v
+    let _guard = Guard;
+    f()
 }
 
 pub const EE_FIXTURE_STATE_PHYSICS: i64 = 1;
@@ -446,11 +461,11 @@ pub fn state() -> i64 {
     {
         use crate::gamecpp::globals::have;
         let bit = |on: bool, b: i64| if on { b } else { 0 };
-        let (map, lock) = crate::sim_driver::sim_host::world_map_and_lock();
+        let (map, lock_ready) = crate::sim_driver::sim_host::world_map_and_lock();
         let keyboard = crate::screens::input_direct::ui_has_keyboard();
         bit(have!(gPhysics), EE_FIXTURE_STATE_PHYSICS)
             | bit(map != 0, EE_FIXTURE_STATE_MAP)
-            | bit(!lock.is_null(), EE_FIXTURE_STATE_LOCK)
+            | bit(lock_ready, EE_FIXTURE_STATE_LOCK)
             | bit(have!(gMouse), EE_FIXTURE_STATE_MOUSE)
             | bit(keyboard, EE_FIXTURE_STATE_KEYBOARD)
             | bit(have!(gUserInterface), EE_FIXTURE_STATE_UI)

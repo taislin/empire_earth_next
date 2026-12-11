@@ -25,6 +25,20 @@ thread_local! {
     static MODAL_PUMP: ModalPumpState = const { ModalPumpState::new() };
 }
 
+/// The lobby driver's pass (P3-6 step 3), from the game's pump while the lobby's window manager is driven: the
+/// iced screens pumped (the screen stack chosen, its actions run, its frame drawn by the normal frame), then the
+/// lobby's window manager over the events waiting now (`gamewin::drive`), as the pump at the lobby's current dialog
+/// depth (a nested loop's waits inside it pump only a deeper dialog).
+pub fn drive_lobby() {
+    let depth = ee_won_lobby::lanview::dialog_depth();
+    MODAL_PUMP.with(|pump| {
+        pump.drive(depth, || {
+            super::super::pump_begin();
+            ee_won_gui::gamewin::drive();
+        })
+    });
+}
+
 /// Installs the lobby's wait filter (once; the lobby's loops are the platform wait's only callers).
 pub fn install_lobby_filter() {
     ee_base::plat_ui::window::set_wait_filter(lobby_wait_filter);

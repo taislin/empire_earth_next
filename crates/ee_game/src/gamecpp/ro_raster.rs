@@ -14,7 +14,7 @@ use ee_render::gfx::raster::{EeGfxModel, EeGfxRaster, EeGfxScreenLine, EeGfxText
 
 use super::render_object::{
     ee_gamecpp_ro_depth_range, ee_gamecpp_ro_draw_text, ee_gamecpp_ro_fog_factor, ee_gamecpp_ro_lighting,
-    ee_gamecpp_ro_rear_clipping, ee_gamecpp_ro_screen_line, ee_gamecpp_ro_screen_point,
+    ee_gamecpp_ro_screen_line,
 };
 use super::ro_units::{ee_gamecpp_ru_bar_set, ee_gamecpp_ru_label, ee_gamecpp_ru_screen_lines};
 use super::P;
@@ -27,7 +27,7 @@ fn fog_factor(location: *const Ge3DPoint, fog: u32) -> f32 {
 }
 fn model_draw(model: EeGfxModel, opacity: f32) -> i32 {
     if !super::ro_models::record(model, opacity) {
-        super::ro_models::draw_model(model, opacity, super::rast::screen_index(), super::orthographic());
+        super::ro_models::draw_model(model, opacity, super::orthographic());
     }
     0
 }
@@ -37,16 +37,12 @@ fn camera() -> GeTransformation {
 fn camera_yaw() -> f32 {
     super::ro_views::snapshot().camera_yaw
 }
-fn screen_point(point: *const Ge3DPoint, x: *mut f32, y: *mut f32) {
-    let (sx, sy) = ee_gamecpp_ro_screen_point(*super::records::ref_of(point));
-    *super::records::ref_mut(x) = sx;
-    *super::records::ref_mut(y) = sy;
+/// The main viewport as the frame set it and the orthographic view (what `GetScreenPoint` projects through).
+fn frame_view() -> (ee_render::geval::viewport::GeViewport, bool) {
+    (*super::rast::frame_viewport_mut(), super::orthographic())
 }
 fn draw_text(x: f32, y: f32, text: *const u8, color: EeGfxColor) {
     ee_gamecpp_ro_draw_text(x, y, text, color.red, color.green, color.blue)
-}
-fn draw_sky(_model: EeGfxModel, _sorted: bool) -> i32 {
-    0
 }
 fn texture_32bit() -> bool {
     super::screen_flag(6, false)
@@ -93,14 +89,8 @@ fn batch_draw(
     super::ro_models::record_batch(batch, vertices, texture);
     0
 }
-fn screen() -> u32 {
-    super::rast::screen_index() as u32
-}
-fn rasterizer(base: *mut *mut c_void) -> *mut c_void {
-    let (ge, dx7) = super::rast::rasterizer_objects();
-    // SAFETY: the caller's out pointer
-    *super::records::at_head_mut::<*mut c_void>(base as usize, 0) = ge.cast();
-    dx7.cast()
+fn can_modulate_alpha() -> bool {
+    super::rast::rast().can_modulate_alpha()
 }
 
 /// The rasterizer as the Rust draws call it, on the current screen (was `gEERustRaster`).
@@ -111,12 +101,10 @@ static RASTER: EeGfxRaster = EeGfxRaster {
     camera,
     depth_range: ee_gamecpp_ro_depth_range,
     camera_yaw,
-    screen_point,
+    frame_view,
     draw_text,
     load_texture: super::ro_models::load_texture,
     screen_line: ee_gamecpp_ro_screen_line,
-    rear_clipping: ee_gamecpp_ro_rear_clipping,
-    draw_sky,
     texture_32bit,
     bar_set,
     bar_draw,
@@ -125,9 +113,8 @@ static RASTER: EeGfxRaster = EeGfxRaster {
     camera_inverse,
     camera_pitch,
     batch_draw,
-    screen,
-    ge_texture: super::ro_models::ge_texture,
-    rasterizer,
+    can_modulate_alpha,
+    lighting_inputs: super::render_object::lighting_inputs,
 };
 
 /// The raster table (the C++ hands it to ee_gfx's plane models and ground shadows).
@@ -144,7 +131,7 @@ fn opacity_land_building(_: *mut c_void, class: u64) -> bool {
     crate::gamecpp::gameops_direct::uc_is_land_building(class as P, &[], &[]) != 0
 }
 /// `unit->GetModel()->mModels[index]`.
-fn unit_model_part(unit: u64, index: u32) -> usize {
+fn unit_model_part(unit: u64, index: u32) -> Option<ee_sim::geom::model_handle::ModelHandle> {
     let object = crate::gamecpp::gameops_direct::un_get_model(unit as P, &[], &[]) as usize;
     ee_render::gfx::effect_reads::Gobj(object).model(index as usize)
 }
@@ -180,7 +167,11 @@ pub(super) fn unit_opacity(unit: P, show_hidden: i32, opacity: *mut f32) -> bool
     let viewport = super::rast::game_viewport();
     let cinematic = super::records::g_fields().mInCinematic;
     let orthographic = super::global_objects::with_pref(|p| p.mB5D6);
-    super::gfxops_direct::fill_unit_opacity(unit as u64, show_hidden, cinematic, orthographic, viewport, &host, opacity)
+    let facts = crate::sim_world::with_world(|w| {
+        let u = ee_sim::world::UnitView::from_world_handle(w, unit as u64).expect("a unit");
+        ee_render::gfx::fill::EeGfxUnitOpacityFacts::of(w, u, show_hidden)
+    });
+    super::gfxops_direct::fill_unit_opacity(&facts, show_hidden, cinematic, orthographic, viewport, &host, opacity)
 }
 
 #[cfg(test)]

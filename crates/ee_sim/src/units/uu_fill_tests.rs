@@ -36,9 +36,11 @@ impl LfHost for Mock {
         self.log.push((EE_UNITS_LF_POINT_LOCAL, point, 0, frame as i64));
         [0.0; 3]
     }
-    fn internal_transform(&mut self, link: u64, frame: u32) -> [f32; 16] {
-        self.log.push((EE_UNITS_LF_INTERNAL_TRANSFORM, link, 0, frame as i64));
-        [0.0; 16]
+    /// The chain's steps: as many as `by_object[(EE_UNITS_LF_TAG_CHAIN, point)]`.
+    fn tag_chain(&mut self, point: u64, frame: u32) -> Vec<[f32; 16]> {
+        self.log.push((EE_UNITS_LF_TAG_CHAIN, point, 0, frame as i64));
+        let steps = self.by_object.get(&(EE_UNITS_LF_TAG_CHAIN, point)).copied().unwrap_or(0);
+        vec![[0.0; 16]; steps as usize]
     }
     fn tile_top_above(&mut self, _x: i32, _y: i32, _height: f32, _bare: bool) -> (bool, u64) {
         (false, 0)
@@ -127,11 +129,11 @@ fn attach_point_walks_the_chain_at_sound_frame_0() {
     m.by_op.insert(EE_UNITS_LF_WEAPON_INDEX, 1);
     m.by_op.insert(EE_UNITS_LF_LIST_TAG_POINT, 50);
     m.by_op.insert(EE_UNITS_LF_SOUND_FRAME0, 7);
-    m.by_object.insert((EE_UNITS_LF_POINT_MODEL, 50), 60);
+    m.by_object.insert((EE_UNITS_LF_TAG_CHAIN, 50), 1);
     approach_attach_point(&mut m, 1);
     assert!(m.log.contains(&(EE_UNITS_LF_LIST_TAG_POINT, 40, 0, 1)));
     assert!(m.log.contains(&(EE_UNITS_LF_POINT_LOCAL, 50, 0, 7)));
-    assert_eq!(m.codes().iter().filter(|&&c| c == EE_UNITS_LF_INTERNAL_TRANSFORM).count(), 1);
+    assert!(m.log.contains(&(EE_UNITS_LF_TAG_CHAIN, 50, 0, 7)));
     assert_eq!(m.records[0].tag, TAG_CBAP);
     // no tag points: no chain
     let mut m = Mock::default();

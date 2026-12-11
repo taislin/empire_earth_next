@@ -159,6 +159,16 @@ impl Host for MusicHost {
         let _ = ee_base::plat_sys::thread::last_error();
     }
     fn current_epoch(&mut self) -> Option<i32> {
+        if !crate::sim_world::try_read_lock() {
+            return None;
+        }
+        struct Unlock;
+        impl Drop for Unlock {
+            fn drop(&mut self) {
+                crate::sim_world::read_unlock();
+            }
+        }
+        let _unlock = Unlock;
         let player = crate::gamecpp::gameops_direct::world_current_player(0, &[], &[]) as usize;
         let tree = if player != 0 { crate::tech_tree::objects::player_tree(player) } else { 0 };
         if tree == 0 {

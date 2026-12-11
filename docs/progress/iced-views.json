@@ -928,6 +928,21 @@
       ]
     },
     {
+      "id": "editor_players_epoch_list",
+      "screen": "editor_subscreens",
+      "form_id": null,
+      "view": "Scenario Editor — Players Tab, an End Epoch List Open",
+      "fixture_reach": "fixture_game.py --exercise iced: Scenario Editor -> Players tab -> the Human row's End Epoch combo box opened by a click (the iced drop-down, else the toolkit's list), then closed",
+      "milestone": "editor-players-epoch-list",
+      "exercise": "iced",
+      "golden": "editor_subscreens_players_epoch_list",
+      "simulator_test": "editor_subscreens_tests::golden_snapshots_for_open_combo_boxes",
+      "exclusion_reason": null,
+      "code": [
+        "screen:EditorSubscreens"
+      ]
+    },
+    {
       "id": "editor_players_page2",
       "screen": "editor_subscreens",
       "form_id": null,
@@ -958,6 +973,21 @@
       ]
     },
     {
+      "id": "editor_players_ai_edited",
+      "screen": "editor_subscreens",
+      "form_id": null,
+      "view": "Scenario Editor — Players > AI Settings, the All Players Active Box Checked and Its Citizen Slider Paged",
+      "fixture_reach": "fixture_game.py --exercise iced: Scenario Editor -> Players tab -> AI Settings -> the All Players row's Active box clicked and its citizen percentage track clicked six times (the iced widgets, else the toolkit's controls)",
+      "milestone": "editor-players-ai-edited",
+      "exercise": "iced",
+      "golden": "editor_subscreens_players_ai_checked",
+      "simulator_test": "editor_subscreens_tests::golden_snapshots_for_checked_boxes_moved_sliders_and_the_grid",
+      "exclusion_reason": null,
+      "code": [
+        "screen:EditorSubscreens"
+      ]
+    },
+    {
       "id": "editor_players_options",
       "screen": "editor_subscreens",
       "form_id": null,
@@ -970,6 +1000,21 @@
       "exclusion_reason": null,
       "code": [
         "players_page:GameOptions"
+      ]
+    },
+    {
+      "id": "editor_players_options_edited",
+      "screen": "editor_subscreens",
+      "form_id": null,
+      "view": "Scenario Editor — Players > Game Options, Teams Locked and Use Carbon Resource Checked",
+      "fixture_reach": "fixture_game.py --exercise iced: Scenario Editor -> Players tab -> Options -> the Teams Locked and Use Carbon Resource boxes clicked (the iced widgets, else the toolkit's controls)",
+      "milestone": "editor-players-options-edited",
+      "exercise": "iced",
+      "golden": "editor_subscreens_players_options_grid",
+      "simulator_test": "editor_subscreens_tests::golden_snapshots_for_checked_boxes_moved_sliders_and_the_grid",
+      "exclusion_reason": null,
+      "code": [
+        "screen:EditorSubscreens"
       ]
     },
     {

@@ -297,14 +297,6 @@ pub fn tag_of(p: P) -> i32 {
     }
 }
 
-/// A loaded persistent's scenario manager (`EEPTPRestorable<EEScenarioManager>::mObject`), or 0 for another kind.
-pub fn scenario_object(p: P) -> P {
-    if tag_of(p) as i64 != PS_TAG_SCENARIO {
-        return 0;
-    }
-    chunk_object(p)
-}
-
 /// A seed chunk's value (`EEPTGeneric<unsigned long>::mValue`).
 pub fn seed_value(p: P) -> u32 {
     super::records::at_head_mut::<SeedChunk>(p, 0).value

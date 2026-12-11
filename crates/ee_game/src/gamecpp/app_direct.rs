@@ -83,16 +83,13 @@ fn exec_ad(cmd: AdCmd<'_>) {
             }
             AdCmd::ManagersDump(file) => {
                 let textures = super::globals::get!(gTextureManager) as *const *mut _;
-                let models = super::globals::get!(gModelManager) as *const *mut _;
                 ee_render::ge::texobj::ee_ge_texman_dump(*textures, file as *mut c_void);
-                ee_render::ge::manobj::ee_ge_modman_dump(*models, file as *mut c_void);
+                ee_render::ge::managers::write_dump(file as usize, &ee_render::model_cache::cache().dump_text());
             }
             AdCmd::ManagersSetPath => {
                 let textures = super::globals::get!(gTextureManager) as *const *mut _;
-                let models = super::globals::get!(gModelManager) as *const *mut _;
                 let path = super::globals::get!(gDataPath) as *mut c_void;
                 ee_render::ge::texobj::ee_ge_texman_set_path(*textures, path);
-                ee_render::ge::manobj::ee_ge_modman_set_path(*models, path);
             }
         }
     }
@@ -141,8 +138,8 @@ pub(crate) fn mesh_reference_tile(x: i32, y: i32, dereference: bool) {
     }
 }
 
-/// `ee_ge_texman_dump(gTextureManager->mRust, file)` and `ee_ge_modman_dump(gModelManager->mRust, file)` (each
-/// manager's first member is its Rust object).
+/// `ee_ge_texman_dump(gTextureManager->mRust, file)` (the manager's first member is its Rust object), then the model
+/// cache's dump.
 pub(crate) fn dump_textures_and_models(file: P) {
     exec_ad(AdCmd::ManagersDump(file));
 }
@@ -290,14 +287,9 @@ pub(crate) fn server_migration_action() -> P {
     action_new(crate::screens::game_actions::EE_SCREENS_GA_MIGRATION, |_| ())
 }
 
-/// `world->mLock->WriteLock()` (`lock`) or `WriteUnlock()`.
-pub(crate) fn world_write_lock(w: P, lock: bool) {
-    let l = super::ts_lock(rec::world_rts(w).mLock as P);
-    if lock {
-        l.write_lock(&ee_base::ts::PlatHost);
-    } else {
-        l.write_unlock(&ee_base::ts::PlatHost);
-    }
+/// `world->mLock->WriteLock()` (`lock`) or `WriteUnlock()` via [`crate::sim_world::WorldCell`].
+pub(crate) fn world_write_lock(_w: P, lock: bool) {
+    super::world_write_lock(lock);
 }
 
 /// `world->mGhostUnitsLock->Enter()` (`enter`) or `Leave()`.

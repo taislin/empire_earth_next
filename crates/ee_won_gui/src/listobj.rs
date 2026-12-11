@@ -18,7 +18,7 @@
 //! list's own virtuals (AdjustPosition, Sort, NotifyMouseItemGone, ListSelChangedHook) go back through the C++
 //! object (a subclass overrides them and calls the base back), and the selection event runs the lobby's handler.
 
-use crate::handles::StateCell as RefCell;
+use ee_won_core::handles::StateCell as RefCell;
 use std::ffi::c_void;
 use std::ops::Deref;
 use std::sync::Arc;

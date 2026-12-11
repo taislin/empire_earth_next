@@ -107,12 +107,6 @@ fn selection_moves_off_headers() {
     h.lists.get_mut(&l).unwrap().flags[0] = false;
     change_selection(&mut h, l, 4, false, false);
     assert_eq!(h.lists[&l].selection, 0);
-    // tabbed to without a selection on a header: moved to the first upgrade line
-    h.lists.get_mut(&l).unwrap().flags[0] = true;
-    h.lists.get_mut(&l).unwrap().has = false;
-    tabbed_to(&mut h, l);
-    assert_eq!(h.lists[&l].selection, 1);
-    assert!(h.lists[&l].dirty);
 }
 
 #[test]
@@ -133,20 +127,4 @@ fn the_selected_upgrade_reads_as_the_original() {
     // no cost token: 0 written for it
     h.lists.get_mut(&l).unwrap().selection = 3;
     assert_eq!(selected_upgrade(&mut h, l, (5, 6, 7)), Ok((8, 9, 0)));
-}
-
-#[test]
-fn draws_upgrades_and_headers() {
-    let (mut h, l) = fake_with(&["Special Powers/15/Category", "A/x/25/7/2/3/ 1%"]);
-    h.lists.get_mut(&l).unwrap().flags[3] = true;
-    let before = h.log.len();
-    assert_eq!(draw_text(&mut h, l), 0);
-    let draws: Vec<&String> =
-        h.log[before..].iter().filter(|s| s.starts_with(&format!("{} ", EE_SCREENS_CBW_L_DRAW))).collect();
-    assert_eq!(draws.len(), 3);
-    assert!(
-        draws[0].ends_with(&format!("0 {} {} Special Powers", EE_SCREENS_CBW_DRAW_BOLD, EE_SCREENS_CBW_COLOUR_HEADER))
-    );
-    assert!(draws[1].ends_with(&format!("1 0 {}         1% x", EE_SCREENS_CBW_COLOUR_BLACK)));
-    assert!(draws[2].ends_with(&format!("1 {} {} 3  ", EE_SCREENS_CBW_DRAW_RIGHT, EE_SCREENS_CBW_COLOUR_DARK_BLUE)));
 }

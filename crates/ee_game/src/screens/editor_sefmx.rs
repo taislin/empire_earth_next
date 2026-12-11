@@ -1021,6 +1021,26 @@ fn scenario(op: u32, i: &mut [i32; 4]) -> Option<i32> {
     const EXISTS_FIRST: u32 = EE_SCREENS_SEFMX_SM_EXISTS + EE_SCREENS_SEFM_LIST_CONDITIONS as u32;
     const EXISTS_END: u32 = EE_SCREENS_SEFMX_SM_EXISTS + EE_SCREENS_SEFM_LIST_AREAS as u32;
     const NAME_END: u32 = EE_SCREENS_SEFMX_SM_NAME + EE_SCREENS_SEFM_LIST_AREAS as u32;
+    if !matches!(
+        op,
+        EE_SCREENS_SEFMX_SM_COUNT..=COUNT_END
+            | EE_SCREENS_SEFMX_SM_RECORD..=RECORD_END
+            | EXISTS_FIRST..=EXISTS_END
+            | EE_SCREENS_SEFMX_SM_NAME..=NAME_END
+            | EE_SCREENS_SEFMX_SM_TRIGGER_TEXT
+            | EE_SCREENS_SEFMX_SM_EFFECT_OBJECTS
+            | EE_SCREENS_SEFMX_SM_EFFECT_OBJECT
+            | EE_SCREENS_SEFMX_SM_TRIGGER_CONDITIONS
+            | EE_SCREENS_SEFMX_SM_TRIGGER_EFFECTS
+            | EE_SCREENS_SEFMX_SM_CONDITION_NOT
+            | EE_SCREENS_SEFMX_SM_CONDITION_VALUE
+            | EE_SCREENS_SEFMX_SM_CONDITION_OPERATOR
+            | EE_SCREENS_SEFMX_SM_EFFECT_DELAY
+            | EE_SCREENS_SEFMX_SM_EFFECT_INDEX
+            | EE_SCREENS_SEFMX_SM_EFFECT_OPERATOR
+    ) {
+        return None;
+    }
     let mid = ee_sim::ids::ScenarioManagerId::from_raw(element_record(EE_SCENARIO_EN_MANAGER, 0));
     // `GetEntry(list, (unsigned long)i[1])` (None past the end) and the C++'s `(unsigned long)i[2]` index
     let at = |l: u32| {

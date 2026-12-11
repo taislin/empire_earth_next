@@ -137,6 +137,9 @@ fn hovering_a_button_shows_its_help_line() {
     for message in messages {
         s.update(message);
     }
+    // not before the pointer has rested the form's help delay (1.6 s)
+    assert!(simulator(&s).find("SP Help 0").is_err(), "no help before the delay");
+    s.set_pointer_rest(std::time::Duration::from_millis(1600));
     let mut ui = simulator(&s);
     ui.find("SP Help 0").expect("the random map button's help line");
     assert!(ui.find("SP Help 1").is_err());
@@ -170,6 +173,7 @@ fn pixels_plain_and_hovered() {
     };
     let centre: Point = button_rect(&BUTTONS[0], SIZE).center();
     s.update(Message::Hover(0, true));
+    s.set_pointer_rest(std::time::Duration::from_secs(5));
     let mut ui = simulator(&s);
     ui.point_at(centre);
     ui.simulate([iced_core::Event::Mouse(iced_core::mouse::Event::CursorMoved { position: centre })]);

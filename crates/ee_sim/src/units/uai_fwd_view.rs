@@ -310,7 +310,7 @@ pub(crate) fn cond_fwd(op: i32, a: u64, b: u64, c: i64, d: i64, mut io: Option<&
             0
         }
         crate::units::cls_condition::EE_UNITS_COND_SUNK_LOCATE => {
-            let gm = crate::units::host_fwd::unit_pm_model(a) as usize as u64;
+            let gm = crate::units::host_fwd::unit_pm_model(a);
             let frame = crate::units::host_fwd::unit_frame(a);
             let internal = (crate::host::game().ee_units_gemod_internal_transform)(gm, frame);
             let loc = ee_base::math::types::GeTransformation { m: crate::units::host_fwd::unit_transform(a) };
@@ -355,7 +355,7 @@ pub(crate) fn cond_fwd(op: i32, a: u64, b: u64, c: i64, d: i64, mut io: Option<&
             0
         }
         crate::units::cls_condition::EE_UNITS_COND_SUNK_BOX => {
-            let gm = crate::units::host_fwd::unit_pm_model(a) as usize as u64;
+            let gm = crate::units::host_fwd::unit_pm_model(a);
             let frame = crate::units::host_fwd::unit_frame(a);
             let t = COND_SUNK_XFORM.with(|cell| cell.get());
             let z = (crate::host::game().ee_units_gemod_box_transform_top_z)(gm, frame, &t.m);

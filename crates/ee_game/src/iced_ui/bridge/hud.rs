@@ -1,12 +1,15 @@
-//! Live toolkit host adapter for the in-game HUD (`form 11`).
+//! Live toolkit host adapter for the in-game HUD (`form 11`), and the executor of the in-game screens' actions (the
+//! HUD and its dialogs: `run_in_game_action`, lane P3-3).
 
 #[cfg(not(test))]
 use ee_ui::direct::{self, Cpp};
 
 #[cfg(not(test))]
-use super::super::hud;
+use super::super::actions::InGameAction;
 #[cfg(not(test))]
 use super::super::mailbox::mailbox;
+#[cfg(not(test))]
+use super::super::{chat_input, diplomacy, hud};
 
 #[cfg(not(test))]
 pub(super) struct LiveHudHost(pub(super) Cpp);
@@ -351,4 +354,53 @@ pub(crate) fn run_trigger_control(
     invoke_slot: impl FnOnce(bool, crate::screens::status_button::ClickModifiers),
 ) {
     invoke_slot(right_button, crate::screens::status_button::ClickModifiers { shift: Some(shift) });
+}
+
+/// One in-game action on `form` (the UI's lock held).
+#[cfg(not(test))]
+pub(super) fn run_in_game_action(form: Cpp, action: InGameAction) {
+    match action {
+        InGameAction::PauseMenuEvent(event) => {
+            let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+            crate::screens::main_game_options_ffi::dispatch(&mut host, event);
+        }
+        InGameAction::ChatEvent(event) => {
+            let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+            crate::screens::chat_ffi::dispatch(&mut host, event);
+        }
+        InGameAction::Hud(act) => dispatch_hud_action(form, act),
+        InGameAction::Diplomacy(act) => match act {
+            diplomacy::Action::ToggleCheckbox { control, checked, event } => {
+                let entity = direct::form_control_by_id(form, control);
+                let mut host = crate::screens::menus_ffi::Form(form, entity);
+                host.op(crate::screens::settings_form::EE_SCREENS_OP_SET_CHECKBOX, control, checked as u32, 0, 0);
+                crate::screens::diplomacy_ffi::dispatch(&mut host, event);
+            }
+            diplomacy::Action::TributeClick { control, event } => {
+                let entity = direct::form_control_by_id(form, control);
+                let mut host = crate::screens::menus_ffi::Form(form, entity);
+                crate::screens::diplomacy_ffi::dispatch(&mut host, event);
+            }
+            diplomacy::Action::Event(event) => {
+                let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+                crate::screens::diplomacy_ffi::dispatch(&mut host, event);
+            }
+        },
+        InGameAction::ChatInput(act) => match act {
+            chat_input::Action::SetEditText(text) => {
+                use crate::screens::menus::MenuHost;
+                let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+                host.set_edit_text(chat_input::CTL_EDIT, text.as_bytes());
+            }
+            chat_input::Action::SelectRecipient { control, event } => {
+                let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+                host.op(crate::screens::settings_form::EE_SCREENS_OP_CHECK_RADIO, control, 0, 0, 0);
+                crate::screens::chat_ffi::dispatch(&mut host, event);
+            }
+            chat_input::Action::Event(event) => {
+                let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+                crate::screens::chat_ffi::dispatch(&mut host, event);
+            }
+        },
+    }
 }

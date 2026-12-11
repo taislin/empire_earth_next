@@ -15,10 +15,6 @@ pub enum EeRefKind {
     GeTexture = 1,
     /// `GESurface`
     GeSurface,
-    /// `GEMaterial`
-    GeMaterial,
-    /// `GEModel`
-    GeModel,
     /// `GEBitmap`
     GeBitmap,
     /// `GEFont`
@@ -47,10 +43,6 @@ pub enum EeRefKind {
     GeFontRust,
     /// `GEFontBitmap` made in Rust (ee_render cppobj.rs `ee_ge_font_bitmap_make`)
     GeFontBitmapRust,
-    /// `GEMaterial` made in Rust (ee_render cppobj.rs `ee_ge_material_make`)
-    GeMaterialRust,
-    /// `GEModel` made in Rust (ee_render cppobj.rs `ee_ge_model_make_*`)
-    GeModelRust,
     /// `GETexture` made in Rust (ee_render cppobj.rs `ee_ge_texture_make*`)
     GeTextureRust,
     /// `GESurface` made in Rust (ee_render cppobj.rs `ee_ge_surface_make`)

@@ -35,8 +35,10 @@ use std::ffi::c_void;
 
 pub use crate::world::player_fields::{EeUnitsPlayerFields, EeUnitsQueued};
 
+#[cfg(test)]
+use crate::units::player_save::EeUnitsPlayerSaved;
 use crate::units::player_save::{
-    EeUnitsPlayerSaveIo, EeUnitsPlayerSaved, EE_UNITS_PLAYER_SAVE_READ_ULONG, EE_UNITS_PLAYER_SAVE_WRITE_ULONG,
+    EeUnitsPlayerSaveIo, EE_UNITS_PLAYER_SAVE_READ_ULONG, EE_UNITS_PLAYER_SAVE_WRITE_ULONG,
 };
 use crate::units::player_stats::EeUnitsPlayerStats;
 
@@ -246,7 +248,19 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
         usize::try_from(resource).ok().and_then(|r| self.saved_ref(|s| s.mResourceCaps.get(r).copied())).unwrap_or(0)
     }
     pub(crate) fn fields_ref<R>(&mut self, f: impl FnOnce(&EeUnitsPlayerFields) -> R) -> R {
-        self.fields_mut(|fl| f(fl))
+        match &self.backing {
+            PlayerBacking::World(handle) => crate::world::game_hooks::with_world(|w| {
+                let pl = w.player_by_handle(*handle).expect("player: player handle not in World");
+                f(&pl.fields)
+            }),
+            #[cfg(test)]
+            PlayerBacking::Test { fields, .. } => f(&fields.borrow()),
+            #[cfg(not(test))]
+            PlayerBacking::_Marker(_) => unreachable!(),
+        }
+    }
+    fn queued_ref<R>(&mut self, f: impl FnOnce(&EeUnitsQueued) -> R) -> R {
+        self.fields_ref(|fl| f(&fl.mQueued))
     }
     fn queued_mut<R>(&mut self, f: impl FnOnce(&mut EeUnitsQueued) -> R) -> R {
         self.fields_mut(|fl| f(&mut fl.mQueued))
@@ -667,7 +681,7 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
     /// `GetImprovementLevel`: the upgrade's level plus the queued ones (-1 without an upgrade).
     pub fn level(&mut self, unit_type: u32, improvement: i32) -> i32 {
         let Some(level) = self.upgrade_level(unit_type, improvement) else { return -1 };
-        let queued = self.queued_mut(|q| {
+        let queued = self.queued_ref(|q| {
             q.map.get(&unit_type).map_or(0, |e| e.1.iter().filter(|&&x| x == improvement as u32).count())
         });
         level.wrapping_add(queued as i32)
@@ -678,14 +692,14 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
         if self.upgrade_level(unit_type, improvement).is_none() {
             return 0;
         }
-        self.queued_mut(|q| {
+        self.queued_ref(|q| {
             q.map.get(&unit_type).map_or(0, |e| e.1.iter().skip(1).filter(|&&x| x == improvement as u32).count()) as i32
         })
     }
 
     /// The improvement points of the upgrade and its queue (`mTotalCost` plus each queued improvement's cost).
     fn points(&mut self, unit_type: u32, total: i32) -> i32 {
-        let queue = self.queued_mut(|q| q.map.get(&unit_type).map(|e| e.1.clone()).unwrap_or_default());
+        let queue = self.queued_ref(|q| q.map.get(&unit_type).map(|e| e.1.clone()).unwrap_or_default());
         let mut points = total;
         for x in queue {
             points =
@@ -781,7 +795,7 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
     /// `AdvanceImprovement`: the queue's first improvement started when it can be done (instantly with instant build,
     /// else the world's time for its level); true when the queue is empty.
     pub fn advance(&mut self, unit_type: u32) -> bool {
-        let Some(first) = self.queued_mut(|q| q.map.get(&unit_type).map(|e| e.1.first().copied())) else {
+        let Some(first) = self.queued_ref(|q| q.map.get(&unit_type).map(|e| e.1.first().copied())) else {
             return false;
         };
         let Some(improvement) = first.filter(|_| self.class(unit_type as i64).is_some()) else { return true };
@@ -881,15 +895,11 @@ pub(crate) fn with_player_mut<R>(player: u64, f: impl FnOnce(&mut crate::world::
     crate::world::game_hooks::with_world_mut(|w| w.player_by_handle_mut(player).map(f))
 }
 
-/// `EEPlayerRefs(player)`: the player, the registered host, its records and its statistics' series (None before a
-/// player was made).
+/// `EEPlayerRefs(player)`: the player, the registered host and its statistics' series (None before a player was made).
 pub fn refs_of(player: u64) -> Option<EeUnitsPlayerRefs> {
     let host = PLAYER_HOST.get().copied()?;
-    let (saved, fields, stats) = with_player_mut(player, |pl| {
-        (std::ptr::from_mut(&mut pl.saved), std::ptr::from_mut(&mut pl.fields), pl.statistics.mStats.as_ptr())
-    })
-    .unwrap_or((std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()));
-    Some(EeUnitsPlayerRefs { player: player as usize as *mut c_void, host, saved, fields, stats })
+    let stats = with_player(player, |pl| pl.statistics.mStats.as_ptr().cast_const()).unwrap_or(std::ptr::null());
+    Some(EeUnitsPlayerRefs { player: player as usize as *mut c_void, host, stats })
 }
 
 /// `EEPlayerRefs(player)` for the C++ (ee/EEPlayer.h's inline constructor; player/tech round 13: was EEPlayer.cpp's):
@@ -898,13 +908,11 @@ pub fn ee_units_player_refs(player: *const c_void) -> EeUnitsPlayerRefs {
     refs_of(player as usize as u64).expect("EEPlayerRefs before any player was made")
 }
 
-/// What a call needs: the player (the host's context), the host, the records and the statistics.
+/// What a call needs: the player (the host's context), the host and the statistics.
 #[derive(Clone, Copy)]
 pub struct EeUnitsPlayerRefs {
     pub player: *mut c_void,
     pub host: EeUnitsPlayerFn,
-    pub saved: *mut EeUnitsPlayerSaved,
-    pub fields: *mut EeUnitsPlayerFields,
     pub stats: *const EeUnitsPlayerStats,
 }
 

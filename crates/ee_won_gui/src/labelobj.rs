@@ -8,7 +8,7 @@
 //! fixture and the lobby read) and the background; `SetText` and `SetFont` set the wrapped text in C++ before the
 //! Rust steps.
 
-use crate::handles::StateCell as RefCell;
+use ee_won_core::handles::StateCell as RefCell;
 use std::ffi::c_void;
 use std::sync::Arc;
 

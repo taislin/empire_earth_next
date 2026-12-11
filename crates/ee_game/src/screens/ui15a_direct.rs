@@ -36,7 +36,6 @@ use ee_sim::units::player_civ::{ee_civ_upgrades_clear, EeGameCivFields};
 use ee_ui::direct::{self, Cpp};
 use ee_ui::listobj::EeUiListCall;
 use ee_ui::managerobj::EeUiManagerCall as M;
-use ee_ui::obj::EeUiOp;
 
 use crate::gamecpp::global_objects::{self as gobj, GameOptionsM};
 use crate::gamecpp::globals::get;
@@ -55,7 +54,6 @@ use crate::screens::main_group::EE_SCREENS_MGR_DO_SELECTED_UNIT;
 use crate::screens::main_group_ffi::ee_screens_main_group_member;
 use crate::screens::scratch::{ee_screens_scratch, EeScreensScratch as S};
 use crate::screens::str_direct;
-use crate::screens::ui_ids::EEFormID;
 use crate::screens::uit_direct::{rec, with_rec, Rec};
 
 /// cbindgen:ignore
@@ -825,22 +823,6 @@ pub(crate) fn sc_mouse_entity_value() -> i64 {
 
 pub(crate) fn sc_mouse_entity_normalized() -> i64 {
     ee_input_entity_normalized_value(ptr_slot(S::kScratchScreensMouse) as *const EeInputEntity) as i64
-}
-
-fn pdcs_control(index: u32) -> Cpp {
-    let mgr = direct::manager_of(core::ptr::null_mut());
-    let form = direct::form_by_id(mgr, EEFormID::kFormPredefinedCiv as u32);
-    direct::control(form, index)
-}
-
-/// `EEScreensPdcsControl(4)->DeleteAllEntries()`.
-pub(crate) fn sc_pdcs_clear_stats() {
-    direct::list_op(pdcs_control(4), EeUiOp::ListDeleteAll, 0, 0, 0);
-}
-
-/// `EEScreensPdcsControl(3)->ResetSelection()`.
-pub(crate) fn sc_pdcs_reset() {
-    direct::list_call(pdcs_control(3), EeUiListCall::ChangeSelectionIndex, 0, 0);
 }
 
 fn dsu_model_sound(second: bool, index: usize) {
@@ -1823,7 +1805,7 @@ pub(crate) fn cu_model_new(cu: usize) {
     x.model_bounds(model);
     let raw = match model {
         EeGfxModel::Built(id) => id.to_raw(),
-        EeGfxModel::Ge(_) => 0,
+        EeGfxModel::None | EeGfxModel::Loaded(_) => 0,
     };
     with_rec!(cu, CommandUnits, crate::screens::hud_fields::EeScreensCommandUnitsObjects, |f| f.mModel = raw);
 }
@@ -1983,7 +1965,7 @@ pub(crate) fn cur_t_has_model(ctx: usize) -> bool {
     let gobj = crate::gamecpp::gameops_direct::un_get_model(cursor_read(ctx).target as usize, &[], &[]) as usize
         as *const crate::preload_media::EeGameGraphicObject;
     // SAFETY: live graphic object's `mModel`
-    unsafe { !(*gobj).mModel.is_null() }
+    unsafe { (*gobj).mModel.is_some() }
 }
 
 pub(crate) fn cur_t_default_point(ctx: usize, point: crate::screens::game_cpp::EeScreensShimF32Out) {
@@ -2551,9 +2533,8 @@ pub(crate) fn mf_bg_texture(call: usize, background: i64, texture: i64) {
         background as u32 as isize,
         0,
     ) as Cpp;
-    let media = fc(call).o.mMedia as *const crate::preload_media::EeGameGraphicObject;
-    // SAFETY: live `EEGraphicObject::mTextures[texture]`
-    let tex = unsafe { (*media).mTextures[texture as usize] as usize };
+    // the media's texture for the old UI's bitmap (a GE texture of the same file: the media holds the renderer's)
+    let tex = crate::preload_media::ui_texture(fc(call).o.mMedia as usize, texture as usize);
     direct::background_call(bg, ee_ui::bgobj::EeUiBgCall::BitmapSetTexture, tex as isize, 0);
 }
 
@@ -3397,23 +3378,6 @@ pub(crate) fn ct_layout_rectangle(table: usize, form: usize) {
         unsafe {
             let rect = d.layout.calculate(&parent.read(), exclusive);
             out.write(rect);
-        }
-    }
-}
-
-/// `UMCT(table).SetupFont(manager, kScratchUMRect, true)`.
-pub(crate) fn ct_setup_font(manager: usize, table: usize) {
-    let rect = plain::<f32>(S::kScratchUMRect);
-    if let Some(rust) = direct::table(table as Cpp) {
-        // SAFETY: live UIControlsTable and scratch rectangle (`mBottom` is at offset 0)
-        unsafe {
-            ee_ui::tableobj::ee_ui_controls_table_call(
-                &rust,
-                ee_ui::tableobj::EeUiTableCall::SetupFont,
-                manager as isize,
-                1,
-                rect,
-            );
         }
     }
 }

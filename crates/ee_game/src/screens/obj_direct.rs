@@ -964,9 +964,36 @@ pub(crate) fn texture_dereference(texture: usize) {
         unsafe { ee_ge_tex_dereference(t) };
     }
 }
-/// The right-drag command's `mTexture->Dereference()`.
+/// The right-drag command's `mTexture->Dereference()`: its use of the renderer's texture given back.
 pub(crate) fn cu_texture_dereference(cu: usize) {
-    texture_dereference(with_rec!(cu, CommandUnits, CuO, |r| r.mTexture) as usize);
+    let texture = with_rec!(cu, CommandUnits, CuO, |r| std::mem::take(&mut r.mTexture));
+    if let Some(texture) = ee_render::renderer::textures::AnimatedTextureId::from_raw(texture) {
+        crate::gamecpp::ro_models::release_loaded(texture);
+    }
+}
+/// The facing arrow's texture (the constructor's `LoadTexture("textures\\Unit Facing Arrow", sCUDescription)`:
+/// 16 or 32 bits with alpha and MIP maps, no texture pack; then its stage: the texture's colour and alpha, bilinear
+/// with point MIP filtering biased by -1, clamped): the renderer's texture's raw id (`AnimatedTextureId::to_raw`; 0
+/// when its file is not found).
+pub(crate) fn cu_load_texture() -> u64 {
+    let pixel_depth = crate::gamecpp::global_objects::with_pref(|p| p.mTextureBitDepth as u32);
+    let load = ee_render::gfx::raster::EeGfxTextureLoad {
+        pixel_depth,
+        mip_levels_to_drop: 0,
+        frame_format: 0,
+        volatility: 1,
+        use_pack: false,
+        has_alpha: true,
+        mip_maps: true,
+        alpha_mode: STAGE_OP_TEXTURE,
+        color_mode: STAGE_OP_TEXTURE,
+        min_filter: 1,
+        mag_filter: 1,
+        mip_filter: MIP_FILTER_POINT,
+        mip_bias: -1.0,
+        addressing: ADDRESSING_CLAMP,
+    };
+    crate::gamecpp::ro_models::load_animated("textures\\Unit Facing Arrow", &load).map_or(0, |t| t.to_raw())
 }
 
 use core::ffi::c_void;
@@ -1336,12 +1363,6 @@ fn stage(t: usize, field: Stage, mode: u32) {
     }
 }
 
-pub(crate) fn texture_alpha_texture(t: usize) {
-    stage(t, Stage::AlphaMode, STAGE_OP_TEXTURE);
-}
-pub(crate) fn texture_color_texture(t: usize) {
-    stage(t, Stage::ColorMode, STAGE_OP_TEXTURE);
-}
 pub(crate) fn texture_alpha_modulate(t: usize) {
     stage(t, Stage::AlphaMode, STAGE_OP_MODULATE);
 }
@@ -2143,12 +2164,6 @@ mod round13 {
         f: impl FnOnce(&mut ee_render::ge::texobj::EeGeTextureDescription) -> R,
     ) -> R {
         f(scratch_mut(slot))
-    }
-    pub(crate) fn cu_set_description() {
-        with_texture_description_slot(EeScreensScratch::kScratchCUDescription, |d| *d = plain_texture_description());
-    }
-    pub(crate) fn cu_description() -> usize {
-        with_texture_description_slot(EeScreensScratch::kScratchCUDescription, |d| d as *mut _ as usize)
     }
     pub(crate) fn mm_set_description() {
         with_texture_description_slot(EeScreensScratch::kScratchMMDescription, |d| *d = plain_texture_description());

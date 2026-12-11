@@ -24,7 +24,10 @@ pub(crate) fn table_call<C: Cpp + ?Sized>(c: &mut C, h: &HostArgs) -> Option<isi
         }
         Op::TblFileRead => c.file_read(h.pa(), U8Out(h.b as *mut u8), h.c as u32) as isize,
         Op::TblAddDatabaseControl => {
-            c.form_add_database_control(h.pa(), h.b as u32);
+            // (none for a form the game does not create)
+            if h.pa() != 0 {
+                c.form_add_database_control(h.pa(), h.b as u32);
+            }
             0
         }
         Op::TblStringNew => {
@@ -186,6 +189,8 @@ mod tests {
         let mut f = [0.0; 4];
         assert_eq!(run(&mut fake, Op::TblFileReadCount, [5, 0, 0, 0], &mut f), Some((7u64 << 32 | 2) as isize));
         run(&mut fake, Op::TblAddDatabaseControl, [6, 3, 0, 0], &mut f);
+        // a control of a form the game does not create: nothing
+        run(&mut fake, Op::TblAddDatabaseControl, [0, 4, 0, 0], &mut f);
         assert_eq!(run(&mut fake, Op::TblStringNew, [0, 0, 0, 9], &mut f), Some(0x10));
         assert_eq!(run(&mut fake, Op::TblStringNew, [42, 0, 0, 9], &mut f), Some(0x11));
         assert_eq!(run(&mut fake, Op::TblStringsNew, [0, 0, 0, 9], &mut f), Some(0x20));

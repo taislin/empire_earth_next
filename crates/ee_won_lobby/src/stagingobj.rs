@@ -14,10 +14,13 @@ use std::sync::atomic::{AtomicBool, AtomicI16, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::flow;
+use crate::lanobj::JoinProgress;
 use crate::lobbyhost::{EeWonLobbyHostFn, EeWonLobbyOp as Op, EeWonLobbyResult, EeWonLobbySound, EeWonLobbyText};
 use crate::lobbyhost::{HeldGame, Host, Msg};
 use crate::staging::{self, RoomMsg};
 
+/// `NetJoinGame`'s result when the join goes on after a dialog's answer (`lanobj::JoinProgress::Pending`).
+const JOIN_PENDING: isize = 2;
 /// The dialogs' OK / Yes (100001).
 const DIALOG_OK: isize = 0x186a1;
 /// The lobby events the room broadcasts: entered, left, changed.
@@ -81,6 +84,79 @@ pub struct EeWonStaging {
     last_ready: AtomicBool,
     last_all_ready: AtomicBool,
     last_ready_time: AtomicI64,
+    /// the list's game a join is pending for (the network logic asked a dialog: `net_join_finished` ends it), held
+    pending_join: Mutex<Option<isize>>,
+}
+
+/// A join's two games: the list's (`list`, its status shown on a refusal) and its copy, the room's (`room`).
+#[derive(Clone, Copy)]
+struct JoinGames {
+    list: isize,
+    room: isize,
+}
+
+impl JoinGames {
+    fn list(self) -> *mut c_void {
+        std::ptr::with_exposed_provenance_mut(self.list as usize)
+    }
+
+    fn room(self) -> *mut c_void {
+        std::ptr::with_exposed_provenance_mut(self.room as usize)
+    }
+}
+
+/// A host asked for, carried over its warning question: the game screen's type and an outside UI's preset name and
+/// password (none: the create game dialog asks them).
+struct HostRequest {
+    game_type: crate::staging::LobbyGameType,
+    preset: Option<(Vec<u32>, Vec<u32>)>,
+}
+
+/// In the game, a direct-connect game of the raw type `game_type` with the CD key check on authenticates its peers:
+/// its certificate is made current before the network logic's host or join (which only checks it then).
+fn needs_certificate(game_type: isize) -> bool {
+    ee_won_net::cppnet::bound()
+        && crate::lanlogic::needs_peer_auth(
+            game_type as i32,
+            crate::lobbyconf::current().is_some_and(|c| c.cd_key_check),
+        )
+}
+
+/// The ping check's verdict: join, stop, ask the join's question first, or wait for the ping's reply.
+enum PingVerdict {
+    Join,
+    Stop,
+    Ask,
+    Wait,
+}
+
+/// The list's game a join started from, held while the join's questions are asked (in the game; a driver's world's
+/// games are made-up values), given back when dropped.
+struct ListGameHold {
+    game: isize,
+    held: bool,
+}
+
+impl ListGameHold {
+    fn new(game: isize) -> Self {
+        let held = ee_won_net::cppnet::bound();
+        if held {
+            crate::modelobj::hold(game);
+        }
+        ListGameHold { game, held }
+    }
+
+    fn ptr(&self) -> *mut c_void {
+        std::ptr::with_exposed_provenance_mut(self.game as usize)
+    }
+}
+
+impl Drop for ListGameHold {
+    fn drop(&mut self) {
+        if self.held {
+            crate::modelobj::release(self.game);
+        }
+    }
 }
 
 /// Leaves the half-joined or half-hosted game when dropped unless disarmed (the original's StagingLeaveOnError:
@@ -111,6 +187,7 @@ impl EeWonStaging {
             last_ready: AtomicBool::new(false),
             last_all_ready: AtomicBool::new(false),
             last_ready_time: AtomicI64::new(0),
+            pending_join: Mutex::new(None),
         }
     }
 
@@ -397,12 +474,10 @@ impl EeWonStaging {
     pub fn control(&self, which: isize) {
         match which {
             1 => self.host_game(),
-            2 => {
-                self.leave_game(true);
-            }
-            3 => {
-                self.logout(true);
-            }
+            2 => self.leave_game_then(true, |_| {}),
+            3 => self.leave_game_then(true, |s| {
+                s.h().get(Op::StLogoutTail);
+            }),
             4 => self.toggle_ready(),
             _ => {}
         }
@@ -449,7 +524,8 @@ impl EeWonStaging {
         }
     }
 
-    /// Leaves the game (confirming if asked), logs out, saves the settings and returns to the login screen.
+    /// Leaves the game (confirming if asked: a nested question), logs out, saves the settings and returns to the
+    /// login screen (the logout button's asks its question: `control`).
     pub fn logout(&self, confirm: bool) -> bool {
         if !self.leave_game(confirm) {
             return false;
@@ -504,26 +580,25 @@ impl EeWonStaging {
 
     /// Hosts a new game from the create-game dialog after firewall warnings, entering its game room.
     pub fn host_game(&self) {
-        self.host(None);
+        self.leave_game_then(true, |s| s.host(None));
     }
 
     /// Hosts a new game named `name` (a `password`, or empty: open to all) without the create-game dialog: an
     /// outside UI's own create form (`lanview::host`).
     pub(crate) fn host_game_named(&self, name: &[u32], password: &[u32]) {
-        self.host(Some((name, password)));
+        let preset = Some((name.to_vec(), password.to_vec()));
+        self.leave_game_then(true, move |s| s.host(preset));
     }
 
     /// The create-game dialog's game, made from an outside UI's answers: its name and password, this machine's
     /// address, then made the staging game (as `StTakeDialogGame`).
     fn preset_game(&self, game_type: isize, name: &[u32], password: &[u32]) -> HeldGame {
-        use crate::modelobj::EeWonModelField as F;
+        use crate::modelobj::ModelText as T;
         let g = crate::modelobj::made_new_game(game_type);
         crate::hostops::rc(true, g as isize);
-        for (field, text) in [(F::GameName, name), (F::GamePassword, password)] {
+        for (field, text) in [(T::GameName, name), (T::GamePassword, password)] {
             if !text.is_empty() {
-                let t = crate::lobbytext::held_units(text);
-                crate::modelobj::set(g as isize, field, t);
-                crate::lobbytext::release(t);
+                crate::modelobj::set_text(g as isize, field, ee_won_core::text::WonText::from_units(text));
             }
         }
         self.h().op(Op::GameSetMyAddress, g, null_mut(), game_type, 0);
@@ -531,33 +606,84 @@ impl EeWonStaging {
         HeldGame::new(*self.h(), g)
     }
 
-    fn host(&self, preset: Option<(&[u32], &[u32])>) {
-        if !self.leave_game(true) {
-            return;
-        }
+    /// Host after the current game was left (`host_game`, `host_game_named`).
+    fn host(&self, preset: Option<(Vec<u32>, Vec<u32>)>) {
         let kind = self.h().get(Op::GameScreenType);
         let confirm = kind != 0 && kind != 1 && self.h().get(Op::ShowConfirmations) != 0;
         let done = confirm && self.h().get(Op::FirewallTestDone) != 0;
         let behind = done && self.h().get(Op::BehindFirewall) != 0;
         let warning = flow::host_warning(kind as i32, confirm, done, behind);
-        if warning < 0 {
+        // (no game screen: no host; the screens are a LAN, an Internet or a direct-connect one)
+        let Some(game_type) = crate::staging::LobbyGameType::from_raw(kind).filter(|_| warning >= 0) else {
+            return;
+        };
+        if warning != 0 {
+            // the firewall warning asked; its Yes hosts
+            let text = if warning == 1 { EeWonLobbyText::ConnectWarning1 } else { EeWonLobbyText::ConnectWarning2 };
+            let request = HostRequest { game_type, preset };
+            return self.yes_then(text, move |s| s.host_warned(request));
+        }
+        self.host_warned(HostRequest { game_type, preset });
+    }
+
+    /// Host after its warnings: the preset game hosted, or the create game dialog asked.
+    fn host_warned(&self, request: HostRequest) {
+        // a direct-connect game with the CD key check: the certificate made current first (its wait asked)
+        if needs_certificate(request.game_type.raw()) {
+            return crate::lobbyops::begin_refresh_certificate(*self.h(), move |current| {
+                if let (true, Some(staging)) = (current, crate::lobbyprv::staging()) {
+                    staging.host_certified(request);
+                }
+            });
+        }
+        self.host_certified(request);
+    }
+
+    /// Host with a current certificate: the preset game hosted, or the create game dialog asked.
+    fn host_certified(&self, request: HostRequest) {
+        let game_type = request.game_type.raw();
+        match request.preset {
+            Some((name, password)) => self.host_with(self.preset_game(game_type, &name, &password)),
+            // the create game dialog asked; its OK hosts the game it describes
+            None => crate::logicshell::ask_create_game(self.h().logic, game_type as i32, move |answer| {
+                if let Some(staging) = crate::lobbyprv::staging() {
+                    staging.create_game_answered(game_type, &answer);
+                }
+            }),
+        }
+    }
+
+    /// The create game dialog's answer for the game type `game_type`: on its OK the game it describes hosted.
+    fn create_game_answered(&self, game_type: isize, answer: &crate::lanview::DialogAnswer) {
+        if answer.result() != DIALOG_OK as i32 {
             return;
         }
-        if warning != 0 {
-            let text = if warning == 1 { EeWonLobbyText::ConnectWarning1 } else { EeWonLobbyText::ConnectWarning2 };
-            if self.yes_no(text) != DIALOG_OK {
-                return;
-            }
+        self.host_with(self.answered_game(game_type, answer));
+    }
+
+    /// The create game dialog's game (`GetGame`) from its answer: its name, its password (when one was given), ask
+    /// to join, invite only and skill; this machine's address, then made the staging game (as `StTakeDialogGame`).
+    fn answered_game(&self, game_type: isize, answer: &crate::lanview::DialogAnswer) -> HeldGame {
+        use crate::modelobj::{EeWonModelField as F, ModelText as T};
+        use ee_won_core::text::WonText;
+        let g = crate::modelobj::made_new_game(game_type);
+        crate::hostops::rc(true, g as isize);
+        crate::modelobj::set_text(g as isize, T::GameName, WonText::from_units(&answer.units(0)));
+        if !answer.text(1).is_empty() {
+            crate::modelobj::set_text(g as isize, T::GamePassword, WonText::from_units(&answer.units(1)));
         }
-        let game = match preset {
-            Some((name, password)) => self.preset_game(kind, name, password),
-            None => {
-                if self.h().int(Op::StCreateDialogRun, kind) != DIALOG_OK {
-                    return;
-                }
-                HeldGame::new(*self.h(), self.h().int(Op::StTakeDialogGame, kind) as *mut c_void)
-            }
-        };
+        crate::modelobj::set(g as isize, F::GameAskToJoin, isize::from(answer.text(2) == "1"));
+        crate::modelobj::set(g as isize, F::GameInviteOnly, isize::from(answer.text(3) == "1"));
+        let skill = crate::dialogs::skill_level(answer.text(4).parse().unwrap_or(0));
+        crate::modelobj::set(g as isize, F::GameSkill, skill as isize);
+        self.h().op(Op::GameSetMyAddress, g, null_mut(), game_type, 0);
+        self.h().on(Op::StSetGame, g);
+        HeldGame::new(*self.h(), g)
+    }
+
+    /// Host's end with its game: the network game made, this player its host, the game advertised and the game
+    /// room entered.
+    fn host_with(&self, game: HeldGame) {
         let g = game.game;
         self.join_status.store(0, Ordering::Relaxed);
         let mut cleanup = LeaveOnError { staging: self, leave: true };
@@ -583,10 +709,43 @@ impl EeWonStaging {
         self.lobby_event(LOBBY_EVENT_ENTERED_STAGING);
     }
 
-    /// For an Internet game not yet pinged, waits for a ping reply or asks to join anyway; whether to join.
-    fn verify_ping_before_join(&self, game: *mut c_void) -> bool {
+    /// For an Internet game not yet pinged, waits for a ping reply or asks to join anyway; `then` runs when the join
+    /// goes on (after the question's Yes, which is asked).
+    fn verify_ping_then(&self, game: *mut c_void, then: impl FnOnce(&EeWonStaging) + Send + 'static) {
+        match self.verify_ping_before_join(game) {
+            PingVerdict::Join => then(self),
+            PingVerdict::Ask => self.yes_then(EeWonLobbyText::ConnectWarning3, then),
+            PingVerdict::Wait => self.wait_ping(game.expose_provenance() as isize, then),
+            PingVerdict::Stop => {}
+        }
+    }
+
+    /// The ping wait without its nested loop (the game's): while the game pings, a half-second status wait asked
+    /// (`RunWaitOp`'s; its cancel stops the join), then the reply checked; `then` runs when it replied.
+    fn wait_ping(&self, game: isize, then: impl FnOnce(&EeWonStaging) + Send + 'static) {
+        let g = std::ptr::with_exposed_provenance_mut(game as usize);
+        if self.h().on_bool(Op::GameIsPinging, g) {
+            return crate::lobbyops::begin_run_wait_op(*self.h(), EeWonLobbyText::VerifyingPing, 2, move |killed| {
+                if killed {
+                    return;
+                }
+                if let Some(staging) = crate::lobbyprv::staging() {
+                    staging.wait_ping(game, then);
+                }
+            });
+        }
+        if !self.h().on_bool(Op::GamePingReplied, g) {
+            self.message_box(EeWonLobbyText::NoPingReply);
+            return;
+        }
+        then(self);
+    }
+
+    /// For an Internet game not yet pinged, waits for a ping reply (a nested status wait), or the join's question
+    /// is to be asked.
+    fn verify_ping_before_join(&self, game: *mut c_void) -> PingVerdict {
         if self.h().on(Op::GameType, game) != 2 || self.h().on_bool(Op::GamePingReplied, game) {
-            return true;
+            return PingVerdict::Join;
         }
         let allow = self.h().get(Op::AllowJoinWithoutPing);
         let wait = allow >= 0 && allow == 0;
@@ -596,21 +755,25 @@ impl EeWonStaging {
         match flow::verify_ping(kind, replied, allow >= 0, allow == 1, show) {
             1 => {
                 self.h().on(Op::GamePingAndNotify, game);
+                // the game's waits are asked (`wait_ping`); a driver's world answers RunWaitOp at once
+                if ee_won_net::cppnet::bound() {
+                    return PingVerdict::Wait;
+                }
                 while self.h().on_bool(Op::GameIsPinging, game) {
                     let text = EeWonLobbyText::VerifyingPing as isize;
                     if self.h().op(Op::RunWaitOp, null_mut(), null_mut(), text, 2) != 0 {
-                        return false;
+                        return PingVerdict::Stop;
                     }
                 }
                 if !self.h().on_bool(Op::GamePingReplied, game) {
                     self.message_box(EeWonLobbyText::NoPingReply);
-                    return false;
+                    return PingVerdict::Stop;
                 }
             }
-            2 => return self.yes_no(EeWonLobbyText::ConnectWarning3) == DIALOG_OK,
+            2 => return PingVerdict::Ask,
             _ => {}
         }
-        true
+        PingVerdict::Join
     }
 
     /// Joins a game from the list: checks ping and status, connects, waits for the host's reply and enters the room.
@@ -623,9 +786,15 @@ impl EeWonStaging {
             self.message_box(EeWonLobbyText::AlreadyJoined);
             return;
         }
-        if !self.verify_ping_before_join(in_game) {
-            return;
-        }
+        // the list's game held over the join's questions (the ping warning, the leave), in the game
+        let list = ListGameHold::new(in_game.expose_provenance() as isize);
+        self.verify_ping_then(in_game, move |s| s.join_verified(list));
+    }
+
+    /// The join after its ping check: refused by the list's game's join status (shown), else the current game left
+    /// first (its question asked), then the join.
+    fn join_verified(&self, list: ListGameHold) {
+        let in_game = list.ptr();
         let status = self.h().on(Op::GameJoinStatus, in_game) as i16;
         if status != 0 {
             if flow::join_status_shown(status) {
@@ -633,37 +802,155 @@ impl EeWonStaging {
             }
             return;
         }
-        if !self.leave_game(true) {
-            return;
+        // the whole hold moves into the continuation (a field alone would be captured and the hold dropped here)
+        self.leave_game_then(true, move |s| s.join_certified(list));
+    }
+
+    /// The join after the leave: for a direct-connect game with the CD key check the certificate made current first
+    /// (its wait asked), then the join.
+    fn join_certified(&self, list: ListGameHold) {
+        // (the game's type read in the game only: a driver's world records no op here)
+        if ee_won_net::cppnet::bound() && needs_certificate(self.h().on(Op::GameType, list.ptr())) {
+            return crate::lobbyops::begin_refresh_certificate(*self.h(), move |current| {
+                if let (true, Some(staging)) = (current, crate::lobbyprv::staging()) {
+                    staging.join_left(list.game);
+                }
+                drop(list);
+            });
         }
+        self.join_left(list.game);
+    }
+
+    /// The join after the current game was left: a copy of the list's game `in_game` made the room's, then the
+    /// network's join.
+    fn join_left(&self, list_game: isize) {
+        let in_game = std::ptr::with_exposed_provenance_mut(list_game as usize);
         let mut cleanup = LeaveOnError { staging: self, leave: true };
         let game = HeldGame::new(*self.h(), self.h().on_ptr(Op::GameNewCopy, in_game));
         let g = game.game;
         self.h().on(Op::StSetGame, g);
         self.join_status.store(1, Ordering::Relaxed);
-        if !self.h().on_bool(Op::GamePreNetJoin, g) || !self.h().on_bool(Op::NetJoinGame, g) {
+        if !self.h().on_bool(Op::GamePreNetJoin, g) {
             return;
         }
-        if self.h().get(Op::StSetMyClientFromNet) == 0 || !self.h().on_bool(Op::GamePostNetJoin, g) {
+        // in the game the join's waits are asked: the join is pending over them (the list's game held for its
+        // status), ended by `net_join_finished` or `join_op_ended`; a wait that ended at once has ended it
+        let asked = ee_won_net::cppnet::bound();
+        if asked {
+            self.set_pending_join(list_game);
+        }
+        let progress = match self.h().on(Op::NetJoinGame, g) {
+            0 => JoinProgress::Failed,
+            JOIN_PENDING => JoinProgress::Pending,
+            _ => self.joined_net(JoinGames { list: list_game, room: g.expose_provenance() as isize }),
+        };
+        if progress == JoinProgress::Pending {
+            // the room's game stays (the staging slot holds it) until the join's end
+            cleanup.leave = false;
             return;
+        }
+        if asked {
+            if let Some(held) = self.pending_join.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                crate::modelobj::release(held);
+            }
+        }
+        cleanup.leave = progress == JoinProgress::Failed;
+        drop(game);
+    }
+
+    /// The join after the network logic's (`NetJoinGame`): this player's client, the game's join request and the
+    /// wait for its reply (asked in the game: [`EeWonStaging::join_op_ended`] goes on), then the room entered.
+    fn joined_net(&self, games: JoinGames) -> JoinProgress {
+        let g = games.room();
+        if self.h().get(Op::StSetMyClientFromNet) == 0 || !self.h().on_bool(Op::GamePostNetJoin, g) {
+            return JoinProgress::Failed;
         }
         self.h().get(Op::StJoinOpNew);
         self.h().get(Op::StSendJoinRequest);
+        if ee_won_net::cppnet::bound() {
+            let h = *self.h();
+            crate::lobbyops::begin_st_join_op_run(h, || {
+                if let Some(staging) = crate::lobbyprv::staging() {
+                    staging.join_op_ended();
+                }
+            });
+            return JoinProgress::Pending;
+        }
         self.h().get(Op::StJoinOpRun);
+        self.join_replied(games)
+    }
+
+    /// The join after the wait for the host's reply: its status shown when it refused (no join), else the room
+    /// entered.
+    fn join_replied(&self, games: JoinGames) -> JoinProgress {
         let status = self.join_status.load(Ordering::Relaxed);
         if status != 0 {
             if flow::join_status_shown(status) {
-                self.show_status(in_game, status);
+                self.show_status(games.list(), status);
             }
-            return;
+            return JoinProgress::Failed;
         }
-        cleanup.leave = false;
         self.in_staging.store(true, Ordering::Relaxed);
         self.last_ready_time.store(0, Ordering::Relaxed);
-        self.last_all_ready.store(self.h().on_bool(Op::GameAreAllReady, g), Ordering::Relaxed);
+        self.last_all_ready.store(self.h().on_bool(Op::GameAreAllReady, games.room()), Ordering::Relaxed);
         self.last_ready.store(self.i_am_ready(), Ordering::Relaxed);
         self.lobby_event(LOBBY_EVENT_ENTERED_STAGING);
-        drop(game);
+        JoinProgress::Joined
+    }
+
+    /// A join waits for a dialog or the host's reply (`net_join_finished`, `join_op_ended` go on).
+    pub(crate) fn join_pending(&self) -> bool {
+        self.pending_join.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
+    /// The list's game `in_game` the pending join's (held; another one given back).
+    fn set_pending_join(&self, in_game: isize) {
+        let mut pending = self.pending_join.lock().unwrap_or_else(|e| e.into_inner());
+        if *pending == Some(in_game) {
+            return;
+        }
+        crate::modelobj::hold(in_game);
+        if let Some(old) = pending.replace(in_game) {
+            crate::modelobj::release(old);
+        }
+    }
+
+    /// A pending join's step done with `progress`: still pending, or over (the game left when it failed).
+    fn pending_join_step(&self, progress: JoinProgress) {
+        if progress == JoinProgress::Pending {
+            return;
+        }
+        let Some(in_game) = self.pending_join.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+        if progress == JoinProgress::Failed {
+            self.leave_game(false);
+        }
+        crate::modelobj::release(in_game);
+    }
+
+    /// The pending join's game while the room still has a game: the list's and the room's.
+    fn pending_games(&self) -> Option<JoinGames> {
+        let in_game = (*self.pending_join.lock().unwrap_or_else(|e| e.into_inner()))?;
+        let g = self.game();
+        if g.is_null() {
+            self.pending_join_step(JoinProgress::Failed);
+            return None;
+        }
+        Some(JoinGames { list: in_game, room: g.expose_provenance() as isize })
+    }
+
+    /// A pending join's network part over (the network logic's join went on after its waits: `joined` its
+    /// result): the rest of the join as `join_game` runs it. Nothing without a pending join.
+    pub(crate) fn net_join_finished(&self, joined: bool) {
+        let Some(games) = self.pending_games() else { return };
+        let progress = if joined { self.joined_net(games) } else { JoinProgress::Failed };
+        self.pending_join_step(progress);
+    }
+
+    /// The pending join's wait for the host's reply over: the join's end.
+    pub(crate) fn join_op_ended(&self) {
+        let Some(games) = self.pending_games() else { return };
+        let progress = self.join_replied(games);
+        self.pending_join_step(progress);
     }
 
     /// This player entered the game's staging room (hosted it, or the join completed); false while a join still
@@ -677,14 +964,65 @@ impl EeWonStaging {
         if self.game().is_null() {
             return true;
         }
-        let show = confirm && self.h().get(Op::ShowConfirmations) != 0;
-        let ask = flow::leave_confirm(confirm, show, self.i_am_captain());
-        if ask != 0 {
-            let text = if ask == 1 { EeWonLobbyText::DissolveGame } else { EeWonLobbyText::LeaveGame };
+        if let Some(text) = self.leave_question(confirm) {
             if self.yes_no(text) != DIALOG_OK {
                 return false;
             }
         }
+        self.leave_now()
+    }
+
+    /// The leave's question, when one is asked (`confirm` and the lobby's confirmations on): dissolve the game
+    /// (the host) or leave it.
+    fn leave_question(&self, confirm: bool) -> Option<EeWonLobbyText> {
+        let show = confirm && self.h().get(Op::ShowConfirmations) != 0;
+        match flow::leave_confirm(confirm, show, self.i_am_captain()) {
+            0 => None,
+            1 => Some(EeWonLobbyText::DissolveGame),
+            _ => Some(EeWonLobbyText::LeaveGame),
+        }
+    }
+
+    /// `leave_game` with its question asked (P3-6 step 2): `then` runs once the game is left (at once without a
+    /// game or a question); a No ends it there. A driver's world asks its host (`YesNo`) at once.
+    fn leave_game_then(&self, confirm: bool, then: impl FnOnce(&EeWonStaging) + Send + 'static) {
+        if self.game().is_null() {
+            return then(self);
+        }
+        let Some(text) = self.leave_question(confirm) else {
+            self.leave_now();
+            return then(self);
+        };
+        self.yes_then(text, move |s| {
+            s.leave_now();
+            then(s);
+        });
+    }
+
+    /// The lobby's Yes/No question `text` asked (P3-6 step 2): `then` runs on its Yes, in the game once the question
+    /// has ended (the staging logic found again: none, no `then`); a driver's world answers `YesNo` at once.
+    fn yes_then(&self, text: EeWonLobbyText, then: impl FnOnce(&EeWonStaging) + Send + 'static) {
+        if !ee_won_net::cppnet::bound() {
+            if self.yes_no(text) == DIALOG_OK {
+                then(self);
+            }
+            return;
+        }
+        crate::lobbyops::begin_yes_no(
+            crate::lobbyhost::lobby_text(text as isize),
+            Box::new(move |result| {
+                if result as isize != DIALOG_OK {
+                    return;
+                }
+                if let Some(staging) = crate::lobbyprv::staging() {
+                    then(&staging);
+                }
+            }),
+        );
+    }
+
+    /// The leave after its question: the host's game dissolved, the game left and the room's event; true.
+    fn leave_now(&self) -> bool {
         if self.game().is_null() {
             return true;
         }
@@ -700,6 +1038,10 @@ impl EeWonStaging {
         let g = self.game();
         let game = HeldGame::new(*self.h(), self.h().on_ptr(Op::GameHold, g));
         self.h().on(Op::StSetGame, null_mut());
+        // a join still waiting for the network logic's dialog is over
+        if let Some(pending) = self.pending_join.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            crate::modelobj::release(pending);
+        }
         self.h().on(Op::GameLeaveNet, game.game);
         self.last_ready_time.store(0, Ordering::Relaxed);
         if self.in_staging.load(Ordering::Relaxed) {

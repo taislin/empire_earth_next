@@ -33,7 +33,10 @@ impl CustomCampaignHost for FakeCustomCampaignHost {
                 let line = (arg & 0xffff) as usize;
                 self.campaigns.get(line).map_or(Vec::new(), |s| s.as_bytes().to_vec())
             }
-            EE_SCREENS_TEXT_CAMPAIGN_DESCRIPTION => self.description.as_bytes().to_vec(),
+            EE_SCREENS_TEXT_FORM_LABEL => {
+                assert_eq!(arg, FORM_CUSTOM_CAMPAIGN << 16 | CC_DESCRIPTION);
+                self.description.as_bytes().to_vec()
+            }
             _ => Vec::new(),
         }
     }

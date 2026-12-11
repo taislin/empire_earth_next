@@ -128,7 +128,8 @@ const SC_TRIGGER_SELECTION_CHANGED: u32 = 0x3eb;
 const SC_TRIGGER_BUTTON_UP: u32 = 0x3f0;
 const SC_BACKGROUND_TEXT: u32 = 0x49;
 const SC_BACKGROUND_81: u32 = 0x81;
-const SC_BACKGROUND_MAP: u32 = (-2i32) as u32;
+/// The map backdrop's background id (-2: `EEUIBMapBackground`).
+pub const SC_BACKGROUND_MAP: u32 = (-2i32) as u32;
 const SC_SHOWN: u32 = 1;
 const SC_HIDDEN: u32 = 0;
 const SC_IDS_MENU_BRIEFING: u32 = 7075;

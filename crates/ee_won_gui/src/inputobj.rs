@@ -18,7 +18,7 @@
 //! One deliberate difference: with an input history limit of 0 the original's trim popped an empty deque (UB);
 //! here the trim stops when the history is empty.
 
-use crate::handles::StateCell as RefCell;
+use ee_won_core::handles::StateCell as RefCell;
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::ops::Deref;
@@ -906,6 +906,11 @@ pub fn set_numeric(widget: isize) {
 pub fn game_real_text(widget: isize) -> Option<isize> {
     let b = crate::registry::lookup_arc::<EeWonInput>(widget)?;
     Some(b.real_gstr.load(Ordering::Acquire) as isize)
+}
+
+/// The game's input box `widget`'s real text (`InputBox::GetText()`), None if `widget` has no Rust box.
+pub fn game_text(widget: isize) -> Option<Vec<u32>> {
+    Some(crate::registry::lookup_arc::<EeWonInput>(widget)?.real_text())
 }
 
 /// Sets the game's input box `widget`'s text (`InputBox::SetText(text, true)`). Returns `false` if `widget` has no

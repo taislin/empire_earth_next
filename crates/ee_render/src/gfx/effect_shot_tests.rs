@@ -161,12 +161,10 @@ fn the_ball_draws_itself_and_its_glow_additively() {
             "transform 4 5 6",
             "scale 2.5",
             "ambient 0.5 0.5 0.5",
-            "prepare",
             "draw 1",
             "transform 4 5 6",
             "scale 1",
             "texture",
-            "prepare",
             "draw 1",
             "fog 1"
         ]
@@ -188,7 +186,7 @@ fn a_tracer_draws_in_colour_or_textured_dimming_past_half_way() {
     assert_eq!(x.calls[0], "alpharef 0");
     assert_eq!(x.calls[5], "color 1 0.25 0");
     // (1 - 0.75) * 0.5 * 2
-    assert_eq!(x.calls[8..], ["scale 2", "ambient 0.25 0.25 0.25", "prepare", "draw 1", "fog 1"]);
+    assert_eq!(x.calls[8..], ["scale 2", "ambient 0.25 0.25 0.25", "draw 1", "fog 1"]);
     r.shot.draw_position = 0.25;
     let (_, x) = run(EeGfxEffect3DOp::DrawPass6, &mut r, &facts(), &mut h);
     assert_eq!((x.calls[5].as_str(), x.calls[9].as_str()), ("texture", "ambient 0.5 0.5 0.5"));
@@ -215,7 +213,6 @@ fn a_shell_fades_over_the_second_half_in_pass_5() {
             "transform 7 8 9",
             "scale 2",
             "opacity 0.5",
-            "prepare",
             "draw 1",
             "opacity 1"
         ]
@@ -223,7 +220,7 @@ fn a_shell_fades_over_the_second_half_in_pass_5() {
     r.shot.draw_position = 0.25;
     assert_eq!(run(EeGfxEffect3DOp::DrawPass5, &mut r, &facts(), &mut h).1.calls[8], "opacity 1");
     // and in pass 6 as a tracer
-    assert_eq!(run(EeGfxEffect3DOp::DrawPass6, &mut r, &facts(), &mut h).1.calls.len(), 13);
+    assert_eq!(run(EeGfxEffect3DOp::DrawPass6, &mut r, &facts(), &mut h).1.calls.len(), 12);
 }
 
 #[test]

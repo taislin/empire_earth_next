@@ -276,7 +276,7 @@ pub fn ee_screenscpp_camera_clear_unit_b() {
 
 /// `Update(seconds)`.
 pub fn ee_screenscpp_camera_update(seconds: f32) {
-    update(seconds);
+    super::with_world_read_lock(|| update(seconds));
 }
 
 /// A unit's state bits (`EE_APP_CAMERA_EXISTS`, `_ALIVE`, `_ON_MAP`): 0 for none.

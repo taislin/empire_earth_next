@@ -38,7 +38,7 @@ use crate::cfgbody::EeWonCfgBody;
 use crate::cfgkind::{self, EeWonCfgKind};
 use crate::guicfg::{self, ExprSource};
 use crate::guiconf::*;
-use crate::guistring;
+use ee_won_core::guistring;
 
 #[cfg(windows)]
 pub(crate) type WChar = u16;

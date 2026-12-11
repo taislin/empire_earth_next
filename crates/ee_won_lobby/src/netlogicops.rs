@@ -585,10 +585,6 @@ pub(crate) fn logic_op(op: Op, a: isize, b: isize, c: isize, d: isize, out: Out)
             }
             0
         }
-        Op::AdapterDialog => {
-            on(Op::AdapterReset, 0);
-            on(Op::AdapterDo, 0)
-        }
         _ => return None,
     };
     Some(r)

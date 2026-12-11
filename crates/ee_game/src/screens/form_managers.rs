@@ -58,35 +58,47 @@ pub struct EeScreensCampaignForm {
     pub mAllScenariosOpen: bool,
 }
 
-/// `new EECampaignFormManager`: an empty campaign, empty texts, the current difficulty, no checksum.
+/// `EECampaignFormManager`, owned: no form holds it (the campaign scenario selection screen is model-backed), so the
+/// screens' runtime does, from its first use until the UI manager goes (`iced_ui::campaign_form_manager`), as the
+/// form that held it did. It is the crate's owner of a game object ([`crate::gamecpp::OwnedPtr`]): dropping it is
+/// `~EECampaignFormManager` (its campaign and texts).
 #[cfg(not(test))]
-pub(crate) fn campaign_new() -> usize {
-    let text = || EeUWideStringObj { rec: ee_base::ustring::ee_uwstring_new() };
-    let m = EeScreensCampaignForm {
-        mKind: FORM_MANAGER_CAMPAIGN,
-        mCampaign: crate::gamecpp::h(crate::gamecpp::O::CampaignNew, 0, &[]) as usize as *mut c_void,
-        mDescription: text(),
-        mCampaignName: text(),
-        mScenarioName: text(),
-        mFirstScenario: text(),
-        mDifficultyLevel: crate::gamecpp::global_objects::with_pref(|p| p.mComputerPlayerDifficultyLevel),
-        mChecksum: 0,
-        mAllScenariosOpen: false,
-    };
-    Box::into_raw(Box::new(m)) as usize
+pub(crate) struct CampaignManager(crate::gamecpp::OwnedPtr);
+
+#[cfg(not(test))]
+impl CampaignManager {
+    /// `new EECampaignFormManager`: an empty campaign, empty texts, the current difficulty, no checksum.
+    pub(crate) fn new() -> Self {
+        let text = || EeUWideStringObj { rec: ee_base::ustring::ee_uwstring_new() };
+        let m = Box::new(EeScreensCampaignForm {
+            mKind: FORM_MANAGER_CAMPAIGN,
+            mCampaign: crate::gamecpp::h(crate::gamecpp::O::CampaignNew, 0, &[]) as usize as *mut c_void,
+            mDescription: text(),
+            mCampaignName: text(),
+            mScenarioName: text(),
+            mFirstScenario: text(),
+            mDifficultyLevel: crate::gamecpp::global_objects::with_pref(|p| p.mComputerPlayerDifficultyLevel),
+            mChecksum: 0,
+            mAllScenariosOpen: false,
+        });
+        CampaignManager(crate::gamecpp::OwnedPtr::new(Box::into_raw(m) as usize, campaign_delete))
+    }
+
+    /// The manager as the game's calls take it (`EECampaignFormManager*`; it stays where it is while it lives).
+    pub(crate) fn as_ptr(&self) -> *mut EeScreensCampaignForm {
+        self.0 .0 as *mut EeScreensCampaignForm
+    }
 }
 
-/// `delete m` (`~EECampaignFormManager`: its campaign and texts).
-///
-/// # Safety
-/// `m` is a manager [`campaign_new`] made, not used again.
+/// `delete m` (`~EECampaignFormManager`: its campaign and texts): [`CampaignManager`]'s drop, of the manager its
+/// `new` made.
 #[cfg(not(test))]
-unsafe fn campaign_free(m: usize) {
-    // SAFETY: the contract
+fn campaign_delete(m: usize) {
+    // SAFETY: `m` is the box `CampaignManager::new` made, dropped once with its owner
     let mut m = unsafe { Box::from_raw(m as *mut EeScreensCampaignForm) };
     crate::gamecpp::h(crate::gamecpp::O::CampaignDelete, m.mCampaign as usize, &[]);
     for s in [&mut m.mDescription, &mut m.mCampaignName, &mut m.mScenarioName, &mut m.mFirstScenario] {
-        // SAFETY: the manager's own strings
+        // SAFETY: the manager's own strings, not used again
         unsafe { s.free() };
     }
 }
@@ -260,7 +272,7 @@ pub(crate) fn sci_delete_sound(m: usize) {
 }
 
 /// The form's manager `m` deleted by its kind (ee_ui lle_chains.rs `form_manager_delete`'s, for every kind but the
-/// post-game summary's).
+/// post-game summary's; the campaign scenario selection's is no form's: [`CampaignManager`]).
 ///
 /// # Safety
 /// `m` is a live form manager the form owned, not used again.
@@ -270,7 +282,6 @@ pub unsafe fn ee_screens_form_manager_delete(m: usize) {
     match unsafe { *(m as *const usize) } {
         // SAFETY: the contract (the kind names the maker)
         FORM_MANAGER_SCENARIO_INTRO => unsafe { sci_free(m) },
-        FORM_MANAGER_CAMPAIGN => unsafe { campaign_free(m) },
         ee_won_lobby::wonfront::GAMES_MANAGER_KIND => unsafe {
             ee_won_lobby::wonfront::ee_won_front_games_manager_free(m as *mut c_void)
         },

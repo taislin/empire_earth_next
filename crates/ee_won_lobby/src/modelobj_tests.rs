@@ -10,7 +10,6 @@ struct Shell {
 
 thread_local! {
     static LOG: TestCell<Vec<String>> = const { TestCell::new(Vec::new()) };
-    static EMPTY: TestCell<isize> = const { TestCell::new(0) };
 }
 
 fn log(s: String) {
@@ -21,21 +20,9 @@ fn shell(kind: Option<EeWonModelKind>) -> isize {
     let s = Box::into_raw(Box::new(Shell { vt: 0, rc: 0, model: None }));
     if let Some(k) = kind {
         // SAFETY: a new shell
-        unsafe { (*s).model = Some(ModelRef::new(s as *mut c_void, k, host, empty() as *mut c_void)) };
+        unsafe { (*s).model = Some(ModelRef::new(s as *mut c_void, k, host)) };
     }
     s as isize
-}
-
-fn empty() -> isize {
-    EMPTY.with(|e| {
-        if *e.borrow() == 0 {
-            let s = shell(None);
-            // SAFETY: a live shell; the empty string lives for the test
-            unsafe { (*(s as *mut Shell)).rc = 1000 };
-            *e.borrow_mut() = s;
-        }
-        *e.borrow()
-    })
 }
 
 fn rc(p: isize) -> i32 {
@@ -81,9 +68,7 @@ fn host(op: EeWonModelOp, a: isize, b: isize, _c: isize) -> isize {
         O::NewPlayer => return held(EeWonModelKind::Player),
         O::ClientReadRouting => {
             // the stand-in record is the id
-            let v = [0isize, b, b * 10, b * 100];
-            // SAFETY: a live model
-            unsafe { model(a).call_with_empty(EeWonModelCall::ClientSetRouting, empty(), v.as_ptr() as isize, 0, 0) };
+            model(a).client_set_routing(WonText::empty(), [0isize, b, b * 10, b * 100]);
         }
         O::PlayerIsTeammate => return 1,
         O::GameJoinStatusHook => return 9,
@@ -99,7 +84,7 @@ fn model(s: isize) -> ModelRef {
 }
 fn call(s: isize, c: EeWonModelCall, a: isize, b: isize, cc: isize) -> isize {
     // SAFETY: a live model, the call's arguments
-    unsafe { model(s).call_with_empty(c, a, b, cc, empty()) }
+    unsafe { model(s).call(c, a, b, cc) }
 }
 fn get(s: isize, f: EeWonModelField) -> isize {
     model(s).get(f)

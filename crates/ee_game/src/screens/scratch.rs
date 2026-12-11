@@ -204,8 +204,6 @@ pub enum EeScreensScratch {
     kScratchMBSource,
     /// EEUIBGenericBackground `GERectangle` (sMBDestination): a cell's copy
     kScratchMBDestination,
-    /// EEUICCommandUnits `GETextureDescription` (sCUDescription): the arrow texture's description
-    kScratchCUDescription,
     /// EEUICPortrait `UWideString*` (sPortraitHelp)
     kScratchPortraitHelp,
     /// EEUICPortrait `UWideString` (sPTFormat): the tooltip's format

@@ -9,7 +9,7 @@
 //! freed (a template tab control and the header controls held it: it was never freed either). Its calls out are the
 //! shell host's ops with no shell (`Sh` over no widget).
 
-use crate::handles::SyncCell as Cell;
+use ee_won_core::handles::SyncCell as Cell;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -19,8 +19,6 @@ use crate::barobj::{EeWonBarCall as Bar, EeWonScrollbar};
 use crate::btnobj::EeWonBtnCall as Bc;
 use crate::comboobj::EeWonComboCall as Co;
 use crate::compobj::EeWonCompCall as Cc;
-use crate::guistring::compare_no_case;
-use crate::handles::StateCell;
 use crate::multiobj::EeWonMHeadCall as Mh;
 use crate::scrollerobj::EeWonScrollerCall as Sc;
 use crate::shell::{
@@ -30,6 +28,8 @@ use crate::shell::{
 use crate::shell_won::{hold_comp, EeWonFrameIn};
 use crate::tabobj::EeWonTabCall as Tb;
 use crate::wonbtnobj::EeWonWbField as Wf;
+use ee_won_core::guistring::compare_no_case;
+use ee_won_core::handles::StateCell;
 use ee_won_net::chat::CrtChat;
 
 /// A template slot of the skin (`WONSkin`'s members in declaration order).

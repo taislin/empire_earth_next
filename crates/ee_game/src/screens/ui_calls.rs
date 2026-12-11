@@ -7,7 +7,6 @@
 use std::sync::Mutex;
 
 use crate::screens::actions::{EE_SCREENS_ACTION_LOCK, EE_SCREENS_ACTION_UNLOCK};
-use crate::screens::civ_choice::{EE_SCREENS_PDCS_CLOSE, EE_SCREENS_PDCS_OPEN};
 use crate::screens::game_calls::string;
 use crate::screens::game_cpp::{Cpp, EeScreensShimOut as Out, EeScreensShimText as Text};
 use crate::screens::ui_game::*;
@@ -33,7 +32,6 @@ const STRING_SAVE_GAME_ISNT_VALID: u32 = 7153;
 const STRING_THERE_WAS_ERROR_TRYING_TO_LOAD: u32 = 10047;
 const FORM_CIV_BUILDER: u32 = 7;
 const FORM_MULTIPLAYER: u32 = 30;
-const FORM_PREDEFINED_CIV: u32 = 35;
 const FORM_SELECT_SERVER: u32 = 38;
 const MULTIPLAYER_PASSWORD: u32 = 22;
 const MULTIPLAYER_REMEMBER_PASSWORD: u32 = 28;
@@ -377,17 +375,11 @@ pub(crate) fn ui_game<C: Cpp + ?Sized>(c: &mut C, ui: usize, op: u32, a: i64, b:
             0
         }
         EE_SCREENS_UG_OP_CIV_CHOOSE => {
-            c.manager_form(FORM_PREDEFINED_CIV);
             c.civ_builder_button_blinking(false);
             c.player_civilization_chosen();
             c.player_civilization_locked();
-            let event = c.screen_event_new(EE_SCREENS_PDCS_OPEN);
-            c.manager_form_set_open_event(FORM_PREDEFINED_CIV, event);
-            c.event_dereference(event);
-            let event = c.screen_event_new(EE_SCREENS_PDCS_CLOSE);
-            c.manager_form_set_close_event(FORM_PREDEFINED_CIV, event);
-            c.event_dereference(event);
-            c.manager_push(FORM_PREDEFINED_CIV);
+            // the form is model-backed (civ_choice.rs): its screen pushed, its open event run
+            c.civ_choice_push();
             0
         }
         _ => return None,

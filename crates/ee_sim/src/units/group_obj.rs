@@ -79,6 +79,10 @@ fn with_groups_mut<R>(f: impl FnOnce(&mut Groups) -> R) -> R {
     crate::world::game_hooks::with_world_mut(|w| f(w.groups_mut()))
 }
 
+fn with_group_ref<R>(g: G, f: impl FnOnce(&Group) -> R) -> R {
+    with_groups(|groups| f(groups.get_raw(raw_of(g)).expect("live group handle")))
+}
+
 fn with_group<R>(g: G, f: impl FnOnce(&mut Group) -> R) -> R {
     with_groups_mut(|groups| f(groups.get_raw_mut(raw_of(g)).expect("live group handle")))
 }
@@ -353,7 +357,7 @@ pub fn dereference<H: GroupHost>(h: &mut H, g: G) {
 
 /// The reference count (tests, `GetReferenceCount`).
 pub fn references(g: G) -> u32 {
-    with_group(g, |gr| gr.references)
+    with_group_ref(g, |gr| gr.references)
 }
 
 /// The kind's destructor, then `~EEGroup` (its path requests cancelled and deleted, its formation released), then
@@ -629,17 +633,19 @@ pub fn cancel_path_request<H: GroupHost>(h: &mut H, g: G, id: i64) {
 
 /// `FindPathRequest(unit)`: the key of the first request (in key order) that carries the unit id.
 pub fn find_path_request(g: G, id: u32) -> Option<i64> {
-    with_group(g, |gr| gr.requests.iter().find(|(_, r)| r.unit_ids.contains(&(id as i32))).map(|(&k, _)| k))
+    with_group_ref(g, |gr| gr.requests.iter().find(|(_, r)| r.unit_ids.contains(&(id as i32))).map(|(&k, _)| k))
 }
 
 /// The path of the request carrying `id` (`FindPathRequest(unit)->mPath`, 0 for none).
 pub fn path_of_unit(g: G, id: u32) -> u64 {
-    with_group(g, |gr| gr.requests.iter().find(|(_, r)| r.unit_ids.contains(&(id as i32))).map_or(0, |(_, r)| r.path))
+    with_group_ref(g, |gr| {
+        gr.requests.iter().find(|(_, r)| r.unit_ids.contains(&(id as i32))).map_or(0, |(_, r)| r.path)
+    })
 }
 
 /// The path requests (tests, the save).
 pub fn requests(g: G) -> Vec<(i64, PathRequest)> {
-    with_group(g, |gr| gr.requests.iter().map(|(&k, r)| (k, r.clone())).collect())
+    with_group_ref(g, |gr| gr.requests.iter().map(|(&k, r)| (k, r.clone())).collect())
 }
 
 /// `SetFormation(formation)`: the reference moves.
@@ -701,7 +707,7 @@ pub fn find_unit_of_category<H: GroupHost>(h: &mut H, g: G, category: i64) -> u6
 
 /// `FindUnitWithFlags(flags)`: the first unit whose class has one of the kind flags (none unless the group has one).
 pub fn find_unit_with_flags<H: GroupHost>(h: &mut H, g: G, flags: u32) -> u64 {
-    if (with_group(g, |gr| gr.kind_flags as u32) & flags) == 0 {
+    if (with_group_ref(g, |gr| gr.kind_flags as u32) & flags) == 0 {
         return 0;
     }
     units(g).into_iter().find(|&u| (h.unit(u).kind_flags as i32 as u32 & flags) != 0).unwrap_or(0)
@@ -1182,7 +1188,7 @@ pub fn select_saved_group<H: GroupHost>(h: &mut H, g: G, group: G, remember: boo
 
 /// `SortUnits()`: sorted by `EESGUnitSorter` (MSVC's `std::sort`) when a change asked for it.
 pub fn sort_units<H: GroupHost>(h: &mut H, g: G) {
-    if !with_group(g, |gr| gr.needs_sort) {
+    if !with_group_ref(g, |gr| gr.needs_sort) {
         return;
     }
     let mut keyed: Vec<(u64, GroupUnit)> = units(g).into_iter().map(|u| (u, h.unit(u))).collect();
@@ -1489,7 +1495,7 @@ pub fn tell_group<H: GroupHost>(h: &mut H, g: G, unit: u64, location: [f32; 3]) 
 
 /// The reserved destinations in id order (`mDestinations`).
 pub fn destinations(g: G) -> Vec<(u32, [f32; 3])> {
-    with_group(g, |gr| gr.destinations.iter().map(|(&k, &p)| (k, p)).collect())
+    with_group_ref(g, |gr| gr.destinations.iter().map(|(&k, &p)| (k, p)).collect())
 }
 
 /// A path request's resolution after a load (`EEAwaitAutoPathRequest`'s attach): the rebuilt request takes the
@@ -1615,7 +1621,7 @@ pub fn save_active<H: GroupHost, F: PlayerSaveHost + SavedPaths + ?Sized>(h: &mu
         file.write_long(k as i32);
         file.write_long(v as i32);
     }
-    let (kind_flags, f, u48, u58) = with_group(g, |gr| (gr.kind_flags, gr.fields, gr.u48.clone(), gr.u58.clone()));
+    let (kind_flags, f, u48, u58) = with_group_ref(g, |gr| (gr.kind_flags, gr.fields, gr.u48.clone(), gr.u58.clone()));
     file.write_long(kind_flags);
     file.write_long(f.mAction);
     let destinations = destinations(g);
@@ -2011,25 +2017,18 @@ pub const EE_UNITS_PLAYER_GROUPS_PENDING: u32 = 1;
 
 /// Allocates owned [`EeUnitsPlayerGroups`] directly on `Player`, installing its transitional pointer.
 #[cfg(not(test))]
-pub(crate) fn alloc_player_groups_for(p: u64) {
+pub(crate) fn alloc_player_groups_for_in(pl: &mut crate::world::Player) -> Option<Box<EeUnitsPlayerGroups>> {
     let mut boxed = Box::new(EeUnitsPlayerGroups::default());
     let ptr = std::ptr::from_mut(&mut *boxed);
-    // as the player's lists (player_lists.rs `alloc_for_player`): a player outside the World is a bug
-    let _old = crate::world::game_hooks::with_world_mut(|w| {
-        let pl = w.player_by_handle_mut(p).expect("the player's group lists made for a player in the World");
-        pl.objects.mGroupLists = crate::units::player_objects::PlayerGroupsHandle::from_ptr(ptr);
-        pl.group_lists.replace(boxed)
-    });
+    pl.objects.mGroupLists = crate::units::player_objects::PlayerGroupsHandle::from_ptr(ptr);
+    pl.group_lists.replace(boxed)
 }
 
 /// Frees the owned [`EeUnitsPlayerGroups`] on `Player` and clears its transitional pointer.
 #[cfg(not(test))]
-pub(crate) fn free_player_groups_for(p: u64) {
-    let _old = crate::world::game_hooks::with_world_mut(|w| {
-        let pl = w.player_by_handle_mut(p)?;
-        pl.objects.mGroupLists = crate::units::player_objects::PlayerGroupsHandle::NONE;
-        pl.group_lists.take()
-    });
+pub(crate) fn free_player_groups_for_in(pl: &mut crate::world::Player) -> Option<Box<EeUnitsPlayerGroups>> {
+    pl.objects.mGroupLists = crate::units::player_objects::PlayerGroupsHandle::NONE;
+    pl.group_lists.take()
 }
 
 /// Runs `f` on player `p`'s owned group lists (`None` if `p` has no live group lists).

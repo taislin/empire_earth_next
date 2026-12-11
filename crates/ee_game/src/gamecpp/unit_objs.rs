@@ -19,7 +19,6 @@ mod runtime {
     use crate::gamecpp::unit_complex_host::cu_leaked_push as ee_units_cu_leaked_push;
     use crate::rts::units::ffi::ee_rts_unit_construct;
     use crate::screens::area_effect_ffi::ee_screens_ael_clear;
-    use ee_render::ge::modobj::ee_ge_pm_set_model;
     use ee_sim::units::eu_more::game::ee_units_eu_more;
     use ee_sim::units::goals::{clear_unit_goal_queues, resize_unit_goal_queues};
     use ee_sim::units::unit_calls::game::ee_units_unit_call;
@@ -64,19 +63,16 @@ mod runtime {
     }
 
     fn exec_uo(cmd: UoCmd<'_>) -> usize {
-        // SAFETY: live complex unit owned by unit arena
-        unsafe {
-            match cmd {
-                UoCmd::DropComplex(u) => {
-                    ee_screens_ael_clear(addr_of_mut!(u.complex.mAffectingAreaEffects).cast());
-                    ee_screens_ael_clear(addr_of_mut!(u.complex.mAreaEffects).cast());
-                    ee_units_cu_arrays_free(&mut u.complex);
-                    u.waypoints = None;
-                    ee_ge_pm_set_model(addr_of_mut!(u.physical_model.model).cast(), null_mut());
-                    u.physical_model.collision_model = ee_sim::geom::collision::CollisionModelId::NULL;
-                    u.physical_model.built_volumes = None;
-                    0
-                }
+        match cmd {
+            UoCmd::DropComplex(u) => {
+                ee_screens_ael_clear(addr_of_mut!(u.complex.mAffectingAreaEffects).cast());
+                ee_screens_ael_clear(addr_of_mut!(u.complex.mAreaEffects).cast());
+                ee_units_cu_arrays_free(&mut u.complex);
+                u.waypoints = None;
+                ee_render::model_cache::set_placed_model(&mut u.physical_model.model, None);
+                u.physical_model.collision_model = ee_sim::geom::collision::CollisionModelId::NULL;
+                u.physical_model.built_volumes = None;
+                0
             }
         }
     }

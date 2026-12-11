@@ -86,6 +86,36 @@ fn message_loop_without_windows_answers_minus_one() {
 }
 
 #[test]
+fn a_driven_loop_ends_at_its_exit_with_the_result_and_its_reference() {
+    use std::sync::{Arc, Mutex};
+    let w = new_wm();
+    // without windows: MessageLoop's -1, the end handed back
+    assert!(w.begin_loop(Box::new(|_| {})).is_err());
+    w.add_window(0x40);
+    let got = Arc::new(Mutex::new(None));
+    let seen = Arc::clone(&got);
+    take();
+    assert!(w.begin_loop(Box::new(move |r| *seen.lock().unwrap() = Some(r))).is_ok());
+    assert!(w.driving());
+    // a second loop is not begun while one is driven
+    assert!(w.begin_loop(Box::new(|_| {})).is_err());
+    // passes before the exit leave it running; a nested loop's depth comes back to it
+    w.run_ended_loop();
+    assert_eq!(*got.lock().unwrap(), None);
+    // the exit (an EndDialog naming no window: its result kept, the loop left): the next pass ends it with the
+    // result, as MessageLoop returned it
+    w.end_dialog(7, 0, 0);
+    w.run_ended_loop();
+    assert_eq!(*got.lock().unwrap(), Some(7));
+    assert!(!w.driving());
+    assert_eq!(w.cur_depth.load(Ordering::SeqCst), 0);
+    // the manager's own reference held for the loop and given back at its end
+    let ops: Vec<Op> = take().iter().map(|e| e.0).collect();
+    assert_eq!(ops.iter().filter(|&&o| o == Op::WmSelfHold).count(), 1);
+    assert_eq!(ops.iter().filter(|&&o| o == Op::WmSelfRelease).count(), 1);
+}
+
+#[test]
 fn the_saved_window_is_held_and_given_back() {
     let w = new_wm();
     w.set_field(EeWonWmField::PopupWindowSave as i32, 5);

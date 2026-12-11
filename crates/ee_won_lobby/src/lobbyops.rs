@@ -9,6 +9,7 @@
 use crate::lobbyhost::EeWonLobbyOp as Op;
 use crate::resource::EeWonLobbyRes as Res;
 use ee_won_net::ipobj::EeWonIpAddr;
+use ee_won_net::rc::WonObj;
 use std::ffi::c_void;
 use std::ptr::null_mut;
 
@@ -26,6 +27,136 @@ fn rows(title: Res, details: Res) -> isize {
 
 fn p(v: isize) -> *mut c_void {
     v as *mut c_void
+}
+
+/// `RunOpWithStatusRows` without its nested loop: the AsyncOp `wait_op` run behind the status dialog with the
+/// resource strings `title` and `details`, `then` run once the dialog has ended (at once without a lobby: the
+/// operation not run).
+pub(crate) fn begin_with_status_rows(wait_op: WonObj, title: Res, details: Res, then: Box<dyn FnOnce() + Send>) {
+    let shown = crate::lanview::push_dialog_rows(
+        crate::lanview::LobbyDialogKind::StatusWait { cancelable: true },
+        title as usize,
+        details as usize,
+    );
+    let then: Box<dyn FnOnce() + Send> = Box::new(move || {
+        drop(shown);
+        then();
+    });
+    let Some(d) = crate::lobbyprv::dialog_logic() else { return then() };
+    let (t, s) = (crate::resource::string_slot(title as usize), crate::resource::string_slot(details as usize));
+    d.begin_op_with_status(wait_op, t, s, 1, 0, then);
+}
+
+/// A message box (`MessageBox`'s, `MessageBoxRows`') with the resource rows `rows` without the nested loop: `then`
+/// runs once it has ended.
+pub(crate) fn begin_message_box(rows: isize, then: Box<dyn FnOnce() + Send>) {
+    let (title_row, details_row) = (rows & 0xffff, (rows >> 16) & 0xffff);
+    let shown = crate::lanview::push_dialog_rows(
+        crate::lanview::LobbyDialogKind::MessageBox,
+        title_row as usize,
+        details_row as usize,
+    );
+    crate::lobbyprv::begin_error(
+        title_row,
+        details_row,
+        Box::new(move || {
+            drop(shown);
+            then();
+        }),
+    );
+}
+
+/// `StJoinOpRun` without its nested loop: the join op run behind the status dialog; once it has ended the op
+/// cleared and `then` run.
+pub(crate) fn begin_st_join_op_run(h: crate::lobbyhost::Host, then: impl FnOnce() + Send + 'static) {
+    let join_op = WonObj::from_addr(h.op(Op::StJoinOpGet, null_mut(), null_mut(), 0, 0) as usize);
+    begin_with_status_rows(
+        join_op,
+        Res::GameStagingLogic_GettingGameInfoTitle_String,
+        Res::GameStagingLogic_GettingGameInfoDetails_String,
+        Box::new(move || {
+            h.op(Op::StJoinOpClear, null_mut(), null_mut(), 0, 0);
+            then();
+        }),
+    );
+}
+
+/// The `YesNo` op's question (the resource rows `rows`) without the nested loop: `then` gets its result once it
+/// has ended.
+pub(crate) fn begin_yes_no(rows: isize, then: ee_won_gui::wmobj::DialogEnd) {
+    let (title_row, details_row) = (rows & 0xffff, (rows >> 16) & 0xffff);
+    let shown = crate::lanview::push_dialog_rows(
+        crate::lanview::LobbyDialogKind::YesNo,
+        title_row as usize,
+        details_row as usize,
+    );
+    crate::lobbyprv::begin_ok_cancel(
+        title_row,
+        details_row,
+        false,
+        Box::new(move |result| {
+            drop(shown);
+            then(result);
+        }),
+    );
+}
+
+/// A message box of the resource rows `title` and `details` (logicshell's `MessageBoxRes`), shown, not waited for.
+pub(crate) fn begin_message_box_res(title: usize, details: usize) {
+    begin_message_box((title | details << 16) as isize, Box::new(|| {}));
+}
+
+/// `LanConnectTo` without its nested loop: a PeerAuthOp (`peer`) or ConnectOp to the game on the socket `server`
+/// run behind the status dialog; `then` gets whether it succeeded once the dialog has ended.
+pub(crate) fn begin_lan_connect(
+    h: crate::lobbyhost::Host,
+    game: isize,
+    server: isize,
+    peer: bool,
+    then: impl FnOnce(bool) + Send + 'static,
+) {
+    let connect = WonObj::from_addr(if peer {
+        let auth = h.op(Op::AuthGet, null_mut(), null_mut(), 0, 0);
+        h.op(Op::LanNewPeerAuthConnect, p(game), p(server), auth, 0)
+    } else {
+        h.op(Op::LanNewConnect, p(game), p(server), 0, 0)
+    } as usize);
+    begin_with_status_rows(
+        connect,
+        Res::LANLogic_ConnectToGameTitle_String,
+        Res::LANLogic_ConnectToGameDetails_String,
+        Box::new(move || {
+            let ok = h.op(Op::OpStatusOf, connect.ptr(), null_mut(), 0, 0) == WS_SUCCESS;
+            h.op(Op::RefRelease, connect.ptr(), null_mut(), 0, 0);
+            then(ok);
+        }),
+    );
+}
+
+/// `LanRecvReply` without its nested loop: a RecvMsgOp on the socket `server` run behind the status dialog; `then`
+/// gets -1 (failed), 0 (no message) or 1 and the message's bytes once the dialog has ended.
+pub(crate) fn begin_lan_recv_reply(
+    h: crate::lobbyhost::Host,
+    server: isize,
+    then: impl FnOnce(isize, Vec<u8>) + Send + 'static,
+) {
+    let reply = WonObj::from_addr(h.op(Op::LanNewRecvMsg, p(server), null_mut(), 0, 0) as usize);
+    begin_with_status_rows(
+        reply,
+        Res::LANLogic_RegisterTitle_String,
+        Res::LANLogic_RegisterDetails_String,
+        Box::new(move || {
+            let mut bytes: Vec<u8> = Vec::new();
+            let result = if h.op(Op::OpStatusOf, reply.ptr(), null_mut(), 0, 0) != WS_SUCCESS {
+                -1
+            } else {
+                let sink = std::ptr::from_mut(&mut bytes).cast();
+                (h.op(Op::LanRecvMsgTake, reply.ptr(), sink, 0, 0) != 0) as isize
+            };
+            h.op(Op::RefRelease, reply.ptr(), null_mut(), 0, 0);
+            then(result, bytes);
+        }),
+    );
 }
 
 /// [`lobby_op`] in the game only: while the network core is bound (as netops.rs's answers; the model-mode tests
@@ -55,7 +186,8 @@ pub(crate) fn game_lobby_op(op: Op, a: *mut c_void, b: *mut c_void, c: isize, d:
         Op::ChatParser => return crate::lobbyprv::chat_parser(),
         // the network entry points (LobbyStagingSupport.cpp's Lobby* forwards, R6 WON lobby and network round 41)
         Op::NetHostGame => return crate::netdisp::game_call(NC::HostGame, a as isize, 0).map(|r| (r != 0) as isize),
-        Op::NetJoinGame => return crate::netdisp::game_call(NC::JoinGame, a as isize, 0).map(|r| (r != 0) as isize),
+        // 0, 1, or 2: pending (the staging logic is told the end: `EeWonStaging::net_join_finished`)
+        Op::NetJoinGame => return crate::netdisp::game_call(NC::JoinGame, a as isize, 0),
         Op::NetAdvertiseGame => return crate::netdisp::game_call(NC::AdvertiseGame, 0, 0).map(|_| 0),
         Op::NetLogout => return crate::netdisp::game_call(NC::Logout, 0, 0).map(|_| 0),
         Op::NetLeaveGame => return crate::netdisp::game_call(NC::LeaveGame, a as isize, 0).map(|_| 0),
@@ -70,21 +202,22 @@ pub(crate) fn game_lobby_op(op: Op, a: *mut c_void, b: *mut c_void, c: isize, d:
         }
         // the lobby's dialog, ping and init logics (LobbyServiceSupport.cpp's forwards until R6 WON lobby and network
         // round 41): a box's or status wait's texts are resource rows (MessageBox's and YesNo's a text code)
-        Op::MessageBox | Op::MessageBoxRows | Op::YesNo => {
+        // a box is shown, not waited for (P3-6 step 2): what follows it goes on while it is up
+        Op::MessageBox | Op::MessageBoxRows => {
             let rows = if op == Op::MessageBoxRows { c } else { crate::lobbyhost::lobby_text(c) };
+            begin_message_box(rows, Box::new(|| {}));
+            return Some(0);
+        }
+        Op::YesNo => {
+            let rows = crate::lobbyhost::lobby_text(c);
             let (title, details) =
                 (string_slot((rows & 0xffff) as usize), string_slot(((rows >> 16) & 0xffff) as usize));
-            let kind = if op == Op::YesNo {
-                crate::lanview::LobbyDialogKind::YesNo
-            } else {
-                crate::lanview::LobbyDialogKind::MessageBox
-            };
-            let _dialog =
-                crate::lanview::push_dialog_rows(kind, (rows & 0xffff) as usize, ((rows >> 16) & 0xffff) as usize);
-            if op == Op::YesNo {
-                return dlg_call(DC::ShowOkCancel, title, details, 1).map(|r| r as i32 as isize);
-            }
-            return dlg_call(DC::ShowError, title, details, 0).map(|_| 0);
+            let _dialog = crate::lanview::push_dialog_rows(
+                crate::lanview::LobbyDialogKind::YesNo,
+                (rows & 0xffff) as usize,
+                ((rows >> 16) & 0xffff) as usize,
+            );
+            return dlg_call(DC::ShowOkCancel, title, details, 1).map(|r| r as i32 as isize);
         }
         Op::RunOpWithStatusMode => {
             let (title_row, details_row) = (c & 0xffff, (c >> 16) & 0xffff);
@@ -124,6 +257,9 @@ pub(crate) fn game_lobby_op(op: Op, a: *mut c_void, b: *mut c_void, c: isize, d:
             }
         }
         Op::ConfigAllowJoinWithoutPing => return Some(num_of(a as isize, N::AllowJoinGameWithoutPing)),
+        // the certificate made current by the staging logic before the host or join (`begin_refresh_certificate`):
+        // only checked here, never waited for
+        Op::LanRefreshCertificate => return Some(certificate_current(out)),
         Op::ConfigLobbyPortTest => {
             return Some(num_of(a as isize, N::LobbyPort) + crate::lobbyconf::test_port_offset() as isize)
         }
@@ -142,28 +278,10 @@ pub(crate) fn lobby_op(op: Op, a: *mut c_void, b: *mut c_void, c: isize, d: isiz
             out(Op::LanClientSetName, p(client), null_mut(), c, d);
             client
         }
-        Op::LanPortDialogRun => {
-            on(Op::LanPortSetGamePort, null_mut());
-            out(Op::LanPortSetPort, null_mut(), null_mut(), c, 0);
-            on(Op::LanPortReset, null_mut());
-            on(Op::LanPortDo, null_mut())
-        }
         Op::LanNewTimer => {
             let timer = on(Op::LanTimerAlloc, null_mut());
             out(Op::LanTimerSetCompletion, p(timer), null_mut(), c, 0);
             timer
-        }
-        Op::StCreateDialogRun => {
-            out(Op::StCreateSetType, null_mut(), null_mut(), c, 0);
-            on(Op::StCreateReset, null_mut());
-            on(Op::StCreateDo, null_mut())
-        }
-        // the dialog's game (held: the original's local SmartPtr's reference handed out) with this machine's address
-        Op::StTakeDialogGame => {
-            let game = on(Op::StDialogGameHeld, null_mut());
-            out(Op::GameSetMyAddress, p(game), null_mut(), c, 0);
-            on(Op::StSetGame, p(game));
-            game
         }
         Op::GameNewCopy => {
             let game = on(Op::GameCreateHeld, a);
@@ -257,11 +375,6 @@ pub(crate) fn lobby_op(op: Op, a: *mut c_void, b: *mut c_void, c: isize, d: isiz
             if parser != 0 {
                 out(Op::ParserSetInputName, p(parser), a, 0, 0);
             }
-            0
-        }
-        Op::LanNameDialogSave => {
-            on(Op::LanSetLanNameFromDialog, null_mut());
-            out(Op::BroadcastLobbyEvent, null_mut(), null_mut(), 0x186d2, 0);
             0
         }
         Op::LanSetBroadcastPort => {
@@ -391,13 +504,6 @@ pub(crate) fn lobby_op(op: Op, a: *mut c_void, b: *mut c_void, c: isize, d: isiz
             on(Op::LanArmRecvOp, a);
             0
         }
-        Op::LanDirectSave => {
-            let length = out(Op::LanDirectInputLength, null_mut(), null_mut(), 0, 0);
-            let field = crate::lanlogic::direct_name_is_address(length as usize) as isize;
-            out(Op::GameSetDirectName, a, null_mut(), field, 0);
-            out(Op::AddDirectConnectNamed, null_mut(), b, field, 0);
-            0
-        }
         // ---- R6 WON lobby and network round 36: the hosts' last compound cases
         // LobbyLogicHost.cpp's: every client's player made not ready, each change broadcast
         Op::GameResetReadyFlags => {
@@ -486,48 +592,162 @@ pub(crate) fn lobby_op(op: Op, a: *mut c_void, b: *mut c_void, c: isize, d: isiz
                 None => THREW,
             }
         }
-        // the direct-connect dialog run and its address into `a` (resolved by a DNS op when it is no dotted
-        // address): 1 with the address, 0 cancelled or unresolved (`a` untouched)
-        Op::LanDirectAsk => {
-            on(Op::LanDirectReset, null_mut());
-            if on(Op::LanDirectDo, null_mut()) != 0x186a1 {
-                return Some(0);
-            }
-            let config = on(Op::LobbyConfigGet, null_mut());
-            let config_port = if config != 0 { on(Op::ConfigLobbyPortTest, p(config)) } else { 0 };
-            let port = crate::lanlogic::direct_default_port(
-                config != 0,
-                config_port as i32,
-                on(Op::LobbyPort, null_mut()) as i32,
-            ) as u16;
-            let mut host: Vec<u8> = Vec::new();
-            out(Op::LanDirectHostTake, null_mut(), &mut host as *mut Vec<u8> as *mut c_void, 0, 0);
-            let mut address = EeWonIpAddr::default();
-            address.set_no_dns(&host, port);
-            if !address.valid {
-                let dns = on(Op::LanDirectDnsHeld, null_mut());
-                let r = rows(Res::LANLogic_CheckingAddressTitle_String, Res::LANLogic_CheckingAddressDetails_String);
-                out(Op::RunOpWithStatusRows, p(dns), null_mut(), r, 0);
-                if on(Op::OpSucceededOf, p(dns)) == 0 {
-                    on(Op::RefRelease, p(dns));
-                    return Some(0);
-                }
-                out(Op::DnsOpAddrAssign, &mut address as *mut EeWonIpAddr as *mut c_void, p(dns), 0, 0);
-                if address.port() == 0 {
-                    address.set_port(port);
-                }
-                on(Op::RefRelease, p(dns));
-            }
-            if !a.is_null() {
-                // SAFETY: the op's contract: `a` is the caller's live address
-                unsafe { ee_won_net::ipobj::ee_won_ipaddr_assign(a as *mut EeWonIpAddr, &address) };
-            }
-            1
-        }
         _ => return None,
     };
     let _ = d;
     Some(r)
+}
+
+/// HandleChangeDirectConnect's address after its dialog's OK with the address text `host`: the default port (the
+/// config's, else the lobby's) unless the text has one; a text that is no dotted address resolved by a DNS op
+/// (`new_dns`, held) to wait on.
+pub(crate) enum DirectAddress {
+    Ready(EeWonIpAddr),
+    Resolve { dns: isize, port: u16 },
+}
+
+/// [`DirectAddress`] of the text `host`.
+fn direct_address_start(host: &[u8], new_dns: &dyn Fn(&[u8]) -> isize, out: Out) -> DirectAddress {
+    let on = |op: Op, x: *mut c_void| out(op, x, null_mut(), 0, 0);
+    let config = on(Op::LobbyConfigGet, null_mut());
+    let config_port = if config != 0 { on(Op::ConfigLobbyPortTest, p(config)) } else { 0 };
+    let port =
+        crate::lanlogic::direct_default_port(config != 0, config_port as i32, on(Op::LobbyPort, null_mut()) as i32)
+            as u16;
+    let mut address = EeWonIpAddr::default();
+    address.set_no_dns(host, port);
+    if address.valid {
+        return DirectAddress::Ready(address);
+    }
+    DirectAddress::Resolve { dns: new_dns(host), port }
+}
+
+/// The address the DNS op `dns` resolved after its wait (its port the default `port` unless it has one), the op
+/// given back. None when it did not resolve.
+fn direct_address_resolved(dns: isize, port: u16, out: Out) -> Option<EeWonIpAddr> {
+    let release = || out(Op::RefRelease, p(dns), null_mut(), 0, 0);
+    if out(Op::OpSucceededOf, p(dns), null_mut(), 0, 0) == 0 {
+        release();
+        return None;
+    }
+    let mut address = EeWonIpAddr::default();
+    out(Op::DnsOpAddrAssign, &mut address as *mut EeWonIpAddr as *mut c_void, p(dns), 0, 0);
+    if address.port() == 0 {
+        address.set_port(port);
+    }
+    release();
+    Some(address)
+}
+
+/// The direct connect address of the text `host`, the DNS op run behind the status box in a nested wait (a test's
+/// world: its `out` answers the wait at once).
+#[cfg(test)]
+pub(crate) fn direct_address(host: &[u8], new_dns: &dyn Fn(&[u8]) -> isize, out: Out) -> Option<EeWonIpAddr> {
+    match direct_address_start(host, new_dns, out) {
+        DirectAddress::Ready(address) => Some(address),
+        DirectAddress::Resolve { dns, port } => {
+            let r = rows(Res::LANLogic_CheckingAddressTitle_String, Res::LANLogic_CheckingAddressDetails_String);
+            out(Op::RunOpWithStatusRows, p(dns), null_mut(), r, 0);
+            direct_address_resolved(dns, port, out)
+        }
+    }
+}
+
+/// The ops out through the host `h` (an [`Out`] for the compositions run from a continuation).
+fn host_out(h: crate::lobbyhost::Host) -> impl Fn(Op, *mut c_void, *mut c_void, isize, isize) -> isize {
+    move |op, a, b, c, d| h.op(op, a, b, c, d)
+}
+
+/// The direct connect address of the text `host` in the game: a DNS op's wait behind the status box begun, not
+/// run; `then` gets the address (None: it did not resolve).
+pub(crate) fn begin_direct_address(
+    host: &[u8],
+    h: crate::lobbyhost::Host,
+    then: impl FnOnce(Option<EeWonIpAddr>) + Send + 'static,
+) {
+    let new_dns = |host: &[u8]| ee_won_net::cppnet::new_dns_test(host) as isize;
+    match direct_address_start(host, &new_dns, &host_out(h)) {
+        DirectAddress::Ready(address) => then(Some(address)),
+        DirectAddress::Resolve { dns, port } => begin_with_status_rows(
+            WonObj::from_addr(dns as usize),
+            Res::LANLogic_CheckingAddressTitle_String,
+            Res::LANLogic_CheckingAddressDetails_String,
+            Box::new(move || then(direct_address_resolved(dns, port, &host_out(h)))),
+        ),
+    }
+}
+
+/// `RunWaitOp` without its nested loop: the status wait of the text code `text`, a new timer op run behind the
+/// status box in the mode `mode` for half a second, begun; `then` gets whether it was killed (the box cancelled).
+pub(crate) fn begin_run_wait_op(
+    h: crate::lobbyhost::Host,
+    text: crate::lobbyhost::EeWonLobbyText,
+    mode: i32,
+    then: impl FnOnce(bool) + Send + 'static,
+) {
+    let wait = WonObj::from_addr(h.op(Op::LanTimerAlloc, null_mut(), null_mut(), 0, 0) as usize);
+    let rows = crate::lobbyhost::lobby_text(text as isize);
+    let (title_row, details_row) = ((rows & 0xffff) as usize, ((rows >> 16) & 0xffff) as usize);
+    let shown = crate::lanview::push_dialog_rows(
+        crate::lanview::LobbyDialogKind::StatusWait { cancelable: true },
+        title_row,
+        details_row,
+    );
+    let end: Box<dyn FnOnce() + Send> = Box::new(move || {
+        drop(shown);
+        let killed = h.op(Op::OpIsKilled, wait.ptr(), null_mut(), 0, 0) != 0;
+        h.op(Op::RefRelease, wait.ptr(), null_mut(), 0, 0);
+        then(killed);
+    });
+    let Some(d) = crate::lobbyprv::dialog_logic() else { return end() };
+    let (t, s) = (crate::resource::string_slot(title_row), crate::resource::string_slot(details_row));
+    d.begin_op_with_status(wait, t, s, mode, 500, end);
+}
+
+/// `LanRefreshCertificate` in the game, its wait begun (the staging logic's step before a direct-connect game's host
+/// or join with the CD key check): a current login certificate (anonymous) unless the one held is still valid;
+/// `then` gets whether there is one (false on a bad CD key, after its box, or when the refresh failed).
+pub(crate) fn begin_refresh_certificate(h: crate::lobbyhost::Host, then: impl FnOnce(bool) + Send + 'static) {
+    let on = |op: Op, x: isize| h.op(op, p(x), null_mut(), 0, 0);
+    let auth = on(Op::AuthGet, 0);
+    if auth == 0 {
+        return then(false);
+    }
+    if on(Op::CdKeyValid, 0) == 0 {
+        let r = rows(Res::AccountLogic_InvalidCDKeyTitle_String, Res::AccountLogic_InvalidCDKeyDetails_String);
+        return begin_message_box(r, Box::new(move || then(false)));
+    }
+    if h.op(Op::AuthIsExpired, p(auth), null_mut(), 120, 0) == 0 {
+        h.op(Op::AuthSetAutoRefresh, p(auth), null_mut(), 1, 0);
+        return then(true);
+    }
+    on(Op::AuthClearUserName, auth);
+    on(Op::AuthClearPassword, auth);
+    let cert = WonObj::from_addr(on(Op::GetCertNew, auth) as usize);
+    begin_with_status_rows(
+        cert,
+        Res::LobbyContainer_LoginTitle_String,
+        Res::LobbyContainer_LoginDetails_String,
+        Box::new(move || {
+            let ok = h.op(Op::OpStatusOf, cert.ptr(), null_mut(), 0, 0) == WS_SUCCESS;
+            if ok {
+                h.op(Op::AuthSetAutoRefresh, p(auth), null_mut(), 1, 0);
+            }
+            h.op(Op::RefRelease, cert.ptr(), null_mut(), 0, 0);
+            then(ok);
+        }),
+    );
+}
+
+/// `LanRefreshCertificate` in the game, after the staging logic made the certificate current
+/// ([`begin_refresh_certificate`]): checked only, never waited for (1: a current one, its auto refresh on).
+fn certificate_current(out: Out) -> isize {
+    let auth = out(Op::AuthGet, null_mut(), null_mut(), 0, 0);
+    if auth == 0 || out(Op::AuthIsExpired, p(auth), null_mut(), 120, 0) != 0 {
+        return 0;
+    }
+    out(Op::AuthSetAutoRefresh, p(auth), null_mut(), 1, 0);
+    1
 }
 
 #[cfg(test)]
@@ -551,7 +771,7 @@ mod tests {
         let log = RefCell::new(Vec::new());
         let out = |op: Op, a: *mut c_void, _b: *mut c_void, c: isize, _d: isize| {
             log.borrow_mut().push(format!("{op:?} {} {c}", a as isize));
-            if matches!(op, Op::LanClientAlloc | Op::LanTimerAlloc | Op::StDialogGameHeld | Op::GameCreateHeld) {
+            if matches!(op, Op::LanClientAlloc | Op::LanTimerAlloc | Op::GameCreateHeld) {
                 77
             } else {
                 5
@@ -566,27 +786,7 @@ mod tests {
             run(Op::LanNewClient, 0, 9),
             (Some(77), vec!["LanClientAlloc 0 0".into(), "LanClientSetName 77 9".into()])
         );
-        assert_eq!(
-            run(Op::LanPortDialogRun, 0, 2300),
-            (
-                Some(5),
-                vec![
-                    "LanPortSetGamePort 0 0".into(),
-                    "LanPortSetPort 0 2300".into(),
-                    "LanPortReset 0 0".into(),
-                    "LanPortDo 0 0".into()
-                ]
-            )
-        );
         assert_eq!(run(Op::LanNewTimer, 0, 1).1, vec!["LanTimerAlloc 0 0", "LanTimerSetCompletion 77 1"]);
-        assert_eq!(
-            run(Op::StCreateDialogRun, 0, 1).1,
-            vec!["StCreateSetType 0 1", "StCreateReset 0 0", "StCreateDo 0 0"]
-        );
-        assert_eq!(
-            run(Op::StTakeDialogGame, 0, 4),
-            (Some(77), vec!["StDialogGameHeld 0 0".into(), "GameSetMyAddress 77 4".into(), "StSetGame 77 0".into()])
-        );
         assert_eq!(
             run(Op::GameNewCopy, 40, 0),
             (Some(77), vec!["GameCreateHeld 40 0".into(), "GameCopyFrom 77 0".into()])
@@ -777,21 +977,14 @@ mod tests {
 
     #[test]
     fn round_36_the_direct_connect_address() {
-        let ask = |host: &'static [u8], dialog: isize, config: isize, dns_ok: isize, dns_port: u16| {
-            let mut address = EeWonIpAddr::default();
+        let ask = |host: &'static [u8], config: isize, dns_ok: isize, dns_port: u16| {
             let log = RefCell::new(Vec::new());
-            let out = |op: Op, a: *mut c_void, b: *mut c_void, _c: isize, _d: isize| {
+            let out = |op: Op, a: *mut c_void, _b: *mut c_void, _c: isize, _d: isize| {
                 log.borrow_mut().push(format!("{op:?}"));
                 match op {
-                    Op::LanDirectDo => dialog,
                     Op::LobbyConfigGet => config,
                     Op::ConfigLobbyPortTest => 2500,
                     Op::LobbyPort => 2300,
-                    Op::LanDirectHostTake => {
-                        give(b, host);
-                        0
-                    }
-                    Op::LanDirectDnsHeld => 0x90,
                     Op::OpSucceededOf => dns_ok,
                     Op::DnsOpAddrAssign => {
                         let mut found = EeWonIpAddr::default();
@@ -803,33 +996,33 @@ mod tests {
                     _ => 0,
                 }
             };
-            let r = lobby_op(Op::LanDirectAsk, &mut address as *mut EeWonIpAddr as *mut c_void, null_mut(), 0, 0, &out);
-            (r, address.valid, address.port(), log.into_inner())
+            let new_dns = |h: &[u8]| {
+                log.borrow_mut().push(format!("NewDns {}", String::from_utf8_lossy(h)));
+                0x90
+            };
+            let address = direct_address(host, &new_dns, &out);
+            (address.as_ref().map(|a| a.valid), address.map_or(0, |a| a.port()), log.into_inner())
         };
-        // cancelled: only the dialog
-        let (r, valid, _, ops) = ask(b"1.2.3.4", 0x186a2, 0x40, 1, 0);
-        assert_eq!((r, valid), (Some(0), false));
-        assert_eq!(ops, ["LanDirectReset", "LanDirectDo"]);
         // a dotted address without a port: the config's port, no DNS
-        let (r, valid, port, ops) = ask(b"1.2.3.4", 0x186a1, 0x40, 1, 0);
-        assert_eq!((r, valid, port), (Some(1), true, crate::lanlogic::direct_default_port(true, 2500, 2300) as u16));
-        assert!(!ops.iter().any(|o| o == "LanDirectDnsHeld"));
+        let (valid, port, ops) = ask(b"1.2.3.4", 0x40, 1, 0);
+        assert_eq!((valid, port), (Some(true), crate::lanlogic::direct_default_port(true, 2500, 2300) as u16));
+        assert!(!ops.iter().any(|o| o.starts_with("NewDns")));
         // its own port wins
-        let (_, _, port, _) = ask(b"1.2.3.4:999", 0x186a1, 0x40, 1, 0);
+        let (_, port, _) = ask(b"1.2.3.4:999", 0x40, 1, 0);
         assert_eq!(port, 999);
         // no config: the lobby's port, the config's not asked
-        let (_, _, port, ops) = ask(b"1.2.3.4", 0x186a1, 0, 1, 0);
+        let (_, port, ops) = ask(b"1.2.3.4", 0, 1, 0);
         assert_eq!(port, crate::lanlogic::direct_default_port(false, 0, 2300) as u16);
         assert!(!ops.iter().any(|o| o == "ConfigLobbyPortTest"));
         // a name: the DNS op run behind the status box; failed: released, no address
-        let (r, valid, _, ops) = ask(b"some.host", 0x186a1, 0x40, 0, 0);
-        assert_eq!((r, valid), (Some(0), false));
-        assert_eq!(ops[ops.len() - 4..], ["LanDirectDnsHeld", "RunOpWithStatusRows", "OpSucceededOf", "RefRelease"]);
+        let (valid, _, ops) = ask(b"some.host", 0x40, 0, 0);
+        assert_eq!(valid, None);
+        assert_eq!(ops[ops.len() - 4..], ["NewDns some.host", "RunOpWithStatusRows", "OpSucceededOf", "RefRelease"]);
         // resolved without a port: the default port; with one: its own
-        let (r, valid, port, ops) = ask(b"some.host", 0x186a1, 0x40, 1, 0);
-        assert_eq!((r, valid, port), (Some(1), true, crate::lanlogic::direct_default_port(true, 2500, 2300) as u16));
+        let (valid, port, ops) = ask(b"some.host", 0x40, 1, 0);
+        assert_eq!((valid, port), (Some(true), crate::lanlogic::direct_default_port(true, 2500, 2300) as u16));
         assert_eq!(ops[ops.len() - 2..], ["DnsOpAddrAssign", "RefRelease"]);
-        let (_, _, port, _) = ask(b"some.host", 0x186a1, 0x40, 1, 4242);
+        let (_, port, _) = ask(b"some.host", 0x40, 1, 4242);
         assert_eq!(port, 4242);
     }
 

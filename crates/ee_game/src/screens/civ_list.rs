@@ -2,9 +2,9 @@
 //! tokens, an upgrade "category/name/bonus/id/cost/points/value text" or a category's header
 //! "category/cost/Category"; the lines kept sorted (the special powers first, then case-insensitively), a header per
 //! category with upgrades, the selection kept on upgrade lines, the points recomputed as the edited civilization's
-//! costs or refunds, and the lines drawn. The C++ class keeps the toolkit's base (`UILBString`: the lines, the
-//! selection, the drawing) and its members; every override is a forwarder into these functions, which reach the
-//! base and the game through [`CbHost`] ops on the list (`p` the `EECBUIListBox*`).
+//! costs or refunds. The lists are the model-backed screens' (`civ_list_state::CivListBox`, the civilization choice's
+//! and the builder's; the screens draw them): these functions reach a list and the game through [`CbHost`] ops on
+//! the list (`p` the list's handle: `civ_list_state::OWN_LIST`, or the builder's list's control id).
 
 use core::cmp::Ordering;
 
@@ -21,8 +21,6 @@ pub const TOKEN_VALUE: usize = 6;
 
 const SEPARATOR: u8 = b'/';
 const CATEGORY: &[u8] = b"Category";
-const INDENT: &[u8] = b"       ";
-const SPACER: &[u8] = b"  ";
 
 /// `GetToken`: the token at `index` of a '/'-separated line (empty tokens skipped, as `UWideString::Tokenize`).
 pub fn token(line: &[u8], index: usize) -> Option<Vec<u8>> {
@@ -96,6 +94,11 @@ fn mbs_icmp(left: &[u8], right: &[u8]) -> i32 {
     r.push(0);
     // SAFETY: NUL-terminated buffers
     unsafe { ee_base::plat_core::string::PlatMbsICmp(l.as_ptr(), r.as_ptr()) }
+}
+
+/// Two texts compared with the case folded (`PlatMbsICmp`: the list boxes' alphabetical order).
+pub fn compare_no_case(left: &[u8], right: &[u8]) -> Ordering {
+    mbs_icmp(left, right).cmp(&0)
 }
 
 /// `EECBLineSorter`: whether `left` goes before `right`: the lines that start with the special powers' name
@@ -475,70 +478,6 @@ pub fn sort_lines<H: CbHost + ?Sized>(h: &mut H, l: usize) {
             h.vt(EE_SCREENS_CBW_L_SET_LINE, l, i as i64, 0, b);
         }
     }
-}
-
-/// `TabbedTo`: in upgrade-only mode without auto select or a selection, a selection off a header moved; redrawn.
-pub fn tabbed_to<H: CbHost + ?Sized>(h: &mut H, l: usize) {
-    if h.v(EE_SCREENS_CBW_L_AUTO, l, 0, 0, 0) == 0
-        && flag(h, l, EE_SCREENS_CBW_FLAG_UPGRADES_ONLY)
-        && h.v(EE_SCREENS_CBW_L_HAS, l, 0, 0, 0) == 0
-    {
-        let index = h.v(EE_SCREENS_CBW_L_INDEX, l, 0, 0, 0) as u32;
-        if is_upgrade_at(h, l, index).is_none() {
-            change_selection(h, l, 0, false, true);
-        }
-    }
-    h.v(EE_SCREENS_CBW_L_DIRTY, l, 0, 0, 0);
-}
-
-fn draw<H: CbHost + ?Sized>(h: &mut H, l: usize, line: i64, flags: i64, colour: i64, text: &[u8]) -> i64 {
-    h.op(EE_SCREENS_CBW_L_DRAW, l, line, flags, colour, text, &mut EeScreensCbOut::default())
-}
-
-/// `DrawTextA`: every visible line drawn as an upgrade line (its value and name left, its points right in dark
-/// blue when shown; a power's value left out) or a header (the special powers' in bold), then the scroll bar's
-/// text.
-pub fn draw_text<H: CbHost + ?Sized>(h: &mut H, l: usize) -> i64 {
-    let drawn = h.v(EE_SCREENS_CBW_L_DRAW_BEGIN, l, 0, 0, 0);
-    let mut result = 0i64;
-    let mut i = 0i64;
-    while i < drawn && result == 0 {
-        let line = h.t(EE_SCREENS_CBW_L_COPY_LINE, l, i, 0, 0).1;
-        result = if is_upgrade_line(&line) { draw_upgrade(h, l, i, &line) } else { draw_header(h, l, i, &line) };
-        i += 1;
-    }
-    h.v(EE_SCREENS_CBW_L_DRAW_END, l, 0, 0, 0)
-}
-
-fn draw_header<H: CbHost + ?Sized>(h: &mut H, l: usize, i: i64, line: &[u8]) -> i64 {
-    let (Some(category), Some(_)) = (token(line, TOKEN_CATEGORY), token(line, TOKEN_NAME)) else {
-        return ERROR_FAILED as i64;
-    };
-    let bold = category == special_name(h);
-    draw(h, l, i, if bold { EE_SCREENS_CBW_DRAW_BOLD } else { 0 }, EE_SCREENS_CBW_COLOUR_HEADER, &category)
-}
-
-fn draw_upgrade<H: CbHost + ?Sized>(h: &mut H, l: usize, i: i64, line: &[u8]) -> i64 {
-    let (Some(name), Some(mut value), Some(mut points)) =
-        (token(line, TOKEN_NAME), token(line, TOKEN_VALUE), token(line, TOKEN_POINTS))
-    else {
-        return ERROR_FAILED as i64;
-    };
-    value.push(b' ');
-    if let Some(u) = number(line, TOKEN_UPGRADE) {
-        if h.v(EE_SCREENS_CBW_IS_POWER_LEVEL, 0, (u & 0xffff) as i64, 0, 0) != 0 {
-            value.clear();
-        }
-    }
-    let mut text = INDENT.to_vec();
-    text.extend_from_slice(&value);
-    text.extend_from_slice(&name);
-    let result = draw(h, l, i, 0, EE_SCREENS_CBW_COLOUR_BLACK, &text);
-    if result != 0 || !flag(h, l, EE_SCREENS_CBW_FLAG_COPIED_POINTS) {
-        return result;
-    }
-    points.extend_from_slice(SPACER);
-    draw(h, l, i, EE_SCREENS_CBW_DRAW_RIGHT, EE_SCREENS_CBW_COLOUR_DARK_BLUE, &points)
 }
 
 #[cfg(test)]

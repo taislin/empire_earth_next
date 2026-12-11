@@ -19,7 +19,7 @@ fn frame_maps_keep_the_first_value_in_frame_order() {
     let (frames, slots) = frame_maps(&parts);
     assert_eq!(frames.len(), PARTS + 1);
     assert_eq!(&slots[..6], &[0, 0, 14, 1, -1, -1]);
-    let entries = |slot: usize| frames[slot].iter().map(|e| (e.frame, e.offset)).collect::<Vec<_>>();
+    let entries = |slot: usize| frames[slot].clone();
     // part 0: an even count, frames 1 and 3 -1, the last odd frame (5) gives its previous one (4) 1; part 1 (an odd
     // count from 4): 5 and 7 -1
     assert_eq!(entries(0), vec![(1, -1), (3, -1), (4, 1), (5, -1), (7, -1)]);
@@ -57,9 +57,14 @@ fn translation(x: f32, y: f32, z: f32) -> GeTransformation {
     t
 }
 
+/// A fake model's handle (its number the index).
+fn h(n: u32) -> ModelHandle {
+    ModelHandle::new(n, std::num::NonZeroU32::MIN)
+}
+
 impl PartModels for Models {
-    fn name(&self, model: usize) -> Vec<u8> {
-        match model {
+    fn name(&self, model: ModelHandle) -> Vec<u8> {
+        match model.index() {
             1 => b"body".to_vec(),
             2 => b"turret_a".to_vec(),
             3 => b"orbital_cw_90_ring".to_vec(),
@@ -67,13 +72,13 @@ impl PartModels for Models {
             _ => b"turret_b".to_vec(),
         }
     }
-    fn internal0(&self, model: usize) -> GeTransformation {
-        translation(model as f32, 0.0, 1.0)
+    fn internal0(&self, model: ModelHandle) -> GeTransformation {
+        translation(model.index() as f32, 0.0, 1.0)
     }
-    fn sub_models(&self, model: usize) -> Vec<usize> {
-        match model {
-            1 => vec![2, 3, 4],
-            2 => vec![5],
+    fn sub_models(&self, model: ModelHandle) -> Vec<ModelHandle> {
+        match model.index() {
+            1 => vec![h(2), h(3), h(4)],
+            2 => vec![h(5)],
             _ => vec![],
         }
     }
@@ -83,22 +88,22 @@ impl PartModels for Models {
 struct Found(Vec<String>);
 
 impl PartSink for Found {
-    fn turret(&mut self, position: Ge3DPoint, at: &GeTransformation, model: usize) {
+    fn turret(&mut self, position: Ge3DPoint, at: &GeTransformation, model: ModelHandle) {
         assert_eq!((at.x(), at.y(), at.z()), (position.x, position.y, position.z));
-        self.0.push(format!("turret {model} at {} {} {}", position.x, position.y, position.z));
+        self.0.push(format!("turret {} at {} {} {}", model.index(), position.x, position.y, position.z));
     }
-    fn orbital(&mut self, model: usize) {
-        self.0.push(format!("orbital {model}"));
+    fn orbital(&mut self, model: ModelHandle) {
+        self.0.push(format!("orbital {}", model.index()));
     }
-    fn maybe_wheel(&mut self, model: usize) {
-        self.0.push(format!("other {model}"));
+    fn maybe_wheel(&mut self, model: ModelHandle) {
+        self.0.push(format!("other {}", model.index()));
     }
 }
 
 #[test]
 fn the_part_scan_walks_depth_first_under_the_combined_transformations() {
     let mut found = Found::default();
-    collect_parts(&Models, &mut found, 1, &translation(10.0, 0.0, 0.0));
+    collect_parts(&Models, &mut found, h(1), &translation(10.0, 0.0, 0.0));
     assert_eq!(
         found.0,
         vec![
@@ -109,7 +114,4 @@ fn the_part_scan_walks_depth_first_under_the_combined_transformations() {
             "other 4".to_string(),
         ]
     );
-    let mut none = Found::default();
-    collect_parts(&Models, &mut none, 0, &GeTransformation::IDENTITY);
-    assert!(none.0.is_empty());
 }

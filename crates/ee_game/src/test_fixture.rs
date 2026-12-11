@@ -16,7 +16,7 @@ use ee_won_gui::compobj::{ee_won_comp_call, ee_won_comp_game_host, EeWonCompCall
 use ee_won_gui::ctobj::{ct_call, EeWonCtCall, EeWonCtField};
 use ee_won_gui::gamewin::{ee_won_win_queue_input, ee_won_wm_default, parts as win_parts};
 use ee_won_gui::guihost::EeWonWbText;
-use ee_won_gui::guistrobj::{data_units, gstring_units};
+use ee_won_gui::guistrobj::gstring_units;
 use ee_won_gui::listobj::{EeWonList, EeWonListCall};
 use ee_won_gui::winobj::{EeWonWinCall, EeWonWinEvent};
 use ee_won_gui::wmobj::{ee_won_wm_user_event, EeWonWmCall, EeWonWmField};
@@ -24,7 +24,7 @@ use ee_won_gui::wrapobj::ee_won_wrapt_call;
 use ee_won_lobby::gameprv::{
     ee_won_lobby_game_screen_type, ee_won_lobby_on_lan_screen, ee_won_lobby_on_login_screen, ee_won_lobby_root_window,
 };
-use ee_won_lobby::modelobj::{shell_call, shell_get, EeWonModelCall, EeWonModelField};
+use ee_won_lobby::modelobj::{shell_call, shell_get, text, EeWonModelCall, EeWonModelField, ModelText};
 
 use crate::fixture::ffi::ee_fixture_lobby_work;
 use crate::fixture::host::{EeFixtureCall, EeFixtureOp};
@@ -73,6 +73,11 @@ fn cptr<T>(h: usize) -> *const T {
 /// Calls `shell_get` on a `LobbyModelObject*`.
 fn model_get(h: u64, field: EeWonModelField) -> isize {
     shell_get(h as isize, field)
+}
+
+/// A lobby game's name's units.
+fn game_name(h: u64) -> Vec<u32> {
+    text(h as isize, ModelText::GameName).units().to_vec()
 }
 
 /// Calls `shell_call` with zero args on a `LobbyModelObject*`.
@@ -1007,29 +1012,13 @@ pub fn fixture_direct(c: &mut EeFixtureCall) -> Option<i64> {
                 if c.h == 0 {
                     return Some(0);
                 }
-                // SAFETY: c.h is a live WONAPI::LobbyGame*
-                {
-                    let data = model_get(c.h, EeWonModelField::GameName) as *const c_void;
-                    if data.is_null() {
-                        0
-                    } else {
-                        data_units(data).len() as i64
-                    }
-                }
+                game_name(c.h).len() as i64
             }
             Op::FxGameNameAt => {
                 if c.h == 0 || i[0] < 0 {
                     return Some(0);
                 }
-                // SAFETY: c.h is a live WONAPI::LobbyGame*
-                {
-                    let data = model_get(c.h, EeWonModelField::GameName) as *const c_void;
-                    if data.is_null() {
-                        0
-                    } else {
-                        data_units(data).get(i[0] as usize).map_or(0, |&ch| i64::from(ch as u16))
-                    }
-                }
+                game_name(c.h).get(i[0] as usize).map_or(0, |&ch| i64::from(ch as u16))
             }
             _ => return None,
         }

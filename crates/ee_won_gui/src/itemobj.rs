@@ -38,19 +38,6 @@ fn rec(item: isize) -> records::EeWonListItemRec {
     unsafe { *records::list_item(item) }
 }
 
-/// `NetworkAdapterListItem::Compare`'s first step: the default entry (host 0) first; `None` when the columns decide.
-pub fn adapter_order(host: i32, other: i32) -> Option<i32> {
-    if host == other {
-        Some(0)
-    } else if host == 0 {
-        Some(-1)
-    } else if other == 0 {
-        Some(1)
-    } else {
-        None
-    }
-}
-
 // ---- the rows' Rust objects
 
 fn row_call(item: isize, call: crate::rowobj::EeWonRowCall, list: isize, a: isize, b: isize, c: isize) -> isize {
@@ -172,7 +159,7 @@ pub fn text_calc(item: isize, list: isize) {
 pub fn text_compare(item: isize, other: isize) -> i32 {
     let x = crate::leafpaint::item_text(item).unwrap_or_default();
     let y = crate::leafpaint::item_text(other).unwrap_or_default();
-    crate::guistring::compare_no_case(&x, &y, &ee_won_net::chat::CrtChat)
+    ee_won_core::guistring::compare_no_case(&x, &y, &ee_won_net::chat::CrtChat)
 }
 
 /// `item->Compare(other, list)`.
@@ -198,7 +185,7 @@ pub fn compare(item: isize, other: isize, list: isize) -> i32 {
         Kind::NetAdapter => {
             // SAFETY: the game's live adapter rows (the original's static_cast of the other item)
             let (h, o) = unsafe { ((*records::adapter_item(item)).mHost, (*records::adapter_item(other)).mHost) };
-            match adapter_order(h, o) {
+            match ee_won_core::items::adapter_order(h, o) {
                 Some(r) => r,
                 None => mrow_call(item, list, M::Compare, other, 0, 0) as i32,
             }
@@ -504,13 +491,5 @@ mod tests {
         assert_eq!(lower_bound(&v, 4, &|a, b| a < b), 3);
         assert_eq!(lower_bound(&v, 9, &|a, b| a < b), 4);
         assert_eq!(lower_bound(&[], 9, &|a, b| a < b), 0);
-    }
-
-    #[test]
-    fn the_adapter_order_puts_the_default_first() {
-        assert_eq!(adapter_order(5, 5), Some(0));
-        assert_eq!(adapter_order(0, 5), Some(-1));
-        assert_eq!(adapter_order(5, 0), Some(1));
-        assert_eq!(adapter_order(5, 6), None);
     }
 }

@@ -28,7 +28,6 @@ use ee_ui::formobj::EeUiFormCall;
 use ee_ui::graphobj::UiGraph;
 use ee_ui::groupobj::EeUiEntityGroupCall;
 use ee_ui::labelobj::EeUiLabelCall;
-use ee_ui::listobj::EeUiListCall;
 use ee_ui::managerobj::EeUiManagerCall;
 use ee_ui::obj::EeUiOp;
 use ee_ui::sliderobj::EeUiSliderCall;
@@ -42,7 +41,6 @@ use crate::screens::campaign_editor::{
     EE_SCREENS_OP_CE_LIST_SELECT, EE_SCREENS_TEXT_CE_ALL_TEXT,
 };
 use crate::screens::chat::*;
-use crate::screens::civ_choice::EE_SCREENS_OP_PDCS_HAS_SELECTION;
 use crate::screens::custom_campaign::*;
 use crate::screens::debug_sound::EE_SCREENS_OP_DSU_SLIDER;
 use crate::screens::diplomacy::{EE_SCREENS_OP_DS_BG, EE_SCREENS_OP_DS_DISABLE};
@@ -67,17 +65,12 @@ use crate::screens::splash::EE_SCREENS_OP_SS_BAR_VALUE;
 struct K;
 
 impl K {
-    /// `kControlTriggerSelectionChanged` (lle/UIControl.h).
-    const TK_TRIGGER_SELECTION_CHANGED: isize = 0x3eb;
     /// `kTextAlignLeft`, `kTextAlignCenter` (rust/render/gestate.h).
     const TK_ALIGN_LEFT: isize = 0;
     const TK_ALIGN_CENTER: isize = 1;
     /// `kFormChatLog`, `kChatLogChatLogTextBox` (ee/EEUIManager.h): the chat log's label.
     const TK_FORM_CHAT_LOG: u32 = 29;
     const TK_CHAT_LOG_TEXT_BOX: u32 = 1;
-    /// `UIControl::HostOp`'s `FormEventCall`: `b` 1 dereferences the event `a`, 2 references it.
-    const TK_EVENT_DEREFERENCE: isize = 1;
-    const TK_EVENT_REFERENCE: isize = 2;
     /// `kPostGameLineGraph` (ee/EEUIManager.h): the summary's line graph, control 0 of its form.
     const TK_PGS_LINE_GRAPH: u32 = 0;
     /// The summary's combined graph and its two parts (`GAME_PGS_COMBINE`).
@@ -164,6 +157,11 @@ pub(crate) fn release_grab(form: u32) {
 /// The event group: the ops that make an event and hand it to a form, a control, a hot key or the manager.
 fn event_group(form: Cpp, op: u32, a: u32, b: u32, c: u32, d: u32) -> Option<u32> {
     match op {
+        // the lobby's form is model-backed (lobby_model.rs): its open event is the model's
+        #[cfg(not(test))]
+        EE_SCREENS_OP_OPEN_EVENT if a == crate::screens::lobby_form::LE_FORM_LOBBY => {
+            crate::screens::lobby_form_ffi::set_open_event(b);
+        }
         EE_SCREENS_OP_OPEN_EVENT | EE_SCREENS_OP_CLOSE_EVENT | EE_SCREENS_OP_TRIGGER => {
             let event = new_event(if op == EE_SCREENS_OP_TRIGGER { d } else { b });
             let target = form_by_id(form, a);
@@ -205,9 +203,7 @@ fn event_group(form: Cpp, op: u32, a: u32, b: u32, c: u32, d: u32) -> Option<u32
             let none = core::ptr::null_mut();
             add_hot_key(form, [a as u64, KEY_NONE, KEY_NONE, KEY_NONE], [event, none, none, none]);
         }
-        EE_SCREENS_OP_CH_KEYBOARD_EVENT | EE_SCREENS_OP_LE_KEYBOARD_EVENT => {
-            set_form_event(form, FORM_EVENT_KEYBOARD, a)
-        }
+        EE_SCREENS_OP_CH_KEYBOARD_EVENT => set_form_event(form, FORM_EVENT_KEYBOARD, a),
         EE_SCREENS_OP_CAM_GRAB_BEGIN => {
             // the form's mouse move event saved; the grab its mouse move event while the button is down
             let saved = direct::form_call(form, EeUiFormCall::Event, FORM_EVENT_MOUSE_MOVE, 0) as Cpp;
@@ -363,12 +359,8 @@ fn list_ops(form: Cpp, op: u32, a: u32, b: u32, c: u32) -> Option<u32> {
                 0xffff_ffff
             }
         }
-        EE_SCREENS_OP_CE_COMBO_COUNT | EE_SCREENS_OP_LE_COMBO_LINES => {
+        EE_SCREENS_OP_CE_COMBO_COUNT => {
             list_op(direct::combo_list(ctl(form, a)), EeUiOp::ListLineCount, 0, 0, 0) as u32
-        }
-        EE_SCREENS_OP_LE_COMBO_DELETE_LINE => {
-            direct::combo_call(ctl(form, a), EeUiComboCall::DeleteLine, b as isize, 0);
-            0
         }
         EE_SCREENS_OP_FORM_LIST_CLEAR => {
             list_op(ctl(form_by_id(form, a), b), EeUiOp::ListDeleteAll, 0, 0, 0);
@@ -386,9 +378,6 @@ fn list_ops(form: Cpp, op: u32, a: u32, b: u32, c: u32) -> Option<u32> {
                 Some((ERROR_OK, s)) => s,
                 _ => 0xffff_ffff,
             }
-        }
-        EE_SCREENS_OP_PDCS_HAS_SELECTION => {
-            (direct::list_call(ctl(form, a), EeUiListCall::HasSelection, 0, 0).unwrap_or(0) != 0) as u32
         }
         _ => return None,
     };
@@ -588,26 +577,48 @@ pub(crate) fn op(form: *mut c_void, entity: *mut c_void, op: u32, a: u32, b: u32
     }
     let r = match op {
         // ---- the manager's
+        // ---- (a model-backed screen has no form: it is pushed on, popped from and found on the screen stack,
+        // iced_ui::nav)
         EE_SCREENS_OP_PUSH => {
-            let m = mgr(form);
-            direct::manager_call(m, EeUiManagerCall::Push, direct::form_by_id(m, a as u32) as isize, 0, 0);
+            if !crate::iced_ui::nav_push(a) {
+                let m = mgr(form);
+                direct::manager_call(m, EeUiManagerCall::Push, direct::form_by_id(m, a as u32) as isize, 0, 0);
+            }
             0
         }
         EE_SCREENS_OP_POP => {
-            direct::manager_call(mgr(form), EeUiManagerCall::Pop, 0, 0, 0);
+            if !crate::iced_ui::nav_pop() {
+                direct::manager_call(mgr(form), EeUiManagerCall::Pop, 0, 0, 0);
+            }
             0
         }
         EE_SCREENS_OP_SWAP_FORM => {
             let m = mgr(form);
-            direct::manager_call(m, EeUiManagerCall::SwapForm, direct::form_by_id(m, a as u32) as isize, 0, 0);
+            if crate::iced_ui::nav_pop() {
+                // the top screen of all was a model-backed one: it goes, and `a` comes over the toolkit's top
+                if !crate::iced_ui::nav_push(a) {
+                    direct::manager_call(m, EeUiManagerCall::Push, direct::form_by_id(m, a as u32) as isize, 0, 0);
+                }
+            } else if crate::iced_ui::creates_toolkit_form(a) {
+                direct::manager_call(m, EeUiManagerCall::SwapForm, direct::form_by_id(m, a as u32) as isize, 0, 0);
+            } else {
+                direct::manager_call(m, EeUiManagerCall::Pop, 0, 0, 0);
+                crate::iced_ui::nav_push(a);
+            }
             0
         }
-        EE_SCREENS_OP_CURRENT_FORM_IS => {
-            let m = mgr(form);
-            let current = direct::manager_call(m, EeUiManagerCall::CurrentForm, 0, 0, 0);
-            (current == direct::form_by_id(m, a as u32) as isize) as u32
-        }
+        EE_SCREENS_OP_CURRENT_FORM_IS => match crate::iced_ui::nav_top_form() {
+            Some(top) => (top == a) as u32,
+            None => {
+                let m = mgr(form);
+                let current = direct::manager_call(m, EeUiManagerCall::CurrentForm, 0, 0, 0);
+                (current == direct::form_by_id(m, a as u32) as isize) as u32
+            }
+        },
         EE_SCREENS_OP_LE_FORM_VISIBLE => {
+            if !crate::iced_ui::creates_toolkit_form(a) {
+                return Some((crate::iced_ui::nav_top_form() == Some(a)) as u32);
+            }
             let m = mgr(form);
             let target = direct::form_by_id(m, a as u32) as isize;
             (direct::manager_call(m, EeUiManagerCall::IsFormVisible, target, 0, 0) != 0) as u32
@@ -638,7 +649,7 @@ pub(crate) fn op(form: *mut c_void, entity: *mut c_void, op: u32, a: u32, b: u32
             direct::form_call(form, EeUiFormCall::SetTabStop, a as isize, 0);
             0
         }
-        EE_SCREENS_OP_LE_KEYBOARD_CAPTURED | EE_SCREENS_OP_CH_KEYBOARD_CAPTURED => {
+        EE_SCREENS_OP_CH_KEYBOARD_CAPTURED => {
             (direct::form_call(form, EeUiFormCall::KeyboardCaptured, 0, 0) != 0) as u32
         }
         EE_SCREENS_OP_GO_REMOVE_HOT_KEYS => {
@@ -663,14 +674,6 @@ pub(crate) fn op(form: *mut c_void, entity: *mut c_void, op: u32, a: u32, b: u32
             virt(ctl(form, a), EeUiOp::ReleaseMouse, 0);
             0
         }
-        EE_SCREENS_OP_LE_DIRTY => {
-            virt(ctl(form, a), EeUiOp::SetDirty, 1);
-            0
-        }
-        EE_SCREENS_OP_LE_OPACITY => {
-            direct::control_virtual(ctl(form, a), EeUiOp::SetBgOpacity, 0, 0, &mut [1.0, 0.0, 0.0, 0.0]);
-            0
-        }
         EE_SCREENS_OP_CH_TABBED_TO => {
             virt(ctl(form, a), EeUiOp::CtlTabbedTo, 0);
             0
@@ -678,9 +681,6 @@ pub(crate) fn op(form: *mut c_void, entity: *mut c_void, op: u32, a: u32, b: u32
         EE_SCREENS_OP_GO_STRING_ID => {
             direct::with_fields(ctl(form, a), |r| r.mStringTableID = b as u32);
             0
-        }
-        EE_SCREENS_OP_LE_HAS_TRIGGER => {
-            (direct::control_call(ctl(form, a), EeUiControlCall::TriggerEvent, b as isize, 0) != 0) as u32
         }
         EE_SCREENS_OP_DSU_SLIDER => direct::is(Kind::Slider, entity) as u32,
         // ---- the check boxes', radio buttons' and blinking buttons'
@@ -696,10 +696,6 @@ pub(crate) fn op(form: *mut c_void, entity: *mut c_void, op: u32, a: u32, b: u32
         }
         EE_SCREENS_OP_DS_DISABLE => {
             button(ctl(form, a), EeUiButtonCall::CheckSetDisabled, 1);
-            0
-        }
-        EE_SCREENS_OP_LE_BLINKING => {
-            button(ctl(form, a), EeUiButtonCall::BlinkSetIsBlinking, 1);
             0
         }
         // ---- the sliders'
@@ -720,23 +716,6 @@ pub(crate) fn op(form: *mut c_void, entity: *mut c_void, op: u32, a: u32, b: u32
         }
         EE_SCREENS_OP_COMBO_CLEAR => {
             direct::combo_call(ctl(form, a), EeUiComboCall::DeleteAllEntries, 0, 0);
-            0
-        }
-        EE_SCREENS_OP_LE_TYPE_SELECT => {
-            // LobbySelectPlayerType: the line without firing the box's change event
-            let bx = ctl(form, a);
-            let ev = direct::control_call(bx, EeUiControlCall::TriggerEvent, K::TK_TRIGGER_SELECTION_CHANGED, 0);
-            if ev != 0 {
-                direct::control_virtual(bx, EeUiOp::FormEventCall, ev, K::TK_EVENT_REFERENCE, &mut [0.0; 4]);
-                direct::control_call(bx, EeUiControlCall::SetTrigger, K::TK_TRIGGER_SELECTION_CHANGED, 0);
-            }
-            if b != 0 {
-                direct::combo_call(bx, EeUiComboCall::SetCurrentSelection, c as isize, 0);
-            }
-            if ev != 0 {
-                direct::control_call(bx, EeUiControlCall::SetTrigger, K::TK_TRIGGER_SELECTION_CHANGED, ev);
-                direct::control_virtual(bx, EeUiOp::FormEventCall, ev, K::TK_EVENT_DEREFERENCE, &mut [0.0; 4]);
-            }
             0
         }
         // ---- the labels'
@@ -768,11 +747,6 @@ pub(crate) fn op(form: *mut c_void, entity: *mut c_void, op: u32, a: u32, b: u32
             let l = chat_log_label(form);
             let lines = label(l, EeUiLabelCall::LineCount, 0, 0);
             label(l, EeUiLabelCall::SetStartingDisplayLine, lines.wrapping_sub(1) as u32 as isize, 0);
-            0
-        }
-        // ---- the edit boxes'
-        EE_SCREENS_OP_LE_EDIT_DELETE => {
-            direct::edit_call(ctl(form, a), EeUiEditCall::Clear, 0, 0);
             0
         }
         _ => return None,

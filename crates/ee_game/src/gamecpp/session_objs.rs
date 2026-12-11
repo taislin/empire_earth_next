@@ -14,7 +14,6 @@ use std::sync::{Mutex, MutexGuard};
 
 use ee_base::ts::{ee_ts_section_new, EeTsSection};
 use ee_base::ustring::EeUWideStringObj;
-use ee_sim::app::teams_ffi;
 use ee_sim::netmsg::session::{
     ee_netmsg_session, EeNetSessCall, EE_NETMSG_SESS_DO_BOOT, EE_NETMSG_SESS_DO_CLIENT_MESSAGE,
     EE_NETMSG_SESS_DO_CONNECTION_LOST, EE_NETMSG_SESS_DO_CONNECTION_REQUEST, EE_NETMSG_SESS_DO_CONNECTION_STATE,
@@ -617,7 +616,7 @@ fn server_game_host(
             0
         }
         // ServerSlot28: the world has no teams
-        S::ServerSlot28 => (teams_ffi::count() == 0) as isize,
+        S::ServerSlot28 => (!crate::sim_world::has_teams()) as isize,
         // TEST ONLY: the fixture's communications tick hold (fixture `commhold`; never set in a production game)
         S::TestPhysicsTickHold => crate::fixture::scene::comm_hold_at(a as u32).map_or(0, |pt| pt as isize),
         S::IsMigrating => with_server_tail(s as P, |t| t.mIsMigrating) as isize,

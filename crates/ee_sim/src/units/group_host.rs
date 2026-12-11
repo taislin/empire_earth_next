@@ -11,7 +11,7 @@ use std::ffi::c_void;
 
 use crate::astar::pm::{FileIn, FileOut, Item, RequestRecord};
 use crate::astar::request;
-use crate::formations::units::{formation_place, with_formation_fields};
+use crate::formations::units::{formation_place, with_formation_fields, with_formation_fields_ref};
 use crate::units::group_obj::{
     self as go, EeUnitsGroup, EeUnitsPlayerGroups, FormationState, GroupHost, GroupUnit, PathWaits, SavedPaths, G,
 };
@@ -250,6 +250,11 @@ fn with_player<R>(player: u64, f: impl FnOnce(crate::world::PlayerView<'_>) -> R
 }
 
 /// Runs `f` on a live formation's fields record.
+fn with_formation_ref<R>(formation: u64, f: impl FnOnce(&crate::formations::units::EeFormationFields) -> R) -> R {
+    with_formation_fields_ref(formation, f)
+}
+
+/// Runs `f` mutably on a live formation's fields record.
 fn with_formation<R>(formation: u64, f: impl FnOnce(&mut crate::formations::units::EeFormationFields) -> R) -> R {
     with_formation_fields(formation, f)
 }
@@ -310,10 +315,10 @@ impl GroupHost for GameGroups {
     }
     // the formation's members: its Rust record (formations/units.rs; units round 14)
     fn formation_kind(&mut self, formation: u64) -> i64 {
-        with_formation(formation, |f| f.mType as i64)
+        with_formation_ref(formation, |f| f.mType as i64)
     }
     fn formation_center(&mut self, formation: u64) -> [f32; 3] {
-        with_formation(formation, |f| f.mCenter)
+        with_formation_ref(formation, |f| f.mCenter)
     }
     fn set_formation_center(&mut self, formation: u64, center: [f32; 3]) {
         with_formation(formation, |f| f.mCenter = center)
@@ -322,7 +327,7 @@ impl GroupHost for GameGroups {
         formation_place(formation, units).into_iter().map(|s| s.position).collect()
     }
     fn formation_state(&mut self, formation: u64) -> FormationState {
-        with_formation(formation, |f| {
+        with_formation_ref(formation, |f| {
             let mut orientation = [0.0f32; 16];
             for (k, v) in f.mOrientation.iter().flatten().enumerate() {
                 orientation[k] = *v;
@@ -538,7 +543,10 @@ impl crate::units::selection::SelectionHost for GameGroups {
         with_player(player, |p| p.sees_all()).unwrap_or(false)
     }
     fn acknowledged(&mut self, player: u64) -> (i32, i32) {
-        with_player_fields(player, |f| (f.mLastAcknowledgedGroup, f.mLastAcknowledgementTime))
+        crate::units::player::with_player(player, |p| {
+            (p.fields.mLastAcknowledgedGroup, p.fields.mLastAcknowledgementTime)
+        })
+        .unwrap_or_default()
     }
     fn set_acknowledged(&mut self, player: u64, group: i32, time: i32) {
         with_player_fields(player, |f| {

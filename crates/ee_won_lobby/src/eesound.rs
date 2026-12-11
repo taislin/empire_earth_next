@@ -214,7 +214,7 @@ pub fn ee_won_eesound_register(host: EeWonEeSoundHostFn) {
 /// A sound's hook: the game's music or effect (an effect's sample unloaded when its sound goes).
 struct Hook(EeWonEeSound);
 
-impl ee_won_gui::soundobj::SoundHook for Hook {
+impl ee_won_core::sound::SoundHook for Hook {
     fn play(&self) {
         self.0.call(EeWonEeSoundCall::Play, 0);
     }
@@ -239,7 +239,7 @@ pub(crate) fn ee_won_eesound_music() -> *mut c_void {
 }
 
 /// EELobbySoundDecoder::Decode: an effect of the path's sample, none without a sound manager.
-fn decode_effect(path: &[u8]) -> Option<Box<dyn ee_won_gui::soundobj::SoundHook>> {
+fn decode_effect(path: &[u8]) -> Option<Box<dyn ee_won_core::sound::SoundHook>> {
     let mut z = path.to_vec();
     z.push(0);
     let host = game_host();
@@ -251,11 +251,7 @@ fn decode_effect(path: &[u8]) -> Option<Box<dyn ee_won_gui::soundobj::SoundHook>
 }
 
 /// `LOBBY_SOUND(row)->call(a)`: a call on one of the lobby's resource sounds (nothing when it has none).
-pub(crate) fn res_sound(
-    row: crate::resource::EeWonLobbyRes,
-    call: ee_won_gui::soundobj::EeWonSoundCall,
-    a: isize,
-) -> isize {
+pub(crate) fn res_sound(row: crate::resource::EeWonLobbyRes, call: ee_won_core::sound::SoundCall, a: isize) -> isize {
     let s = crate::resource::sound(row as usize) as *const ee_won_gui::soundobj::EeWonSound;
     // SAFETY: the slot's live sound (or null)
     unsafe { ee_won_gui::soundobj::ee_won_sound_call(s, call, a) }
@@ -263,7 +259,7 @@ pub(crate) fn res_sound(
 
 /// `gEELobbyRootWindow->SetSoundDecoder(new EELobbySoundDecoder)`.
 pub(crate) fn install_decoder() {
-    ee_won_gui::soundobj::set_decoder(Some(decode_effect));
+    ee_won_core::sound::set_decoder(Some(decode_effect));
 }
 
 #[cfg(test)]

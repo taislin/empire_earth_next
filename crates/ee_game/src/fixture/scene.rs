@@ -12,6 +12,10 @@
 //!   reported 100 percent, before it tells the server so (`kMessageStartLoadingResponse`): in a multiplayer game
 //!   every end stands on the loading screen, its bars full and "Waiting for players", until `on` 0 lets it go on.
 //!   The ui-state line `loadhold <set> <reached>`.
+//! - `loadhold <form> 1 <on>` (test profile): the load stops before it begins, before its first progress or status
+//!   text: the loading screen stands as it opens (the bar empty, no status), until `on` 0 lets it go on. The iced
+//!   exercise's `splash` milestone is captured there (the frozen toolkit capture's state). The ui-state line
+//!   `loadstart <set> <reached>`.
 //!
 //! - `commhold <form> 0 <pt>` (test profile): the server's communications ticks let the physics run no further than
 //!   the server's physics tick `pt` (the tick that reaches it carries only the PTs up to it, the ticks after it
@@ -74,36 +78,66 @@ pub fn comm_hold_line() -> String {
     format!("commhold {} {}\n", show(COMM_HOLD_AT.load(Ordering::SeqCst)), show(COMM_SERVER_PT.load(Ordering::SeqCst)))
 }
 
-/// `loadhold`: the load is to stop before it reports itself loaded.
-static LOAD_HOLD: AtomicBool = AtomicBool::new(false);
-/// The load stands at the hold (set by the loading thread, cleared when it goes on).
-static LOAD_HELD: AtomicBool = AtomicBool::new(false);
-
-/// `loadhold`: the load stops (`true`) before it reports itself loaded, or goes on (`false`).
-pub fn load_hold(on: bool) {
-    LOAD_HOLD.store(on, Ordering::SeqCst);
+/// Where the fixture's `loadhold` stops the load.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadPoint {
+    /// `loadhold <form> 1`: before the load begins (the loading screen as it opens: no progress, no status).
+    Start,
+    /// `loadhold <form> 0`: once loaded, before it reports itself loaded.
+    Loaded,
 }
 
-/// On the loading thread, once the game is loaded: waits while the load hold is set (the frames go on drawing).
+impl LoadPoint {
+    /// Its hold, and its ui-state line's name.
+    fn hold(self) -> (&'static LoadHold, &'static str) {
+        match self {
+            LoadPoint::Start => (&LOAD_HOLDS[0], "loadstart"),
+            LoadPoint::Loaded => (&LOAD_HOLDS[1], "loadhold"),
+        }
+    }
+}
+
+/// One hold: set by the fixture, reached by the loading thread (cleared when it goes on).
+struct LoadHold {
+    set: AtomicBool,
+    reached: AtomicBool,
+}
+
+impl LoadHold {
+    const fn new() -> LoadHold {
+        LoadHold { set: AtomicBool::new(false), reached: AtomicBool::new(false) }
+    }
+}
+
+/// The holds, by [`LoadPoint`].
+static LOAD_HOLDS: [LoadHold; 2] = [LoadHold::new(), LoadHold::new()];
+
+/// `loadhold`: the load stops (`true`) at `at`, or goes on (`false`).
+pub fn load_hold(at: LoadPoint, on: bool) {
+    at.hold().0.set.store(on, Ordering::SeqCst);
+}
+
+/// On the loading thread, at `at`: waits while its hold is set (the frames go on drawing).
 #[cfg_attr(not(any(test, feature = "test_profile")), allow(dead_code))]
-pub fn wait_load_hold() {
-    if !LOAD_HOLD.load(Ordering::SeqCst) {
+pub fn wait_load_hold(at: LoadPoint) {
+    let (hold, _) = at.hold();
+    if !hold.set.load(Ordering::SeqCst) {
         return;
     }
-    LOAD_HELD.store(true, Ordering::SeqCst);
-    while LOAD_HOLD.load(Ordering::SeqCst) {
+    hold.reached.store(true, Ordering::SeqCst);
+    while hold.set.load(Ordering::SeqCst) {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    LOAD_HELD.store(false, Ordering::SeqCst);
+    hold.reached.store(false, Ordering::SeqCst);
 }
 
-/// The ui-state line: `loadhold <set> <reached>`.
-pub fn load_hold_line() -> String {
+/// The ui-state line: `loadhold <set> <reached>` (the load's end), `loadstart <set> <reached>` (its start).
+pub fn load_hold_line(at: LoadPoint) -> String {
+    let (hold, name) = at.hold();
     format!(
-        "loadhold {} {}
-",
-        i32::from(LOAD_HOLD.load(Ordering::SeqCst)),
-        i32::from(LOAD_HELD.load(Ordering::SeqCst))
+        "{name} {} {}\n",
+        i32::from(hold.set.load(Ordering::SeqCst)),
+        i32::from(hold.reached.load(Ordering::SeqCst))
     )
 }
 
@@ -145,11 +179,13 @@ const CAMERA_UPDATES: u32 = 100;
 /// until it has settled there (and at the zoom set before).
 #[cfg(not(test))]
 pub fn camera(x: f32, y: f32) {
-    let point = ee_base::math::types::Ge3DPoint { x, y, z: 0.0 };
-    crate::gamecpp::camera_io::set_location(&point, true, true);
-    for _ in 0..CAMERA_UPDATES {
-        crate::gamecpp::camera_io::update(1.0);
-    }
+    let _ = super::host::with_read_lock(|| {
+        let point = ee_base::math::types::Ge3DPoint { x, y, z: 0.0 };
+        crate::gamecpp::camera_io::set_location(&point, true, true);
+        for _ in 0..CAMERA_UPDATES {
+            crate::gamecpp::camera_io::update(1.0);
+        }
+    });
 }
 
 /// (tests: no camera)
@@ -183,31 +219,25 @@ mod tests {
         assert_eq!(comm_hold_line(), "commhold -1 -1\n");
     }
 
+    /// The load's two holds stand apart: each waits until released, and the other's line stays unset.
     #[test]
-    fn a_load_hold_waits_until_released() {
-        assert_eq!(
-            load_hold_line(),
-            "loadhold 0 0
-"
-        );
-        wait_load_hold(); // no hold: returns at once
-        load_hold(true);
-        let loader = std::thread::spawn(wait_load_hold);
-        while !LOAD_HELD.load(Ordering::SeqCst) {
-            std::thread::sleep(std::time::Duration::from_millis(5));
+    fn each_load_hold_waits_until_released() {
+        for (at, name, other) in
+            [(LoadPoint::Start, "loadstart", LoadPoint::Loaded), (LoadPoint::Loaded, "loadhold", LoadPoint::Start)]
+        {
+            assert_eq!(load_hold_line(at), format!("{name} 0 0\n"));
+            wait_load_hold(at); // no hold: returns at once
+            load_hold(at, true);
+            let loader = std::thread::spawn(move || wait_load_hold(at));
+            while !at.hold().0.reached.load(Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(load_hold_line(at), format!("{name} 1 1\n"));
+            assert!(load_hold_line(other).ends_with(" 0 0\n"), "the other hold is not set");
+            load_hold(at, false);
+            loader.join().unwrap();
+            assert_eq!(load_hold_line(at), format!("{name} 0 0\n"));
         }
-        assert_eq!(
-            load_hold_line(),
-            "loadhold 1 1
-"
-        );
-        load_hold(false);
-        loader.join().unwrap();
-        assert_eq!(
-            load_hold_line(),
-            "loadhold 0 0
-"
-        );
     }
 
     #[test]

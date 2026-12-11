@@ -18,8 +18,146 @@ pub(crate) static MENUS: Mutex<Menus> = Mutex::new(Menus {
 /// The event's form and entity (`UIForm*`, `UIEntity*`).
 pub(crate) struct Form(pub(crate) *mut c_void, pub(crate) *mut c_void);
 
+/// The toolkit's list trigger that fires when the selection changes (`kListSelectionChanged`).
+const TRIGGER_SELECTION_CHANGED: u32 = 0x3eb;
+
+/// A model-backed screen's form (`iced_ui::nav`): never created; its controls are its screen's model's.
+fn model_backed(form: u32) -> bool {
+    !crate::iced_ui::creates_toolkit_form(form)
+}
+
+/// A call on a control of a model-backed screen's form: what the toolkit's list, label and trigger calls did, now on
+/// the screen's model (`iced_ui::nav::Model`).
+pub(crate) enum ControlCall<'a> {
+    ListClear,
+    ListCount,
+    /// `ChangeSelectionIndex(line, true, false)`: the selection-changed trigger's event fires
+    ListSelect(u32),
+    ListSelection,
+    ListLine(u32),
+    ListAppend(&'a [u8]),
+    /// a text label's `DeleteArray` and `AppendText`, and its text read back
+    SetLabel(&'a [u8]),
+    Label,
+    /// `SetTriggerEvent(kListSelectionChanged, event)` on a list or a combo box (a button's trigger is the iced
+    /// screen's own press)
+    SetSelectionEvent(u32),
+    /// a combo box's `DeleteAllEntries`
+    ComboClear,
+    ComboAppend(&'a [u8]),
+    /// `SetCurrentSelection(line)`: the selection-changed trigger's event fires
+    ComboSelect(u32),
+    ComboSelection,
+    /// `SetDisplayMode(mode)`
+    DisplayMode(u32),
+    /// the form's map backdrop's `RemoveBackground` (background -2; the control is unused)
+    RemoveBackdrop,
+}
+
+/// The answer of a [`ControlCall`].
+pub(crate) enum ControlAnswer {
+    Value(u32),
+    Text(Vec<u8>),
+}
+
+/// A call on control `control` of the model-backed screen of form `form`; a list's selection fires the event hung on
+/// its trigger as the toolkit list did (queued for the UI thread).
+pub(crate) fn control_call(form: u32, control: u32, call: ControlCall<'_>) -> ControlAnswer {
+    let (answer, fired) =
+        crate::iced_ui::with_nav_model(form, |m| apply(m, control, call)).unwrap_or((ControlAnswer::Value(0), None));
+    if let Some(event) = fired {
+        crate::iced_ui::queue_nav_event(event);
+    }
+    answer
+}
+
+/// A [`ControlCall`] on control `control` of the screen model `m` -> its answer and the event it fired, if any.
+fn apply(m: &mut crate::iced_ui::nav::Model, control: u32, call: ControlCall<'_>) -> (ControlAnswer, Option<u32>) {
+    use ControlAnswer::{Text, Value};
+    match call {
+        ControlCall::ListClear => {
+            m.list_clear(control);
+            (Value(0), None)
+        }
+        ControlCall::ListCount => (Value(m.list_count(control)), None),
+        ControlCall::ListSelect(line) => (Value(0), m.list_select(control, line, true)),
+        ControlCall::ListSelection => (Value(m.list_selection(control)), None),
+        ControlCall::ListLine(line) => (Text(m.list_line(control, line)), None),
+        ControlCall::ListAppend(text) => {
+            m.list_append(control, text);
+            (Value(0), None)
+        }
+        ControlCall::SetLabel(text) => {
+            m.set_label(control, text);
+            (Value(0), None)
+        }
+        ControlCall::Label => (Text(m.label(control)), None),
+        ControlCall::SetSelectionEvent(event) => {
+            m.set_selection_event(control, event);
+            (Value(0), None)
+        }
+        ControlCall::ComboClear => {
+            m.combo_clear(control);
+            (Value(0), None)
+        }
+        ControlCall::ComboAppend(text) => {
+            m.combo_append(control, text);
+            (Value(0), None)
+        }
+        ControlCall::ComboSelect(line) => (Value(0), m.combo_select(control, line)),
+        ControlCall::ComboSelection => (Value(m.combo_selection(control)), None),
+        ControlCall::DisplayMode(mode) => {
+            m.set_display_mode(control, mode);
+            (Value(0), None)
+        }
+        ControlCall::RemoveBackdrop => {
+            m.remove_backdrop();
+            (Value(0), None)
+        }
+    }
+}
+
+/// The map picture of file `file` as the backdrop of the model-backed screen of form `form` (the picture found and
+/// decoded as the toolkit's map background finds and decodes its own).
+pub(crate) fn model_set_backdrop(form: u32, file: &[u8]) {
+    let picture = crate::screens::tk_direct::map_picture(file);
+    crate::iced_ui::with_nav_model(form, |m| m.set_backdrop(picture));
+}
+
+impl ControlAnswer {
+    pub(crate) fn value(self) -> u32 {
+        match self {
+            ControlAnswer::Value(v) => v,
+            ControlAnswer::Text(_) => 0,
+        }
+    }
+    pub(crate) fn text(self) -> Vec<u8> {
+        match self {
+            ControlAnswer::Text(t) => t,
+            ControlAnswer::Value(_) => Vec::new(),
+        }
+    }
+}
+
 impl Form {
     pub(crate) fn op(&mut self, op: u32, a: u32, b: u32, c: u32, d: u32) -> u32 {
+        // a model-backed screen's form (`a`): its controls are its model's
+        if model_backed(a) {
+            use crate::screens::custom_campaign::*;
+            let call = match op {
+                EE_SCREENS_OP_FORM_LIST_CLEAR => Some(ControlCall::ListClear),
+                EE_SCREENS_OP_FORM_LIST_COUNT => Some(ControlCall::ListCount),
+                EE_SCREENS_OP_FORM_LIST_SELECT => Some(ControlCall::ListSelect(c)),
+                EE_SCREENS_OP_FORM_LIST_SELECTION => Some(ControlCall::ListSelection),
+                EE_SCREENS_OP_TRIGGER if c == TRIGGER_SELECTION_CHANGED => Some(ControlCall::SetSelectionEvent(d)),
+                // a button's trigger: nothing to hang (its press is the iced screen's)
+                EE_SCREENS_OP_TRIGGER => return 0,
+                _ => None,
+            };
+            if let Some(call) = call {
+                return control_call(a, b, call).value();
+            }
+        }
         if let Some(r) = crate::screens::ui_objects_ffi::screens(op, a, b) {
             return r;
         }
@@ -68,6 +206,19 @@ impl Form {
     }
     /// A text, `None` when the host says it is missing (`usize::MAX`).
     pub(crate) fn get_checked(&mut self, which: u32, arg: u32) -> Option<Vec<u8>> {
+        {
+            use crate::screens::custom_campaign::{EE_SCREENS_TEXT_FORM_LABEL, EE_SCREENS_TEXT_FORM_LIST_DATA};
+            let call = match which {
+                EE_SCREENS_TEXT_FORM_LIST_DATA if model_backed(arg >> 24) => {
+                    Some((arg >> 24, arg >> 16 & 0xff, ControlCall::ListLine(arg & 0xffff)))
+                }
+                EE_SCREENS_TEXT_FORM_LABEL => Some((arg >> 16, arg & 0xffff, ControlCall::Label)),
+                _ => None,
+            };
+            if let Some((form, control, call)) = call {
+                return Some(control_call(form, control, call).text());
+            }
+        }
         if let Some(t) = crate::screens::toolkit::text(self.0, which, arg) {
             return Some(t);
         }
@@ -91,6 +242,18 @@ impl Form {
         self.get_checked(which, arg).unwrap_or_default()
     }
     pub(crate) fn put(&mut self, which: u32, arg: u32, text: &[u8]) -> u32 {
+        if model_backed(arg >> 16) {
+            let call = match which {
+                crate::screens::custom_campaign::EE_SCREENS_TEXT_FORM_LIST_APPEND => {
+                    Some(ControlCall::ListAppend(text))
+                }
+                EE_SCREENS_TEXT_LABEL_LINES => Some(ControlCall::SetLabel(text)),
+                _ => None,
+            };
+            if let Some(call) = call {
+                return control_call(arg >> 16, arg & 0xffff, call).value();
+            }
+        }
         if let Some(r) = crate::screens::toolkit::put_text(self.0, which, arg, text) {
             return r;
         }
@@ -144,32 +307,24 @@ impl MenuHost for Form {
     fn set_open_event(&mut self, form: u32, event: u32) {
         self.op(EE_SCREENS_OP_OPEN_EVENT, form, event, 0, 0);
     }
-    fn show(&mut self, control: u32, mode: u32) {
-        self.op(EE_SCREENS_OP_SHOW, control, mode, 0, 0);
-    }
-    fn set_label(&mut self, control: u32, text: &[u8]) {
-        self.put(EE_SCREENS_TEXT_LABEL, control, text);
-    }
     fn edit_text(&mut self, control: u32) -> Vec<u8> {
+        // no form: a model-backed screen's, whose edit boxes are its model's (iced_ui::nav)
+        if self.0.is_null() {
+            return crate::iced_ui::nav_edit_text(control);
+        }
         self.get(EE_SCREENS_TEXT_EDIT, control)
     }
     fn set_edit_text(&mut self, control: u32, text: &[u8]) {
+        if self.0.is_null() {
+            return crate::iced_ui::nav_set_edit_text(control, text);
+        }
         self.put(EE_SCREENS_TEXT_EDIT, control, text);
-    }
-    fn add_hot_key(&mut self, key: u32, m1: u32, m2: u32, event: u32) {
-        self.op(EE_SCREENS_OP_HOT_KEY, key, m1, m2, event);
     }
     fn set_close_event(&mut self, form: u32, event: u32) {
         self.op(EE_SCREENS_OP_CLOSE_EVENT, form, event, 0, 0);
     }
-    fn set_trigger(&mut self, form: u32, control: u32, trigger: u32, event: u32) {
-        self.op(EE_SCREENS_OP_TRIGGER, form, control, trigger, event);
-    }
     fn open_form(&mut self, form: u32) {
         self.op(EE_SCREENS_OP_OPEN_FORM, form, 0, 0, 0);
-    }
-    fn entity_index(&mut self) -> u32 {
-        self.op(EE_SCREENS_OP_ENTITY_INDEX, 0, 0, 0, 0)
     }
     fn string(&mut self, id: u32) -> Vec<u8> {
         self.get(EE_SCREENS_TEXT_STRING, id)
@@ -179,9 +334,6 @@ impl MenuHost for Form {
     }
     fn message(&mut self, text: &[u8], last: bool) {
         self.put(EE_SCREENS_TEXT_MESSAGE, last as u32, text);
-    }
-    fn set_label_lines(&mut self, form: u32, control: u32, text: &[u8]) {
-        self.put(EE_SCREENS_TEXT_LABEL_LINES, form << 16 | control, text);
     }
     fn text(&mut self, which: u32, arg: u32) -> Vec<u8> {
         self.get(which, arg)
@@ -270,3 +422,7 @@ pub unsafe fn ee_screens_event(event: u32, form: *mut c_void, entity: *mut c_voi
     dispatch(&mut host, &MENUS, event);
     0
 }
+
+#[cfg(test)]
+#[path = "menus_ffi_tests.rs"]
+mod tests;

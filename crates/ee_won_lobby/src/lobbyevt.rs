@@ -452,24 +452,6 @@ pub(crate) fn ee_won_lobbyevt_set_bytes(handle: usize, field: EeWonLobbyEvtField
     with_handle_mut(handle, |e| e.set_bytes(field, bytes));
 }
 
-/// The game's references of a Rust-made event's objects (`AddRef`, `Release`).
-fn game_refs(op: EeWonLobbyEvtRef, obj: isize) {
-    crate::hostops::rc(op == EeWonLobbyEvtRef::AddRef, obj);
-}
-
-/// A Rust-made event's end: its Rust event freed (and unbound).
-fn free_made(evt: isize) {
-    ee_won_lobbyevt_free(evt as usize);
-}
-
-/// A new lobby event of type `ty` and class `kind` over its maker's values, made in Rust in the game.
-pub(crate) fn new_event(ty: i32, kind: K, args: &[isize]) -> isize {
-    let evt = ee_won_lobbyevt_new(kind, args, Some(game_refs));
-    let e = ee_won_gui::compobj::new_comp_event_ext(0, ty, 0, evt as isize, Some(free_made));
-    ee_won_lobbyevt_bind(evt, e as usize);
-    e
-}
-
 /// The event handle bound to `shell` (a `ComponentEvent*`), when it is one.
 pub fn of(shell: isize) -> Option<usize> {
     shells().get(&(shell as usize)).copied()

@@ -28,7 +28,7 @@ mutex's name) and `EE_TEST_PORT_OFFSET` (the harness slot's ports, below); `--no
 ```
 python -I tools/harness/fixture_game.py --exercise tour --input-check --play-seconds 120 [--data TREE]
 python -I tools/harness/fixture_game.py --exercise ai-game --ai-players 2 --map-size Small --difficulty Hard        --max-game-seconds 600 --time-factor 32 --no-render --seed 2 --pt-rate 40 [--data TREE]
-python -I tools/harness/fixture_game.py --exercise iced [--config ui_iced.<screen>=true ...] [--data TREE]
+python -I tools/harness/fixture_game.py --exercise iced [--config ui_iced.<screen>=false ...] [--data TREE]
 python -I tools/iced_compare.py --exercise iced --switch ui_iced.main_menu [--max-diff 2.0] [--overrides FILE] [--data TREE]
 ```
 
@@ -36,9 +36,10 @@ python -I tools/iced_compare.py --exercise iced --switch ui_iced.main_menu [--ma
 screens (main menu, settings tabs, game tools, civ builder + save dialog, scenario editor + map/players/triggers/terrain
 tabs, campaign editor, single player, campaign picker, custom campaign, load game, scenario picker, random map setup,
 deterministic HUD at PT 30 and unit-selected HUD at PT 220 via `box_step`, plus pause menu, chat input, diplomacy,
-chat log, and save game over the halted 3D world). When a form's `ui_iced.<screen>` switch is enabled, the fixture
+chat log, and save game over the halted 3D world). Every `ui_iced.<screen>` switch is on by default (Phase 3:
+`fixture_game.iced_switches`; `--config ui_iced.<screen>=false` draws the toolkit's form). When a form's switch is on, the fixture
 drives it via `iclick` (by probed widget key) and `itype`, and records `stack`, `pt`, and `selection` per milestone in
-`summary.json`. `tools/iced_compare.py` compares toolkit (A) vs iced (B) captures, enforces `--max-diff` (default
+`summary.json`. `tools/iced_compare.py` compares toolkit (A, its switches pinned `false`) vs iced (B, pinned `true`) captures, enforces `--max-diff` (default
 `2.0%`) with optional per-milestone overrides (`--overrides JSON` or `--override MILESTONE=MAX_DIFF:REASON`), verifies
 that gameplay milestones match on exact PT and unit selection, writes `report.md`/`report.json` and side-by-side PNGs,
 and exits non-zero on any failure. Unit tests: `python3 -I tools/iced_compare_tests.py`.

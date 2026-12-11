@@ -10,7 +10,6 @@ use core::ffi::c_void;
 use ee_audio::sound::conductorobj;
 use ee_audio::sound::managerobj;
 use ee_ui::direct;
-use ee_ui::obj::EeUiOp;
 use ee_ui::statusobj::EeUiStatusBarCall;
 
 use ee_sim::world::{PlayerView, WorldView};
@@ -18,7 +17,7 @@ use ee_sim::world::{PlayerView, WorldView};
 use crate::screens::game_view::{
     EeScreensGameView, Sound, ViewHost, EE_SCREENS_VIEW_CURRENT, EE_SCREENS_VIEW_PLAYER, EE_SCREENS_VIEW_WORLD,
 };
-use crate::screens::lobby_form::{LobbyHost, EE_SCREENS_LE_SOURCE_LOBBY};
+use crate::screens::lobby_form::EE_SCREENS_LE_SOURCE_LOBBY;
 use crate::screens::menus_ffi::Form;
 
 impl ViewHost for Form {
@@ -76,12 +75,9 @@ impl ViewHost for Form {
         !direct::form_by_id(direct::manager_of(core::ptr::null_mut()), id as u32).is_null()
     }
     fn lobby_slot(&mut self, index: u32) -> (u32, bool, u32, Vec<u8>) {
-        let p = self.player(EE_SCREENS_LE_SOURCE_LOBBY, index);
+        let p =
+            crate::screens::lobby_calls::player(&mut crate::screens::game_cpp::Ffi, EE_SCREENS_LE_SOURCE_LOBBY, index);
         (p.r.kind as u32, p.r.is_local, p.r.color as u32, p.name)
-    }
-    fn set_bg_colour(&mut self, control: u32, colour: [f32; 3]) {
-        let c = direct::control(self.0, control as u32);
-        direct::control_virtual(c, EeUiOp::PartSetBgColor, 0, 0, &mut [colour[0], colour[1], colour[2], 0.0]);
     }
     fn set_bar_colour(&mut self, control: u32, colour: [f32; 3]) {
         let c: *mut c_void = direct::control(self.0, control as u32);

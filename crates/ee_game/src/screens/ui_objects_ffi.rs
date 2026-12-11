@@ -276,6 +276,7 @@ pub(crate) fn ui_message(ui: *mut c_void, op: u32, a: i64, b: i64, c: i64) -> Op
         }
         EE_SCREENS_UI_OP_LOBBY => {
             use crate::screens::lobby_form_ffi as lobby;
+            let _world = crate::gamecpp::WorldReadGuard::acquire();
             match a {
                 0 => lobby::ee_screens_lobby_update_player(b as _, c as _),
                 1 => lobby::ee_screens_lobby_update_game_options(),
@@ -344,17 +345,34 @@ fn ui_post(message: u32, p1: *mut c_void, p2: *mut c_void) -> i32 {
 /// The screens' ops (`EEScreens.cpp`'s `ee_screenscpp_call`) that post to the UI thread or read and write the two
 /// records; None for the C++'s.
 pub(crate) fn screens(op: u32, a: u32, b: u32) -> Option<u32> {
+    use crate::screens::ui_thread::EE_SCREENS_UI_MSG_SCREEN_REQUEST;
     use crate::screens::{chat::*, main_game::*, main_game_options::*, menus::*, save_load::*, scenario_screens::*};
     use crate::screens::{settings_form::*, splash::*};
     let null = core::ptr::null_mut();
     let m = direct::manager_of(null);
     let by_id = |id: u32| direct::form_by_id(m, id);
     Some(match op {
+        // (a model-backed screen has no form: its request waits on the screen stack's queue, iced_ui::nav)
         EE_SCREENS_OP_SWITCH => {
-            ui_post(0x414, by_id(a), null);
+            if crate::iced_ui::request_screen(a, false) {
+                ui_post(EE_SCREENS_UI_MSG_SCREEN_REQUEST, null, null);
+            } else {
+                ui_post(0x414, by_id(a), null);
+            }
             0
         }
-        EE_SCREENS_OP_OPEN_FORM => ui_post(0x40d, by_id(a), null) as u32,
+        // the lobby's form is model-backed: its own posted event opens it (its model reset, its open event run)
+        EE_SCREENS_OP_OPEN_FORM if a == crate::screens::lobby_form::LE_FORM_LOBBY => {
+            crate::screens::lobby_form_ffi::post_open();
+            0
+        }
+        EE_SCREENS_OP_OPEN_FORM => {
+            if crate::iced_ui::request_screen(a, true) {
+                ui_post(EE_SCREENS_UI_MSG_SCREEN_REQUEST, null, null) as u32
+            } else {
+                ui_post(0x40d, by_id(a), null) as u32
+            }
+        }
         EE_SCREENS_OP_CLOSE_FORM => ui_post(0x419, null, null) as u32,
         EE_SCREENS_GAME_CH_CLOSE => ui_post(0x419, ui_objects::main_game_form(), null) as u32,
         EE_SCREENS_OP_OPEN_MAIN_GAME_FORM => {

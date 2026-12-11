@@ -26,7 +26,6 @@ pub const EE_SCREENS_UMC_SELECT_UNITS: u32 = 0x3ef;
 pub const EE_SCREENS_UMC_COMMAND_UNITS: u32 = 0x3f0;
 pub const EE_SCREENS_UMC_PORTRAIT: u32 = 0x3f1;
 pub const EE_SCREENS_UMC_CHAT_LINE: u32 = 0x3f2;
-pub const EE_SCREENS_UMC_CB_LIST_BOX: u32 = 0x3f3;
 pub const EE_SCREENS_UMC_WON_STAT_BOX: u32 = 0x3f5;
 pub const EE_SCREENS_UMC_UNIT_ICON_BAR: u32 = 0x3f6;
 pub const EE_SCREENS_UMC_SAVED_GROUP: u32 = 0x3f7;
@@ -170,9 +169,14 @@ pub(crate) fn delete_editor(c: &mut impl Cpp, m: usize) {
     c.um_clear_editor(m);
 }
 
-/// `EEUIManager::CreateForm`: the main game form as the game's class, others as the base manager makes them.
+/// `EEUIManager::CreateForm`: the main game form as the game's class, others as the base manager makes them; none
+/// (0) for a model-backed screen's form (iced_ui::nav: its screen has no toolkit form).
 pub(crate) fn create_form(c: &mut impl Cpp, m: usize, data: usize) -> usize {
-    if c.um_form_data_id(data) != EE_SCREENS_UMC_FORM_MAIN_GAME {
+    let id = c.um_form_data_id(data);
+    if !crate::iced_ui::creates_toolkit_form(id) {
+        return 0;
+    }
+    if id != EE_SCREENS_UMC_FORM_MAIN_GAME {
         return c.um_base_create_form(m, data);
     }
     c.um_new_main_game(m, data)
@@ -214,10 +218,6 @@ pub(crate) fn create_control(c: &mut impl Cpp, m: usize, t: usize) -> usize {
         EE_SCREENS_UMC_COMMAND_UNITS => c.ct_new_command_units(m, t, form),
         EE_SCREENS_UMC_PORTRAIT => c.ct_new_portrait(t, form),
         EE_SCREENS_UMC_CHAT_LINE => crate::screens::shell_factories::chat_line(c, t, form),
-        EE_SCREENS_UMC_CB_LIST_BOX => {
-            c.ct_setup_font(m, t);
-            c.ct_new_cb_list_box(t, form)
-        }
         EE_SCREENS_UMC_WON_ROOMS_BOX => c.ct_new_rooms_box(t, form),
         EE_SCREENS_UMC_WON_GAMES_BOX => c.ct_new_games_box(t, form),
         EE_SCREENS_UMC_WON_STAT_BOX => c.ct_new_stat_box(t, form),

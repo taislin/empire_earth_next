@@ -226,7 +226,9 @@ pub fn ee_gamecpp_options_assign(options: *mut c_void, other: *const c_void) {
     *fields(o) = target;
     let map_type = src + gobj::OPT_MAP_TYPE;
     let name = wstr::bytes(map_type);
-    if source.mLoadType != 0 || ee_sim::rmap::object::find_generator_index(&name).is_some() {
+    if source.mLoadType != 0
+        || super::with_world_read_lock(|| ee_sim::rmap::object::find_generator_index(&name).is_some())
+    {
         wstr::assign_from(o + gobj::OPT_MAP_TYPE, map_type);
     } else {
         first_generator(o);
@@ -242,9 +244,10 @@ pub fn ee_gamecpp_options_assign(options: *mut c_void, other: *const c_void) {
 /// The map type the first generator's name ("" with none).
 fn first_generator(o: P) {
     let map_type = o + gobj::OPT_MAP_TYPE;
-    if ee_sim::rmap::object::ee_rmap_generator_count() >= 1 {
-        // `EERMGetGeneratorName(0)`: a string of the name, assigned
-        let name = ee_sim::rmap::object::generator_text(0, false);
+    let first = super::with_world_read_lock(|| {
+        (ee_sim::rmap::object::ee_rmap_generator_count() >= 1).then(|| ee_sim::rmap::object::generator_text(0, false))
+    });
+    if let Some(name) = first {
         wstr::assign_from(map_type, WStr::from_text(name.as_bytes()).0);
     } else {
         set_text(map_type, true, b"");

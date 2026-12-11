@@ -879,7 +879,7 @@ fn gltf_loaded_directly_renders_on_gpu_with_frame_blending() {
         logical: (size, size),
     };
 
-    // Load glTF directly into MeshTable (no GEModel / EeGeModel::mesh_data!)
+    // Load glTF directly into MeshTable (no model cache meshes)
     let bytes = multi_material_hierarchy_gltf();
     let mut meshes = MeshTable::default();
     let mut textures = Textures::default();
@@ -1786,6 +1786,29 @@ fn draw_state_materials_are_kept_per_material() {
     let sub = &d.node(&[0, 1]).unwrap().materials;
     assert_eq!(sub[0].diffuse, Some([0.0, 0.0, 1.0]));
     assert_eq!(sub[1].texture, Some(Some(fire)));
+}
+
+#[test]
+fn draw_state_vertex_edits_push_pop_and_drop_when_given_back() {
+    use super::model_store::{EditedVertices, ModelDrawState};
+
+    let mut d = ModelDrawState::default();
+    // a pop with nothing pushed changes nothing
+    d.pop_vertex_edit(&[]);
+    assert!(d.vertex_edits.is_empty());
+    // a scroll pushed and popped leaves the node as loaded (no edit left)
+    d.push_vertex_edit(&[0], None, vec![[0.0, 0.5]]);
+    assert_eq!(d.vertex_edit(&[0]).unwrap().shown, EditedVertices { points: None, uvs: Some(vec![[0.0, 0.5]]) });
+    d.pop_vertex_edit(&[0]);
+    assert!(d.vertex_edits.is_empty());
+    // a kept shift stays; a stretch over it gives the shift back at its pop
+    d.set_vertex_uvs(&[], vec![[0.0, 0.25]]);
+    d.push_vertex_edit(&[], Some(vec![[1.0, 2.0, 3.0]]), vec![[4.0, 5.0]]);
+    let stretched = EditedVertices { points: Some(vec![[1.0, 2.0, 3.0]]), uvs: Some(vec![[4.0, 5.0]]) };
+    assert_eq!(d.vertex_edit(&[]).unwrap().shown, stretched);
+    d.pop_vertex_edit(&[]);
+    assert_eq!(d.vertex_edit(&[]).unwrap().shown, EditedVertices { points: None, uvs: Some(vec![[0.0, 0.25]]) });
+    assert!(d.vertex_edit(&[0]).is_none());
 }
 
 #[test]

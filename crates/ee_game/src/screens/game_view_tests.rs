@@ -45,9 +45,6 @@ impl ViewHost for Fake {
     fn lobby_slot(&mut self, index: u32) -> (u32, bool, u32, Vec<u8>) {
         (0x1234 + index, index == 2, 10 + index, format!("slot{index}").into_bytes())
     }
-    fn set_bg_colour(&mut self, control: u32, colour: [f32; 3]) {
-        self.calls.push(format!("bg {control} {colour:?}"));
-    }
     fn set_bar_colour(&mut self, control: u32, colour: [f32; 3]) {
         self.calls.push(format!("bar {control} {colour:?}"));
     }
@@ -132,13 +129,12 @@ fn sound_ops_on_their_objects() {
     );
 }
 
-/// The colour ops: the lobby's from the table, the splash bar's from the slot's colour.
+/// The colour op: the splash bar's from the slot's colour.
 #[test]
 fn colour_ops() {
     let mut h = Fake::default();
-    assert_eq!(op(&mut h, EE_SCREENS_OP_LE_PLAYER_COLOUR, 40, 6), Some(0));
     assert_eq!(op(&mut h, EE_SCREENS_OP_SS_BAR_PLAYER_COLOUR, 41, 2), Some(0));
-    assert_eq!(h.calls, ["view 5 0x6", "bg 40 [6.0, 0.5, 0.25]", "view 5 0xc", "bar 41 [12.0, 0.5, 0.25]"]);
+    assert_eq!(h.calls, ["view 5 0xc", "bar 41 [12.0, 0.5, 0.25]"]);
     assert_eq!(op(&mut h, EE_SCREENS_GAME_SS_PLAYER, 2, 0), Some(0x36 | 0x100));
     assert_eq!(op(&mut h, EE_SCREENS_GAME_SS_PLAYER, 1, 0), Some(0x35));
     assert_eq!(op(&mut h, EE_SCREENS_GAME_GO_FORM_EXISTS, 5, 0), Some(1));

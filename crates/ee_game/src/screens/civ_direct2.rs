@@ -366,55 +366,7 @@ pub fn ee_screenscpp_civl_length(s: usize, out: *mut u32) -> i32 {
 
 // ---- the builder's file list's search path (civ_host.rs): a C++ path and spec of the builder's
 
-static LIST_SPEC: OnceLock<usize> = OnceLock::new();
-static LIST_PATH: Mutex<usize> = Mutex::new(0);
-
-fn list_spec() -> usize {
-    *LIST_SPEC.get_or_init(|| Ffi.spec_new())
-}
-
-fn list_path() -> usize {
-    *LIST_PATH.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// `path = new FSPath` (EEScreens.cpp's path_new).
-pub(crate) fn cbh_path_new() {
-    *LIST_PATH.lock().unwrap_or_else(|e| e.into_inner()) = Ffi.path_new();
-}
-
-pub(crate) fn cbh_spec_volume() {
-    set_volume_startup(list_spec() as *mut EeFsSpec);
-}
-
-/// `spec.SetDirectory(gStartupDirectory + "Users\\default\\Civilizations\\")`.
-pub(crate) fn cbh_spec_directory() {
-    Ffi.spec_set_directory_startup(list_spec(), EeScreensShimText::of(b"Users\\default\\Civilizations\\"));
-}
-
-/// `path->AddDirectory(spec, true)`.
-pub(crate) fn cbh_path_add() {
-    Ffi.path_add_directory(list_path(), list_spec());
-}
-
-/// `list->SetSearchPaths(path)`.
-pub(crate) fn cbh_fl_set_paths(list: usize) {
-    crate::screens::scr_direct::file_list_set_paths(list, list_path());
-}
-
-/// `path->Dereference()`.
-pub(crate) fn cbh_path_release() {
-    Ffi.path_dereference(list_path());
-}
-
 // ---- the builder's calls other hosts already make (EEScreens.cpp's shims)
-
-pub(crate) fn cbh_screen_event(code: u32) -> usize {
-    Ffi.screen_event_new(code)
-}
-
-pub(crate) fn cbh_event_release(event: usize) {
-    Ffi.event_dereference(event);
-}
 
 pub(crate) fn cbh_send_server(message: usize) {
     Ffi.send_to_server(message);
@@ -595,11 +547,9 @@ pub(crate) fn civ_request_new() -> usize {
     civ_upgrades_message(kind, player, 0, &list, crate::screens::str_direct::pdcs_name_at())
 }
 
-/// `EEScreensPdcsControl(4)->SetCivilizationUpgrades(the form's upgrades)` (the statistics list).
-pub(crate) fn sc_pdcs_set_upgrades() {
-    let list = pdcs_upgrades().clone();
-    let control = Ffi.sc_pdcs_control(4);
-    crate::screens::civ_list::set_civilization_upgrades(&mut crate::screens::civ_whole_ffi::Host, control, &list)
+/// The upgrades of the civilization last loaded for the choice form (its statistics list shows them).
+pub(crate) fn pdcs_loaded_upgrades() -> Vec<u32> {
+    pdcs_upgrades().clone()
 }
 
 /// `EELoadCivilization(*ctx->mFile, EEGetCivilizationDirectory(user), ctx->mName, ctx->mUpgrades)`.
@@ -613,41 +563,6 @@ pub(crate) fn civf_load(ctx: usize, user: bool) -> i64 {
 // ---- the list's line rectangle (`EEScratch<GERectangle>(kScratchCBRect)`: the record is Rust's) and the campaign's
 // map name (player/tech round 13: were EECivilizationBuilder.cpp's one-statement shims)
 
-/// `EEScratch<GERectangle>(kScratchCBRect)` (its default is the zeros).
-fn cb_rect<'a>() -> &'a mut ee_ui::rect::UiRect {
-    use crate::screens::scratch::{ee_screens_scratch, EeScreensScratch as S};
-    use ee_ui::rect::UiRect;
-    // SAFETY: a plain rectangle slot
-    unsafe {
-        let (size, align) = (core::mem::size_of::<UiRect>(), core::mem::align_of::<UiRect>());
-        &mut *(ee_screens_scratch(S::kScratchCBRect, size, align, None) as *mut UiRect)
-    }
-}
-
-pub(crate) fn cbl_rect_left() -> f32 {
-    cb_rect().left
-}
-
-pub(crate) fn cbl_rect_right() -> f32 {
-    cb_rect().right
-}
-
-pub(crate) fn cbl_rect_set_left(value: f32) {
-    cb_rect().left = value;
-}
-
-pub(crate) fn cbl_rect_set_right(value: f32) {
-    cb_rect().right = value;
-}
-
-pub(crate) fn cbl_rect_set_top(value: f32) {
-    cb_rect().top = value;
-}
-
-pub(crate) fn cbl_rect_set_bottom(value: f32) {
-    cb_rect().bottom = value;
-}
-
 /// `ee_gamecpp_options_campaign_map_name(&gWorld.mGameOptions, &EEScratch<UWideString>(kScratchCBString))`.
 pub(crate) fn cbh_campaign_name() -> bool {
     let name = crate::screens::str_direct::cbh_string_at() as *mut c_void;
@@ -660,8 +575,6 @@ pub(crate) fn cbh_campaign_name() -> bool {
 mod cb_sys {
 
     pub(crate) use ee_sim::units::player_econ::game::ee_units_player_virtual;
-    pub(crate) use ee_ui::lle_hosts::ee_ui_font_table_host;
-    pub(crate) use ee_ui::lle_hosts::ee_ui_table_setup_text;
 }
 
 static CB_PLAYERS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
@@ -783,194 +696,6 @@ pub(crate) fn cbh_reset_players_new() -> usize {
     let players = CB_PLAYERS.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: allocates Rust-owned `EEARust(EE_SCREENS_GA_RESET_PLAYERS)`
     unsafe { crate::gamecpp::game_actions_cpp_host::reset_players_new(&players) }
-}
-
-fn ge_text(text: usize) -> *mut ee_render::ge::smallobj::EeGeText {
-    // SAFETY: live `GEText` (sole member `*mut EeGeText`)
-    unsafe { *(text as *const *mut ee_render::ge::smallobj::EeGeText) }
-}
-
-pub(crate) fn cbl_set_line(list: usize, line: u32, text: EeScreensShimText) {
-    let Some(l) = ee_ui::direct::list(list as *mut c_void) else {
-        return;
-    };
-    let c = shim_cstr(text);
-    // SAFETY: live list and `UWideString` line at `line`
-    unsafe {
-        let slot = ee_ui::listobj::ee_ui_list_line(&l, 0, line as usize);
-        if !slot.is_null() {
-            ee_base::ustring::ee_uwstring_assign_text(crate::gamecpp::wstr::state(slot as usize), c.as_ptr());
-        }
-    }
-}
-
-pub(crate) fn cbl_copy_line(list: usize, line: u32, out: EeScreensShimOut) {
-    let Some(l) = ee_ui::direct::list(list as *mut c_void) else {
-        return;
-    };
-    // `copy_line_at` returns a `UWideString*`
-    let slot = l.copy_line_at(line as usize);
-    if slot != 0 {
-        crate::screens::str_direct::out_wide(out, crate::gamecpp::wstr::state(slot));
-    }
-}
-
-pub(crate) fn cbl_rect_copy(list: usize) {
-    let ptr = ee_ui::direct::list_call(list as *mut c_void, ee_ui::listobj::EeUiListCall::CopyTextRectangle, 0, 0)
-        .unwrap_or(0) as *const ee_ui::rect::UiRect;
-    if !ptr.is_null() {
-        // SAFETY: live rectangle returned by `CopyTextRectangle`
-        *cb_rect() = unsafe { *ptr };
-    }
-}
-
-pub(crate) fn cbl_copy_top(list: usize) -> f32 {
-    let ptr = ee_ui::direct::list_call(list as *mut c_void, ee_ui::listobj::EeUiListCall::CopyTextRectangle, 0, 0)
-        .unwrap_or(0) as *const ee_ui::rect::UiRect;
-    if ptr.is_null() {
-        0.0
-    } else {
-        // SAFETY: live rectangle
-        unsafe { (*ptr).top }
-    }
-}
-
-pub(crate) fn cbl_text(list: usize) -> usize {
-    ee_ui::direct::list(list as *mut c_void).map_or(0, |l| l.text(0))
-}
-
-fn cbl_font_style(text: usize, bold: bool) {
-    use ee_render::ge::smallobj::{
-        ee_ge_font_name, ee_ge_font_value, ee_ge_text_font, ee_ge_text_set_font, EeGeFont, EeGeFontValue as V,
-    };
-    let t = ge_text(text);
-    // SAFETY: live `GEText` and its `GEFont`
-    unsafe {
-        let font_cpp = ee_ge_text_font(t) as usize;
-        if font_cpp == 0 {
-            return;
-        }
-        let f = ee_render::ge::cppobj::counted::<EeGeFont>(font_cpp);
-        let name = ee_ge_font_name(f);
-        let bit = ee_render::gestate::GEFontStyle::kFontStyleBold as u32;
-        let cur = ee_ge_font_value(f, V::Style) as u32;
-        let style = if bold { cur | bit } else { cur & !bit };
-        let quality = ee_ge_font_value(f, V::Quality) as u32;
-        let size = ee_ge_font_value(f, V::Size) as u32;
-        let next = ee_ui::fonttableobj::ee_ui_font_tables(
-            ee_ui::fonttableobj::EeUiFontsCall::FindOrCreateFont,
-            name as isize,
-            style as isize,
-            quality as isize,
-            size as isize,
-            Some(cb_sys::ee_ui_font_table_host),
-        ) as *mut c_void;
-        ee_ge_text_set_font(t, next);
-    }
-}
-
-pub(crate) fn cbl_font_bold(text: usize) {
-    cbl_font_style(text, true);
-}
-
-pub(crate) fn cbl_font_plain(text: usize) {
-    cbl_font_style(text, false);
-}
-
-pub(crate) fn cbl_align_right(text: usize) {
-    // SAFETY: live `GEText`; `kTextAlignRight == 2`
-    unsafe { ee_render::ge::smallobj::ee_ge_text_set_alignment(ge_text(text), 2) };
-}
-
-pub(crate) fn cbl_align_left(text: usize) {
-    // SAFETY: live `GEText`; `kTextAlignLeft == 0`
-    unsafe { ee_render::ge::smallobj::ee_ge_text_set_alignment(ge_text(text), 0) };
-}
-
-pub(crate) fn cbl_text_set(text: usize, value: EeScreensShimText) {
-    let b = shim_bytes(value);
-    let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
-    let mut w = crate::screens::hud_direct::CppWide::from_bytes(&b[..end]);
-    // SAFETY: live `GEText` and temporary `UWideString`
-    unsafe {
-        ee_render::ge::smallobj::ee_ge_text_set_text(ge_text(text), core::ptr::from_ref(&w).cast::<c_void>());
-        w.free();
-    }
-}
-
-pub(crate) fn cbl_colour(text: usize, red: f32, green: f32, blue: f32) {
-    // SAFETY: live `GEText` foreground color (3 floats)
-    unsafe {
-        let c = ee_render::ge::smallobj::ee_ge_text_color(ge_text(text), true);
-        *c = red;
-        *c.add(1) = green;
-        *c.add(2) = blue;
-    }
-}
-
-pub(crate) fn cbl_location_top_right(text: usize) {
-    let r = *cb_rect();
-    // SAFETY: live `GEText`
-    unsafe {
-        *ee_render::ge::smallobj::ee_ge_text_location(ge_text(text)) =
-            ee_base::records::Ge2DPoint { x: r.right, y: r.top };
-    }
-}
-
-pub(crate) fn cbl_location_top_left(text: usize) {
-    let r = *cb_rect();
-    // SAFETY: live `GEText`
-    unsafe {
-        *ee_render::ge::smallobj::ee_ge_text_location(ge_text(text)) =
-            ee_base::records::Ge2DPoint { x: r.left, y: r.top };
-    }
-}
-
-pub(crate) fn cbl_draw_clipped(list: usize, text: usize) -> i32 {
-    let Some(form) = ee_ui::direct::with_fields(list as *mut c_void, |f| f.mForm) else {
-        return 0;
-    };
-    if form.is_null() {
-        return 0;
-    }
-    let r = *cb_rect();
-    let mut f = crate::screens::civ_host::cbl_clip_rect_buf(r);
-    ee_ui::direct::form_call_f(
-        form,
-        ee_ui::formobj::EeUiFormCall::DrawClippedText,
-        text as isize,
-        list as isize,
-        &mut f,
-    ) as i32
-}
-
-pub(crate) fn cbb_setup_text(table: usize, list: usize) {
-    let text = cbl_text(list);
-    if text != 0 {
-        // SAFETY: live `UIControlsTable` and `GEText`
-        unsafe { cb_sys::ee_ui_table_setup_text(table as *mut c_void, text as *mut c_void) };
-    }
-}
-
-pub(crate) fn cbb_lines_count(lines: usize) -> usize {
-    let ptrs = lines as *const *const ee_base::ustring::EeUWideStringObj;
-    // SAFETY: live `std::vector<UWideString>`
-    let (begin, end) = unsafe { (*ptrs, *ptrs.add(1)) };
-    if begin.is_null() || end <= begin {
-        0
-    } else {
-        unsafe { end.offset_from(begin) as usize }
-    }
-}
-
-pub(crate) fn cbb_line(lines: usize, index: usize, out: EeScreensShimOut) {
-    let ptrs = lines as *const *const ee_base::ustring::EeUWideStringObj;
-    // SAFETY: live `std::vector<UWideString>` and valid `index`
-    unsafe {
-        let begin = *ptrs;
-        let item = &*begin.add(index);
-        crate::screens::str_direct::out_wide(out, item.rec);
-    }
 }
 
 pub(crate) fn civf_send(message: usize) {

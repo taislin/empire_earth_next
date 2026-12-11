@@ -15,7 +15,7 @@ use crate::compmem as mem;
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 
-use crate::handles::{Handle, HandleTable, Handled, SyncCell as Cell};
+use ee_won_core::handles::{Handle, HandleTable, Handled, SyncCell as Cell};
 
 use crate::ctobj::EeWonCtField;
 use crate::guifocus::{self, EeWonButtonKey, EeWonButtonUp};
@@ -447,7 +447,7 @@ impl EeWonButton {
             let s = self.click_sound.get();
             if s != 0 {
                 // SAFETY: the held sound (a soundobj.rs sound)
-                unsafe { crate::soundobj::ee_won_sound_call(s as *const _, crate::soundobj::EeWonSoundCall::Play, 0) };
+                unsafe { crate::soundobj::ee_won_sound_call(s as *const _, ee_won_core::sound::SoundCall::Play, 0) };
             }
         } else if self.op1(Op::BtnHasClickSound, 0) != 0 {
             self.op1(Op::BtnPlayClick, 0);
@@ -654,7 +654,7 @@ impl EeWonButton {
 
 /// A new Rust Button for the C++ `component`, its calls out through `host`.
 pub fn ee_won_btn_new(component: *mut c_void, host: EeWonGuiHostFn) -> Handle<EeWonButton> {
-    let made = crate::handles::insert_handle(EeWonButton::new(component, host));
+    let made = ee_won_core::handles::insert_handle(EeWonButton::new(component, host));
     crate::registry::register(component, crate::registry::EeWonGuiKind::Button, made.raw() as *const c_void);
     made
 }
@@ -710,7 +710,7 @@ pub fn ee_won_btn_free(btn: Handle<EeWonButton>) {
         return;
     }
     crate::registry::unregister(btn.raw() as *const c_void);
-    if let Some(b) = crate::handles::remove::<EeWonButton>(btn.raw()) {
+    if let Some(b) = ee_won_core::handles::remove::<EeWonButton>(btn.raw()) {
         b.set_click_sound(0);
     }
 }

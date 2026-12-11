@@ -58,12 +58,8 @@ pub const EE_UNITS_LF_LIST_TAG_POINT: i32 = 19;
 pub const EE_UNITS_LF_BOX_TOP: i32 = 20;
 /// the point at `d` = tag point `a`'s `mModel->GetTagPoint(its mIndex, c)`
 pub const EE_UNITS_LF_POINT_LOCAL: i32 = 21;
-/// tag point `a`'s `mModel`
-pub const EE_UNITS_LF_POINT_MODEL: i32 = 22;
-/// the 16 floats at `d` = model `a`'s `GetInternalTransform(c).mMatrix`
-pub const EE_UNITS_LF_INTERNAL_TRANSFORM: i32 = 23;
-/// model `a`'s `GetParentModel()`
-pub const EE_UNITS_LF_PARENT: i32 = 24;
+/// (the tests' log of [`LfHost::tag_chain`]: tag point `a` at frame `c`)
+pub const EE_UNITS_LF_TAG_CHAIN: i32 = 23;
 /// `f[0] =` unit `a`'s `mStats->GetScale()`
 pub const EE_UNITS_LF_STATS_SCALE: i32 = 25;
 /// complex unit `a`'s `mIsBuilt`
@@ -106,8 +102,10 @@ pub trait LfHost {
     fn box_top(&mut self, q: LfBoxTopQuery) -> [f32; 3];
     /// tag point's local position at `frame`
     fn point_local(&mut self, point: u64, frame: u32) -> [f32; 3];
-    /// model part's internal transform at `frame`, flattened to 16 floats
-    fn internal_transform(&mut self, link: u64, frame: u32) -> [f32; 16];
+    /// tag point's chain at `frame`: its model's internal transform, then each parent model's up to the root, each
+    /// flattened to 16 floats (`GetInternalTransform` up the `GetParentModel` links: the model's record's, R4.5b
+    /// step 6)
+    fn tag_chain(&mut self, point: u64, frame: u32) -> Vec<[f32; 16]>;
     /// `EEIsTileTopAbove(x, y, height, &wall, bare)` (uu_world.rs, noted): above, the wall found
     fn tile_top_above(&mut self, x: i32, y: i32, height: f32, bare: bool) -> (bool, u64);
     /// `EESimCaptureRecord::Active()`
@@ -187,13 +185,8 @@ fn start_height<H: LfHost + ?Sized>(h: &mut H, unit: u64, bare: bool) -> f32 {
         }
         if point != 0 {
             i.point = h.point_local(point, frame);
-            let mut link = op(h, EE_UNITS_LF_POINT_MODEL, point) as u64;
-            while link != 0 {
-                let step = h.internal_transform(link, frame);
-                chain.push(step);
-                i.chain += 1;
-                link = op(h, EE_UNITS_LF_PARENT, link) as u64;
-            }
+            chain = h.tag_chain(point, frame);
+            i.chain = chain.len() as i32;
         }
     }
     let height = weapon_height(&i, &chain);
@@ -353,7 +346,7 @@ pub(crate) mod game {
         }
         fn find_turret(&mut self, q: LfTurretQuery) -> (i32, u32) {
             let tag = (crate::host::game().ee_units_tag_op)(1, q.list, q.index as usize).0;
-            let (tag_model, _) = (crate::host::game().ee_units_tag_op)(2, tag, 0);
+            let tag_model = (crate::host::game().ee_units_tag_point_model)(tag).map(|(model, _)| model);
             let mut part = 0u32;
             let status = (crate::host::game().ee_preload_find_turret_part)(q.model, tag_model, &mut part);
             (status, part)
@@ -364,15 +357,16 @@ pub(crate) mod game {
             (crate::host::game().ee_units_gemod_box_top)(gm, q.frame)
         }
         fn point_local(&mut self, point: u64, frame: u32) -> [f32; 3] {
-            let (tag_model, tag_index) = (crate::host::game().ee_units_tag_op)(2, point, 0);
-            (crate::host::game().ee_units_gemod_tag_point)(tag_model, [tag_index as u32, frame])
+            let Some((tag_model, tag_index)) = (crate::host::game().ee_units_tag_point_model)(point) else {
+                return [0.0; 3];
+            };
+            (crate::host::game().ee_units_gemod_tag_point)(Some(tag_model), [tag_index, frame])
         }
-        fn internal_transform(&mut self, link: u64, frame: u32) -> [f32; 16] {
-            let m = (crate::host::game().ee_units_gemod_internal_transform)(link, frame);
-            [
-                m[0][0], m[0][1], m[0][2], m[0][3], m[1][0], m[1][1], m[1][2], m[1][3], m[2][0], m[2][1], m[2][2],
-                m[2][3], m[3][0], m[3][1], m[3][2], m[3][3],
-            ]
+        fn tag_chain(&mut self, point: u64, frame: u32) -> Vec<[f32; 16]> {
+            (crate::host::game().ee_units_tag_chain)(point, frame)
+                .into_iter()
+                .map(|m| [m[0], m[1], m[2], m[3]].concat().try_into().expect("16 floats"))
+                .collect()
         }
         fn tile_top_above(&mut self, x: i32, y: i32, height: f32, bare: bool) -> (bool, u64) {
             crate::units::uu_ffi::tile_top_above(x, y, height, bare)

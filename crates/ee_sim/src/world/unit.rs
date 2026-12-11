@@ -34,7 +34,7 @@ pub struct ModelVolumes {
 #[derive(Debug)]
 pub struct UnitPhysicalModel {
     pub location: GeTransformation,
-    pub model: usize,
+    pub model: Option<crate::geom::model_handle::ModelHandle>,
     pub collision_model: CollisionModelId,
     pub scale: f32,
     pub frame: u32,
@@ -54,7 +54,7 @@ impl UnitPhysicalModel {
     pub const fn new() -> Self {
         Self {
             location: GeTransformation::IDENTITY,
-            model: 0,
+            model: None,
             collision_model: CollisionModelId::NULL,
             scale: 1.0,
             frame: 0,
@@ -111,6 +111,9 @@ pub struct Unit {
     pub tile_node: Option<RtsUnitLink>,
     /// `EEUnit` plain and pointer fields.
     pub unit: EeUnitsUnitFields,
+    /// Renderer see-through-obstacles cache (`0x10` moved, `0x20` hidden, bits 0-1 phase); atomic so Pass 0
+    /// opacity queries can update the cache under a shared `&World` read guard without `&mut World`.
+    pub hidden_flags: std::sync::atomic::AtomicU8,
     /// `EEComplexUnit` plain and pointer fields.
     pub complex: EeUnitsComplexUnitFields,
     /// Owned waypoint list for complex units (`None` for simple units or after complex teardown).
@@ -142,6 +145,7 @@ impl Unit {
             rts: EeUnitsRtsUnitFields::default(),
             tile_node: None,
             unit: EeUnitsUnitFields::default(),
+            hidden_flags: std::sync::atomic::AtomicU8::new(0),
             complex,
             waypoints: None,
             physical_model: UnitPhysicalModel::new(),

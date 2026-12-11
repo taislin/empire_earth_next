@@ -22,7 +22,7 @@
 use std::collections::VecDeque;
 use std::ffi::c_void;
 
-use crate::handles::{Handle, HandleTable, Handled, StateCell as RefCell};
+use ee_won_core::handles::{Handle, HandleTable, Handled, StateCell as RefCell};
 
 use crate::guidraw::{self, EeWonDrawOp, EeWonRowPlace, EeWonSegmentPaint, EeWonSelColor, EeWonTextMeasure};
 use crate::guihost::{EeWonGuiCursor as Cursor, EeWonGuiField as F, EeWonGuiHostFn, EeWonGuiOp as Op};
@@ -1473,7 +1473,7 @@ unsafe fn measure_char(ctx: *mut c_void, index: i32) -> i32 {
 
 /// A new Rust TextArea for the C++ `component`, its calls out through `host`.
 pub(crate) fn ee_won_text_new(component: *mut c_void, host: EeWonGuiHostFn) -> Handle<EeWonText> {
-    let made = crate::handles::insert_handle(EeWonText::new(component, host));
+    let made = ee_won_core::handles::insert_handle(EeWonText::new(component, host));
     crate::registry::register(component, crate::registry::EeWonGuiKind::Text, made.raw() as *const c_void);
     made
 }
@@ -1482,7 +1482,7 @@ pub(crate) fn ee_won_text_new(component: *mut c_void, host: EeWonGuiHostFn) -> H
 pub(crate) fn ee_won_text_free(text: Handle<EeWonText>) {
     if !text.is_none() {
         crate::registry::unregister(text.raw() as *const c_void);
-        drop(crate::handles::remove::<EeWonText>(text.raw()));
+        drop(ee_won_core::handles::remove::<EeWonText>(text.raw()));
     }
 }
 

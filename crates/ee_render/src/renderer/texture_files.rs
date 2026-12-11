@@ -184,13 +184,16 @@ pub fn no_alpha(pixel_depth: u32, has_alpha: bool) -> bool {
 /// `GetTexturePackName`'s buffer (`char[1024]`): a pack name is cut to 1,023 bytes.
 const PACK_NAME_CAPACITY: usize = 1024;
 
-/// A texture's files as the renderer decodes them: its cache name, whether the pack's file was found for it, and
-/// each frame's file and load (one for a still texture or a grid of frames).
+/// A texture's files: its cache name, whether the pack's file was found for it, each frame's file and load as GE's
+/// texture held them (the original's name and size: the facts the game reads, `loaded_as`), and each frame's file and
+/// load the renderer decodes (`decode`: the pack's files at the pack's size when the pack had the texture, approved by
+/// the owner 2026-12-10; else the same as `frames`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextureFiles {
     pub name: String,
     pub from_pack: bool,
     pub frames: Vec<(String, TextureLoad)>,
+    pub decode: Vec<(String, TextureLoad)>,
 }
 
 /// `LoadTexture(name, request)`'s choice: the pack's file when the request takes the pack, the pack is on and has
@@ -207,11 +210,37 @@ pub fn texture_files(
         packed.truncate(PACK_NAME_CAPACITY - 1);
         String::from_utf8_lossy(&packed).into_owned()
     });
-    let (from_pack, count) = match packed.and_then(|p| frames_in(&p)) {
-        Some(count) => (true, count),
-        None => (false, frames_in(stem)?),
+    let (packed, count) = match packed.and_then(|p| frames_in(&p).map(|count| (p, count))) {
+        Some((packed, count)) => (Some(packed), count),
+        None => (None, frames_in(stem)?),
     };
-    Some(TextureFiles { name: stem.to_owned(), from_pack, frames: frame_loads(stem, request, pack, from_pack, count) })
+    let from_pack = packed.is_some();
+    let frames = frame_loads(stem, request, pack, from_pack, count);
+    let decode = match packed {
+        Some(packed) => pack_decode_loads(&packed, request, pack, count),
+        None => frames.clone(),
+    };
+    Some(TextureFiles { name: stem.to_owned(), from_pack, frames, decode })
+}
+
+/// A pack file's frames as the renderer decodes them: the pack's files (`<packed>`, `<packed>@k`) with every level
+/// GE's load dropped from the pack file (the caller's and the pack's extra drop) and its MIP chain; later frames
+/// bare, as `frame_loads`.
+pub fn pack_decode_loads(
+    packed: &str,
+    request: &TextureRequest,
+    pack: &TexturePack,
+    frame_count: u32,
+) -> Vec<(String, TextureLoad)> {
+    let (_, drop, mip_maps) = pack.load_plan(request.mip_maps, request.drop_levels, true);
+    let opaque = no_alpha(request.pixel_depth, request.has_alpha);
+    let first = (packed.to_owned(), TextureLoad { drop_levels: drop.max(0) as u32, mip_maps, opaque });
+    if request.frame_format == 0 && frame_count > 1 {
+        let frame = TextureLoad { drop_levels: 0, mip_maps: false, opaque };
+        std::iter::once(first).chain((1..frame_count).map(|i| (format!("{packed}@{i}"), frame))).collect()
+    } else {
+        vec![first]
+    }
 }
 
 /// A loaded texture's frames (`GETexture::Load`, then `SetTexturePackSizes` for a pack file) as the renderer decodes

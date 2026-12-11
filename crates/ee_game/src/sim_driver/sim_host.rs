@@ -12,6 +12,7 @@ use std::ffi::c_void;
 use ee_base::math::types::GeTransformation;
 use ee_sim::unit_ids::{EEUnitCategory, EEUnitTypeID};
 
+use crate::iced_ui::ScreenId;
 use crate::screens::ui_ids::{EELoadGameControl, EESinglePlayerLoadGameControl};
 
 use super::host::*;
@@ -50,7 +51,6 @@ const TRIGGER_EVENT: i64 = 0x3f0; // kControlTriggerButtonUp
 const FORM_LOBBY: u32 = 26;
 const FORM_LOAD: u32 = 13;
 const FORM_LOAD_SCENARIO: u32 = 4;
-const FORM_CAMPAIGN_SELECT: u32 = 33;
 const CAMPAIGN_SCENARIO_LIST: u32 = 2; // the campaign scenario select form's scenario list
 
 fn form_id(form: usize) -> u32 {
@@ -75,6 +75,10 @@ pub fn top_form() -> u32 {
         return 0;
     }
     let _lock = UiLock::hold();
+    // (a model-backed screen on top of all: its form id, as when it was a toolkit form; iced_ui::nav)
+    if let Some(form) = crate::iced_ui::nav_top_form() {
+        return form;
+    }
     let form = gc::server_direct::current_form();
     if form != 0 {
         form_id(form) as u32
@@ -102,6 +106,16 @@ pub fn top_form_class() -> String {
 /// The control's trigger fired: 0, 1 the form is not on top or has no such control, 2 the control has no trigger.
 pub fn click(form: u32, index: u32) -> i32 {
     let _lock = UiLock::hold();
+    // the model-backed lobby's button: released on its model, its event run
+    #[cfg(not(test))]
+    if form == FORM_LOBBY && crate::iced_ui::nav_top_form() == Some(FORM_LOBBY) {
+        crate::screens::lobby_form_ffi::act(index, crate::screens::lobby_model::LobbyAct::Click);
+        return 0;
+    }
+    // a model-backed screen's control: its event, as the form's trigger ran it
+    if let Some(clicked) = crate::iced_ui::nav_click(form, index) {
+        return if clicked { 0 } else { 2 };
+    }
     let top = gc::server_direct::current_form();
     if top == 0 || form_id(top) != form as u32 || index as u32 >= control_count(top) {
         return 1;
@@ -121,9 +135,20 @@ fn combo(form: usize, index: i32) -> usize {
     h(O::ComboOf, control(form, index as u32), &[]) as usize
 }
 
-/// The lobby combo's lines and selection; None when the control is not a combo on the lobby.
+/// The lobby combo's lines and selection; None when the control is not a combo on the lobby. The lobby's form is
+/// model-backed (`screens::lobby_model`): its combos are the model's while its screen tops the screen stack.
 pub fn combo_lines(index: i32) -> Option<(Vec<String>, i32)> {
     let _lock = UiLock::hold();
+    if crate::iced_ui::nav_top_form() == Some(FORM_LOBBY) {
+        let control = u32::try_from(index).ok()?;
+        // (a control the lobby has not filled yet: an empty combo, as the toolkit's was before its first fill)
+        return crate::iced_ui::with_lobby(|m| {
+            let c = m.control(control);
+            let lines = c.lines.iter().map(|l| String::from_utf8_lossy(l).into_owned()).collect();
+            let (ok, selection) = c.current();
+            Some((lines, if ok { selection as i32 } else { -1 }))
+        });
+    }
     let form = gc::server_direct::current_form();
     if form == 0 || form_id(form) != FORM_LOBBY {
         return None;
@@ -139,9 +164,16 @@ pub fn combo_lines(index: i32) -> Option<(Vec<String>, i32)> {
     Some((lines, selection as u32 as i32 as i32))
 }
 
-/// The lobby combo's selection set; false when the lobby went away.
+/// The lobby combo's selection set (`SetCurrentSelection`: its selection event run); false when the lobby went away.
 pub fn combo_select(index: i32, line: u32) -> bool {
     let _lock = UiLock::hold();
+    // the model-backed lobby: the line picked on its model as a person picks it, its event run
+    #[cfg(not(test))]
+    if crate::iced_ui::nav_top_form() == Some(FORM_LOBBY) {
+        let Ok(control) = u32::try_from(index) else { return false };
+        crate::screens::lobby_form_ffi::act(control, crate::screens::lobby_model::LobbyAct::Pick(line));
+        return true;
+    }
     let c = combo(gc::server_direct::current_form(), index);
     if c == 0 {
         return false;
@@ -150,16 +182,15 @@ pub fn combo_select(index: i32, line: u32) -> bool {
     true
 }
 
-/// The load screen's, the play scenario screen's or the campaign scenario select form's file list (0: not on top).
+/// The load screen's or the play scenario screen's file list (0: not on top).
 fn screen_list(which: i32) -> usize {
     let form = gc::server_direct::current_form();
-    let forms = [FORM_LOAD, FORM_LOAD_SCENARIO, FORM_CAMPAIGN_SELECT];
+    let forms = [FORM_LOAD, FORM_LOAD_SCENARIO];
     let controls = [
         EESinglePlayerLoadGameControl::kSPLoadGameFileListBox as u32,
         EELoadGameControl::kLoadGameLoadFileListBox as u32,
-        CAMPAIGN_SCENARIO_LIST,
     ];
-    if form == 0 || !(0..=2).contains(&which) {
+    if form == 0 || !(0..=1).contains(&which) {
         return 0;
     }
     let w = which as usize;
@@ -175,23 +206,31 @@ fn screen_list(which: i32) -> usize {
     }
 }
 
-/// A screen's list's lines and selection (the campaign's list: the selection only when the list gives one; the file
+/// A screen's list's lines and selection (the campaign's list: the selection only when the list has one; the file
 /// lists: as it is written); None when it is not on top.
 pub fn list_lines(which: i32) -> Option<(Vec<String>, u32)> {
     let _lock = UiLock::hold();
+    if which == EE_SIM_DRIVER_LIST_CAMPAIGN {
+        // (the campaign scenario select screen is model-backed: its list is its model's, iced_ui::nav)
+        let (lines, selection) = crate::iced_ui::nav_list(ScreenId::CampaignScenario, CAMPAIGN_SCENARIO_LIST)?;
+        let lines = lines.iter().map(|l| String::from_utf8_lossy(l).into_owned()).collect();
+        return Some((lines, selection.unwrap_or(0xffff_ffff)));
+    }
     let list = screen_list(which);
     if list == 0 {
         return None;
     }
     let mut selection: u32 = 0xffff_ffff;
-    let ok = h(O::ListSelection, list, &[&mut selection as *mut u32 as i64]) == 0;
-    let selection = if which == EE_SIM_DRIVER_LIST_CAMPAIGN && !ok { 0xffff_ffff } else { selection };
+    h(O::ListSelection, list, &[&mut selection as *mut u32 as i64]);
     Some((lines(list), selection))
 }
 
 /// A screen's list's selection changed (as its keys do); false when it is not on top.
 pub fn list_select(which: i32, line: u32) -> bool {
     let _lock = UiLock::hold();
+    if which == EE_SIM_DRIVER_LIST_CAMPAIGN {
+        return crate::iced_ui::nav_list_select(ScreenId::CampaignScenario, CAMPAIGN_SCENARIO_LIST, line);
+    }
     let list = screen_list(which);
     if list == 0 {
         return false;
@@ -203,6 +242,9 @@ pub fn list_select(which: i32, line: u32) -> bool {
 /// The control of the form on top whose trigger is the screen event `code` (-1: none, or another form).
 pub fn control_with_event(form: u32, code: u32) -> i32 {
     let _lock = UiLock::hold();
+    if crate::iced_ui::nav_top_form() == Some(form) {
+        return crate::iced_ui::nav_event_control(form, code).map_or(-1, |control| control as i32);
+    }
     let top = gc::server_direct::current_form();
     if top == 0 || form_id(top) != form as u32 {
         return -1;
@@ -426,34 +468,31 @@ pub fn rules_problems() -> Vec<String> {
     ee_data::rules::override_problems().iter().map(|p| String::from_utf8_lossy(p).into_owned()).collect()
 }
 
-/// The world's map and read-write lock (`gWorld.mMap`, `gWorld.mLock`; 0 and null before the world is made, and in a
-/// unit test).
-pub fn world_map_and_lock() -> (usize, *const ee_base::ts::EeTsLock) {
+/// The world's map and lock-ready flag (`gWorld.mMap`, [`crate::sim_world::is_lock_ready`]; `0` and `false` before the
+/// world is made, and in a unit test).
+pub fn world_map_and_lock() -> (usize, bool) {
     #[cfg(not(test))]
     {
         use crate::rts::world::WorldCpp;
         let world = crate::gamecpp::global_objects::gWorld.as_mut_ptr() as usize;
         let r: &ee_sim::records::EeRtsWorldFields =
             crate::gamecpp::records::at_head_mut(ee_base::shim::ShimFfi.fields(world) as usize, 0);
-        (r.mMap as usize, r.mLock as *const ee_base::ts::EeTsLock)
+        (r.mMap as usize, crate::sim_world::is_lock_ready())
     }
     #[cfg(test)]
-    (0, core::ptr::null())
+    (0, false)
 }
 
-/// `gWorld.mLock`'s `EE_SIM_DRIVER_*_LOCK` (was EESim.cpp's HostLock): the world's read-write lock, which the world's
-/// constructor made.
+/// [`crate::sim_world::WorldCell`]'s `EE_SIM_DRIVER_*_LOCK` (was EESim.cpp's HostLock).
 pub fn world_lock(op: i32) {
-    let lock = world_map_and_lock().1;
-    if lock.is_null() {
+    if !crate::sim_world::is_lock_ready() {
         return;
     }
-    let lock = crate::gamecpp::ts_lock(lock as usize);
     match op {
-        EE_SIM_DRIVER_WRITE_LOCK => lock.write_lock(&ee_base::ts::PlatHost),
-        EE_SIM_DRIVER_WRITE_UNLOCK => lock.write_unlock(&ee_base::ts::PlatHost),
-        EE_SIM_DRIVER_READ_LOCK => lock.read_lock(&ee_base::ts::PlatHost),
-        _ => lock.read_unlock(&ee_base::ts::PlatHost),
+        EE_SIM_DRIVER_WRITE_LOCK => crate::sim_world::write_lock(),
+        EE_SIM_DRIVER_WRITE_UNLOCK => crate::sim_world::write_unlock(),
+        EE_SIM_DRIVER_READ_LOCK => crate::sim_world::read_lock(),
+        _ => crate::sim_world::read_unlock(),
     }
 }
 

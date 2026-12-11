@@ -3,7 +3,7 @@
 //! memory footprint, with every method of GETextureManager.cpp and its file helpers (the cache name's stem, the
 //! texture pack's file first, the surface description a texture description asks for).
 //!
-//! As `manobj.rs`'s model manager: the C++ `GETextureManager` stays the type the game, `GEScreen` and `GETexture` use;
+//! The C++ `GETextureManager` stays the type the game, `GEScreen` and `GETexture` use;
 //! its methods are one-line forwarders and its only member is this object; every call the original made on another
 //! object goes through the C++ host (`GETextureManagerHost`), in its order. A texture's fields the original read or
 //! wrote directly (`mIsFromTexturePack`, `mTexturePackMipLevels`, `mNumMipLevelsToDrop`, `mIsManaged`, its stage) are
@@ -26,9 +26,129 @@ use std::ffi::{c_char, c_void};
 
 use crate::ge::cppobj;
 use crate::ge::managers::{self, NOT_FOUND, OK};
-use crate::ge::manobj::{c_bytes, c_string, dump_line, next_after, EeGeManHostFn, EeGeManOp};
+use crate::ge::managers::{c_bytes, c_string, dump_line, next_after};
 use crate::ge::texobj_tex::{self as tex, EeGeTexStageField, EeGeTexVal, EeGeTexture};
 use crate::renderer::texture_files::{texture_stem, with_pack};
+
+/// A call the texture manager makes on another object (the C++ host `GETextureManagerHost`).
+/// `obj`, `a`, `b` and `c` are the operation's arguments as each describes; the result is the call's.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EeGeManOp {
+    /// `TSScheduler::CreateCriticalSection(*(TSCriticalSection**)a)`: the lock into `a`; the result (`LockVerify`'s).
+    LockCreate = 1,
+    /// `TSScheduler::DestroyCriticalSection(obj)`.
+    LockDestroy,
+    /// `obj->Enter()`.
+    LockEnter,
+    /// `obj->Leave()`.
+    LockLeave,
+    /// `ESVERIFY_AT(a == keseOK, ...)`: the check of `LockCreate`'s result (each manager's own line).
+    LockVerify,
+    /// `obj->Reference()` (an `FSPath`).
+    PathReference,
+    /// `obj->Dereference()` (an `FSPath`).
+    PathDereference,
+    /// `obj->mReferenceCount` (a texture).
+    RefCount,
+    /// `obj->UReferenceCounter::Dereference()` (a texture).
+    BaseDereference,
+    /// `fprintf(*(FSFileSpec*)obj, "%s", a)`: the dump's heading or one of its lines (`a` a `const char*`).
+    DumpText,
+    /// `GEFindTextureFile(obj, UString(a), *c)`: `obj` the path, `a` the name (`const char*`), `c` the file's out
+    /// pointer (`EeOfTexture**`); the result.
+    TexFindFile = 40,
+    /// `ee_of_texture_free(obj)`.
+    TexFreeFile,
+    /// `new GETexture(this)`.
+    TexNew,
+    /// `new GETexture(obj, this)` (`obj` a `GESurface*`).
+    TexNewFromSurface,
+    /// `obj->Load(a's file, *a's description, b, a's MIP maps, drop and frame format)`: `a` an `EeGeTexLoad*`, `b`
+    /// the screen; the result.
+    TexLoad,
+    /// A field of the texture `obj` (`a` an `EeGeTexField`).
+    TexGet,
+    /// The field `a` (`EeGeTexField`) of the texture `obj` = `b`.
+    TexSet,
+    /// `obj->SetLogicalShift(a)`.
+    TexSetLogicalShift,
+    /// `obj->GetStage()`'s setting `a` (`EeGeTexStage`; the bias as its bits).
+    TexStage,
+    /// `obj->SetStage...(b, -1)` for the setting `a` (`EeGeTexStage`; the bias as its bits).
+    TexSetStage,
+    /// `obj->GetFrameTexture(a)`.
+    TexFrame,
+    /// `obj->Reference()`.
+    TexReference,
+    /// `obj->Dereference()` (`GETexture`'s: it may remove the texture from its manager).
+    TexDereference,
+    /// The description `a` (`GESurfaceDescription*`) given `obj->GetSurface()`'s pixel format, depth, volatility and
+    /// 3D and transparency flags.
+    TexSurfaceDescription,
+    /// `obj->Recreate(a)` (`a` the screen); the result.
+    TexRecreate,
+    /// `obj->GetAllocatedSize()`.
+    TexAllocatedSize,
+    /// The texture pack's log line of `obj` named `a` with `b` MIP levels dropped (when `EE_TEXTURE_PACK_LOG` is set).
+    TexPackLog,
+}
+
+/// The texture manager's calls that end in Rust, made here rather than through the C++ host (a test's fake host
+/// answers them instead): the lock's (`TSScheduler::CreateCriticalSection`, `DestroyCriticalSection`, `Enter`,
+/// `Leave`: one call each of ee_base's thread system; `LockVerify` checks a creation's result, always kErrorOK), a
+/// path's `Reference()`, a texture's `mReferenceCount` (read in place: `cppobj.rs`) and the decoded files' frees.
+///
+/// # Safety
+/// The operation's arguments are as `EeGeManOp` describes.
+pub(crate) unsafe fn direct_op(owner: *mut c_void, op: EeGeManOp, obj: usize, a: isize, c: isize) -> Option<isize> {
+    if cfg!(test) {
+        return None;
+    }
+    use crate::ge::cppobj;
+    use ee_base::ts::{ee_ts_section_enter, ee_ts_section_free, ee_ts_section_leave, ee_ts_section_new, EeTsSection};
+    match op {
+        EeGeManOp::LockCreate => *(a as *mut usize) = ee_ts_section_new() as usize,
+        EeGeManOp::LockVerify => {}
+        EeGeManOp::LockDestroy => ee_ts_section_free(obj as *mut EeTsSection),
+        EeGeManOp::LockEnter => ee_ts_section_enter(obj as *const EeTsSection),
+        EeGeManOp::LockLeave => ee_ts_section_leave(obj as *const EeTsSection),
+        EeGeManOp::PathReference => cppobj::reference(obj),
+        EeGeManOp::PathDereference | EeGeManOp::BaseDereference => cppobj::release(obj),
+        EeGeManOp::DumpText => {
+            crate::ge::managers::write_dump(obj, std::ffi::CStr::from_ptr(a as *const c_char).to_bytes())
+        }
+        EeGeManOp::TexFindFile => {
+            let name = std::ffi::CStr::from_ptr(a as *const std::ffi::c_char).to_bytes();
+            let (r, tex, payload) = crate::openformats::find::find_texture_in_path(obj, name);
+            let raw = match tex {
+                Some(texture) => {
+                    let raw = Box::into_raw(Box::new(texture));
+                    // a .dds colour or a material map travels with the texture for GX's first upload
+                    if let Some(payload) = payload {
+                        crate::gx::compressed::register(raw as usize, payload);
+                    }
+                    raw
+                }
+                None => std::ptr::null_mut(),
+            };
+            *(c as *mut *mut ee_base::png::PngTexture) = raw;
+            return Some(r as isize);
+        }
+        EeGeManOp::TexNew => return Some(cppobj::made::texture_make(owner) as isize),
+        EeGeManOp::TexNewFromSurface => {
+            return Some(cppobj::made::texture_make_on_surface(obj as *mut c_void, owner) as isize);
+        }
+        EeGeManOp::RefCount => return Some(cppobj::reference_count(obj) as isize),
+        EeGeManOp::TexFreeFile => crate::openformats::ffi::ee_of_texture_free(obj as *mut ee_base::png::PngTexture),
+        _ => return None,
+    }
+    Some(0)
+}
+
+/// The C++ host: `owner` is the C++ texture manager the object belongs to.
+pub type EeGeManHostFn =
+    unsafe fn(owner: *mut c_void, op: EeGeManOp, obj: *mut c_void, a: isize, b: isize, c: isize) -> isize;
 
 /// The original's buffer for a made texture's name (`char theName[64]`).
 const MADE_NAME_CAPACITY: usize = 64;
@@ -153,15 +273,9 @@ pub struct EeGeTextureManager {
 }
 
 impl EeGeTextureManager {
-    /// The name a cached texture was loaded by (its stem, as `LoadTexture` keyed it); None for a texture it does not
-    /// hold.
-    pub fn name_of(&self, texture: usize) -> Option<&[u8]> {
-        (texture != 0).then(|| self.textures.iter().find(|(_, &t)| t == texture).map(|(n, _)| n.as_slice())).flatten()
-    }
-
-    /// The cached textures: each name and texture.
-    pub fn entries(&self) -> impl Iterator<Item = (&[u8], usize)> {
-        self.textures.iter().map(|(n, &t)| (n.as_slice(), t))
+    /// Whether the cache holds a texture loaded as `name` (`LoadTexture` would return it, not load it).
+    pub fn holds(&self, name: &[u8]) -> bool {
+        self.textures.contains_key(&name[..texture_stem(name)])
     }
 }
 
@@ -328,7 +442,7 @@ impl EeGeTextureManager {
     /// # Safety
     /// The operation's arguments are as `EeGeManOp` describes.
     unsafe fn op(&self, op: EeGeManOp, obj: usize, a: isize, b: isize, c: isize) -> isize {
-        if let Some(r) = crate::ge::manobj::direct_op(self.owner, op, obj, a, b, c) {
+        if let Some(r) = direct_op(self.owner, op, obj, a, c) {
             return r;
         }
         if self.direct {

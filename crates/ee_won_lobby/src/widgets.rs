@@ -329,12 +329,12 @@ pub(crate) fn dlg_op(dialog: isize, op: DOp, a: isize, b: isize, c: isize) -> Op
         // `aGame->SetName(((InputBox*)b)->GetText())`, `SetPassword(..)`: the box's real text set on the game
         DOp::GameSetName | DOp::GameSetPassword => {
             let field = if op == DOp::GameSetName {
-                crate::modelobj::EeWonModelField::GameName
+                crate::modelobj::ModelText::GameName
             } else {
-                crate::modelobj::EeWonModelField::GamePassword
+                crate::modelobj::ModelText::GamePassword
             };
-            let text = crate::lobbytext::of(input(b)?.real_text_ptr() as isize);
-            crate::modelobj::set(a, field, text);
+            let text = crate::lobbytext::won_text(crate::lobbytext::of(input(b)?.real_text_ptr() as isize));
+            crate::modelobj::set_text(a, field, text);
             Some(0)
         }
         // the labels' and buttons' texts: a number, a resource string, a text (NULL: the empty one); the label's
@@ -376,7 +376,7 @@ pub(crate) fn dlg_op(dialog: isize, op: DOp, a: isize, b: isize, c: isize) -> Op
         DOp::InputTextLength => Some(input(a)?.real_text().len() as isize),
         DOp::InputShownLength => Some(input(a)?.shown_len() as isize),
         DOp::InputToInt => {
-            Some(ee_won_gui::guistring::to_int(&input(a)?.real_text(), 0, &ee_won_net::chat::CrtChat) as isize)
+            Some(ee_won_core::guistring::to_int(&input(a)?.real_text(), 0, &ee_won_net::chat::CrtChat) as isize)
         }
         DOp::InputSetNumber => {
             input(a)?.set_text(&number_units(b as i32), c != 0);
@@ -630,7 +630,7 @@ pub(crate) fn ctl_op(ctl: isize, op: COp, a: isize, b: isize, c: isize) -> Optio
 /// cases): the members, the container's children, the root window. `None`: not one, or not the game.
 pub(crate) fn dlglogic_op(op: crate::dlglogic::EeWonDlgLogicOp, a: isize, b: isize) -> Option<isize> {
     use crate::dlglogic::EeWonDlgLogicOp as O;
-    if !ee_won_gui::compobj::is_game() {
+    if !ee_won_core::game::is_game() {
         return None;
     }
     Some(match op {

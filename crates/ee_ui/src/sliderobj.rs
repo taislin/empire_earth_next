@@ -71,6 +71,10 @@ pub enum EeUiSliderCall {
     SetIsDragging = 24,
     /// `GetCurrentPoint(f[0], f[1])`.
     CurrentPoint = 25,
+    /// The thumb dragged to `(f[0], f[1])` (`slider::drag_to`: a press on the thumb and a move there).
+    DragTo = 26,
+    /// `ButtonUp()` with the mouse at `(f[0], f[1])`: a release on the track outside the thumb pages toward it.
+    ButtonUpAt = 27,
 }
 
 /// The Rust UISlider.
@@ -238,6 +242,8 @@ impl EeUiSlider {
             C::MouseMove => slider::mouse_move(&mut H(self), at),
             C::SetIsDragging => self.with_fields(|f| f.is_dragging = a != 0),
             C::CurrentPoint => return self.fields().current_point(at) as isize,
+            C::DragTo => slider::drag_to(&mut H(self), at),
+            C::ButtonUpAt => slider::button_up(&mut H(self), at),
         }
         0
     }

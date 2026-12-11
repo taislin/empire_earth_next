@@ -415,7 +415,16 @@ impl<'t> UnitView<'t> {
         self.unit_fields().mResourceType as u64
     }
     pub fn hidden_flags(&self) -> u8 {
-        self.unit_fields().mHiddenFlags
+        self.need_unit();
+        self.unit_ref().hidden_flags.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    pub fn set_hidden_flags(&self, flags: u8) {
+        self.need_unit();
+        self.unit_ref().hidden_flags.store(flags, std::sync::atomic::Ordering::Relaxed);
+    }
+    pub fn or_hidden_flags(&self, bits: u8) {
+        self.need_unit();
+        self.unit_ref().hidden_flags.fetch_or(bits, std::sync::atomic::Ordering::Relaxed);
     }
     /// `mUnitClass`'s [`crate::ids::ClassId`]
     pub fn class_id(&self) -> Option<crate::ids::ClassId> {

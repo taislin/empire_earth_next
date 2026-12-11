@@ -69,8 +69,6 @@ pub struct EeUnitsUnitFields {
     pub mHitPoints: i32,
     /// what a resource has left (saved)
     pub mResourceAmount: i32,
-    /// 0x10: `MoveTo` moved it; 0x20 and the low 2 bits: `UpdateHidden`
-    pub mHiddenFlags: u8,
     /// +0x2c (the unit store reads it: EEUnitStore.h)
     pub mUnitClass: Option<ClassId>,
     /// +0x30: the complex unit this unit belongs to (`Some(self_id)` for a complex unit, `None` for a plain `EEUnit`)
@@ -291,7 +289,7 @@ pub struct EeUnitsComplexUnitFields {
 /// An owned copy of a model's orbital (`EEOrbital`: model handle, speed, angle).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsOrbital {
-    pub model: usize,
+    pub model: Option<crate::geom::model_handle::ModelHandle>,
     pub speed: f32,
     pub angle: f32,
 }
@@ -299,7 +297,7 @@ pub struct EeUnitsOrbital {
 /// An owned copy of a model's wheel (`EEWheel`: model handle, radius, angle).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EeUnitsWheel {
-    pub model: usize,
+    pub model: Option<crate::geom::model_handle::ModelHandle>,
     pub radius: f32,
     pub angle: f32,
 }

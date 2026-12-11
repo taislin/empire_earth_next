@@ -238,7 +238,6 @@ unsafe fn draw<R: Raster>(r: *mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, x: &
             t.set_orientation(RotationOrder::Ypr, yaw, 0.0, 0.0);
         }
         x.model_transform(model, &t);
-        x.model_prepare(model);
         res = x.model_draw(model, 1.0);
     }
     res

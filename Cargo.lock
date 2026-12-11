@@ -761,10 +761,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ee_won_core"
+version = "0.1.0"
+dependencies = [
+ "ee_won_net",
+]
+
+[[package]]
 name = "ee_won_gui"
 version = "0.1.0"
 dependencies = [
  "ee_base",
+ "ee_won_core",
  "ee_won_net",
 ]
 
@@ -773,6 +781,7 @@ name = "ee_won_lobby"
 version = "0.1.0"
 dependencies = [
  "ee_base",
+ "ee_won_core",
  "ee_won_gui",
  "ee_won_net",
 ]

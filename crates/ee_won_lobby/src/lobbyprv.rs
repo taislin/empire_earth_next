@@ -376,6 +376,62 @@ pub(crate) fn dlg_call(call: crate::dlglogic::EeWonDlgLogicCall, a: isize, b: is
     Some(crate::dlglogic::ee_won_dlglogic_call(p.cast(), call, a, b, c, 0, 0))
 }
 
+/// `LobbyDoDialog(dialog)` driven from the game's pump (the lobby driver): inside the lobby's driven loop the
+/// dialog is begun ([`dlg_begin`]); outside one (the launch's connect dialog, after the lobby's loop) a loop is begun
+/// for it, the dialog's end exits it, and `on_end` runs with the dialog's result at the loop's end, once the window
+/// manager is no longer driven for it.
+pub(crate) fn dlg_begin_driven(dialog: isize, on_end: ee_won_gui::wmobj::DialogEnd) {
+    use ee_won_gui::gamewin;
+    if gamewin::driving() {
+        return dlg_begin(dialog, on_end);
+    }
+    let result = std::sync::Arc::new(std::sync::Mutex::new(0));
+    let read = std::sync::Arc::clone(&result);
+    let loop_end: ee_won_gui::wmobj::DialogEnd =
+        Box::new(move |_| on_end(*read.lock().unwrap_or_else(|e| e.into_inner())));
+    if let Err(loop_end) = gamewin::begin_loop(loop_end) {
+        // no manager (or no window): no dialog, as `LobbyDoDialog` without a lobby
+        return loop_end(-1);
+    }
+    dlg_begin(
+        dialog,
+        Box::new(move |r| {
+            *result.lock().unwrap_or_else(|e| e.into_inner()) = r;
+            gamewin::exit_loop();
+        }),
+    );
+}
+
+/// The lobby's DialogLogic (None without a lobby).
+pub(crate) fn dialog_logic() -> Option<std::sync::Arc<crate::dlglogic::EeWonDlgLogic>> {
+    logic(Logic::Dialog).and_then(|p| crate::dlglogic::dlg_logic(p.addr()))
+}
+
+/// `LobbyDoDialog(dialog)` without its nested loop (`EeWonDlgLogic::begin_dialog`): `on_end` runs with the result
+/// once the dialog has ended; without a lobby at once with -1 (`LobbyDoDialog`'s).
+pub(crate) fn dlg_begin(dialog: isize, on_end: ee_won_gui::wmobj::DialogEnd) {
+    match dialog_logic() {
+        Some(d) => d.begin_dialog(dialog, on_end),
+        None => on_end(-1),
+    }
+}
+
+/// `ShowError` of the resource rows' strings without its nested loop (`EeWonDlgLogic::begin_error`): `then` runs
+/// once the box has ended; without a lobby at once.
+pub(crate) fn begin_error(title: isize, details: isize, then: Box<dyn FnOnce() + Send>) {
+    let Some(d) = dialog_logic() else { return then() };
+    let (t, s) = (crate::resource::string_slot(title as usize), crate::resource::string_slot(details as usize));
+    d.begin_error(t, s, then);
+}
+
+/// `ShowOkCancel` of the resource rows' strings (with the error sound; `yes_no`: as ShowYesNo) without its nested
+/// loop (`EeWonDlgLogic::begin_ok_cancel`): `then` gets the result once it has ended; without a lobby at once -1.
+pub(crate) fn begin_ok_cancel(title: isize, details: isize, yes_no: bool, then: ee_won_gui::wmobj::DialogEnd) {
+    let Some(d) = dialog_logic() else { return then(-1) };
+    let (t, s) = (crate::resource::string_slot(title as usize), crate::resource::string_slot(details as usize));
+    d.begin_ok_cancel(t, s, true, yes_no, then);
+}
+
 /// `gLobbyData->mDialogLogic->Call(RunOpWithStatus, op, &title, &details, mode, timeout)` with the resource rows'
 /// strings (None: the host's).
 pub(crate) fn run_with_status(op: isize, title: isize, details: isize, mode: isize, timeout: isize) -> Option<isize> {

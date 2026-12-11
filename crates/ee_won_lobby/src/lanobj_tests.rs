@@ -357,3 +357,45 @@ fn team_chat_crosses_the_wire_from_the_sender_to_its_teammates_only() {
         "every player shows it, none as a team line"
     );
 }
+
+/// The answers to the LAN name and port dialogs (P3-6 step 2: the dialogs are asked; what the original did after
+/// its run is the answer's continuation): `ops` the scripted host's lines (as the golden's), the answer applied.
+fn answered(ops: &[&str], apply: impl FnOnce(&EeWonLan)) {
+    let lan = EeWonLan::new(0x52 as *mut c_void, Some(replay));
+    EXPECT.with(|e| *e.borrow_mut() = ops.iter().map(|s| s.to_string()).collect());
+    apply(&lan);
+    let left = EXPECT.with(|e| e.borrow().len());
+    let mismatch = MISMATCH.with(|m| m.borrow_mut().take());
+    assert_eq!((mismatch, left), (None, 0));
+}
+
+#[test]
+fn the_lan_name_answer_saves_a_confirmed_name() {
+    use crate::lanview::DialogAnswer;
+    // OK with a name: saved (the lobby's object; none in a driver's world) and the lobby event 0x186d2
+    answered(&["140 0 0 100050 0 -> 0"], |l| l.lan_name_answered(&DialogAnswer::ok(vec!["Bo".into()])));
+    // OK with no name, or a cancel: nothing
+    answered(&[], |l| l.lan_name_answered(&DialogAnswer::ok(vec![String::new()])));
+    answered(&[], |l| l.lan_name_answered(&DialogAnswer::cancel()));
+}
+
+#[test]
+fn the_lan_port_answer_restarts_discovery_on_a_change() {
+    use crate::lanview::DialogAnswer;
+    // the golden's change from 2301 to 2302: the port saved, discovery restarted (the golden's ops after the run)
+    answered(
+        &[
+            "254 0 0 2302 0 -> 0",
+            "296 0 0 0 0 -> 0",
+            "294 0 0 0 0 -> 0",
+            "295 0 0 0 0 -> 0",
+            "287 0 0 0 0 -> 0",
+            "207 0 0 0 0 -> 32769",
+            "285 0 8001 m:04 -> 0",
+        ],
+        |l| l.lan_port_answered(2301, &DialogAnswer::ok(vec!["2302".into()])),
+    );
+    // the same port, or a cancel: nothing
+    answered(&[], |l| l.lan_port_answered(2301, &DialogAnswer::ok(vec!["2301".into()])));
+    answered(&[], |l| l.lan_port_answered(2301, &DialogAnswer::cancel()));
+}

@@ -375,14 +375,14 @@ fn mb_name(b: usize) -> Vec<u8> {
 }
 /// `EEOpenSaveGameFile(GetTextureFileName(), "", EEScratch<FSFileSpec*>(kScratchMBFile))`.
 pub(crate) fn mb_open_save_game_file(b: usize) -> i64 {
+    open_save_game_file(&mb_name(b))
+}
+/// `EEOpenSaveGameFile(name, "", EEScratch<FSFileSpec*>(kScratchMBFile))`.
+fn open_save_game_file(name: &[u8]) -> i64 {
     use crate::screens::ui15a_direct::ee_screenscpp_open_save_game_file;
-    extern "C" {
-        // UI Events/EEScreens.cpp's
-    }
-    let name = mb_name(b);
     let t = |t: &[u8]| EeScreensShimText { ptr: t.as_ptr(), len: t.len() };
     // SAFETY: the texts for the call; the slot holds the found spec
-    unsafe { ee_screenscpp_open_save_game_file(t(&name), t(b""), scratch::<usize>(S::kScratchMBFile)) as i64 }
+    unsafe { ee_screenscpp_open_save_game_file(t(name), t(b""), scratch::<usize>(S::kScratchMBFile)) as i64 }
 }
 /// The directory spec reset to `FSFileSpec()`, its volume and directory the startup path's.
 pub(crate) fn mb_directory_reset() {
@@ -400,8 +400,12 @@ pub(crate) fn mb_path_add(path: usize) {
 }
 /// `path->FindFile(GetTextureFileName(), EEScratch<FSFileSpec*>(kScratchMBFile))`.
 pub(crate) fn mb_path_find(path: usize, b: usize) -> i64 {
+    path_find(path, &mb_name(b))
+}
+/// `path->FindFile(name, EEScratch<FSFileSpec*>(kScratchMBFile))`.
+fn path_find(path: usize, name: &[u8]) -> i64 {
     use ee_base::fs::spec::EeFsString;
-    let name = direct::c_text(&mb_name(b));
+    let name = direct::c_text(name);
     let mut n = EeFsString::blank();
     // SAFETY: a live FSPath (the counted head, then its Rust path); a record to initialise, a C string; the slot
     unsafe {
@@ -432,6 +436,34 @@ pub(crate) fn mb_keep_picture(b: usize) {
     direct::with_background_mut(bg(b).cast(), |r| {
         r.mPicture = picture.map(|h| Box::new(h) as Box<dyn core::any::Any + Send + Sync>);
     });
+}
+/// The map picture `name` (a model-backed screen's backdrop: it has no background object), found as
+/// `EEUIBMapBackground::LoadBackground` finds its file (the saved game's resources, else the startup path) and decoded
+/// once, as [`mb_keep_picture`] decodes it; None when it is not found or does not decode.
+pub(crate) fn map_picture(name: &[u8]) -> Option<crate::iced_ui::theme::MapBackdrop> {
+    use crate::screens::obj_direct;
+    obj_direct::mb_file_clear();
+    mb_directory_reset();
+    let mut found = open_save_game_file(name) == 0;
+    if !found {
+        mb_directory_volume();
+        mb_directory_directory();
+        let path = crate::screens::fs_direct::path_new();
+        mb_path_add(path);
+        found = path_find(path, name) == 0;
+        obj_direct::ref_release(path);
+    }
+    let file = *scratch::<*mut ee_base::fs::spec::EeFsSpec>(S::kScratchMBFile) as usize;
+    let picture = if found {
+        ee_base::fs::spec::read_spec_bytes(file)
+            .and_then(|(_, bytes)| crate::iced_ui::scenario_intro::decode_backdrop_bytes(&bytes))
+    } else {
+        None
+    };
+    if obj_direct::mb_file() {
+        mb_file_delete();
+    }
+    picture
 }
 /// Drops the background's kept picture (a load starting again).
 pub(crate) fn mb_forget_picture(b: usize) {

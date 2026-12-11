@@ -257,7 +257,7 @@ fn screen() -> i64 {
 /// The rasterizer's render states (EEInitializeGraphics, EEChangeGameScreen): fog off and black, white ambient
 /// light at 0, colour keying, clockwise culling, lighting, (the start-up only: the projection mode), shading, no
 /// specular, no z-buffer, less-equal z, dithering, the anti-aliasing and the vsync of the preferences, alpha testing
-/// above 0, the water ripple.
+/// above 0, the water ripple: on the rasterizer (the old UI's 2D) and in the 3D scene's draw state.
 fn render_states(screen: i64, projection: bool) {
     use ee_render::gestate::{GECompareFunction, GECullMode, GEZBufferMode};
     let r = super::rast::rast_on(screen as u32);
@@ -283,7 +283,25 @@ fn render_states(screen: i64, projection: bool) {
     r.set_alpha_compare(GECompareFunction::kCompareGreater as u32);
     r.set_alpha_ref(0.0);
     r.set_wait_for_vsync(settings.mWaitForVSync);
-    r.set_water_ripple(&START_WATER_RIPPLE);
+    // the 3D scene's draw state likewise (the renderer's: the 3D draws' setters and recorders)
+    super::rast::scene(|s| {
+        s.fog_state = 0;
+        s.set_fog_color([0.0; 3]);
+        s.fog.kind = 0;
+        s.set_ambient_color([1.0; 3]);
+        s.set_ambient_intensity(0.0);
+        s.color_keying = 1;
+        s.culling = GECullMode::kCullCW as u32;
+        s.lighting = 1;
+        s.specular = 0;
+        s.z_buffer = GEZBufferMode::kZBufferDisabled as u32;
+        s.z_compare = GECompareFunction::kCompareLessEqual as u32;
+        s.alpha_testing = 1;
+        s.alpha_compare = GECompareFunction::kCompareGreater as u32;
+        s.alpha_ref = 0.0;
+        let [time_rate, water_height, terrain_height] = START_WATER_RIPPLE;
+        s.ripple = ee_render::renderer::terrain::Ripple { time_rate, water_height, terrain_height };
+    });
 }
 
 /// Waits for the graphics thread to pause after asking it to.
@@ -429,8 +447,6 @@ pub fn ee_gamecpp_startup_graphics() {
     let font_name = super::OwnedPtr::new(super::ustr_new(), super::ustr_free);
     super::app_direct_ops::new_texture_manager();
     verify(crate::gamecpp::globals::have!(gTextureManager), 1332);
-    super::app_direct_ops::new_model_manager();
-    verify(crate::gamecpp::globals::have!(gModelManager), 1336);
     ee_gamecpp_startup_video_mode(640, 480, (crate::gamecpp::records::settings().mGameBitDepth as i64) as u32, true);
     super::app_direct_ops::window_resize(640, 480);
     // kPixelFormatZPrefer16
@@ -627,6 +643,7 @@ pub fn ee_gamecpp_startup_threads() {
     verify(crate::gamecpp::globals::have!(gPhysics), 2026);
     let r = register_shutdown(shutdown_threads);
     verify(r == KESE_OK, 2030);
+    crate::sim_world::set_enforce_guard(true);
 }
 
 /// EESetVideoMode: the screen switched to the mode of that size and depth (optionally the lowest refresh above
@@ -764,8 +781,7 @@ fn exec_startup(cmd: StartupCmd) -> i64 {
                 i64::from(ee_base::input::system::initialize_globals(window as *mut c_void, has_resource, 100, 250))
             }
             StartupCmd::GraphicsShutdown => {
-                let mm = *(super::globals::get!(gModelManager) as *const *mut ee_render::ge::manobj::EeGeModelManager);
-                ee_render::ge::manobj::ee_ge_modman_remove_all(mm);
+                ee_render::model_cache::cache().remove_all();
                 let tm =
                     *(super::globals::get!(gTextureManager) as *const *mut ee_render::ge::texobj::EeGeTextureManager);
                 ee_render::ge::texobj::ee_ge_texman_remove_all(tm);
@@ -798,7 +814,8 @@ pub fn ee_gamecpp_startup_graphics_shutdown() {
     super::rast::rast().deactivate();
     crate::rts::render_objects::new_user_interface(core::ptr::null_mut());
     super::app_direct_ops::delete_texture_manager();
-    super::app_direct_ops::delete_model_manager();
+    // (was `delete gModelManager`: its destructor's `RemoveAllModels`; the model cache is the renderer's)
+    ee_render::model_cache::cache().remove_all();
 }
 
 /// `kThreadMessageQuit`: every thread's message loop stops on it.
@@ -861,6 +878,7 @@ pub fn ee_gamecpp_startup_shutdown_threads() {
     super::app_direct_ops::music_manager_delete();
     super::app_direct_ops::user_interface_delete();
     crate::gamecpp::sim_calls::picker_reset();
+    crate::sim_world::set_enforce_guard(false);
 }
 
 /// EEChangeGameScreen: the display made again at the new size (full screen or not): the rasterizer reactivated,

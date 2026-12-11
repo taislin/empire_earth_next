@@ -25,7 +25,9 @@ fn starting_epoch_text(o: &lanview::GameOptions) -> String {
 /// type's name).
 fn map_type_text(o: &lanview::GameOptions) -> String {
     if o.get(GameOption::GameType) == 0 {
-        ee_sim::rmap::object::generator_display_name(o.get(GameOption::MapType)).unwrap_or_default()
+        crate::gamecpp::with_world_read_lock(|| {
+            ee_sim::rmap::object::generator_display_name(o.get(GameOption::MapType)).unwrap_or_default()
+        })
     } else {
         options_string("GameType2")
     }

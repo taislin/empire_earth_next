@@ -19,7 +19,7 @@ use std::ffi::c_void;
 use std::ops::Deref;
 use std::sync::Arc;
 
-use ee_won_gui::handles::SyncCell;
+use ee_won_core::handles::SyncCell;
 
 use crate::resource::EeWonLobbyRes as Res;
 use crate::routing;

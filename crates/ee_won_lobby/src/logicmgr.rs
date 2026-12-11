@@ -85,7 +85,7 @@ pub struct EeWonLogicMgr {
 impl EeWonLogicMgr {
     fn op(&self, op: EeWonLogicMgrOp, a: isize, b: isize) -> isize {
         // the logics' references in the game (ee_won_net rc.rs, R6 WON lobby and network round 44)
-        if ee_won_gui::compobj::is_game() {
+        if ee_won_core::game::is_game() {
             if let Some(r) = crate::hostops::logicmgr_ref(op, a) {
                 return r;
             }
@@ -106,8 +106,7 @@ impl EeWonLogicMgr {
                         return crate::logicshell::made_virtual(l, V::HandleControlEvent, b, 0, 0, 0);
                     }
                     O::HandleComponentEvent => {
-                        // SAFETY: `r` is a live `EeWonCompEventRec`
-                        let kind = ee_won_gui::compobj::event_rec(b).map_or(0, |r| unsafe { (*r).kind });
+                        let kind = crate::lobbytext::event_kind(b);
                         return crate::logicshell::made_virtual(l, V::HandleComponentEvent, b, kind as isize, 0, 0);
                     }
                     O::Reset => return crate::logicshell::made_virtual(l, V::Reset, 0, 0, 0, 0),

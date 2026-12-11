@@ -454,13 +454,13 @@ pub struct MadeLogic {
     slots: [std::cell::Cell<*mut c_void>; 3],
     text: std::cell::RefCell<Vec<u8>>,
     dialogs: [std::cell::Cell<*mut c_void>; 6],
-    rust: ee_won_gui::handles::StateCell<Option<LogicObj>>,
+    rust: ee_won_core::handles::StateCell<Option<LogicObj>>,
 }
 
 /// Whether `logic` is a Rust-made `MadeLogic` (`RcBoxed` with null vtable).
 pub(crate) fn is_made(logic: *const c_void) -> bool {
     // SAFETY: `logic` is a live `RefCount*` in the game; its first word is null iff Rust-made
-    !logic.is_null() && ee_won_gui::compobj::is_game() && unsafe { *(logic as *const usize) } == 0
+    !logic.is_null() && ee_won_core::game::is_game() && unsafe { *(logic as *const usize) } == 0
 }
 
 fn made_of(logic: *const c_void) -> &'static MadeLogic {
@@ -527,7 +527,7 @@ pub(crate) fn ee_won_logicshell_made_new(kind: EeWonLogicShellKind, make: EeWonL
                 slots: [const { std::cell::Cell::new(std::ptr::null_mut()) }; 3],
                 text: std::cell::RefCell::new(Vec::new()),
                 dialogs: [const { std::cell::Cell::new(std::ptr::null_mut()) }; 6],
-                rust: ee_won_gui::handles::StateCell::new(None),
+                rust: ee_won_core::handles::StateCell::new(None),
             }))
             .cast()
         },
@@ -807,10 +807,112 @@ fn dlg_do(logic: *mut c_void, slot: i32) -> Option<isize> {
     Some(r.map_or(-1, |r| r as i32 as isize))
 }
 
-/// `logic->mDialog[slot]->LCall(Reset, a)`, then `LobbyDoDialog` of it.
-fn dlg_reset_do(logic: *mut c_void, slot: i32, a: isize) -> Option<isize> {
-    dlg_lcall(logic, slot, crate::lobbydlg::EeWonLobbyDlgCall::Reset, a, 0)?;
-    dlg_do(logic, slot)
+/// `LobbyDoDialog(logic->mDialog[slot])` asked instead of run (P3-6 step 2): the dialog shown modal without a
+/// nested loop (shown to an external UI as `kind`; none: the lobby's own dialog only), and `then` given its answer
+/// once it has ended: the external UI's ([`crate::lanview::answer_dialog`]), else read from the dialog's own
+/// controls ([`crate::lobbydlg::EeWonLobbyDlg::answer`]). Without the dialog `then` runs at once with a cancel.
+fn ask(
+    logic: usize,
+    slot: i32,
+    kind: Option<crate::lanview::LobbyDialogKind>,
+    then: impl FnOnce(crate::lanview::DialogAnswer) + Send + 'static,
+) {
+    let Some((d, cpp)) = dialog(std::ptr::with_exposed_provenance_mut(logic), slot) else {
+        return then(crate::lanview::DialogAnswer::cancel());
+    };
+    let shown = kind.map(crate::lanview::push_dialog_asked);
+    crate::lobbyprv::dlg_begin(
+        cpp,
+        Box::new(move |result| {
+            let answer = shown.as_ref().and_then(|_| crate::lanview::take_answer()).unwrap_or_else(|| d.answer(result));
+            drop(shown);
+            then(answer);
+        }),
+    );
+}
+
+/// LanLogic's ChangeLanName dialog asked (`Reset`, then the dialog): its answer the name.
+pub(crate) fn ask_lan_name(logic: usize, then: impl FnOnce(crate::lanview::DialogAnswer) + Send + 'static) {
+    let shell = std::ptr::with_exposed_provenance_mut(logic);
+    let _ = dlg_lcall(shell, LAN_NAME, crate::lobbydlg::EeWonLobbyDlgCall::Reset, 0, 0);
+    ask(logic, LAN_NAME, Some(crate::lanview::LobbyDialogKind::LanName), then);
+}
+
+/// LanLogic's ChangeLanPort dialog asked for the broadcast port `port` (the game's port set, the port, `Reset`,
+/// then the dialog): its answer the port's text.
+pub(crate) fn ask_lan_port(logic: usize, port: u16, then: impl FnOnce(crate::lanview::DialogAnswer) + Send + 'static) {
+    let shell = std::ptr::with_exposed_provenance_mut(logic);
+    use crate::lobbydlg::EeWonLobbyDlgCall as LD;
+    let game_port = crate::lobbyprv::ee_won_lobbyprv_get(crate::lobbyprv::EeWonLobbyPrvField::LobbyPort) as u16;
+    let _ = dlg_lcall(shell, LAN_PORT, LD::SetGamePort, game_port as isize, 0);
+    let _ = dlg_lcall(shell, LAN_PORT, LD::SetPort, port as isize, 0);
+    let _ = dlg_lcall(shell, LAN_PORT, LD::Reset, 0, 0);
+    ask(logic, LAN_PORT, Some(crate::lanview::LobbyDialogKind::LanPort), then);
+}
+
+/// LanLogic's direct connect dialog asked (`Reset`, then the dialog): its answer the name and the address.
+pub(crate) fn ask_direct_connect(logic: usize, then: impl FnOnce(crate::lanview::DialogAnswer) + Send + 'static) {
+    let shell = std::ptr::with_exposed_provenance_mut(logic);
+    let _ = dlg_lcall(shell, LAN_DIRECT_CONNECT, crate::lobbydlg::EeWonLobbyDlgCall::Reset, 0, 0);
+    ask(logic, LAN_DIRECT_CONNECT, Some(crate::lanview::LobbyDialogKind::DirectConnect), then);
+}
+
+/// LanLogic's join password dialog asked (`Reset`, then the dialog): its answer the password.
+pub(crate) fn ask_lan_password(logic: usize, then: impl FnOnce(crate::lanview::DialogAnswer) + Send + 'static) {
+    let shell = std::ptr::with_exposed_provenance_mut(logic);
+    let _ = dlg_lcall(shell, LAN_PASSWORD, crate::lobbydlg::EeWonLobbyDlgCall::Reset, 0, 0);
+    ask(logic, LAN_PASSWORD, Some(crate::lanview::LobbyDialogKind::Password), then);
+}
+
+/// InitLogic's network adapter dialog asked (`Reset`, then the dialog, which an external UI reads and presses as
+/// the lobby's own: `lanview::adapter_dialog`): on its OK the adapter it has selected set.
+pub(crate) fn ask_adapter(logic: usize) {
+    let shell = std::ptr::with_exposed_provenance_mut(logic);
+    let _ = dlg_lcall(shell, INIT_ADAPTER, crate::lobbydlg::EeWonLobbyDlgCall::Reset, 0, 0);
+    let Some((d, cpp)) = dialog(shell, INIT_ADAPTER) else { return };
+    let shown = crate::lanview::push_dialog_on(crate::lanview::LobbyDialogKind::ChooseAdapter, Some(d.clone()));
+    crate::lobbyprv::dlg_begin(
+        cpp,
+        Box::new(move |result| {
+            drop(shown);
+            if result as isize == crate::lobbydlg::DIALOG_OK {
+                let address = d.call(crate::lobbydlg::EeWonLobbyDlgCall::SelectedAddress, 0, 0, 0) as u32 as i32;
+                crate::gameprv::ee_won_lobby_set_network_adapter(address);
+            }
+        }),
+    );
+}
+
+/// AccountLogic's ShowCredits without its nested loop: the credits reset and scrolling, the dialog begun (an
+/// external UI shows it as the lobby's Credits), its scrolling stopped once it has ended.
+pub(crate) fn show_credits(logic: usize) {
+    use crate::lobbydlg::EeWonLobbyDlgCall as LD;
+    let shell = std::ptr::with_exposed_provenance_mut(logic);
+    let _ = dlg_lcall(shell, ACCOUNT_CREDITS, LD::ResetScrolling, 0, 0);
+    let _ = dlg_lcall(shell, ACCOUNT_CREDITS, LD::StartScrolling, 0, 0);
+    let Some((d, cpp)) = dialog(shell, ACCOUNT_CREDITS) else { return };
+    let shown = crate::lanview::push_dialog(crate::lanview::LobbyDialogKind::Credits, 0, 0);
+    crate::lobbyprv::dlg_begin(
+        cpp,
+        Box::new(move |_| {
+            drop(shown);
+            d.call(LD::StopScrolling, 0, 0, 0);
+        }),
+    );
+}
+
+/// StagingLogic's create game dialog asked for the game type `game_type` (`SetGameType`, `Reset`, then the dialog; no
+/// external UI shows it: the LAN screen hosts with its own form): its answer as [`crate::lobbydlg`]'s.
+pub(crate) fn ask_create_game(
+    logic: usize,
+    game_type: i32,
+    then: impl FnOnce(crate::lanview::DialogAnswer) + Send + 'static,
+) {
+    let shell = std::ptr::with_exposed_provenance_mut(logic);
+    use crate::lobbydlg::EeWonLobbyDlgCall as LD;
+    let _ = dlg_lcall(shell, STAGING_CREATE_GAME, LD::SetGameType, game_type as isize, 0);
+    let _ = dlg_lcall(shell, STAGING_CREATE_GAME, LD::Reset, 0, 0);
+    ask(logic, STAGING_CREATE_GAME, None, then);
 }
 
 /// The dialog slots (WONLobbyLogic.h's, WONLobbyLan.h's and WONLobbyStaging.h's enums).
@@ -1073,7 +1175,11 @@ pub(crate) fn logic_op(
         O::YesNoRes => {
             return dlg_call(DC::ShowOkCancel, res(a as usize), res(b as usize), 1).map(|r| r as i32 as isize)
         }
-        O::MessageBoxRes => return dlg_call(DC::ShowError, res(a as usize), res(b as usize), 0).map(|_| 0),
+        // a box shown, not waited for (P3-6 step 2: AccountLogic's invalid CD key box comes last before its return)
+        O::MessageBoxRes => {
+            crate::lobbyops::begin_message_box_res(a as usize, b as usize);
+            return Some(0);
+        }
         O::RunWithStatusRes => return crate::lobbyprv::run_with_status(a, b, c, d & 0xff, (d >> 8) as u32 as isize),
         // `LobbyEnterInternetScreen(a != 0)` (AccountLogic's), `LobbyNotifyPingChange(a)` (PingLogic's)
         O::EnterInternet => {
@@ -1095,23 +1201,9 @@ pub(crate) fn logic_op(
             let call = unsafe { std::mem::transmute::<u32, crate::lobbydlg::EeWonLobbyDlgCall>(a as u32) };
             return dlg_lcall(logic, slot, call, 0, 0).map(|_| 0);
         }
-        O::CreditsDo => {
-            let _guard = crate::lanview::push_dialog(crate::lanview::LobbyDialogKind::Credits, 0, 0);
-            return dlg_do(logic, ACCOUNT_CREDITS);
-        }
         O::TouDo => {
             let _guard = crate::lanview::push_dialog(crate::lanview::LobbyDialogKind::TermsOfUse, 0, 0);
             return dlg_do(logic, ACCOUNT_TOU);
-        }
-        O::AdapterReset => {
-            return dlg_lcall(logic, INIT_ADAPTER, crate::lobbydlg::EeWonLobbyDlgCall::Reset, 0, 0).map(|_| 0)
-        }
-        O::AdapterDo => {
-            let _guard = crate::lanview::push_dialog_on(
-                crate::lanview::LobbyDialogKind::ChooseAdapter,
-                dialog(logic, INIT_ADAPTER).map(|(d, _)| d),
-            );
-            return dlg_do(logic, INIT_ADAPTER);
         }
         _ => {}
     }
@@ -1364,14 +1456,13 @@ pub(crate) fn dlg_op(logic: *mut c_void, op: crate::dlglogic::EeWonDlgLogicOp, a
     }
 }
 
-/// LanLogic's host cases of its network ops, in the game (`logic` the shell, `out` the host; `None`: the host's).
+/// LanLogic's host cases of its network ops, in the game (`logic` the shell; `None`: the host's).
 pub(crate) fn lobby_op(
     logic: *mut c_void,
     op: crate::lobbyhost::EeWonLobbyOp,
     a: *mut c_void,
     b: *mut c_void,
     c: isize,
-    out: crate::lobbyops::Out,
 ) -> Option<isize> {
     use crate::lobbydlg::EeWonLobbyDlgCall as LD;
     use crate::lobbyhost::EeWonLobbyOp as L;
@@ -1379,67 +1470,8 @@ pub(crate) fn lobby_op(
         return None;
     }
     match op {
-        // the LAN logic's port, name, password and direct connect dialogs
-        L::LanPortSetGamePort => {
-            let port = crate::lobbyprv::ee_won_lobbyprv_get(crate::lobbyprv::EeWonLobbyPrvField::LobbyPort) as u16;
-            dlg_lcall(logic, LAN_PORT, LD::SetGamePort, port as isize, 0).map(|_| 0)
-        }
-        L::LanPortSetPort => dlg_lcall(logic, LAN_PORT, LD::SetPort, c as i32 as u16 as isize, 0).map(|_| 0),
-        L::LanPortReset => dlg_lcall(logic, LAN_PORT, LD::Reset, 0, 0).map(|_| 0),
-        L::LanPortDo => {
-            let _guard = crate::lanview::push_dialog_with_input(
-                crate::lanview::LobbyDialogKind::LanPort,
-                0,
-                0,
-                crate::lanview::DialogInputTarget { logic: logic as isize, slot: LAN_PORT as usize, member: 0 },
-            );
-            dlg_do(logic, LAN_PORT)
-        }
-        L::LanPortDialogPort => dlg_lcall(logic, LAN_PORT, LD::GetPort, 0, 0).map(|r| r as u16 as isize),
-        L::LanNameDialogRun => {
-            let _guard = crate::lanview::push_dialog_with_input(
-                crate::lanview::LobbyDialogKind::LanName,
-                0,
-                0,
-                crate::lanview::DialogInputTarget { logic: logic as isize, slot: LAN_NAME as usize, member: 0 },
-            );
-            dlg_reset_do(logic, LAN_NAME, 0)
-        }
-        L::LanPasswordDialog => {
-            let _guard = crate::lanview::push_dialog_with_input(
-                crate::lanview::LobbyDialogKind::Password,
-                0,
-                0,
-                crate::lanview::DialogInputTarget { logic: logic as isize, slot: LAN_PASSWORD as usize, member: 0 },
-            );
-            dlg_reset_do(logic, LAN_PASSWORD, 0)
-        }
-        L::LanDirectReset => dlg_lcall(logic, LAN_DIRECT_CONNECT, LD::Reset, 0, 0).map(|_| 0),
-        L::LanDirectDo => {
-            // its name (member 0) and address (member 1) inputs take an external view's submit
-            let _guard = crate::lanview::push_dialog_with_input(
-                crate::lanview::LobbyDialogKind::DirectConnect,
-                0,
-                0,
-                crate::lanview::DialogInputTarget {
-                    logic: logic as isize,
-                    slot: LAN_DIRECT_CONNECT as usize,
-                    member: 0,
-                },
-            );
-            dlg_do(logic, LAN_DIRECT_CONNECT)
-        }
         // the staging logic's create game dialog
-        L::StCreateSetType => dlg_lcall(logic, STAGING_CREATE_GAME, LD::SetGameType, c as i32 as isize, 0).map(|_| 0),
-        L::StCreateReset => dlg_lcall(logic, STAGING_CREATE_GAME, LD::Reset, 0, 0).map(|_| 0),
         L::StCreateDialogResetAll => dlg_lcall(logic, STAGING_CREATE_GAME, LD::Reset, 1, 0).map(|_| 0),
-        L::StCreateDo => dlg_do(logic, STAGING_CREATE_GAME),
-        // `NewDnsTestOp(mDirectConnectDialog->InputText(1))`, held (the text as LanDirectHostTake gives it)
-        L::LanDirectDnsHeld => {
-            let mut host: Vec<u8> = Vec::new();
-            out(L::LanDirectHostTake, std::ptr::null_mut(), &mut host as *mut Vec<u8> as *mut c_void, 0, 0);
-            Some(net::new_dns_test(&host) as isize)
-        }
         // `((AsyncOp*)a)->IsKilled()`
         L::OpIsKilled => Some(net::op_killed(a) as isize),
         // the staging logic's slots: its game, its own client and the join op (WONLobbyPrv.cpp's cases on mSlot

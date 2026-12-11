@@ -214,7 +214,6 @@ fn impact_queues_and_draws() {
             "ambient 0.5 0.5 0.5",
             "transform 1 2 3",
             "scale 4",
-            "prepare",
             "draw 1",
             "fog 0"
         ]
@@ -330,7 +329,7 @@ fn lightning_flickers_and_stops_on_a_failed_load() {
     r.sprite.draw_frame = 2;
     let mut x = LogRaster::default();
     run(EeGfxEffect3DOp::DrawPass6, &mut r, &facts(), &mut h, &mut x);
-    assert_eq!(x.calls.len(), 13);
+    assert_eq!(x.calls.len(), 12);
     let mut m = Mem { items: vec![0, 1], ..Default::default() };
     let mut failing = Host { media: 5, ..Default::default() };
     assert_eq!(effect2d_file(EeGfxEffect3DOp::Load, &mut r, &mut m, 0, 0, &mut failing), 5);

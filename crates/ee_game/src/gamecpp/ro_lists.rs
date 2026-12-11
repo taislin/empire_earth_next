@@ -3,8 +3,8 @@
 //! pools (LLE/UI round 13; were ee/EERenderLists.h's `EERenderLists::sInstance` and EERenderObject.cpp's 3D lines
 //! `gU529050`, labelled unit `gU529044`, its owner's name `gU529030` and picked ids `gU4E9230`) and the lists' view
 //! ee_gfx reads (was EEROUnits.cpp's `EERenderListsView`): the fill (render_object.rs) files each render unit and
-//! object here; the view hands the maps in the multimaps' order (by texture address, equal keys in insertion order)
-//! with the pools, ghosts and lines. Only a game with a window fills and draws them (the tour; RFIL compares the
+//! object here; the view hands the maps in the multimaps' order (by texture key: the renderer's texture id, where the
+//! original ordered by texture address; equal keys in insertion order) with the pools, ghosts and lines. Only a game with a window fills and draws them (the tour; RFIL compares the
 //! fills).
 
 use std::ffi::{c_char, c_void};
@@ -14,6 +14,8 @@ use ee_render::gfx::fill::EeGfxFillObject;
 use ee_render::gfx::rfil::{
     EeGfxListGhost, EeGfxListLine, EeGfxListUnit, EeGfxRfilFrame, EeGfxRfilPair, EeGfxRfilPairs, EeGfxRfilSpan,
 };
+use ee_render::renderer::terrain_state::texture_key;
+use ee_render::renderer::textures::AnimatedTextureId;
 
 /// The maps (0..2 the units' `mUnits0..2`, 3..5 the objects' `mShadows0..2`), whether each is in its order, the
 /// selections.
@@ -61,10 +63,10 @@ pub fn clear() {
 }
 
 /// A map's insert by texture.
-pub fn insert(objects: bool, k: i64, texture: usize, item: usize) {
+pub fn insert(objects: bool, k: i64, texture: Option<AnimatedTextureId>, item: usize) {
     let mut l = lists();
     let i = map_index(objects, k);
-    l.maps[i].push(EeGfxRfilPair { key: texture, value: item });
+    l.maps[i].push(EeGfxRfilPair { key: texture_key(texture), value: item });
     l.sorted[i] = false;
 }
 

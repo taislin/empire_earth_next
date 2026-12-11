@@ -293,8 +293,7 @@ pub(crate) fn with_parser_mut<R>(shell: isize, f: impl FnOnce(&mut EeWonChatPars
 // ---- the client list, the target, the commands' names and the help (R6 WONLobby round 17: ChatCommandParser.cpp's
 // statements)
 
-use crate::modelobj::{self, EeWonModelCall as MC, EeWonModelField as MF};
-use ee_won_gui::guistrobj::data_units;
+use crate::modelobj::{self, EeWonModelCall as MC, ModelText};
 
 impl EeWonChatParser {
     /// The room's clients and their names, in the list's order (`ChatClients`: `ClientAt(i)->GetName()`).
@@ -309,8 +308,7 @@ impl EeWonChatParser {
         for i in 0..n {
             let c = modelobj::call(list, MC::ListAt, i as isize, 0, 0);
             shells.push(c);
-            // SAFETY: a client's name is a live GUIStringData
-            names.push(unsafe { data_units(modelobj::get(c, MF::ClientName) as *const c_void) });
+            names.push(modelobj::text(c, ModelText::ClientName).units().to_vec());
         }
         (shells, names)
     }
@@ -555,33 +553,6 @@ mod tests {
         assert_eq!(p.object(1), 0);
         let n = chat::help_commands(0, false, false, false, false).len();
         assert_eq!(p.help(1), &w(&"<n>".repeat(n + 1))[..]);
-    }
-
-    /// A text read in place from a block laid out as a C++ `GUIStringData`.
-    #[test]
-    fn data_units_in_place() {
-        use ee_won_gui::guistrobj::{data_units, ee_won_gstr, EeWonGstrOp, EeWonGuiStrBuf, EE_WON_GSTR_WCHAR};
-        #[repr(C)]
-        struct Data {
-            vt: usize,
-            rc: usize,
-            buf: EeWonGuiStrBuf,
-        }
-        let mut d = Data { vt: 0, rc: 0, buf: EeWonGuiStrBuf::new() };
-        let t: Vec<u32> = w("Bob");
-        let ws = EE_WON_GSTR_WCHAR as u32;
-        let units: Vec<u8> = if ws == 2 {
-            t.iter().flat_map(|&u| (u as u16).to_ne_bytes()).collect()
-        } else {
-            t.iter().flat_map(|&u| u.to_ne_bytes()).collect()
-        };
-        unsafe {
-            ee_won_gstr(EeWonGstrOp::AssignUnits, &mut d.buf, units.as_ptr() as *const c_void, 3, 0, 0, ws);
-            assert_eq!(data_units(&d as *const Data as *const c_void), t);
-            assert!(data_units(std::ptr::null()).is_empty());
-            ee_won_gstr(EeWonGstrOp::Free, &mut d.buf, std::ptr::null(), 0, 0, 0, ws);
-        }
-        assert_eq!((d.vt, d.rc), (0, 0));
     }
 
     /// The tables as ChatCommandParser.cpp had them: every command but none and broadcast named once, in its order.

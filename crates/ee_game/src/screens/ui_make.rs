@@ -1569,32 +1569,6 @@ pub(crate) unsafe fn ui_manager_delete(mgr: *mut c_void) {
     }
 }
 
-/// Allocates an `EECBUIListBox` directly in Rust (`UILBString` with `EeUiListKind::CivBuilder` + `ee_screens_cbb_construct`).
-pub(crate) fn ct_new_cb_list_box(table: usize, form: usize) -> usize {
-    // SAFETY: live `UIControlsTable` and scratch strings vector
-    let d = table_data(table);
-    let strings = crate::screens::ui15a_direct::um_strings_slot() as *const CppWideVec;
-    let rect = scratch_um_rect();
-    let lb = Box::into_raw(Box::new(unsafe { core::mem::zeroed::<RustLBString>() }));
-    // SAFETY: freshly allocated `RustLBString` and live table/form/strings
-    unsafe {
-        init_lbstring_in_place::<RustLBString>(
-            lb,
-            d.fields.id as u32,
-            strings.cast(),
-            d.font,
-            true,
-            rect,
-            form as *mut c_void,
-            d.fields.form_index as u32,
-            d.fields.border_thickness as u32,
-            EeUiListKind::CivBuilder,
-        );
-        crate::screens::hud_bodies_ffi::ee_screens_cbb_construct(table, lb as usize, d.fields.start_checked);
-    }
-    lb as usize
-}
-
 // ---- WON front-end list boxes (Rooms / Games / Stat) ----
 
 #[repr(C)]

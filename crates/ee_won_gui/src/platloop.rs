@@ -59,7 +59,8 @@ pub fn pass(
 
 /// `GetNextEvent()`: waits for one platform event (GetMessage; at most until 50 ms after the last pass, the
 /// original's window timer), handles it, runs the manager's ProcessEvents (the window procedure did after each
-/// message), then paints and composites. `wm` is the manager's Rust object (wmobj.rs), `forward` the game's.
+/// message), then paints and composites. `wm` is the manager's Rust object (wmobj.rs), `forward` the game's. The
+/// wait is at most `max_wait` ms (0: the events waiting now only, the lobby driver's pass from the game's pump).
 ///
 /// # Safety
 /// `m` and `wm` are the live manager's two objects; `fns` is live; the calls out may re-enter both.
@@ -68,11 +69,12 @@ pub(crate) unsafe fn ee_won_plat_wm_next_event(
     fns: *const EeWonPlatLoopFns,
     wm: &WmRef,
     forward: EeWonPlatForward,
+    max_wait: u32,
 ) {
     // SAFETY: live (the contract); copied: no reference lives across a call out
     let f = unsafe { *fns };
     pass(
-        || m.call(C::BeginPass, 0, 0) as u32,
+        || (m.call(C::BeginPass, 0, 0) as u32).min(max_wait),
         // SAFETY: the contract
         || unsafe { (f.now)() } as u32,
         // SAFETY: the contract

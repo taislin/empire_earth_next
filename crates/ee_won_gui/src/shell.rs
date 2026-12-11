@@ -20,10 +20,10 @@ use std::ffi::{c_void, CStr};
 use crate::btnobj::{EeWonBtnCall, EeWonBtnField, EeWonButton};
 use crate::compobj::EeWonCompCall;
 use crate::guidraw::{EeWonDrawOp, EE_WON_DRAW_CALL};
-use crate::handles::{Handle, HandleTable, Handled};
 use crate::msbtnobj::{EeWonMsBtnCall, EeWonMsBtnField, EeWonMsButton};
 use crate::mspaint::{EeWonMsPaint, EeWonMsPaintKind, Plan, EE_WON_MSPAINT_CALL_TEXT};
 use crate::registry::{self, EeWonGuiKind};
+use ee_won_core::handles::{Handle, HandleTable, Handled};
 
 /// A deleted widget class: the kind a shell runs.
 #[repr(u32)]
@@ -749,7 +749,7 @@ impl Sh {
         }
     }
     /// A handle-table Rust widget object's call on another component `p` (the registry's `kind`).
-    fn call_on_h<T: CallObject + crate::handles::Handled + registry::Registered>(
+    fn call_on_h<T: CallObject + ee_won_core::handles::Handled + registry::Registered>(
         &self,
         p: isize,
         k: T::Call,
@@ -1149,7 +1149,7 @@ pub(crate) fn ee_won_shell_new(
     me: *mut c_void,
     host: EeWonShellHostFn,
 ) -> Handle<EeWonShell> {
-    let made = crate::handles::insert_handle(EeWonShell::new(
+    let made = ee_won_core::handles::insert_handle(EeWonShell::new(
         kind,
         crate::shell_won::make(kind).unwrap_or_else(|| crate::shell_ms::make(kind)),
         comp as isize,
@@ -1309,7 +1309,7 @@ pub(crate) fn ee_won_shell_free(s: Handle<EeWonShell>) {
     b.imp.free(&b.sh);
     crate::compkind::pop_obj(b.sh.comp, s.raw() as isize);
     registry::unregister(s.raw() as *const c_void);
-    drop(crate::handles::remove::<EeWonShell>(s.raw()));
+    drop(ee_won_core::handles::remove::<EeWonShell>(s.raw()));
 }
 
 #[cfg(test)]

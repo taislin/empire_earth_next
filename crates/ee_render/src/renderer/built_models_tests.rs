@@ -167,10 +167,10 @@ fn copies_scrolls_and_stale_ids() {
     assert_eq!(b.view(to).unwrap().normals, vec![GeVector::default(); 4]);
     b.copy_vertices(from, to, true);
     assert_eq!(b.view(to).unwrap().normals, b.view(from).unwrap().normals);
-    let kept = b.scroll(to, TexAxis::V, 0.5);
-    assert_eq!(kept, vec![0.0; 4]);
+    b.scroll(to, TexAxis::V, 0.5, true);
+    assert_eq!(b.models.get(to).unwrap().kept[1], vec![0.0; 4]);
     assert_eq!(b.models.get(to).unwrap().vertices[2].uv, [0.0, 0.5]);
-    b.restore(to, TexAxis::V, &kept);
+    b.restore(to, TexAxis::V);
     assert_eq!(b.models.get(to).unwrap().vertices[2].uv, [0.0, 0.0]);
     b.dereference(to);
     // a stale id finds nothing and changes nothing

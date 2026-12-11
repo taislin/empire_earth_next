@@ -8,44 +8,21 @@ member table read) are parsed into
 
   <out>/layout.json   {class: {"size": n, "fields": {"member.sub.sub": offset}}}
 
-read through layout.py: the x86_64 layouts, as the build's clang flags (clang_build.CLANG_FLAGS) see them. The VC6 layout the original image and ee's harness offsets use is frozen in
+read through layout.py: the x86_64 layouts, as the build's clang flags saw them (no C++ unit is left: the file is empty). The VC6 layout the original image and ee's harness offsets use is frozen in
 tools/harness/vc6_layout.json.gz (the last Dinkum/VC6-compatible build's dump; it reproduced all 3,386 member
 offsets documented in include/), and layout.translate maps a VC6 offset to this build's by member name.
 """
 import argparse
 import json
-import os
 import pathlib
 import re
-import subprocess
-import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
-sys.path.insert(0, str(ROOT / "tools"))
-import clang_build    # noqa: E402
-import units          # noqa: E402
-import verify         # noqa: E402
-from ee import CLANG, MODULE_FLAGS   # noqa: E402
-
-# All C++ translation units have been ported to Rust (0 C++ units remain).
+# All C++ translation units have been ported to Rust (0 C++ units remain): there is no unit to dump, so layout.json
+# is empty. The clang dump (clang_build, units, verify: deleted with the C++ build) went with them.
 UNITS = []
 LINE = re.compile(r"^\s*(\d+)(?::(\d+)-(\d+))? \|( *)(.*)$")
-
-
-def dump(mod, rel, flags=None):
-    """clang's record-layout dump of one unit, compiled as the build compiles it (flags: other clang flags than
-    clang_build.CLANG_FLAGS)."""
-    src = (ROOT / "src" / rel).resolve()
-    staged = verify.stage_source(src)
-    iflags, inc = verify.include_paths(staged)
-    flags = [f for f in (clang_build.CLANG_FLAGS if flags is None else flags) if f != "/c"] + ["/std:c++17"]
-    cmd = [str(CLANG), *flags, *clang_build.clang_flags(verify.unit_flags(src, MODULE_FLAGS[mod]), "-O1"),
-           *verify.DEFINES.split(), *iflags, "/Zs", "-Xclang", "-fdump-record-layouts-complete", str(staged)]
-    r = subprocess.run(cmd, env=dict(os.environ, INCLUDE=inc), capture_output=True, text=True, encoding="latin-1")
-    if r.returncode:
-        sys.exit(f"{rel}: clang failed\n{r.stderr[-2000:]}")
-    return r.stdout
 
 
 def parse(text, into):
@@ -81,9 +58,8 @@ def generate(out, overlays=None, extra=()):
     """Write <out>/layout.json for the build in <out> (overlays, extra: accepted for the build's options; layouts do
     not depend on them)."""
     layout = {}
-    for mod, rel in UNITS:
-        parse(dump(mod, rel), layout)
     path = pathlib.Path(out) / "layout.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(layout, indent=0, sort_keys=True))
     print(f"layout: {len(layout)} records -> {path}", flush=True)
     return path

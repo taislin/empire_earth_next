@@ -836,7 +836,7 @@ fn exec(component: isize, c: &EeWonCfgSetCall) {
         match c.fun {
             Fu::Btn => {
                 crate::btnobj::ee_won_btn_call(
-                    crate::handles::Handle::from_raw(obj as usize),
+                    ee_won_core::handles::Handle::from_raw(obj as usize),
                     tr::<u32, EeWonBtnCall>(c.op),
                     a[0],
                     a[1],
@@ -846,7 +846,7 @@ fn exec(component: isize, c: &EeWonCfgSetCall) {
             Fu::MsBtn => {}
             Fu::Shell => {
                 crate::shell::ee_won_shell_op(
-                    crate::handles::Handle::from_raw(obj as usize),
+                    ee_won_core::handles::Handle::from_raw(obj as usize),
                     tr::<u32, EeWonShellOp>(c.op),
                     a[0],
                     a[1],
@@ -862,7 +862,7 @@ fn exec(component: isize, c: &EeWonCfgSetCall) {
             Fu::Input => {}
             Fu::Text => {
                 crate::textobj::ee_won_text_call(
-                    crate::handles::Handle::from_raw(obj as usize),
+                    ee_won_core::handles::Handle::from_raw(obj as usize),
                     tr::<u32, EeWonTextCall>(c.op),
                     a[0],
                     a[1],

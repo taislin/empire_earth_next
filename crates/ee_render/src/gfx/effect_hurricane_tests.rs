@@ -229,7 +229,6 @@ fn the_hurricane_queues_in_four_and_draws_with_clockwise_culling() {
             "pre 0.877545",
             "pre 0.877545",
             "own texture",
-            "prepare",
             "draw 1",
             "culling 0"
         ]

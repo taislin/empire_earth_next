@@ -697,7 +697,7 @@ pub fn scale_frac_rect(rect: [f32; 4], size: Size) -> Rectangle {
 
 /// A form's dynamic map backdrop (`EEUIBMapBackground`, id -2): the picture its `LoadBackground` decoded and the
 /// picture's size in pixels.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MapBackdrop {
     pub handle: iced_core::image::Handle,
     pub width: u32,
@@ -799,6 +799,28 @@ pub fn place<'a, M: 'a, R: UiRenderer + 'a>(
 ) -> Element<'a, M, R> {
     column![Space::new().height(y), row![Space::new().width(x), container(content).width(width).height(height)]].into()
 }
+
+/// A form's help delay (`dbuiforms.csv` `mHelpTextTimeDelay`): the toolkit's form starts its help poll when the
+/// pointer enters a control with help, and shows that help once the poll has run this long (`UIFormObj`
+/// `SetMouseOverControl` / `UpdateHelpText`). Leaving the control, or the form losing the top (`Deactivate`), starts
+/// the wait again; moving within the control or pressing it does not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HelpDelay(std::time::Duration);
+
+impl HelpDelay {
+    pub const fn ms(ms: u64) -> HelpDelay {
+        HelpDelay(std::time::Duration::from_millis(ms))
+    }
+
+    /// The help to show of the hovered control's `help`, the pointer at rest for `rested`: none before the delay.
+    pub fn shown<T>(self, help: Option<T>, rested: std::time::Duration) -> Option<T> {
+        help.filter(|_| rested >= self.0)
+    }
+}
+
+/// A hovered control's identity for the help delay (`Runtime`'s `PointerRest`): the same control keeps its wait,
+/// another one starts it again.
+pub type HelpKey = u64;
 
 /// A tooltip/help banner styled like the toolkit's `*_tool_tips` control.
 pub fn help_banner<'a, M: 'a, R: UiRenderer + 'a>(help: &str, sx: f32, sy: f32) -> Element<'a, M, R> {

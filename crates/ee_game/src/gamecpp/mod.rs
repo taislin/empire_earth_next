@@ -317,8 +317,6 @@ enum HostCmd<'a> {
     TsSectionFree(P),
     #[cfg_attr(test, allow(dead_code))]
     TsEventFree(P),
-    ModGet(usize, ee_render::ge::modobj::EeGeModVal),
-    ModPtr(usize, ee_render::ge::modobj::EeGeModPtr),
     EffectQueuesDraw(u32),
     UstringLoadFile(*mut ee_base::ustring::EeUString, P),
     #[cfg(not(test))]
@@ -339,8 +337,7 @@ enum HostCmd<'a> {
     UrandomInt(&'a mut ee_base::random::EeURandom, i32, i32),
     TechSumCosts(P, i32, i32, *mut i32),
     NewFullOptions(*const ee_sim::app::options_fields::EeAppOptionsFields, P),
-    OrbitalSpeed(usize, &'a mut f32),
-    TagsFind(*const ee_render::gfx::tags::EeGfxGraphicTags, *const std::ffi::c_void, i32),
+    TagsFind(*const ee_render::gfx::tags::EeGfxGraphicTags, Option<ee_sim::geom::model_handle::ModelHandle>, i32),
     UwideFileIo(*mut std::ffi::c_void, P, bool),
     #[cfg(not(test))]
     UiPost(u32, usize),
@@ -465,8 +462,6 @@ fn exec_host(cmd: HostCmd<'_>) -> isize {
                 ee_base::ts::ee_ts_event_free(core::ptr::with_exposed_provenance_mut(ev));
                 0
             }
-            HostCmd::ModGet(model, val) => ee_render::ge::modobj::ee_ge_mod_get(cppobj_counted(model), val),
-            HostCmd::ModPtr(model, kind) => ee_render::ge::modobj::ee_ge_mod_ptr(cppobj_counted(model), kind) as isize,
             HostCmd::EffectQueuesDraw(kind) => {
                 ee_render::gfx::effect_obj::ee_gfx_effect_queues_draw(kind);
                 0
@@ -557,12 +552,6 @@ fn exec_host(cmd: HostCmd<'_>) -> isize {
             HostCmd::NewFullOptions(opts, map_type) => {
                 mrecord::ee_gamecpp_new_full_options(opts, map_type as *const std::ffi::c_void) as isize
             }
-            HostCmd::OrbitalSpeed(name_ptr, out) => {
-                *out = ee_render::gfx::effect_orbit::ee_gfx_orbital_speed(
-                    ee_render::ge::cppobj::str_text(name_ptr) as *const std::ffi::c_char
-                );
-                0
-            }
             HostCmd::TagsFind(tags, model, tag_type) => {
                 ee_render::gfx::tags::ee_gfx_tags_find(tags, model, tag_type) as isize
             }
@@ -646,14 +635,9 @@ pub(crate) fn tech_sum_costs_captured(tree: P, id: i32, class: i32, costs: *mut 
 pub(crate) fn new_full_options(opts: *const ee_sim::app::options_fields::EeAppOptionsFields, map_type: P) -> P {
     exec_host(HostCmd::NewFullOptions(opts, map_type)) as P
 }
-pub(crate) fn orbital_speed_from_name(name_ptr: usize) -> f32 {
-    let mut out = 0.0;
-    exec_host(HostCmd::OrbitalSpeed(name_ptr, &mut out));
-    out
-}
 pub(crate) fn tags_find(
     tags: *const ee_render::gfx::tags::EeGfxGraphicTags,
-    model: *const std::ffi::c_void,
+    model: Option<ee_sim::geom::model_handle::ModelHandle>,
     tag_type: i32,
 ) -> u64 {
     exec_host(HostCmd::TagsFind(tags, model, tag_type)) as usize as u64
@@ -1535,16 +1519,6 @@ pub(crate) fn free_boxed_slice<T>(ptr: *mut T, len: usize) {
     }
 }
 
-/// Queries a scalar property of a live `GEModel` handle (`ee_ge_mod_get`).
-pub(crate) fn mod_get(model: usize, val: ee_render::ge::modobj::EeGeModVal) -> isize {
-    exec_host(HostCmd::ModGet(model, val))
-}
-
-/// Queries a pointer property of a live `GEModel` handle (`ee_ge_mod_ptr`).
-pub(crate) fn mod_ptr(model: usize, ptr_kind: ee_render::ge::modobj::EeGeModPtr) -> *const std::ffi::c_void {
-    core::ptr::with_exposed_provenance(exec_host(HostCmd::ModPtr(model, ptr_kind)) as usize)
-}
-
 /// Draws queued graphic effects of `kind` (`ee_gfx_effect_queues_draw`).
 pub(crate) fn effect_queues_draw(kind: u32) {
     // Queue 3 is EEE3DGoal's 2D text overlay (R3.7 in-world 2D); queues 2, 4, 5, 6 are 3D effects (R3.6).
@@ -1563,24 +1537,58 @@ pub(crate) fn ustring_load_file(us: *mut ee_base::ustring::EeUString, file: P) -
     exec_host(HostCmd::UstringLoadFile(us, file)) as i32
 }
 
-/// Acquires or releases `gWorld.mLock` for reading.
+/// Acquires or releases [`crate::sim_world::WorldCell`] for reading.
 pub(crate) fn world_read_lock(lock: bool) {
-    let l = ts_lock(records::g_rts().mLock as P);
+    if !crate::sim_world::is_lock_ready() {
+        return;
+    }
     if lock {
-        l.read_lock(&ee_base::ts::PlatHost);
+        crate::sim_world::read_lock();
     } else {
-        l.read_unlock(&ee_base::ts::PlatHost);
+        crate::sim_world::read_unlock();
     }
 }
 
-/// Acquires or releases `gWorld.mLock` for writing.
+/// Acquires or releases [`crate::sim_world::WorldCell`] for writing.
 pub(crate) fn world_write_lock(lock: bool) {
-    let l = ts_lock(records::g_rts().mLock as P);
-    if lock {
-        l.write_lock(&ee_base::ts::PlatHost);
-    } else {
-        l.write_unlock(&ee_base::ts::PlatHost);
+    if !crate::sim_world::is_lock_ready() {
+        return;
     }
+    if lock {
+        crate::sim_world::write_lock();
+    } else {
+        crate::sim_world::write_unlock();
+    }
+}
+
+/// RAII shared read guard on [`crate::sim_world::WorldCell`]: acquires a read lock only when the
+/// lock is active and the calling thread does not already hold a read or write guard on `World`.
+pub(crate) struct WorldReadGuard {
+    acquired: bool,
+}
+
+impl WorldReadGuard {
+    pub(crate) fn acquire() -> Self {
+        if !crate::sim_world::is_lock_ready() || crate::sim_world::is_locked_on_current_thread() {
+            return Self { acquired: false };
+        }
+        crate::sim_world::read_lock();
+        Self { acquired: true }
+    }
+}
+
+impl Drop for WorldReadGuard {
+    fn drop(&mut self) {
+        if self.acquired {
+            crate::sim_world::read_unlock();
+        }
+    }
+}
+
+/// Runs `f` while holding a scoped shared read guard on `World`.
+pub(crate) fn with_world_read_lock<R>(f: impl FnOnce() -> R) -> R {
+    let _guard = WorldReadGuard::acquire();
+    f()
 }
 
 /// Enters or leaves `gWorld.mGhostUnitsLock`.

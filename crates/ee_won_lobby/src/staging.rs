@@ -41,6 +41,36 @@ pub(crate) const GAME_LAN: i32 = 1;
 pub(crate) const GAME_INTERNET: i32 = 2;
 pub(crate) const GAME_DIRECT: i32 = 3;
 
+/// `LobbyGameType` as a type: the game screens' and games' kinds ([`GAME_LAN`], [`GAME_INTERNET`],
+/// [`GAME_DIRECT`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LobbyGameType {
+    Lan,
+    Internet,
+    Direct,
+}
+
+impl LobbyGameType {
+    /// The type of the raw value (None: none of the three, e.g. 0, no game screen).
+    pub(crate) fn from_raw(raw: isize) -> Option<Self> {
+        match raw as i32 {
+            GAME_LAN => Some(Self::Lan),
+            GAME_INTERNET => Some(Self::Internet),
+            GAME_DIRECT => Some(Self::Direct),
+            _ => None,
+        }
+    }
+
+    /// The raw value (`LobbyGameType`'s number).
+    pub(crate) fn raw(self) -> isize {
+        (match self {
+            Self::Lan => GAME_LAN,
+            Self::Internet => GAME_INTERNET,
+            Self::Direct => GAME_DIRECT,
+        }) as isize
+    }
+}
+
 /// Join statuses (`GetJoinStatus`, `HandleJoinRequest`): joinable, full, in progress, not invited (4, a bad request,
 /// and 8, a name already in the game, are the C++'s).
 pub(crate) const JOIN_OK: i16 = 0;

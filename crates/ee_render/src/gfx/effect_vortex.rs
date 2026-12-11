@@ -6,12 +6,13 @@
 use ee_base::math::transform::RotationOrder;
 use ee_base::math::types::{Ge3DPoint, GeTransformation};
 
+use crate::gfx::draw_list::DrawList;
 use crate::gfx::effect_2d::Effect2DHost;
 use crate::gfx::effect_orbit::EeGfxOrbitals;
 use crate::gfx::effect_rising::{EeGfxEffect3DOp, EeGfxGraphicFacts};
 use crate::gfx::effect_state::{EeGfxEffectRecord, EffectFile, OK};
 use crate::gfx::lighting::EeGfxLighting;
-use crate::gfx::raster::{Raster, BLEND_INV_SRC_ALPHA, BLEND_SRC_ALPHA, ZBUFFER_TEST_AND_WRITE};
+use crate::gfx::raster::{BLEND_INV_SRC_ALPHA, BLEND_SRC_ALPHA, ZBUFFER_TEST_AND_WRITE};
 
 /// `kEffect2DVortex`.
 pub const EE_GFX_EFFECT_KIND_VORTEX: i32 = 0x31;
@@ -34,12 +35,12 @@ fn orbitals<'a>(r: &mut EeGfxEffectRecord) -> &'a mut EeGfxOrbitals {
 ///
 /// # Safety
 /// As `effect_2d::effect2d`.
-pub fn vortex<H: Effect2DHost, R: Raster>(
+pub fn vortex<H: Effect2DHost>(
     op: EeGfxEffect3DOp,
     r: &mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    x: &mut DrawList,
 ) -> i32 {
     // SAFETY (every access below): the function's contract; no reference to the record lives across a host call
     match op {
@@ -106,7 +107,6 @@ pub fn vortex<H: Effect2DHost, R: Raster>(
                 turn.set_orientation(RotationOrder::Ypr, angle, 0.0, 0.0);
                 x.model_pre_transform(orbital, &turn);
             }
-            x.model_prepare(model);
             let texture = h.object_texture(0);
             x.model_texture(model, texture);
             if s.draw_age >= 0.9 {

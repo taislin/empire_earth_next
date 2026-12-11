@@ -41,31 +41,29 @@ pub type EeWonDirReadHost = Option<fn(op: EeWonDirReadOp, obj: *mut c_void, a: i
 /// The game's statements on the list's and the servers' model objects (R6 WON GUI round 40: LobbyModelHost.cpp's
 /// host until then). The model is the shell's member after its vtable and count (LobbyModelHost.cpp asserts it).
 fn game_op(op: EeWonDirReadOp, obj: *mut c_void, a: isize, b: isize) -> isize {
-    use crate::modelobj::{of, EeWonModelCall as MC, EeWonModelField as MF};
+    use crate::modelobj::{of, EeWonModelCall as MC, EeWonModelField as MF, ModelText};
     type O = EeWonDirReadOp;
     let Some(m) = of(obj as isize) else {
         return 0;
     };
-    let empty = ee_won_gui::guistrobj::ee_won_gstr_empty() as isize;
     // SAFETY: the shell's live model (the calls' contracts as the C++ made them)
     unsafe {
         match op {
-            O::ServerListInsert => m.call_with_empty(MC::ServerListInsert, a, 0, 0, empty),
-            O::ServerConnected => m.call_with_empty(MC::ServerConnected, 0, 0, 0, empty),
-            // `MSetText(ServerName, GUIString(units))`: the temporary's reference around the set
+            O::ServerListInsert => m.call(MC::ServerListInsert, a, 0, 0),
+            O::ServerConnected => m.call(MC::ServerConnected, 0, 0, 0),
+            // `MSetText(ServerName, GUIString(units))`
             O::ServerSetName => {
-                let text = crate::lobbytext::held_units(&crate::lobbytext::wide_units(a, b as usize));
-                m.set(MF::ServerName, text);
-                crate::lobbytext::release(text);
+                let units = crate::lobbytext::wide_units(a, b as usize);
+                m.set_text(ModelText::ServerName, ee_won_core::text::WonText::from_units(&units));
                 0
             }
             O::ServerSetAddr => {
                 m.set(MF::ServerAddress, a);
                 0
             }
-            O::ServerSetListed => m.call_with_empty(MC::ServerSetListed, a, 0, 0, empty),
-            O::ServerAddressesClear => m.call_with_empty(MC::ServerAddressesClear, 0, 0, 0, empty),
-            O::ServerAddressAdd => m.call_with_empty(MC::ServerAddressAdd, a, b, 0, empty),
+            O::ServerSetListed => m.call(MC::ServerSetListed, a, 0, 0),
+            O::ServerAddressesClear => m.call(MC::ServerAddressesClear, 0, 0, 0),
+            O::ServerAddressAdd => m.call(MC::ServerAddressAdd, a, b, 0),
         }
     }
 }

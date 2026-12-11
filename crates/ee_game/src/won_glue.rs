@@ -291,7 +291,7 @@ pub fn ee_app_won_glue_init() {
             ee_won_lobby::resource::init_rust_slots();
             ee_won_gui::gamewin::ee_won_wm_set_image_host(pack_shift_host);
             ee_won_gui::gfxrun::ee_won_graphics_register(None, ee_won_gui::records::EE_WON_SCHEME_COLORS_AT);
-            ee_won_gui::compobj::ee_won_comp_host_register(Some(ee_won_gui::compobj::ee_won_comp_game_host));
+            ee_won_gui::compobj::register_game();
             ee_won_gui::gamewin::ee_won_gui_ref_register(Some(won_gui_ref));
             let alloc_hosts = ee_won_lobby::lobbyalloc::EeWonLobbyAllocHosts {
                 ctl: None,
@@ -314,7 +314,9 @@ pub fn ee_app_won_glue_init() {
 fn eegame_layer(op: ee_won_lobby::eegame::EeWonEeGameOp) -> Option<isize> {
     use ee_won_lobby::eegame::EeWonEeGameOp as G;
     match op {
-        G::NumMapTypes => Some(ee_sim::rmap::object::ee_rmap_generator_count() as isize),
+        G::NumMapTypes => {
+            Some(crate::gamecpp::with_world_read_lock(ee_sim::rmap::object::ee_rmap_generator_count) as isize)
+        }
         G::VersionChecksum => Some(crate::gamecpp::globals::get!(gBinaryChecksum) as isize),
         // `NewGUIStringData(StringToWString(std::string(gGameVersion), -1))` (no reference; R6 WON round 52)
         G::VersionTextNew => {
@@ -555,7 +557,7 @@ fn game_host(op: Op, a: isize, b: isize, _out: Out) -> Option<isize> {
     unsafe {
         use crate::gamecpp::global_objects as gobj;
         use crate::gamecpp::globals::get;
-        use crate::gamecpp::records::{g_rts, lobby_options_ptr, server_fields};
+        use crate::gamecpp::records::{lobby_options_ptr, server_fields};
         use ee_net::net::ffi_server::EeNetSvSet;
         let lobby_lock = || lobby_options_ptr() + gobj::OPT_LOCK;
         let defaults = || gobj::prefs() + gobj::PREFS_SETTINGS + gobj::SET_OPTIONS;
@@ -568,8 +570,14 @@ fn game_host(op: Op, a: isize, b: isize, _out: Out) -> Option<isize> {
             Op::OptionsReadUnlock => rw_lock(lobby_lock(), 1),
             Op::OptionsWriteLock => rw_lock(lobby_lock(), 2),
             Op::OptionsEnd => rw_lock(lobby_lock(), 3),
-            Op::WorldWriteLock => rw_lock(&g_rts().mLock as *const _ as usize, 2),
-            Op::WorldWriteUnlock => rw_lock(&g_rts().mLock as *const _ as usize, 3),
+            Op::WorldWriteLock => {
+                crate::gamecpp::world_write_lock(true);
+                0
+            }
+            Op::WorldWriteUnlock => {
+                crate::gamecpp::world_write_lock(false);
+                0
+            }
             // the options and their slots
             Op::DefaultOptions => defaults() as isize,
             Op::OptionsPlayerAt => gobj::opt_slot(p(a), b as u32) as isize,
@@ -635,7 +643,8 @@ fn game_host(op: Op, a: isize, b: isize, _out: Out) -> Option<isize> {
             }
             // the map type: a generator's name, a name's generator
             Op::OptionMapTypeGenerator => {
-                let name = ee_sim::rmap::object::generator_text(a as u32, false);
+                let name =
+                    crate::gamecpp::with_world_read_lock(|| ee_sim::rmap::object::generator_text(a as u32, false));
                 crate::gamecpp::preferences::set_text(lobby_options_ptr() + gobj::OPT_MAP_TYPE, true, name.as_bytes());
                 0
             }
@@ -646,7 +655,9 @@ fn game_host(op: Op, a: isize, b: isize, _out: Out) -> Option<isize> {
             Op::OptGetMapTypeIndex => {
                 let mut index = MAP_INDEX.load(Ordering::Relaxed) as u32;
                 let name = crate::gamecpp::wstr::bytes(p(a) + gobj::OPT_MAP_TYPE);
-                if let Some(found) = ee_sim::rmap::object::find_generator_index(&name) {
+                if let Some(found) =
+                    crate::gamecpp::with_world_read_lock(|| ee_sim::rmap::object::find_generator_index(&name))
+                {
                     index = found;
                 }
                 MAP_INDEX.store(index as usize, Ordering::Relaxed);
@@ -1112,8 +1123,10 @@ fn host(op: Op, a: isize, b: isize, c: isize) -> Option<isize> {
         };
         let game_form = || direct::form_by_id(ui(), 30) as isize;
         let mouse = || get!(gMouse) as usize;
-        let map_name =
-            |i: isize| lobby_game::held_utf8(ee_sim::rmap::object::generator_text(i as u32, true).as_bytes());
+        let map_name = |i: isize| {
+            let text = crate::gamecpp::with_world_read_lock(|| ee_sim::rmap::object::generator_text(i as u32, true));
+            lobby_game::held_utf8(text.as_bytes())
+        };
         let w = |x: isize| x as *mut c_void;
         Some(match op {
             // the server list's columns, the lobby's resources and the glue's entry points
@@ -1135,7 +1148,9 @@ fn host(op: Op, a: isize, b: isize, c: isize) -> Option<isize> {
             Op::PostReturnFromGame => glue(GL::PostAction, return_from_game as *const () as isize),
             Op::PostStartHostedGame => glue(GL::PostAction, start_hosted_game as *const () as isize),
             // the random map types
-            Op::NumMapTypes => ee_sim::rmap::object::ee_rmap_generator_count() as isize,
+            Op::NumMapTypes => {
+                crate::gamecpp::with_world_read_lock(ee_sim::rmap::object::ee_rmap_generator_count) as isize
+            }
             Op::MapTypeTextHeld => map_name(a),
             Op::ComboAddMapType => {
                 let t = map_name(b);
@@ -1145,8 +1160,8 @@ fn host(op: Op, a: isize, b: isize, c: isize) -> Option<isize> {
                 0
             }
             Op::GfxTextWidthHeld => lobby_game::text_width(a, b),
-            // the lobby's run functions (lobbyrun.rs over WONLobbyPrv.cpp's host)
-            Op::LobbyRun => ee_won_lobby::lobbyrun::game_run(ee_won_lobby::lobbyrun::EeWonRunCall::Run) as i32 as isize,
+            // the lobby's run functions (lobbyrun.rs over WONLobbyPrv.cpp's host; LobbyRun itself is driven from the
+            // game's pump: eeglue's `drive_run`)
             Op::LobbySuspend => {
                 ee_won_lobby::lobbyrun::game_run(ee_won_lobby::lobbyrun::EeWonRunCall::Suspend);
                 0

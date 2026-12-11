@@ -8,10 +8,7 @@
 // `c_ulong` and `c_long` are 32 bits on Windows and 64 elsewhere: the casts are needed there
 #![allow(clippy::unnecessary_cast)]
 
-use crate::scenario::stream::{
-    Seq, Stream, EE_SCENARIO_ELEMENT_AREAS, EE_SCENARIO_ELEMENT_CONDITIONS, EE_SCENARIO_ELEMENT_EFFECTS,
-    EE_SCENARIO_ELEMENT_OBJECTS, EE_SCENARIO_ELEMENT_PENDING, EE_SCENARIO_ELEMENT_TRIGGERS,
-};
+use crate::scenario::stream::{ScenarioElementKind, Seq, Stream};
 
 /// The manager's string slots in its stream: `mExportFileName`, `mLastChatText`.
 pub const EE_SCENARIO_MANAGER_EXPORT_NAME: u32 = 0;
@@ -177,7 +174,7 @@ pub fn reset(f: &mut EeScenarioManagerFields, q: &mut EeScenarioTimedQueue) {
 
 /// A list of elements read as the original's: its count, then each element's `Load` (the C++ creates it and keeps
 /// or drops it) until one fails.
-fn load_elements<S: Stream>(q: &mut Seq<S>, kind: u32) {
+fn load_elements<S: Stream>(q: &mut Seq<S>, kind: ScenarioElementKind) {
     let mut count: u32 = 0;
     q.ulong(&mut count);
     let mut i: u32 = 0;
@@ -196,11 +193,11 @@ pub fn load<S: Stream>(
     push: &mut dyn FnMut(EeScenarioTimedEntry),
 ) -> i32 {
     let mut q = Seq::new(s);
-    load_elements(&mut q, EE_SCENARIO_ELEMENT_TRIGGERS);
-    load_elements(&mut q, EE_SCENARIO_ELEMENT_CONDITIONS);
-    load_elements(&mut q, EE_SCENARIO_ELEMENT_EFFECTS);
-    load_elements(&mut q, EE_SCENARIO_ELEMENT_OBJECTS);
-    load_elements(&mut q, EE_SCENARIO_ELEMENT_AREAS);
+    load_elements(&mut q, ScenarioElementKind::Triggers);
+    load_elements(&mut q, ScenarioElementKind::Conditions);
+    load_elements(&mut q, ScenarioElementKind::Effects);
+    load_elements(&mut q, ScenarioElementKind::Objects);
+    load_elements(&mut q, ScenarioElementKind::Areas);
     let mut count: u32 = 0;
     q.ulong(&mut count);
     let mut i: u32 = 0;
@@ -215,7 +212,7 @@ pub fn load<S: Stream>(
         push(EeScenarioTimedEntry { mEffectIndex: effect, mTime: time, mIsInCinematic: cinematic, mHasRun: false });
         i += 1;
     }
-    load_elements(&mut q, EE_SCENARIO_ELEMENT_PENDING);
+    load_elements(&mut q, ScenarioElementKind::Pending);
     q.ulong(&mut f.mNextTriggerID);
     q.ulong(&mut f.mNextConditionID);
     q.ulong(&mut f.mNextEffectID);
@@ -243,7 +240,7 @@ pub fn load<S: Stream>(
 
 /// One section of the manager's save: the count (always written), then elements `first..count + first` until one
 /// fails; the section's result.
-fn save_elements<S: Stream>(s: &mut S, kind: u32, first: u32) -> i32 {
+fn save_elements<S: Stream>(s: &mut S, kind: ScenarioElementKind, first: u32) -> i32 {
     let count = s.element_count(kind).wrapping_sub(first);
     let mut r = s.write_ulong(count);
     if r == 0 {
@@ -267,11 +264,11 @@ pub fn save<S: Stream>(s: &mut S, f: &EeScenarioManagerFields, timed: &[EeScenar
     let mut first = 0;
     let mut r = 0;
     for (kind, from) in [
-        (EE_SCENARIO_ELEMENT_TRIGGERS, 0),
-        (EE_SCENARIO_ELEMENT_CONDITIONS, 1),
-        (EE_SCENARIO_ELEMENT_EFFECTS, 1),
-        (EE_SCENARIO_ELEMENT_OBJECTS, 1),
-        (EE_SCENARIO_ELEMENT_AREAS, 2),
+        (ScenarioElementKind::Triggers, 0),
+        (ScenarioElementKind::Conditions, 1),
+        (ScenarioElementKind::Effects, 1),
+        (ScenarioElementKind::Objects, 1),
+        (ScenarioElementKind::Areas, 2),
     ] {
         r = save_elements(s, kind, from);
         if first == 0 {
@@ -299,12 +296,12 @@ pub fn save<S: Stream>(s: &mut S, f: &EeScenarioManagerFields, timed: &[EeScenar
     if first == 0 {
         first = r;
     }
-    let count = s.element_count(EE_SCENARIO_ELEMENT_PENDING);
+    let count = s.element_count(ScenarioElementKind::Pending);
     r = s.write_ulong(count);
     if r == 0 {
         let mut k: u32 = 0;
         while k < count {
-            r = s.element_save(EE_SCENARIO_ELEMENT_PENDING, k);
+            r = s.element_save(ScenarioElementKind::Pending, k);
             if r != 0 {
                 break;
             }

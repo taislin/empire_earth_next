@@ -157,7 +157,8 @@ impl Disp<'_> {
         }
     }
 
-    /// `LobbyNetHostGame` / `LobbyNetJoinGame`: the game's type the current one, then its logic's call.
+    /// `LobbyNetHostGame` / `LobbyNetJoinGame`: the game's type the current one, then its logic's call (a join's
+    /// result as the logic gave it: 0, 1, or 2 when it goes on after a dialog's answer; a host's 0 or 1).
     fn enter_game(&self, o: Op, game: isize) -> isize {
         if self.on(Op::HasData, 0) == 0 {
             return 0;
@@ -165,7 +166,8 @@ impl Disp<'_> {
         self.on(Op::SetCurGameType, self.on(Op::GameType, game));
         let logic = self.cur();
         if logic != 0 {
-            return ((self.op)(o, logic, game, 0) != 0) as isize;
+            let r = (self.op)(o, logic, game, 0);
+            return if o == Op::JoinGame { r } else { (r != 0) as isize };
         }
         0
     }
@@ -241,7 +243,7 @@ fn game_op(o: Op, a: isize) -> Option<isize> {
 /// The game's shell `a`'s member `f` (`None` outside the game).
 fn shell(a: isize, f: crate::modelobj::EeWonModelField) -> Option<isize> {
     // SAFETY: in the game the entry points pass live shells (or NULL: 0)
-    ee_won_gui::compobj::is_game().then(|| crate::modelobj::shell_get(a, f))
+    ee_won_core::game::is_game().then(|| crate::modelobj::shell_get(a, f))
 }
 
 /// One of the network entry points over the host `host`.
@@ -259,7 +261,7 @@ pub(crate) fn ee_won_netdisp_call(host: EeWonNetDispHostFn, call: EeWonNetDispCa
 
 /// One entry point over the game's host (`None` outside the real game).
 pub(crate) fn game_call(call: EeWonNetDispCall, a: isize, b: isize) -> Option<isize> {
-    if ee_won_gui::compobj::is_real_game() {
+    if ee_won_core::game::is_game() {
         return Some(ee_won_netdisp_call(None, call, a, b));
     }
     None

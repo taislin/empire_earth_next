@@ -11,15 +11,24 @@ use super::theme::{self, DESIGN};
 use super::toolkit_text::{self, Align, FontCache, TextLayout};
 use super::ui_db::{ScreenFonts, UiDb};
 use crate::screens::custom_campaign::{
-    CustomCampaignHost, EE_SCREENS_CC_CANCEL, EE_SCREENS_CC_OK, EE_SCREENS_CC_SELECT, EE_SCREENS_OP_FORM_LIST_COUNT,
-    EE_SCREENS_OP_FORM_LIST_SELECTION, EE_SCREENS_TEXT_FORM_LIST_DATA,
+    CustomCampaignHost, CC_DESCRIPTION, EE_SCREENS_CC_CANCEL, EE_SCREENS_CC_OK, EE_SCREENS_CC_SELECT,
+    EE_SCREENS_OP_FORM_LIST_COUNT, EE_SCREENS_OP_FORM_LIST_SELECTION, EE_SCREENS_TEXT_FORM_LABEL,
+    EE_SCREENS_TEXT_FORM_LIST_DATA,
 };
-use crate::screens::menus::{EE_SCREENS_TEXT_CAMPAIGN_DESCRIPTION, EE_SCREENS_TEXT_CAMPAIGN_LOADED};
 
 /// Form ID (`dbuiforms.csv`, `choose_custom_campaign_form`).
 pub const FORM_CUSTOM_CAMPAIGN: u32 = 34;
 /// Campaign list control ID (`dbuicontrols.csv`, `choose_custom_camp_camp_list_box`).
 pub const CTL_CAMPAIGN_LIST: u32 = 2;
+
+/// The screen event of form 34's control `control` (the fixture's `click 34 n`), if it has one.
+pub(crate) fn control_event(control: u32) -> Option<u32> {
+    match control {
+        CTL_CANCEL => Some(EE_SCREENS_CC_CANCEL),
+        CTL_OK => Some(EE_SCREENS_CC_OK),
+        _ => None,
+    }
+}
 
 /// String IDs (`dbuicontrols.csv`).
 const IDS_TITLE: u32 = 7071;
@@ -98,12 +107,9 @@ impl Snapshot {
             let sel = host.call(EE_SCREENS_OP_FORM_LIST_SELECTION, FORM_CUSTOM_CAMPAIGN, CTL_CAMPAIGN_LIST, 0) as usize;
             Some(sel.min(campaigns.len().saturating_sub(1)))
         };
-        let loaded = String::from_utf8_lossy(&host.text(EE_SCREENS_TEXT_CAMPAIGN_LOADED, 0)).into_owned();
-        let description = if loaded.is_empty() {
-            String::from_utf8_lossy(&host.text(EE_SCREENS_TEXT_CAMPAIGN_DESCRIPTION, 0)).into_owned()
-        } else {
-            loaded
-        };
+        // the description label as the dialog's logic set it (the chosen campaign's description, or its load error)
+        let label = host.text(EE_SCREENS_TEXT_FORM_LABEL, FORM_CUSTOM_CAMPAIGN << 16 | CC_DESCRIPTION);
+        let description = String::from_utf8_lossy(&label).into_owned();
 
         Snapshot { title, list_label, description_label, ok_label, cancel_label, campaigns, selected, description }
     }

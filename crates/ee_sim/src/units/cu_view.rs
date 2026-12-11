@@ -2229,7 +2229,9 @@ pub(crate) fn eu_view(op: i32, unit: u64, a: u64, b: i64, c: i64) -> Option<i64>
         })
         .unwrap_or(0),
         EE_UNITS_EU_MARK_MOVED => {
-            with_unit_mut(unit, |x| x.unit.mHiddenFlags |= CU_VIEW_HIDDEN_FLAG_MOVED);
+            with_unit_mut(unit, |x| {
+                x.hidden_flags.fetch_or(CU_VIEW_HIDDEN_FLAG_MOVED, std::sync::atomic::Ordering::Relaxed);
+            });
             0
         }
         EE_UNITS_EU_SET_RESOURCE_AMOUNT => {
@@ -2362,7 +2364,7 @@ pub(crate) fn eum_view(op: i32, unit: u64, a: u64, b: i64) -> Option<i64> {
             0
         }
         EE_UNITS_EUM_CLEAR_HIDDEN => {
-            with_unit_mut(unit, |u| u.unit.mHiddenFlags = 0);
+            with_unit_mut(unit, |u| u.hidden_flags.store(0, std::sync::atomic::Ordering::Relaxed));
             0
         }
         EE_UNITS_EUM_CLEAR_STATS => {

@@ -700,7 +700,7 @@ mod imp {
             return Ge3DPoint { x: t.x(), y: t.y(), z: t.z() };
         }
         let r = rec::rts(u);
-        Ge3DPoint { x: r.mTileX as f32 + 0.5, y: r.mTileY as f32 + 0.5, z: map::tile_height(rec::tile_handle(r.mTile)) }
+        Ge3DPoint { x: r.mTileX as f32 + 0.5, y: r.mTileY as f32 + 0.5, z: map::tile_height(rec::unit_tile(u)) }
     }
 
     /// `EEUnit::GetModel`: a complex foundation's is its player's foundation graphic, else its upgrade's model.
@@ -2185,7 +2185,8 @@ mod imp {
     #[allow(unused_variables)]
     pub(crate) fn model_part0(p: P, a: &[i64], f: &[f32]) -> i64 {
         let (a, f) = pad(a, f);
-        Gobj(p).model(0) as i64
+        // (the model's handle as the operation's integer)
+        ee_sim::geom::model_handle::ModelHandle::raw_of(Gobj(p).model(0)) as i64
     }
 
     /// `CxIsColor`.
@@ -2334,7 +2335,7 @@ mod imp {
     #[allow(unused_variables)]
     pub(crate) fn ge_model_radius_f(p: P, a: &[i64], f: &[f32]) -> f64 {
         let (a, f) = pad(a, f);
-        f64::from(model_radius(p, a[0] as u32 as usize))
+        f64::from(model_radius(ee_sim::geom::model_handle::ModelHandle::from_raw(p as u64), a[0] as u32 as usize))
     }
 
     /// `GfxEffectSize`.

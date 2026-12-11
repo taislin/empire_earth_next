@@ -234,9 +234,12 @@ pub unsafe fn ee_screens_ui_manager_fields(rec: *mut EeScreensUiManagerFields) {
     MANAGER.store(rec, Ordering::Release);
 }
 
-/// `EEUIManager`'s destructor: the record forgotten (the main game form's pointer cleared, as the original's).
+/// `EEUIManager`'s destructor: the record forgotten (the main game form's pointer cleared, as the original's), and the
+/// campaign scenario selection screen's manager deleted, as the form that held it was.
 pub fn ee_screens_ui_manager_fields_drop(rec: &mut EeScreensUiManagerFields) {
     rec.mMainGameForm = core::ptr::null_mut();
+    #[cfg(not(test))]
+    crate::iced_ui::drop_campaign_form_manager();
     let _ = MANAGER.compare_exchange(rec, core::ptr::null_mut(), Ordering::AcqRel, Ordering::Acquire);
 }
 

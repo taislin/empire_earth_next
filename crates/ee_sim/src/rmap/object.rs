@@ -15,8 +15,6 @@
 
 #![allow(clippy::unnecessary_cast)] // `long` and `unsigned long` are 32-bit here, 64-bit on LP64
 
-use std::ffi::c_char;
-
 use ee_base::plat_core::utf8;
 use std::sync::atomic::{AtomicI32, Ordering};
 
@@ -1250,40 +1248,62 @@ pub fn find_generator(list: &[Generator], name: &[u8]) -> Option<usize> {
     list.iter().position(|g| utf8::compare(Generator::text(&g.name), name) == 0)
 }
 
-/// `EERMGetNumberOfGenerators`.
-pub fn ee_rmap_generator_count() -> u32 {
-    crate::world::game_hooks::with_world(|w| w.rmap_generators.len() as u32)
+/// `EERMGetNumberOfGenerators` over `&World`.
+pub fn generator_count_in(w: &crate::World) -> u32 {
+    w.rmap_generators.len() as u32
 }
 
-/// A generator's name (`display` false) or display name, copied as a C string ("" past the end): the caller owns it
+/// `EERMGetNumberOfGenerators`.
+pub fn ee_rmap_generator_count() -> u32 {
+    crate::world::game_hooks::with_world(generator_count_in)
+}
+
+/// Owned C string of generator `index`'s name (`display` false) or display name (`c""` past the end) over `&World`.
+pub fn generator_text_in(w: &crate::World, index: u32, display: bool) -> std::ffi::CString {
+    match w.rmap_generators.get(index as usize) {
+        Some(g) => {
+            let bytes = Generator::text(if display { &g.display } else { &g.name });
+            std::ffi::CString::new(bytes).unwrap_or_default()
+        }
+        None => std::ffi::CString::default(),
+    }
+}
+
+/// A generator's name (`display` false) or display name, copied as a C string (`c""` past the end): the caller owns it
 /// (no pointer into the list outlives the World borrow).
 pub fn generator_text(index: u32, display: bool) -> std::ffi::CString {
-    let bytes = crate::world::game_hooks::with_world(|w| {
-        w.rmap_generators
-            .get(index as usize)
-            .map(|g| Generator::text(if display { &g.display } else { &g.name }).to_vec())
-            .unwrap_or_default()
-    });
-    std::ffi::CString::new(bytes).unwrap_or_default()
+    crate::world::game_hooks::with_world(|w| generator_text_in(w, index, display))
+}
+
+/// Generator `index`'s display name as text (`None` past the end) over `&World`.
+pub fn generator_display_name_in(w: &crate::World, index: u32) -> Option<String> {
+    w.rmap_generators.get(index as usize).map(|g| String::from_utf8_lossy(Generator::text(&g.display)).into_owned())
 }
 
 /// Generator `index`'s display name as text (the lobby's map type column), `None` past the end.
 pub fn generator_display_name(index: u32) -> Option<String> {
-    crate::world::game_hooks::with_world(|w| {
-        w.rmap_generators.get(index as usize).map(|g| String::from_utf8_lossy(Generator::text(&g.display)).into_owned())
-    })
+    crate::world::game_hooks::with_world(|w| generator_display_name_in(w, index))
+}
+
+/// `EERMFindGenerator` over `&World`: `Some(index)` if found, else `None`.
+pub fn find_generator_index_in(w: &crate::World, name: &[u8]) -> Option<u32> {
+    find_generator(&w.rmap_generators, name).map(|index| index as u32)
 }
 
 /// `EERMFindGenerator`: `Some(index)` if found, else `None`.
 pub fn find_generator_index(name: &[u8]) -> Option<u32> {
-    crate::world::game_hooks::with_world(|w| find_generator(&w.rmap_generators, name).map(|index| index as u32))
+    crate::world::game_hooks::with_world(|w| find_generator_index_in(w, name))
 }
 
-/// `EERMGetGeneratorDisplayName(name)`: the named generator's display name C string, else `None`.
-pub fn generator_display_cstr(name: &[u8]) -> Option<*const c_char> {
-    crate::world::game_hooks::with_world(|w| {
-        find_generator(&w.rmap_generators, name).map(|index| w.rmap_generators[index].display.as_ptr().cast())
-    })
+/// `EERMGetGeneratorDisplayName(name)` over `&World`: owned display-name C string, else `None`.
+pub fn generator_display_by_name_in(w: &crate::World, name: &[u8]) -> Option<std::ffi::CString> {
+    find_generator(&w.rmap_generators, name)
+        .map(|index| std::ffi::CString::new(Generator::text(&w.rmap_generators[index].display)).unwrap_or_default())
+}
+
+/// `EERMGetGeneratorDisplayName(name)`: owned display-name C string, else `None`.
+pub fn generator_display_by_name(name: &[u8]) -> Option<std::ffi::CString> {
+    crate::world::game_hooks::with_world(|w| generator_display_by_name_in(w, name))
 }
 
 /// `EEClearRandomMapGenerators` (the shutdown's): 0.
@@ -1413,5 +1433,23 @@ mod generator_tests {
         assert_eq!(find_generator(&list, b"Continental"), Some(0));
         assert_eq!(find_generator(&list, b"continental"), None);
         assert_eq!(find_generator(&list, b"Continental2"), None);
+    }
+
+    #[test]
+    fn owned_generator_queries_on_world_never_return_borrowed_pointers() {
+        let mut world = crate::World::new();
+        world.rmap_generators.push(Generator::new(b"Continental", b"Continents", b"Default"));
+        assert_eq!(generator_count_in(&world), 1);
+        let name = generator_text_in(&world, 0, false);
+        let disp = generator_text_in(&world, 0, true);
+        let past = generator_text_in(&world, 5, true);
+        let by_name = generator_display_by_name_in(&world, b"Continental");
+        assert_eq!(find_generator_index_in(&world, b"Continental"), Some(0));
+        assert_eq!(generator_display_name_in(&world, 0).as_deref(), Some("Continents"));
+        world.rmap_generators.clear();
+        assert_eq!(name.as_bytes(), b"Continental");
+        assert_eq!(disp.as_bytes(), b"Continents");
+        assert_eq!(past.as_bytes(), b"");
+        assert_eq!(by_name.unwrap().as_bytes(), b"Continents");
     }
 }

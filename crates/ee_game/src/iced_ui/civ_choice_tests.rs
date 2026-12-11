@@ -214,3 +214,29 @@ fn layout_fits_viewport_at_800x600_and_1920x1080() {
     let s = CivChoiceScreen::new(Assets::synthetic(), sample_snapshot(Some(1), false));
     crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080("civ_choice", |size| s.view::<Cpu>(size));
 }
+
+#[test]
+fn enter_is_ok_as_the_forms_hot_keys() {
+    use iced_core::keyboard::{self, key};
+    theme::load_test_fonts();
+    let s = CivChoiceScreen::new(Assets::synthetic(), sample_snapshot(Some(1), false));
+    let mut ui = simulator(&s);
+    let press = |named: key::Named, location: keyboard::Location| {
+        iced_core::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(named),
+            modified_key: keyboard::Key::Named(named),
+            physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+            location,
+            modifiers: keyboard::Modifiers::empty(),
+            text: None,
+            repeat: false,
+        })
+    };
+    // Enter and the keypad's Enter (both Ok in the form's open event), not Escape (the form had none)
+    ui.simulate([
+        press(key::Named::Enter, keyboard::Location::Standard),
+        press(key::Named::Enter, keyboard::Location::Numpad),
+        press(key::Named::Escape, keyboard::Location::Standard),
+    ]);
+    assert_eq!(ui.into_messages().collect::<Vec<_>>(), vec![Message::Ok, Message::Ok]);
+}

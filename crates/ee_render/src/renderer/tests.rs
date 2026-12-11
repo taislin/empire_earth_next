@@ -35,6 +35,25 @@ fn the_renderer_writes_a_stats_line_when_due() {
 }
 
 #[test]
+fn an_undrawn_scene_skips_the_world_passes_and_drops_their_draws() {
+    let world: Vec<Pass> = Pass::ALL.into_iter().filter(|p| p.draws_world()).collect();
+    assert_eq!(world, [Pass::Sky, Pass::Terrain, Pass::Water, Pass::Shadows, Pass::Models, Pass::Effects]);
+    let mut r = Renderer::new();
+    r.begin_frame((64, 48));
+    r.frame_mut().unwrap().models.states.push(models::ModelState::default());
+    r.set_world_drawn(false);
+    assert!(r.run_pass(Pass::Models, None), "skipped: done without targets");
+    assert!(r.frame_mut().unwrap().models.states.is_empty(), "the recorded models dropped");
+    assert!(!r.run_pass(Pass::World2d, None), "the in-world 2D and the pointer are not skipped");
+    assert!(!r.run_pass(Pass::Pointer, None));
+    r.set_world_drawn(true);
+    r.frame_mut().unwrap().models.states.push(models::ModelState::default());
+    assert!(!r.run_pass(Pass::Models, None), "a key scene draws (none without targets)");
+    assert_eq!(r.frame_mut().unwrap().models.states.len(), 1);
+    assert_eq!(r.end_frame(), None);
+}
+
+#[test]
 fn quads_are_cut_to_the_frame_and_become_two_triangles_in_clip_space() {
     let mut f = FrameDesc::new((100, 50));
     f.push_quad(Rect::new(-10.0, -10.0, 20.0, 20.0), Rgba::new(1.0, 0.0, 0.0, 1.0));

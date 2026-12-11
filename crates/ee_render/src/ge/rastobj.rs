@@ -1,5 +1,5 @@
 //! `GERasterizer`'s base state as a whole Rust object (R4.3, twelfth part): the ambient colours, the per-screen
-//! render state records, the debug font and text, the drawing lock, the water ripple, the culling, the flags, the
+//! render state records, the debug font and text, the drawing lock, the culling, the flags, the
 //! name and the screen id, with every method of GERasterizer.cpp (the constructor's debug text, the destructor,
 //! `Activate`, `AddValidScreen`, `CreateFontBitmap`, `Deactivate`, the two `GetPixelSize`s, the two model visibility
 //! tests and the state setters) and the statics (the rasterizer list and the active rasterizer).
@@ -180,22 +180,6 @@ pub enum EeGeRastOp {
     SurfaceDereference,
     /// `obj->Dereference()` (a texture: GETexture's own).
     TextureDereference,
-    /// `*(GE3DPoint*)a = obj->GetCenterPoint()` (a model).
-    ModelCenter,
-    /// `obj->GetBoundingRadius(a)`, as its bits.
-    ModelBoundingRadius,
-    /// `obj->GetGraphicsBoundingRadius()`, as its bits.
-    ModelGraphicsRadius,
-    /// `*(GETransformation*)b = obj->GetInternalTransform(a)`.
-    ModelInternalTransform,
-    /// `obj->GetScale()` (a placed model), as its bits.
-    PlacedScale,
-    /// `obj->GetFrame()`.
-    PlacedFrame,
-    /// `obj->GetModel()`.
-    PlacedModel,
-    /// `*(GETransformation*)a = obj->GetLocation()`.
-    PlacedLocation,
 }
 
 /// The host: `owner` is the C++ rasterizer of the object calling.
@@ -276,7 +260,6 @@ pub struct EeGeRasterizer {
     debug_text: usize,
     drawing_access: usize,
     ambient_intensity: f32,
-    water_ripple: [f32; 3],
     culling: u32,
     is_poly_area_profiling: bool,
     is_activated: bool,
@@ -318,6 +301,23 @@ fn placed_transformation(location: &GeTransformation, internal: &GeTransformatio
     t
 }
 
+/// `GetPixelSize(placed model, viewport, orthographic)` of a loaded model: its location times its frame's internal
+/// transform, scaled about its location, its record's centre through that and the camera, and its frame's radius.
+pub fn placed_pixel_size(
+    location: &GeTransformation,
+    scale: f32,
+    frame: usize,
+    model: &crate::openformats::model_info::ModelInfo,
+    v: &GeViewport,
+    orthographic: bool,
+) -> f32 {
+    let internal = model.internal(frame).unwrap_or(GeTransformation::IDENTITY);
+    let t = placed_transformation(location, &internal, scale);
+    let camera = v.camera_inverse.apply_point(t.apply_point(model.center));
+    let radius = model.radius(frame).unwrap_or_default() * scale;
+    pixel_width(v, camera, radius, orthographic)
+}
+
 /// `GetPixelSize(placed model, viewport, orthographic)` of a built model a unit's physical model keeps as its
 /// bounding volumes (the farm's ground; its internal transform the identity).
 pub fn volumes_pixel_size(
@@ -356,9 +356,8 @@ fn pixel_width(v: &GeViewport, mut camera: Ge3DPoint, radius: f32, orthographic:
     width
 }
 
-/// The rasterizer's calls on the debug text, the models and the placed models, each of which is one call or read of
-/// their Rust objects (a `GEText` and a `GEModel` hold theirs, a `GEPhysicalModel` is `modobj.rs`'s `PlacedModel`:
-/// `cppobj.rs`): made here rather than through the C++ host (a test's fake host answers them instead). Floats are
+/// The rasterizer's calls on the debug text, each of which is one call or read of its Rust object (a `GEText` holds
+/// it: `cppobj.rs`): made here rather than through the C++ host (a test's fake host answers them instead). Floats are
 /// their bits, as the host's.
 ///
 /// # Safety
@@ -369,15 +368,11 @@ unsafe fn direct_op(owner: usize, op: EeGeRastOp, obj: usize, a: isize, b: isize
         return None;
     }
     use crate::ge::cppobj;
-    use crate::ge::modobj::{ee_ge_mod_get, ee_ge_mod_ptr, EeGeModPtr, EeGeModVal, EeGeModel, PlacedModel};
     use crate::ge::smallobj::{
         ee_ge_text_color, ee_ge_text_location, ee_ge_text_set_alignment, ee_ge_text_set_font,
         ee_ge_text_set_transparent, EeGeText,
     };
     let text = || cppobj::plain::<EeGeText>(obj);
-    let model = || cppobj::counted::<EeGeModel>(obj);
-    let ptr = |field: EeGeModPtr| ee_ge_mod_ptr(model(), field);
-    let placed = || &*(obj as *const PlacedModel);
     Some(match op {
         EeGeRastOp::NameNew => cppobj::owned::str_new_copy(a as usize) as isize,
         EeGeRastOp::NameDelete => {
@@ -452,29 +447,6 @@ unsafe fn direct_op(owner: usize, op: EeGeRastOp, obj: usize, a: isize, b: isize
             location.y = f32::from_bits(b as u32);
             0
         }
-        EeGeRastOp::ModelCenter => {
-            *(a as *mut Ge3DPoint) = *ptr(EeGeModPtr::Center).cast::<Ge3DPoint>();
-            0
-        }
-        EeGeRastOp::ModelBoundingRadius => {
-            (*ptr(EeGeModPtr::BoundingRadii).cast::<f32>().add(a as usize)).to_bits() as isize
-        }
-        EeGeRastOp::ModelGraphicsRadius => {
-            let frame = ee_ge_mod_get(model(), EeGeModVal::CurrentFrame) as u32 as usize;
-            (*ptr(EeGeModPtr::BoundingRadii).cast::<f32>().add(frame)).to_bits() as isize
-        }
-        EeGeRastOp::ModelInternalTransform => {
-            *(b as *mut GeTransformation) =
-                *ptr(EeGeModPtr::InternalTransforms).cast::<GeTransformation>().add(a as usize);
-            0
-        }
-        EeGeRastOp::PlacedScale => placed().scale.to_bits() as isize,
-        EeGeRastOp::PlacedFrame => placed().frame as isize,
-        EeGeRastOp::PlacedModel => placed().model as isize,
-        EeGeRastOp::PlacedLocation => {
-            *(a as *mut GeTransformation) = placed().location;
-            0
-        }
         _ => return None,
     })
 }
@@ -507,16 +479,8 @@ impl EeGeRasterizer {
         (self.host)(self.owner as *mut c_void, op, obj as *mut c_void, a, b)
     }
 
-    /// A float a host call answered as its bits.
-    ///
-    /// # Safety
-    /// As `op`.
-    unsafe fn float(&self, op: EeGeRastOp, obj: usize, a: isize) -> f32 {
-        f32::from_bits(self.op(op, obj, a, 0) as u32)
-    }
-
     /// `GERasterizer(inName)`: the name, the drawing lock, the white-on-black Arial 9 debug text; not activated,
-    /// culling counter-clockwise, screen 1, no ripple.
+    /// culling counter-clockwise, screen 1.
     ///
     /// # Safety
     /// `host` answers every operation for `owner`; `name` is a C++ `UString`.
@@ -531,7 +495,6 @@ impl EeGeRasterizer {
             debug_text: 0,
             drawing_access: 0,
             ambient_intensity: 0.0,
-            water_ripple: [0.0; 3],
             culling: 0,
             is_poly_area_profiling: false,
             is_activated: false,
@@ -559,7 +522,6 @@ impl EeGeRasterizer {
         r.is_poly_area_profiling = false;
         r.culling = CULL_CCW;
         r.screen_id = 1;
-        r.water_ripple = [0.0; 3];
         Box::into_raw(r)
     }
 
@@ -619,52 +581,6 @@ impl EeGeRasterizer {
     /// The record of screen `screen`, or NULL past the screens.
     fn screen(&self, screen: u32) -> *mut EeGeRastScreen {
         self.screens.get(screen as usize).copied().unwrap_or(std::ptr::null_mut())
-    }
-
-    /// A model's camera-space centre: `transform` then the viewport's camera inverse.
-    ///
-    /// # Safety
-    /// `model` is a C++ model.
-    unsafe fn camera_center(&self, model: usize, v: &GeViewport, t: &GeTransformation) -> Ge3DPoint {
-        let mut center = Ge3DPoint::default();
-        self.op(EeGeRastOp::ModelCenter, model, std::ptr::from_mut(&mut center) as isize, 0);
-        v.camera_inverse.apply_point(t.apply_point(center))
-    }
-
-    /// `GetPixelSize(model, viewport, transformation, scale, orthographic)`: frame 0's radius.
-    ///
-    /// # Safety
-    /// `model` is a C++ model.
-    pub unsafe fn pixel_size(
-        &self,
-        model: usize,
-        v: &GeViewport,
-        t: &GeTransformation,
-        scale: f32,
-        orthographic: bool,
-    ) -> f32 {
-        let camera = self.camera_center(model, v, t);
-        let radius = self.float(EeGeRastOp::ModelBoundingRadius, model, 0) * scale;
-        pixel_width(v, camera, radius, orthographic)
-    }
-
-    /// `GetPixelSize(placed model, viewport, orthographic)`: its location times its frame's internal transform,
-    /// scaled about its location, and its frame's radius.
-    ///
-    /// # Safety
-    /// `placed` is a C++ `GEPhysicalModel` with a model.
-    pub unsafe fn placed_pixel_size(&self, placed: usize, v: &GeViewport, orthographic: bool) -> f32 {
-        let scale = self.float(EeGeRastOp::PlacedScale, placed, 0);
-        let frame = self.op(EeGeRastOp::PlacedFrame, placed, 0, 0);
-        let model = self.op(EeGeRastOp::PlacedModel, placed, 0, 0) as usize;
-        let mut location = GeTransformation::IDENTITY;
-        self.op(EeGeRastOp::PlacedLocation, placed, std::ptr::from_mut(&mut location) as isize, 0);
-        let mut internal = GeTransformation::IDENTITY;
-        self.op(EeGeRastOp::ModelInternalTransform, model, frame, std::ptr::from_mut(&mut internal) as isize);
-        let t = placed_transformation(&location, &internal, scale);
-        let camera = self.camera_center(model, v, &t);
-        let radius = self.float(EeGeRastOp::ModelBoundingRadius, model, frame) * scale;
-        pixel_width(v, camera, radius, orthographic)
     }
 
     /// `SetAmbientColor` / `SetAmbientIntensity`: the computed colour is the colour times the intensity.
@@ -793,26 +709,6 @@ pub unsafe fn ee_ge_rast_set_ambient_intensity(p: *mut EeGeRasterizer, intensity
     r.compute_ambient();
 }
 
-/// `SetWaterRippleEffect` (`set`) or `GetWaterRippleEffect`: the three ripple values.
-///
-/// # Safety
-/// `p` is live; `ripple` points at three floats.
-pub unsafe fn ee_ge_rast_ripple(p: *mut EeGeRasterizer, ripple: *mut [f32; 3], set: bool) {
-    if set {
-        rs(p).water_ripple = *ripple;
-    } else {
-        *ripple = rs(p).water_ripple;
-    }
-}
-
-/// `SetWaterRippleEffect(r0, r1, r2)`: the three ripple values.
-///
-/// # Safety
-/// `p` is live.
-pub unsafe fn ee_ge_rast_ripple_values(p: *mut EeGeRasterizer, r0: f32, r1: f32, r2: f32) {
-    rs(p).water_ripple = [r0, r1, r2];
-}
-
 /// One of the base's render state setters on screen `screen` (floats as their bits).
 ///
 /// # Safety
@@ -878,20 +774,6 @@ pub unsafe fn ee_ge_rast_set_fog_range(p: *mut EeGeRasterizer, screen: u32, star
 /// `p` is live; `screen` is one of its screens; `viewport` is valid.
 pub unsafe fn ee_ge_rast_set_viewport(p: *mut EeGeRasterizer, screen: u32, viewport: *const GeViewport) {
     (*(&*p).screen(screen)).viewport = *viewport;
-}
-
-/// `GetPixelSize(inModel, inViewport, inOrthographic)` of a placed model.
-///
-/// # Safety
-/// `p` is live; `placed` is a C++ `GEPhysicalModel` with a model; `viewport` is valid.
-pub unsafe fn ee_ge_rast_placed_pixel_size(
-    p: *mut EeGeRasterizer,
-    placed: *const c_void,
-    viewport: *const GeViewport,
-    orthographic: bool,
-) -> f32 {
-    let v = *viewport;
-    (&*p).placed_pixel_size(placed as usize, &v, orthographic)
 }
 
 /// `GERasterizer::GetActiveRasterizer()`.

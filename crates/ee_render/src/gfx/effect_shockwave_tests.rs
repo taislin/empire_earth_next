@@ -146,7 +146,6 @@ fn the_draw_swells_and_fades() {
             format!("scale {scale}"),
             "fogfactor 5 6 7 1".into(),
             "ambient 0.25 0.25 0.25".into(),
-            "prepare".into(),
             "draw 1".into(),
             "fog 1".into()
         ]

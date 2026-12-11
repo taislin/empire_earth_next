@@ -1034,22 +1034,9 @@ pub fn msg_world_act(m: P, i: &[i64], f: &[f32], a: P, b: P) {
             super::entry_options_write_lock(false);
             md::ui_lobby_update_player(i[1], i[2]);
         }
-        EE_NETMSG_WACT_POST_CHAT => {
-            #[cfg(not(test))]
-            let action = {
-                let act =
-                    super::game_actions_cpp_host::ga_new(crate::screens::game_actions::EE_SCREENS_GA_CHAT) as usize;
-                let act_obj = super::records::at_head_mut::<super::game_actions_cpp_host::EeARustObj>(act, 0);
-                let rec_msg = super::records::at_head_mut::<super::mrecord::EeGamecppMRecord>(m, 0);
-                act_obj.text.assign(&rec_msg.string);
-                act_obj.fields.mFromLocalPlayer = i[1] != 0;
-                act
-            };
-            #[cfg(test)]
-            let action = 0usize;
-            super::post_action(action);
-            super::release_counted(action);
-        }
+        // the lobby's chat line (EEMChat, posted as EEAAddChatMessage): only the multiplayer lobby's chat box sent
+        // it, and no game opens that lobby (WON staging is the players' lobby; PORT_LEARNINGS, p3-2c)
+        EE_NETMSG_WACT_POST_CHAT => {}
         EE_NETMSG_WACT_TIMER_EXPIRED => {
             let event = super::server_direct::new_screen_event(crate::screens::cpp_events::EE_SCREENS_EV_TIMER_EXPIRED);
             md::ui_post_event(event);

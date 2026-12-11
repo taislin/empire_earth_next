@@ -196,6 +196,11 @@ pub(crate) fn form_unlock_background(form: usize) {
 
 /// `gUIManager->GetFormByID(form)->GetMusicFileName()`.
 pub(crate) fn form_music(form: u32, o: EeScreensShimOut) {
+    if form == crate::screens::civ_whole::FORM_BUILDER as u32 {
+        // the builder's form is model-backed (civ_builder_model.rs): its music is the model's
+        out(o, &crate::iced_ui::with_civ_builder(|m| m.music.clone()));
+        return;
+    }
     let p = direct::form_call(form_by_id(form), EeUiFormCall::MusicFileName, 0, 0);
     // SAFETY: the form's NUL-terminated music file name (or NULL)
     out(o, &unsafe { direct::c_bytes(p as *const c_void) });
@@ -203,6 +208,11 @@ pub(crate) fn form_music(form: u32, o: EeScreensShimOut) {
 
 /// `gUIManager->GetFormByID(form)->SetMusicFileName(text)`.
 pub(crate) fn form_set_music(form: u32, t: EeScreensShimText) {
+    if form == crate::screens::civ_whole::FORM_BUILDER as u32 {
+        let music = text(t).to_vec();
+        crate::iced_ui::with_civ_builder(|m| m.music = music);
+        return;
+    }
     let name = direct::c_text(text(t));
     direct::form_call(form_by_id(form), EeUiFormCall::SetMusicFileName, name.as_ptr() as isize, 0);
 }
@@ -373,19 +383,6 @@ pub(crate) fn label_delete_array(label: usize) {
     direct::label_call(ui(label), EeUiLabelCall::DeleteArray, 0, 0);
 }
 
-/// `form->GetControl(control)` as a label: `GetGEText()->SetFgColor(GEColor(red, green, blue))`.
-pub(crate) fn label_text_colour(form: usize, control: u32, red: f32, green: f32, blue: f32) {
-    let t = direct::label_call(ctl(ui(form), control), EeUiLabelCall::Text, 0, 0).unwrap_or(0);
-    text_set_fg(t, red, green, blue);
-}
-
-/// `form->GetControl(control)` as a combo box: `GetTextLabel()->GetGEText()->SetFgColor(GEColor(red, green, blue))`.
-pub(crate) fn combo_text_colour(form: usize, control: u32, red: f32, green: f32, blue: f32) {
-    let label = direct::combo_call(ctl(ui(form), control), EeUiComboCall::Part, 4, 0).unwrap_or(0);
-    let t = direct::label_call(label as UiCpp, EeUiLabelCall::Text, 0, 0).unwrap_or(0);
-    text_set_fg(t, red, green, blue);
-}
-
 /// `static_cast<UITextLabel*>(form->GetControl(control))->GetTextAsInt(0)` (`atoi` of line 0).
 pub(crate) fn sc_ds_label_number(form: usize, control: u32) -> u32 {
     atoi(&label_text(ctl(ui(form), control))) as u32
@@ -408,22 +405,7 @@ pub(crate) fn tp_cl_append(t: EeScreensShimText) {
     label_append(ctl(form, EEChatLogControl::kChatLogChatLogTextBox as u32), text(t));
 }
 
-/// The predefined civilization form's control `index` (`EEScreensPdcsControl`).
-fn pdcs_control(index: u32) -> UiCpp {
-    ctl(form_by_id(EEFormID::kFormPredefinedCiv as u32), index)
-}
-
-/// `EEScreensPdcsControl(5)->SetText(text)` (a label).
-pub(crate) fn tp_pdcs_label(t: EeScreensShimText) {
-    label_set_text(pdcs_control(5), text(t));
-}
-
 // ---- buttons
-
-/// `static_cast<UICheckBox*>(check)->GetTextLabel()`.
-pub(crate) fn check_box_label(check: usize) -> usize {
-    direct::button_call(ui(check), EeUiButtonCall::TextLabel, 0, 0).unwrap_or(0) as usize
-}
 
 /// `static_cast<UIButton*>(form->GetControl(control))->GetGEText()->GetFont()`.
 pub(crate) fn button_font(form: usize, control: u32) -> usize {
@@ -465,26 +447,6 @@ pub(crate) fn sel_combo(control: usize, selection: EeScreensShimULongOut) -> i32
     }
     // SAFETY: a live combo box; the out number of the call
     unsafe { direct::combo_current_selection(control as *mut c_void, selection.0) as i32 }
-}
-
-/// `EEScreensPdcsControl(3)->GetCurrentSelection(*selection)`.
-pub(crate) fn pdcs_selection(selection: EeScreensShimULongOut) -> i32 {
-    list_selection(pdcs_control(3), selection)
-}
-
-/// `EEScreensPdcsControl(3)->GetData(selection)`.
-pub(crate) fn pdcs_line(selection: u32, o: EeScreensShimOut) {
-    out(o, &direct::list_line(pdcs_control(3), selection as u32 as isize).unwrap_or_default());
-}
-
-/// `static_cast<EECBUIListBox*>(list)->SetAutoSelect(value)` (UIListBox's).
-pub(crate) fn cb_list_set_auto_select(list: usize, value: bool) {
-    direct::list_call(ui(list), EeUiListCall::SetAutoSelect, value as isize, 0);
-}
-
-/// `CBB(list)->UILBString::CopyData()` (the base's).
-pub(crate) fn cbb_base_copy_data(list: usize) -> i64 {
-    direct::list_call(ui(list), EeUiListCall::CopyData, 0, 0).unwrap_or(0) as i32 as i64
 }
 
 /// `static_cast<UIFileComboBox*>(form->GetControl(control))->InsertLine(text, index)` (UIComboBox's).
@@ -537,49 +499,6 @@ pub(crate) fn file_list_create(list: usize) {
     file_list(ui(list), EeUiFileListCall::CreateEntries, 1);
 }
 
-/// `dynamic_cast<UIFileListBox*>(control)` (a file combo box is no list: its file list's C++ object is a combo).
-pub(crate) fn cbh_as_file_list(control: usize) -> usize {
-    if is(Kind::FileList, ui(control)) && is(Kind::List, ui(control)) {
-        control
-    } else {
-        0
-    }
-}
-
-/// `dynamic_cast<EECBUIListBox*>(control)`: a list box of the builder's kind.
-pub(crate) fn cbh_as_list(control: usize) -> usize {
-    if direct::list_kind(ui(control)) == Some(ee_ui::listobj::EeUiListKind::CivBuilder) {
-        control
-    } else {
-        0
-    }
-}
-
-/// `list->AddValidExtension(UString(".civ"))`.
-pub(crate) fn cbh_fl_add_extension(list: usize) {
-    file_list(ui(list), EeUiFileListCall::AddExtension, c".civ".as_ptr() as isize);
-}
-
-/// `list->CreateEntries(1)`.
-pub(crate) fn cbh_fl_create_entries(list: usize) {
-    file_list(ui(list), EeUiFileListCall::CreateEntries, 1);
-}
-
-/// `list->GetCurrentSelection(*index)`.
-pub(crate) fn cbh_fl_selection(list: usize, index: EeScreensShimULongOut) -> i32 {
-    list_selection(ui(list), index)
-}
-
-/// `list->GetData(line)`.
-pub(crate) fn cbh_fl_line(list: usize, line: u32, o: EeScreensShimOut) {
-    out(o, &direct::list_line(ui(list), line as u32 as isize).unwrap_or_default());
-}
-
-/// `list->DeleteSelectedFile()`.
-pub(crate) fn cbh_fl_delete(list: usize) -> i32 {
-    file_list(ui(list), EeUiFileListCall::DeleteSelected, 0) as i32
-}
-
 // ---- hot keys
 
 /// `key->SetKey(code)`.
@@ -621,17 +540,6 @@ pub(crate) fn background_set_visible(background: usize, visible: bool) {
 }
 
 // ---- the predefined civilization form's controls
-
-/// `EEScreensPdcsControl(index)`.
-pub(crate) fn sc_pdcs_control(index: u32) -> usize {
-    pdcs_control(index) as usize
-}
-
-/// `EEScreensPdcsControl(5)->SetDisplayMode(kDisplayModeHidden)` (UIControl's, not virtual).
-pub(crate) fn sc_pdcs_hide_label() {
-    let hidden = ee_ui::ids::UIDisplayMode::kDisplayModeHidden as isize;
-    direct::control_call(pdcs_control(5), EeUiControlCall::SetDisplayMode, hidden, 0);
-}
 
 // ---- the screens' control calls (LLE/UI round 11: once EEScreens.cpp's one-statement shims; each the same inward
 // call the C++ forwarder made, on the control's Rust object)
@@ -785,11 +693,6 @@ pub(crate) fn sc_pgs_apply_r(form: usize, control: u32) {
     unsafe { ee_ui::controlobj::ee_ui_control_set_rectangle(r, c, v.as_mut_ptr()) };
 }
 
-/// `ee_screens_civ_fill_list(form->GetControl(control))`.
-pub(crate) fn sc_pdcs_fill(form: usize, control: u32) {
-    crate::screens::civ_whole_ffi::ee_screens_civ_fill_list(ctl(ui(form), control));
-}
-
 /// `static_cast<UIFileComboBox*>(form->GetControl(kCampaignEditorBackgroundImageComboBox))->GetListBox()
 /// ->GetData(index).EqualsIgnoreCase(text)` (`PlatMbsICmp`).
 pub(crate) fn tp_ce_bg_equals(form: usize, index: u32, t: EeScreensShimText) -> bool {
@@ -876,37 +779,6 @@ pub(crate) fn bitmap_set_corners(
             q[3].as_ptr().cast(),
         )
     }
-}
-
-/// `static_cast<UIBitmap*>(form->GetControl(control))->SetBitmap(gUIManager->GetCheckDownOn())` (`on`) or
-/// `GetCheckDownOff()`.
-fn le_bitmap(form: usize, control: u32, on: bool) {
-    let r = bitmap_record(form, control);
-    if r.is_null() {
-        return;
-    }
-    let b = direct::manager_call(manager(), EeUiManagerCall::Bitmap, if on { 14 } else { 12 }, 0, 0);
-    // SAFETY: a live bitmap control's record (its host stored by its Init)
-    unsafe { ee_ui::mediaobj::bitmap_call(r, (*r).mBitmapHost, ee_ui::mediaobj::EeUiBitmapCall::SetBitmap, b) };
-}
-
-pub(crate) fn rc_le_bitmap_on(form: usize, control: u32) {
-    le_bitmap(form, control, true)
-}
-
-pub(crate) fn rc_le_bitmap_off(form: usize, control: u32) {
-    le_bitmap(form, control, false)
-}
-
-/// `static_cast<EEUICPing*>(form->GetControl(control))->SetPing(ping)`.
-pub(crate) fn rc_le_ping(form: usize, control: u32, ping: f32) {
-    let c = ctl(ui(form), control);
-    if !direct::control_is(c, ee_ui::controlobj::EeUiControlKind::Ping) {
-        return;
-    }
-    let r = direct::with_fields(c, |r| r.mKindRecord).unwrap_or(core::ptr::null_mut());
-    // SAFETY: a live ping meter, its record (the kind record) and the control (its host)
-    unsafe { crate::screens::hud_ctl_ffi::ee_screens_ping_set(r.cast(), c, ping) };
 }
 
 /// The delete question's Yes: `((UIFileListBox*)list)->DeleteSelectedFile()`.

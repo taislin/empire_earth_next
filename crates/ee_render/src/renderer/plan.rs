@@ -41,6 +41,11 @@ impl Pass {
         Pass::Pointer,
     ];
 
+    /// Whether the pass draws the 3D world (what the null 3D device skips between its key scenes: `EE_GX_NULL3D`).
+    pub fn draws_world(self) -> bool {
+        matches!(self, Pass::Sky | Pass::Terrain | Pass::Water | Pass::Shadows | Pass::Models | Pass::Effects)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Pass::Sky => "sky",

@@ -10,7 +10,7 @@
 //! bars). A bar's own methods are called on its Rust object (`barobj`, through the op `BarOf`), its virtuals
 //! (`SetEnabled`) through the C++. `guiscroll` keeps the conditions' and the bars' numbers, as before.
 
-use crate::handles::StateCell as RefCell;
+use ee_won_core::handles::StateCell as RefCell;
 use std::ffi::c_void;
 use std::sync::Arc;
 

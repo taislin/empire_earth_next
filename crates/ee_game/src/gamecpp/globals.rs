@@ -174,7 +174,6 @@ macro_rules! ee_globals {
 
 ee_globals! {
     ptr gTextureManager = "?gTextureManager@@3PEAVGETextureManager@@EA";
-    ptr gModelManager = "?gModelManager@@3PEAVGEModelManager@@EA";
     ptr gFontArial8 = "?gFontArial8@@3PEAVGEFont@@EA";
     ptr gFontArial9 = "?gFontArial9@@3PEAVGEFont@@EA";
     ptr gU531930 = "?gU531930@@3PEAVGEFont@@EA";
@@ -362,7 +361,7 @@ mod tests {
 
     #[test]
     fn symbols_are_msvc_names() {
-        assert_eq!(NAMES.len(), 98);
+        assert_eq!(NAMES.len(), 97);
         for (name, msvc) in NAMES {
             assert!(msvc.starts_with(&format!("?{name}@@3")), "{name}: {msvc}");
         }

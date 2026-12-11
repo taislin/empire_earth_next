@@ -78,14 +78,14 @@ fn call(call: EeWonRunCall, a: isize, op: &dyn Fn(Op, isize) -> isize) -> isize 
     // the lobby music and the logon sound are soundobj.rs's in the game (R6 WON GUI round 41)
     let on = |o: Op| {
         use crate::resource::EeWonLobbyRes as R;
-        use ee_won_gui::soundobj::EeWonSoundCall as SC;
+        use ee_won_core::sound::SoundCall as SC;
         let (row, call) = match o {
             Op::MusicStop => (R::LobbyGlobal_LobbyMusic_Sound, SC::Stop),
             Op::MusicResume => (R::LobbyGlobal_LobbyMusic_Sound, SC::Resume),
             Op::LogonSoundStop => (R::LobbyGlobal_SierraLogon_Sound, SC::Stop),
             _ => return op(o, 0),
         };
-        if !ee_won_gui::compobj::is_game() {
+        if !ee_won_core::game::is_game() {
             return op(o, 0);
         }
         crate::eesound::res_sound(row, call, 0)
@@ -183,7 +183,7 @@ fn game_run_op(o: Op, a: isize) -> Option<isize> {
 fn game_window_op(o: Op, a: isize) -> Option<isize> {
     use ee_won_gui::gamewin::made;
     use ee_won_gui::wmobj::EeWonWmCall as W;
-    if !ee_won_gui::compobj::is_real_game() {
+    if !ee_won_core::game::is_game() {
         return None;
     }
     Some(match o {
@@ -203,6 +203,36 @@ pub(crate) fn ee_won_lobbyrun_call(host: EeWonRunHostFn, run: EeWonRunCall, a: i
         (None, None) => 0,
     };
     call(run, a, &op)
+}
+
+/// `LobbyRun()` in the game, driven from the game's pump instead of run (P3-6 step 3): the run's state set as
+/// `LobbyRun` sets it and the lobby's message loop begun (`gamewin::begin_loop`), or, for a lobby whose init failed,
+/// its failure dialog begun; `then` gets the run's status once the loop is exited (`LobbyRun`'s result: the lobby's
+/// status, 0 without a lobby, after the failure dialog or without the lobby's window).
+pub fn begin_game_run(then: Box<dyn FnOnce(isize) + Send>) {
+    let op = |o: Op, a: isize| game_run_op(o, a).unwrap_or(0);
+    let on = |o: Op| op(o, 0);
+    if on(Op::InitFailedWithDialog) != 0 {
+        let window = on(Op::FailureWindow);
+        if window != 0 && op(Op::WindowVisible, window) != 0 {
+            return crate::gameprv::begin_failure_dialog(window, Box::new(move |_| then(0)));
+        }
+        return then(0);
+    }
+    if on(Op::HasData) == 0 {
+        return then(0);
+    }
+    set(F::LobbyStatus, 0);
+    set(F::RunMode, 1);
+    set(F::Suspended, 0);
+    let ended = Box::new(move |_| {
+        let has_data = game_run_op(Op::HasData, 0).unwrap_or(0) != 0;
+        then(if has_data { get(F::LobbyStatus) as i32 as isize } else { 0 });
+    });
+    if let Err(ended) = ee_won_gui::gamewin::begin_loop(ended) {
+        // no lobby window (MessageLoop's -1): the run over at once, as LobbyRun after its loop
+        ended(-1);
+    }
 }
 
 /// One of the lobby's run functions in the game (`LobbyRun()` ...).

@@ -98,7 +98,7 @@ pub unsafe fn ee_ui_form_host(
 }
 
 /// `UIForm::Create(file, manager)`: every forms record read from the file; each with a form id above 0 made by the
-/// manager (`CreateForm`), added and its group 0 enabled. The last read's result (the count's when it failed).
+/// manager (`CreateForm`), added and its group 0 enabled (none that the manager does not make). The last read's result (the count's when it failed).
 pub(crate) fn create_forms<C: Cpp + ?Sized>(c: &mut C, file: usize, m: usize) -> i32 {
     let mut count: u32 = 0;
     c.file_open(file);
@@ -118,6 +118,10 @@ pub(crate) fn create_forms<C: Cpp + ?Sized>(c: &mut C, file: usize, m: usize) ->
                 continue;
             }
             let form = c.mgr_create_form(m, Bytes::of(&record));
+            if form == 0 {
+                // a form the game does not create (a model-backed screen's: ee_game iced_ui::nav)
+                continue;
+            }
             c.mgr_add_form(m, form);
             c.form_enable_group0(form);
         }

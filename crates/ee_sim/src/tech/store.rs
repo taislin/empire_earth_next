@@ -215,6 +215,9 @@ pub fn remove_tree(id: TechTreeId) -> Option<EeTechTreeFields> {
 /// The database's global tech tree (`gTechTree`), allocated on first access.
 #[track_caller]
 pub fn global_tree() -> TechTreeId {
+    if let Some(id) = with(|s| s.global_tree) {
+        return id;
+    }
     with_mut(TechStore::global_tree)
 }
 

@@ -10,14 +10,13 @@ use ee_base::math::transform::RotationOrder;
 use ee_base::math::types::{Ge3DPoint, GeTransformation};
 use ee_base::math::um;
 
+use crate::gfx::draw_list::DrawList;
 use crate::gfx::effect_orbit::{copy_orbitals, keep_angles, update_orbitals};
 use crate::gfx::effect_rising::{EeGfxEffect3DOp, EeGfxGraphicFacts, Effect3DHost};
 use crate::gfx::effect_state::{identity, load_point, save_point, EeGfxEffectRecord, EffectFile};
 use crate::gfx::effects::EeGfxColor;
 use crate::gfx::lighting::EeGfxLighting;
-use crate::gfx::raster::{
-    Raster, BLEND_INV_SRC_ALPHA, BLEND_ONE, BLEND_SRC_ALPHA, ZBUFFER_TEST_AND_WRITE, ZBUFFER_TEST_ONLY,
-};
+use crate::gfx::raster::{BLEND_INV_SRC_ALPHA, BLEND_ONE, BLEND_SRC_ALPHA, ZBUFFER_TEST_AND_WRITE, ZBUFFER_TEST_ONLY};
 
 /// `kEffect3DIcon`, `kEffect3DGoal`.
 pub const EE_GFX_EFFECT_KIND_ICON: i32 = 2;
@@ -260,12 +259,12 @@ fn restart<H: Effect3DHost>(r: &mut EeGfxEffectRecord, h: &mut H) {
 ///
 /// # Safety
 /// As `effect_rising::effect3d`.
-pub(crate) fn icon<H: Effect3DHost, R: Raster>(
+pub(crate) fn icon<H: Effect3DHost>(
     op: EeGfxEffect3DOp,
     r: &mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    x: &mut DrawList,
 ) -> i32 {
     // SAFETY (every access below): the function's contract; no reference to the record is kept across a host call
     match op {
@@ -365,7 +364,7 @@ pub(crate) fn icon<H: Effect3DHost, R: Raster>(
 
 /// The goal's countdown: `left` ms as m:ss over `location`, black, then white one pixel up and left
 /// (`GetMinutesAndSeconds`, `"%ld:%.2ld"`).
-fn draw_label<R: Raster>(x: &mut R, left: u32, location: &Ge3DPoint) {
+fn draw_label(x: &mut DrawList, left: u32, location: &Ge3DPoint) {
     let minutes = left / 1000 / 60;
     let seconds = (left - minutes.wrapping_mul(60000)) / 1000;
     let text = format!("{minutes}:{seconds:02}");
@@ -382,7 +381,7 @@ fn draw_label<R: Raster>(x: &mut R, left: u32, location: &Ge3DPoint) {
 ///
 /// # Safety
 /// As `icon`.
-fn draw<H: Effect3DHost, R: Raster>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut H, x: &mut R) -> i32 {
+fn draw<H: Effect3DHost>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut H, x: &mut DrawList) -> i32 {
     // SAFETY (every access below): the function's contract
     let i = r.icon;
     let mut t = i.draw_transformation;
@@ -412,7 +411,6 @@ fn draw<H: Effect3DHost, R: Raster>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicF
     x.model_transform(model, &t);
     x.model_scale(model, i.scale);
     x.model_opacity(model, i.opacity);
-    x.model_prepare(model);
     unsafe {
         let count = r.orbit.count;
         if count > 0 {

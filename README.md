@@ -54,9 +54,11 @@ There is no aim to stay compatible with the original's data files, saved games o
   [Empire Earth: Age of AI](https://github.com/Grille/Empire-Earth-Age-of-AI).
 - **Movies:** none. The game skips them, as the original did when a movie file was missing.
 - **Online:** the original online services are long gone. The lobby works for LAN games.
-- **UI (`iced` migration):** all 29 screens are implemented in `iced` behind per-screen `ui_iced.*` switches in
-  `config.yaml` (all off by default while visual parity is gated against the original toolkit at `1024×768` via
-  `tools/iced_compare.py`). See [docs/progress/iced-migration-plan.md](docs/progress/iced-migration-plan.md) and
+- **UI (`iced` migration):** all 29 screens are drawn by `iced`. Their per-screen `ui_iced.*` switches in
+  `config.yaml` are all on by default; `false` brings back the original toolkit's screen, kept only so
+  `tools/iced_compare.py` can gate visual parity against it at `1024×768` until Phase 3 deletes the toolkit
+  ([docs/progress/iced-phase3-plan.md](docs/progress/iced-phase3-plan.md)). A `config.yaml` written by an older
+  build keeps the `false` it saved: delete its `ui_iced` block. See [docs/progress/iced-migration-plan.md](docs/progress/iced-migration-plan.md) and
   [docs/progress/iced-followup.md](docs/progress/iced-followup.md) for current parity gate reports.
 - **Bugs:** known ones are tracked in the [issues](https://github.com/Protryon/empire_earth_next/issues). Wide
   screens, for example, still show parts of the old 4:3 layout in places.

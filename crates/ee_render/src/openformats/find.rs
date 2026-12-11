@@ -265,8 +265,8 @@ pub fn find_model_in_path(path: usize, name: &[u8], shared: &[(u32, i32)]) -> (i
     (status, model)
 }
 
-/// Converts a decoded [`CemModel`] node into sim-owned [`CollisionModel`] data matching `EeGeModel::allocate` +
-/// `EeGeModel::store_loaded` bit-for-bit (vertex/triangle ordering, shared frames, materials, transforms, radii, boxes).
+/// Converts a decoded [`CemModel`] node into sim-owned [`CollisionModel`] data matching the original's
+/// `GEModel::AllocateInternalData` + `StoreLoaded` (the model cache's store) bit-for-bit (vertex/triangle ordering, shared frames, materials, transforms, radii, boxes).
 pub fn cem_to_collision_model(
     model: &CemModel,
     shared: &[(u32, i32)],

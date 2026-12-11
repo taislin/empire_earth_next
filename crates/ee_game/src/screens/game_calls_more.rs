@@ -5,7 +5,7 @@
 
 use crate::screens::campaign_editor::{EE_SCREENS_GAME_CE_OPEN, EE_SCREENS_OP_CE_BG_NONE};
 use crate::screens::chat::EE_SCREENS_OP_CH_SEND_KEYS;
-use crate::screens::civ_choice::{EE_SCREENS_GAME_PDCS_CIVS, EE_SCREENS_GAME_PDCS_REQUEST, EE_SCREENS_OP_PDCS_STYLE};
+use crate::screens::civ_choice::{EE_SCREENS_GAME_PDCS_CIVS, EE_SCREENS_GAME_PDCS_REQUEST};
 use crate::screens::diplomacy::{EE_SCREENS_OP_DS_FG, EE_SCREENS_OP_DS_UV};
 use crate::screens::game_calls::string;
 use crate::screens::game_cpp::{Cpp, EeScreensShimOut as Out, EeScreensShimText as Text};
@@ -313,17 +313,6 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: 
             0
         }
         // the civilization choice form's (civ_choice.rs)
-        EE_SCREENS_OP_PDCS_STYLE => {
-            let list = c.form_control(form, a);
-            c.cb_list_set_auto_select(list, false);
-            if b & 2 != 0 {
-                c.cb_list_set_show_points(list, false);
-                c.cb_list_set_select_upgrades_only(list, false);
-            }
-            c.cb_list_set_sort(list, b & 1 != 0);
-            c.cb_list_set_colour(list, f32_of(cc), f32_of(cc), f32_of(d));
-            0
-        }
         EE_SCREENS_GAME_PDCS_CIVS => {
             c.pdcs_civs_clear();
             c.pdcs_civs_get();

@@ -11,8 +11,8 @@ use iced_widget::{container, text, Stack};
 
 use super::theme::{self, DESIGN};
 use crate::screens::menus::{
-    MenuHost, EE_SCREENS_PC_BACK, EE_SCREENS_PC_CAMPAIGN_1, EE_SCREENS_PC_CAMPAIGN_2, EE_SCREENS_PC_CAMPAIGN_3,
-    EE_SCREENS_PC_CUSTOM, EE_SCREENS_SP_LOAD_GAME, EE_SCREENS_TEXT_CAMPAIGN,
+    campaign_description, MenuHost, Menus, EE_SCREENS_PC_BACK, EE_SCREENS_PC_CAMPAIGN_1, EE_SCREENS_PC_CAMPAIGN_2,
+    EE_SCREENS_PC_CAMPAIGN_3, EE_SCREENS_PC_CUSTOM, EE_SCREENS_SP_LOAD_GAME,
 };
 
 /// One button on `play_campaign_form`: fixture probe key, label string id, screen event, and fractional rect.
@@ -63,10 +63,17 @@ const BUTTONS: [Button; 6] = [
     },
 ];
 
-/// String ids for non-button labels (`pc_play_campaign_label`, `pc_campaign_descrip_label`, `IDS_NO_DESCRIPTION_PROVIDED`).
+/// The buttons' controls on form 8, in [`BUTTONS`]' order.
+const CONTROLS: [u32; 6] = [3, 4, 5, 7, 8, 9];
+
+/// The screen event of form 8's control `control` (the fixture's `click 8 n`, EE-SIM's), if it has one.
+pub(crate) fn control_event(control: u32) -> Option<u32> {
+    CONTROLS.iter().position(|&c| c == control).map(|n| BUTTONS[n].event)
+}
+
+/// String ids for non-button labels (`pc_play_campaign_label`, `pc_campaign_descrip_label`).
 const STR_TITLE: u32 = 7056;
 const STR_DESCRIPTION_HEADER: u32 = 7088;
-const STR_NO_DESCRIPTION: u32 = 7124;
 
 /// Title text colour (`dbuicontrols.csv`: 130, 20, 0).
 const TITLE_COLOR: Color = Color::from_rgb8(130, 20, 0);
@@ -92,25 +99,19 @@ pub struct Texts {
     pub title: String,
     pub description_header: String,
     pub labels: Vec<String>,
-    /// Descriptions for the three built-in campaigns (`0..3`, shown on hover).
+    /// Descriptions for the three built-in campaigns (`0..3`, shown on hover: `menus::campaign_description`, as the
+    /// screen's open loaded them).
     pub descriptions: [String; 3],
 }
 
 impl Texts {
-    pub fn read(host: &mut impl MenuHost) -> Texts {
+    pub fn read(host: &mut impl MenuHost, menus: &Menus) -> Texts {
         let mut string = |id: u32| String::from_utf8_lossy(&host.string(id)).into_owned();
         let title = string(STR_TITLE);
         let description_header = string(STR_DESCRIPTION_HEADER);
         let labels = BUTTONS.iter().map(|b| string(b.label)).collect();
-        let mut descriptions = [String::new(), String::new(), String::new()];
-        for (i, slot) in descriptions.iter_mut().enumerate() {
-            let name = host.text(EE_SCREENS_TEXT_CAMPAIGN, i as u32);
-            let raw = match host.campaign_info(&name) {
-                Some((desc, _)) => desc,
-                None => host.string(STR_NO_DESCRIPTION),
-            };
-            *slot = String::from_utf8_lossy(&raw).into_owned();
-        }
+        let descriptions =
+            std::array::from_fn(|n| String::from_utf8_lossy(&campaign_description(menus, n)).into_owned());
         Texts { title, description_header, labels, descriptions }
     }
 }

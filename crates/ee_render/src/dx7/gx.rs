@@ -7,10 +7,7 @@ use core::ffi::{c_char, c_void};
 
 use crate::dx7::api::*;
 use crate::dx7::state::Device;
-use crate::gx::abi::{
-    GxColorKey, GxColorValue, GxLight, GxMaterial, GxMatrix, GxPixelFormat, GxRect, GxSCaps, GxSurfaceDesc, GxVector,
-    GxViewport, Rect,
-};
+use crate::gx::abi::{GxColorKey, GxMatrix, GxPixelFormat, GxRect, GxSCaps, GxSurfaceDesc, GxViewport, Rect};
 use crate::gx::ffi as gxffi;
 
 use ee_base::plat_core::time::PlatSleep;
@@ -44,23 +41,6 @@ pub fn surface_render_scale(s: H) -> f32 {
     gxffi::surface_render_scale(s)
 }
 
-/// `GXDevice::GetLight`: the light's type, diffuse colour and direction (what the terrain lighting reads).
-pub fn device_light(device: H, index: u32) -> (u32, [f32; 3], [f32; 3]) {
-    let light = gxffi::device_get_light(device, index).unwrap_or_default();
-    let d = light.dcvDiffuse;
-    let dir = light.dvDirection;
-    (light.dltType, [d.r, d.g, d.b], [dir.x, dir.y, dir.z])
-}
-
-/// `GXDevice::GetLight`: the light's type, diffuse colour, specular colour and direction (what the model pass reads).
-pub fn device_light_specular(device: H, index: u32) -> (u32, [f32; 3], [f32; 3], [f32; 3]) {
-    let light = gxffi::device_get_light(device, index).unwrap_or_default();
-    let d = light.dcvDiffuse;
-    let s = light.dcvSpecular;
-    let dir = light.dvDirection;
-    (light.dltType, [d.r, d.g, d.b], [s.r, s.g, s.b], [dir.x, dir.y, dir.z])
-}
-
 /// `PlatSleep(0)`.
 pub fn yield_now() {
     PlatSleep(0);
@@ -77,18 +57,6 @@ impl Device for RawDevice {
 
     fn set_texture(&mut self, stage: u32, surface: *mut c_void) -> i32 {
         gxffi::device_set_texture(self.0, stage, surface) as i32
-    }
-
-    fn set_material_white(&mut self) -> i32 {
-        let white = GxColorValue { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
-        let material = GxMaterial {
-            diffuse: white,
-            ambient: white,
-            specular: GxColorValue::default(),
-            emissive: GxColorValue::default(),
-            power: 0.0,
-        };
-        gxffi::device_set_material(self.0, material) as i32
     }
 }
 
@@ -318,27 +286,6 @@ impl Gx for RawGx {
     }
     fn device_set_stage_state(&mut self, d: H, stage: u32, state: u32, value: u32) -> i32 {
         gxffi::device_set_stage_state(d, stage, state, u64::from(value)) as i32
-    }
-    fn device_set_light(&mut self, d: H, index: u32, l: &Light) -> i32 {
-        let light = GxLight {
-            dltType: l.kind as u32,
-            dcvDiffuse: GxColorValue { r: l.diffuse[0], g: l.diffuse[1], b: l.diffuse[2], a: 0.0 },
-            dcvSpecular: GxColorValue::default(),
-            dcvAmbient: GxColorValue::default(),
-            dvPosition: GxVector { x: l.position[0], y: l.position[1], z: l.position[2] },
-            dvDirection: GxVector { x: l.direction[0], y: l.direction[1], z: l.direction[2] },
-            dvRange: l.range,
-            dvFalloff: 0.0,
-            dvAttenuation0: l.attenuation[0],
-            dvAttenuation1: l.attenuation[1],
-            dvAttenuation2: l.attenuation[2],
-            dvTheta: 0.0,
-            dvPhi: 0.0,
-        };
-        gxffi::device_set_light(d, index, light) as i32
-    }
-    fn device_light_enable(&mut self, d: H, index: u32, on: bool) -> i32 {
-        gxffi::device_light_enable(d, index, on) as i32
     }
     fn device_validate(&mut self, _d: H) -> (i32, u32) {
         (GX_OK, 1)

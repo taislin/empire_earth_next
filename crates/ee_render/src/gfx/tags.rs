@@ -6,34 +6,32 @@
 //! points' geometry (`EETagPoint::GetOffset` 0xdab97 / 0xdac22, `GetPoint` 0xdaccd / 0xdad54) and
 //! `EETagPointList::Scale` (0xe1814).
 //!
-//! A list keeps the original's shape for the C++ readers (the units, the physics, the effects): a vector of pointers
-//! to points, each point the model it was tagged on (referenced) and the index of its tag point. `EETagPointList` in
-//! C++ is a view of [`EeGfxTagList`] (the vector's data, size and capacity), `EETagPoint` of [`EeGfxTagPoint`]; the
-//! lists are made and freed here only.
+//! A list is a vector of points, each the model it was tagged on (its handle, referenced) and the index of its tag
+//! point (`EETagPointList`, `EETagPoint`); the lists are made and freed here only.
 //!
-//! The models are read through [`TagModels`]: the game's are the C++ `GEModel`s over their Rust objects
-//! (`ee_render::ge::modobj`), the tests' are fakes. The point arithmetic is the C++'s (`GETransformation::Apply`'s
-//! sums in its order): the simulation reads these points (a unit's weapon point, a carrier's deck).
+//! The models are read through [`TagModels`]: the game's are the model cache's nodes ([`CacheModels`]: their
+//! records, a point's chain of internal transforms its record's parents' (R4.5b step 6), the tests' are fakes. The
+//! point arithmetic is the C++'s (`GETransformation::Apply`'s sums in its order): the simulation reads these points (a
+//! unit's weapon point, a carrier's deck).
 
 use std::collections::BTreeMap;
-use std::ffi::{c_char, c_void, CStr};
+use std::sync::Arc;
 
 use ee_base::math::types::{Ge3DPoint, GeBoundingBox, GeTransformation};
+use ee_sim::geom::model_handle::ModelHandle;
 
-use crate::ge::cppobj;
-use crate::ge::modobj::{ee_ge_mod_dereference, ee_ge_mod_get, ee_ge_mod_ptr, EeGeModPtr, EeGeModVal, EeGeModel};
-use crate::ge::smallobj::{ee_ge_mat_name, EeGeMat};
+use crate::model_cache::{cache, ModelCache};
+use crate::openformats::model_info::ModelInfo;
 
 /// A graphic's model parts (`EEGraphicObject`'s 14 states).
 const PARTS: usize = 14;
 
-/// One tag point: the model it is tagged on (a `GEModel*`, referenced while the point lives) and the index of the
-/// tag point in that model's per-frame arrays (`EETagPoint`, 8 bytes in the original).
+/// One tag point: the model it is tagged on (referenced while the point lives) and the index of the tag point in
+/// that model's per-frame arrays (`EETagPoint`).
 #[derive(Debug)]
-#[allow(non_snake_case)]
 pub struct EeGfxTagPoint {
-    pub mModel: *mut c_void,
-    pub mIndex: u32,
+    pub model: ModelHandle,
+    pub index: u32,
 }
 
 /// The tag points of one kind (`EETagPointList`).
@@ -64,43 +62,46 @@ impl EeGfxTagList {
     }
 
     /// `Add` (0xd9a5d): a new point for tag point `index` of `model`, which it references.
-    fn add<M: TagModels>(&mut self, models: &M, model: usize, index: u32) {
+    fn add<M: TagModels>(&mut self, models: &M, model: ModelHandle, index: u32) {
         models.reference(model);
-        self.points.push(EeGfxTagPoint { mModel: std::ptr::with_exposed_provenance_mut(model), mIndex: index });
+        self.points.push(EeGfxTagPoint { model, index });
     }
 
     /// `Clear` (0xdab52): each point's model dereferenced and the list emptied, in order.
     fn clear<M: TagModels>(&mut self, models: &M) {
         for point in self.points.drain(..) {
-            models.dereference(point.mModel as usize);
+            models.dereference(point.model);
         }
     }
 }
 
 /// What the part scan reads of a model (and writes to its materials) and how a point holds it.
 pub trait TagModels {
-    fn tag_count(&self, model: usize) -> usize;
-    fn tag_name(&self, model: usize, i: usize) -> Vec<u8>;
+    fn tag_count(&self, model: ModelHandle) -> usize;
+    fn tag_name(&self, model: ModelHandle, i: usize) -> Vec<u8>;
     /// `GetTagPoint(i, frame)` (the frame's array).
-    fn tag_point(&self, model: usize, i: usize, frame: usize) -> Ge3DPoint;
-    fn internal(&self, model: usize, frame: usize) -> GeTransformation;
-    /// `GetParentModel()` (0: none).
-    fn parent(&self, model: usize) -> usize;
-    fn sub_models(&self, model: usize) -> Vec<usize>;
-    fn frame_count(&self, model: usize) -> u32;
+    fn tag_point(&self, model: ModelHandle, i: usize, frame: usize) -> Ge3DPoint;
+    fn internal(&self, model: ModelHandle, frame: usize) -> GeTransformation;
+    /// The internal transforms at `frame` of the model, then of each parent up to its root (a point's chain).
+    fn chain(&self, model: ModelHandle, frame: usize) -> Vec<GeTransformation>;
+    /// The root of the model's hierarchy (itself for a root).
+    fn root(&self, model: ModelHandle) -> ModelHandle;
+    /// The sub-models (the empty slots left out).
+    fn sub_models(&self, model: ModelHandle) -> Vec<ModelHandle>;
+    fn frame_count(&self, model: ModelHandle) -> u32;
     /// `GetBoundingBox(0)`.
-    fn bounding_box(&self, model: usize) -> GeBoundingBox;
-    fn material_names(&self, model: usize) -> Vec<Vec<u8>>;
+    fn bounding_box(&self, model: ModelHandle) -> GeBoundingBox;
+    fn material_names(&self, model: ModelHandle) -> Vec<Vec<u8>>;
     /// `GetMaterial(i)->SetColor(color)`.
-    fn set_material_color(&self, model: usize, i: usize, color: [f32; 3]);
-    fn reference(&self, model: usize);
-    /// `GEModel::Dereference` (the model's own: it may leave its manager).
-    fn dereference(&self, model: usize);
+    fn set_material_color(&self, model: ModelHandle, i: usize, color: [f32; 3]);
+    fn reference(&self, model: ModelHandle);
+    /// `GEModel::Dereference` (the model's own: it may leave its cache).
+    fn dereference(&self, model: ModelHandle);
 }
 
 /// One part's materials that take the player colour (`EEColorGroup`).
 struct ColorGroup {
-    model: usize,
+    model: ModelHandle,
     materials: Vec<i32>,
 }
 
@@ -109,7 +110,7 @@ struct ColorGroup {
 #[derive(Default)]
 pub struct EeGfxGraphicTags {
     /// `mTagPointMaps`: by kind, then by root model (both in key order, as the `std::map`s).
-    kinds: BTreeMap<i32, BTreeMap<usize, Box<EeGfxTagList>>>,
+    kinds: BTreeMap<i32, BTreeMap<ModelHandle, Box<EeGfxTagList>>>,
     /// `mTagPoints`: the "weapon_mount" points by part.
     weapons: [Option<Box<EeGfxTagList>>; PARTS],
     /// `mColorGroups`
@@ -141,21 +142,18 @@ impl EeGfxGraphicTags {
         &mut self,
         models: &M,
         part: usize,
-        model: usize,
+        model: ModelHandle,
         parent: &GeTransformation,
-        part0: usize,
+        part0: Option<ModelHandle>,
         last5: u32,
         out: &mut ScanPoints,
     ) {
         let transformation = parent.compose(&models.internal(model, 0));
-        let mut root = model;
-        while models.parent(root) != 0 {
-            root = models.parent(root);
-        }
+        let root = models.root(model);
         let mut found = false;
         for i in 0..models.tag_count(model) {
             let name = models.tag_name(model, i);
-            if root != part0 || part == 0 {
+            if Some(root) != part0 || part == 0 {
                 for kind in ee_data::tables::tag_point_kinds(&name) {
                     let lists = self.kinds.entry(kind).or_default();
                     lists.entry(root).or_default().add(models, model, i as u32);
@@ -197,11 +195,11 @@ impl EeGfxGraphicTags {
     }
 
     /// `GetTagPoints(part, kind)`'s lookup: the list of `kind` for the part's model `model` (None without one).
-    pub fn find(&self, model: usize, kind: i32) -> Option<&EeGfxTagList> {
+    pub fn find(&self, model: ModelHandle, kind: i32) -> Option<&EeGfxTagList> {
         self.kinds.get(&kind).and_then(|lists| lists.get(&model)).map(|b| &**b)
     }
 
-    fn find_ptr(&self, model: usize, kind: i32) -> *mut EeGfxTagList {
+    fn find_ptr(&self, model: ModelHandle, kind: i32) -> *mut EeGfxTagList {
         match self.kinds.get(&kind).and_then(|lists| lists.get(&model)) {
             Some(b) => std::ptr::from_ref(&**b).cast_mut(),
             None => std::ptr::null_mut(),
@@ -271,17 +269,12 @@ pub fn offset<M: TagModels>(
     frame: usize,
     part: Option<&GeTransformation>,
 ) -> Ge3DPoint {
-    let mut model = point.mModel as usize;
-    let local = models.tag_point(model, point.mIndex as usize, frame);
-    let mut p = match part {
+    let local = models.tag_point(point.model, point.index as usize, frame);
+    let p = match part {
         Some(t) => t.apply_point(local),
         None => local,
     };
-    while model != 0 {
-        p = models.internal(model, frame).apply_point(p);
-        model = models.parent(model);
-    }
-    p
+    models.chain(point.model, frame).iter().fold(p, |p, t| t.apply_point(p))
 }
 
 /// `GetPoint(frame, transformation[, part])`: the offset through `transformation`.
@@ -304,92 +297,61 @@ pub fn scale(t: &mut GeTransformation, s: f32) {
     }
 }
 
-/// The game's models: C++ `GEModel`s over their Rust objects (`cppobj`'s layout).
-pub struct CppModels;
+/// The game's models: the model cache's nodes (a stale handle reads as a model as constructed).
+pub struct CacheModels<'a>(pub &'a ModelCache);
 
-impl CppModels {
-    fn rust(model: usize) -> *mut EeGeModel {
-        // SAFETY: a live GEModel (the readers' contract)
-        unsafe { cppobj::counted::<EeGeModel>(model) }
-    }
-    fn val(model: usize, field: EeGeModVal) -> usize {
-        // SAFETY: a live model
-        unsafe { ee_ge_mod_get(Self::rust(model), field) as usize }
-    }
-    fn ptr(model: usize, field: EeGeModPtr) -> *mut c_void {
-        // SAFETY: a live model
-        unsafe { ee_ge_mod_ptr(Self::rust(model), field) }
+impl CacheModels<'_> {
+    /// The model's record (its facts as loaded: R4.5b step 4).
+    fn info(&self, model: ModelHandle) -> Arc<ModelInfo> {
+        self.0.info(model).unwrap_or_else(ModelInfo::constructed)
     }
 }
 
-fn c_bytes(text: *const c_char) -> Vec<u8> {
-    if text.is_null() {
-        return Vec::new();
+impl TagModels for CacheModels<'_> {
+    fn tag_count(&self, model: ModelHandle) -> usize {
+        self.info(model).tag_count()
     }
-    // SAFETY: a UString's NUL-terminated text
-    unsafe { CStr::from_ptr(text) }.to_bytes().to_vec()
-}
-
-impl TagModels for CppModels {
-    fn tag_count(&self, model: usize) -> usize {
-        Self::val(model, EeGeModVal::TagPointCount)
+    fn tag_name(&self, model: ModelHandle, i: usize) -> Vec<u8> {
+        self.info(model).tag_point_names.get(i).cloned().unwrap_or_default()
     }
-    fn tag_name(&self, model: usize, i: usize) -> Vec<u8> {
-        let names = Self::ptr(model, EeGeModPtr::TagPointNames) as usize;
-        // SAFETY: the model's `new UString[tag points]`
-        c_bytes(unsafe { cppobj::str_text(cppobj::str_at(names, i)) })
+    fn tag_point(&self, model: ModelHandle, i: usize, frame: usize) -> Ge3DPoint {
+        self.info(model).tag_point(i, frame).unwrap_or_default()
     }
-    fn tag_point(&self, model: usize, i: usize, frame: usize) -> Ge3DPoint {
-        let frames = Self::ptr(model, EeGeModPtr::FrameTagPoints).cast::<*const Ge3DPoint>();
-        // SAFETY: the model's per-frame tag point arrays (the C++ indexed them alike)
-        unsafe { *(*frames.add(frame)).add(i) }
+    fn internal(&self, model: ModelHandle, frame: usize) -> GeTransformation {
+        self.info(model).internal(frame).unwrap_or(GeTransformation::IDENTITY)
     }
-    fn internal(&self, model: usize, frame: usize) -> GeTransformation {
-        let transforms = Self::ptr(model, EeGeModPtr::InternalTransforms).cast::<GeTransformation>();
-        // SAFETY: the model's per-frame transformations
-        unsafe { *transforms.add(frame) }
+    /// The record's chain (R4.5b step 6: the record's parents, not the model links).
+    fn chain(&self, model: ModelHandle, frame: usize) -> Vec<GeTransformation> {
+        self.info(model).chain_at(frame)
     }
-    fn parent(&self, model: usize) -> usize {
-        Self::val(model, EeGeModVal::Parent)
+    fn root(&self, model: ModelHandle) -> ModelHandle {
+        let mut root = model;
+        while let Some(parent) = self.0.parent(root) {
+            root = parent;
+        }
+        root
     }
-    fn sub_models(&self, model: usize) -> Vec<usize> {
-        let n = Self::val(model, EeGeModVal::SubModelCount);
-        let subs = Self::ptr(model, EeGeModPtr::SubModels).cast::<usize>();
-        // SAFETY: the model's `mSubModels`
-        (0..n).map(|i| unsafe { *subs.add(i) }).collect()
+    fn sub_models(&self, model: ModelHandle) -> Vec<ModelHandle> {
+        self.0.sub_models(model).into_iter().flatten().collect()
     }
-    fn frame_count(&self, model: usize) -> u32 {
-        Self::val(model, EeGeModVal::FrameCount) as u32
+    fn frame_count(&self, model: ModelHandle) -> u32 {
+        self.info(model).frame_count()
     }
-    fn bounding_box(&self, model: usize) -> GeBoundingBox {
-        // SAFETY: the model's per-frame boxes
-        unsafe { *Self::ptr(model, EeGeModPtr::BoundingBoxes).cast::<GeBoundingBox>() }
+    fn bounding_box(&self, model: ModelHandle) -> GeBoundingBox {
+        self.info(model).bounding_box(0).unwrap_or_default()
     }
-    fn material_names(&self, model: usize) -> Vec<Vec<u8>> {
-        let n = Self::val(model, EeGeModVal::MaterialCount);
-        let materials = Self::ptr(model, EeGeModPtr::Materials).cast::<usize>();
-        (0..n)
-            .map(|i| {
-                // SAFETY: the model's live materials and their names
-                unsafe {
-                    let m = cppobj::counted::<EeGeMat>(*materials.add(i));
-                    c_bytes(cppobj::str_text(ee_ge_mat_name(&*m) as usize))
-                }
-            })
-            .collect()
+    fn material_names(&self, model: ModelHandle) -> Vec<Vec<u8>> {
+        self.info(model).materials.iter().map(|m| m.name.clone()).collect()
     }
     /// The player colour in the model's root's draw state (R4.5b step 2: not on the GE material).
-    fn set_material_color(&self, model: usize, i: usize, color: [f32; 3]) {
-        // SAFETY: a live model and its parents
-        unsafe { EeGeModel::with_root_draw(Self::rust(model), |d, path| d.set_material_color(path, i, color)) }
+    fn set_material_color(&self, model: ModelHandle, i: usize, color: [f32; 3]) {
+        self.0.with_root_draw(model, |d, path| d.set_material_color(path, i, color));
     }
-    fn reference(&self, model: usize) {
-        // SAFETY: a live model
-        unsafe { cppobj::reference(model) }
+    fn reference(&self, model: ModelHandle) {
+        self.0.reference(model)
     }
-    fn dereference(&self, model: usize) {
-        // SAFETY: a live model
-        unsafe { ee_ge_mod_dereference(Self::rust(model)) }
+    fn dereference(&self, model: ModelHandle) {
+        self.0.dereference(model)
     }
 }
 
@@ -410,19 +372,19 @@ pub unsafe fn ee_gfx_tags_free(p: *mut EeGfxGraphicTags) {
     }
     // SAFETY: the caller's contract
     let mut tags = unsafe { Box::from_raw(p) };
-    tags.clear(&CppModels);
+    tags.clear(&CacheModels(cache()));
 }
 
-/// `GetTagPoints`' lookup: the list of `kind` for `model` (NULL without one or without a store).
+/// `GetTagPoints`' lookup: the list of `kind` for `model` (NULL without one, without a model or without a store).
 ///
 /// # Safety
 /// `p` is NULL or a live store.
-pub unsafe fn ee_gfx_tags_find(p: *const EeGfxGraphicTags, model: *const c_void, kind: i32) -> *mut EeGfxTagList {
-    if p.is_null() {
+pub unsafe fn ee_gfx_tags_find(p: *const EeGfxGraphicTags, model: Option<ModelHandle>, kind: i32) -> *mut EeGfxTagList {
+    let Some(model) = model.filter(|_| !p.is_null()) else {
         return std::ptr::null_mut();
-    }
+    };
     // SAFETY: the caller's contract
-    unsafe { (*p).find_ptr(model as usize, kind) }
+    unsafe { (*p).find_ptr(model, kind) }
 }
 
 /// `EETagPoint::GetOffset(frame[, part])` (`part` NULL: none).
@@ -436,7 +398,7 @@ pub unsafe fn ee_gfx_tag_offset(
     out: *mut Ge3DPoint,
 ) {
     // SAFETY: the caller's contract
-    unsafe { *out = offset(&CppModels, &*point, frame as usize, part.as_ref()) }
+    unsafe { *out = offset(&CacheModels(cache()), &*point, frame as usize, part.as_ref()) }
 }
 
 /// `EETagPoint::GetPoint(frame, transformation[, part])` (`part` NULL: none).
@@ -451,7 +413,7 @@ pub unsafe fn ee_gfx_tag_point(
     out: *mut Ge3DPoint,
 ) {
     // SAFETY: the caller's contract
-    unsafe { *out = point_at(&CppModels, &*point, frame as usize, &*transformation, part.as_ref()) }
+    unsafe { *out = point_at(&CacheModels(cache()), &*point, frame as usize, &*transformation, part.as_ref()) }
 }
 
 /// `EETagPointList::Scale(transformation, scale)`.

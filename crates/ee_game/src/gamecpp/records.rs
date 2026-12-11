@@ -284,10 +284,7 @@ pub fn world_computer(index: usize) -> P {
 
 /// `gWorld.mGameOptions` (an `EEGameOptions`: the record at its address).
 pub fn world_options() -> *mut crate::app::game_options::EeAppOptionsFields {
-    // SAFETY: a read of the world's member address (the world lives while it is registered)
-    let t = world_read();
-    let options = ee_sim::world::view::WorldView::global(&t).map_or(0, |w| w.game_options_handle()) as P;
-    opt_fields(options)
+    opt_fields(world_options_ptr(g_world()))
 }
 
 // ---- round 18, fork B: the records as references, for readers that hold the object live across the read (no C++
@@ -387,14 +384,6 @@ pub fn outer_part_in(units: &ee_sim::world::unit::Units, unit: P) -> P {
     outer_part_with_id_in(units, id, unit).0
 }
 
-/// Resolves an `Option<PlayerId>` to its player handle (`0` when `None` or absent).
-pub fn player_handle(pid: Option<ee_sim::ids::PlayerId>) -> P {
-    let Some(pid) = pid else {
-        return 0;
-    };
-    crate::sim_world::with_world(|w| w.player_handle(pid) as P)
-}
-
 /// `u->mPlayer` as a transitional handle (`0` when `None` or absent).
 pub fn unit_player(u: P) -> P {
     if u == 0 {
@@ -424,26 +413,6 @@ pub fn unit_class(u: P) -> P {
     .unwrap_or(0)
 }
 
-/// `u->mLauncherClass` as a transitional handle (`0` when `None` or absent).
-pub fn unit_launcher_class(u: P) -> P {
-    if u == 0 {
-        return 0;
-    }
-    crate::sim_world::with_world(|w| {
-        let cid = w.units().get_by_handle(u as u64)?.complex.mLauncherClass?;
-        w.class(cid).map(|c| c.as_handle() as P)
-    })
-    .unwrap_or(0)
-}
-
-/// Resolves an `Option<TilePos>` to its tile handle (`0` when `None` or absent).
-pub fn tile_handle(pos: Option<ee_sim::ids::TilePos>) -> P {
-    let Some(pos) = pos else {
-        return 0;
-    };
-    crate::sim_world::with_world(|w| w.map()?.tile_at_pos(pos).map(|t| t.as_handle() as P)).unwrap_or(0)
-}
-
 /// `u->mTile` as a transitional handle (`0` when `None` or absent).
 pub fn unit_tile(u: P) -> P {
     if u == 0 {
@@ -458,13 +427,7 @@ pub fn unit_tile(u: P) -> P {
 
 /// `unit->mComplexUnit->mUnitClass` resolved via the `Units` arena.
 pub fn unit_complex_class(unit: P) -> P {
-    crate::sim_world::with_world(|w| {
-        let units = w.units();
-        let uid = unit_id_in(units, unit as u64).expect("live unit");
-        let cid = units.get(uid).expect("live unit").unit.mComplexUnit.expect("live complex unit");
-        let cls_id = units.get(cid).expect("live complex unit").unit.mUnitClass;
-        cls_id.and_then(|c| w.class(c)).map_or(0, |c| c.as_handle() as P)
-    })
+    unit_class(complex_of(unit))
 }
 
 /// `static_cast<EEUnit*>(unit->mNext)`: the owner's next unit (0 at the end).

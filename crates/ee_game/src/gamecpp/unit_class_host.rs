@@ -7,9 +7,7 @@ use core::ffi::c_void;
 use core::ptr::null_mut;
 
 use ee_base::fs::CppFile;
-use ee_base::math::types::{Ge3DLine, Ge3DPoint, GeTransformation};
-use ee_render::ge::cppobj;
-use ee_render::ge::modobj::{ee_ge_mod_get, ee_ge_mod_ptr, ee_ge_pm_visible, EeGeModPtr, EeGeModVal, EeGeModel};
+use ee_base::math::types::{Ge3DLine, Ge3DPoint};
 use ee_sim::ids::ClassId;
 use ee_sim::world::{UnitClass, UnitClassUpgrade};
 
@@ -348,9 +346,9 @@ pub fn uc_host(op: i32, cls: u64, unit: u64, a: u64, b: i64, c: i64, io_f: Optio
             }
             EE_UNITS_UC_IN_VIEW => {
                 let pm = &(*(unit_p as *const ee_sim::world::unit::Unit)).physical_model;
-                let placed = ee_render::ge::modobj::PlacedModel {
+                let placed = ee_render::model_cache::PlacedModel {
                     location: pm.location,
-                    model: pm.model as *mut _,
+                    model: pm.model,
                     scale: pm.scale,
                     frame: pm.frame,
                 };
@@ -361,7 +359,7 @@ pub fn uc_host(op: i32, cls: u64, unit: u64, a: u64, b: i64, c: i64, io_f: Optio
                     Some(volumes) => {
                         ee_render::ge::physical::volumes_visible(&pm.location, pm.scale, volumes, &*viewport, ortho)
                     }
-                    None => ee_ge_pm_visible(core::ptr::from_ref(&placed).cast(), viewport, ortho),
+                    None => placed.visible(&*viewport, ortho).unwrap_or(false),
                 })
             }
             EE_UNITS_UC_SIMPLE_CREATE => {
@@ -391,19 +389,14 @@ pub fn uc_host(op: i32, cls: u64, unit: u64, a: u64, b: i64, c: i64, io_f: Optio
                 let launch_in = &mut *(core::ptr::with_exposed_provenance_mut::<
                     ee_sim::combat::launch::EeCombatLaunchIn,
                 >(b as usize));
-                let local =
-                    crate::gamecpp::unit_gfx::ee_units_gemod_tag_point(tp.mModel as usize as u64, [tp.mIndex, frame]);
+                let local = crate::gamecpp::unit_gfx::ee_units_gemod_tag_point(Some(tp.model), [tp.index, frame]);
                 launch_in.point = local;
-                let mut link = tp.mModel as usize;
-                while link != 0 {
-                    let r = cppobj::counted::<EeGeModel>(link);
-                    let mats = ee_ge_mod_ptr(r, EeGeModPtr::InternalTransforms) as *const GeTransformation;
-                    let step = *mats.add(frame as usize);
+                // the internal transforms at the frame, the tag point's model's then its parents' (its record's)
+                for step in ee_render::gfx::effect_reads::model_info(Some(tp.model)).chain_at(frame as usize) {
                     for row in step.m {
                         ee_sim::units::uc_create::chain_push_row(&row);
                     }
                     launch_in.chain += 1;
-                    link = ee_ge_mod_get(r, EeGeModVal::Parent) as usize;
                 }
                 0
             }

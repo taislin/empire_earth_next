@@ -621,7 +621,7 @@ impl<'a, H: PlayerHost + ?Sized> Player<'a, H> {
 
     /// `EEPlayer::GetNumHeroes`: the living heroes and/or those in production.
     pub fn num_heroes(&mut self, living: bool, in_production: bool) -> i32 {
-        let (num_heroes, num_in_production) = self.fields_mut(|f| (f.mNumHeroes, f.mNumHeroesInProduction));
+        let (num_heroes, num_in_production) = self.fields_ref(|f| (f.mNumHeroes, f.mNumHeroesInProduction));
         let mut result = 0;
         if living {
             result = num_heroes;

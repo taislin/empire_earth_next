@@ -842,3 +842,103 @@ fn hide_ui_reads_the_box_as_the_scenario_editor_does() {
         assert_eq!(snap.ui_hidden, visible && !checked);
     }
 }
+
+// ---- P3-5b: the edit boxes, the detail lists and sliders, the toolbar
+
+fn detail(id: u32, kind: DetailControlKind, rect: [f32; 4]) -> DetailControl {
+    DetailControl {
+        id,
+        kind,
+        rect,
+        text: String::new(),
+        checked: false,
+        centered: false,
+        lines: Vec::new(),
+        selected: None,
+        thumb: None,
+    }
+}
+
+/// The sample with a detail edit box, a list and the hour slider shown on the condition sub-screen.
+fn screen_with_details() -> EditorTriggersScreen {
+    let mut sample = FakeTriggersHost::sample();
+    let mut snap = Snapshot::read(&mut sample);
+    let mut list = detail(CTL_OBJECT_UNIT_LIST, DetailControlKind::List, [400.0, 620.0, 600.0, 700.0]);
+    list.lines = vec!["Town Center #1".into(), "Citizen #2".into(), "Clubman #3".into()];
+    let mut edit = detail(0x910, DetailControlKind::Edit, [100.0, 620.0, 160.0, 640.0]);
+    edit.text = "12".into();
+    let mut slider = detail(0x942, DetailControlKind::Slider, [100.0, 660.0, 300.0, 680.0]);
+    slider.thumb = Some([150, 660, 165, 680]);
+    snap.detail_controls = vec![list, edit, slider];
+    let mut screen = EditorTriggersScreen::new(synthetic_assets(), snap.clone());
+    screen.set_snapshot(snap);
+    screen
+}
+
+#[test]
+fn edit_boxes_lists_and_sliders_reach_the_toolkit() {
+    let mut screen = screen_with_details();
+    assert_eq!(
+        screen.update(Message::EditText { control: CTL_NAME_EDIT, text: "Ambush".into() }),
+        vec![Action::SetEditText {
+            control: CTL_NAME_EDIT,
+            text: "Ambush".into(),
+            commit_event: Some(EE_SCREENS_SE_SELECT_NAME)
+        }]
+    );
+    assert_eq!(screen.snapshot().entry_name, "Ambush");
+    assert_eq!(
+        screen.update(Message::EditText { control: CTL_TEXT_EDIT, text: "at dawn".into() }),
+        vec![Action::SetEditText { control: CTL_TEXT_EDIT, text: "at dawn".into(), commit_event: None }]
+    );
+    assert_eq!(
+        screen.update(Message::EditText { control: 0x910, text: "40".into() }),
+        vec![Action::SetEditText { control: 0x910, text: "40".into(), commit_event: None }]
+    );
+    // not an edit box
+    assert_eq!(screen.update(Message::EditText { control: CTL_OBJECT_UNIT_LIST, text: "x".into() }), vec![]);
+    assert_eq!(
+        screen.update(Message::SelectDetailListLine { control: CTL_OBJECT_UNIT_LIST, line: 2 }),
+        vec![Action::ClickListLine { control: CTL_OBJECT_UNIT_LIST, line: 2 }]
+    );
+    assert_eq!(screen.update(Message::SelectDetailListLine { control: CTL_OBJECT_UNIT_LIST, line: 3 }), vec![]);
+    assert_eq!(
+        screen.update(Message::SliderDrag { control: 0x942, x: 200, y: 670 }),
+        vec![Action::SliderDragTo { control: 0x942, x: 200, y: 670 }]
+    );
+    assert_eq!(
+        screen.update(Message::Toolbar(ToolbarAction::Test)),
+        vec![Action::ScenarioEvent(crate::screens::scenario_editor::EE_SCREENS_SE_TEST_SCENARIO)]
+    );
+}
+
+#[test]
+fn simulator_clicks_a_list_line_drags_the_slider_and_types_a_box() {
+    theme::load_test_fonts();
+    let screen = screen_with_details();
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    ui.point_at(Point::new(155.0, 670.0));
+    ui.simulate([iced_core::Event::Mouse(iced_core::mouse::Event::ButtonPressed(iced_core::mouse::Button::Left))]);
+    ui.simulate([iced_core::Event::Mouse(iced_core::mouse::Event::CursorMoved { position: Point::new(205.0, 670.0) })]);
+    ui.simulate([iced_core::Event::Mouse(iced_core::mouse::Event::ButtonReleased(iced_core::mouse::Button::Left))]);
+    ui.point_at(Point::new(155.0, 630.0));
+    ui.simulate(ee_iced::events::click_at(Point::new(155.0, 630.0)));
+    ui.typewrite("5");
+    let msgs: Vec<Message> = ui.into_messages().collect();
+    assert!(msgs.contains(&Message::SliderDrag { control: 0x942, x: 200, y: 670 }), "{msgs:?}");
+    assert!(msgs.contains(&Message::EditText { control: 0x910, text: "125".into() }), "{msgs:?}");
+    // a list's line is a button
+    let mut renderer = Cpu::new(Font::with_name("Fira Sans"), Pixels(16.0));
+    let probed = ee_iced::probe::probe(screen.view::<Cpu>(SIZE), SIZE, &mut renderer);
+    assert!(probed.iter().any(|p| p.key == "et_detail_slider"));
+}
+
+#[test]
+fn golden_snapshot_of_the_live_detail_controls() {
+    theme::load_test_fonts();
+    let screen = screen_with_details();
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    check_snapshot(&mut ui, "editor_triggers_live_details");
+}

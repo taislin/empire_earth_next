@@ -236,11 +236,11 @@ impl Tile {
 /// The state a renderer keeps per map (the simulation never reads it): one value of the renderer's own type, set
 /// when the map is made and dropped with it.
 #[derive(Default)]
-pub struct MapRenderSlot(Option<Box<dyn std::any::Any + Send>>);
+pub struct MapRenderSlot(Option<Box<dyn std::any::Any + Send + Sync>>);
 
 impl MapRenderSlot {
     /// The slot's value, replacing any.
-    pub fn set<T: std::any::Any + Send>(&mut self, value: T) {
+    pub fn set<T: std::any::Any + Send + Sync>(&mut self, value: T) {
         self.0 = Some(Box::new(value));
     }
 

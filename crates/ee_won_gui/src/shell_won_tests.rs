@@ -8,7 +8,11 @@ use crate::guihost::EeWonWbImage as I;
 use crate::shell::tests::{host, take};
 use crate::shell::*;
 
-fn made(kind: EeWonShellKind, a: isize, b: isize) -> (crate::handles::Handle<EeWonShell>, crate::compmem::FilledWorld) {
+fn made(
+    kind: EeWonShellKind,
+    a: isize,
+    b: isize,
+) -> (ee_won_core::handles::Handle<EeWonShell>, crate::compmem::FilledWorld) {
     let w = crate::compmem::filled_world(|_| crate::compmem::block(0, 0, 40, 20));
     let s = ee_won_shell_new(kind, 0x5e40 as *mut c_void, std::ptr::null_mut(), Some(host));
     take();

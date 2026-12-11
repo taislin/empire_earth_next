@@ -24,7 +24,10 @@ fn set(f: Mf, v: isize) -> String {
 }
 
 /// A shell of `kind` made with `args` over the scripted host, on a 40 x 20 component.
-fn made(kind: EeWonShellKind, args: [isize; 3]) -> (crate::handles::Handle<EeWonShell>, crate::compmem::FilledWorld) {
+fn made(
+    kind: EeWonShellKind,
+    args: [isize; 3],
+) -> (ee_won_core::handles::Handle<EeWonShell>, crate::compmem::FilledWorld) {
     let w = crate::compmem::filled_world(|_| crate::compmem::block(0, 0, 40, 20));
     let s = ee_won_shell_new(kind, 0x5e20 as *mut c_void, std::ptr::null_mut(), Some(host));
     take();

@@ -279,16 +279,8 @@ fn fact(f: P, v: &[i64; 8]) -> i64 {
             crate::gamecpp::records::world(super::message::world()).mGameScreenActive as i64
         }
         EE_NETMSG_SESS_FACT_ENGINE_CHOICES => crate::cp_engine::ee_cp_engine_choice_count() as u32 as i64,
-        EE_NETMSG_SESS_FACT_FORM_IS_CURRENT => {
-            // the form looked up first (v2 0) or the current form first
-            if v[2] == 0 {
-                let form = sd::form_by_id(v[1]);
-                (sd::current_form() == form) as i64
-            } else {
-                let current = sd::current_form();
-                (current == sd::form_by_id(v[1])) as i64
-            }
-        }
+        // the original looked the form up first (v2 0) or the current form first: the same answer
+        EE_NETMSG_SESS_FACT_FORM_IS_CURRENT => sd::form_is_current(v[1]) as i64,
         EE_NETMSG_SESS_FACT_FORM_VISIBLE => sd::form_visible(v[1]) as i64,
         EE_NETMSG_SESS_FACT_SEND_TO_SLOT => ee_gamecpp_server_send_to_slot(v[1] as u8) as i64,
         // GetPlayerSendToSlot: the world player's network slot, 0xff when the player is not present
@@ -315,7 +307,10 @@ fn reg(f: P, v: &[i64; 8]) -> i64 {
         EE_NETMSG_SESS_REG_NAME_ICMP => return sd::name_iequal(name(r), name(other())) as i64,
         EE_NETMSG_SESS_REG_NAME_EQ => return sd::wide_equal(name(r), name(other())) as i64,
         EE_NETMSG_SESS_REG_NAME_FROM_MSG => wstr::assign_from(name(r), super::mrecord::string(x as P)),
-        _ => return sd::name_iequal_bytes(name(r), &super::player_name(x as P)) as i64,
+        _ => {
+            let _world = super::WorldReadGuard::acquire();
+            return sd::name_iequal_bytes(name(r), &super::player_name(x as P)) as i64;
+        }
     }
     0
 }
@@ -445,6 +440,7 @@ fn message(f: P, v: &[i64; 8]) -> i64 {
             0
         }
         EE_NETMSG_SESS_MSG_EXECUTE => {
+            let _world = super::WorldReadGuard::acquire();
             crate::lle::nemsg::execute(m as P);
             0
         }
@@ -623,36 +619,48 @@ fn world(v: &[i64; 8]) -> i64 {
         EE_NETMSG_SESS_WORLD_SLOT => prts(pl).mSlot as i64,
         EE_NETMSG_SESS_WORLD_HAS_HUMAN => (!pobj(pl).mHumanPlayer.is_null()) as i64,
         EE_NETMSG_SESS_WORLD_ID => prts(pl).mPlayerID as i64,
-        EE_NETMSG_SESS_WORLD_SET_SLOT => {
-            prts(pl).mSlot = v[2] as u8;
-            0
-        }
-        EE_NETMSG_SESS_WORLD_SET_FIREWALL => {
-            super::message::pfields(pl).mBehindFirewall = v[2] != 0;
-            0
-        }
-        // the player's mHumanName = the message's mString
-        EE_NETMSG_SESS_WORLD_NAME_FROM_MSG => {
-            let name = std::ptr::addr_of_mut!(
-                super::records::ref_mut(ee_sim::units::player_objects::names_of(pl as u64)).mHumanName
-            ) as P;
-            super::wstr::assign_from(name, super::mrecord::string(v[2] as P));
-            0
-        }
-        // gWorld.GetPlayer(player)->mSlot = slot
-        EE_NETMSG_SESS_WORLD_RECONNECT => {
-            super::message::prts(crate::gamecpp::records::g_player(v[1] as usize)).mSlot = v[2] as u8;
-            0
-        }
-        EE_NETMSG_SESS_WORLD_REMOVE => {
-            super::world::ee_gamecpp_world_remove_disconnected(super::records::g_world() as *mut c_void, v[1] as u32);
-            0
-        }
         _ => {
-            use ee_sim::units::player_body::{game::ee_units_player_body, EE_UNITS_PLAYER_DO_EXECUTE_SELECTION};
-            let pl = super::records::world_current_player(super::records::g_world());
-            // SAFETY: the current player; the selection message
-            ee_units_player_body(pl as *mut c_void, EE_UNITS_PLAYER_DO_EXECUTE_SELECTION, v[1] as u64, 0, 0, 0.0);
+            let _world = super::WorldReadGuard::acquire();
+            match v[0] {
+                EE_NETMSG_SESS_WORLD_SET_SLOT => {
+                    prts(pl).mSlot = v[2] as u8;
+                }
+                EE_NETMSG_SESS_WORLD_SET_FIREWALL => {
+                    super::message::pfields(pl).mBehindFirewall = v[2] != 0;
+                }
+                // the player's mHumanName = the message's mString
+                EE_NETMSG_SESS_WORLD_NAME_FROM_MSG => {
+                    let name = std::ptr::addr_of_mut!(
+                        super::records::ref_mut(ee_sim::units::player_objects::names_of(pl as u64)).mHumanName
+                    ) as P;
+                    super::wstr::assign_from(name, super::mrecord::string(v[2] as P));
+                }
+                // gWorld.GetPlayer(player)->mSlot = slot
+                EE_NETMSG_SESS_WORLD_RECONNECT => {
+                    super::message::prts(crate::gamecpp::records::g_player(v[1] as usize)).mSlot = v[2] as u8;
+                }
+                EE_NETMSG_SESS_WORLD_REMOVE => {
+                    super::world::ee_gamecpp_world_remove_disconnected(
+                        super::records::g_world() as *mut c_void,
+                        v[1] as u32,
+                    );
+                }
+                _ => {
+                    use ee_sim::units::player_body::{
+                        game::ee_units_player_body, EE_UNITS_PLAYER_DO_EXECUTE_SELECTION,
+                    };
+                    let cur = super::records::world_current_player(super::records::g_world());
+                    // SAFETY: the current player; the selection message
+                    ee_units_player_body(
+                        cur as *mut c_void,
+                        EE_UNITS_PLAYER_DO_EXECUTE_SELECTION,
+                        v[1] as u64,
+                        0,
+                        0,
+                        0.0,
+                    );
+                }
+            }
             0
         }
     }

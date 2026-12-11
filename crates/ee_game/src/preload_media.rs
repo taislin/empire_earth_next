@@ -17,6 +17,8 @@ use ee_data::media::{EeDataMediaLock, EeDataMediaStep, EeDataMediaUse};
 use ee_data::tables::{EeDataGraphicEffectFields, EeDataGraphicEffectLinks};
 use ee_render::gfx::effect_reads::{Gobj, GraphicEffect};
 use ee_render::gfx::geffect_table as table;
+use ee_render::renderer::textures::AnimatedTextureId;
+use ee_sim::geom::model_handle::ModelHandle;
 
 type P = usize;
 
@@ -83,14 +85,14 @@ impl EePtrVec3 {
 pub struct EeTurretPart {
     pub mPosition: ee_base::math::types::Ge3DPoint,
     pub mTransformation: ee_base::math::types::GeTransformation,
-    pub mModel: *mut c_void,
+    pub mModel: Option<ModelHandle>,
 }
 
 /// `EEOrbital` (ee/EEGraphicObject.h).
 #[repr(C)]
 #[allow(non_snake_case)]
 pub struct EeOrbital {
-    pub mModel: *mut c_void,
+    pub mModel: Option<ModelHandle>,
     pub mSpeed: f32,
     pub mAngle: f32,
 }
@@ -99,7 +101,7 @@ pub struct EeOrbital {
 #[repr(C)]
 #[allow(non_snake_case)]
 pub struct EeWheel {
-    pub mModel: *mut c_void,
+    pub mModel: Option<ModelHandle>,
     pub mRadius: f32,
     pub mAngle: f32,
 }
@@ -125,12 +127,13 @@ pub struct EeGameGraphicObject {
     pub mShadowTextureName: *mut c_void,
     pub mModelNames: [*mut c_void; 14],
     pub mTextureNames: [*mut c_void; 14],
-    pub mTextures: [*mut c_void; 14],
-    pub mModels: [*mut c_void; 14],
-    pub mModel: *mut c_void,
-    pub mTexture: *mut c_void,
-    pub mShadowModel: *mut c_void,
-    pub mShadowTexture: *mut c_void,
+    /// The renderer's textures (R4.5b step 5; the original's `GETexture*`s)
+    pub mTextures: [Option<AnimatedTextureId>; 14],
+    pub mModels: [Option<ModelHandle>; 14],
+    pub mModel: Option<ModelHandle>,
+    pub mTexture: Option<AnimatedTextureId>,
+    pub mShadowModel: Option<ModelHandle>,
+    pub mShadowTexture: Option<AnimatedTextureId>,
     pub mSounds1: [*mut c_void; 14],
     pub mSounds2: [*mut c_void; 14],
 }
@@ -188,12 +191,12 @@ fn graphic_new() -> P {
         mShadowTextureName: std::ptr::null_mut(),
         mModelNames: [std::ptr::null_mut(); 14],
         mTextureNames: [std::ptr::null_mut(); 14],
-        mTextures: [std::ptr::null_mut(); 14],
-        mModels: [std::ptr::null_mut(); 14],
-        mModel: std::ptr::null_mut(),
-        mTexture: std::ptr::null_mut(),
-        mShadowModel: std::ptr::null_mut(),
-        mShadowTexture: std::ptr::null_mut(),
+        mTextures: [None; 14],
+        mModels: [None; 14],
+        mModel: None,
+        mTexture: None,
+        mShadowModel: None,
+        mShadowTexture: None,
         mSounds1: [std::ptr::null_mut(); 14],
         mSounds2: [std::ptr::null_mut(); 14],
     });
@@ -296,43 +299,34 @@ fn gobj_sound_unload(sound: *mut c_void) {
 
 fn gobj_add_turret(
     object: *mut c_void,
-    position: *const ee_base::math::types::Ge3DPoint,
-    at: *const ee_base::math::types::GeTransformation,
-    model: *mut c_void,
+    position: &ee_base::math::types::Ge3DPoint,
+    at: &ee_base::math::types::GeTransformation,
+    model: ModelHandle,
 ) {
-    // SAFETY: `object` is a live `EeGameGraphicObject`, `position` and `at` are valid
-    unsafe {
-        let part = Box::into_raw(Box::new(EeTurretPart { mPosition: *position, mTransformation: *at, mModel: model }));
-        graphic_obj(object as P).mTurretParts.push(part.cast());
-    }
+    let part =
+        Box::into_raw(Box::new(EeTurretPart { mPosition: *position, mTransformation: *at, mModel: Some(model) }));
+    // SAFETY: `object` is a live `EeGameGraphicObject`
+    unsafe { graphic_obj(object as P).mTurretParts.push(part.cast()) };
 }
 
-fn gobj_add_orbital(object: *mut c_void, model: *mut c_void) {
-    // SAFETY: `object` is a live `EeGameGraphicObject`, `model` is a live `GEModel*`
-    unsafe {
-        let orb = Box::into_raw(Box::new(EeOrbital { mModel: std::ptr::null_mut(), mSpeed: 0.0, mAngle: 0.0 }));
-        crate::gamecpp::ro_misc::ee_gamecpp_ov_orbital_init(orb.cast(), model);
-        graphic_obj(object as P).mOrbitals.push(orb.cast());
-    }
+fn gobj_add_orbital(object: *mut c_void, model: ModelHandle) {
+    let orb = Box::into_raw(Box::new(EeOrbital { mModel: None, mSpeed: 0.0, mAngle: 0.0 }));
+    crate::gamecpp::ro_misc::ee_gamecpp_ov_orbital_init(orb.cast(), model);
+    // SAFETY: `object` is a live `EeGameGraphicObject`
+    unsafe { graphic_obj(object as P).mOrbitals.push(orb.cast()) };
 }
 
-fn gobj_add_wheel(object: *mut c_void, model: *mut c_void) -> bool {
-    // SAFETY: `model` is a live `GEModel*`
-    unsafe {
-        let m = ee_render::ge::cppobj::counted::<ee_render::ge::modobj::EeGeModel>(model as usize);
-        let name =
-            ee_render::ge::modobj::ee_ge_mod_ptr(m, ee_render::ge::modobj::EeGeModPtr::Name) as *const EeUStringObj;
-        let bytes = (*name).bytes();
-        if bytes.len() < 5 || !bytes[..5].eq_ignore_ascii_case(b"wheel") {
-            return false;
-        }
-        let boxes = ee_render::ge::modobj::ee_ge_mod_ptr(m, ee_render::ge::modobj::EeGeModPtr::BoundingBoxes)
-            as *const ee_base::math::types::GeBoundingBox;
-        let radius = (*boxes).height * 0.5;
-        let wheel = Box::into_raw(Box::new(EeWheel { mModel: model, mRadius: radius, mAngle: 0.0 }));
-        graphic_obj(object as P).mWheels.push(wheel.cast());
-        true
+fn gobj_add_wheel(object: *mut c_void, model: ModelHandle) -> bool {
+    // the model's record: its name and frame 0's box
+    let info = ee_render::gfx::effect_reads::model_info(Some(model));
+    if info.name.len() < 5 || !info.name[..5].eq_ignore_ascii_case(b"wheel") {
+        return false;
     }
+    let radius = info.bounding_box(0).unwrap_or_default().height * 0.5;
+    let wheel = Box::into_raw(Box::new(EeWheel { mModel: Some(model), mRadius: radius, mAngle: 0.0 }));
+    // SAFETY: `object` is a live `EeGameGraphicObject`
+    unsafe { graphic_obj(object as P).mWheels.push(wheel.cast()) };
+    true
 }
 
 const GOBJ_HOST: ee_render::gfx::gobj_media::EeGfxGobjHost = ee_render::gfx::gobj_media::EeGfxGobjHost {
@@ -342,21 +336,21 @@ const GOBJ_HOST: ee_render::gfx::gobj_media::EeGfxGobjHost = ee_render::gfx::gob
     add_orbital: gobj_add_orbital,
     add_wheel: gobj_add_wheel,
     clear_parts,
+    load_texture: crate::gamecpp::ro_models::load_animated,
+    release_texture: crate::gamecpp::ro_models::release_loaded,
 };
 
 fn graphic_load_step(object: *mut c_void) -> i32 {
     #[cfg(not(test))]
     {
-        let model_manager = crate::gamecpp::globals::get!(gModelManager);
-        let texture_manager = crate::gamecpp::globals::get!(gTextureManager);
-        // SAFETY: the game's live managers and preferences
+        let data_path = crate::gamecpp::globals::get!(gDataPath);
+        // SAFETY: the game's preferences
         unsafe {
             let pixel_depth = *(crate::gamecpp::global_objects::gTexturePixelDepth.0 as *const u32);
             let mip_levels_to_drop = *(crate::gamecpp::global_objects::gTextureMipLevelsToDrop.0 as *const u32);
             let trilinear = *(crate::gamecpp::global_objects::gTrilinearFilter.0 as *const bool);
             let load = ee_render::gfx::gobj_media::EeGfxGobjLoad {
-                model_manager,
-                texture_manager,
+                data_path,
                 pixel_depth,
                 mip_levels_to_drop,
                 trilinear,
@@ -376,6 +370,73 @@ fn graphic_unload_step(object: *mut c_void) -> i32 {
     // SAFETY: a live `EeGameGraphicObject`
     unsafe { ee_render::gfx::gobj_media::ee_gfx_gobj_unload(object, &GOBJ_HOST) };
     1
+}
+
+/// The name of a graphic object's texture `index` (`mTextureNames[index]`, else the shared `mTextureName`), as
+/// `LoadMedia` loads it; None without one.
+#[cfg(not(test))]
+fn texture_name(object: P, index: usize) -> Option<Vec<u8>> {
+    let o = graphic_obj(object);
+    let text = |name: *mut c_void| {
+        // SAFETY: a name slot: null or the loader's UString
+        let name = unsafe { (name as *const EeUStringObj).as_ref() }?;
+        (name.length() > 0).then(|| name.bytes().to_vec())
+    };
+    o.mTextureNames.get(index).and_then(|&n| text(n)).or_else(|| text(o.mTextureName))
+}
+
+/// A graphic object's texture `index` (`mTextures[index]`) for the old UI's bitmaps (2D, until iced Phase 3: the
+/// main game form's epoch backgrounds): the same file loaded as a GE texture of the texture manager's with
+/// `LoadMedia`'s description and stage settings (the object holds the renderer's texture). A texture the cache already
+/// holds keeps its stage: the UI's own load of that file (`UIManager::LoadTexture`: clamped, biased -0.75) came after
+/// the object's `LoadMedia` when the two shared the GE texture. Unreferenced: the bitmap it is given references it. 0
+/// when the object has no such texture or its file is not found.
+#[cfg(not(test))]
+pub fn ui_texture(object: P, index: usize) -> P {
+    use ee_render::ge::texobj::{ee_ge_texman_load, EeGeTextureDescription, EeGeTextureManager};
+    use ee_render::ge::texobj_tex::{ee_ge_tex_set_stage, ee_ge_tex_set_stage_bias, EeGeTexStageField, EeGeTexture};
+
+    let Some(name) = texture_name(object, index) else { return 0 };
+    let f = graphic_obj(object).fields;
+    let (depth, drop, trilinear) = crate::gamecpp::global_objects::with_pref(|p| {
+        (p.mTextureBitDepth as u32, p.mMIPLevelsToDrop as u32, p.mTrilinearFilter)
+    });
+    let description = EeGeTextureDescription {
+        surface_volatility: 1,
+        frame_format: 0,
+        pixel_depth: depth,
+        num_mip_levels_to_drop: ee_render::gfx::gobj_media::mip_levels_to_drop(
+            f.mNumMipLevelsToDrop,
+            drop,
+            f.mMaxMipLevelsToDrop,
+        ),
+        is_3d_renderable: false,
+        is_transparency_enabled: false,
+        has_alpha: f.mHasAlpha,
+        create_mipmaps: f.mCreateMipMaps,
+        use_texture_pack: true,
+    };
+    let name: Vec<u8> = name.into_iter().chain([0]).collect();
+    let manager = crate::gamecpp::globals::get!(gTextureManager) as *const *mut EeGeTextureManager;
+    // SAFETY: the live texture manager (its first member is its Rust object); the NUL-terminated name
+    let (cached, texture) = unsafe {
+        let cached = (**manager).holds(&name[..name.len() - 1]);
+        (cached, ee_ge_texman_load(*manager, name.as_ptr().cast(), &description) as P)
+    };
+    if texture != 0 && !cached {
+        // SAFETY: the texture just loaded
+        unsafe {
+            let t = ee_render::ge::cppobj::counted::<EeGeTexture>(texture);
+            ee_ge_tex_set_stage(t, EeGeTexStageField::AlphaMode, 2);
+            ee_ge_tex_set_stage(t, EeGeTexStageField::ColorMode, 2);
+            ee_ge_tex_set_stage(t, EeGeTexStageField::MinFilterMode, 1);
+            ee_ge_tex_set_stage(t, EeGeTexStageField::MagFilterMode, 1);
+            ee_ge_tex_set_stage_bias(t, f.mMipMapBias);
+            ee_ge_tex_set_stage(t, EeGeTexStageField::TextureAddressingMode, 2);
+            ee_ge_tex_set_stage(t, EeGeTexStageField::MipFilterMode, if trilinear { 2 } else { 1 });
+        }
+    }
+    texture
 }
 
 /// `EEGraphicObject::LoadMedia`: loads the models, textures, sounds and parts on first use.
@@ -602,7 +663,7 @@ pub fn delete_media_table() {
 }
 
 /// `FindTurretPart`: the index of the turret part on `model` (0, the index out) or 3.
-pub fn find_turret_part(object: P, model: P, index: &mut u32) -> i32 {
+pub fn find_turret_part(object: P, model: Option<ModelHandle>, index: &mut u32) -> i32 {
     match Gobj(object).find_turret_part(model) {
         (_, Some(i)) => {
             *index = i as u32;
@@ -1144,9 +1205,9 @@ pub fn ee_preload_delete_media_table() {
     delete_media_table()
 }
 
-pub fn ee_preload_find_turret_part(object: u64, model: u64, index: &mut u32) -> i32 {
+pub fn ee_preload_find_turret_part(object: u64, model: Option<ModelHandle>, index: &mut u32) -> i32 {
     let mut found = 0;
-    let result = find_turret_part(object as P, model as P, &mut found);
+    let result = find_turret_part(object as P, model, &mut found);
     if result == 0 {
         *index = found;
     }

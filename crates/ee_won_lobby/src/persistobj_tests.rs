@@ -189,8 +189,8 @@ fn direct_connects_by_address() {
     let a = six_addr(&[0x1f, 0x90, 10, 0, 0, 2]);
     let b = six_addr(&[0x1f, 0x90, 10, 0, 0, 1]);
     let mut n = 0;
-    p.call(C::AddDirect, u("two"), Vec::new(), &a as *const _ as i64, 0, &mut n);
-    p.call(C::AddDirect, u("one"), Vec::new(), &b as *const _ as i64, 0, &mut n);
+    p.add_direct(&a, u("two"));
+    p.add_direct(&b, u("one"));
     assert_eq!(call(&mut p, C::DirectCount, "", "", 0, 0), 2);
     assert_eq!(text(&mut p, C::DirectNameAt, "", 0), "one");
     let first = p.call(C::DirectAddrAt, Vec::new(), Vec::new(), 0, 0, &mut n) as *const EeWonIpAddr;

@@ -1,7 +1,14 @@
 //! The replay of `golden_modelobj.txt` (`won_modelobj_test --print`): each sequence's steps run on the Rust model
 //! over stand-in shells and a host that answer as the test's; the trace must be the recorded one.
+//!
+//! The texts (P3-6b): the model keeps [`WonText`] values, not counted `GUIStringData`s. The recording numbered
+//! each text the test made (`t0`, the empty one, first); the replay makes the same texts in the same order and
+//! gives the model the text whose one unit is that number (`t0`: the empty text), so the members print as recorded.
+//! A text's deletion (the recording's `delete tN`, when its last reference went) has no counterpart in a value and
+//! is left out of the comparison; every other line is compared as recorded.
 
 use super::*;
+use ee_won_core::text::WonText;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -10,10 +17,8 @@ struct Ref {
     handle: i32,
     model: Option<ModelRef>,
     kind: i32,
-    value: i32,
 }
 
-const TEXT: i32 = 100;
 const CONN: i32 = 50;
 
 struct CRec {
@@ -38,8 +43,8 @@ struct World {
     trace: Vec<String>,
     objs: BTreeMap<i32, *mut Ref>,
     next_obj: i32,
-    next_text: i32,
-    empty: *mut Ref,
+    /// each text's value (`texts[n]` is text `tn`'s; `t0` the empty text)
+    texts: Vec<i32>,
     friends: Vec<i32>,
 }
 
@@ -50,29 +55,40 @@ thread_local! {
 fn line(s: String) {
     W.with(|w| w.borrow_mut().trace.push(s));
 }
-fn empty() -> isize {
-    W.with(|w| w.borrow().empty as isize)
+/// A new text of `value`: its number as the model's text (see the module).
+fn new_text(value: i32) -> WonText {
+    let n = W.with(|w| {
+        let mut w = w.borrow_mut();
+        w.texts.push(value);
+        w.texts.len() - 1
+    });
+    text_of_number(n)
+}
+fn text_of_number(n: usize) -> WonText {
+    if n == 0 {
+        WonText::empty()
+    } else {
+        WonText::from_units(&[n as u32])
+    }
+}
+/// A text's number (`tn`).
+fn number(t: &[u32]) -> usize {
+    t.first().map_or(0, |&n| n as usize)
 }
 
-fn new_ref(kind: i32, value: i32) -> *mut Ref {
+fn new_ref(kind: i32) -> *mut Ref {
     let handle = W.with(|w| {
         let mut w = w.borrow_mut();
-        let h = if kind == TEXT { w.next_text } else { w.next_obj };
-        if kind == TEXT {
-            w.next_text += 1;
-        } else {
-            w.next_obj += 1;
-        }
+        let h = w.next_obj;
+        w.next_obj += 1;
         h
     });
-    let r = Box::into_raw(Box::new(Ref { rc: 0, handle, model: None, kind, value }));
-    if kind != TEXT {
-        W.with(|w| w.borrow_mut().objs.insert(handle, r));
-    }
-    if kind != TEXT && kind != CONN {
+    let r = Box::into_raw(Box::new(Ref { rc: 0, handle, model: None, kind }));
+    W.with(|w| w.borrow_mut().objs.insert(handle, r));
+    if kind != CONN {
         // SAFETY: a new shell
         let k: EeWonModelKind = unsafe { std::mem::transmute(kind as u32) };
-        unsafe { (*r).model = Some(ModelRef::new(r as *mut c_void, k, host, empty() as *mut c_void)) };
+        unsafe { (*r).model = Some(ModelRef::new(r as *mut c_void, k, host)) };
     }
     r
 }
@@ -86,11 +102,9 @@ fn release(r: *mut Ref) {
     unsafe {
         (*r).rc -= 1;
         if (*r).rc <= 0 {
-            let (kind, handle, model) = ((*r).kind, (*r).handle, (*r).model.take());
-            line(format!("delete {}{handle}", if kind == TEXT { "t" } else { "h" }));
-            if kind != TEXT {
-                W.with(|w| w.borrow_mut().objs.remove(&handle));
-            }
+            let (handle, model) = ((*r).handle, (*r).model.take());
+            line(format!("delete h{handle}"));
+            W.with(|w| w.borrow_mut().objs.remove(&handle));
             if let Some(model) = model {
                 model.free();
             }
@@ -112,7 +126,7 @@ fn model_of(r: *mut Ref) -> ModelRef {
 }
 fn call(r: *mut Ref, c: EeWonModelCall, a: isize, b: isize, cc: isize) -> isize {
     // SAFETY: the call's arguments
-    unsafe { model_of(r).call_with_empty(c, a, b, cc, empty()) }
+    unsafe { model_of(r).call(c, a, b, cc) }
 }
 fn held(r: *mut Ref) -> isize {
     add_ref(r);
@@ -129,7 +143,7 @@ fn blocked(k: u32) -> bool {
 fn host(op: EeWonModelOp, a: isize, b: isize, c: isize) -> isize {
     use EeWonModelOp as O;
     let ra = a as *mut Ref;
-    let mk = |k: EeWonModelKind| held(new_ref(k as i32, 0));
+    let mk = |k: EeWonModelKind| held(new_ref(k as i32));
     // SAFETY (every arm): live shells and records (the model's contract)
     unsafe {
         match op {
@@ -140,26 +154,19 @@ fn host(op: EeWonModelOp, a: isize, b: isize, c: isize) -> isize {
             O::NewGroup => return mk(EeWonModelKind::Group),
             O::NewServer => return mk(EeWonModelKind::Server),
             O::NewGame => {
-                let g = new_ref(EeWonModelKind::Game as i32, 0);
+                let g = new_ref(EeWonModelKind::Game as i32);
                 model_of(g).set(EeWonModelField::GameType, a);
                 return held(g);
             }
             O::NewPlayer => return mk(EeWonModelKind::Player),
             O::ClientReadRouting => {
                 let r = &*(b as *const CRec);
-                let v = [r.flags, r.id as isize, r.user, r.key];
-                let t = new_ref(TEXT, r.name);
-                add_ref(t);
-                call(ra, EeWonModelCall::ClientSetRouting, t as isize, v.as_ptr() as isize, 0);
-                release(t);
+                model_of(ra).client_set_routing(new_text(r.name), [r.flags, r.id as isize, r.user, r.key]);
             }
             O::GroupReadRouting => {
                 let r = &*(b as *const GRec);
                 let v = [r.id as isize, r.count as isize, r.flags, r.captain as isize, r.max as isize];
-                let t = new_ref(TEXT, r.name);
-                add_ref(t);
-                call(ra, EeWonModelCall::GroupSetRouting, t as isize, v.as_ptr() as isize, 0);
-                release(t);
+                model_of(ra).group_set_routing(new_text(r.name), v);
                 if c != 0 {
                     let ids: Vec<u16> = r.members.iter().map(|m| m.0).collect();
                     let flags: Vec<u8> = r.members.iter().map(|m| m.1).collect();
@@ -174,8 +181,9 @@ fn host(op: EeWonModelOp, a: isize, b: isize, c: isize) -> isize {
                 }
             }
             O::NameIgnored => {
-                line(format!("op ignored t{}", (*ra).handle));
-                return ignored((*ra).value) as isize;
+                let n = number(std::slice::from_raw_parts(a as *const u32, b as usize));
+                line(format!("op ignored t{n}"));
+                return ignored(W.with(|w| w.borrow().texts[n])) as isize;
             }
             O::CdKeyBlocked => {
                 line(format!("op blocked {}", a as u32));
@@ -209,7 +217,7 @@ fn host(op: EeWonModelOp, a: isize, b: isize, c: isize) -> isize {
                 return ((*ra).handle % 2 != 0) as isize;
             }
             O::ConnectionClose => line(format!("op close h{}", (*ra).handle)),
-            O::TextOfUnits | O::GameReadSummaryBytes => line(format!("op {op:?}")),
+            O::GameReadSummaryBytes => line(format!("op {op:?}")),
         }
     }
     0
@@ -355,7 +363,7 @@ fn show(r: *mut Ref, f: F) -> String {
         | F::GameName
         | F::GamePassword
         | F::ServerName => {
-            format!("t{}", handle(v))
+            format!("t{}", number(model_of(r).text(f.text().unwrap()).units()))
         }
         F::ClientPlayer | F::GroupClients | F::GameClients | F::ServerClients | F::ServerConnection => {
             format!("h{}", handle(v))
@@ -405,16 +413,13 @@ const NAMES: [&str; 6] = ["en", "EN", "fr", "De", "de", "it"];
 
 fn run(steps: &[Step], crecs: &[CRec], grecs: &[GRec], addrs: &[EeWonIpAddr]) -> Vec<String> {
     W.with(|w| *w.borrow_mut() = World::default());
-    let e = new_ref(TEXT, 0);
-    // SAFETY: the immortal empty string
-    unsafe { (*e).rc = 1_000_000 };
-    W.with(|w| w.borrow_mut().empty = e);
+    new_text(0);
     let mut roots: Vec<i32> = Vec::new();
     let mut cursors = [EeWonModelCursor::default(); 4];
     let mut cursor_of = [-1i32; 4];
     for (n, s) in steps.iter().enumerate() {
         if s.what == NEW {
-            let r = new_ref(s.kind, if s.kind == TEXT { s.a as i32 } else { 0 });
+            let r = new_ref(s.kind);
             // SAFETY: a live shell
             unsafe { (*r).rc = 1 };
             // SAFETY: the shell's model
@@ -423,11 +428,8 @@ fn run(steps: &[Step], crecs: &[CRec], grecs: &[GRec], addrs: &[EeWonIpAddr]) ->
                     model_of(r).set(F::GameListType, s.a as isize);
                 }
                 if s.kind == EeWonModelKind::Friend as i32 {
-                    let t = new_ref(TEXT, s.b as i32);
-                    add_ref(t);
-                    model_of(r).set(F::FriendName, t as isize);
+                    model_of(r).set_text(ModelText::FriendName, new_text(s.b as i32));
                     model_of(r).set(F::FriendUserId, s.a as isize);
-                    release(t);
                     W.with(|w| w.borrow_mut().friends.push((*r).handle));
                 }
             }
@@ -493,11 +495,7 @@ fn run(steps: &[Step], crecs: &[CRec], grecs: &[GRec], addrs: &[EeWonIpAddr]) ->
                 continue;
             }
             SET_TEXT => {
-                let t = new_ref(TEXT, s.a as i32);
-                add_ref(t);
-                // SAFETY: a text field
-                unsafe { model_of(o).set(f(), t as isize) };
-                release(t);
+                model_of(o).set_text(f().text().unwrap(), new_text(s.a as i32));
                 line(format!("settext {}", s.call));
                 continue;
             }
@@ -600,11 +598,8 @@ fn run(steps: &[Step], crecs: &[CRec], grecs: &[GRec], addrs: &[EeWonIpAddr]) ->
                 call(o, mc, ad(s.a), 0, 0)
             }
             C::FriendSetLocation => {
-                let t = new_ref(TEXT, s.b as i32);
-                add_ref(t);
-                let r = call(o, mc, ad(s.a), t as isize, s.c as isize);
-                release(t);
-                r
+                model_of(o).friend_set_location(&addrs[s.a as usize], new_text(s.b as i32), s.c as u8);
+                0
             }
             C::ServerHasAddress | C::ServerAddressAdd => {
                 let name = NAMES[s.a as usize];
@@ -630,11 +625,9 @@ fn run(steps: &[Step], crecs: &[CRec], grecs: &[GRec], addrs: &[EeWonIpAddr]) ->
                 for i in 0..6 {
                     sm.address[i] = (c >> (6 + i)) as u8;
                 }
-                let t = if sm.read & 4 != 0 { new_ref(TEXT, (c % 50) as i32) } else { empty() as *mut Ref };
-                add_ref(t);
-                let r = call(o, mc, &sm as *const _ as isize, t as isize, 0);
-                release(t);
-                r
+                let t = if sm.read & 4 != 0 { new_text((c % 50) as i32) } else { WonText::empty() };
+                model_of(o).game_store_summary(&sm, t);
+                0
             }
             C::ServerAddClientToGroup => call(o, mc, obj(ch) as isize, s.b as isize, arg),
             C::ServerRemoveClientFromGroup => {
@@ -697,7 +690,7 @@ fn run(steps: &[Step], crecs: &[CRec], grecs: &[GRec], addrs: &[EeWonIpAddr]) ->
     for (h, rc) in left {
         line(format!("left h{h} rc{rc}"));
     }
-    let texts = W.with(|w| w.borrow().next_text);
+    let texts = W.with(|w| w.borrow().texts.len());
     line(format!("texts {texts}"));
     W.with(|w| std::mem::take(&mut w.borrow_mut().trace))
 }
@@ -752,6 +745,8 @@ pub(super) fn replay() {
                 arg_k: num(9) as i32,
                 recs: w[10..].iter().map(|x| x.parse().unwrap()).collect(),
             }),
+            // a text's deletion: none for a value (see the module)
+            _ if l.starts_with("delete t") => {}
             _ => seqs.last_mut().unwrap().1.push(l.to_string()),
         }
     }

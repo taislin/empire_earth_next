@@ -19,7 +19,7 @@ use std::sync::Arc;
 use crate::guictl::EeWonRect4;
 use crate::guievent;
 use crate::guihost::{EeWonGuiHostFn, EeWonGuiOp as Op};
-use crate::handles::StateCell;
+use ee_won_core::handles::StateCell;
 
 /// `Window::WindowState`.
 pub const EE_WON_WIN_OPEN: i32 = 0;

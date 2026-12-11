@@ -200,7 +200,7 @@ pub(crate) fn fixture() -> Fixture {
         tree.unit.mHitPoints = 40;
         tree.unit.mResourceAmount = 300;
         tree.unit.mResourceType = 2;
-        tree.unit.mHiddenFlags = 0x10;
+        tree.hidden_flags.store(0x10, std::sync::atomic::Ordering::Relaxed);
         let soldier = w.units_mut().get_mut(soldier_id).unwrap();
         soldier.rts.mObjectKind.mValue = 2;
         soldier.rts.mUnitID = 0x0100_0002;

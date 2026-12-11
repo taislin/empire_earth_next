@@ -39,7 +39,7 @@ fn field(op: Op, a: isize, out: Out) -> Option<isize> {
 }
 
 fn is_game() -> bool {
-    ee_won_gui::compobj::is_game()
+    ee_won_core::game::is_game()
 }
 
 /// The one-call cases answered on the game's Rust objects (R6 WON lobby/net round 44; EELobbyGlueHost.cpp's): a
@@ -288,7 +288,7 @@ pub(crate) fn game_op(op: Op, v: [isize; 6], out: Out) -> Option<isize> {
         }
         // `aData->mLength`, and with `b` its units copied to the `uint32_t*` `b` (R6 WON round 33)
         // (the game's units read in place since R6 WON GUI round 40; a driver's world answers the two ops)
-        Op::StringUnits if ee_won_gui::compobj::is_game() => {
+        Op::StringUnits if ee_won_core::game::is_game() => {
             let u = crate::lobbytext::units(a);
             if b != 0 {
                 // SAFETY: the caller's buffer of `mLength` units (the op's contract)
@@ -462,14 +462,16 @@ pub mod game {
         Some(c.call(ee_won_gui::comboobj::EeWonComboCall::AddString, &text as *const isize as isize, -1, 0))
     }
 
-    /// `LobbyMessageBox(title, text)` of two `GUIString`s' addresses (nothing without the lobby).
+    /// `LobbyMessageBox(title, text)` of two `GUIString`s' addresses (the glue's static texts; nothing without the
+    /// lobby), shown, not waited for (P3-6 step 2): its caller goes on while it is up.
     pub fn message_box(title: isize, text: isize) {
-        // readable by an external view (iced WonDialogs draws the lobby's boxes)
+        let Some(d) = crate::lobbyprv::dialog_logic() else { return };
+        // readable by an external view (iced WonDialogs draws the lobby's boxes) while it is up
         let read =
             |g| crate::lobbytext::units(crate::lobbytext::of(g)).into_iter().filter_map(char::from_u32).collect();
-        let _shown =
+        let shown =
             crate::lanview::push_dialog_texts(crate::lanview::LobbyDialogKind::MessageBox, read(title), read(text));
-        crate::lobbyprv::dlg_call(crate::dlglogic::EeWonDlgLogicCall::ShowError, title, text, 0);
+        d.begin_error(title, text, Box::new(move || drop(shown)));
     }
 
     /// `EE_LOBBY_STRING(name)`: the EE lobby string's `GUIString` address.
@@ -507,7 +509,7 @@ pub mod game {
     /// A text's UTF-8 bytes (`WStringToString(GUIString(data), -1)`; 0 is the empty text).
     pub fn utf8_of(data: isize) -> Vec<u8> {
         let ws = ee_won_gui::guistrobj::EE_WON_GSTR_WCHAR as u32;
-        ee_won_gui::guistring::narrow(&crate::lobbytext::units(data), ws)
+        ee_won_core::guistring::narrow(&crate::lobbytext::units(data), ws)
     }
 
     /// `((LobbyGame*)game)->MAddr(LobbyMF::GameAddress).GetHostString(true)`.
@@ -526,7 +528,7 @@ pub mod game {
     /// `GetMyLobbyClient()->GetName()`'s UTF-8 bytes (empty without a staging client).
     pub fn my_client_name() -> Vec<u8> {
         let Some(c) = crate::lobbyprv::my_client() else { return Vec::new() };
-        utf8_of(crate::modelobj::shell_get(c, crate::modelobj::EeWonModelField::ClientName))
+        crate::modelobj::text(c, crate::modelobj::ModelText::ClientName).narrow()
     }
 }
 

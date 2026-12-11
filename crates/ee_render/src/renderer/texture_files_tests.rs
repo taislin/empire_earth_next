@@ -123,7 +123,8 @@ fn a_still_texture_is_its_cache_name_with_the_callers_load() {
         Some(TextureFiles {
             name: "textures\\x".into(),
             from_pack: false,
-            frames: vec![("textures\\x".into(), load(1, true, true))]
+            frames: vec![("textures\\x".into(), load(1, true, true))],
+            decode: vec![("textures\\x".into(), load(1, true, true))],
         })
     );
     let missing = texture_files("textures\\x", &request(16, true, false, 0), &TexturePack::default(), |_| None);
@@ -170,11 +171,17 @@ fn a_pack_file_decides_the_frames_and_the_mip_chain_and_gives_the_callers_drop_b
     assert_eq!(
         files.frames,
         vec![("textures\\x".into(), load(1, true, false)), ("textures\\x@1".into(), load(0, false, false))],
-        "decoded from the cache name's files, the pack's frame count"
+        "GE's facts: the cache name's files at the original's size, the pack's frame count"
+    );
+    assert_eq!(
+        files.decode,
+        vec![("textures-4x\\x".into(), load(2, true, false)), ("textures-4x\\x@1".into(), load(0, false, false))],
+        "drawn from the pack's files with every level GE's load dropped from them (approved 2026-12-10)"
     );
     // at the pack's pixel size (resolution 4: no extra drop) the file is still bigger than its logical size
     let files = texture_files("textures\\x", &request(16, true, false, 0), &pack(0), |_| Some(1)).unwrap();
     assert_eq!(files.frames, vec![("textures\\x".into(), load(0, true, false))]);
+    assert_eq!(files.decode, vec![("textures-4x\\x".into(), load(0, true, false))]);
 }
 
 #[test]
@@ -188,6 +195,7 @@ fn without_the_pack_file_the_original_loads_as_without_a_pack() {
     assert_eq!(asked, ["textures-4x\\x", "textures\\x"]);
     assert!(!files.from_pack);
     assert_eq!(files.frames, vec![("textures\\x".into(), load(1, false, false))]);
+    assert_eq!(files.decode, files.frames, "the original's files decoded");
 }
 
 #[test]

@@ -15,8 +15,8 @@ use std::ffi::c_void;
 use std::sync::Arc;
 
 use crate::guihost::{EeWonGuiHostFn, EeWonGuiOp as Op};
-use crate::handles::StateCell;
 use crate::rootobj::EeWonRootGrab;
+use ee_won_core::handles::StateCell;
 
 /// `ComponentFlag_DebugBG` and `ComponentFlag_Translucent` (WONComponentFlags.h; the C++ asserts them).
 pub const EE_WON_GRAB_FLAG_DEBUG_BG: isize = 0x20000;

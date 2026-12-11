@@ -94,7 +94,8 @@ fn a_frame_of_objects_writes_its_keys_pools_and_lists() {
         lines: empty,
     };
     // SAFETY: the frame's own arrays
-    let data = unsafe { record(&frame) };
+    let world = ee_sim::World::new();
+    let data = unsafe { record(&world, &frame) };
     let mut w = Writer::default();
     for v in [11u32, 22, 33] {
         w.u32(v);

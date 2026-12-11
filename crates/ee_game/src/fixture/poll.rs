@@ -179,7 +179,7 @@ fn hold_pointer(seq: u64, x: f32, y: f32, ms: u64) {
 
 /// The game's telemetry lines (plain reads: the scroll check compares polls a second apart).
 fn telemetry(out: &mut String) {
-    // SAFETY: the C++ read the world's members with no lock here too (the UI's copy lock is held)
+    let _world = crate::gamecpp::WorldReadGuard::acquire();
     let t = crate::gamecpp::records::world_read();
     let world = WorldView::global(&t);
     let players = world.map_or(0, |w| w.num_players());
@@ -198,6 +198,17 @@ fn telemetry(out: &mut String) {
             comms.i(1),
             comms.i(2),
             comms.i(3)
+        ));
+    }
+    // the pace (the harness's PT milestones depend on it): the physics' average tick work (ms) and PTs a second, the
+    // local server's physics tick and PTs a communications tick (-1 on a client)
+    if physics.result != 0 && comms.result != 0 {
+        out.push_str(&format!(
+            "pace tick_ms {} rate {} server_pt {} per_ct {}\n",
+            physics.i(3),
+            physics.i(4),
+            comms.i(4),
+            comms.i(5)
         ));
     }
     for i in 0..players.min(17) as usize {
@@ -245,18 +256,30 @@ fn telemetry(out: &mut String) {
     }
 }
 
+/// How long a UI-changing command's poll waits for the UI thread's next pump of the iced screens.
+const PUMP_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Every 250 ms: the ui-state file (under the UI's copy lock), the frame request, the newest command.
 fn poll(dir: &str, last: &mut u64) {
     if host::state() & host::EE_FIXTURE_STATE_UI_MANAGER == 0 {
         return;
     }
+    let mut telem = String::new();
+    let _ = host::with_read_lock(|| telemetry(&mut telem));
     let mut selection = super::boxsel::snapshot(); // before the UI lock (the world's read lock inside)
     selection.push_str(&super::orders::snapshot());
-    host::with_ui_lock(|| {
+    let pump = host::with_ui_lock(|| {
         let form = Call::new(Op::TopForm).run();
-        let (form_handle, form_id, count) = (form.result as u64, form.i(0), form.i(1));
+        let (form_handle, mut form_id, mut count) = (form.result as u64, form.i(0), form.i(1));
+        // a model-backed screen on top of all is the top form (no toolkit form: no control; the commands still run on
+        // the toolkit's top form, and its iclick / itype on the screen), and the stack has each such screen's form id
+        // where it was pushed (iced_ui::nav)
+        let toolkit: Vec<u32> = form.sink.ids.iter().map(|&id| id as u32).collect();
+        if let Some(top) = crate::iced_ui::nav_top_form() {
+            (form_id, count) = (i64::from(top), 0);
+        }
         let mut out = format!("form {form_id} controls {count}\ncommand {last}\npid {}\nstack", std::process::id());
-        for id in &form.sink.ids {
+        for id in crate::iced_ui::fixture_stack(&toolkit) {
             out.push_str(&format!(" {id}"));
         }
         out.push_str(&format!("\nmouseover {}\n", form.i(2)));
@@ -290,6 +313,17 @@ fn poll(dir: &str, last: &mut u64) {
                 }
                 2 => out.push_str(&format!("check {i} {}\n", c.i(2))),
                 _ => {}
+            }
+        }
+        // a model-backed form's combo boxes and check boxes (the lobby's: iced_ui::fixture_lobby_view), as the
+        // toolkit's controls' lines
+        if let Some((combos, checks)) = crate::iced_ui::fixture_lobby_view(form_id as u32) {
+            for (i, sel, lines) in combos {
+                out.push_str(&format!("combo {i} sel {} lines {}", sel.map_or(-1, i64::from), lines.len()));
+                out.push_str(&text::lines(&lines));
+            }
+            for (i, checked) in checks {
+                out.push_str(&format!("check {i} {}\n", checked as u32));
             }
         }
         #[cfg(not(test))]
@@ -356,10 +390,11 @@ fn poll(dir: &str, last: &mut u64) {
                 form_handle as usize,
             )));
         }
-        out.push_str(&super::scene::load_hold_line());
+        out.push_str(&super::scene::load_hold_line(super::scene::LoadPoint::Loaded));
+        out.push_str(&super::scene::load_hold_line(super::scene::LoadPoint::Start));
         out.push_str(&super::scene::comm_hold_line());
         out.push_str(&crate::iced_ui::fixture_lines());
-        telemetry(&mut out);
+        out.push_str(&telem);
         out.push_str(&selection);
         let lobby = Call::new(Op::LobbySnapshot).run();
         if lobby.result != 0 {
@@ -370,16 +405,21 @@ fn poll(dir: &str, last: &mut u64) {
         }
         let temporary = format!("{dir}/ui-state.tmp");
         if std::fs::write(&temporary, text::text_mode(&out)).is_err() {
-            return;
+            return false;
         }
         if std::fs::remove_file(format!("{dir}/frame.request")).is_ok() {
             FRAME_WANTED.store(true, Ordering::SeqCst); // the driver asks for the next presented frame
         }
         text::replace_with(&temporary, &format!("{dir}/ui-state.txt"));
-        if form_handle != 0 {
-            execute(dir, form_handle, form_id as u64, count as u64, last);
-        }
+        // (a model-backed screen on top of all has no toolkit form: its commands run on the screen)
+        (form_handle != 0 || crate::iced_ui::nav_top_form().is_some())
+            && execute(dir, form_handle, form_id as u64, count as u64, last)
     });
+    // the iced screens synced with the command's effect before the next ui-state: one pump of the UI thread's waited
+    // for, outside the UI's copy lock (the pump's screen actions take it)
+    if pump && !crate::iced_ui::await_pump(PUMP_WAIT) {
+        host::stderr("TEST UI the UI thread did not pump the iced screens in time\n");
+    }
 }
 
 fn verdict(verdict: &str, op: &str, control: u64, value: u64, form: u64, seq: u64, top: u64) {
@@ -415,16 +455,16 @@ fn editor_step(seq: u64, line: &[u8]) -> &'static str {
 }
 
 /// The newest line of <dir>/test.command, once per sequence number, only while its form is on top (under the UI's
-/// copy lock).
-fn execute(dir: &str, form: u64, form_id: u64, count: u64, last: &mut u64) {
-    let Ok(bytes) = std::fs::read(format!("{dir}/test.command")) else { return };
+/// copy lock) -> whether the iced screens should be synced with it (a pump of the UI thread awaited).
+fn execute(dir: &str, form: u64, form_id: u64, count: u64, last: &mut u64) -> bool {
+    let Ok(bytes) = std::fs::read(format!("{dir}/test.command")) else { return false };
     let line = text::first_line(&bytes);
     if line.is_empty() {
-        return;
+        return false;
     }
     let cmd = text::command(line);
     if cmd.fields < 4 || cmd.seq <= *last {
-        return;
+        return false;
     }
     *last = cmd.seq;
     let (seq, op, a, b, c, d) = (cmd.seq, cmd.op.as_str(), cmd.a, cmd.b, cmd.c, cmd.d);
@@ -433,7 +473,7 @@ fn execute(dir: &str, form: u64, form_id: u64, count: u64, last: &mut u64) {
         // a lobby command, run on the lobby's message loop (the verdict comes from there)
         let posted = Call::new(Op::LobbyPost).i(&[seq as i64]).s(&format!("{op} {a} {b}")).go() != 0;
         verdict(if posted { "lobby-posted" } else { "rejected" }, op, a, b, 0, seq, form_id);
-        return;
+        return false;
     }
     let on_form = a == form_id;
     let mouse = host::state() & host::EE_FIXTURE_STATE_MOUSE != 0;
@@ -443,7 +483,21 @@ fn execute(dir: &str, form: u64, form_id: u64, count: u64, last: &mut u64) {
     let has_trigger = control.as_ref().is_some_and(|c| c.i(1) != 0);
     let mut result = "rejected";
     let control_op = |op: Op, value: u64| Call::new(op).h(form).i(&[b as i64, value as i64]).go() != 0;
-    if has_trigger && op == "click" {
+    // a model-backed screen on top of all (no toolkit form): its controls' events, as its form's were
+    let nav = |op: &str| match op {
+        "click" => crate::iced_ui::nav_click(a as u32, b as u32),
+        "clickevent" => crate::iced_ui::nav_event_control(a as u32, b as u32)
+            .map(|control| crate::iced_ui::nav_click(a as u32, control) == Some(true)),
+        "screenevent" => crate::iced_ui::nav_screen_event(a as u32, b as u32).then_some(true),
+        _ => None,
+    };
+    if on_form && crate::iced_ui::nav_top_form().is_some() && matches!(op, "click" | "clickevent" | "screenevent") {
+        result = match nav(op) {
+            Some(true) if op == "screenevent" => "screen-event",
+            Some(true) => "triggered",
+            _ => "rejected",
+        };
+    } else if has_trigger && op == "click" {
         control_op(Op::Click, 0);
         result = "triggered";
     } else if has_control && op == "select" && five {
@@ -489,6 +543,17 @@ fn execute(dir: &str, form: u64, form_id: u64, count: u64, last: &mut u64) {
             }
         });
         result = "wheeled";
+    } else if let Some(act) = match op {
+        // a model-backed form's control picked, checked or clicked (the lobby's: its model's control)
+        _ if !(on_form && five) => None,
+        "mselect" => Some(crate::screens::lobby_model::LobbyAct::Pick(c as u32)),
+        "mcheck" => Some(crate::screens::lobby_model::LobbyAct::Check(c != 0)),
+        "mclick" => Some(crate::screens::lobby_model::LobbyAct::Click),
+        _ => None,
+    } {
+        if crate::iced_ui::fixture_lobby_act(a as u32, b as u32, act) {
+            result = "model-queued";
+        }
     } else if op == "iclick" && (on_form || crate::iced_ui::lobby_covered()) {
         // an iced screen standing in for the WON lobby's windows is not the toolkit's top form
         if crate::iced_ui::fixture_click(a as u32, b as usize) {
@@ -532,9 +597,10 @@ fn execute(dir: &str, form: u64, form_id: u64, count: u64, last: &mut u64) {
     } else if op == "freeze" && five && on_form && c <= u64::from(u32::MAX) {
         super::scene::freeze((b != 0).then_some(c as u32));
         result = "frozen";
-    } else if cfg!(feature = "test_profile") && op == "loadhold" && five && c <= 1 {
-        // (any top form: it is set before the start, while the lobby has the screen)
-        super::scene::load_hold(c != 0);
+    } else if cfg!(feature = "test_profile") && op == "loadhold" && five && b <= 1 && c <= 1 {
+        // (any top form: it is set before the start, while the lobby has the screen; `b` 1: before the load begins)
+        let at = if b == 1 { super::scene::LoadPoint::Start } else { super::scene::LoadPoint::Loaded };
+        super::scene::load_hold(at, c != 0);
         result = "load-held";
     } else if cfg!(feature = "test_profile") && op == "commhold" && five && on_form {
         super::scene::comm_hold(c);
@@ -558,15 +624,25 @@ fn execute(dir: &str, form: u64, form_id: u64, count: u64, last: &mut u64) {
     } else if has_control && op == "editnum" && five && control_op(Op::EditNumber, c) {
         result = "edit-set";
     }
-    // (not while an iced screen covers the WON lobby: the lobby's screens are pumped on the UI thread by the lobby's
-    // own wait filter, and the lobby's dialog state is that thread's: pumped from here the stack would read no lobby
-    // dialog, drop the covering screen and clear the click just queued for it)
-    #[cfg(not(test))]
-    if result != "rejected"
-        && matches!(op, "click" | "clickevent" | "screenevent" | "iclick" | "itype" | "select" | "check")
-        && !crate::iced_ui::lobby_covered()
-    {
-        crate::iced_ui::pump_begin();
-    }
+    // The iced screens' stack follows a UI-changing command before the next ui-state: the poll waits for the UI
+    // thread's next pump. Never pumped from this thread: the pump reads the toolkit's forms and the screens' shared
+    // scratch (a campaign's scenario lists, ...) and runs the screens' actions, all the UI thread's, which pumps on
+    // without this thread's lock (a pump from here raced it: heap corruption at the campaign scenario screen). Not
+    // while an iced screen covers the WON lobby: the lobby's own wait filter pumps those.
     verdict(result, op, b, c, a, seq, form_id);
+    result != "rejected"
+        && matches!(
+            op,
+            "click"
+                | "clickevent"
+                | "screenevent"
+                | "iclick"
+                | "itype"
+                | "select"
+                | "check"
+                | "mselect"
+                | "mcheck"
+                | "mclick"
+        )
+        && !crate::iced_ui::lobby_covered()
 }

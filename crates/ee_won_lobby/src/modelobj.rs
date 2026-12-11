@@ -3,10 +3,10 @@
 //! (`LobbyModelObject`, WONLobbyModelObj.h: the vtable, the reference count and this object at its first member);
 //! its members and methods are here, LobbyModel.cpp's statements in order.
 //!
-//! - A member that was a C++ object is held as the original held it: a `GUIString` is its `GUIStringData` pointer
-//!   (never NULL: the empty string's data), a `SmartPtr` its pointer, each with one reference ([`EeWonModelOp::AddRef`]
-//!   / [`EeWonModelOp::Release`], in `SmartPtr::operator=`'s order: the old one released before the new one is
-//!   taken); an `IPAddr` is its Rust value (ipobj.rs).
+//! - A `GUIString` member is a [`WonText`] value (P3-6b: the model names no GUI string; the GUI makes a
+//!   `GUIString` of one where a window shows it). A `SmartPtr` member is its pointer with one reference
+//!   ([`EeWonModelOp::AddRef`] / [`EeWonModelOp::Release`], in `SmartPtr::operator=`'s order: the old one released
+//!   before the new one is taken); an `IPAddr` is its Rust value (ipobj.rs).
 //! - The containers (a client list's clients, a server's rooms and address names, the server list, a game list's
 //!   two maps) are ordered vectors under the original comparators (lobbymap.rs's: ids as numbers, addresses by
 //!   their six wire bytes, names ignoring case); a removed object is released after the container's borrow ended.
@@ -27,7 +27,8 @@ use std::ops::Deref;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrd};
 use std::sync::{Arc, Mutex, Weak};
 
-use ee_won_gui::handles::{StateCell as RefCell, SyncCell as Cell};
+use ee_won_core::handles::{StateCell as RefCell, SyncCell as Cell};
+use ee_won_core::text::WonText;
 
 use crate::model::{self, EeWonMemberReady, EeWonPopulation, SyncStep};
 use crate::staging;
@@ -55,9 +56,10 @@ pub enum EeWonModelKind {
     EePlayer,
 }
 
-/// A member read by [`ee_won_model_get`] and written by [`ee_won_model_set`]. Numbers are the member's value; a
-/// text is its `GUIStringData*` (read: no reference added; written: the object takes one); an object is its
-/// pointer (the same); an address is its `const EeWonIpAddr*` (read: borrowed; written: copied).
+/// A member read by [`ee_won_model_get`] and written by [`ee_won_model_set`]. Numbers are the member's value; an
+/// object is its pointer (read: no reference added; written: the object takes one); an address is its
+/// `const EeWonIpAddr*` (read: borrowed; written: copied). A text member ([`ModelText`]) is a [`WonText`], read by
+/// [`text`] and written by [`set_text`]: `get` answers 0 for it and `set` leaves it.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeWonModelField {
@@ -141,6 +143,51 @@ pub enum EeWonModelField {
     ServerMyClientId,
 }
 
+/// A text member (each the original's `GUIString` member).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelText {
+    ClientName,
+    FriendName,
+    FriendLocation,
+    GroupName,
+    GameName,
+    GamePassword,
+    ServerName,
+}
+
+impl ModelText {
+    /// The member's number (the controls' and the drivers' field numbers).
+    pub fn field(self) -> EeWonModelField {
+        use EeWonModelField as F;
+        match self {
+            ModelText::ClientName => F::ClientName,
+            ModelText::FriendName => F::FriendName,
+            ModelText::FriendLocation => F::FriendLocation,
+            ModelText::GroupName => F::GroupName,
+            ModelText::GameName => F::GameName,
+            ModelText::GamePassword => F::GamePassword,
+            ModelText::ServerName => F::ServerName,
+        }
+    }
+}
+
+impl EeWonModelField {
+    /// The text member this number names, if it is one.
+    pub fn text(self) -> Option<ModelText> {
+        use EeWonModelField as F;
+        Some(match self {
+            F::ClientName => ModelText::ClientName,
+            F::FriendName => ModelText::FriendName,
+            F::FriendLocation => ModelText::FriendLocation,
+            F::GroupName => ModelText::GroupName,
+            F::GameName => ModelText::GameName,
+            F::GamePassword => ModelText::GamePassword,
+            F::ServerName => ModelText::ServerName,
+            _ => return None,
+        })
+    }
+}
+
 /// A method ([`ee_won_model_call`]); `a`..`c` as each says. "Held" results carry a reference the caller gives
 /// back (a `SmartPtr` return).
 #[repr(u32)]
@@ -155,8 +202,7 @@ pub enum EeWonModelCall {
     ClientClearGroup = 10,
     ClientInChat,
     ClientInGame,
-    /// `ReadRoutingInfo`'s stores: the name `a` (a `GUIStringData*`), then `(const intptr_t*)b`: the flags, the id,
-    /// the user id, the CD key id.
+    /// `ReadRoutingInfo`'s stores (it takes a text: [`EeWonModel::client_set_routing`]; nothing here).
     ClientSetRouting,
     ClientUpdateIgnore,
     ClientAnonymous,
@@ -205,9 +251,9 @@ pub enum EeWonModelCall {
     /// `LobbyClientSetIterator::Next((LobbyClient**)b)` over the cursor `a`: the player.
     ListSetNext,
     // ---- LobbyFriend
-    /// `SetLocation(*(const EeWonIpAddr*)a, (GUIStringData*)b, c)`.
+    /// `SetLocation` (it takes a text: [`EeWonModel::friend_set_location`]; nothing here).
     FriendSetLocation = 70,
-    /// `ClearLocation()` (`d`: the empty string's data).
+    /// `ClearLocation()`.
     FriendClearLocation,
     /// `SetStatusFromClient((LobbyClient*)a)`.
     FriendSetStatusFromClient,
@@ -216,8 +262,7 @@ pub enum EeWonModelCall {
     /// `EndLocate(a)`.
     FriendEndLocate,
     // ---- LobbyGroup
-    /// `ReadRoutingInfo`'s stores: the name `a`, then `(const intptr_t*)b`: id, current count, flags, captain,
-    /// capacity.
+    /// `ReadRoutingInfo`'s stores (it takes a text: [`EeWonModel::group_set_routing`]; nothing here).
     GroupSetRouting = 80,
     /// `SetMembers`: `c` members, `(const uint16_t*)a` their ids and `(const uint8_t*)b` their flags in the map's
     /// order, over the client list given by `GroupSetMembersList` first.
@@ -257,8 +302,7 @@ pub enum EeWonModelCall {
     GameHandleHost,
     GameAllReady,
     GameCanStart,
-    /// `ReadSummary`'s stores: `(const EeWonGameSummary*)a`'s fields `read` names, the name `b` (a
-    /// `GUIStringData*`, with bit 4).
+    /// `ReadSummary`'s stores (it takes a text: [`EeWonModel::game_store_summary`]; nothing here).
     GameStoreSummary,
     // ---- LobbyGameList
     GameListClear = 130,
@@ -288,7 +332,7 @@ pub enum EeWonModelCall {
     /// `SyncClients` (as `ListSync`, then the clients' ignore states).
     ServerSyncClients,
     ServerUpdateFriends,
-    /// `ClearFriendLocations` at the time `a` (`d`: the empty string's data).
+    /// `ClearFriendLocations` at the time `a`.
     ServerClearFriendLocations,
     /// `SyncGroups`: `c & 0xffffffff` rooms, ids at `a`, `RoutingGroupInfo*`s at `b`; `c >> 32`: update the clients.
     ServerSyncGroups,
@@ -323,7 +367,7 @@ pub enum EeWonModelCall {
     ServerAddressesClear,
     /// One address name: `b` bytes at `a`.
     ServerAddressAdd,
-    /// `Disconnect()` at the time `a` (`d`: the empty string's data).
+    /// `Disconnect()` at the time `a`.
     ServerDisconnect,
     // ---- LobbyServerList
     /// `UpdateFromDirectory`'s entry: the server at `*(const EeWonIpAddr*)a`, made when new.
@@ -361,7 +405,8 @@ pub enum EeWonModelOp {
     ClientReadRouting,
     /// `((LobbyGroup*)a)->ReadRoutingInfo((RoutingGroupInfo*)b, (LobbyClientList*)c)`.
     GroupReadRouting,
-    /// `LobbyIsNameIgnored(GUIString((GUIStringData*)a))`.
+    /// `LobbyIsNameIgnored(name)` of the `b` `wchar_t` units at `(const u32*)a` (a driver's world; the game asks
+    /// persistobj.rs).
     NameIgnored,
     /// `LobbyIsCDKeyBlocked(a)`.
     CdKeyBlocked,
@@ -381,9 +426,6 @@ pub enum EeWonModelOp {
     GameCanStartHook,
     /// `((RoutingConnection*)a)->QueueClose(-1)`.
     ConnectionClose,
-    /// `new GUIStringData(text)` of `b` UTF-16 units at `a` (held): a routing record's name (net round 30: the
-    /// records are read here, no C++ record is made).
-    TextOfUnits,
     /// `((LobbyGame*)a)->ReadSummaryBuffer(buffer)` over `c` bytes at `b`, NULL (`b` 0) for an op or object without
     /// a buffer.
     GameReadSummaryBytes,
@@ -536,7 +578,7 @@ struct Player {
 }
 
 struct Client {
-    name: Cell<isize>,
+    name: RefCell<WonText>,
     id: Cell<u16>,
     flags: Cell<u32>,
     won_user_id: Cell<u32>,
@@ -559,10 +601,10 @@ struct ClientList {
 }
 
 struct Friend {
-    name: Cell<isize>,
+    name: RefCell<WonText>,
     user_id: Cell<u32>,
     address: RefCell<EeWonIpAddr>,
-    location: Cell<isize>,
+    location: RefCell<WonText>,
     last_search: Cell<u32>,
     flags: Cell<u8>,
     last_locate: Cell<u32>,
@@ -571,7 +613,7 @@ struct Friend {
 }
 
 struct Group {
-    name: Cell<isize>,
+    name: RefCell<WonText>,
     id: Cell<u16>,
     captain: Cell<u16>,
     num_clients: Cell<u32>,
@@ -583,8 +625,8 @@ struct Group {
 }
 
 struct Game {
-    name: Cell<isize>,
-    password: Cell<isize>,
+    name: RefCell<WonText>,
+    password: RefCell<WonText>,
     has_password: Cell<bool>,
     invite_only: Cell<bool>,
     ask_to_join: Cell<bool>,
@@ -616,7 +658,7 @@ struct GameList {
 }
 
 struct Server {
-    name: Cell<isize>,
+    name: RefCell<WonText>,
     addresses: RefCell<Vec<Vec<u8>>>,
     address: RefCell<EeWonIpAddr>,
     num_chat: Cell<i32>,
@@ -692,10 +734,9 @@ pub fn of(shell: isize) -> Option<ModelRef> {
 
 impl ModelRef {
     /// Creates a new model object for `shell`, runs its constructor, and records weak back-references.
-    pub fn new(shell: *mut c_void, kind: EeWonModelKind, host: EeWonModelHost, empty: *mut c_void) -> Self {
-        EMPTY_TEXT.store(empty as isize, AtomicOrd::Relaxed);
-        let m = Arc::new(EeWonModel::new(shell as isize, kind, host, empty as isize));
-        m.construct(empty as isize);
+    pub fn new(shell: *mut c_void, kind: EeWonModelKind, host: EeWonModelHost) -> Self {
+        let m = Arc::new(EeWonModel::new(shell as isize, kind, host));
+        m.construct();
         let id = m.id;
         BY_ID.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(id, Arc::downgrade(&m));
         if !shell.is_null() {
@@ -732,7 +773,7 @@ impl ModelRef {
         let host = self.0.host;
         drop(self);
         for p in held.into_iter().filter(|p| *p != 0) {
-            if ee_won_gui::compobj::is_game() {
+            if ee_won_core::game::is_game() {
                 crate::hostops::rc(false, p);
                 continue;
             }
@@ -812,10 +853,9 @@ fn free_made_game(data: *mut c_void, extra: *mut c_void) {
 
 /// A new Rust-made model shell (`LobbyModelObject`, 0 references).
 pub(crate) fn made_new(kind: EeWonModelKind) -> *mut c_void {
-    let empty = ee_won_gui::guistrobj::ee_won_gstr_empty() as *mut c_void;
     ee_won_net::rckind::boxed_new_extra(
         |shell| {
-            let m = ModelRef::new(shell, kind, made_model_host, empty);
+            let m = ModelRef::new(shell, kind, made_model_host);
             MADE_MODELS
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -836,10 +876,9 @@ pub(crate) fn made_new_held(kind: EeWonModelKind) -> isize {
 
 /// A new Rust-made `LobbyGame` of `game_type` (0 references), with its `EeWonEeGame`.
 pub(crate) fn made_new_game(game_type: isize) -> *mut c_void {
-    let empty = ee_won_gui::guistrobj::ee_won_gstr_empty() as *mut c_void;
     let shell = ee_won_net::rckind::boxed_new_extra(
         |shell| {
-            let m = ModelRef::new(shell, EeWonModelKind::Game, made_model_host, empty);
+            let m = ModelRef::new(shell, EeWonModelKind::Game, made_model_host);
             MADE_MODELS
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -873,13 +912,10 @@ pub(crate) fn made_new_game_list(list_type: isize) -> *mut c_void {
     shell
 }
 
-/// A new Rust-made `LobbyFriend` with `units` and `user_id` (1 reference, `Held`).
-pub(crate) fn made_new_friend_held(units: &[u32], user_id: usize) -> isize {
+/// A new Rust-made `LobbyFriend` named `name` with `user_id` (1 reference, `Held`).
+pub(crate) fn made_new_friend_held(name: WonText, user_id: usize) -> isize {
     let shell = made_new_held(EeWonModelKind::Friend);
-    let text = ee_won_gui::guistrobj::gstr_from_units(units);
-    shell_set(shell, EeWonModelField::FriendName, text as isize);
-    // SAFETY: `text` has 1 ref released after `shell_set` takes one
-    unsafe { ee_won_gui::guistrobj::gstr_release(text) };
+    set_text(shell, ModelText::FriendName, name);
     shell_set(shell, EeWonModelField::FriendUserId, user_id as isize);
     shell
 }
@@ -898,7 +934,7 @@ fn game_op(op: EeWonModelOp, a: isize, bb: isize, c: isize) -> Option<isize> {
         O::NewServer => made_new_held(EeWonModelKind::Server),
         O::NewGame => made_new_game_held(a),
         O::NewPlayer => made_new_held(EeWonModelKind::EePlayer),
-        O::NameIgnored | O::CdKeyBlocked | O::FindFriend => crate::persistobj::game_model_op(op, a),
+        O::CdKeyBlocked | O::FindFriend => crate::persistobj::game_model_op(op, a),
         // the base's IsTeammate (false), CopyFromHook (nothing), GetJoinStatusHook (joinable)
         O::PlayerIsTeammate | O::GameCopyFromHook | O::GameJoinStatusHook => 0,
         O::GameHostHook => {
@@ -999,12 +1035,7 @@ impl EeWonModel {
     body!(server_list, ServerList, ServerList);
 
     fn op(&self, op: EeWonModelOp, a: isize, b: isize, c: isize) -> isize {
-        if op == EeWonModelOp::TextOfUnits {
-            if let Some(r) = crate::lobbytext::model_text(a, b) {
-                return r;
-            }
-        }
-        if ee_won_gui::compobj::is_game() {
+        if ee_won_core::game::is_game() {
             if let Some(r) = game_op(op, a, b, c) {
                 return r;
             }
@@ -1036,8 +1067,8 @@ impl EeWonModel {
         }
     }
 
-    fn new(shell: isize, kind: EeWonModelKind, host: EeWonModelHost, empty: isize) -> EeWonModel {
-        let text = || Cell::new(empty);
+    fn new(shell: isize, kind: EeWonModelKind, host: EeWonModelHost) -> EeWonModel {
+        let text = || RefCell::new(WonText::empty());
         let body = match kind {
             EeWonModelKind::Player | EeWonModelKind::EePlayer => Body::Player(Player {
                 ping: Cell::new(0xfffe),
@@ -1136,16 +1167,8 @@ impl EeWonModel {
         EeWonModel { id: NEXT_ID.fetch_add(1, AtomicOrd::Relaxed), shell, host, body }
     }
 
-    /// The constructor's references (the empty names) and objects (a group's and a server's client list).
-    fn construct(&self, empty: isize) {
-        let texts = match &self.body {
-            Body::Client(_) | Body::Group(_) | Body::Server(_) => 1,
-            Body::Friend(_) | Body::Game(_) => 2,
-            _ => 0,
-        };
-        for _ in 0..texts {
-            self.add_ref(empty);
-        }
+    /// The constructor's objects (a group's and a server's client list).
+    fn construct(&self) {
         match &self.body {
             // `mClients = new LobbyClientList` (the op's reference is the member's)
             Body::Group(g) => g.clients.set(self.op(EeWonModelOp::NewClientList, 0, 0, 0)),
@@ -1158,11 +1181,11 @@ impl EeWonModel {
     fn held(&self) -> Vec<isize> {
         match &self.body {
             Body::Player(_) => Vec::new(),
-            Body::Client(c) => vec![c.player.get(), c.name.get()],
+            Body::Client(c) => vec![c.player.get()],
             Body::ClientList(l) => l.clients.objs(),
-            Body::Friend(f) => vec![f.location.get(), f.name.get()],
-            Body::Group(g) => vec![g.clients.get(), g.name.get()],
-            Body::Game(g) => vec![g.clients.get(), g.password.get(), g.name.get()],
+            Body::Friend(_) => Vec::new(),
+            Body::Group(g) => vec![g.clients.get()],
+            Body::Game(g) => vec![g.clients.get()],
             // the address map is the later member: destroyed first
             Body::GameList(l) => {
                 let mut v = l.addr_games.drain();
@@ -1172,7 +1195,6 @@ impl EeWonModel {
             Body::Server(s) => {
                 let mut v = vec![s.connection.get(), s.clients.get()];
                 v.extend(s.groups.objs());
-                v.push(s.name.get());
                 v
             }
             Body::ServerList(l) => l.servers.drain(),
@@ -1190,7 +1212,6 @@ impl EeWonModel {
             (Body::Player(p), F::PlayerSlotIndex) => p.slot_index.get() as isize,
             (Body::Player(p), F::PlayerSlotGame) => p.slot_game.get(),
             (Body::Client(c), _) => match f {
-                F::ClientName => c.name.get(),
                 F::ClientId => c.id.get() as isize,
                 F::ClientFlags => c.flags.get() as isize,
                 F::ClientWonUserId => c.won_user_id.get() as isize,
@@ -1209,10 +1230,8 @@ impl EeWonModel {
                 _ => 0,
             },
             (Body::Friend(r), _) => match f {
-                F::FriendName => r.name.get(),
                 F::FriendUserId => r.user_id.get() as isize,
                 F::FriendAddress => std::ptr::from_ref(&*r.address.borrow()) as isize,
-                F::FriendLocation => r.location.get(),
                 F::FriendLastSearch => r.last_search.get() as isize,
                 F::FriendFlags => r.flags.get() as isize,
                 F::FriendLastLocate => r.last_locate.get() as isize,
@@ -1221,7 +1240,6 @@ impl EeWonModel {
                 _ => 0,
             },
             (Body::Group(g), _) => match f {
-                F::GroupName => g.name.get(),
                 F::GroupId => g.id.get() as isize,
                 F::GroupCaptainId => g.captain.get() as isize,
                 F::GroupNumClients => g.num_clients.get() as isize,
@@ -1231,8 +1249,6 @@ impl EeWonModel {
                 _ => 0,
             },
             (Body::Game(g), _) => match f {
-                F::GameName => g.name.get(),
-                F::GamePassword => g.password.get(),
                 F::GameHasPassword => b(g.has_password.get()),
                 F::GameInviteOnly => b(g.invite_only.get()),
                 F::GameAskToJoin => b(g.ask_to_join.get()),
@@ -1257,7 +1273,6 @@ impl EeWonModel {
             },
             (Body::GameList(l), F::GameListType) => l.ty.get() as isize,
             (Body::Server(s), _) => match f {
-                F::ServerName => s.name.get(),
                 F::ServerAddress => std::ptr::from_ref(&*s.address.borrow()) as isize,
                 F::ServerNumChat => s.num_chat.get() as isize,
                 F::ServerNumClients => s.num_clients.get() as isize,
@@ -1285,7 +1300,6 @@ impl EeWonModel {
             (Body::Player(p), F::PlayerSlotIndex) => p.slot_index.set(v as u8),
             (Body::Player(p), F::PlayerSlotGame) => p.slot_game.set(v),
             (Body::Client(c), _) => match f {
-                F::ClientName => self.assign(&c.name, v),
                 F::ClientId => c.id.set(v as u16),
                 F::ClientFlags => c.flags.set(v as u32),
                 F::ClientWonUserId => c.won_user_id.set(v as u32),
@@ -1304,10 +1318,8 @@ impl EeWonModel {
                 _ => {}
             },
             (Body::Friend(r), _) => match f {
-                F::FriendName => self.assign(&r.name, v),
                 F::FriendUserId => r.user_id.set(v as u32),
                 F::FriendAddress => *r.address.borrow_mut() = addr(),
-                F::FriendLocation => self.assign(&r.location, v),
                 F::FriendLastSearch => r.last_search.set(v as u32),
                 F::FriendFlags => r.flags.set(v as u8),
                 F::FriendLastLocate => r.last_locate.set(v as u32),
@@ -1316,7 +1328,6 @@ impl EeWonModel {
                 _ => {}
             },
             (Body::Group(g), _) => match f {
-                F::GroupName => self.assign(&g.name, v),
                 F::GroupId => g.id.set(v as u16),
                 F::GroupCaptainId => g.captain.set(v as u16),
                 F::GroupNumClients => g.num_clients.set(v as u32),
@@ -1326,8 +1337,6 @@ impl EeWonModel {
                 _ => {}
             },
             (Body::Game(g), _) => match f {
-                F::GameName => self.assign(&g.name, v),
-                F::GamePassword => self.assign(&g.password, v),
                 F::GameHasPassword => g.has_password.set(v != 0),
                 F::GameInviteOnly => g.invite_only.set(v != 0),
                 F::GameAskToJoin => g.ask_to_join.set(v != 0),
@@ -1352,7 +1361,6 @@ impl EeWonModel {
             },
             (Body::GameList(l), F::GameListType) => l.ty.set(v as i32),
             (Body::Server(s), _) => match f {
-                F::ServerName => self.assign(&s.name, v),
                 F::ServerAddress => *s.address.borrow_mut() = addr(),
                 F::ServerNumChat => s.num_chat.set(v as i32),
                 F::ServerNumClients => s.num_clients.set(v as i32),
@@ -1364,6 +1372,33 @@ impl EeWonModel {
                 _ => {}
             },
             _ => {}
+        }
+    }
+}
+
+impl EeWonModel {
+    fn text_cell(&self, t: ModelText) -> Option<&RefCell<WonText>> {
+        Some(match (&self.body, t) {
+            (Body::Client(c), ModelText::ClientName) => &c.name,
+            (Body::Friend(f), ModelText::FriendName) => &f.name,
+            (Body::Friend(f), ModelText::FriendLocation) => &f.location,
+            (Body::Group(g), ModelText::GroupName) => &g.name,
+            (Body::Game(g), ModelText::GameName) => &g.name,
+            (Body::Game(g), ModelText::GamePassword) => &g.password,
+            (Body::Server(s), ModelText::ServerName) => &s.name,
+            _ => return None,
+        })
+    }
+
+    /// The text member `t` (the empty text for a member this object has not).
+    pub fn text(&self, t: ModelText) -> WonText {
+        self.text_cell(t).map(|c| c.borrow().clone()).unwrap_or_default()
+    }
+
+    /// The text member `t` set (nothing for a member this object has not).
+    pub fn set_text(&self, t: ModelText, v: WonText) {
+        if let Some(c) = self.text_cell(t) {
+            *c.borrow_mut() = v;
         }
     }
 }
@@ -1392,9 +1427,8 @@ pub(crate) fn route_list_op(
     if servers == 0 || games == 0 {
         return None;
     }
-    let empty = EMPTY_TEXT.load(std::sync::atomic::Ordering::Relaxed);
     // SAFETY (the calls): live shells (the logic's two, the arguments' as the C++ case took them)
-    let call = |shell: isize, k: C, p: isize, q: isize| unsafe { dispatch(&must(shell), k, p, q, 0, empty) };
+    let call = |shell: isize, k: C, p: isize, q: isize| unsafe { dispatch(&must(shell), k, p, q, 0) };
     let count = || call(servers, C::ServerListCount, 0, 0);
     Some(match op {
         // `b == 0 ? GetCount() : IsEmpty()`
@@ -1544,10 +1578,30 @@ impl EeWonModel {
     }
     fn client_update_ignore(&self) {
         let c = self.client();
-        let ignored = self.op(EeWonModelOp::NameIgnored, c.name.get(), 0, 0) != 0;
+        let name = c.name.borrow().clone();
+        let ignored = self.name_ignored(&name);
         c.ignored.set(ignored);
         let blocked = self.op(EeWonModelOp::CdKeyBlocked, c.cd_key_id.get() as isize, 0, 0) != 0;
         c.blocked.set(blocked);
+    }
+    /// `LobbyIsNameIgnored(name)`: the game's saved list, a driver's host.
+    fn name_ignored(&self, name: &WonText) -> bool {
+        if ee_won_core::game::is_game() {
+            return crate::persistobj::game_name_ignored(name);
+        }
+        let units = name.units();
+        (self.host)(EeWonModelOp::NameIgnored, units.as_ptr() as isize, units.len() as isize, 0) != 0
+    }
+    /// `ReadRoutingInfo`'s stores: the name, then the flags, the id, the user id, the CD key id (the drivers'
+    /// worlds: the game reads the routing records itself, `client_read_route`).
+    #[cfg(test)]
+    pub(crate) fn client_set_routing(&self, name: WonText, v: [isize; 4]) {
+        let cc = self.client();
+        *cc.name.borrow_mut() = name;
+        cc.flags.set(v[0] as u32);
+        cc.id.set(v[1] as u16);
+        cc.won_user_id.set(v[2] as u32);
+        cc.cd_key_id.set(v[3] as u32);
     }
     fn client_set_captain(&self, captain: bool, game: bool) {
         let c = self.client();
@@ -1742,16 +1796,17 @@ impl EeWonModel {
 
     // ---- LobbyFriend
 
-    fn friend_set_location(&self, address: &EeWonIpAddr, location: isize, flags: u8) {
+    /// `SetLocation(address, location, flags)`.
+    pub(crate) fn friend_set_location(&self, address: &EeWonIpAddr, location: WonText, flags: u8) {
         let f = self.friend();
         *f.address.borrow_mut() = address.clone();
-        self.assign(&f.location, location);
+        *f.location.borrow_mut() = location;
         f.flags.set(flags);
     }
-    fn friend_clear_location(&self, empty: isize) {
+    fn friend_clear_location(&self) {
         let f = self.friend();
         *f.address.borrow_mut() = EeWonIpAddr::default();
-        self.assign(&f.location, empty);
+        *f.location.borrow_mut() = WonText::empty();
         f.flags.set(0);
         f.last_locate.set(0);
         f.anonymous.set(false);
@@ -1774,6 +1829,18 @@ impl EeWonModel {
     }
     fn group_clients(&self) -> ModelRef {
         must(self.group().clients.get())
+    }
+    /// `ReadRoutingInfo`'s stores: the id, the name, then the current count, flags, captain and capacity (the
+    /// drivers' worlds, as `client_set_routing`).
+    #[cfg(test)]
+    pub(crate) fn group_set_routing(&self, name: WonText, v: [isize; 5]) {
+        let g = self.group();
+        g.id.set(v[0] as u16);
+        *g.name.borrow_mut() = name;
+        g.num_clients.set(v[1] as u32);
+        g.flags.set(v[2] as u32);
+        g.captain.set(v[3] as u16);
+        g.max_clients.set(v[4] as u32);
     }
     fn group_set_members(&self, ids: &[u16], flags: &[u8]) {
         let g = self.group();
@@ -1842,8 +1909,10 @@ impl EeWonModel {
         let other_m = must(other);
         let o = other_m.game();
         let g = self.game();
-        self.assign(&g.name, o.name.get());
-        self.assign(&g.password, o.password.get());
+        // (each read before its write: the other may be this game)
+        let (name, password) = (o.name.borrow().clone(), o.password.borrow().clone());
+        *g.name.borrow_mut() = name;
+        *g.password.borrow_mut() = password;
         g.has_password.set(o.has_password.get());
         g.invite_only.set(o.invite_only.get());
         g.ask_to_join.set(o.ask_to_join.get());
@@ -1927,7 +1996,8 @@ impl EeWonModel {
         let gr = must(group);
         let r = gr.group();
         let g = self.game();
-        self.assign(&g.name, r.name.get());
+        let name = r.name.borrow().clone();
+        *g.name.borrow_mut() = name;
         let kind = gr.group_kind();
         g.has_password.set(kind.password);
         g.invite_only.set(kind.invite_only);
@@ -1962,7 +2032,8 @@ impl EeWonModel {
             .collect();
         model::all_ready(&members)
     }
-    fn game_store_summary(&self, s: &staging::EeWonGameSummary, name: isize) {
+    /// `ReadSummary`'s stores: the fields `s.read` names, the name with bit 4.
+    pub(crate) fn game_store_summary(&self, s: &staging::EeWonGameSummary, name: WonText) {
         let g = self.game();
         if s.read & 1 != 0 {
             g.address.borrow_mut().set_six(&s.address);
@@ -1971,7 +2042,7 @@ impl EeWonModel {
             g.in_progress.set(s.in_progress);
         }
         if s.read & 4 != 0 {
-            self.assign(&g.name, name);
+            *g.name.borrow_mut() = name;
         }
         if s.read & 8 != 0 {
             g.skill.set(s.skill as i32);
@@ -2126,7 +2197,7 @@ impl EeWonModel {
             if found != 0 {
                 c.client().is_friend.set(true);
                 let a = s.address.borrow().clone();
-                must(found).friend_set_location(&a, s.name.get(), 0);
+                must(found).friend_set_location(&a, s.name.borrow().clone(), 0);
                 must(found).friend_status_from_client(client);
             } else {
                 c.client().is_friend.set(false);
@@ -2134,7 +2205,7 @@ impl EeWonModel {
             i += 1;
         }
     }
-    fn server_clear_friend_locations(&self, now: u32, empty: isize) {
+    fn server_clear_friend_locations(&self, now: u32) {
         let l = self.server_clients();
         let mut i = 0;
         while i < l.list().clients.len() {
@@ -2143,7 +2214,7 @@ impl EeWonModel {
                 let found = self.op(EeWonModelOp::FindFriend, c.client().won_user_id.get() as isize, 0, 0);
                 if found != 0 {
                     if c.client_status().anonymous {
-                        must(found).friend_clear_location(empty);
+                        must(found).friend_clear_location();
                     } else {
                         must(found).friend().last_locate.set(now);
                     }
@@ -2273,10 +2344,10 @@ impl EeWonModel {
     fn server_connected(&self) -> bool {
         self.server().connection.get() != 0
     }
-    fn server_disconnect(&self, now: u32, empty: isize) {
+    fn server_disconnect(&self, now: u32) {
         let s = self.server();
         if s.connection.get() != 0 {
-            self.server_clear_friend_locations(now, empty);
+            self.server_clear_friend_locations(now);
             s.num_clients.set(self.server_clients().list().clients.len() as i32);
             self.op(EeWonModelOp::ConnectionClose, s.connection.get(), 0, 0);
             self.assign(&s.connection, 0);
@@ -2312,13 +2383,13 @@ impl EeWonModel {
 // ---- model helpers
 
 impl EeWonModel {
-    /// Dispatches a model call on this object (`d` is the empty string's data where a method resets a name).
+    /// Dispatches a model call on this object.
     ///
     /// # Safety
     /// The arguments are what each call says.
-    pub unsafe fn call_with_empty(&self, call: EeWonModelCall, a: isize, b: isize, c: isize, d: isize) -> isize {
+    pub unsafe fn call(&self, call: EeWonModelCall, a: isize, b: isize, c: isize) -> isize {
         // SAFETY: the caller's contract
-        unsafe { dispatch(self, call, a, b, c, d) }
+        unsafe { dispatch(self, call, a, b, c) }
     }
 }
 
@@ -2339,7 +2410,7 @@ unsafe fn cursor<'a>(p: isize) -> &'a mut EeWonModelCursor {
     unsafe { &mut *(p as *mut EeWonModelCursor) }
 }
 
-unsafe fn dispatch(m: &EeWonModel, call: EeWonModelCall, a: isize, bb: isize, c: isize, d: isize) -> isize {
+unsafe fn dispatch(m: &EeWonModel, call: EeWonModelCall, a: isize, bb: isize, c: isize) -> isize {
     use EeWonModelCall as C;
     // SAFETY (every arm): the call's arguments, the caller's contract
     unsafe {
@@ -2352,17 +2423,9 @@ unsafe fn dispatch(m: &EeWonModel, call: EeWonModelCall, a: isize, bb: isize, c:
             }
             C::ClientInChat => b(m.client().chat_group.get() != 0xffff),
             C::ClientInGame => b(m.client().game_group.get() != 0xffff),
-            C::ClientSetRouting => {
-                // ReadRoutingInfo: the name, the flags, the id, the user id, the CD key id
-                let cc = m.client();
-                let v = slice::<isize>(bb, 4);
-                m.assign(&cc.name, a);
-                cc.flags.set(v[0] as u32);
-                cc.id.set(v[1] as u16);
-                cc.won_user_id.set(v[2] as u32);
-                cc.cd_key_id.set(v[3] as u32);
-                0
-            }
+            // the calls taking a text are methods (`client_set_routing`, `friend_set_location`,
+            // `group_set_routing`, `game_store_summary`)
+            C::ClientSetRouting | C::FriendSetLocation | C::GroupSetRouting | C::GameStoreSummary => 0,
             C::ClientUpdateIgnore => {
                 m.client_update_ignore();
                 0
@@ -2424,12 +2487,8 @@ unsafe fn dispatch(m: &EeWonModel, call: EeWonModelCall, a: isize, bb: isize, c:
             }
             C::ListSetHasMore => b(m.set_has_more(cursor(a))),
             C::ListSetNext => m.set_next(cursor(a), bb as *mut isize),
-            C::FriendSetLocation => {
-                m.friend_set_location(addr(a), bb, c as u8);
-                0
-            }
             C::FriendClearLocation => {
-                m.friend_clear_location(d);
+                m.friend_clear_location();
                 0
             }
             C::FriendSetStatusFromClient => {
@@ -2446,18 +2505,6 @@ unsafe fn dispatch(m: &EeWonModel, call: EeWonModelCall, a: isize, bb: isize, c:
                 let f = m.friend();
                 f.flags.set(model::friend_end_locate(f.flags.get()));
                 f.last_locate.set(a as u32);
-                0
-            }
-            C::GroupSetRouting => {
-                // ReadRoutingInfo: id, name, current count (the field at +0x2a), flags, captain, capacity
-                let g = m.group();
-                let v = slice::<isize>(bb, 5);
-                g.id.set(v[0] as u16);
-                m.assign(&g.name, a);
-                g.num_clients.set(v[1] as u32);
-                g.flags.set(v[2] as u32);
-                g.captain.set(v[3] as u16);
-                g.max_clients.set(v[4] as u32);
                 0
             }
             C::GroupSetMembers => {
@@ -2514,10 +2561,6 @@ unsafe fn dispatch(m: &EeWonModel, call: EeWonModelCall, a: isize, bb: isize, c:
                 }
                 b(m.op(EeWonModelOp::GameCanStartHook, m.shell, 0, 0) != 0)
             }
-            C::GameStoreSummary => {
-                m.game_store_summary(&*(a as *const staging::EeWonGameSummary), bb);
-                0
-            }
             C::GameListClear => {
                 let l = m.game_list();
                 let mut gone = l.id_games.drain_from(0);
@@ -2568,7 +2611,7 @@ unsafe fn dispatch(m: &EeWonModel, call: EeWonModelCall, a: isize, bb: isize, c:
                 0
             }
             C::ServerClearFriendLocations => {
-                m.server_clear_friend_locations(a as u32, d);
+                m.server_clear_friend_locations(a as u32);
                 0
             }
             C::ServerSyncGroups => {
@@ -2623,7 +2666,7 @@ unsafe fn dispatch(m: &EeWonModel, call: EeWonModelCall, a: isize, bb: isize, c:
                 0
             }
             C::ServerDisconnect => {
-                m.server_disconnect(a as u32, d);
+                m.server_disconnect(a as u32);
                 0
             }
             C::ServerListInsert => m.server_list_insert(addr(a)),
@@ -2717,28 +2760,21 @@ fn route_notice_group(op: Option<&ee_won_net::routeop::RouteOp>) -> RouteGroup {
 type RouteObjects = Vec<(u16, Option<Vec<u8>>)>;
 
 impl EeWonModel {
-    /// The text of a record's name: a new `GUIStringData` (held).
-    fn route_text(&self, units: &[u16]) -> isize {
-        self.op(EeWonModelOp::TextOfUnits, units.as_ptr() as isize, units.len() as isize, 0)
-    }
     /// `LobbyClient::ReadRoutingInfo` (this a client): the name, the flags, the id, the user id, the CD key id.
     fn client_read_route(&self, r: &RouteClient) {
-        let name = self.route_text(&r.name);
         let cc = self.client();
-        self.assign(&cc.name, name);
+        *cc.name.borrow_mut() = WonText::from_utf16(&r.name);
         cc.flags.set(r.flags as u32);
         cc.id.set(r.id);
         cc.won_user_id.set(r.user_id as u32);
         cc.cd_key_id.set(r.cd_key as u32);
-        self.release(name);
     }
     /// `LobbyGroup::ReadRoutingInfo` (this a room): the id, name, current count, flags, captain and capacity; then,
-    /// with a client list, `SetMembers` over it. The name's temporary is released last, as the original's was.
+    /// with a client list, `SetMembers` over it.
     fn group_read_route(&self, r: &RouteGroup, clients: isize) {
-        let name = self.route_text(&r.name);
         let g = self.group();
         g.id.set(r.id);
-        self.assign(&g.name, name);
+        *g.name.borrow_mut() = WonText::from_utf16(&r.name);
         g.num_clients.set(r.max_players as u32);
         g.flags.set(r.flags);
         g.captain.set(r.captain);
@@ -2749,7 +2785,6 @@ impl EeWonModel {
             let flags: Vec<u8> = r.members.iter().map(|m| m.1).collect();
             self.group_set_members(&ids, &flags);
         }
-        self.release(name);
     }
     /// `ReadSummaryBuffer` of a game over a buffer (none: false, the C++ not asked).
     fn game_read_bytes(&self, data: Option<&[u8]>) -> isize {
@@ -2844,9 +2879,6 @@ fn route_record_op_in<'r>(
 // ---- the logics' calls on the model, answered here (the logics made with `_model` constructors: the game's; the
 // logics' goldens keep their scripted hosts)
 
-/// The empty string's data the shells pass (a cleared friend location's), kept from the model objects made.
-static EMPTY_TEXT: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
-
 /// `time(NULL)`.
 fn now() -> isize {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as isize)
@@ -2866,10 +2898,8 @@ pub(crate) fn route_op(
         return Some(r);
     }
     let m = || must(a);
-    let empty = EMPTY_TEXT.load(std::sync::atomic::Ordering::Relaxed);
     // SAFETY (the calls): the arguments each call takes, live shells (the logic's contract)
-    let call =
-        |x: ModelRef, k: EeWonModelCall, p: isize, q: isize, r: isize| unsafe { dispatch(&x, k, p, q, r, empty) };
+    let call = |x: ModelRef, k: EeWonModelCall, p: isize, q: isize, r: isize| unsafe { dispatch(&x, k, p, q, r) };
     Some(match op {
         O::GameCreate => made_new_game_held(2), // LobbyGameType_Internet
         O::ServerNum => match bb {
@@ -2900,7 +2930,7 @@ pub(crate) fn route_op(
         O::ServerRemoveClientFromGroup => m().server_remove_client_from_group(bb as u16, c),
         O::ServerDo => {
             match bb {
-                1 => m().server_disconnect(now() as u32, empty),
+                1 => m().server_disconnect(now() as u32),
                 2 => m().server_clients().list_clear_invited(),
                 3 => m().server_update_friends(),
                 4 => {
@@ -2993,9 +3023,9 @@ pub(crate) fn route_op(
                     let sm = must(c);
                     let s = sm.server();
                     let address = s.address.borrow().clone();
-                    x.friend_set_location(&address, s.name.get(), d as u8);
+                    x.friend_set_location(&address, s.name.borrow().clone(), d as u8);
                 }
-                4 => x.friend_clear_location(empty),
+                4 => x.friend_clear_location(),
                 5 => {
                     call(x, EeWonModelCall::FriendStartLocate, c, 0, 0);
                 }
@@ -3116,13 +3146,26 @@ pub(crate) fn route_op(
 
 /// A model method on a live shell, as the C++ shells' inline forwards call it (the logics that hold model objects).
 pub(crate) fn call(shell: isize, k: EeWonModelCall, a: isize, bb: isize, c: isize) -> isize {
-    let empty = EMPTY_TEXT.load(std::sync::atomic::Ordering::Relaxed);
     // SAFETY: a live shell; the call's arguments as `EeWonModelCall` documents
-    unsafe { dispatch(&must(shell), k, a, bb, c, empty) }
+    unsafe { dispatch(&must(shell), k, a, bb, c) }
 }
 /// A member of a live shell (`ee_won_model_get`).
 pub(crate) fn get(shell: isize, f: EeWonModelField) -> isize {
     must(shell).get(f)
+}
+/// The text member `t` of a shell (NULL: the empty text).
+pub fn text(shell: isize, t: ModelText) -> WonText {
+    of(shell).map(|m| m.text(t)).unwrap_or_default()
+}
+/// `ReadSummary`'s stores on the game `shell` (its name with bit 4).
+pub(crate) fn store_summary(shell: isize, s: &staging::EeWonGameSummary, name: WonText) {
+    must(shell).game_store_summary(s, name);
+}
+/// The text member `t` of a shell set (nothing for NULL).
+pub(crate) fn set_text(shell: isize, t: ModelText, v: WonText) {
+    if let Some(m) = of(shell) {
+        m.set_text(t, v);
+    }
 }
 /// A member of a live shell set (`ee_won_model_set`).
 pub(crate) fn set(shell: isize, f: EeWonModelField, v: isize) {
@@ -3219,9 +3262,8 @@ pub(crate) fn game_lobby_op(op: crate::lobbyhost::EeWonLobbyOp, a: isize, bb: is
     use EeWonModelField as F;
     let m = || must(a);
     let call = |call: EeWonModelCall, x: isize| {
-        let empty = EMPTY_TEXT.load(std::sync::atomic::Ordering::Relaxed);
         // SAFETY: a live shell and the call's argument
-        unsafe { dispatch(&m(), call, x, 0, 0, empty) }
+        unsafe { dispatch(&m(), call, x, 0, 0) }
     };
     // SAFETY: a live shell and the member's value
     let set = |f: F, v: isize| unsafe { m().set(f, v) };
@@ -3358,15 +3400,14 @@ pub(crate) fn popup_op(op: crate::lobbypopup::EeWonLobbyPopupOp, a: isize, bb: i
     })
 }
 
-/// `GetName()` of the client, game or friend `obj` (its text's data, not held; NULL: empty).
-pub(crate) fn name_of(obj: isize, client: bool, game: bool) -> isize {
-    use EeWonModelField as F;
-    must(obj).get(if client {
-        F::ClientName
+/// `GetName()` of the client, game or friend `obj`.
+pub(crate) fn name_of(obj: isize, client: bool, game: bool) -> WonText {
+    must(obj).text(if client {
+        ModelText::ClientName
     } else if game {
-        F::GameName
+        ModelText::GameName
     } else {
-        F::FriendName
+        ModelText::FriendName
     })
 }
 
@@ -3419,15 +3460,13 @@ pub(crate) fn ctl_op(op: crate::lobbyctl::EeWonLobbyCtlOp, a: isize, bb: isize, 
             0
         }
         O::MCall => {
-            let empty = EMPTY_TEXT.load(std::sync::atomic::Ordering::Relaxed);
             // SAFETY: the controls pass a call of this enum and its argument
-            unsafe { dispatch(&m(), std::mem::transmute::<u32, EeWonModelCall>(bb as u32), c, 0, 0, empty) }
+            unsafe { dispatch(&m(), std::mem::transmute::<u32, EeWonModelCall>(bb as u32), c, 0, 0) }
         }
         O::GameIsHost => b(m().game().is_host.get()),
         O::GameCanStart => {
-            let empty = EMPTY_TEXT.load(std::sync::atomic::Ordering::Relaxed);
             // SAFETY: a live game
-            unsafe { dispatch(&m(), EeWonModelCall::GameCanStart, 0, 0, 0, empty) }
+            unsafe { dispatch(&m(), EeWonModelCall::GameCanStart, 0, 0, 0) }
         }
         O::GameCaptainId => m().game().captain.get() as isize,
         O::GameClients => m().game().clients.get(),
@@ -3462,7 +3501,6 @@ pub(crate) fn eegame_op(op: crate::eegame::EeWonEeGameOp, game: isize, a: isize,
         O::Clients => g().game().clients.get(),
         O::FindClient => m().list().clients.get(bb as u16),
         O::ServerClient => m().server_clients().list().clients.get(bb as u16),
-        O::ClientName => m().client().name.get(),
         O::ClientId => m().client().id.get() as isize,
         O::ClientPlayer => m().client().player.get(),
         O::ClientIsCaptain => b(m().client().game_captain.get()),

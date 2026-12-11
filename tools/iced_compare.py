@@ -33,6 +33,8 @@ import time
 import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+if str(ROOT / 'tools') not in sys.path:
+    sys.path.insert(0, str(ROOT / 'tools'))   # iced_compare_reference (python -I leaves the script's folder out)
 GAME_FORM = 11
 EDITOR_FORM = 4294967295
 
@@ -64,10 +66,13 @@ EXPECTED_EDITOR_STATE = {
     'editor-triggers-areas': dict(editor_tab=4, editor_trigger_sub=4),
     'editor-hidden-ui': dict(editor_tab=4, editor_ui_hidden=1),
     'editor-players-tab': dict(editor_tab=5, editor_players_page=0),
+    'editor-players-epoch-list': dict(editor_tab=5, editor_players_page=0),
     'editor-players-page2': dict(editor_tab=5, editor_players_page=1),
     'editor-players-ai': dict(editor_tab=5, editor_players_page=2),
+    'editor-players-ai-edited': dict(editor_tab=5, editor_players_page=2),
     'editor-tech-tab': dict(editor_tab=5, editor_players_page=3),
     'editor-players-options': dict(editor_tab=5, editor_players_page=4),
+    'editor-players-options-edited': dict(editor_tab=5, editor_players_page=4),
     'editor-instructions-tab': dict(editor_tab=6),
 }
 
@@ -82,6 +87,7 @@ EXPECTED_VIEWS = {
     'modal-password': 'modal_dialog:password',
     'modal-cancel': 'modal_dialog:cancel',
     'random-map-combo-open': 'combo_open',
+    'editor-players-epoch-list': 'combo_open',
     'chat-input-observer': 'chat_input:observer',
     'joiner-lan-password': 'lan_password_prompt',
     'joiner-dialog-error': 'message_box',
@@ -324,7 +330,10 @@ EXPECTED_MILESTONES = {
         'editor-instructions-tab',
         'editor-map-tab',
         'editor-players-ai',
+        'editor-players-ai-edited',
         'editor-players-options',
+        'editor-players-options-edited',
+        'editor-players-epoch-list',
         'editor-players-page2',
         'editor-players-tab',
         'editor-tech-tab',
@@ -1097,6 +1106,7 @@ def run(exercise, switches, on, data, extra, owner, size=DEFAULT_SIZE, blank=Fal
     print('  ', result[-1] if result else 'no RESULT line', flush=True)
     if res.returncode != 0 or not evidence or (result and not result[-1].startswith('RESULT PASS')):
         sys.exit(f'run {label} failed (rc={res.returncode}); tail:\n{out[-3000:]}')
+    print('   evidence', evidence[-1].strip(), flush=True)
     return pathlib.Path(evidence[-1].strip())
 
 
@@ -1362,6 +1372,351 @@ def compare_runs(ev_a, ev_b, out, switches=(), tolerance=8, max_diff=2.0, overri
     return report
 
 
+IN_GAME_FULL_UI = ('post-game',)   # in-game milestones whose screen covers the world: compared whole
+
+
+def _in_game_full_ui(name):
+    return any(name == p or name.startswith(p + '-') for p in IN_GAME_FULL_UI)
+
+
+def _milestone_txt(bmp_path):
+    txt = bmp_path.with_suffix('.txt')
+    return txt.read_text(encoding='latin-1', errors='replace') if txt.is_file() else ''
+
+
+def _parity_stats(img_a, ink_a, img_b, ink_b, regions, holes, limits):
+    """The A/B difference split by the text mask (A's and B's text pixels, grown by the pad) inside the regions."""
+    import iced_compare_reference as ref
+    w, h = img_a[0], img_a[1]
+    region = ref.region_mask(w, h, regions, holes or ())
+    text_mask = dilate(ref.union(ink_a, ink_b), w, h, limits['mask_pad'])
+    diff = differing(img_a, img_b, limits['tolerance'])
+    return ref.split_stats(diff, text_mask, region, float(w * h))
+
+
+def _as_dirs(value):
+    return [pathlib.Path(d) for d in (value if isinstance(value, (list, tuple)) else [value])]
+
+
+def freeze(exercise, ev_a, ev_b, ev_a_blank, ev_b_blank, source='', root=None, manifest_path=None, expected=None,
+           size=DEFAULT_SIZE, add=None):
+    """Freezes one exercise's references from a --text-mask run (A, B and their blank-glyph runs): every expected
+    milestone's captures, their text pixels, A's state and the values measured, into the manifest.
+
+    `ev_b` and `ev_b_blank` may each be several runs of the same build (a harness capture can flake: a tab captured
+    before it drew, a layer a frame late): per milestone, the B capture frozen is the candidate closest to A (within the
+    total limit before a text-only exception, then the least non-text, then the least total), and its blank-glyph capture the candidate closest to it (fewest differing pixels:
+    only its text). Each milestone records the runs it came from. Refuses a milestone that does not pass today's gate
+    with the chosen capture (a reference must be an approved state) and an exercise already frozen (frozen A is never
+    replaced); nothing is written then."""
+    import iced_compare_reference as ref
+    root = pathlib.Path(root or ref.REFERENCE_DIR)
+    manifest_path = pathlib.Path(manifest_path or root / 'manifest.json')
+    manifest = ref.load_manifest(manifest_path) if manifest_path.is_file() else dict(
+        format=ref.FORMAT, limits=dict(ref.LIMITS), exercises={})
+    frozen = manifest['exercises'].get(exercise, {}).get('milestones', {})
+    if add:
+        # a new milestone of an exercise frozen already: only it is frozen, beside the others (none replaced)
+        again = sorted(set(add) & set(frozen))
+        if again:
+            raise ValueError(f'{exercise}: {", ".join(again)} frozen already: frozen A is never replaced')
+    elif exercise in manifest['exercises']:
+        raise ValueError(f'{exercise} is frozen already: frozen A is never replaced')
+    limits, tol = manifest['limits'], manifest['limits']['tolerance']
+    dir_a, dir_ab = pathlib.Path(ev_a), pathlib.Path(ev_a_blank)
+    dirs_b, dirs_bb = _as_dirs(ev_b), _as_dirs(ev_b_blank)
+    bmps_a, bmps_ab = find_bmps(dir_a), find_bmps(dir_ab)
+    bmps_b, bmps_bb = [find_bmps(d) for d in dirs_b], [find_bmps(d) for d in dirs_bb]
+    sum_a, sums_b = load_summary_milestones(dir_a), [load_summary_milestones(d) for d in dirs_b]
+    expected = tuple(expected or EXPECTED_MILESTONES[exercise])
+    if add:
+        unknown = sorted(set(add) - set(expected))
+        if unknown:
+            raise ValueError(f'{exercise}: {", ".join(unknown)} not an expected milestone')
+        expected = tuple(n for n in expected if n in add)
+    missing = [f'{n} ({side})' for n in expected for side, ok in (
+        ('A', n in bmps_a), ('A blank', n in bmps_ab), ('B', any(n in f for f in bmps_b)),
+        ('B blank', any(n in f for f in bmps_bb))) if not ok]
+    if missing:
+        raise ValueError('cannot freeze: captures missing: ' + ', '.join(missing))
+    images_a, images_b, problems, entries, blobs = {}, {}, [], {}, {}
+    for name in expected:
+        a, ab = read_bmp(bmps_a[name]), read_bmp(bmps_ab[name])
+        if (a[0], a[1]) != tuple(size):
+            problems.append(f'{name}: size A {a[0]}x{a[1]}')
+            continue
+        ink_a = differing(a, ab, tol)
+        state_a = milestone_state(dir_a, name, sum_a, bmp_path=bmps_a[name])
+        blanks = [(j, read_bmp(f[name])) for j, f in enumerate(bmps_bb) if name in f]
+        best = None
+        for i, found in enumerate(bmps_b):
+            if name not in found:
+                continue
+            b = read_bmp(found[name])
+            if (b[0], b[1]) != tuple(size):
+                continue
+            j, bb = min(((j, bb) for j, bb in blanks if (bb[0], bb[1]) == tuple(size)),
+                        key=lambda c: sum(differing(b, c[1], tol)), default=(None, None))
+            if bb is None:
+                continue
+            ink_b = differing(b, bb, tol)
+            state_b = milestone_state(dirs_b[i], name, sums_b[i], bmp_path=found[name])
+            gameplay = is_gameplay_milestone(state_a, state_b)
+            ok, why = check_milestone_state(name, state_a, state_b, gameplay, exercise=exercise)
+            regions, holes = ref.ui_regions(gameplay, _in_game_full_ui(name), _milestone_txt(found[name]))
+            st = _parity_stats(a, ink_a, b, ink_b, regions, holes, limits)
+            rank = (not ok, st['total_pct'] > limits['max_diff_pct'], st['non_text_pct'], st['total_pct'])
+            if best is None or rank < best[0]:
+                best = (rank, i, j, b, ink_b, st, ok, why, gameplay, regions, holes)
+        if best is None:
+            problems.append(f'{name}: no B capture of the size {size[0]}x{size[1]} with a blank-glyph one')
+            continue
+        _, i, j, b, ink_b, st, ok, why, gameplay, regions, holes = best
+        if not ok:
+            problems.append(f'{name}: {why}')
+        exception = st['total_pct'] > limits['max_diff_pct']
+        if exception and st['non_text_pct'] > limits['text_exception_non_text_pct']:
+            problems.append(f'{name}: total {st["total_pct"]}% with non-text {st["non_text_pct"]}%')
+        if regions is not None:
+            keep = ref.region_mask(a[0], a[1], regions, holes)
+            a, b = ref.masked(a, keep), ref.masked(b, keep)
+            ink_a = bytearray(x & k for x, k in zip(ink_a, keep))
+            ink_b = bytearray(x & k for x, k in zip(ink_b, keep))
+        images_a[name], images_b[name] = a, b
+        blobs[name] = (('a', ref.png_bytes(a[0], a[1], a[2])), ('a_ink', ref.mask_png(a[0], a[1], ink_a)),
+                       ('b_delta', ref.png_bytes(b[0], b[1], ref.delta_rows(a, b))),
+                       ('b_ink', ref.mask_png(b[0], b[1], ink_b)))
+        entries[name] = dict(state_a=state_a, measured=st, text_exception=exception, ui_regions=regions,
+                             ui_holes=holes, gameplay=gameplay,
+                             runs=dict(a=dir_a.name, a_blank=dir_ab.name, b=dirs_b[i].name, b_blank=dirs_bb[j].name))
+        print(f'froze {exercise}/{name}: total {st["total_pct"]:.2f}% text {st["text_pct"]:.2f}% '
+              f'non-text {st["non_text_pct"]:.2f}%' + (' (text-only exception)' if exception else '')
+              + (' (UI regions)' if regions else '') + f' [B {dirs_b[i].name}]', flush=True)
+    for name, reasons in check_content_assertions(images_a, images_b, tol).items():
+        problems.append(f'{name}: ' + '; '.join(reasons))
+    if problems:
+        raise ValueError('cannot freeze:\n  ' + '\n  '.join(problems))
+    (root / exercise).mkdir(parents=True, exist_ok=True)
+    full = []   # the milestones whose A is stored whole: the bases of the others'
+    # an added milestone's A may also be stored as its difference from a frozen A stored whole (the frozen ones stay)
+    frozen_whole = {n: ref.load_a(e, root) for n, e in frozen.items() if not e.get('a_base')} if add else {}
+    for name, kinds in blobs.items():
+        files = {}
+        a = images_a[name]
+        bases = {**frozen_whole, **{n: images_a[n] for n in full}}
+        base = ref.best_base(a, bases.items())
+        if base is not None:
+            delta = ref.png_bytes(a[0], a[1], ref.delta_rows(bases[base], a))
+            if len(delta) < len(dict(kinds)['a']):
+                kinds = (('a', delta),) + tuple(k for k in kinds if k[0] != 'a')
+                entries[name]['a_base'] = base
+        if 'a_base' not in entries[name]:
+            full.append(name)
+        for kind, data in kinds:
+            rel = f'{exercise}/{name}.{kind.replace("_", "-")}.png'
+            (root / rel).write_bytes(data)
+            files[kind] = dict(path=rel, sha256=ref.sha256(data), bytes=len(data))
+        entries[name]['files'] = files
+    if add:
+        manifest['exercises'][exercise]['milestones'].update(entries)
+        manifest['exercises'][exercise].setdefault('added', {}).update({n: source for n in entries})
+    else:
+        manifest['exercises'][exercise] = dict(source=source, milestones=entries)
+    ref.write_manifest(manifest, manifest_path)
+    return manifest
+
+
+def rebaseline_b(exercise, names, ev_b, ev_b_blank, root=None, manifest_path=None):
+    """Re-freezes frozen B of the milestones `names` from a live iced run (and its blank-glyph run): an approved change
+    of iced's look, or a sim change that moved the post-game numbers (the owner's decision 5). Frozen A, the limits
+    and the UI regions stay; the new B must pass parity against frozen A. The commit that carries the new files needs
+    an `Owner-approved:` line (the ratchet) and the old and new PNGs in its merge notes."""
+    import iced_compare_reference as ref
+    root = pathlib.Path(root or ref.REFERENCE_DIR)
+    manifest_path = pathlib.Path(manifest_path or root / 'manifest.json')
+    manifest = ref.load_manifest(manifest_path)
+    limits, tol = manifest['limits'], manifest['limits']['tolerance']
+    frozen = manifest['exercises'][exercise]['milestones']
+    bmps_b, bmps_bb = find_bmps(pathlib.Path(ev_b)), find_bmps(pathlib.Path(ev_b_blank))
+    problems, out = [], {}
+    for name in names:
+        if name not in frozen or name not in bmps_b or name not in bmps_bb:
+            problems.append(f'{name}: not frozen, or not in both live runs')
+            continue
+        entry = frozen[name]
+        a, ink_a, _, _ = ref.load_reference(entry, root, frozen)
+        b, bb = read_bmp(bmps_b[name]), read_bmp(bmps_bb[name])
+        ink_b = differing(b, bb, tol)
+        regions, holes = entry.get('ui_regions'), entry.get('ui_holes')
+        if regions is not None:
+            keep = ref.region_mask(b[0], b[1], regions, holes)
+            b = ref.masked(b, keep)
+            ink_b = bytearray(x & k for x, k in zip(ink_b, keep))
+        st = _parity_stats(a, ink_a, b, ink_b, regions, holes, limits)
+        if st['total_pct'] > limits['max_diff_pct'] and (
+                not entry.get('text_exception') or st['non_text_pct'] > limits['text_exception_non_text_pct']):
+            problems.append(f'{name}: total {st["total_pct"]}%, non-text {st["non_text_pct"]}% against frozen A')
+        out[name] = (st, (('b_delta', ref.png_bytes(b[0], b[1], ref.delta_rows(a, b))),
+                          ('b_ink', ref.mask_png(b[0], b[1], ink_b))))
+    if problems:
+        raise ValueError('cannot re-freeze B:\n  ' + '\n  '.join(problems))
+    for name, (st, kinds) in out.items():
+        for kind, data in kinds:
+            f = frozen[name]['files'][kind]
+            (root / f['path']).write_bytes(data)
+            f.update(sha256=ref.sha256(data), bytes=len(data))
+        frozen[name]['measured'] = st
+        frozen[name].setdefault('runs', {}).update(b=pathlib.Path(ev_b).name, b_blank=pathlib.Path(ev_b_blank).name)
+        print(f're-froze B of {exercise}/{name}: total {st["total_pct"]:.2f}% non-text {st["non_text_pct"]:.2f}%')
+    ref.write_manifest(manifest, manifest_path)
+
+
+def reference_gate(exercise, ev_b, ev_b_blank, out, root=None, manifest_path=None, expected=None):
+    """The gate after the toolkit: live B (and its blank-glyph run) against the frozen references -> report dict.
+    Writes <name>.png (frozen A | live B | difference) and report.json / report.md into `out`."""
+    import iced_compare_reference as ref
+    root = pathlib.Path(root or ref.REFERENCE_DIR)
+    manifest = ref.load_manifest(manifest_path or root / 'manifest.json')
+    limits = manifest['limits']
+    out = pathlib.Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    frozen = manifest['exercises'].get(exercise, {}).get('milestones', {})
+    expected = tuple(expected or EXPECTED_MILESTONES[exercise])
+    bmps_b, bmps_bb = find_bmps(pathlib.Path(ev_b)), find_bmps(pathlib.Path(ev_b_blank))
+    sum_b = load_summary_milestones(pathlib.Path(ev_b))
+    report = dict(exercise=exercise, b=str(ev_b), b_blank=str(ev_b_blank), limits=limits, passed=True, failures=[],
+                  milestones={})
+    images_a, images_b = {}, {}
+    for name in sorted(set(expected) | set(frozen)):
+        entry = frozen.get(name)
+        issues = []
+        if entry is None:
+            issues.append('no frozen reference')
+        if name not in expected:
+            issues.append('frozen milestone no longer expected')
+        if name not in bmps_b or name not in bmps_bb:
+            issues.append('missing in the live run' if name not in bmps_b else 'missing in the live blank run')
+        if issues:
+            report['milestones'][name] = dict(issues=issues)
+            continue
+        a, ink_a, b_frozen, ink_bf = ref.load_reference(entry, root, frozen)
+        b, bb = read_bmp(bmps_b[name]), read_bmp(bmps_bb[name])
+        if (b[0], b[1]) != (a[0], a[1]):
+            issues.append(f'size {b[0]}x{b[1]}, the reference {a[0]}x{a[1]}')
+            b = (a[0], a[1], _padded(b[2], b[1], a[0], a[1]))
+            bb = (a[0], a[1], _padded(bb[2], bb[1], a[0], a[1]))
+        images_a[name], images_b[name] = a, b
+        ink_b = differing(b, bb, limits['tolerance'])
+        regions, holes = entry.get('ui_regions'), entry.get('ui_holes')
+        parity = _parity_stats(a, ink_a, b, ink_b, regions, holes, limits)
+        drift = _parity_stats(b_frozen, ink_bf, b, ink_b, regions, holes, limits)
+        ceiling = round(entry['measured']['non_text_pct'] + limits['non_text_noise_pct'], 4)
+        if parity['total_pct'] > limits['max_diff_pct']:
+            if not entry.get('text_exception'):
+                issues.append(f'total {parity["total_pct"]:.2f}% > {limits["max_diff_pct"]:.2f}%')
+            elif parity['non_text_pct'] > limits['text_exception_non_text_pct']:
+                issues.append(f'text-only exception: non-text {parity["non_text_pct"]:.2f}% > '
+                              f'{limits["text_exception_non_text_pct"]:.2f}%')
+        if parity['non_text_pct'] > ceiling:
+            issues.append(f'non-text {parity["non_text_pct"]:.2f}% > frozen {entry["measured"]["non_text_pct"]:.2f}% '
+                          f'+ {limits["non_text_noise_pct"]:.2f}')
+        if drift['non_text_pct'] > limits['drift_non_text_pct']:
+            issues.append(f'drift from frozen B: non-text {drift["non_text_pct"]:.2f}% > '
+                          f'{limits["drift_non_text_pct"]:.2f}%')
+        if drift['text_pct'] > limits['drift_text_pct']:
+            issues.append(f'drift from frozen B: text {drift["text_pct"]:.2f}% > {limits["drift_text_pct"]:.2f}%')
+        state_b = milestone_state(pathlib.Path(ev_b), name, sum_b, bmp_path=bmps_b[name])
+        ok, why = check_milestone_state(name, entry['state_a'], state_b, bool(entry.get('gameplay')),
+                                        exercise=exercise)
+        if not ok:
+            issues.append(why)
+        rows, w, h, _ = compare(a, b, limits['tolerance'])
+        write_png(out / f'{name}.png', w, h, rows)
+        report['milestones'][name] = dict(parity=parity, drift=drift, non_text_ceiling=ceiling,
+                                          text_exception=bool(entry.get('text_exception')),
+                                          ui_regions=regions is not None, state_b=state_b, issues=issues)
+    for name, reasons in check_content_assertions(images_a, images_b, limits['tolerance']).items():
+        if name in report['milestones']:
+            report['milestones'][name]['issues'].extend(reasons)
+    lines = [f'# iced reference gate ({exercise})', '', f'- live B: `{ev_b}` (blank glyphs `{ev_b_blank}`)',
+             f'- references: `{ref.MANIFEST_REL}` '
+             f'(frozen from {manifest["exercises"].get(exercise, {}).get("source", "?")})',
+             f'- limits: {json.dumps(limits, sort_keys=True)}', '',
+             '| milestone | total | text | non-text (ceiling) | drift text | drift non-text | world | status | notes |',
+             '|---|---|---|---|---|---|---|---|---|']
+    for name, m in sorted(report['milestones'].items()):
+        m['status'] = 'FAIL' if m['issues'] else 'PASS'
+        notes = '; '.join(m['issues']) or '-'
+        if m['issues']:
+            report['passed'] = False
+            report['failures'].append(f'{name}: {notes}')
+        if 'parity' not in m:
+            lines.append(f'| {name} | - | - | - | - | - | - | FAIL | {notes} |')
+            print(f'{name:28} FAIL  [{notes}]', flush=True)
+            continue
+        p, d = m['parity'], m['drift']
+        world = f'{p["world_pct"]:.2f}%' if m['ui_regions'] else '-'
+        lines.append(f'| {name} | {p["total_pct"]:.2f}% | {p["text_pct"]:.2f}% | {p["non_text_pct"]:.2f}% '
+                     f'({m["non_text_ceiling"]:.2f}) | {d["text_pct"]:.2f}% | {d["non_text_pct"]:.2f}% | {world} | '
+                     f'{m["status"]} | {notes} |')
+        print(f'{name:28} {p["total_pct"]:6.2f}% non-text {p["non_text_pct"]:5.2f}% drift {d["text_pct"]:5.2f}/'
+              f'{d["non_text_pct"]:5.2f}%  {m["status"]}' + (f'  [{notes}]' if m['issues'] else ''), flush=True)
+    passed = sum(1 for m in report['milestones'].values() if m['status'] == 'PASS')
+    report['summary'] = dict(total=len(report['milestones']), passed=passed,
+                             failed=len(report['milestones']) - passed)
+    lines += ['', f'**Summary: {passed}/{len(report["milestones"])} passed**', '',
+              f'**Gate: {"PASS" if report["passed"] else "FAIL"}**']
+    if report['failures']:
+        lines += ['', '## Failures', ''] + [f'- {f}' for f in report['failures']]
+    with open(out / 'report.json', 'w', encoding='utf-8', newline='\n') as fh:
+        fh.write(json.dumps(report, indent=2) + '\n')
+    with open(out / 'report.md', 'w', encoding='utf-8', newline='\n') as fh:
+        fh.write('\n'.join(lines) + '\n')
+    return report
+
+
+def reference_main(ap, a):
+    """--reference (the gate) and --freeze."""
+    if a.reference and a.freeze:
+        ap.error('--reference and --freeze are separate steps')
+    if a.exercise not in EXPECTED_MILESTONES:
+        ap.error(f'--exercise is required ({", ".join(sorted(EXPECTED_MILESTONES))})')
+    defaults = dict(tolerance=8, max_diff=2.0, size='1024x768', mask_pad=1)
+    given = [k for k, v in defaults.items() if getattr(a, k) != v] + (['overrides'] if a.overrides else []) +         (['override'] if a.override else [])
+    if given:
+        ap.error('the frozen references carry their own limits: ' + ', '.join(f'--{k.replace("_", "-")}' for k in given)
+                 + ' cannot be given')
+    switches = list(ALL_ICED_SWITCHES)
+    out = a.out or ROOT / 'build' / 'iced_compare' / (time.strftime('%Y%m%d-%H%M%S') + f'-{a.exercise}')
+    if a.reference:
+        if a.a or a.a_blank:
+            ap.error('--reference has no run A: the frozen references stand for it')
+        ev_b = a.b or run(a.exercise, switches, True, a.data, a.extra, a.owner)
+        ev_bb = a.b_blank or run(a.exercise, switches, True, a.data, a.extra, a.owner, blank=True)
+        report = reference_gate(a.exercise, ev_b, ev_bb, out)
+        print(f'COMPARE {out} {"PASS" if report["passed"] else "FAIL"}')
+        return 0 if report['passed'] else 1
+    if a.rebaseline_b:
+        ev_b = a.b or run(a.exercise, switches, True, a.data, a.extra, a.owner)
+        ev_bb = a.b_blank or run(a.exercise, switches, True, a.data, a.extra, a.owner, blank=True)
+        try:
+            rebaseline_b(a.exercise, a.rebaseline_b, ev_b, ev_bb)
+        except ValueError as e:
+            sys.exit(str(e))
+        return 0
+    ev_a = a.a or run(a.exercise, switches, False, a.data, a.extra, a.owner)
+    ev_b = a.b or run(a.exercise, switches, True, a.data, a.extra, a.owner)
+    ev_ab = a.a_blank or run(a.exercise, switches, False, a.data, a.extra, a.owner, blank=True)
+    ev_bb = a.b_blank or run(a.exercise, switches, True, a.data, a.extra, a.owner, blank=True)
+    try:
+        freeze(a.exercise, ev_a, [ev_b, *a.b_also], ev_ab, [ev_bb, *a.b_blank_also], source=a.source,
+               add=a.add_milestone or None)
+    except ValueError as e:
+        sys.exit(str(e))
+    print(f'FROZEN {a.exercise}')
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--switch', action='append', default=[], help='a ui_iced config key (block.key), e.g. ui_iced.main_menu')
@@ -1389,8 +1744,26 @@ def main(argv=None):
     ap.add_argument('--override', action='append', default=[], metavar='MILESTONE=MAX_DIFF:REASON',
                     help='per-milestone threshold override with required reason (repeatable)')
     ap.add_argument('--owner', default='iced-compare', help='the harness slot owner')
+    ap.add_argument('--reference', action='store_true',
+                    help='the gate after the toolkit: live iced (B and its blank-glyph run) against the frozen '
+                         'references (tests/iced_references); the limits are in the manifest, none can be given')
+    ap.add_argument('--freeze', action='store_true',
+                    help='freeze the references of the exercise from a --text-mask run (--a, --b, --a-blank, --b-blank, '
+                         'or run here); refuses an exercise already frozen')
+    ap.add_argument('--source', default='', help='--freeze: what the references were frozen from (a commit)')
+    ap.add_argument('--rebaseline-b', action='append', default=[], metavar='MILESTONE',
+                    help='with --freeze: re-freeze only frozen B of these milestones from a live iced run (--b and '
+                         '--b-blank, or run here); needs an Owner-approved: line in its commit')
+    ap.add_argument('--add-milestone', action='append', default=[], metavar='MILESTONE',
+                    help='with --freeze: freeze only this new milestone of an exercise frozen already (repeatable)')
+    ap.add_argument('--b-also', action='append', default=[], type=pathlib.Path,
+                    help='--freeze: another iced run of the same build to pick B captures from (repeatable)')
+    ap.add_argument('--b-blank-also', action='append', default=[], type=pathlib.Path,
+                    help='--freeze: another blank-glyph iced run of the same build (repeatable)')
     ap.add_argument('extra', nargs='*', help='after --: more fixture_game.py / lan_game.py options')
     a = ap.parse_args(argv)
+    if a.reference or a.freeze:
+        return reference_main(ap, a)
     switches = list(ALL_ICED_SWITCHES) if a.all_switches else list(a.switch)
     if a.all_switches and a.switch:
         for s in a.switch:

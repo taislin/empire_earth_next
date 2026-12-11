@@ -117,9 +117,11 @@ pub fn raster_show(rasterizer: usize, screen: u32) -> i32 {
     // SAFETY: the live DX7 rasterizer
     unsafe { ee_dx7r_show_scene(dx7r(rasterizer), screen) as i32 }
 }
-/// The alpha reference 0 (`ee_dx7r_set_float(mDX7, false, 0, inScreen)`).
+/// The alpha reference 0 (`ee_dx7r_set_float(mDX7, false, 0, inScreen)`) before the render objects' scenes: the
+/// rasterizer's and the 3D scene's.
 pub fn raster_alpha_ref_zero(rasterizer: usize, screen: u32) {
     dx7r_ref(rasterizer).set_alpha_testing_ref_value(0.0, screen);
+    crate::gamecpp::rast::scene(|s| s.alpha_ref = 0.0);
 }
 /// `GetScreen(inScreen)->CreateSurface(*inDescription, outSurface)`.
 pub fn raster_create_surface(
@@ -311,20 +313,6 @@ pub fn frame_call(m: usize, op: u32, surface: usize, origin: *const Ge2DPoint, f
     }
 }
 
-const ORIGIN: Ge2DPoint = Ge2DPoint { x: 0.0, y: 0.0 };
-
-/// `inMouse->SaveUnder(inSurface, GE2DPoint(0, 0))`.
-pub fn mouse_save_under(m: usize, surface: usize) {
-    frame_call(m, 1, surface, &ORIGIN, false);
-}
-/// `inMouse->Draw(inSurface, GE2DPoint(0, 0))`.
-pub fn mouse_draw(m: usize, surface: usize) {
-    frame_call(m, 2, surface, &ORIGIN, false);
-}
-/// `inMouse->RestoreUnder(inSurface, GE2DPoint(0, 0), true)`.
-pub fn mouse_restore_under(m: usize, surface: usize) {
-    frame_call(m, 3, surface, &ORIGIN, true);
-}
 /// `inMouse->SaveUnder(inSurface, *inOrigin)`.
 pub fn mouse_save_at(m: usize, surface: usize, origin: *const Ge2DPoint) {
     frame_call(m, 1, surface, origin, false);

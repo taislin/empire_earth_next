@@ -114,7 +114,7 @@ def start_from_lobby(ui,cur,raw,note,options,evidence,capture):
     rv=symbol_rvas(options);name=pathlib.Path(options.scenario_file).stem
     st=_wait(cur,lambda s:s['form']==LOBBY and GAME_TYPE in s['combos'],60,'lobby not up')
     time.sleep(3)
-    seq=ui['command'](f'select {LOBBY} {GAME_TYPE} 2')
+    seq=ui['command'](f'mselect {LOBBY} {GAME_TYPE} 2')
     st=_wait(cur,lambda s:s['form']==LOAD_FORM and s['command']>=seq,60,'play scenario screen not up')
     end=time.monotonic()+30
     while True:
@@ -135,13 +135,13 @@ def start_from_lobby(ui,cur,raw,note,options,evidence,capture):
     if combo:
         index=resolve(options.campaign_difficulty,combo['lines'],'difficulty')
         if combo['sel']!=index:
-            seq=ui['command'](f'select {LOBBY} {LOBBY_DIFFICULTY} {index}')
+            seq=ui['command'](f'mselect {LOBBY} {LOBBY_DIFFICULTY} {index}')
             _wait(cur,lambda s:s['command']>=seq and s['combos'].get(LOBBY_DIFFICULTY,{}).get('sel')==index,30,'difficulty not set')
             time.sleep(1)
         chosen['difficulty']=combo['lines'][index]
     note(f'SCENARIO lobby {chosen}')
     capture('scenario-lobby',LOBBY)
-    seq=ui['command'](f'click {LOBBY} {START}');note('UI ACTION Start Game queued (scenario)')
+    seq=ui['command'](f'mclick {LOBBY} {START} 0');note('UI ACTION Start Game queued (scenario)')
     end=time.monotonic()+600
     while True:
         st=cur()

@@ -298,7 +298,7 @@ fn cem_to_collision_model_preserves_lods_shared_frames_and_walks() {
     };
 
     let cm = cem_to_collision_model(&cem, &[(1, -1)], false, vec![]).expect("valid collision model");
-    let mut store = CollisionStore::new();
+    let store = CollisionStore::new();
     let id = store.insert(cm);
 
     assert_eq!(store.lod_count(id), 2);
@@ -469,7 +469,7 @@ fn multi_node_multi_lod_gltf() -> Vec<u8> {
     .into_bytes()
 }
 
-/// Reference `Models` implementation reading directly from decoded `CemModel` arrays (matching `EeGeModel::store_loaded`
+/// Reference `Models` implementation reading directly from decoded `CemModel` arrays (matching the model cache's store
 /// vertex, polygon, transform, bounding-box, and LOD storage) for differential testing against `CollisionStore`.
 struct CemReferenceModels {
     nodes: Vec<(CemModel, bool, Vec<usize>)>,
@@ -797,50 +797,39 @@ fn verify_differential_collision(model: &CemModel, label: &str) -> (usize, usize
     )
 }
 
-/// Reference `Models` implementation reading directly from `EeGeModel`'s GE arrays populated by
-/// `EeGeModel::store_loaded` (vertex arrays, polygon arrays, materials, bounding boxes, radii, internal transforms, and
-/// sub-models) to differentially verify `store_loaded` -> `World::collision` against the stored GE arrays.
-struct GeModelReferenceModels;
+/// Reference `Models` implementation reading the model cache's stored model (its meshes and sub-models, and its
+/// record's materials, bounding boxes, radii and internal transforms) to differentially verify the store ->
+/// `World::collision` against what the load stored.
+struct CacheReferenceModels<'a>(&'a crate::model_cache::ModelCache);
 
-impl ee_sim::geom::physical_walk::Models for GeModelReferenceModels {
-    type M = usize;
+type CacheModel = Option<ee_sim::geom::model_handle::ModelHandle>;
 
-    fn is_null(&self, h: usize) -> bool {
-        h == 0
+impl CacheReferenceModels<'_> {
+    fn info(&self, h: CacheModel) -> std::sync::Arc<crate::openformats::model_info::ModelInfo> {
+        h.and_then(|h| self.0.info(h)).unwrap_or_else(crate::openformats::model_info::ModelInfo::constructed)
+    }
+}
+
+impl ee_sim::geom::physical_walk::Models for CacheReferenceModels<'_> {
+    type M = CacheModel;
+
+    fn is_null(&self, h: CacheModel) -> bool {
+        h.is_none()
     }
 
-    fn has_parent(&self, h: usize) -> bool {
-        if h == 0 {
-            return false;
-        }
-        // SAFETY: live CppCounted EeGeModel owned by the test fixture for the duration of verification.
-        unsafe { (*crate::ge::cppobj::counted::<crate::ge::modobj::EeGeModel>(h)).has_parent() }
+    fn has_parent(&self, h: CacheModel) -> bool {
+        h.and_then(|h| self.0.parent(h)).is_some()
     }
 
-    fn center(&self, h: usize) -> ee_base::math::types::Ge3DPoint {
-        if h == 0 {
-            return ee_base::math::types::Ge3DPoint::default();
-        }
-        // SAFETY: live EeGeModel.
-        let c = unsafe { (*crate::ge::cppobj::counted::<crate::ge::modobj::EeGeModel>(h)).center() };
-        ee_base::math::types::Ge3DPoint::new(c[0], c[1], c[2])
+    fn center(&self, h: CacheModel) -> ee_base::math::types::Ge3DPoint {
+        self.info(h).center
     }
 
-    fn radius(&self, h: usize, frame: u32) -> f32 {
-        if h == 0 {
-            return 0.0;
-        }
-        // SAFETY: live EeGeModel.
-        unsafe {
-            (*crate::ge::cppobj::counted::<crate::ge::modobj::EeGeModel>(h))
-                .frame_radii()
-                .get(frame as usize)
-                .copied()
-                .unwrap_or(0.0)
-        }
+    fn radius(&self, h: CacheModel, frame: u32) -> f32 {
+        self.info(h).radius(frame as usize).unwrap_or(0.0)
     }
 
-    fn bbox(&self, h: usize, frame: u32) -> ee_base::math::types::GeBoundingBox {
+    fn bbox(&self, h: CacheModel, frame: u32) -> ee_base::math::types::GeBoundingBox {
         let unit = || ee_base::math::types::GeBoundingBox {
             bottom_left_front: ee_base::math::types::Ge3DPoint::default(),
             top_right_back: ee_base::math::types::Ge3DPoint::new(1.0, 1.0, 1.0),
@@ -848,160 +837,76 @@ impl ee_sim::geom::physical_walk::Models for GeModelReferenceModels {
             height: 1.0,
             depth: 1.0,
         };
-        if h == 0 {
+        if h.is_none() {
             return unit();
         }
-        // SAFETY: live EeGeModel.
-        unsafe {
-            (*crate::ge::cppobj::counted::<crate::ge::modobj::EeGeModel>(h))
-                .frame_boxes()
-                .get(frame as usize)
-                .copied()
-                .unwrap_or_else(unit)
-        }
+        self.info(h).bounding_box(frame as usize).unwrap_or_else(unit)
     }
 
-    fn internal_transform(&self, h: usize, frame: u32) -> ee_base::math::types::GeTransformation {
-        if h == 0 {
-            return ee_base::math::types::GeTransformation::IDENTITY;
-        }
-        // SAFETY: live EeGeModel.
-        unsafe {
-            (*crate::ge::cppobj::counted::<crate::ge::modobj::EeGeModel>(h))
-                .internal_transforms()
-                .get(frame as usize)
-                .copied()
-                .unwrap_or(ee_base::math::types::GeTransformation::IDENTITY)
-        }
+    fn internal_transform(&self, h: CacheModel, frame: u32) -> ee_base::math::types::GeTransformation {
+        self.info(h).internal(frame as usize).unwrap_or(ee_base::math::types::GeTransformation::IDENTITY)
     }
 
-    fn lod_count(&self, h: usize) -> u32 {
-        if h == 0 {
+    fn lod_count(&self, h: CacheModel) -> u32 {
+        h.and_then(|h| self.0.mesh(h)).map_or(0, |m| m.lod_count())
+    }
+
+    fn polygon_count(&self, h: CacheModel, lod: u32) -> u32 {
+        h.and_then(|h| self.0.mesh(h)).and_then(|m| m.lod_indices(lod).map(|i| (i.len() / 3) as u32)).unwrap_or(0)
+    }
+
+    fn material_count(&self, h: CacheModel) -> u32 {
+        if h.is_none() {
             return 0;
         }
-        // SAFETY: live EeGeModel.
-        unsafe { (*crate::ge::cppobj::counted::<crate::ge::modobj::EeGeModel>(h)).lod_count() }
+        self.info(h).materials.len() as u32
     }
 
-    fn polygon_count(&self, h: usize, lod: u32) -> u32 {
-        if h == 0 {
-            return 0;
-        }
-        // SAFETY: live EeGeModel with real CppArray polygon arrays.
-        unsafe {
-            let m = &*crate::ge::cppobj::counted::<crate::ge::modobj::EeGeModel>(h);
-            let pa = m.polygon_array_handle(lod);
-            if pa == 0 {
-                return 0;
-            }
-            let arr = &*core::ptr::with_exposed_provenance::<crate::ge::cppobj::CppArray>(pa);
-            arr.rust
-                .cast::<crate::geval::vertarr::EeGePolygonArray>()
-                .as_ref()
-                .map_or(0, |a| (a.0.indices().len() / 3) as u32)
-        }
-    }
-
-    fn material_count(&self, h: usize) -> u32 {
-        if h == 0 {
-            return 0;
-        }
-        // SAFETY: live EeGeModel.
-        unsafe { (*crate::ge::cppobj::counted::<crate::ge::modobj::EeGeModel>(h)).material_count() }
-    }
-
-    fn material(&self, h: usize, index: u32, lod: u32) -> ee_sim::geom::physical_walk::GePhysicalMaterial {
-        use crate::ge::smallobj::{ee_ge_mat_get, EeGeMat, EeGeMatField};
+    fn material(&self, h: CacheModel, index: u32, lod: u32) -> ee_sim::geom::physical_walk::GePhysicalMaterial {
         let empty =
             ee_sim::geom::physical_walk::GePhysicalMaterial { polygon_start: 0, polygon_length: 0, vertex_start: 0 };
-        if h == 0 {
+        if h.is_none() {
             return empty;
         }
-        // SAFETY: live EeGeModel and EeGeMat.
-        unsafe {
-            let m = &*crate::ge::cppobj::counted::<crate::ge::modobj::EeGeModel>(h);
-            let Some(&mh) = m.material_handles().get(index as usize) else { return empty };
-            if mh == 0 {
-                return empty;
-            }
-            let mat: *mut EeGeMat = crate::ge::cppobj::counted(mh);
-            ee_sim::geom::physical_walk::GePhysicalMaterial {
-                polygon_start: ee_ge_mat_get(mat, EeGeMatField::PolygonStart, lod),
-                polygon_length: ee_ge_mat_get(mat, EeGeMatField::PolygonLength, lod),
-                vertex_start: ee_ge_mat_get(mat, EeGeMatField::VertexStart, 0),
-            }
-        }
+        let info = self.info(h);
+        let Some(m) = info.materials.get(index as usize) else { return empty };
+        let (polygon_start, polygon_length) = m.lod_ranges.get(lod as usize).copied().unwrap_or_default();
+        ee_sim::geom::physical_walk::GePhysicalMaterial { polygon_start, polygon_length, vertex_start: m.vertex_start }
     }
 
     fn triangle(
         &self,
-        h: usize,
+        h: CacheModel,
         key: ee_sim::geom::physical_walk::TriangleKey,
     ) -> [ee_base::math::types::Ge3DPoint; 3] {
-        use crate::geval::vertarr::{EeGePolygonArray, EeGeVertexArray};
         let zero = [ee_base::math::types::Ge3DPoint::default(); 3];
-        if h == 0 {
+        let Some(mesh) = h.and_then(|h| self.0.mesh(h)) else { return zero };
+        let Some(indices) = mesh.lod_indices(key.lod) else { return zero };
+        let base = (key.polygon as usize) * 3;
+        if base + 2 >= indices.len() {
             return zero;
         }
-        // SAFETY: live EeGeModel with real CppArray vertex and polygon arrays.
-        unsafe {
-            let m = &*crate::ge::cppobj::counted::<crate::ge::modobj::EeGeModel>(h);
-            let pa = m.polygon_array_handle(key.lod);
-            let va = m.vertex_array_handle(key.frame);
-            if pa == 0 || va == 0 {
-                return zero;
-            }
-            let p_arr = &*core::ptr::with_exposed_provenance::<crate::ge::cppobj::CppArray>(pa);
-            let Some(polys) = p_arr.rust.cast::<EeGePolygonArray>().as_ref() else { return zero };
-            let indices = polys.0.indices();
-            let base = (key.polygon as usize) * 3;
-            if base + 2 >= indices.len() {
-                return zero;
-            }
-            let v_arr = &*core::ptr::with_exposed_provenance::<crate::ge::cppobj::CppArray>(va);
-            let Some(verts) = v_arr.rust.cast::<EeGeVertexArray>().as_ref() else { return zero };
-            let mut out = zero;
-            for (k, pt) in out.iter_mut().enumerate() {
-                let vi = (key.vertex_start as usize) + (indices[base + k] as usize);
-                *pt = match verts {
-                    EeGeVertexArray::Standard(a) => {
-                        a.vertices().get(vi).map_or_default(|v| ee_base::math::types::Ge3DPoint::new(v.x, v.y, v.z))
-                    }
-                    EeGeVertexArray::Color(a) => {
-                        a.vertices().get(vi).map_or_default(|v| ee_base::math::types::Ge3DPoint::new(v.x, v.y, v.z))
-                    }
-                };
-            }
-            out
+        let mut out = zero;
+        for (k, pt) in out.iter_mut().enumerate() {
+            let vi = (key.vertex_start as usize) + (indices[base + k] as usize);
+            let Some([x, y, z]) = mesh.point(key.frame as usize, vi) else { return zero };
+            *pt = ee_base::math::types::Ge3DPoint::new(x, y, z);
         }
+        out
     }
 
-    fn sub_model_count(&self, h: usize) -> u32 {
-        if h == 0 {
-            return 0;
-        }
-        // SAFETY: live EeGeModel.
-        unsafe { (*crate::ge::cppobj::counted::<crate::ge::modobj::EeGeModel>(h)).sub_model_handles().len() as u32 }
+    fn sub_model_count(&self, h: CacheModel) -> u32 {
+        h.map_or(0, |h| self.0.sub_models(h).len() as u32)
     }
 
-    fn sub_model(&self, h: usize, index: u32) -> usize {
-        if h == 0 {
-            return 0;
-        }
-        // SAFETY: live EeGeModel.
-        unsafe {
-            (*crate::ge::cppobj::counted::<crate::ge::modobj::EeGeModel>(h))
-                .sub_model_handles()
-                .get(index as usize)
-                .copied()
-                .unwrap_or(0)
-        }
+    fn sub_model(&self, h: CacheModel, index: u32) -> CacheModel {
+        h.and_then(|h| self.0.sub_model(h, index))
     }
 
     fn retry_line(
         &self,
         location: &ee_base::math::types::GeTransformation,
-        model: usize,
+        model: CacheModel,
         frame: u32,
         scale: f32,
         line: &ee_base::math::types::Ge3DLine,
@@ -1012,27 +917,19 @@ impl ee_sim::geom::physical_walk::Models for GeModelReferenceModels {
     }
 }
 
-/// Exercises `EeGeModel::store_loaded` end-to-end, comparing the `World::collision` (`CollisionStore`) entry it
-/// inserts directly against the `EeGeModel` GE arrays stored by `store_loaded`.
+/// Exercises the model cache's store end-to-end, comparing the `World::collision` (`CollisionStore`) entry it
+/// inserts directly against the meshes it stored.
 fn verify_store_loaded_differential_collision(model: &CemModel, label: &str) -> (usize, usize) {
-    // SAFETY: `load_real_ge_model` backs all GE vertex/polygon arrays, materials, and sub-models until `destroy`.
-    unsafe {
-        let (root_handle, root_ptr) = crate::ge::modobj::tests::load_real_ge_model(model, &[]);
-        let cid = (*root_ptr).collision_id();
-        assert!(!cid.is_null(), "{label}: store_loaded must populate World::collision");
-        let hits = ee_sim::world::game_hooks::with_world(|w| {
-            verify_differential_against(
-                w.collision(),
-                cid,
-                &GeModelReferenceModels,
-                root_handle,
-                |_, h| (*crate::ge::cppobj::counted::<crate::ge::modobj::EeGeModel>(h)).frame_count(),
-                label,
-            )
-        });
-        crate::ge::modobj::EeGeModel::destroy(root_ptr);
-        hits
-    }
+    let cache = crate::model_cache::ModelCache::new();
+    let root = cache.store(&model.name, model, &[]).expect("stored");
+    let cid = cache.collision_id(root);
+    assert!(!cid.is_null(), "{label}: the store must populate World::collision");
+    let reference = CacheReferenceModels(&cache);
+    let hits = ee_sim::world::game_hooks::with_world(|w| {
+        verify_differential_against(w.collision(), cid, &reference, Some(root), |r, h| r.info(h).frame_count(), label)
+    });
+    assert_eq!(cache.remove(root), crate::ge::managers::OK);
+    hits
 }
 
 #[test]
@@ -1057,7 +954,7 @@ fn gltf_differential_collision_multi_node_multi_lod_multi_material() {
 
 /// Differential collision verification on real decoded retail glTF models:
 /// 1. `gltf_to_model` -> `cem_to_collision_model` -> `CollisionStore` vs `CemReferenceModels`
-/// 2. `EeGeModel::store_loaded` -> `World::collision` (`CollisionStore`) vs `EeGeModel` GE arrays
+/// 2. the model cache's store -> `World::collision` (`CollisionStore`) vs the cache's stored meshes
 ///
 /// Emits `RETAIL_GLTF_DIFF: PASS (3 models)` or `RETAIL_GLTF_DIFF: SKIP (no data root)`.
 #[test]

@@ -231,7 +231,7 @@ comp_layer_arc!(input_layer, EeWonInput, |o: &EeWonInput, v, a, b, c| o.call(v, 
 comp_layer_arc!(label_layer, EeWonLabel, |o: &EeWonLabel, v, a, b, c| o.call(v, a, b, c), {
     SizeChanged => Lab::SizeChanged, DesiredSize => Lab::DesiredSize, Paint => Lab::Paint,
 });
-comp_layer_safe!(btn_layer, EeWonButton, |o, v, a, b, c| ee_won_btn_call(crate::handles::Handle::from_raw(o as usize), v, a, b, c), {
+comp_layer_safe!(btn_layer, EeWonButton, |o, v, a, b, c| ee_won_btn_call(ee_won_core::handles::Handle::from_raw(o as usize), v, a, b, c), {
     AddedToParent => Btn::AddedToParent, MouseEnter => Btn::MouseEnter, MouseExit => Btn::MouseExit,
     MouseDown => Btn::MouseDown, MouseUp => Btn::MouseUp, MouseDrag => Btn::MouseDrag, GotFocus => Btn::GotFocus,
     LostFocus => Btn::LostFocus, KeyUp => Btn::KeyUp, KeyDown => Btn::KeyDown, TimerEvent => Btn::TimerEvent,
@@ -269,7 +269,7 @@ comp_layer_arc!(dlg_layer, EeWonDialog, |o: &EeWonDialog, v, a, b, c| o.call(v, 
     MouseDrag => Dlg::MouseDrag, GotFocus => Dlg::GotFocus, LostFocus => Dlg::LostFocus, KeyDown => Dlg::KeyDown,
     CanClose => Dlg::CanClose, HandleEvent => Dlg::HandleComponentEvent,
 });
-comp_layer_safe!(text_layer, EeWonText, |o, v, a, b, c| ee_won_text_call(crate::handles::Handle::from_raw(o as usize), v, a, b, c), {
+comp_layer_safe!(text_layer, EeWonText, |o, v, a, b, c| ee_won_text_call(ee_won_core::handles::Handle::from_raw(o as usize), v, a, b, c), {
     SizeChanged => Text::SizeChanged, MouseEnter => Text::MouseEnter, MouseExit => Text::MouseExit,
     MouseDown => Text::MouseDown, MouseUp => Text::MouseUp, MouseMove => Text::MouseMove, MouseDrag => Text::MouseDrag,
     TimerEvent => Text::TimerEvent, KeyChar => Text::KeyChar, KeyDown => Text::KeyDown,

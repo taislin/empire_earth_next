@@ -602,6 +602,26 @@ pub(crate) fn set_current_selection(h: &mut impl ComboHost, i: u32) {
     change_selection(h);
 }
 
+/// A line picked in the drop-down as a click on it commits it (`MouseLButtonUp` over the open list): the list's
+/// selection, the combo box's, then the virtual `ChangeSelection`, so a subclass's override runs (the editor's max
+/// players box sets the player count first). An index past the lines is ignored. The iced screens' drop-downs,
+/// drawn in place of the toolkit's list, commit through it.
+pub(crate) fn commit_line(h: &mut impl ComboHost, i: u32) {
+    let mut sel: u32 = 0;
+    h.list_selection(&mut sel);
+    if i >= h.line_count() {
+        return;
+    }
+    if i != sel {
+        h.list_change_selection(i, true, false);
+    }
+    let mut c = Combo::new(h);
+    if c.take_list_selection() == OK {
+        c.call(|h| h.change_selection());
+    }
+    c.finish();
+}
+
 /// `UIComboBox::SetLocation`: the parts move with the control; a list open above the text box stays above it.
 pub fn set_location(h: &mut impl ComboHost, at: UiPoint) {
     let list = h.rect_of(ComboPart::List);

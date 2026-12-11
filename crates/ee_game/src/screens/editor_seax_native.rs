@@ -449,7 +449,8 @@ pub(crate) unsafe fn native(op: u32, p: usize, q: usize, t: *mut f32, i: *mut i3
             EE_SCREENS_SEAX_RANDOM_MAP => {
                 let players = SEAX_RMAP.lock().unwrap().0.clone();
                 let seed = crate::gamecpp::records::user_interface().mRandomSeed as u32;
-                let gen = ee_sim::rmap::object::generator_text(i(1) as u32, false);
+                let gen =
+                    crate::gamecpp::with_world_read_lock(|| ee_sim::rmap::object::generator_text(i(1) as u32, false));
                 let mut point = SEAX_RMAP.lock().unwrap().1;
                 crate::gamecpp::rmap_host::create_random_map(
                     crate::gamecpp::records::opt_mut(p).mEpochStart,

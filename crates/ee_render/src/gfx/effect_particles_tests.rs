@@ -38,7 +38,7 @@ impl Effect3DHost for Host {
         0
     }
     fn model(&mut self) -> EeGfxModel {
-        EeGfxModel::Ge(5 as *mut std::ffi::c_void)
+        EeGfxModel::test_loaded(5)
     }
     fn texture(&mut self) -> EeGfxTexture {
         EeGfxTexture::for_test(6)

@@ -9,12 +9,13 @@
 //! The record is reached through its raw pointer field by field: the C++ reads it during the host calls (the region
 //! move), so no Rust reference to it lives across one.
 
+use crate::gfx::draw_list::DrawList;
 use crate::gfx::effect_rising::{EeGfxEffect3DOp, EeGfxGraphicFacts, Effect3DHost};
 use crate::gfx::effect_state::{aged_step, identity, EeGfxEffectRecord, EE_GFX_EFFECT_KIND_SCREEN_FLASH};
 use crate::gfx::effects::EeGfxColor;
 use crate::gfx::lighting::EeGfxLighting;
 use crate::gfx::raster::{
-    Raster, BLEND_INV_SRC_ALPHA, BLEND_ONE, BLEND_SRC_ALPHA, COMPARE_LESS, COMPARE_LESS_EQUAL, ZBUFFER_TEST_AND_WRITE,
+    BLEND_INV_SRC_ALPHA, BLEND_ONE, BLEND_SRC_ALPHA, COMPARE_LESS, COMPARE_LESS_EQUAL, ZBUFFER_TEST_AND_WRITE,
     ZBUFFER_TEST_ONLY,
 };
 
@@ -25,12 +26,12 @@ const SPLASH_MIN_SCALE: f32 = 0.00001;
 ///
 /// # Safety
 /// As `effect_rising::effect3d`.
-pub(crate) fn aged<H: Effect3DHost, R: Raster>(
+pub(crate) fn aged<H: Effect3DHost>(
     op: EeGfxEffect3DOp,
     r: &mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    x: &mut DrawList,
 ) -> i32 {
     // SAFETY (every access below): the function's contract; no reference to the record is kept
     let flash = r.kind == EE_GFX_EFFECT_KIND_SCREEN_FLASH;
@@ -94,12 +95,7 @@ pub(crate) fn aged<H: Effect3DHost, R: Raster>(
 ///
 /// # Safety
 /// As `aged`.
-fn draw_splash<H: Effect3DHost, R: Raster>(
-    r: &mut EeGfxEffectRecord,
-    g: &EeGfxGraphicFacts,
-    h: &mut H,
-    x: &mut R,
-) -> i32 {
+fn draw_splash<H: Effect3DHost>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut H, x: &mut DrawList) -> i32 {
     // SAFETY (every access below): the function's contract
     let (t, draw_age) = (r.transformation, r.aged.draw_age);
     let flatness = 1.0 - draw_age * draw_age;
@@ -118,7 +114,6 @@ fn draw_splash<H: Effect3DHost, R: Raster>(
     x.model_scale(model, if scale != 0.0 { scale } else { SPLASH_MIN_SCALE });
     x.model_transform_scaled(model, &t, 1.0, 1.0, flatness);
     x.model_opacity(model, if eased >= 0.9 { (1.0 - eased) * 10.0 } else { 1.0 });
-    x.model_prepare(model);
     x.model_draw(model, 1.0)
 }
 
@@ -126,12 +121,7 @@ fn draw_splash<H: Effect3DHost, R: Raster>(
 ///
 /// # Safety
 /// As `aged`.
-fn draw_flash<H: Effect3DHost, R: Raster>(
-    r: &mut EeGfxEffectRecord,
-    g: &EeGfxGraphicFacts,
-    h: &mut H,
-    x: &mut R,
-) -> i32 {
+fn draw_flash<H: Effect3DHost>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut H, x: &mut DrawList) -> i32 {
     // SAFETY (every access below): the function's contract
     let mut camera = x.camera();
     let model = x.standing_plane();
@@ -157,7 +147,6 @@ fn draw_flash<H: Effect3DHost, R: Raster>(
     x.model_scale(model, g.size);
     let texture = h.texture();
     x.model_texture(model, texture);
-    x.model_prepare(model);
     let result = x.model_draw(model, 1.0);
     x.set_fog(fog);
     x.depth_range(0.0, 1.0);

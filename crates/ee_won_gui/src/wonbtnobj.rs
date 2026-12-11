@@ -10,7 +10,7 @@
 //! as the original's were. The paint is ee_won's existing plans (`guidraw::button`, `button_text_paint`) through
 //! the `Draw` op, its image and text slots the state's.
 
-use crate::handles::StateCell as RefCell;
+use ee_won_core::handles::StateCell as RefCell;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::ops::Deref;

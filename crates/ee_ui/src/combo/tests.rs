@@ -614,3 +614,24 @@ fn the_first_release_after_opening_keeps_the_list_open() {
     mouse_l_button_up(&mut c);
     assert!(!c.f.is_list_box_open, "the second release anywhere commits");
 }
+
+#[test]
+fn commit_line_selects_the_line_and_runs_the_virtual_change_selection() {
+    let mut out = Vec::new();
+    let mut c = construct(1, UiRect::new(0.0, 0.0, 100.0, 20.0), 100, 0, 0, 3, &mut out);
+    c.log.clear();
+    commit_line(&mut c, 2);
+    assert_eq!((c.sel, c.f.current_selection), (2, 2));
+    assert_eq!(c.shown, c.data[2]);
+    assert_eq!(c.log.first().map(String::as_str), Some("  list changeselection 2 1 0"));
+    assert_eq!(c.log.last().map(String::as_str), Some("  fire combo 3eb"), "the selection-changed trigger");
+    // the same line again: no list change, the trigger still fires (a click on the selected line)
+    c.log.clear();
+    commit_line(&mut c, 2);
+    let shown = format!("  label settext [{}] 1", show(&c.data[2]));
+    assert_eq!(c.log, [shown, "  fire combo 3eb".to_string()]);
+    // past the lines: ignored
+    c.log.clear();
+    commit_line(&mut c, 3);
+    assert!(c.log.is_empty());
+}

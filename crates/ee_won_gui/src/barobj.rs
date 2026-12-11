@@ -8,7 +8,7 @@
 //! of the component op table (`guihost`). `guiscroll` keeps the thumb's and the steps' arithmetic, as before.
 
 use crate::compmem as mem;
-use crate::handles::StateCell as RefCell;
+use ee_won_core::handles::StateCell as RefCell;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};

@@ -1,5 +1,5 @@
 //! The command units control's host calls answered in Rust (LLE/UI round 12): `EEUICCommandUnits`' one-statement
-//! shims of `EEUserInterface.cpp` (the facing arrow's draw over the rasterizer's states, the ground point under the
+//! shims of `EEUserInterface.cpp` (the facing arrow's draw over the 3D scene's draw state, the ground point under the
 //! mouse, the unit or tile under a point, the selected group's centre, the click's `Execute`; the arrow model is
 //! built in Rust, `ui15a_direct::cu_model_new`). The C++ kept the computation's values between the calls in scratch slots; they are [`State`] here, the
 //! UI thread's alone. The logic over [`Cpp`](crate::screens::game_cpp::Cpp) and its tests are unchanged.
@@ -14,14 +14,15 @@ use std::sync::Mutex;
 use ee_base::math::types::{Ge2DPoint, Ge3DLine, Ge3DPoint, GeRectangle, GeTransformation, GeVector};
 use ee_render::geval::viewport::GeViewport;
 
-use crate::gamecpp::rast::{self, Rast, COMPARE_LESS, Z_BUFFER_TEST_ONLY};
+use crate::gamecpp::rast::{self, COMPARE_LESS, Z_BUFFER_TEST_ONLY};
 use crate::screens::hud_fields::EeScreensCommandUnitsObjects as CuO;
 use crate::screens::uit_direct::{with_rec, Rec};
 
 /// The values the arrow's draw and the point computations keep between calls (the C++ scratch slots).
 struct State {
     ambient: [f32; 3],
-    viewport: Option<GeViewport>,
+    /// the 3D scene's view rectangle and depth range, kept over the arrow's draw
+    viewport: Option<(GeRectangle, (f32, f32))>,
     transform: GeTransformation,
     model_scale: f32,
     near: Ge3DPoint,
@@ -55,10 +56,6 @@ fn state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     f(&mut STATE.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-fn on(screen: u32) -> Rast {
-    rast::rast_on(screen as u32)
-}
-
 /// The frame's viewport (`gU4E8F08`).
 fn view<'a>() -> &'a mut GeViewport {
     rast::frame_viewport_mut()
@@ -70,62 +67,64 @@ pub(crate) fn cu_screen() -> u32 {
     rast::screen_index() as u32
 }
 pub(crate) fn cu_save_ambient_color() {
-    let c = rast::rast().ambient_color();
+    let c = rast::scene(|s| s.ambient_color());
     state(|s| s.ambient = c)
 }
 pub(crate) fn cu_save_viewport() {
-    // SAFETY: the current screen's live viewport
-    let v = unsafe { *rast::rast().viewport() };
+    let v = rast::scene(|s| (s.view_rectangle, s.depth_range));
     state(|s| s.viewport = Some(v))
 }
 pub(crate) fn cu_ambient_intensity() -> f32 {
-    rast::rast().ambient_intensity()
+    rast::scene(|s| s.ambient_intensity())
 }
-pub(crate) fn cu_lighting(screen: u32) -> u64 {
-    on(screen).lighting() as u64
+pub(crate) fn cu_lighting(_screen: u32) -> u64 {
+    rast::scene(|s| s.lighting) as u64
 }
-pub(crate) fn cu_zbuffer(screen: u32) -> u64 {
-    on(screen).z_buffer() as u64
+pub(crate) fn cu_zbuffer(_screen: u32) -> u64 {
+    rast::scene(|s| s.z_buffer) as u64
 }
-pub(crate) fn cu_zcompare(screen: u32) -> u64 {
-    on(screen).z_compare() as u64
+pub(crate) fn cu_zcompare(_screen: u32) -> u64 {
+    rast::scene(|s| s.z_compare) as u64
 }
 pub(crate) fn cu_depth_range(near: f32, far: f32) {
     // SAFETY: the frame's live viewport
     ee_render::geval::viewport_ffi::ee_ge_viewport_set_depth_range(&mut *view(), near, far)
 }
-pub(crate) fn cu_set_viewport_view(screen: u32) {
-    on(screen).set_viewport(view())
+pub(crate) fn cu_set_viewport_view(_screen: u32) {
+    rast::scene_viewport(view())
 }
-pub(crate) fn cu_set_zbuffer_test_only(screen: u32) {
-    on(screen).set_z_buffer(Z_BUFFER_TEST_ONLY)
+pub(crate) fn cu_set_zbuffer_test_only(_screen: u32) {
+    rast::scene(|s| s.z_buffer = Z_BUFFER_TEST_ONLY)
 }
-pub(crate) fn cu_set_zcompare_less(screen: u32) {
-    on(screen).set_z_compare(COMPARE_LESS)
+pub(crate) fn cu_set_zcompare_less(_screen: u32) {
+    rast::scene(|s| s.z_compare = COMPARE_LESS)
 }
-pub(crate) fn cu_set_ambient_white(screen: u32) {
-    on(screen).set_ambient_color(&[1.0, 1.0, 1.0])
+pub(crate) fn cu_set_ambient_white(_screen: u32) {
+    rast::scene(|s| s.set_ambient_color([1.0; 3]))
 }
-pub(crate) fn cu_set_ambient_intensity(v: f32, screen: u32) {
-    on(screen).set_ambient_intensity(v)
+pub(crate) fn cu_set_ambient_intensity(v: f32, _screen: u32) {
+    rast::scene(|s| s.set_ambient_intensity(v))
 }
-pub(crate) fn cu_set_lighting(v: u64, screen: u32) {
-    on(screen).set_lighting(v as u32 as u32)
+pub(crate) fn cu_set_lighting(v: u64, _screen: u32) {
+    rast::scene(|s| s.lighting = v as u32)
 }
-pub(crate) fn cu_set_zbuffer(v: u64, screen: u32) {
-    on(screen).set_z_buffer(v as u32 as u32)
+pub(crate) fn cu_set_zbuffer(v: u64, _screen: u32) {
+    rast::scene(|s| s.z_buffer = v as u32)
 }
-pub(crate) fn cu_set_zcompare(v: u64, screen: u32) {
-    on(screen).set_z_compare(v as u32 as u32)
+pub(crate) fn cu_set_zcompare(v: u64, _screen: u32) {
+    rast::scene(|s| s.z_compare = v as u32)
 }
-pub(crate) fn cu_restore_viewport(screen: u32) {
-    if let Some(v) = state(|s| s.viewport) {
-        on(screen).set_viewport(&v)
+pub(crate) fn cu_restore_viewport(_screen: u32) {
+    if let Some((view_rectangle, depth_range)) = state(|s| s.viewport) {
+        rast::scene(|s| {
+            s.view_rectangle = view_rectangle;
+            s.depth_range = depth_range;
+        })
     }
 }
-pub(crate) fn cu_restore_ambient_color(screen: u32) {
+pub(crate) fn cu_restore_ambient_color(_screen: u32) {
     let c = state(|s| s.ambient);
-    on(screen).set_ambient_color(&c)
+    rast::scene(|s| s.set_ambient_color(c))
 }
 pub(crate) fn cu_transform_reset() {
     state(|s| s.transform = GeTransformation::IDENTITY)
@@ -144,13 +143,15 @@ pub(crate) fn cu_transform_position(x: f32, y: f32, z: f32) {
 pub(crate) fn cu_model_scale(_ctl: usize, v: f32) {
     state(|s| s.model_scale = v)
 }
-pub(crate) fn cu_model_draw(ctl: usize, screen: u32) {
+pub(crate) fn cu_model_draw(ctl: usize, _screen: u32) {
     let (m, tex) = (crate::screens::obj_direct::arrow_model(ctl), with_rec!(ctl, CommandUnits, CuO, |r| r.mTexture));
+    let tex =
+        ee_render::gfx::raster::EeGfxTexture::loaded(ee_render::renderer::textures::AnimatedTextureId::from_raw(tex));
     let (t, scale) = state(|s| (s.transform, s.model_scale));
     let ortho = cu_ortho();
     let draw =
         ee_render::renderer::model_store::ModelDrawState { world_transform: Some(t.m), scale, ..Default::default() };
-    crate::gamecpp::ro_models::draw_model_with_state(m, draw, tex, 1.0, screen, ortho);
+    crate::gamecpp::ro_models::draw_model_with_state(m, draw, tex, 1.0, ortho);
 }
 
 // ---- the ground point under the mouse

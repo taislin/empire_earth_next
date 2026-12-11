@@ -18,7 +18,6 @@ use crate::ge::viewport::GeViewport;
 use ee_base::math::types::{Ge2DPoint, Ge3DLine, Ge3DPlane, Ge3DPoint, GeTransformation, GeVector};
 use ee_sim::geom::collision::{CollisionModelId, CollisionStore};
 use ee_sim::geom::physical_walk::{line_walk, GePhysicalMaterial, Models, TriangleKey};
-use ee_sim::world::game_hooks::with_world;
 use ee_sim::world::unit::ModelVolumes;
 
 use crate::gfx::pick::{self, EeGfxPickHit, EeGfxPickQuestion, EeGfxPickUnit};
@@ -28,8 +27,8 @@ use crate::gfx::pick::{self, EeGfxPickHit, EeGfxPickQuestion, EeGfxPickUnit};
 #[derive(Clone, Copy, Debug)]
 pub struct EeGfxPickEntry {
     pub location: GeTransformation,
-    /// `GEModel*` (kept for refcounting and `PlacedPixelSize`)
-    pub model: *const c_void,
+    /// the loaded model (referenced while the entry holds it; `PlacedPixelSize` reads its record)
+    pub model: Option<ee_sim::geom::model_handle::ModelHandle>,
     /// a built model's bounding volumes instead of `model` (the farm's ground: its unit's physical model's)
     pub volumes: Option<ModelVolumes>,
     /// Generational handle in `World::collision`
@@ -148,8 +147,8 @@ pub trait PickModels: Sized {
 impl PickModels for CollisionStore {
     fn intersects(&self, entry: &EeGfxPickEntry, line: &Ge3DLine, lod: u32, distance: &mut f32) -> bool {
         debug_assert!(
-            entry.model.is_null() || !entry.collision_model.is_null(),
-            "pick entry for unit {} has a live GEModel ({:p}) without a registered CollisionModelId",
+            entry.model.is_none() || !entry.collision_model.is_null(),
+            "pick entry for unit {} has a loaded model ({:?}) without a registered CollisionModelId",
             entry.unit_id,
             entry.model
         );
@@ -185,56 +184,14 @@ impl PickModels for CollisionStore {
     fn sub_model(&self, m: CollisionModelId, index: u32) -> CollisionModelId {
         Models::sub_model(self, m, index)
     }
-}
-
-/// Lock-free-across-callbacks adapter reading `World::collision()` only for each pure geometry query.
-///
-/// `World` is never held across any [`PickHost`] callback, so pick callbacks that read `World` or load
-/// new models cannot deadlock or trigger nested `World` access.
-struct WorldPickModels;
-
-impl PickModels for WorldPickModels {
-    fn intersects(&self, entry: &EeGfxPickEntry, line: &Ge3DLine, lod: u32, distance: &mut f32) -> bool {
-        with_world(|w| w.collision().intersects(entry, line, lod, distance))
-    }
-    fn has_parent(&self, m: CollisionModelId) -> bool {
-        with_world(|w| Models::has_parent(w.collision(), m))
-    }
-    fn internal_transform(&self, m: CollisionModelId, frame: u32) -> GeTransformation {
-        with_world(|w| Models::internal_transform(w.collision(), m, frame))
-    }
-    fn center(&self, m: CollisionModelId) -> Ge3DPoint {
-        with_world(|w| Models::center(w.collision(), m))
-    }
-    fn radius(&self, m: CollisionModelId, frame: u32) -> f32 {
-        with_world(|w| Models::radius(w.collision(), m, frame))
-    }
-    fn lod_count(&self, m: CollisionModelId) -> u32 {
-        with_world(|w| Models::lod_count(w.collision(), m))
-    }
-    fn material_count(&self, m: CollisionModelId) -> u32 {
-        with_world(|w| Models::material_count(w.collision(), m))
-    }
-    fn material(&self, m: CollisionModelId, index: u32, lod: u32) -> GePhysicalMaterial {
-        with_world(|w| Models::material(w.collision(), m, index, lod))
-    }
-    fn triangle(&self, m: CollisionModelId, key: TriangleKey) -> [Ge3DPoint; 3] {
-        with_world(|w| Models::triangle(w.collision(), m, key))
-    }
-    fn sub_model_count(&self, m: CollisionModelId) -> u32 {
-        with_world(|w| Models::sub_model_count(w.collision(), m))
-    }
-    fn sub_model(&self, m: CollisionModelId, index: u32) -> CollisionModelId {
-        with_world(|w| Models::sub_model(w.collision(), m, index))
-    }
     fn entry_in_view(&self, entry: &EeGfxPickEntry, planes: &[Ge3DPlane; 4]) -> bool {
         debug_assert!(
-            entry.model.is_null() || !entry.collision_model.is_null(),
-            "pick entry for unit {} has a live GEModel ({:p}) without a registered CollisionModelId",
+            entry.model.is_none() || !entry.collision_model.is_null(),
+            "pick entry for unit {} has a loaded model ({:?}) without a registered CollisionModelId",
             entry.unit_id,
             entry.model
         );
-        with_world(|w| entry_in_view(w.collision(), entry, planes))
+        entry_in_view(self, entry, planes)
     }
 }
 
@@ -534,6 +491,7 @@ unsafe fn side_planes(planes: *const Ge3DPlane) -> Option<[Ge3DPlane; 4]> {
 /// # Safety
 /// `host`, `view` and `point` are valid; `entries` holds `count` entries the callbacks do not touch.
 pub unsafe fn ee_gfx_pick_find_unit(
+    models: &CollisionStore,
     host: *const EeGfxPickHost,
     entries: *mut EeGfxPickEntry,
     count: u32,
@@ -546,7 +504,7 @@ pub unsafe fn ee_gfx_pick_find_unit(
         let view = *view;
         let point = *point;
         let entries = entries_mut(entries, count);
-        find_unit(&mut &*host, &WorldPickModels, entries, &view, point, prefer_resources)
+        find_unit(&mut &*host, models, entries, &view, point, prefer_resources)
     }
 }
 
@@ -558,6 +516,7 @@ pub unsafe fn ee_gfx_pick_find_unit(
 /// `host` is valid; `entries` holds `count` entries; `planes` as said.
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn ee_gfx_pick_box(
+    models: &CollisionStore,
     host: *const EeGfxPickHost,
     entries: *mut EeGfxPickEntry,
     count: u32,
@@ -572,9 +531,9 @@ pub unsafe fn ee_gfx_pick_box(
         let planes = side_planes(planes);
         let entries = entries_mut(entries, count);
         if all {
-            pick_units_in_rectangle(&mut &*host, &WorldPickModels, entries, planes.as_ref(), kind, out);
+            pick_units_in_rectangle(&mut &*host, models, entries, planes.as_ref(), kind, out);
         } else {
-            pick_units(&mut &*host, &WorldPickModels, entries, planes.as_ref(), player, kind, out);
+            pick_units(&mut &*host, models, entries, planes.as_ref(), player, kind, out);
         }
     }
 }
@@ -641,7 +600,7 @@ mod tests {
         location.m[0][3] = x;
         EeGfxPickEntry {
             location,
-            model: std::ptr::null(),
+            model: None,
             volumes: None,
             collision_model: CollisionModelId { index: model, generation: 1 },
             scale: 1.0,
@@ -672,24 +631,22 @@ mod tests {
         facts: Vec<EeGfxPickFindUnit>,
         pixels: f32,
         pushed: Vec<u32>,
-        on_unit_insert_world_model: bool,
+        insert_into_store: Option<std::sync::Arc<CollisionStore>>,
         inserted_models: Vec<CollisionModelId>,
     }
 
     impl PickHost for Host {
         fn unit(&mut self, index: u32) -> *mut c_void {
-            if self.on_unit_insert_world_model {
-                let extra = ee_sim::world::game_hooks::with_world_mut(|w| {
-                    w.collision_mut().insert(ee_sim::geom::collision::CollisionModel {
-                        has_parent: false,
-                        center: Ge3DPoint::default(),
-                        lod_count: 1,
-                        materials: vec![],
-                        lod_indices: vec![],
-                        vertex_arrays: vec![],
-                        frames: vec![],
-                        sub_models: vec![],
-                    })
+            if let Some(store) = &self.insert_into_store {
+                let extra = store.insert(ee_sim::geom::collision::CollisionModel {
+                    has_parent: false,
+                    center: Ge3DPoint::default(),
+                    lod_count: 1,
+                    materials: vec![],
+                    lod_indices: vec![],
+                    vertex_arrays: vec![],
+                    frames: vec![],
+                    sub_models: vec![],
                 });
                 self.inserted_models.push(extra);
             }
@@ -798,38 +755,36 @@ mod tests {
     }
 
     #[test]
-    fn world_pick_models_never_holds_world_lock_across_callbacks() {
+    fn collision_store_pick_models_never_holds_lock_across_callbacks() {
         use ee_base::math::types::GeBoundingBox;
         use ee_sim::geom::collision::{CollisionFrame, CollisionMaterial, CollisionModel};
-        use ee_sim::world::game_hooks::with_world_mut;
 
-        let id = with_world_mut(|w| {
-            w.collision_mut().insert(CollisionModel {
-                has_parent: false,
-                center: Ge3DPoint::new(0.0, 0.0, 0.0),
-                lod_count: 1,
-                materials: vec![CollisionMaterial { vertex_start: 0, lod_ranges: vec![(0, 1)] }],
-                lod_indices: vec![vec![0, 1, 2]],
-                vertex_arrays: vec![vec![
-                    Ge3DPoint::new(-1.0, -1.0, 0.0),
-                    Ge3DPoint::new(1.0, -1.0, 0.0),
-                    Ge3DPoint::new(0.0, 1.0, 0.0),
-                ]],
-                frames: vec![CollisionFrame {
-                    internal_transform: GeTransformation::IDENTITY,
-                    radius: 2.0,
-                    bbox: GeBoundingBox::new(Ge3DPoint::new(-1.0, -1.0, -1.0), Ge3DPoint::new(1.0, 1.0, 1.0)),
-                    vertex_slot: Some(0),
-                }],
-                sub_models: vec![],
-            })
+        let store = std::sync::Arc::new(CollisionStore::new());
+        let id = store.insert(CollisionModel {
+            has_parent: false,
+            center: Ge3DPoint::new(0.0, 0.0, 0.0),
+            lod_count: 1,
+            materials: vec![CollisionMaterial { vertex_start: 0, lod_ranges: vec![(0, 1)] }],
+            lod_indices: vec![vec![0, 1, 2]],
+            vertex_arrays: vec![vec![
+                Ge3DPoint::new(-1.0, -1.0, 0.0),
+                Ge3DPoint::new(1.0, -1.0, 0.0),
+                Ge3DPoint::new(0.0, 1.0, 0.0),
+            ]],
+            frames: vec![CollisionFrame {
+                internal_transform: GeTransformation::IDENTITY,
+                radius: 2.0,
+                bbox: GeBoundingBox::new(Ge3DPoint::new(-1.0, -1.0, -1.0), Ge3DPoint::new(1.0, 1.0, 1.0)),
+                vertex_slot: Some(0),
+            }],
+            sub_models: vec![],
         });
 
         let mut loc = GeTransformation::IDENTITY;
         loc.m[0][3] = 3.0;
         let mut entries = [EeGfxPickEntry {
             location: loc,
-            model: std::ptr::null(),
+            model: None,
             volumes: None,
             collision_model: id,
             scale: 1.0,
@@ -843,19 +798,12 @@ mod tests {
                 tile_x: 1,
             }],
             pixels: 1.0,
-            on_unit_insert_world_model: true,
+            insert_into_store: Some(std::sync::Arc::clone(&store)),
             ..Default::default()
         };
-        let _ = find_unit(&mut h, &WorldPickModels, &mut entries, &view(), Ge2DPoint::default(), false);
-        pick_units(&mut h, &WorldPickModels, &entries, Some(&planes()), std::ptr::null(), 0, std::ptr::null_mut());
+        let _ = find_unit(&mut h, store.as_ref(), &mut entries, &view(), Ge2DPoint::default(), false);
+        pick_units(&mut h, store.as_ref(), &entries, Some(&planes()), std::ptr::null(), 0, std::ptr::null_mut());
         assert_eq!(h.pushed, [42]);
         assert_eq!(h.inserted_models.len(), 2);
-
-        with_world_mut(|w| {
-            w.collision_mut().remove(id);
-            for extra in h.inserted_models {
-                w.collision_mut().remove(extra);
-            }
-        });
     }
 }

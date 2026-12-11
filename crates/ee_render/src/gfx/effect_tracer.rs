@@ -12,10 +12,11 @@
 use ee_base::math::types::{Ge3DPoint, GeTransformation};
 
 use crate::gfx::beam;
+use crate::gfx::draw_list::DrawList;
 use crate::gfx::effect_rising::{EeGfxEffect3DOp, EeGfxGraphicFacts, Effect3DHost};
 use crate::gfx::effect_state::{load_point, save_point, EeGfxEffectRecord, EffectFile};
 use crate::gfx::lighting::EeGfxLighting;
-use crate::gfx::raster::{Raster, BLEND_INV_SRC_ALPHA, BLEND_ONE, BLEND_SRC_ALPHA, ZBUFFER_TEST_ONLY};
+use crate::gfx::raster::{BLEND_INV_SRC_ALPHA, BLEND_ONE, BLEND_SRC_ALPHA, ZBUFFER_TEST_ONLY};
 
 /// `kEffect3DTracerBeam`
 pub const EE_GFX_EFFECT_KIND_TRACER_BEAM: i32 = 0x40;
@@ -86,12 +87,12 @@ fn aim<H: Effect3DHost>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mu
 ///
 /// # Safety
 /// As `effect_rising::effect3d`.
-pub fn tracer<H: Effect3DHost, R: Raster>(
+pub fn tracer<H: Effect3DHost>(
     op: EeGfxEffect3DOp,
     r: &mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    x: &mut DrawList,
 ) -> i32 {
     // SAFETY (every access below): the function's contract; no reference to the record is kept across a host call
     match op {
@@ -157,7 +158,6 @@ pub fn tracer<H: Effect3DHost, R: Raster>(
             scale.set_scale(g.size, g.size, g.size);
             x.model_transform(model, &t.compose(&scale));
             x.model_stretch(model, b.draw_length, b.draw_width, b.draw_scroll);
-            x.model_prepare(model);
             let result = x.model_draw(model, 1.0);
             x.set_fog(fog);
             x.model_unstretch(model);

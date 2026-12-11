@@ -118,6 +118,14 @@ fn mget(obj: isize, f: MF) -> isize {
     crate::modelobj::ctl_op(LOp::MGet, obj, f as isize, 0).unwrap_or(0)
 }
 
+/// The model text member `t` of `obj` as a text argument (a driver's world: its `MGet`, borrowed).
+fn mtext(obj: isize, t: crate::modelobj::ModelText) -> crate::lobbytext::TextArg {
+    if world() {
+        return crate::lobbytext::TextArg::Borrowed(h(Op::MGet, obj, t.field() as isize, 0));
+    }
+    crate::lobbytext::TextArg::model(obj, t)
+}
+
 fn mcall(obj: isize, c: MC, a: isize) -> isize {
     if world() {
         return h(Op::MCall, obj, c as isize, a);
@@ -295,14 +303,14 @@ fn room_update(item: isize, s: &Room, server: isize, group: isize) {
         h(Op::ItemSetTextRes, item, R::RoomCtrl_QueryingServer_String as isize, 0);
     } else if group != 0 {
         let count = mget(group, MF::GroupNumClients) as u32;
-        let name = mget(group, MF::GroupName);
+        let name = mtext(group, crate::modelobj::ModelText::GroupName);
         let shown = mget(group, MF::GroupNumClients) as u32 as i32 > 0;
-        h(Op::ItemSetTextCount, item, name, crate::lobbyctl::pack(count as i32, shown as i32));
+        h(Op::ItemSetTextCount, item, name.data(), crate::lobbyctl::pack(count as i32, shown as i32));
     } else if server != 0 {
         let count = mcall(server, MC::ServerNumClientsNow, 0) as i32;
-        let name = mget(server, MF::ServerName);
+        let name = mtext(server, crate::modelobj::ModelText::ServerName);
         let shown = mcall(server, MC::ServerNumClientsNow, 0) as i32 != 0;
-        h(Op::ItemSetTextCount, item, name, crate::lobbyctl::pack(count, shown as i32));
+        h(Op::ItemSetTextCount, item, name.data(), crate::lobbyctl::pack(count, shown as i32));
     } else {
         h(Op::ItemTextErase, item, 0, 0);
     }
@@ -574,9 +582,9 @@ fn game_user_call(s: &GameUser, c: EeWonRowCall, item: isize, list: isize, a: is
             if mine != theirs {
                 return (theirs - mine) as isize;
             }
-            let n1 = mget(s.client.get(), MF::ClientName);
-            let n2 = mget(other, MF::ClientName);
-            h(Op::TextCompareNoCase, n1, n2, 0) as i32 as isize
+            let n1 = mtext(s.client.get(), crate::modelobj::ModelText::ClientName);
+            let n2 = mtext(other, crate::modelobj::ModelText::ClientName);
+            h(Op::TextCompareNoCase, n1.data(), n2.data(), 0) as i32 as isize
         }
         // Draws one column of the entry: selection background, status icon, ready mark, name or ping bars (the ready
         // mark is centred by the status icon's height, not its own, as in the original)
@@ -612,9 +620,9 @@ fn game_user_call(s: &GameUser, c: EeWonRowCall, item: isize, list: isize, a: is
                 }
                 2 => {
                     h(Op::GfxSetFont, g, s.font.get(), 0);
-                    let name = mget(s.client.get(), MF::ClientName);
+                    let name = mtext(s.client.get(), crate::modelobj::ModelText::ClientName);
                     let fh = h(Op::FontHeight, s.font.get(), 0, 0);
-                    h(Op::GfxDrawText, g, name, pt(0, half(height, fh)));
+                    h(Op::GfxDrawText, g, name.data(), pt(0, half(height, fh)));
                 }
                 3 => {
                     let ping = mcall(s.client.get(), MC::ClientPing, 0) as u16;

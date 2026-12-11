@@ -167,8 +167,7 @@ mod game {
     /// A read begins: `None` when the trace is off.
     pub(crate) fn begin() -> Option<Begun> {
         sink()?;
-        let lock = crate::gamecpp::records::world_rts(crate::gamecpp::records::g_world()).mLock;
-        let held = if lock.is_null() { (0, 0) } else { ee_base::ts::held::held(lock as usize) };
+        let held = if crate::sim_world::is_lock_ready() { crate::sim_world::held_depths() } else { (0, 0) };
         Some(Begun(held, THREAD.with(|t| *t)))
     }
 

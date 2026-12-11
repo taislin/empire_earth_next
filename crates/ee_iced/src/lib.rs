@@ -21,6 +21,7 @@ pub mod hud_widgets;
 pub mod overlay;
 pub mod placed_text;
 pub mod probe;
+pub mod shortcuts;
 pub mod skin;
 
 pub use controls::{
@@ -41,6 +42,7 @@ pub use hud_widgets::{
 pub use overlay::{Backdrop, Layer, Overlay, Target};
 pub use placed_text::{LineMetrics, MonoBitmap, PlacedGlyph, PlacedText};
 pub use probe::{ProbeWrap, Probed};
+pub use shortcuts::KeyShortcuts;
 pub use skin::{ButtonSkin, Rgba, SkinnedButton};
 pub use wgpu;
 

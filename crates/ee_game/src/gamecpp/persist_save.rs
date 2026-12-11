@@ -1022,36 +1022,41 @@ fn prts<'a>(pl: P) -> &'a mut EeUnitsRtsPlayerFields {
     crate::gamecpp::records::pl_rts_mut(pl)
 }
 
-/// `EELoadPersistent`: one chunk (by tag) read out of a saved game file without loading the rest; the read error.
-pub fn ee_gamecpp_ps_load_persistent(name: *const c_void, tag: i32, out: *mut *mut c_void) -> i32 {
+/// Reads `(mType, mMediaAction, mFileName)` tuples for all effects in a saved scenario file's `PS_TAG_SCENARIO`
+/// chunk without allocating a persistent object or touching `World`.
+pub fn load_scenario_effects(name: &[u8]) -> Result<Vec<(i32, i32, Vec<u8>)>, i32> {
     let header = super::persist_parts::Header::new();
     let memory = super::persistent::MemFile::new(1000, 1);
-    // `gDataPath->FindFile(*name, found)` (`name` a UString)
-    // SAFETY: the caller's live UString
-    let text = super::records::at_head_mut::<ee_base::ustring::EeUStringObj>(name as P, 0).string();
-    // (not the gamecpp op O::DataPathFindFile: its name is a UWideString, and this one is a C string)
+    let text = std::ffi::CString::new(name).unwrap_or_default();
     let path = crate::gamecpp::globals::get!(gDataPath) as *mut c_void;
     let mut spec: *mut c_void = std::ptr::null_mut();
-    // SAFETY: the live data path; `text` the name's C string
-    let mut r = exec_ps(PsCmd::FindFile(path, text, &mut spec));
+    let mut r = exec_ps(PsCmd::FindFile(path, text.as_ptr(), &mut spec));
     let found = spec as P;
+    let mut effects = None;
     if r == PF_OK {
         r = Pf(found).open(PS_READ);
         if r == PF_OK {
             memory.load(found);
             r = header_load(header.0, memory.0);
             let tags = header_tags(header.0);
-            // SAFETY: the header's versions
             let (hmaj, hmin) = hdr_versions(header.0);
             // port (decision D6): a chunk of a save older than 0.255 holds Windows-1252 text
             let legacy = r == PF_OK && !ee_sim::save_versions::EESaveTextIsUtf8(hmaj, hmin);
             ee_base::ustring::ee_ustring_set_legacy_text_load(legacy);
             for &t in &tags {
                 let mut chunk = Chunk::new();
-                if t == tag {
+                if i64::from(t) == PS_TAG_SCENARIO {
                     r = chunk.load_from_file(memory.0);
                     if r == PF_OK {
-                        r = chunk_load_persistent(&chunk, out);
+                        let (cmaj, cmin) = (chunk.0.major, chunk.0.minor);
+                        if let Some(payload) = chunk.0.payload_mut() {
+                            match ee_sim::scenario::save::scan_manager_effects(payload, cmaj, cmin) {
+                                Ok(list) => effects = Some(list),
+                                Err(err) => r = i64::from(err),
+                            }
+                        } else {
+                            r = i64::from(ee_base::fs::status::NOT_SUSPENDED);
+                        }
                     }
                     break;
                 }
@@ -1061,7 +1066,11 @@ pub fn ee_gamecpp_ps_load_persistent(name: *const c_void, tag: i32, out: *mut *m
         }
         super::file_spec_delete(found);
     }
-    r as i32
+    match (r, effects) {
+        (r, Some(list)) if r == PF_OK => Ok(list),
+        (r, None) if r == PF_OK => Ok(Vec::new()),
+        (r, _) => Err(r as i32),
+    }
 }
 
 /// The platform layer's file calls (src/Platform).

@@ -16,7 +16,7 @@ use std::ops::Deref;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use ee_won_gui::handles::SyncCell;
+use ee_won_core::handles::SyncCell;
 
 use crate::eegame::{game_call, EeWonEeGameCall as GC};
 
@@ -273,7 +273,7 @@ impl EeWonEeColor {
 
     #[allow(clippy::too_many_arguments)]
     fn op(&self, op: Op, a: isize, b: isize, c: isize, d: isize, e: isize, f: isize) -> isize {
-        if ee_won_gui::compobj::is_game() {
+        if ee_won_core::game::is_game() {
             if let Some(r) = game_op(op, a, b, [c, d, e, f]) {
                 return r;
             }
@@ -298,7 +298,7 @@ impl EeWonEeColor {
         if c == 0 {
             return None;
         }
-        if ee_won_gui::compobj::is_game() {
+        if ee_won_core::game::is_game() {
             return ee_won_eecolor_of(c as *const c_void, EeWonEeColorKind::Chooser);
         }
         let id = self.op1(Op::ChooserRust, c) as usize;

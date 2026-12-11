@@ -169,7 +169,6 @@ fn PlatFileClose(_: *mut std::ffi::c_void) -> i32 {
 enum EntryCmd<'a> {
     TimeAndSize(&'a CString),
     FolderChecksum(P, &'a mut EeUStringObj),
-    ProcessEvent(P, *mut c_void),
     LogLine(&'a CString),
     #[cfg(all(windows, not(test)))]
     ComInit,
@@ -201,14 +200,6 @@ fn exec_entry(cmd: EntryCmd<'_>) -> i64 {
                 let sum = ee_gamecpp_entry_file_checksum(file as *mut _, core::ptr::from_ref(text).cast(), 0);
                 text.free();
                 sum as i64
-            }
-            EntryCmd::ProcessEvent(event, main_menu) => {
-                ee_ui::eventobj::ee_ui_event_process(
-                    (event + 16) as *mut ee_ui::eventobj::EeUiEventFields,
-                    main_menu,
-                    core::ptr::null_mut(),
-                );
-                0
             }
             EntryCmd::LogLine(text) => {
                 crate::game_log::ee_game_log_line(text.as_ptr());
@@ -411,10 +402,9 @@ pub fn entry_commands(line: &[u8]) -> Vec<EntryCommand> {
     out
 }
 
+/// The main menu, the screen stack's root (it is model-backed: iced_ui::nav; its open runs at the push).
 fn push_main_menu() {
-    let mgr = super::globals::get!(gUIManager).cast();
-    let form = ee_ui::direct::form_by_id(mgr, crate::screens::ui_ids::EEFormID::kFormMainMenu as u32);
-    ee_ui::direct::manager_call(mgr, ee_ui::managerobj::EeUiManagerCall::Push, form as isize, 0, 0);
+    crate::iced_ui::nav_push(crate::screens::ui_ids::EEFormID::kFormMainMenu as u32);
 }
 
 /// A new client as the communications, its threads started (the command line's client).
@@ -440,11 +430,14 @@ fn host_or_join(kind: i64, player: &[u8], other: &[u8], tries: Option<i32>) {
         wstr::assign(host, other_c.to_bytes());
     }
     push_main_menu();
-    let event = super::server_direct::new_screen_event(crate::screens::menus::EE_SCREENS_MAIN_MULTI_PLAYER);
+    // the main menu's Multiplayer (its screen has no form: the menus' event over a host without one)
+    #[cfg(not(test))]
+    crate::screens::menus::dispatch(
+        &mut crate::screens::menus_ffi::Form(core::ptr::null_mut(), core::ptr::null_mut()),
+        &crate::screens::menus_ffi::MENUS,
+        crate::screens::menus::EE_SCREENS_MAIN_MULTI_PLAYER,
+    );
     let action = {
-        let main_menu = ee_ui::direct::form_by_id(ee_ui::direct::manager_of(core::ptr::null_mut()), 12);
-        exec_entry(EntryCmd::ProcessEvent(event, main_menu));
-        super::release_counted(event);
         #[cfg(not(test))]
         {
             let act = super::game_actions_cpp_host::ga_new(crate::screens::game_actions::EE_SCREENS_GA_JOIN)

@@ -1,9 +1,11 @@
 //! The Predefined Civilization Choice screen (form 35, `predefined_civ_form`) in iced: the ornate gold panel
 //! (`EEGenericBack_gold`), title, optional loading indicator, two-column civilization list and selected-civilization
 //! statistics/upgrades list, and OK / Cancel buttons. All selections and actions dispatch through
-//! `screens::civ_choice`.
+//! `screens::civ_choice`, whose model (`CivChoiceForm`) the screen draws: the form is model-backed (no toolkit
+//! form 35).
 
-use ee_iced::{Element, FlatButton, PanelSkin, ProbeWrap, SkinnedPanel, UiRenderer};
+use ee_iced::{Element, FlatButton, KeyShortcuts, PanelSkin, ProbeWrap, SkinnedPanel, UiRenderer};
+use iced_core::keyboard::key::Named;
 use iced_core::{Border, Color, Length, Size};
 use iced_widget::{button, column, container, image, scrollable, Space, Stack};
 
@@ -78,7 +80,8 @@ pub trait CivChoiceUiHost {
     fn label_text(&mut self, control: u32) -> String;
 }
 
-/// Parses raw `'/'`-separated `EECBUIListBox` lines into display rows matching `civ_list::draw_text`.
+/// Parses raw `'/'`-separated `EECBUIListBox` lines into display rows as the toolkit's `EECBUIListBox::DrawTextA`
+/// drew them.
 pub fn parse_list_rows(host: &mut impl CivChoiceUiHost, raw_lines: &[Vec<u8>], special_powers: &str) -> Vec<ListRow> {
     let mut rows = Vec::with_capacity(raw_lines.len());
     for (idx, line) in raw_lines.iter().enumerate() {
@@ -121,7 +124,7 @@ pub enum Message {
 /// Actions sent from the graphics thread back to the UI thread.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Select line `line` on form 35 control 3 and dispatch `EE_SCREENS_PDCS_SELECT`.
+    /// A click on the civilization list's line `line` (its selection, then its button-down event).
     SelectCiv(u32),
     /// Dispatch a `screens::civ_choice` event (`EE_SCREENS_PDCS_OK` / `EE_SCREENS_PDCS_CANCEL`).
     Event(u32),
@@ -348,7 +351,7 @@ impl CivChoiceScreen {
         }
 
         // Both `EECBUIListBox` controls are constructed with `tahoma_12_bold` (`mScaleToControl = 1` ->
-        // `FontScale::Window`); `civ_list::draw_header` leaves the left list bold (no "Special Powers" header) and
+        // `FontScale::Window`); the toolkit's `DrawHeader` left the left list bold (no "Special Powers" header) and
         // flips the right list to plain after drawing "Special Powers".
         let cl = theme::scale_frac_rect(RECT_CIV_LIST, size);
         let sl = theme::scale_frac_rect(RECT_STATS_LIST, size);
@@ -461,7 +464,10 @@ impl CivChoiceScreen {
             Length::Fixed(sl.height),
         ));
 
-        Stack::with_children(layers).width(Length::Fill).height(Length::Fill).into()
+        // the form's hot keys (its open event's `AddHotKey`s): Enter and the keypad's Enter are Ok
+        KeyShortcuts::new(Stack::with_children(layers).width(Length::Fill).height(Length::Fill))
+            .on_key(Named::Enter, Message::Ok)
+            .into()
     }
 }
 

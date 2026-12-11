@@ -54,15 +54,14 @@ impl ViewHost for Replay {
     fn lobby_slot(&mut self, index: u32) -> (u32, bool, u32, Vec<u8>) {
         self.slots[&index].clone()
     }
-    fn set_bg_colour(&mut self, control: u32, c: [f32; 3]) {
-        let b = |f: f32| f.to_bits();
-        self.calls += &format!(" | bg {control} {:08x} {:08x} {:08x}", b(c[0]), b(c[1]), b(c[2]));
-    }
     fn set_bar_colour(&mut self, control: u32, c: [f32; 3]) {
         let b = |f: f32| f.to_bits();
         self.calls += &format!(" | bar {control} {:08x} {:08x} {:08x}", b(c[0]), b(c[1]), b(c[2]));
     }
 }
+
+/// `EE_SCREENS_OP_LE_PLAYER_COLOUR`, the lobby's form's (gone with the form).
+const LOBBY_PLAYER_COLOUR: u32 = 0x1ca;
 
 /// The replay of a trace; the number of ops and texts checked.
 fn replay(trace: &str) -> (usize, usize) {
@@ -87,6 +86,8 @@ fn replay(trace: &str) -> (usize, usize) {
             "slot" => {
                 h.slots.insert(num(1), (num(2), num(3) != 0, num(4), unhex(w[5])));
             }
+            // the lobby's player colour op went with the lobby's form (model-backed: lobby_model.rs)
+            "op" if num(1) == LOBBY_PLAYER_COLOUR => {}
             "op" => {
                 h.calls.clear();
                 let r = op(&mut h, num(1), num(2), num(3));

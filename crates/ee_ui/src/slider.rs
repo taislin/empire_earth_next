@@ -201,6 +201,23 @@ pub fn mouse_move(h: &mut impl SliderHost, at: UiPoint) {
     }
 }
 
+/// A drag of the thumb to `at` (its leading edge's point along the track) as a press on the thumb and a move there
+/// do ([`press`] with the press at the thumb's top-left, then [`mouse_move`]): the point clamped to the track, the
+/// value from it, the virtual `ChangeRange`; the drag state is left as it was. The iced screens' sliders, drawn in
+/// place of the toolkit's, drag through it.
+pub fn drag_to(h: &mut impl SliderHost, at: UiPoint) {
+    let saved = h.load();
+    let mut f = saved;
+    f.is_dragging = true;
+    f.drag_offset = 0;
+    h.store(&f);
+    mouse_move(h, at);
+    let mut f = h.load();
+    f.is_dragging = saved.is_dragging;
+    f.drag_offset = saved.drag_offset;
+    h.store(&f);
+}
+
 /// `SetCurrentRangeValue`: the value clamped to the range, the thumb moved to match.
 pub(crate) fn set_current_range_value(h: &mut impl SliderHost, value: i32) {
     let f = h.load();
@@ -480,6 +497,45 @@ mod tests {
         set_range(&mut f, 0, 5); // unchanged: nothing
         set_current_range_value(&mut f, 99); // clamped to the same value: nothing
         assert!(f.log.is_empty());
+    }
+
+    #[test]
+    fn drag_to_moves_the_thumb_as_a_press_and_a_move_do() {
+        let mut f = sample(0);
+        set_range(&mut f, 0, 100);
+        let mut g = sample(0);
+        set_range(&mut g, 0, 100);
+        // the reference: a press on the thumb's top-left, a move there and the release
+        press(&mut g.f, UiPoint { x: 10.0, y: 25.0 });
+        mouse_move(&mut g, UiPoint { x: 60.0, y: 25.0 });
+        button_up(&mut g, UiPoint { x: 60.0, y: 25.0 });
+        f.log.clear();
+        drag_to(&mut f, UiPoint { x: 60.0, y: 25.0 });
+        assert_eq!((f.f.current, f.f.thumb), (g.f.current, g.f.thumb));
+        assert_eq!(f.f.current, 49);
+        assert_eq!(f.log, ["  fire 3e8 current 49", "  dirty 1"]);
+        assert!(!f.f.is_dragging && f.f.drag_offset == 0, "the drag state is left as it was");
+        // clamped to the track's ends: exactly the minimum and the maximum
+        drag_to(&mut f, UiPoint { x: 500.0, y: 0.0 });
+        assert_eq!((f.f.current, f.f.thumb.left), (100, f.f.max_thumb_pixel as f32));
+        drag_to(&mut f, UiPoint { x: -5.0, y: 0.0 });
+        assert_eq!((f.f.current, f.f.thumb.left), (0, f.f.min_pixel as f32));
+    }
+
+    #[test]
+    fn a_release_on_the_track_pages_toward_it() {
+        let mut f = sample(0);
+        set_range(&mut f, 0, 100);
+        f.f.page_size = 1;
+        set_current_range_value(&mut f, 50);
+        let thumb = f.f.thumb;
+        button_up(&mut f, UiPoint { x: thumb.right + 3.0, y: 25.0 });
+        assert_eq!(f.f.current, 51);
+        button_up(&mut f, UiPoint { x: thumb.left - 3.0, y: 25.0 });
+        assert_eq!(f.f.current, 50);
+        // outside the control: nothing
+        button_up(&mut f, UiPoint { x: 200.0, y: 25.0 });
+        assert_eq!(f.f.current, 50);
     }
 
     #[test]

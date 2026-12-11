@@ -8,7 +8,7 @@
 //! the base class's members (`ComboPart`) or by the kind (a reference each, `Ref`); the layouts are skinlay.rs's,
 //! the kinds answering the receiver's fields and own parts (`skin`) and the C++ host the rest.
 
-use crate::handles::SyncCell as Cell;
+use ee_won_core::handles::SyncCell as Cell;
 use std::ffi::CStr;
 
 use crate::barobj::EeWonBarCall as Bar;

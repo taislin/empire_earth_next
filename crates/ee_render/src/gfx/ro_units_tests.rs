@@ -1,4 +1,5 @@
 use super::*;
+use crate::gfx::draw_list::drawn_into;
 use crate::gfx::raster::LogRaster;
 use std::sync::Mutex;
 
@@ -22,7 +23,7 @@ fn unit() -> EeGfxRenderUnit<'static> {
         player_color: c(0.5, 0.25, 0.125),
         tint_color: c(0.0, 0.5, 1.0),
         object: 0x10 as EeGfxObject,
-        model: EeGfxModel::Ge(0x20 as *mut std::ffi::c_void),
+        model: EeGfxModel::test_loaded(0x20),
         texture: EeGfxTexture::for_test(0x30),
         center: Ge3DPoint::default(),
         bar: Ge3DPoint { x: 0.0, y: 0.0, z: 2.0 },
@@ -140,10 +141,16 @@ fn air_units_get_the_small_ring_and_ground_units_one_by_size() {
     let s = f.scene();
     let l = s.lists();
     let mut x = LogRaster::default();
-    draw_selection_rings(&mut x, &l);
+    drawn_into(&mut x, true, |d| {
+        draw_selection_rings(d, &l);
+        0
+    });
     assert_eq!(x.calls.iter().filter(|c| c.starts_with("scale")).cloned().collect::<Vec<_>>(), ["scale 1"]);
     let mut x = LogRaster::default();
-    draw_selection(&mut x, &l, false);
+    drawn_into(&mut x, true, |d| {
+        draw_selection(d, &l, false);
+        0
+    });
     // size 2 picks the third ring, grown by 0.3
     let scales: Vec<_> = x.calls.iter().filter(|c| c.starts_with("scale")).cloned().collect();
     assert!(scales.len() == 1 && scales[0].starts_with("scale 2.6"), "{scales:?}");
@@ -160,7 +167,10 @@ fn the_area_effect_ring_colours_one_segment_per_strength_point() {
     let s = f.scene();
     let l = s.lists();
     x.calls.clear();
-    draw_rings(&mut x, &l, 0.0);
+    drawn_into(&mut x, true, |d| {
+        draw_rings(d, &l, 0.0);
+        0
+    });
     assert!(x.calls.contains(&format!("store {} 21 0", crate::gfx::raster::log_id(get(RING_MODEL)))));
     assert_eq!(x.calls.iter().filter(|c| c.starts_with("draw")).count(), 1);
     release_media(&mut x);
@@ -170,19 +180,22 @@ fn the_area_effect_ring_colours_one_segment_per_strength_point() {
 fn a_unit_model_takes_its_detail_opacity_and_second_model() {
     let mut u = unit();
     u.object2 = 0x40 as EeGfxObject;
-    u.model2 = EeGfxModel::Ge(0x50 as *mut std::ffi::c_void);
+    u.model2 = EeGfxModel::test_loaded(0x50);
     u.drawn2 = true;
     u.second_full_opacity = true;
     u.opacity = 0.5;
     let angles = [0.25_f32];
-    let models = [0x60usize];
+    let models = [Some(ee_sim::geom::model_handle::ModelHandle::new(0x60, std::num::NonZeroU32::MIN))];
     u.wheel_angles = &angles;
     u.wheel_models = &models;
     let mut f = Frame::new(vec![u]);
     let mut s = f.scene();
     s.model_detail = 1;
     let mut x = LogRaster::default();
-    draw_unit_model(&mut x, &s, &u);
+    drawn_into(&mut x, true, |d| {
+        draw_unit_model(d, &s, &u);
+        0
+    });
     let want = [
         "alpharef 0.5",
         "zbuffer 2",
@@ -205,7 +218,10 @@ fn a_unit_model_takes_its_detail_opacity_and_second_model() {
     let mut hidden = unit();
     hidden.drawn = false;
     let mut x = LogRaster::default();
-    draw_unit_model(&mut x, &s, &hidden);
+    drawn_into(&mut x, true, |d| {
+        draw_unit_model(d, &s, &hidden);
+        0
+    });
     assert!(x.calls.is_empty());
 }
 
@@ -218,7 +234,10 @@ fn a_tinted_unit_is_drawn_in_its_fog_band_and_the_fog_put_back() {
     let l = s.lists();
     let mut x = LogRaster { fog: 7, can_modulate: false, ..LogRaster::default() };
     x.fog_attributes.kind = 3;
-    draw_unit_models(&mut x, &s, &l, l.units0);
+    drawn_into(&mut x, true, |d| {
+        draw_unit_models(d, &s, &l, l.units0);
+        0
+    });
     let fog: Vec<_> = x.calls.iter().filter(|c| c.starts_with("fog")).cloned().collect();
     assert_eq!(fog[0], "fog 1");
     assert_eq!(fog[1], "fog color 0 0.5 1");
@@ -276,12 +295,18 @@ fn a_placement_outlines_land_buildings_in_batches() {
     let mut f = Frame::new(vec![]);
     let s = f.scene();
     let mut x = LogRaster::default();
-    draw_placement(&mut x, &s, &g);
+    drawn_into(&mut x, true, |d| {
+        draw_placement(d, &s, &g);
+        0
+    });
     assert!(x.calls.iter().any(|c| c.starts_with("lines ") && c.ends_with(" 0.5 3.5")));
     assert_eq!(x.calls.last().unwrap(), "zcompare 2");
     g.land_building = false;
     g.unit.scale = 0.0;
     let mut x = LogRaster::default();
-    draw_placement(&mut x, &s, &g);
+    drawn_into(&mut x, true, |d| {
+        draw_placement(d, &s, &g);
+        0
+    });
     assert!(x.calls.is_empty());
 }

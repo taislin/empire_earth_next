@@ -260,6 +260,8 @@ pub enum Message {
     MoveScenarioDown,
     OpenScenarioEditor,
     CloseToMainMenu,
+    /// A line of the assets list clicked: the list's selection (the toolkit's list highlights it; nothing reads it).
+    SelectAsset(usize),
 }
 
 /// The iced Campaign Editor screen (form 24).
@@ -267,6 +269,8 @@ pub struct CampaignEditorScreen {
     assets: Assets,
     snapshot: Snapshot,
     fonts: FontCache,
+    /// The assets list's selected line (the list's own: kept until the list's lines change).
+    selected_asset: Option<usize>,
 }
 
 /// The static labels in the order of `LABEL_IDS` (`dbuicontrols` form 24: `tahoma_16_bold`, scaled to the control).
@@ -298,7 +302,7 @@ impl CampaignEditorScreen {
     }
 
     pub fn new(assets: Assets, snapshot: Snapshot) -> Self {
-        Self { assets, snapshot, fonts: FontCache::default() }
+        Self { assets, snapshot, fonts: FontCache::default(), selected_asset: None }
     }
 
     pub fn snapshot(&self) -> &Snapshot {
@@ -306,6 +310,9 @@ impl CampaignEditorScreen {
     }
 
     pub fn set_snapshot(&mut self, snapshot: Snapshot) {
+        if snapshot.assets != self.snapshot.assets {
+            self.selected_asset = None;
+        }
         self.snapshot = snapshot;
     }
 
@@ -422,6 +429,10 @@ impl CampaignEditorScreen {
             }
             Message::OpenScenarioEditor => vec![Action::Event(EE_SCREENS_CE_EDITOR)],
             Message::CloseToMainMenu => vec![Action::Event(EE_SCREENS_CE_MAIN_SCREEN)],
+            Message::SelectAsset(line) => {
+                self.selected_asset = (line < self.snapshot.assets.len()).then_some(line);
+                Vec::new()
+            }
         }
     }
 
@@ -652,7 +663,13 @@ impl CampaignEditorScreen {
         ));
         layers.push(place(
             [0.7790811, 0.547588, 0.9892473, 0.87222946],
-            readonly_list_box("ce_list_assets", &self.snapshot.assets, list_font(CTL_ASSETS_LIST).as_deref()),
+            list_box(
+                "ce_list_assets",
+                &self.snapshot.assets,
+                self.selected_asset,
+                list_font(CTL_ASSETS_LIST).as_deref(),
+                Message::SelectAsset,
+            ),
         ));
 
         // Bottom two laurel buttons (`eegenericbutton.png`, `tahoma_22_bold`)
@@ -779,41 +796,6 @@ fn list_box<'a, R: UiRenderer + 'static>(
         ..container::Style::default()
     });
     ProbeWrap::new(probe_key, probe_label, theme::bevel_frame(box_el.into(), 2.0, true)).into()
-}
-
-fn readonly_list_box<'a, R: UiRenderer + 'static>(
-    probe_key: &'static str,
-    items: &'a [String],
-    font: Option<&super::toolkit_text::ToolkitFont>,
-) -> Element<'a, Message, R> {
-    let mut rows: Vec<Element<'a, Message, R>> = Vec::with_capacity(items.len());
-    for item in items {
-        let (row_text, row_h): (Element<'a, Message, R>, f32) = match font {
-            Some(f) => {
-                let mut glyphs = Vec::new();
-                f.place(item, 1.0, f.ascent() as f32, &mut glyphs);
-                (f.text(glyphs, Color::WHITE).into(), f.line_height() as f32)
-            }
-            None => (Space::new().into(), 0.0),
-        };
-        rows.push(container(row_text).width(Length::Fill).height(Length::Fixed(row_h)).into());
-    }
-    let box_el = container(scrollable(column(rows).spacing(0.0).width(Length::Fill)).height(Length::Fill).style(
-        |theme, status| {
-            let mut st = scrollable::default(theme, status);
-            st.vertical_rail.background = None;
-            st.vertical_rail.border = Border::default();
-            st
-        },
-    ))
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .padding(0)
-    .style(|_| container::Style {
-        background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.5))),
-        ..container::Style::default()
-    });
-    ProbeWrap::new(probe_key, format!("{} assets", items.len()), theme::bevel_frame(box_el.into(), 2.0, true)).into()
 }
 
 #[cfg(test)]

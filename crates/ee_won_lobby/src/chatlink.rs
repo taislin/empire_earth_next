@@ -104,7 +104,10 @@ fn new_link(l: &EeWonLobbyCtlLink) -> isize {
         let k = unsafe { &mut *p };
         match o {
             Op::SetClient => assign(&mut k.client, a),
-            Op::TextClientName => assign(&mut k.text, text_or_empty(crate::modelobj::name_of(k.client, true, false))),
+            Op::TextClientName => {
+                let name = crate::lobbytext::GuiText::new(&crate::modelobj::name_of(k.client, true, false));
+                assign(&mut k.text, name.data());
+            }
             Op::SetText => assign(&mut k.text, text_or_empty(a)),
             Op::SetGroupId => k.group_id = a as u16,
             Op::AddressOfServer | Op::AddressClone => {
@@ -118,7 +121,10 @@ fn new_link(l: &EeWonLobbyCtlLink) -> isize {
                 unsafe { ee_won_net::ipobj::ee_won_ipaddr_free(std::mem::replace(&mut k.address, v)) };
             }
             Op::SetFriend => assign(&mut k.friend, a),
-            Op::TextFriendName => assign(&mut k.text, text_or_empty(crate::modelobj::name_of(k.friend, false, false))),
+            Op::TextFriendName => {
+                let name = crate::lobbytext::GuiText::new(&crate::modelobj::name_of(k.friend, false, false));
+                assign(&mut k.text, name.data());
+            }
             Op::SetColor => k.color = a as i32,
             Op::SetFont => assign(&mut k.font, a),
             Op::SetEnabled => k.enabled = true,
@@ -134,7 +140,7 @@ fn new_link(l: &EeWonLobbyCtlLink) -> isize {
 /// event's link, a link's members and its jump event delivered by the control `ctl`.
 pub(crate) fn ctl_op(ctl: isize, op: crate::lobbyctl::EeWonLobbyCtlOp, a: isize, b: isize) -> Option<isize> {
     use crate::lobbyctl::EeWonLobbyCtlOp as O;
-    if !ee_won_gui::compobj::is_real_game() {
+    if !ee_won_core::game::is_game() {
         return None;
     }
     if op == O::ChatLinkNew {
@@ -192,7 +198,7 @@ pub(crate) fn ctl_op(ctl: isize, op: crate::lobbyctl::EeWonLobbyCtlOp, a: isize,
         }
         // `inCtl->DeliverEvent(JumpToRoomEvent(aLink->mText, aLink->mGroupId, aLink->mAddress), false)`
         _ => {
-            let e = crate::lobbyevt::new_event(
+            let e = crate::ctlgame::new_event(
                 crate::lobbyids::LobbyEvent_JumpToRoom,
                 crate::lobbyevt::EeWonLobbyEvtKind::JumpToRoom,
                 &[k.text, k.group_id as isize, k.address as isize],

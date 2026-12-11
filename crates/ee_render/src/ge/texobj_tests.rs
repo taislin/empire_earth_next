@@ -1,13 +1,71 @@
 //! The texture manager's golden replay (`golden_texman.txt`): sequences of calls recorded by a C++ driver over the
 //! original GETextureManager.cpp with traced fakes of the objects it calls (the lock, the paths, the textures and
 //! their surfaces and frames, the file lookup), replayed here on the Rust object through a mock host that must make
-//! the trace's calls in its order. The line kinds are `manobj_tests.rs`'s; a texture's fields the original read or
+//! the trace's calls in its order. The line kinds are those of the model manager's replay (retired with the model
+//! manager, R4.5b step 6); a texture's fields the original read or
 //! wrote directly are a world the lines keep (`~tex` after a load, `~surf` for a surface), checked against the
 //! driver's `state` lines after every call.
 
 use super::*;
-use crate::ge::manobj::tests::{cat, cstr, id, num, sequences, split_named, tok};
+use crate::ge::managers::c_bytes;
 use std::collections::BTreeMap as Map;
+use std::ffi::c_char;
+
+// ---- the trace's tokens (were the model manager's replay's, shared)
+
+/// A trace token's object (`M5`: the letter in the high bits, the number in the low ones; `0`: none).
+fn id(tok: &[u8]) -> usize {
+    if tok == b"0" {
+        return 0;
+    }
+    let n: usize = std::str::from_utf8(&tok[1..]).unwrap().parse().unwrap();
+    ((tok[0] as usize) << 32) | n
+}
+
+/// The trace token of an object.
+fn tok(v: usize) -> Vec<u8> {
+    if v == 0 {
+        return b"0".to_vec();
+    }
+    let mut s = vec![(v >> 32) as u8];
+    s.extend_from_slice((v & 0xffff_ffff).to_string().as_bytes());
+    s
+}
+
+fn cat(parts: &[&[u8]]) -> Vec<u8> {
+    parts.concat()
+}
+
+fn cstr(p: isize) -> Vec<u8> {
+    // SAFETY: the Rust object passes NUL-terminated names
+    unsafe { c_bytes(p as *const c_char) }.to_vec()
+}
+
+/// The bracketed name of a line and the tokens around it.
+fn split_named(line: &[u8]) -> (Vec<&[u8]>, Vec<u8>, Vec<&[u8]>) {
+    let open = line.iter().position(|&c| c == b'[').unwrap();
+    let close = line.iter().rposition(|&c| c == b']').unwrap();
+    let before = line[..open].split(|&c| c == b' ').filter(|t| !t.is_empty()).collect();
+    let after = line[close + 1..].split(|&c| c == b' ').filter(|t| !t.is_empty()).collect();
+    (before, line[open + 1..close].to_vec(), after)
+}
+
+fn num(t: &[u8]) -> i64 {
+    std::str::from_utf8(t).unwrap().parse().unwrap()
+}
+
+fn sequences(golden: &[u8]) -> Vec<(usize, Vec<Vec<u8>>)> {
+    let mut out: Vec<(usize, Vec<Vec<u8>>)> = Vec::new();
+    for line in golden.split(|&c| c == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if let Some(n) = line.strip_prefix(b"seq ") {
+            out.push((num(n) as usize, Vec::new()));
+        } else if !line.is_empty() {
+            out.last_mut().unwrap().1.push(line.to_vec());
+        }
+    }
+    out
+}
 
 #[derive(Clone, Default)]
 struct Tex {
@@ -375,7 +433,6 @@ impl Replay {
             }
             O::TexAllocatedSize => self.t(obj).alloc as isize,
             O::TexPackLog => 0,
-            _ => self.fail(&format!("a model operation {op:?}")),
         }
     }
 
@@ -414,7 +471,7 @@ impl Replay {
                 b"load" | b"reload" => {
                     let (_, name, after) = split_named(&line);
                     let d = Self::description(&after);
-                    let cname = crate::ge::manobj::c_string(&name);
+                    let cname = crate::ge::managers::c_string(&name);
                     if t[1] == b"load" {
                         tok(ee_ge_texman_load(p, cname.as_ptr().cast(), &d) as usize)
                     } else {

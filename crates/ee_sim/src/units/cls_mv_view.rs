@@ -26,24 +26,45 @@ pub(crate) fn cls_mv_view(op: i32, a: u64, b: u64, c: i64, d: i64, io: &mut EeUn
     if matches!(
         op,
         EE_UNITS_CLS_MV_CONTACT_DIFFERS
-            | EE_UNITS_CLS_MV_INITIAL_CONTACT
-            | EE_UNITS_CLS_CR_SET_ORIENTATION
             | EE_UNITS_CLS_MV_BLOCKING_UNIT
-            | EE_UNITS_CLS_MV_CLEAR_LAST_ATTACKER
-            | EE_UNITS_CLS_MV_BOUNDED
-            | EE_UNITS_CLS_MV_PUSH_BOUNDED
             | EE_UNITS_CLS_MV_GOAL_FLAG
             | EE_UNITS_CLS_MV_GOAL_B1D
-            | EE_UNITS_CLS_MV_PATH_ATTEMPTS
             | EE_UNITS_CLS_MV_GOAL_KIND
     ) {
-        return crate::world::game_hooks::with_world_mut(|w| {
+        return crate::world::game_hooks::with_world(|w| {
             let id = w.units().id_of_handle(a);
             Some(match op {
                 EE_UNITS_CLS_MV_CONTACT_DIFFERS => {
                     let loc = w.units().get(id?)?.complex.mInitialContactLocation;
                     i64::from(loc != point(io.p))
                 }
+                EE_UNITS_CLS_MV_BLOCKING_UNIT => {
+                    w.units().handle_of_opt(w.units().get(id?)?.complex.mBlockingUnit) as i64
+                }
+                EE_UNITS_CLS_MV_GOAL_FLAG => i64::from(goal_b1c_in(w, b)),
+                EE_UNITS_CLS_MV_GOAL_B1D => i64::from(goal_b1d_in(w, b)),
+                EE_UNITS_CLS_MV_GOAL_KIND => {
+                    if b == 0 {
+                        return None;
+                    }
+                    i64::from(goal_kind_at_in(w, b as usize))
+                }
+                _ => return None,
+            })
+        });
+    }
+    if matches!(
+        op,
+        EE_UNITS_CLS_MV_INITIAL_CONTACT
+            | EE_UNITS_CLS_CR_SET_ORIENTATION
+            | EE_UNITS_CLS_MV_CLEAR_LAST_ATTACKER
+            | EE_UNITS_CLS_MV_BOUNDED
+            | EE_UNITS_CLS_MV_PUSH_BOUNDED
+            | EE_UNITS_CLS_MV_PATH_ATTEMPTS
+    ) {
+        return crate::world::game_hooks::with_world_mut(|w| {
+            let id = w.units().id_of_handle(a);
+            Some(match op {
                 EE_UNITS_CLS_MV_INITIAL_CONTACT => {
                     w.units_mut().get_mut(id?)?.complex.mInitialContactLocation = point(io.p);
                     0
@@ -52,9 +73,6 @@ pub(crate) fn cls_mv_view(op: i32, a: u64, b: u64, c: i64, d: i64, io: &mut EeUn
                     let o = ee_base::math::types::GeOrientation { yaw: io.p[0], pitch: io.p[1], roll: io.p[2] };
                     w.units_mut().get_mut(id?)?.complex.mOrientation = o;
                     0
-                }
-                EE_UNITS_CLS_MV_BLOCKING_UNIT => {
-                    w.units().handle_of_opt(w.units().get(id?)?.complex.mBlockingUnit) as i64
                 }
                 EE_UNITS_CLS_MV_CLEAR_LAST_ATTACKER => {
                     w.units_mut().get_mut(id?)?.complex.mLastAttacker = None;
@@ -72,17 +90,9 @@ pub(crate) fn cls_mv_view(op: i32, a: u64, b: u64, c: i64, d: i64, io: &mut EeUn
                     }
                     0
                 }
-                EE_UNITS_CLS_MV_GOAL_FLAG => i64::from(goal_b1c_in(w, b)),
-                EE_UNITS_CLS_MV_GOAL_B1D => i64::from(goal_b1d_in(w, b)),
                 EE_UNITS_CLS_MV_PATH_ATTEMPTS => {
                     goal_add_path_attempts_in(w, b, c as i32);
                     0
-                }
-                EE_UNITS_CLS_MV_GOAL_KIND => {
-                    if b == 0 {
-                        return None;
-                    }
-                    i64::from(goal_kind_at_in(w, b as usize))
                 }
                 _ => return None,
             })

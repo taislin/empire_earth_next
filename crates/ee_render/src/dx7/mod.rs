@@ -5,7 +5,6 @@
 //! (each module's tests say how).
 
 pub mod api;
-pub mod digest2d;
 pub mod draw;
 pub mod draw2d;
 pub mod filter;
@@ -26,4 +25,4 @@ pub mod gx;
 #[cfg(not(test))]
 pub mod rastobj;
 
-pub use vertex::{float_to_long, rgb_make, rgba, PolygonArray, StandardVertexArray, StdColorVertexArray};
+pub use vertex::{float_to_long, rgb_make, rgba, StandardVertexArray, StdColorVertexArray};

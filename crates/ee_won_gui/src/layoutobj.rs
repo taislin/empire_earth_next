@@ -11,7 +11,7 @@
 //! component is never read), so a layout object needs no live C++ object of its own except for its references.
 
 use crate::compmem as mem;
-use crate::handles::StateCell;
+use ee_won_core::handles::StateCell;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};

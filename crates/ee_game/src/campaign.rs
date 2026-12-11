@@ -125,16 +125,12 @@ pub enum EeCampaignCpp {
     /// `LoadFromFile(*(FSFileSpec*)a0)`
     /// a copy of the header's media strings' `ListMediaFiles(a0, list a1, error a2, prefixed a3)`
     HeaderListMedia,
-    /// `EELoadPersistent(a0, 6, *(FSPersistent**)a1)`
-    PersistentLoad,
     /// `EEGetFileChecksum(*(FSFileSpec*)p, UString(a0), 0)`
     FileChecksum,
     /// built-in campaign a1's name (gCampaignAOCRoman .. gCampaignEELearning) into the sink a0
     BuiltInName,
     /// built-in campaign a0's checksum (gAOCRomanChecksum ..)
     BuiltInChecksum,
-    /// `gUIManager->GetFormByID(kFormCampaignScenarioSelect)`
-    SelectForm,
 }
 
 use EeCampaignCpp as O;
@@ -785,14 +781,9 @@ pub fn prefixed_at(file: &[u8], name: &[u8], prefix: &[u8]) -> Vec<u8> {
 
 /// `ListEffectSound`: a play-sound or dialogue effect's sound (.wav or .mp3, optionally prefixed) into the list
 /// unless archived or listed; false with its name as the error when the sound is missing.
-fn list_effect_sound(effect: ee_sim::ids::ScenarioElementId, files: P, error: &mut Vec<u8>, prefixed: bool) -> bool {
+fn list_effect_sound((ty, action, sound): (i32, i32, &[u8]), files: P, error: &mut Vec<u8>, prefixed: bool) -> bool {
     use ee_sim::scenario::ids::{
         EE_SCENARIO_SM_EFFECT_MEDIA, EE_SCENARIO_SM_MEDIA_ACTION_PLAY_SOUND, EE_SCENARIO_SM_MEDIA_ACTION_SEND_DIALOGUE,
-    };
-    let Some((ty, action, sound)) = ee_sim::scenario::store::with_effect(effect, |e| {
-        (e.mFields.mType as i32, e.mFields.mMediaAction as i32, e.mFileName.bytes_vec())
-    }) else {
-        return true;
     };
     if ty != EE_SCENARIO_SM_EFFECT_MEDIA
         || (action != EE_SCENARIO_SM_MEDIA_ACTION_PLAY_SOUND && action != EE_SCENARIO_SM_MEDIA_ACTION_SEND_DIALOGUE)
@@ -802,7 +793,7 @@ fn list_effect_sound(effect: ee_sim::ids::ScenarioElementId, files: P, error: &m
     if sound.is_empty() {
         return true;
     }
-    let name = cat(&[b"Sounds\\", &sound]);
+    let name = cat(&[b"Sounds\\", sound]);
     let mut file = sound_file(&name, &mut |file| data_exists(file));
     if file.is_empty() {
         *error = cat(&[&name, b"\n"]);
@@ -810,7 +801,7 @@ fn list_effect_sound(effect: ee_sim::ids::ScenarioElementId, files: P, error: &m
     }
     if not_archived(&file) {
         if prefixed {
-            file = prefixed_at(&file, &sound, &text(O::ScenarioPrefix, 0, &[]));
+            file = prefixed_at(&file, sound, &text(O::ScenarioPrefix, 0, &[]));
         }
         if !list_contains(files, &file) {
             list_push(files, &file);
@@ -822,28 +813,16 @@ fn list_effect_sound(effect: ee_sim::ids::ScenarioElementId, files: P, error: &m
 /// `ListEffectSounds`: the sounds of every effect of the scenario's saved scenario manager; the missing ones'
 /// names appended to `error` (a `UWideString`).
 fn list_effect_sounds(file: &[u8], files: P, error: P, prefixed: bool) -> bool {
-    let mut result = false;
-    let file = C::new(file);
-    let mut persistent: usize = 0;
-    if h(O::PersistentLoad, 0, &[file.a(), &mut persistent as *mut usize as usize as i64]) as i32 == ERROR_OK {
-        let manager = crate::gamecpp::persistent::scenario_object(persistent);
-        if manager != 0 {
-            result = true;
-            let mut missing = Vec::new();
-            let effects = ee_sim::scenario::entry::manager_list(
-                core::ptr::with_exposed_provenance_mut::<std::ffi::c_void>(manager as usize),
-                ee_sim::scenario::lists::EE_SCENARIO_LIST_EFFECTS,
-            );
-            for effect in effects {
-                if !list_effect_sound(effect, files, &mut missing, prefixed) {
-                    result = false;
-                    wide_append(error, &missing);
-                }
-            }
+    let Ok(effects) = crate::gamecpp::persist_save::load_scenario_effects(file) else {
+        return false;
+    };
+    let mut result = true;
+    let mut missing = Vec::new();
+    for (ty, action, sound) in &effects {
+        if !list_effect_sound((*ty, *action, sound.as_slice()), files, &mut missing, prefixed) {
+            result = false;
+            wide_append(error, &missing);
         }
-        // (the chunk owns the manager: its delete deletes it)
-        // SAFETY: the loaded persistent, deleted once
-        unsafe { crate::gamecpp::persistent::ee_gamecpp_persistent_delete(persistent as *mut std::ffi::c_void) };
     }
     result
 }
@@ -1102,18 +1081,11 @@ pub fn built_in_campaign(name: &[u8]) -> u32 {
     result
 }
 
-/// `EECampaignFormManager::Get`: the campaign scenario selection form's manager (a `UIFormManager*`), made and
-/// attached on first use.
+/// `EECampaignFormManager::Get`: the campaign scenario selection screen's manager (a `UIFormManager*`), made on
+/// first use; the screens' runtime owns it (the screen is model-backed: no form holds it).
 #[cfg(not(test))]
 pub fn ee_campaign_form_manager() -> *mut c_void {
-    use crate::screens::scr_direct::{sci_form_manager as form_manager, sci_form_set_manager as set_form_manager};
-    let form = h(O::SelectForm, 0, &[]) as P;
-    let mut manager = form_manager(form);
-    if manager == 0 {
-        manager = crate::screens::form_managers::campaign_new();
-        set_form_manager(form, manager);
-    }
-    manager as *mut c_void
+    crate::iced_ui::campaign_form_manager().cast()
 }
 
 /// # Safety

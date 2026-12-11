@@ -713,8 +713,13 @@ fn create_new(st: P, opt: P, l: &Locals) {
     if opts(opt).mRevealMap {
         tail(st).mRevealMap = true;
     }
-    super::entry_options_write_lock(true);
     if opts(opt).mLoadType == 3 {
+        let (reads, writes) = crate::sim_world::held_depths();
+        let suspend_write = writes > 0 && reads == 0;
+        if suspend_write {
+            crate::sim_world::write_unlock();
+        }
+        super::entry_options_write_lock(true);
         // SAFETY: the lobby's options
         let lobby = super::records::lobby_options();
         lobby.mLoadType = 1;
@@ -723,8 +728,11 @@ fn create_new(st: P, opt: P, l: &Locals) {
         let map_type =
             super::records::g_world() + core::mem::offset_of!(gobj::WorldM, mLobbyOptions) + gobj::OPT_MAP_TYPE;
         wstr::assign(map_type, &full);
+        super::entry_options_write_lock(false);
+        if suspend_write {
+            crate::sim_world::write_lock();
+        }
     }
-    super::entry_options_write_lock(false);
 }
 
 /// Create's C++ locals (made before the first call, as the C++'s were).

@@ -165,14 +165,6 @@ fn the_splash_and_civ_choice() {
          background_set_rect(6, 1.0, 2.0, 3.0, 9.0)\nbackground_set_visible(6, true)"
     );
     let mut f = Fake::default();
-    f.answer("form_control", &[4]);
-    run(&mut f, EE_SCREENS_OP_PDCS_STYLE, 3, 3, 0.5f32.to_bits(), 1.0f32.to_bits());
-    assert_eq!(
-        f.calls(),
-        "form_control(256, 3)\ncb_list_set_auto_select(4, false)\ncb_list_set_show_points(4, false)\n\
-         cb_list_set_select_upgrades_only(4, false)\ncb_list_set_sort(4, true)\ncb_list_set_colour(4, 0.5, 0.5, 1.0)"
-    );
-    let mut f = Fake::default();
     f.answer("civ_request_new", &[5]);
     run(&mut f, EE_SCREENS_GAME_PDCS_REQUEST, 0, 0, 0, 0);
     assert_eq!(f.calls(), "civ_request_new()\ncomms_multiplayer()\nmessage_execute(5)\nmessage_dereference(5)");

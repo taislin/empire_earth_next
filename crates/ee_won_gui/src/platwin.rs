@@ -19,9 +19,9 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use crate::handles::StateCell;
 use crate::platwm::{EeWonPlatWinInfo, EeWonPlatWmCall};
 use ee_base::plat_core::string::WChar;
+use ee_won_core::handles::StateCell;
 
 /// What the window asks of its C++ shell (`me`).
 #[repr(i32)]

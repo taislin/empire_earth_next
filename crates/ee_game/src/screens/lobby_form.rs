@@ -251,7 +251,9 @@ pub(crate) fn le_rule(which: u32, arg: u32) -> u32 {
                 0
             }
         }
-        EE_SCREENS_LE_RULE_GENERATORS => ee_sim::rmap::object::ee_rmap_generator_count() as u32,
+        EE_SCREENS_LE_RULE_GENERATORS => {
+            crate::gamecpp::with_world_read_lock(ee_sim::rmap::object::ee_rmap_generator_count)
+        }
         EE_SCREENS_LE_RULE_DEFAULT_COLOUR => {
             if arg < 16 {
                 crate::gamecpp::globals::get!(gDefaultPlayerColors)[arg as usize] as u32

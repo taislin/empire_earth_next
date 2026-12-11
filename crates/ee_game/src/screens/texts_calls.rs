@@ -12,9 +12,7 @@ use crate::screens::campaign_editor::{
     EE_SCREENS_TEXT_CE_QUESTION, EE_SCREENS_TEXT_CE_TRANSLATE,
 };
 use crate::screens::chat::{EE_SCREENS_TEXT_CH_CHAT, EE_SCREENS_TEXT_CL_APPEND};
-use crate::screens::civ_choice::{
-    EE_SCREENS_TEXT_PDCS_CIV_FILE, EE_SCREENS_TEXT_PDCS_CIV_NAME, EE_SCREENS_TEXT_PDCS_LABEL,
-};
+use crate::screens::civ_choice::{EE_SCREENS_TEXT_PDCS_CIV_FILE, EE_SCREENS_TEXT_PDCS_CIV_NAME};
 use crate::screens::custom_campaign::{
     EE_SCREENS_TEXT_CAMPAIGN_BUILT_IN, EE_SCREENS_TEXT_CAMPAIGN_FILES, EE_SCREENS_TEXT_MESSAGE_NONE_FOUND,
 };
@@ -326,11 +324,6 @@ pub(crate) fn put<C: Cpp + ?Sized>(c: &mut C, form: usize, which: u32, arg: u32,
             c.tp_pgs_campaign_name(t);
             0
         }
-        // the civilization choice form's (civ_choice.rs)
-        EE_SCREENS_TEXT_PDCS_LABEL => {
-            c.tp_pdcs_label(t);
-            0
-        }
         // the campaign editor's (campaign_editor.rs): the main screen's and the editor's questions on the form's
         // manager, the others on the game's
         EE_SCREENS_TEXT_CE_QUESTION => {
@@ -487,7 +480,6 @@ mod tests {
             EE_SCREENS_TEXT_LE_BOOT_QUESTION,
             EE_SCREENS_TEXT_PGS_BAR,
             EE_SCREENS_TEXT_PGS_CAMPAIGN_NAME,
-            EE_SCREENS_TEXT_PDCS_LABEL,
             EE_SCREENS_TEXT_CE_BG_EQUALS,
             EE_SCREENS_TEXT_CE_TRANSLATE,
         ] {

@@ -20,6 +20,8 @@ use ee_iced::{
 use iced_core::{alignment, Background, Border, Color, ContentFit, Length, Point, Rectangle, Size};
 use iced_widget::{button, column, container, image, row, scrollable, text, Space, Stack};
 
+use super::editor_subscreens::{self, slider::EditorSliderInput, ComboSnapshot};
+use super::editor_triggers::{DetailControl, DetailControlKind};
 use super::hud::{is_point_in_rects, MinimapSnapshot};
 use super::theme::{self, DESIGN};
 use super::toolkit_text::{Align, ControlFont, FontCache, TextLayout};
@@ -80,6 +82,8 @@ pub const CTL_UNIT_ALPHA_RADIO: u32 = 0x3ee;
 pub const CTL_UNIT_EPOCH_RADIO: u32 = 0x3ef;
 pub const CTL_UNIT_FAMILY_RADIO: u32 = 0x3f0;
 pub const CTL_UNIT_ROTATION: u32 = 0x3f5;
+/// The units tab's six palette radios (`editor_seunx::type_button`: 0x406 + the palette).
+pub const CTL_UNIT_TYPE_FIRST: u32 = 0x406;
 
 // String table IDs (`editor_map.rs`, `editor_brush.rs`, `editor_terrain.rs`, `editor_elevation.rs`, `editor_unit.rs`).
 const IDS_MAP_HEIGHT: u32 = 20001;
@@ -120,6 +124,42 @@ pub const CTL_CIV_BUILDER: u32 = 17;
 pub const CTL_LOAD_TEXT: u32 = 9;
 pub const CTL_HELP_LABEL: u32 = 0x10;
 pub const CTL_PLAYER_COMBO: u32 = 0x149;
+
+/// The map tab's controls (`editor_map.rs` `kSEMap*`), each drawn where and while the toolkit shows it: the radios
+/// choose which (a blank map: size and default terrain; a random one: its size and style; an elevation file: the
+/// file, the seed and the four depth boxes).
+pub const MAP_TAB_CONTROLS: [(u32, DetailControlKind); 25] = [
+    (0x66, DetailControlKind::Label),
+    (0x67, DetailControlKind::Label),
+    (0x64, DetailControlKind::Label),
+    (0x68, DetailControlKind::Label),
+    (0x73, DetailControlKind::Label),
+    (0x74, DetailControlKind::Label),
+    (0x7b, DetailControlKind::Label),
+    (0x7a, DetailControlKind::Label),
+    (0x77, DetailControlKind::Label),
+    (0x76, DetailControlKind::Label),
+    (0x71, DetailControlKind::Label),
+    (CTL_MAP_WIDTH, DetailControlKind::Combo),
+    (CTL_MAP_HEIGHT, DetailControlKind::Combo),
+    (CTL_MAP_DEFAULT_TERRAIN, DetailControlKind::Combo),
+    (CTL_MAP_STYLE, DetailControlKind::Combo),
+    (0x72, DetailControlKind::Combo),
+    (CTL_MAP_ELEVATION_FILE, DetailControlKind::Combo),
+    (CTL_MAP_BLANK_RADIO, DetailControlKind::Radio),
+    (CTL_MAP_RANDOM_RADIO, DetailControlKind::Radio),
+    (CTL_MAP_SEED_RADIO, DetailControlKind::Radio),
+    (0x70, DetailControlKind::Edit),
+    (0x7c, DetailControlKind::Edit),
+    (0x7d, DetailControlKind::Edit),
+    (0x79, DetailControlKind::Edit),
+    (0x78, DetailControlKind::Edit),
+];
+/// The map tab's combo boxes' list limit (`editor_map.rs` `combo`: 0x180 pixels).
+const MAP_LIST_MAX_HEIGHT: f32 = 384.0;
+/// The units tab's player combo box (x, y, width at 1024 x 768) and the unit tab's radios.
+const PLAYER_COMBO_AT: [f32; 3] = [0.0, 72.0, 140.0];
+const UNIT_SORT_RADIOS: [u32; 3] = [CTL_UNIT_ALPHA_RADIO, CTL_UNIT_EPOCH_RADIO, CTL_UNIT_FAMILY_RADIO];
 
 // Fractional layout rectangles (1024 x 768 design, matching `editor_form.rs`: PANEL = [0, 606, 1023, 767],
 // MINI_MAP_SIZE = 169.84 at bottom-right; Hide UI checkbox `editor_shells.rs:420` at (849, 718, 20x20);
@@ -312,6 +352,27 @@ impl ToolbarAction {
     }
 }
 
+/// What a toolbar button does on the toolkit: a screen event or a control's `ButtonUp`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolbarCall {
+    Event(u32),
+    Control(u32),
+}
+
+/// The toolbar button `act`'s call (`editor_form.rs` `TOOLBAR_BUTTONS`): the same on every tab, the full-view and
+/// trigger tabs' included (the buttons are the editor form's own).
+pub const fn toolbar_call(act: ToolbarAction) -> ToolbarCall {
+    match act {
+        ToolbarAction::HomeCamera => ToolbarCall::Event(EE_SCREENS_SE_HOME_ROTATION),
+        ToolbarAction::QuickLoad => ToolbarCall::Control(CTL_TOOLBAR_QUICK_LOAD),
+        ToolbarAction::QuickSave => ToolbarCall::Control(CTL_TOOLBAR_QUICK_SAVE),
+        ToolbarAction::Load => ToolbarCall::Event(EE_SCREENS_SE_LOAD_SCENARIO),
+        ToolbarAction::Save => ToolbarCall::Event(EE_SCREENS_SE_SAVE_SCENARIO),
+        ToolbarAction::Test => ToolbarCall::Event(EE_SCREENS_SE_TEST_SCENARIO),
+        ToolbarAction::MenuExit => ToolbarCall::Event(EE_SCREENS_SE_EXIT_SCENARIO),
+    }
+}
+
 /// Read-only host interface for populating a Scenario Editor [`Snapshot`] without touching `with_world_mut`.
 pub trait ScenarioEditorHost {
     fn string(&mut self, id: u32) -> String;
@@ -344,6 +405,14 @@ pub trait ScenarioEditorHost {
     fn minimap(&mut self, _rect_w: f32, _rect_h: f32) -> MinimapSnapshot {
         MinimapSnapshot::default()
     }
+    /// The shown controls of `wanted` (id and kind) with their rectangles, texts, lines and checks.
+    fn controls(&mut self, _wanted: &[(u32, DetailControlKind)]) -> Vec<DetailControl> {
+        Vec::new()
+    }
+    /// The slider's thumb (the toolkit's thumb rectangle: left, top, right, bottom), if it is a slider.
+    fn slider_thumb(&mut self, _control: u32) -> Option<[i32; 4]> {
+        None
+    }
 }
 
 /// Immutable snapshot of the Scenario Editor state sent from the UI thread to the graphics thread.
@@ -369,6 +438,8 @@ pub struct Snapshot {
     pub map_height_text: String,
     pub map_default_terrain_text: String,
     pub map_elevation_file_text: String,
+    /// The map tab's shown controls ([`MAP_TAB_CONTROLS`]), read while the tab shows.
+    pub map_controls: Vec<DetailControl>,
     pub terrain_mode: TerrainPaintMode,
     pub terrain_mode_labels: [String; 2],
     pub terrain_type_header: String,
@@ -383,6 +454,7 @@ pub struct Snapshot {
     pub strength_title: String,
     pub strength_value_text: String,
     pub elevation_slider_value: i32,
+    pub elevation_slider_thumb: Option<[i32; 4]>,
     pub elevation_props: Vec<PropertyRow>,
     pub unit_world_label: String,
     pub unit_players_label: String,
@@ -477,6 +549,8 @@ impl Snapshot {
         let map_height_text = selected_list_text(host, CTL_MAP_HEIGHT);
         let map_default_terrain_text = selected_list_text(host, CTL_MAP_DEFAULT_TERRAIN);
         let map_elevation_file_text = selected_list_text(host, CTL_MAP_ELEVATION_FILE);
+        let map_controls =
+            if matches!(active_tab, EditorTab::Map) { host.controls(&MAP_TAB_CONTROLS) } else { Vec::new() };
 
         let terrain_mode = if host.is_checked(CTL_TERRAIN_BULLDOZER) {
             TerrainPaintMode::Bulldozer
@@ -550,6 +624,7 @@ impl Snapshot {
             }
         };
         let elevation_slider_value = host.slider_value(CTL_ELEV_SLIDER).unwrap_or(40).clamp(0, 64);
+        let elevation_slider_thumb = host.slider_thumb(CTL_ELEV_SLIDER);
 
         let opt_ctl_or_str = |host: &mut dyn ScenarioEditorHost, ctl: u32, id: u32, fallback: &str| -> String {
             let live = host.label_text(ctl);
@@ -621,6 +696,7 @@ impl Snapshot {
             map_height_text,
             map_default_terrain_text,
             map_elevation_file_text,
+            map_controls,
             terrain_mode,
             terrain_mode_labels,
             terrain_type_header,
@@ -635,6 +711,7 @@ impl Snapshot {
             strength_title,
             strength_value_text,
             elevation_slider_value,
+            elevation_slider_thumb,
             elevation_props: Vec::new(),
             unit_world_label,
             unit_players_label,
@@ -678,6 +755,10 @@ pub struct EditorChromeAssets {
     pub scroll_down_normal: iced_core::image::Handle,
     pub scroll_thumb: iced_core::image::Handle,
     pub alpha_sort: iced_core::image::Handle,
+    /// The Players options page's diplomacy buttons' `(normal, pressed)` 23 x 23 sprites, allies then enemies
+    /// (`editor_seplx::diplomacy_load`: from (0, 230) and (46, 230) of `se buttons.png`, the pressed one right of
+    /// the normal).
+    pub diplomacy: [(iced_core::image::Handle, iced_core::image::Handle); 2],
     pub controls: theme::ControlSkins,
 }
 
@@ -731,6 +812,8 @@ impl EditorChromeAssets {
             (cut_wh(nx, ny, 37, 25), cut_wh(px, py, 37, 25))
         });
         let rotation_arrow = cut_wh(0, 0, 50, 50);
+        let diplomacy =
+            core::array::from_fn(|i| (cut_wh(46 * i as u32, 230, 23, 23), cut_wh(46 * i as u32 + 23, 230, 23, 23)));
 
         let panel_bg = if panel_rgba.width >= 256 && panel_rgba.height >= 162 {
             let tiled =
@@ -773,6 +856,7 @@ impl EditorChromeAssets {
             scroll_down_normal,
             scroll_thumb,
             alpha_sort,
+            diplomacy,
             controls: theme::control_skins(controls_sheet),
         }
     }
@@ -786,7 +870,10 @@ impl EditorChromeAssets {
     }
 }
 
-/// Renders the Scenario Editor bottom-left 7 tab icons + Civ Builder icon and bottom-right 6 toolbar icons.
+/// Renders the Scenario Editor bottom-left 7 tab icons + Civ Builder icon and bottom-right 6 toolbar icons. On a
+/// wide window the toolkit keeps the editor's controls at their 1024-pixel places (the menus run at 768 lines with
+/// the window's aspect; issue #8), so the strip's x scales as its y does, not with the window's width: the Players
+/// tab stays at x 220 on a 1226 x 768 window. A window narrower than 4:3 squeezes the form's x ([`editor_x_scale`]).
 pub fn view_editor_icon_strip<'a, M: Clone + 'a, R: UiRenderer + 'static>(
     chrome: &'a EditorChromeAssets,
     sx: f32,
@@ -815,6 +902,7 @@ pub fn view_editor_icon_strip<'a, M: Clone + 'a, R: UiRenderer + 'static>(
         ToolbarAction::MenuExit,
     ];
 
+    let sx = editor_x_scale(sx, sy);
     let mut out = Vec::with_capacity(14);
     for (i, t) in EDITOR_TABS.iter().enumerate() {
         let active = active_tab_idx == Some(i);
@@ -866,13 +954,19 @@ pub fn view_editor_icon_strip<'a, M: Clone + 'a, R: UiRenderer + 'static>(
     out
 }
 
+/// The x scale of the editor's toolkit-placed controls on a window `sx` x `sy` times 1024 x 768: the height's
+/// scale (they keep their 1024-pixel places on a wide window), or the width's on a window narrower than 4:3.
+pub fn editor_x_scale(sx: f32, sy: f32) -> f32 {
+    sx.min(sy)
+}
+
 /// Renders the bottom-right editor minimap (`854.16..1024, 598.16..768`) using the live [`HudMinimap`] widget
 /// (zero-readback GPU texture + camera viewport trapezoid under wgpu, or CPU pixel fallback).
 pub fn view_editor_minimap<'a, M: 'a, R: UiRenderer + 'static>(
     size: Size,
     minimap: &MinimapSnapshot,
 ) -> Element<'a, M, R> {
-    let rect = scale_rect(RECT_MINIMAP, size);
+    let rect = editor_rect(RECT_MINIMAP, size);
     let handle = minimap.source.to_handle();
     let mut mm = HudMinimap::new(handle, minimap.camera_lines, minimap.show_camera_lines);
     if let Some((view, revision)) = minimap.source.gpu_view() {
@@ -907,6 +1001,15 @@ pub enum Action {
     SelectListLine { control: u32, line: u32 },
     /// Select the active editing player (fires `EE_SCREENS_SE_NEW_PLAYER`).
     SelectPlayer(usize),
+    /// Commit line `line` of the toolkit combo box `control` as a click on it in its open list does
+    /// (`EeUiComboCall::CommitLine`: the selection, then the virtual `ChangeSelection` and its trigger).
+    CommitComboLine { control: u32, line: usize },
+    /// Set the text of the toolkit edit box `control`.
+    SetEditText { control: u32, text: String },
+    /// The toolkit slider `control`'s thumb dragged to the design point (`EeUiSliderCall::DragTo`).
+    SliderDragTo { control: u32, x: i32, y: i32 },
+    /// A click on the toolkit slider `control`'s track released at the design point (`EeUiSliderCall::ButtonUpAt`).
+    SliderReleaseAt { control: u32, x: i32, y: i32 },
 }
 
 /// Messages produced by the Scenario Editor widgets.
@@ -930,6 +1033,60 @@ pub enum Message {
     TriggerAction(u32),
     PropertyChanged(PropertyChange),
     HoverHelp(Option<String>),
+    /// A toolkit radio or button clicked (its `ButtonUp`: the map tab's radios and Create Map, the units tab's
+    /// owner and sort radios).
+    PressControl(u32),
+    // Combo boxes (the map tab's, the units tab's player box): open or close a drop-down, a click outside the open
+    // one (it only closes it), a line picked
+    ToggleCombo(u32),
+    CloseCombo,
+    SelectComboLine {
+        control: u32,
+        line: usize,
+    },
+    /// An edit box's new text (the map tab's seed and depth boxes).
+    EditText {
+        control: u32,
+        text: String,
+    },
+    SliderDrag {
+        control: u32,
+        x: i32,
+        y: i32,
+    },
+    SliderRelease {
+        control: u32,
+        x: i32,
+        y: i32,
+    },
+    /// A terrain colour line clicked.
+    SelectTerrainColor(usize),
+}
+
+/// `shown` made a click target sending `message`, probed as `key` with `label`.
+fn press_el<'a, R: UiRenderer + 'a>(
+    key: &'static str,
+    label: &str,
+    shown: Element<'a, Message, R>,
+    message: Message,
+) -> Element<'a, Message, R> {
+    let b = button(shown)
+        .padding(0)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_, _| button::Style { background: None, border: Border::default(), ..button::Style::default() })
+        .on_press(message);
+    ProbeWrap::new(key, label.to_string(), b).into()
+}
+
+/// A closed combo box `shown` made a button: a click opens its drop-down (`UIComboBox::MouseLButtonDown`).
+fn combo_button_el<'a, R: UiRenderer + 'a>(
+    key: &'static str,
+    control: u32,
+    value: &str,
+    shown: Element<'a, Message, R>,
+) -> Element<'a, Message, R> {
+    press_el(key, value, shown, Message::ToggleCombo(control))
 }
 
 /// Places `content` at `rect` using [`theme::place`].
@@ -950,6 +1107,48 @@ pub fn scale_rect(r: [f32; 4], size: Size) -> Rectangle {
     }
 }
 
+/// A fractional rectangle of the editor's 1024 x 768 form placed as the toolkit places the editor's controls: y by the
+/// window's height, x by [`editor_x_scale`] (the controls keep their 1024-pixel places on a wide window: the mini
+/// map, the hide-UI box and the units tab's left panel stay where they are at 1024 x 768).
+pub fn editor_rect(r: [f32; 4], size: Size) -> Rectangle {
+    let sy = size.height / DESIGN.height;
+    let sx = editor_x_scale(size.width / DESIGN.width, sy);
+    Rectangle {
+        x: r[0] * DESIGN.width * sx,
+        y: r[1] * size.height,
+        width: (r[2] - r[0]).max(0.0) * DESIGN.width * sx,
+        height: (r[3] - r[1]).max(0.0) * size.height,
+    }
+}
+
+/// The editor's panel art (`scenpart`) from design row `top`, `rows` rows high, across the window's width: the
+/// toolkit's `DrawBackground` tiles its 256-pixel texture from the panel's left edge to the window's right edge
+/// (`editor_form::panel`, `UIForm::DrawBackground`), so a wide window repeats the tiles rather than stretching them.
+/// [`EditorChromeAssets::panel_bg`] is four tiles (1024 pixels); x scales by [`editor_x_scale`], y by the height.
+pub fn view_panel_tiles<'a, M: 'a, R: UiRenderer + 'static>(
+    chrome: &'a EditorChromeAssets,
+    size: Size,
+    top: f32,
+    rows: f32,
+) -> Element<'a, M, R> {
+    let sy = size.height / DESIGN.height;
+    let sx = editor_x_scale(size.width / DESIGN.width, sy);
+    let strip = DESIGN.width * sx;
+    let count = (size.width / strip).ceil().max(1.0) as usize;
+    let tiles: Vec<Element<'a, M, R>> = (0..count)
+        .map(|_| {
+            image::Image::new(chrome.panel_bg.clone())
+                .width(Length::Fixed(strip))
+                .height(Length::Fixed(162.0 * sy))
+                .content_fit(ContentFit::Fill)
+                .into()
+        })
+        .collect();
+    let strip_row = iced_widget::Row::with_children(tiles).width(Length::Shrink).height(Length::Fixed(162.0 * sy));
+    let panel = container(strip_row).width(Length::Fixed(size.width)).height(Length::Fixed(rows * sy)).clip(true);
+    theme::place(panel, 0.0, top * sy, Length::Fixed(size.width), Length::Fixed(rows * sy))
+}
+
 /// Returns `true` if `point` lies inside any Scenario Editor UI chrome rectangle (and NOT in the transparent 3D
 /// center viewport).
 pub fn is_point_over_editor_ui(point: Point, rects: &[Rectangle]) -> bool {
@@ -967,6 +1166,17 @@ pub struct ScenarioEditorScreen {
     unit_category: Option<String>,
     unit_filter: String,
     hovered_help: Option<String>,
+    /// The combo box whose drop-down is open (its toolkit control id).
+    open_combo: Option<u32>,
+}
+
+/// The toolkit's single-line edit box's take of a typed text (`UIEditBox::AddChar`): the map tab's number boxes keep
+/// six digits.
+pub fn map_edit_filter(control: u32, text: &str) -> Option<String> {
+    MAP_TAB_CONTROLS
+        .iter()
+        .any(|&(id, kind)| id == control && kind == DetailControlKind::Edit)
+        .then(|| editor_subscreens::edit_filter(text, 6, true))
 }
 
 impl ScenarioEditorScreen {
@@ -987,6 +1197,7 @@ impl ScenarioEditorScreen {
             unit_category: None,
             unit_filter: String::new(),
             hovered_help: None,
+            open_combo: None,
         }
     }
 
@@ -1035,6 +1246,7 @@ impl ScenarioEditorScreen {
         self.snapshot.map_height_text = snapshot.map_height_text;
         self.snapshot.map_default_terrain_text = snapshot.map_default_terrain_text;
         self.snapshot.map_elevation_file_text = snapshot.map_elevation_file_text;
+        self.snapshot.map_controls = snapshot.map_controls;
         self.snapshot.terrain_mode = snapshot.terrain_mode;
         self.snapshot.terrain_mode_labels = snapshot.terrain_mode_labels;
         self.snapshot.terrain_type_header = snapshot.terrain_type_header;
@@ -1049,6 +1261,7 @@ impl ScenarioEditorScreen {
         self.snapshot.strength_title = snapshot.strength_title;
         self.snapshot.strength_value_text = snapshot.strength_value_text;
         self.snapshot.elevation_slider_value = snapshot.elevation_slider_value;
+        self.snapshot.elevation_slider_thumb = snapshot.elevation_slider_thumb;
         self.snapshot.unit_world_label = snapshot.unit_world_label;
         self.snapshot.unit_players_label = snapshot.unit_players_label;
         self.snapshot.unit_owner_is_players = snapshot.unit_owner_is_players;
@@ -1071,20 +1284,44 @@ impl ScenarioEditorScreen {
     /// terrain canvas (`y = 0..606`) passes mouse clicks, drags, and wheel scrolls straight through to the editor world.
     pub fn hit_rects(&self, size: Size) -> Vec<Rectangle> {
         if self.snapshot.ui_hidden {
-            vec![scale_rect(RECT_HIDE_UI_CHECKBOX, size)]
+            vec![editor_rect(RECT_HIDE_UI_CHECKBOX, size)]
         } else if matches!(self.snapshot.active_tab, EditorTab::Units | EditorTab::Groups) {
             vec![
-                scale_rect(RECT_UNIT_LEFT_PANEL, size),
+                editor_rect(RECT_UNIT_LEFT_PANEL, size),
                 scale_rect(RECT_BOTTOM_PANEL, size),
-                scale_rect(RECT_MINIMAP, size),
+                editor_rect(RECT_MINIMAP, size),
             ]
         } else {
-            vec![scale_rect(RECT_BOTTOM_PANEL, size), scale_rect(RECT_MINIMAP, size)]
+            vec![scale_rect(RECT_BOTTOM_PANEL, size), editor_rect(RECT_MINIMAP, size)]
         }
+    }
+
+    /// The combo box whose drop-down is open, if any.
+    pub fn open_combo(&self) -> Option<u32> {
+        self.open_combo
+    }
+
+    /// The lines and place (x, y, width at 1024 x 768) of combo box `control`'s drop-down on the shown tab.
+    fn combo_of(&self, control: u32) -> Option<(ComboSnapshot, [f32; 3], f32)> {
+        let s = &self.snapshot;
+        if control == CTL_PLAYER_COMBO {
+            if !matches!(s.active_tab, EditorTab::Units | EditorTab::Groups) {
+                return None;
+            }
+            let combo = ComboSnapshot { lines: s.players.clone(), selected: Some(s.active_player) };
+            return Some((combo, PLAYER_COMBO_AT, 400.0));
+        }
+        let c = s.map_controls.iter().find(|c| c.id == control && c.kind == DetailControlKind::Combo)?;
+        let combo = ComboSnapshot { lines: c.lines.clone(), selected: c.selected };
+        Some((combo, [c.rect[0], c.rect[1], c.rect[2] - c.rect[0]], MAP_LIST_MAX_HEIGHT))
     }
 
     /// Processes a [`Message`], updates local state, and returns any [`Action`]s for the UI thread.
     pub fn update(&mut self, message: Message) -> Vec<Action> {
+        // a drop-down closes on any other message (the toolkit's list closes when the click leaves it)
+        if !matches!(message, Message::ToggleCombo(_) | Message::EditText { .. } | Message::HoverHelp(_)) {
+            self.open_combo = None;
+        }
         match message {
             Message::SelectTab(tab) => {
                 if tab == EditorTab::Tech {
@@ -1100,14 +1337,9 @@ impl ScenarioEditorScreen {
                 }
                 actions
             }
-            Message::Toolbar(act) => match act {
-                ToolbarAction::HomeCamera => vec![Action::ScenarioEvent(EE_SCREENS_SE_HOME_ROTATION)],
-                ToolbarAction::QuickLoad => vec![Action::TriggerControl(CTL_TOOLBAR_QUICK_LOAD)],
-                ToolbarAction::QuickSave => vec![Action::TriggerControl(CTL_TOOLBAR_QUICK_SAVE)],
-                ToolbarAction::Load => vec![Action::ScenarioEvent(EE_SCREENS_SE_LOAD_SCENARIO)],
-                ToolbarAction::Save => vec![Action::ScenarioEvent(EE_SCREENS_SE_SAVE_SCENARIO)],
-                ToolbarAction::Test => vec![Action::ScenarioEvent(EE_SCREENS_SE_TEST_SCENARIO)],
-                ToolbarAction::MenuExit => vec![Action::ScenarioEvent(EE_SCREENS_SE_EXIT_SCENARIO)],
+            Message::Toolbar(act) => match toolbar_call(act) {
+                ToolbarCall::Event(ev) => vec![Action::ScenarioEvent(ev)],
+                ToolbarCall::Control(c) => vec![Action::TriggerControl(c)],
             },
             Message::ToggleHideUi => {
                 self.snapshot.ui_hidden = !self.snapshot.ui_hidden;
@@ -1150,7 +1382,7 @@ impl ScenarioEditorScreen {
             }
             Message::SelectUnit(id) => {
                 self.snapshot.selected_unit = Some(id);
-                Vec::new()
+                vec![Action::SelectListLine { control: CTL_UNIT_LIST, line: id }]
             }
             Message::UnitCategory(cat) => {
                 self.unit_category = cat;
@@ -1185,6 +1417,49 @@ impl ScenarioEditorScreen {
                 self.hovered_help = help;
                 Vec::new()
             }
+            Message::PressControl(control) => vec![Action::TriggerControl(control)],
+            Message::ToggleCombo(control) => {
+                self.open_combo = if self.open_combo == Some(control) || self.combo_of(control).is_none() {
+                    None
+                } else {
+                    Some(control)
+                };
+                Vec::new()
+            }
+            Message::CloseCombo => Vec::new(),
+            Message::SelectComboLine { control, line } => {
+                let Some((combo, _, _)) = self.combo_of(control) else {
+                    return Vec::new();
+                };
+                if line >= combo.lines.len() {
+                    return Vec::new();
+                }
+                if control == CTL_PLAYER_COMBO {
+                    self.snapshot.active_player = line;
+                } else if let Some(c) = self.snapshot.map_controls.iter_mut().find(|c| c.id == control) {
+                    c.selected = Some(line);
+                    c.text = combo.lines[line].clone();
+                }
+                vec![Action::CommitComboLine { control, line }]
+            }
+            Message::EditText { control, text } => {
+                let Some(text) = map_edit_filter(control, &text) else {
+                    return Vec::new();
+                };
+                if let Some(c) = self.snapshot.map_controls.iter_mut().find(|c| c.id == control) {
+                    c.text = text.clone();
+                }
+                vec![Action::SetEditText { control, text }]
+            }
+            Message::SliderDrag { control, x, y } => vec![Action::SliderDragTo { control, x, y }],
+            Message::SliderRelease { control, x, y } => vec![Action::SliderReleaseAt { control, x, y }],
+            Message::SelectTerrainColor(line) => {
+                if line >= self.snapshot.terrain_color_ramps.len() {
+                    return Vec::new();
+                }
+                self.snapshot.selected_terrain_color = Some(line);
+                vec![Action::SelectListLine { control: CTL_TERRAIN_COLOR_LIST, line: line as u32 }]
+            }
         }
     }
 
@@ -1201,10 +1476,11 @@ impl ScenarioEditorScreen {
     /// Builds the iced view at `size`, matching the original `EEUIFScenarioEditor` bottom parchment panel (`y = 606..768`)
     /// so the upper 3D viewport (`y = 0..606`) stays 100% transparent.
     pub fn view<R: UiRenderer + 'static>(&self, size: Size) -> Element<'_, Message, R> {
-        let sx = size.width / DESIGN.width;
         let sy = size.height / DESIGN.height;
+        // the toolkit keeps the editor's controls at their 1024-pixel places on a wide window
+        let sx = editor_x_scale(size.width / DESIGN.width, sy);
 
-        let hide_rect = scale_rect(RECT_HIDE_UI_CHECKBOX, size);
+        let hide_rect = editor_rect(RECT_HIDE_UI_CHECKBOX, size);
         let hide_ui_icon = if self.snapshot.ui_hidden {
             &self.assets.chrome.controls.checkbox.unchecked
         } else {
@@ -1230,15 +1506,8 @@ impl ScenarioEditorScreen {
 
         let mut layers: Vec<Element<'_, Message, R>> = Vec::with_capacity(32);
 
-        // 1. Bottom parchment panel (`scenpart.png` at y = 606..768)
-        let panel_rect = scale_rect(RECT_BOTTOM_PANEL, size);
-        layers.push(place_rect(
-            panel_rect,
-            image::Image::new(self.assets.chrome.panel_bg.clone())
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .content_fit(ContentFit::Fill),
-        ));
+        // 1. Bottom parchment panel (`scenpart.png` tiles at y = 606..768, to the window's right edge)
+        layers.push(view_panel_tiles::<Message, R>(&self.assets.chrome, size, 606.0, 162.0));
 
         // 2. Tab-specific controls inside the bottom panel (x = 0..850, y = 614..732)
         self.push_tab_controls::<R>(&mut layers, sx, sy);
@@ -1258,6 +1527,14 @@ impl ScenarioEditorScreen {
         layers.push(view_editor_minimap::<Message, R>(size, self.active_minimap()));
         if self.snapshot.hide_ui_visible {
             layers.push(hide_ui_layer);
+        }
+
+        // 5. An open combo box's drop-down over everything; a click anywhere else only closes it
+        if let Some((control, (combo, at, max))) = self.open_combo.and_then(|c| self.combo_of(c).map(|o| (c, o))) {
+            layers.push(editor_subscreens::dropdown_click_catcher(Message::CloseCombo));
+            layers.push(editor_subscreens::toolkit_dropdown(&self.fonts, &combo, at, max, (sx, sy), move |line| {
+                Message::SelectComboLine { control, line }
+            }));
         }
 
         Stack::with_children(layers).width(Length::Fill).height(Length::Fill).into()
@@ -1316,72 +1593,81 @@ impl ScenarioEditorScreen {
             .into()
         };
 
+        // a white-on-black box (`editor_map.rs` `number_box`: background 1.0, white text)
+        let make_white_box = |value: &'a str| -> Element<'a, Message, R> {
+            container(text(value).font(font).size(text_sz).color(Color::WHITE))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_y(alignment::Vertical::Center)
+                .padding([0.0, 3.0 * sx])
+                .style(|_| container::Style {
+                    background: Some(Background::Color(Color::BLACK)),
+                    border: Border::default(),
+                    ..container::Style::default()
+                })
+                .into()
+        };
+
         match self.snapshot.active_tab {
             EditorTab::Map | EditorTab::Tech => {
-                // Blank / Random / Seed radio buttons (`editor_map.rs`: x=25, y=616/636/656; radio icon 25..41,
-                // dark label box 45..125)
-                for i in 0..3 {
-                    let icon = if i == self.snapshot.map_mode_index { radio_on } else { radio_off };
-                    let y = 616.0 + i as f32 * 20.0;
-                    layers.push(place(
-                        25.0,
-                        y + 2.0,
-                        16.0,
-                        16.0,
-                        image::Image::new(icon.clone())
+                // the tab's controls where and while the toolkit shows them (`editor_map.rs`; the radios switch
+                // which): labels, combo boxes, the three radios, the number boxes and Create Map
+                for c in &self.snapshot.map_controls {
+                    let [l, t, r, b] = c.rect;
+                    let (w, h) = (r - l, b - t);
+                    let el: Element<'a, Message, R> = match c.kind {
+                        DetailControlKind::Label if c.id == 0x71 => make_white_box(c.text.as_str()),
+                        DetailControlKind::Label => make_header(c.text.as_str()),
+                        DetailControlKind::Combo => {
+                            combo_button_el("se_map_combo", c.id, c.text.as_str(), make_combo(c.text.as_str()))
+                        }
+                        DetailControlKind::Radio => {
+                            // the mode's radio (the blank map's when neither other is checked, as the toolkit
+                            // reads them)
+                            let mode = [CTL_MAP_BLANK_RADIO, CTL_MAP_RANDOM_RADIO, CTL_MAP_SEED_RADIO]
+                                [self.snapshot.map_mode_index.min(2)];
+                            let icon = if c.id == mode { radio_on } else { radio_off };
+                            let lbl = container(text(c.text.as_str()).font(font).size(text_sz).color(gold))
+                                .width(Length::Fill)
+                                .height(Length::Fill)
+                                .align_y(alignment::Vertical::Center)
+                                .padding([0.0, 3.0 * sx])
+                                .style(move |_| container::Style {
+                                    background: Some(Background::Color(dark_bg)),
+                                    border: Border::default(),
+                                    ..container::Style::default()
+                                });
+                            let shown = Stack::with_children(vec![
+                                theme::place(
+                                    image::Image::new(icon.clone()).content_fit(ContentFit::Fill),
+                                    0.0,
+                                    2.0 * sy,
+                                    Length::Fixed(16.0 * sx),
+                                    Length::Fixed(16.0 * sy),
+                                ),
+                                theme::place(lbl, 20.0 * sx, 0.0, Length::Fixed(80.0 * sx), Length::Fixed(19.0 * sy)),
+                            ])
                             .width(Length::Fill)
                             .height(Length::Fill)
-                            .content_fit(ContentFit::Fill)
-                            .into(),
-                    ));
-                    let lbl =
-                        container(text(self.snapshot.map_mode_labels[i].as_str()).font(font).size(text_sz).color(gold))
-                            .width(Length::Fill)
-                            .height(Length::Fill)
-                            .align_y(alignment::Vertical::Center)
-                            .padding([0.0, 3.0 * sx])
-                            .style(move |_| container::Style {
-                                background: Some(Background::Color(dark_bg)),
-                                border: Border::default(),
-                                ..container::Style::default()
-                            });
-                    layers.push(place(45.0, y, 80.0, 19.0, lbl.into()));
+                            .into();
+                            press_el("se_map_radio", c.text.as_str(), shown, Message::PressControl(c.id))
+                        }
+                        DetailControlKind::Edit => {
+                            let shown = make_white_box(c.text.as_str());
+                            let shown = theme::bevel_frame(shown, 2.0, true);
+                            let control = c.id;
+                            let typed = move |text| Message::EditText { control, text };
+                            editor_subscreens::typing_layer(shown, c.text.as_str(), text_sz, h * sy, typed, None)
+                        }
+                        _ => continue,
+                    };
+                    let (w, h) = if c.kind == DetailControlKind::Radio { (100.0, 20.0) } else { (w, h) };
+                    let h = if c.kind == DetailControlKind::Combo { 19.0 } else { h };
+                    layers.push(place(l, t, w, h, el));
                 }
-                // Map Width, Map Height, Default Terrain, Elevation File (`editor_map.rs` exact rects, live values)
-                layers.push(place(130.0, 616.0, 75.0, 11.0, make_header(self.snapshot.map_width_label.as_str())));
-                layers.push(place(130.0, 631.0, 75.0, 19.0, make_combo(self.snapshot.map_width_text.as_str())));
-                layers.push(place(210.0, 616.0, 75.0, 11.0, make_header(self.snapshot.map_height_label.as_str())));
-                layers.push(place(210.0, 631.0, 75.0, 19.0, make_combo(self.snapshot.map_height_text.as_str())));
-                layers.push(place(
-                    130.0,
-                    654.0,
-                    154.0,
-                    11.0,
-                    make_header(self.snapshot.map_default_terrain_label.as_str()),
-                ));
-                layers.push(place(
-                    130.0,
-                    669.0,
-                    155.0,
-                    19.0,
-                    make_combo(self.snapshot.map_default_terrain_text.as_str()),
-                ));
-                layers.push(place(
-                    299.0,
-                    616.0,
-                    200.0,
-                    11.0,
-                    make_header(self.snapshot.map_elevation_file_label.as_str()),
-                ));
-                layers.push(place(
-                    299.0,
-                    631.0,
-                    200.0,
-                    19.0,
-                    make_combo(self.snapshot.map_elevation_file_text.as_str()),
-                ));
 
-                // Create Map button (`editor_map.rs`: x=25, y=699, w=260, h=21, black fill + gray border)
+                // Create Map button (`editor_map.rs`: x=25, y=699, w=260, h=21, black fill + gray border; its
+                // `ButtonUp` makes the map)
                 let create_btn = FlatButton::new(
                     FlatButtonSkin {
                         background: Color::BLACK,
@@ -1394,7 +1680,8 @@ impl ScenarioEditorScreen {
                     },
                     "se_btn_create_map",
                     self.snapshot.map_create_label.as_str(),
-                );
+                )
+                .on_press(Message::PressControl(CTL_MAP_CREATE));
                 layers.push(place(25.0, 699.0, 260.0, 21.0, create_btn.into()));
             }
             EditorTab::Terrain => {
@@ -1632,7 +1919,7 @@ impl ScenarioEditorScreen {
                 let swatch_area_w = (120.0 * sx - 4.0 - 20.0).max(1.0);
                 let mut swatch_rows: Vec<Element<'_, Message, R>> =
                     Vec::with_capacity(self.snapshot.terrain_color_ramps.len());
-                for ramp in &self.snapshot.terrain_color_ramps {
+                for (line, ramp) in self.snapshot.terrain_color_ramps.iter().enumerate() {
                     let colors = ramp.len();
                     if colors == 0 {
                         swatch_rows.push(Space::new().width(Length::Fill).height(Length::Fixed(row_h)).into());
@@ -1654,7 +1941,15 @@ impl ScenarioEditorScreen {
                                 .into(),
                         );
                     }
-                    swatch_rows.push(row(cells).spacing(0.0).width(Length::Fill).height(Length::Fixed(row_h)).into());
+                    // a click on a line selects it (`EESEUITerrainColorLB`'s line)
+                    let cells = row(cells).spacing(0.0).width(Length::Fill).height(Length::Fixed(row_h));
+                    let cells = button(cells)
+                        .padding(0)
+                        .width(Length::Fill)
+                        .height(Length::Fixed(row_h))
+                        .style(|_, _| button::Style { background: None, ..button::Style::default() })
+                        .on_press(Message::SelectTerrainColor(line));
+                    swatch_rows.push(cells.into());
                 }
                 let mut color_stack: Vec<Element<'_, Message, R>> = vec![
                     scrollable(column(swatch_rows).spacing(0.0).width(Length::Fill))
@@ -1856,7 +2151,24 @@ impl ScenarioEditorScreen {
                     });
                 let track_bevel = theme::bevel_frame(track.into(), 2.0, true);
                 let frac = (self.snapshot.elevation_slider_value as f32 / 64.0).clamp(0.0, 1.0);
-                let thumb_y = (frac * (slider_h - 20.0)).round() * sy;
+                // the thumb where the toolkit's is (its value's place before the first read)
+                let thumb =
+                    self.snapshot.elevation_slider_thumb.map(|[_, t, _, b]| (t as f32, b as f32)).unwrap_or_else(
+                        || {
+                            let at = 640.0 + (frac * (slider_h - 20.0)).round();
+                            (at, at + 19.0)
+                        },
+                    );
+                let thumb_y = (thumb.0 - 640.0) * sy;
+                let input = EditorSliderInput::new(
+                    "se_elevation_slider",
+                    self.snapshot.elevation_slider_value.to_string(),
+                    thumb,
+                    (sx, sy),
+                    |p| Message::SliderDrag { control: CTL_ELEV_SLIDER, x: p.x as i32, y: p.y as i32 },
+                    |p| Message::SliderRelease { control: CTL_ELEV_SLIDER, x: p.x as i32, y: p.y as i32 },
+                )
+                .vertical();
                 let slider_el = Stack::with_children(vec![
                     track_bevel,
                     theme::place(
@@ -1869,6 +2181,7 @@ impl ScenarioEditorScreen {
                         Length::Fixed(20.0 * sx),
                         Length::Fixed(20.0 * sy),
                     ),
+                    input.into(),
                 ])
                 .width(Length::Fill)
                 .height(Length::Fill);
@@ -1891,7 +2204,7 @@ impl ScenarioEditorScreen {
                 };
                 let med_font = ControlFont::global(FONT_U531934);
                 let sel_blue = Color::from_rgb8(0, 0, 255);
-                let combo_arrow = &self.assets.chrome.scroll_down_normal;
+                let combo_arrow = &self.assets.chrome.controls.combo.arrow;
 
                 // 1. Left vertical panel background (`scenunit.png`, 0..224, 0..606)
                 layers.push(place(
@@ -1914,17 +2227,15 @@ impl ScenarioEditorScreen {
                     } else {
                         &self.assets.chrome.unit_type_icons[i].0
                     };
-                    layers.push(place(
-                        i as f32 * 35.0,
-                        0.0,
-                        37.0,
-                        25.0,
-                        image::Image::new(icon.clone())
-                            .width(Length::Fill)
-                            .height(Length::Fill)
-                            .content_fit(ContentFit::Fill)
-                            .into(),
-                    ));
+                    // the palette's radio (`editor_seunx::type_button`: id 0x406 + the palette); its click
+                    // checks it and shows the palette's units
+                    let shown = image::Image::new(icon.clone())
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .content_fit(ContentFit::Fill);
+                    let control = CTL_UNIT_TYPE_FIRST + i as u32;
+                    let el = press_el("se_unit_type", "", shown.into(), Message::PressControl(control));
+                    layers.push(place(i as f32 * 35.0, 0.0, 37.0, 25.0, el));
                 }
 
                 // Helper for full-width dark-bg radio button (`editor_unit.rs:285`: font height ~20, bg=0.4)
@@ -1963,28 +2274,15 @@ impl ScenarioEditorScreen {
                 };
 
                 // 3. World Player / Players radios (`editor_unit.rs:333-336`: x=0, y=30 & 51, w=140, h=20)
-                layers.push(place(
-                    0.0,
-                    30.0,
-                    140.0,
-                    20.0,
-                    make_unit_radio(
-                        self.snapshot.unit_world_label.as_str(),
-                        !self.snapshot.unit_owner_is_players,
-                        140.0,
-                    ),
-                ));
-                layers.push(place(
-                    0.0,
-                    51.0,
-                    140.0,
-                    20.0,
-                    make_unit_radio(
-                        self.snapshot.unit_players_label.as_str(),
-                        self.snapshot.unit_owner_is_players,
-                        140.0,
-                    ),
-                ));
+                let s = &self.snapshot;
+                for (y, label, on, control) in [
+                    (30.0, s.unit_world_label.as_str(), !s.unit_owner_is_players, CTL_UNIT_WORLD_RADIO),
+                    (51.0, s.unit_players_label.as_str(), s.unit_owner_is_players, CTL_UNIT_PLAYERS_RADIO),
+                ] {
+                    let radio = make_unit_radio(label, on, 140.0);
+                    let radio = press_el("se_unit_owner_radio", label, radio, Message::PressControl(control));
+                    layers.push(place(0.0, y, 140.0, 20.0, radio));
+                }
 
                 // 4. Player combo box (`CTL_PLAYER_COMBO` at x=0, y=74, w=140, h=19)
                 let active_player_name =
@@ -2002,22 +2300,9 @@ impl ScenarioEditorScreen {
                 } else {
                     text(active_player_name).font(font).size(text_sz).color(gold).into()
                 };
-                let p_inner =
-                    container(p_lbl).width(Length::Fill).height(Length::Fill).style(move |_| container::Style {
-                        background: Some(Background::Color(dark_bg)),
-                        border: Border::default(),
-                        ..container::Style::default()
-                    });
-                let p_combo = row![
-                    theme::bevel_frame(p_inner.into(), 2.0, true),
-                    image::Image::new(combo_arrow.clone())
-                        .width(Length::Fixed(19.0 * sx))
-                        .height(Length::Fixed(19.0 * sy))
-                        .content_fit(ContentFit::Fill),
-                ]
-                .spacing(0.0)
-                .align_y(alignment::Vertical::Center);
-                layers.push(place(0.0, 72.0, 140.0, 19.0, p_combo.into()));
+                let p_combo = editor_subscreens::closed_combo(p_lbl, dark_bg, combo_arrow, (sx, sy));
+                let p_combo = combo_button_el("se_player_combo", CTL_PLAYER_COMBO, active_player_name, p_combo);
+                layers.push(place(0.0, 72.0, 140.0, 19.0, p_combo));
 
                 // 5. Sort label (`editor_unit.rs:338`: x=145, y=30, w=67, h=16) & Alpha/Epoch/Family radios
                 let sort_rect = Rectangle { x: 0.0, y: 0.0, width: 67.0 * sx, height: 16.0 * sy };
@@ -2049,18 +2334,11 @@ impl ScenarioEditorScreen {
                         })
                         .into(),
                 ));
-                for i in 0..3 {
-                    layers.push(place(
-                        145.0,
-                        47.0 + i as f32 * 21.0,
-                        67.0,
-                        20.0,
-                        make_unit_radio(
-                            self.snapshot.unit_sort_labels[i].as_str(),
-                            self.snapshot.unit_sort_mode == i,
-                            67.0,
-                        ),
-                    ));
+                for (i, &control) in UNIT_SORT_RADIOS.iter().enumerate() {
+                    let label = self.snapshot.unit_sort_labels[i].as_str();
+                    let radio = make_unit_radio(label, self.snapshot.unit_sort_mode == i, 67.0);
+                    let radio = press_el("se_unit_sort_radio", label, radio, Message::PressControl(control));
+                    layers.push(place(145.0, 47.0 + i as f32 * 21.0, 67.0, 20.0, radio));
                 }
 
                 // 6. Unit class list (`editor_unit.rs:351-359`: 0, 125, 212x481; Tahoma 10, blue selection, 3px bevel + scrollbar)

@@ -87,7 +87,6 @@ pub(crate) fn drop(k: K, r: *mut EeUiControlFields) {
         }
         K::MgStatusBar => crate::screens::status_bar_calls::ffi::ee_screens_sba_destroy(c),
         K::StatusButton => crate::screens::status_button_calls::ffi::ee_screens_sbt_destroy(c),
-        K::CivList => crate::screens::civ_list_state::ee_screens_cbb_destroy(c),
         K::TerrainTypeList => {
             // SAFETY: the live list
             unsafe {
@@ -504,8 +503,4 @@ pub(crate) fn sbt_button_up(rec: usize) {
 /// `SBB(button)->ButtonUp()`.
 pub(crate) fn sbt_up(button: usize) {
     ee_ui::ctlslots::slot_long(button as *mut c_void, S::ButtonUp);
-}
-/// `((EECBUIListBox*)list)->UIControl::DrawTextA()`.
-pub(crate) fn cbl_draw_base(list: usize) {
-    ee_ui::ctlslots::base_of(list as *mut c_void, K::Plain, S::DrawText, 0, 0, &ee_ui::ctlslots::NO_F);
 }

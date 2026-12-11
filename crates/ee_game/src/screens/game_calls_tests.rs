@@ -175,12 +175,6 @@ fn the_campaign_backdrop() {
 
 #[test]
 fn the_lobby() {
-    let mut f = Fake::default();
-    run(&mut f, EE_SCREENS_OP_LE_NAME_COLOUR, 4, 5, 1);
-    assert_eq!(f.calls(), "combo_text_colour(256, 4, 1.0, 1.0, 0.0)");
-    let mut f = Fake::default();
-    run(&mut f, EE_SCREENS_OP_LE_NAME_COLOUR, 4, 3, 0);
-    assert_eq!(f.calls(), "label_text_colour(256, 4, 0.0, 1.0, 0.0)");
     // WON's rejoin: closes unless the room says no
     let mut f = Fake::default();
     assert_eq!(run(&mut f, EE_SCREENS_GAME_LE_WON_REJOIN, 0, 0, 0), Some(1));

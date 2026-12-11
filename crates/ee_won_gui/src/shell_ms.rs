@@ -8,7 +8,7 @@
 //! The paints are the mspaint.rs plans the C++ ran (`WONMsPaint`); the check box's and radio button's replaceable
 //! painter functions were never replaced, so the MS button base's box paint draws the default box (its host).
 
-use crate::handles::SyncCell as Cell;
+use ee_won_core::handles::SyncCell as Cell;
 use std::ffi::CStr;
 
 use crate::guidraw::{EeWonDrawOp, EE_WON_DRAW_FILL_RECT, EE_WON_DRAW_LINE, EE_WON_DRAW_SET_SYS_COLOR};

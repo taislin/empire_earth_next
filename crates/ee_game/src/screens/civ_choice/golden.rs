@@ -212,7 +212,7 @@ fn golden_civ_choice() {
         cases.last_mut().unwrap().push(line);
     }
     assert_eq!(cases.len(), 2000);
-    let state = Mutex::new(CivChoice::new());
+    let mut state = PostedLoads::default();
     let mut w = World::default();
     let mut posted_runs = 0;
     for (n, case) in cases.iter().enumerate() {
@@ -227,7 +227,7 @@ fn golden_civ_choice() {
         };
         w.read_state(case[1]);
         w.out.clear();
-        let result = dispatch(&mut w, &state, event).unwrap();
+        let result = dispatch(&mut w, &mut state, event).unwrap();
         w.out.push(format!("  result {result}"));
         // the posted events, run where the driver ran them (a state line before a run redraws the state)
         let mut i = 2 + w.out.len();
@@ -241,7 +241,7 @@ fn golden_civ_choice() {
             assert_eq!(case[i], "  run posted", "case {n}");
             w.out.push(case[i].to_string());
             let code = w.posted.pop_front().unwrap();
-            let posted = dispatch(&mut w, &state, code).unwrap();
+            let posted = dispatch(&mut w, &mut state, code).unwrap();
             w.out.push(format!("  posted result {posted}"));
             posted_runs += 1;
             i = 2 + w.out.len();

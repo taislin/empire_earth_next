@@ -202,22 +202,6 @@ pub(crate) fn ctl_op(op: Op, a: isize, b: isize, c: isize, out: Out) -> Option<i
             with_text(out, &format!("{}", b as i32), |t| out(Op::LabelSetPercentText, a, t, 0));
             Some(0)
         }
-        // EELobbyPlayerOptionsCtrl: the saved games directory's `.ees` files in the file dialog, run (-1 without it)
-        Op::ChooseSavedGame => {
-            let dialog = out(Op::FileDialogGet, 0, 0, 0);
-            if dialog == 0 {
-                return Some(-1);
-            }
-            out(Op::AddRef, dialog, 0, 0);
-            out(Op::FileDialogListSaves, dialog, 0, 0);
-            let _guard = crate::lanview::push_dialog_on(
-                crate::lanview::LobbyDialogKind::LobbyFile,
-                crate::lobbytext::dialog_rust(dialog),
-            );
-            let result = out(Op::DoDialog, dialog, 0, 0);
-            out(Op::Release, dialog, 0, 0);
-            Some(result as i32 as isize)
-        }
         _ => split_op(op, a, b, c, out),
     }
 }

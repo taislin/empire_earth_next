@@ -53,9 +53,11 @@ impl EeWonEeGlue {
         self.op1(Op::RootAddScreen, screen);
         self.op1(Op::Show, 0);
         self.op1(Op::LobbyStart, 0);
-        // (the screen's reference is the original's SmartPtr, given back when EELobbyOpen returned)
-        self.run_loop();
-        self.op1(Op::Release, screen);
+        // (the screen's reference is the original's SmartPtr, given back when EELobbyOpen returned: when the run that
+        // it began is over)
+        self.run_loop_then(Box::new(move || {
+            super::GLUE.op1(Op::Release, screen);
+        }));
     }
 
     /// EELobbyShow: the lobby in the game's place, the cursor where it was, the game's input suspended.

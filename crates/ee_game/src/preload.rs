@@ -134,6 +134,7 @@ fn handle_message(p: P, message: u32, parameter1: usize, parameter2: usize) {
         MESSAGE_START_QUEUEING => state().queueing = true,
         MESSAGE_FLUSH_QUEUE => flush_queue(p),
         MESSAGE_LOAD_CLASS | MESSAGE_UNLOAD_CLASS => {
+            crate::gamecpp::world_write_lock(true);
             let player = crate::gamecpp::records::g_player(parameter1 as isize as usize);
             if player != 0 {
                 // `gUnitClassTable[parameter2]`
@@ -161,8 +162,10 @@ fn handle_message(p: P, message: u32, parameter1: usize, parameter2: usize) {
                     }
                 }
             }
+            crate::gamecpp::world_write_lock(false);
         }
         MESSAGE_LOAD_TECHNOLOGY | MESSAGE_UNLOAD_TECHNOLOGY => {
+            crate::gamecpp::world_write_lock(true);
             let player = crate::gamecpp::records::g_player(parameter1 as isize as usize);
             if player != 0 {
                 let node = crate::tech_tree::objects::get(
@@ -177,6 +180,7 @@ fn handle_message(p: P, message: u32, parameter1: usize, parameter2: usize) {
                     );
                 }
             }
+            crate::gamecpp::world_write_lock(false);
         }
         MESSAGE_LOAD_GAME => load_game(p, parameter1 != 0, parameter2 != 0),
         MESSAGE_QUEUE_DONE => event_set(p, 2),
@@ -196,11 +200,15 @@ fn load_game(p: P, skip_game_media: bool, clear_world: bool) {
         ee_ts_thread_set_priority(thread(p), PRIORITY_ABOVE_NORMAL);
         (options, priority)
     };
+    // TEST ONLY: the fixture's start hold (the loading screen as it opens: no progress, no status yet)
+    #[cfg(feature = "test_profile")]
+    crate::fixture::scene::wait_load_hold(crate::fixture::scene::LoadPoint::Start);
     crate::screens::ui_objects::ui_set_load_progress(0.0);
     crate::screens::ui_objects::ui_set_loading_text(IDS_LOADING_GLOBAL_MEDIA);
     if !skip_game_media {
-        crate::gamecpp::startup::ee_gamecpp_startup_load_media();
+        crate::gamecpp::with_world_read_lock(crate::gamecpp::startup::ee_gamecpp_startup_load_media);
     }
+    crate::gamecpp::world_write_lock(true);
     let load_type = crate::gamecpp::records::lobby_options().mLoadType as i64;
     let saved = load_type == 4 || load_type == 1 || load_type == 2;
     if saved {
@@ -212,6 +220,7 @@ fn load_game(p: P, skip_game_media: bool, clear_world: bool) {
         options as *mut c_void,
         core::ptr::from_mut(&mut error).cast(),
     );
+    crate::gamecpp::world_write_lock(false);
     if created {
         if clear_world {
             // `gGraphics->PostReleaseScene()`
@@ -232,10 +241,12 @@ fn load_game(p: P, skip_game_media: bool, clear_world: bool) {
         );
         crate::screens::ui_objects::ui_resume_graphics();
     }
+    crate::gamecpp::world_write_lock(true);
     crate::gamecpp::state::ee_gamecpp_state_reset(state);
     if saved {
         crate::gamecpp::records::g_fields().mLoadingSavedGame = false;
     }
+    crate::gamecpp::world_write_lock(false);
     if created {
         let net = crate::gamecpp::net::global();
         if net.get(ee_net::net::ffi_comms::EeNetCommsField::IsMultiplayerSession) == 0 {
@@ -246,15 +257,17 @@ fn load_game(p: P, skip_game_media: bool, clear_world: bool) {
         crate::screens::ui_objects::ui_set_load_progress(1.0);
         // TEST ONLY: the fixture's load hold (every end on its loading screen, loaded, before it tells the server)
         #[cfg(feature = "test_profile")]
-        crate::fixture::scene::wait_load_hold();
+        crate::fixture::scene::wait_load_hold(crate::fixture::scene::LoadPoint::Loaded);
         // kMessageStartLoadingResponse {the client's send-to slot (the server's 0xfe), the local player's id, 0}
         let slot = if net.is_client() {
             ee_net::net::ffi_client::ee_net_cl_my_send_to_slot(crate::gamecpp::net::global().client) as i64
         } else {
             0xfe
         };
-        let player = crate::gamecpp::gameops_direct::world_current_player(0, &[], &[]) as usize;
-        let id = crate::gamecpp::player_id(player);
+        let id = crate::gamecpp::with_world_read_lock(|| {
+            let player = crate::gamecpp::gameops_direct::world_current_player(0, &[], &[]) as usize;
+            crate::gamecpp::player_id(player)
+        });
         let values = [slot, id, 0].map(crate::gamecpp::mrecord::EeGamecppMrValue::integer);
         let response = crate::gamecpp::mrecord::new_record(
             ee_sim::message_ids::EEMessageID::kMessageStartLoadingResponse as u8,
@@ -408,13 +421,25 @@ pub fn ee_preload_reset() {
 }
 
 /// `WaitForMessageQueue`: waits until the thread has handled every message posted so far -> the post's result.
+///
+/// If the calling thread currently holds [`crate::sim_world::WorldCell`]'s write lock (as `leave_map` and
+/// `reload_saved_game` do after pausing graphics and physics), temporarily releases it while waiting so queued
+/// class/tech media messages on the pre-loader thread can acquire [`crate::sim_world::WorldCell`] without deadlocking.
 pub fn ee_preload_wait_for_queue(p: *mut c_void) -> i64 {
     let p = p as P;
+    let (reads, writes) = crate::sim_world::held_depths();
+    let suspend_write = writes > 0 && reads == 0;
+    if suspend_write {
+        crate::sim_world::write_unlock();
+    }
     let result = thread_ref(p).post(&PlatHost, MESSAGE_QUEUE_DONE, null_mut(), null_mut(), true) as i64;
     if result == 0 {
         let ev = event_ref(p, 2);
         ev.wait(&PlatHost, WAIT_INFINITE);
         ev.clear(&PlatHost);
+    }
+    if suspend_write {
+        crate::sim_world::write_lock();
     }
     result
 }

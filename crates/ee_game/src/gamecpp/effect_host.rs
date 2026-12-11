@@ -32,7 +32,7 @@ use ee_render::gfx::ffi_manager::EeGfxCaptureOp;
 use ee_render::gfx::ffi_mesh::{ee_gfx_volcano_build, ee_gfx_volcano_image, EeGfxFarmTerrain, EeGfxVolcanoTerrain};
 use ee_render::gfx::goal_markers::{EeGfxGoalPlayer, EeGfxGoalStep, EeGfxGoalUnit};
 use ee_render::gfx::mesh::{EeGfxMeshTriangle, EeGfxMeshVertex};
-use ee_render::gfx::raster::{EeGfxGeTexture, EeGfxModel, Raster};
+use ee_render::gfx::raster::{EeGfxModel, EeGfxTexture, Raster};
 use ee_sim::app::capture::{
     commit as ee_app_capture_commit, ee_app_capture_active, ee_app_capture_exclusive, ee_app_capture_keeps,
     ee_app_capture_only,
@@ -400,9 +400,7 @@ pub fn ee_gamecpp_fx_volcano_build(ask: *mut c_void, points: *mut Ge3DPoint, hei
     if result == 0 {
         // `GetMaterial(0)->SetTexture(mGraphicObject's texture 0)`
         let texture = ee_render::gfx::effect_reads::Gobj(head(e).graphic_object as usize).texture(0);
-        // SAFETY: the effect's graphic object's texture, kept by the object while the effect lives
-        let texture = unsafe { super::ro_models::ge_texture(texture as EeGfxGeTexture) };
-        x.model_texture(model, texture);
+        x.model_texture(model, EeGfxTexture::loaded(texture));
     }
     result as i32
 }

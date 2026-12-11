@@ -76,8 +76,8 @@ impl Replay {
 
 fn name_of(t: i32, units: &[u32]) -> i32 {
     name_index(t, |n| {
-        let narrow = crate::guistring::widen(n, 4);
-        crate::guistring::compare_no_case_narrow(units, 0, &narrow, &CChat) == 0
+        let narrow = ee_won_core::guistring::widen(n, 4);
+        ee_won_core::guistring::compare_no_case_narrow(units, 0, &narrow, &CChat) == 0
     })
 }
 
@@ -138,8 +138,8 @@ fn keyword_of(units: &[u32], names: &[&[u8]]) -> i32 {
     names
         .iter()
         .position(|n| {
-            let narrow = crate::guistring::widen(&n[..n.len() - 1], 4);
-            crate::guistring::compare_no_case_narrow(units, 0, &narrow, &CChat) == 0
+            let narrow = ee_won_core::guistring::widen(&n[..n.len() - 1], 4);
+            ee_won_core::guistring::compare_no_case_narrow(units, 0, &narrow, &CChat) == 0
         })
         .map_or(-1, |i| i as i32)
 }

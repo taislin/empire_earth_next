@@ -6,7 +6,7 @@
 // the forwards are the FFI module's (absent from a test binary)
 #![cfg_attr(test, allow(dead_code))]
 
-use crate::screens::game_cpp::{Cpp, EeScreensShimOut, EeScreensShimPtrOut};
+use crate::screens::game_cpp::{Cpp, EeScreensShimPtrOut};
 
 /// `EEUIFMainGame::CreateGroup(index)`: the main panel group (0) or one of the five Rust groups.
 pub(crate) fn main_create_group<C: Cpp + ?Sized>(c: &mut C, form: usize, index: u32) {
@@ -114,52 +114,6 @@ pub(crate) fn upgrade_set_dirty<C: Cpp + ?Sized>(c: &mut C, b: usize, dirty: boo
     c.upb_base_set_dirty(b, dirty);
 }
 
-/// `kScrollBarBgOpacity` (EECBUIListBox.cpp).
-const CB_SCROLL_OPACITY: f32 = 0.2;
-
-/// `EECBUIListBox(..)`'s body: the table's text, a black header, upgrades only, the points shown, sorted, the
-/// tabbing flag, a white scroll bar at 0.2, line 0 selected without an event (`select`: the list's own
-/// `ChangeSelectionIndex(0, false, false)`).
-pub(crate) fn cb_list_construct<C: Cpp + ?Sized>(
-    c: &mut C,
-    table: usize,
-    list: usize,
-    tabable: bool,
-    mut select: impl FnMut(usize),
-) {
-    c.cbb_setup_text(table, list);
-    c.cbb_set_header_colour(list, 0.0, 0.0, 0.0);
-    c.cbb_set_select_upgrades_only(list, true);
-    c.cbb_set_show_points(list, true);
-    c.cbb_set_sort_lines(list, true);
-    c.cbb_set_tabable(list, tabable);
-    c.cbb_scroll_bg_colour(list, 1.0, 1.0, 1.0);
-    c.cbb_scroll_bg_opacity(list, CB_SCROLL_OPACITY);
-    select(list);
-}
-
-/// `AppendStringArray(lines)`: each line through the list's `AddLine` (`add`).
-pub(crate) fn cb_list_append<C: Cpp + ?Sized>(c: &mut C, list: usize, lines: usize, mut add: impl FnMut(usize, &[u8])) {
-    let mut i = 0;
-    while i < c.cbb_lines_count(lines) {
-        let mut text = Vec::new();
-        c.cbb_line(lines, i, EeScreensShimOut::of(&mut text));
-        add(list, &text);
-        i += 1;
-    }
-}
-
-/// `CopyData`: the base's, no highlight on line 0, the header colour and the points flag snapshotted.
-pub(crate) fn cb_list_copy_data<C: Cpp + ?Sized>(c: &mut C, list: usize) -> i64 {
-    let result = c.cbb_base_copy_data(list);
-    if c.cbb_selection(list) == 0 {
-        c.cbb_copied_no_selection(list);
-    }
-    c.cbb_copy_header(list);
-    c.cbb_copy_show_points(list);
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,25 +176,5 @@ mod tests {
         upgrade_mouse_over(&mut fake, 4);
         assert_eq!(upgrade_right_down(&mut fake, 4), 0);
         assert_eq!(fake.calls(), "upb_can_upgrade(4, out)\nupb_base_mouse_over(4)\nupb_capture(4)\nupb_button_down(4)");
-    }
-
-    #[test]
-    fn the_civilization_list() {
-        let mut fake = Fake::default();
-        let mut selected = Vec::new();
-        cb_list_construct(&mut fake, 1, 2, true, |l| selected.push(l));
-        assert_eq!(selected, [2]);
-        assert!(fake.calls().ends_with(
-            "cbb_set_tabable(2, true)\ncbb_scroll_bg_colour(2, 1.0, 1.0, 1.0)\ncbb_scroll_bg_opacity(2, 0.2)"
-        ));
-        let mut fake = Fake::default();
-        fake.answer("cbb_lines_count", &[2, 2, 2]).text("cbb_line", b"a").text("cbb_line", b"b");
-        let mut lines = Vec::new();
-        cb_list_append(&mut fake, 2, 8, |_, t| lines.push(t.to_vec()));
-        assert_eq!(lines, [b"a".to_vec(), b"b".to_vec()]);
-        let mut fake = Fake::default();
-        fake.answer("cbb_base_copy_data", &[5]).answer("cbb_selection", &[0]);
-        assert_eq!(cb_list_copy_data(&mut fake, 2), 5);
-        assert!(fake.calls().contains("cbb_copied_no_selection(2)"));
     }
 }

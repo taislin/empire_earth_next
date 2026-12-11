@@ -337,9 +337,11 @@ impl EeTsLock {
             self.reading.set(host);
         }
         self.reading.wait(host, EE_TS_WAIT_INFINITE);
+        held::note(std::ptr::from_ref(self) as usize, 1, 0);
     }
     /// The last reader closes reading and lets writers in.
     pub fn read_unlock(&self, host: &impl Host) {
+        held::note(std::ptr::from_ref(self) as usize, -1, 0);
         if self.readers.fetch_sub(1, Relaxed).wrapping_sub(1) == 0 {
             self.reading.clear(host);
             self.no_readers.set(host);
@@ -348,8 +350,10 @@ impl EeTsLock {
     pub fn write_lock(&self, host: &impl Host) {
         self.write.enter(host);
         self.no_readers.wait(host, EE_TS_WAIT_INFINITE);
+        held::note(std::ptr::from_ref(self) as usize, 0, 1);
     }
     pub fn write_unlock(&self, host: &impl Host) {
+        held::note(std::ptr::from_ref(self) as usize, 0, -1);
         self.no_readers.set(host);
         self.write.leave(host);
     }
@@ -807,6 +811,11 @@ impl Scheduler {
         *self.pump.lock().unwrap_or_else(|e| e.into_inner()) = pump;
         self.pump_thread.store(thread_id, Relaxed);
     }
+    /// Whether the calling thread is the pump's (the window events' thread; false before a pump is set).
+    pub fn is_pump_thread(&self, host: &impl Host) -> bool {
+        self.pump.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+            && host.current_thread_id() == self.pump_thread.load(Relaxed)
+    }
     /// One pump call on the pump's thread -> it dispatched an event (false elsewhere or without a pump).
     fn pump_here(&self, host: &impl Host) -> bool {
         let Some(f) = *self.pump.lock().unwrap_or_else(|e| e.into_inner()) else {
@@ -847,6 +856,11 @@ impl Default for Scheduler {
 
 /// The game's scheduler.
 pub static SCHEDULER: Scheduler = Scheduler::new();
+
+/// Whether the calling thread is the game's window pump thread (the UI thread).
+pub fn on_pump_thread() -> bool {
+    SCHEDULER.is_pump_thread(&PlatHost)
+}
 
 // ------------------------------------------------------------------------------------------- the C interface
 
@@ -919,24 +933,20 @@ pub unsafe fn ee_ts_event_wait(event: *const EeTsEvent, timeout: u32) -> i32 {
 /// `lock` is live.
 pub unsafe fn ee_ts_lock_read(lock: *const EeTsLock) {
     (*lock).read_lock(&PlatHost);
-    held::note(lock as usize, 1, 0);
 }
 /// # Safety
 /// `lock` is live.
 pub unsafe fn ee_ts_lock_read_unlock(lock: *const EeTsLock) {
-    held::note(lock as usize, -1, 0);
     (*lock).read_unlock(&PlatHost)
 }
 /// # Safety
 /// `lock` is live.
 pub unsafe fn ee_ts_lock_write(lock: *const EeTsLock) {
     (*lock).write_lock(&PlatHost);
-    held::note(lock as usize, 0, 1);
 }
 /// # Safety
 /// `lock` is live.
 pub unsafe fn ee_ts_lock_write_unlock(lock: *const EeTsLock) {
-    held::note(lock as usize, 0, -1);
     (*lock).write_unlock(&PlatHost)
 }
 
@@ -1367,5 +1377,21 @@ mod tests {
         let many: Vec<&EeTsEvent> = (0..65).map(|_| &*e).collect();
         assert_eq!(EeTsEvent::wait_any(&h, &many, 0), EE_TS_WAIT_FAILED);
         assert_eq!(EeTsEvent::wait_any(&h, &many[..3], 0), 2);
+    }
+
+    #[test]
+    fn the_pump_thread_is_the_one_set_with_a_pump() {
+        fn pump() -> bool {
+            false
+        }
+        let (h, s) = (Fake::default(), Scheduler::new());
+        h.current.set(7);
+        assert!(!s.is_pump_thread(&h), "no pump set");
+        s.set_pump(None, 7);
+        assert!(!s.is_pump_thread(&h), "a thread without a pump");
+        s.set_pump(Some(pump), 7);
+        assert!(s.is_pump_thread(&h));
+        h.current.set(8);
+        assert!(!s.is_pump_thread(&h), "another thread (the UI fixture's)");
     }
 }

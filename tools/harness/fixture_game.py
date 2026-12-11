@@ -223,6 +223,9 @@ def milestone(g, results, name, form, check=None, minimap=False, differ=None, vi
     which tools/iced_compare.py checks against the milestone's expected view on both runs)."""
     st = g.wait(lambda s: s['form'] == form, f'form {form} for {name}', 60)
     time.sleep(0.5)
+    # frames drawn after the iced screens took this state (a loaded machine presented the in-game load screen at the
+    # confirm dialog's capture, the closed civilization builder's pictures at gameplay's)
+    wait_iced_synced(g, f'{name}: the iced screens drawn')
     pixels = fixture_driver.capture_frame(g, name)
     if differ is not None:
         before = (g.out / f'{differ}.bmp').read_bytes()
@@ -570,6 +573,8 @@ def tour(g, a, summary):
     time.sleep(0.5)
     fixture_driver._command(g, f'freeze {GAME} 1 {ICED_FROZEN_MS}', ('frozen',), 'freeze for gameplay')
     time.sleep(1.0)
+    if hud_iced:   # the HUD drawn after the civilization builder closed (a stale frame showed its pictures)
+        wait_iced_synced(g, 'the HUD for gameplay')
     milestone(g, results, 'gameplay', GAME, check=True, differ='random-map-setup')
     fixture_driver._command(g, f'freeze {GAME} 0 0', ('frozen',), 'unfreeze after gameplay')
     fixture_driver._command(g, f'halt {GAME} 0 0', ('halted',), 'unhalt after gameplay')
@@ -743,7 +748,19 @@ def campaign_editor(g, results, form):
 
 
 def screen_click(g, form, code, then, what, timeout=60):
-    """The fixture's clickevent (the control whose button-up event is the screen event code), then a form of then."""
+    """The fixture's clickevent (the control whose button-up event is the screen event code), then a form of then.
+    A model-backed screen has no toolkit control: its iced button (SCREEN_CLICK_KEYS) is clicked instead."""
+    key = SCREEN_CLICK_KEYS.get((form, code))
+    if key is not None:
+        listing = iced_listing(g, form, True, settle=10, keys=(key,))
+        match = [i for i, w in listing.items() if w['key'] == key]
+        if match:
+            seq = g.command(f'iclick {form} {match[0]}')
+            st = g.wait(lambda s: s['command'] >= seq and s['form'] in then, what, timeout)
+            if g.verdict(seq) not in (None, 'iced-clicked'):
+                raise RuntimeError(f'{what}: the fixture says {g.verdict(seq)!r}')
+            g.note(f'UI {what}: form {form} iclick {key} -> form {st["form"]}')
+            return st
     seq = g.command(f'clickevent {form} {code}')
     st = g.wait(lambda s: s['command'] >= seq and s['form'] in then, what, timeout)
     if g.verdict(seq) not in (None, 'triggered'):
@@ -760,6 +777,28 @@ def lclick(g, form, x, y, what, settle=1.5):
         raise RuntimeError(f'{what}: the fixture says {g.verdict(seq)!r}')
     time.sleep(settle)
     g.note(f'UI {what}: click at {int(x)},{int(y)}')
+
+
+def pclick(g, form, x, y, what, settle=1.5):
+    """A person's left click at the form's logical pixel (x, y). The window's events reach the top iced screen
+    first, so where the screen draws a widget under the point (its probed rectangle; the smallest of those there)
+    the click is that widget's (iclick); elsewhere, or with no iced screen, it is the toolkit's hit test (lclick: the
+    fixture's input reaches the toolkit only, under any iced screen)."""
+    under = sorted((w['rect'][2] * w['rect'][3], i, w['key']) for i, w in g.state()['iced'].items()
+                   if w['rect'][0] <= x < w['rect'][0] + w['rect'][2] and w['rect'][1] <= y < w['rect'][1] + w['rect'][3])
+    if not under:
+        lclick(g, form, x, y, what, settle)
+        return
+    _, index, key = under[0]
+    # the game's pointer to the point first, as the person's hand puts it there (the captures show it)
+    seq = g.command(f'pointer {form} {int(x)} {int(y)} 0')
+    g.wait(lambda s: s['command'] >= seq, what, 30)
+    seq = g.command(f'iclick {form} {index}')
+    g.wait(lambda s: s['command'] >= seq, what, 30)
+    if g.verdict(seq) not in (None, 'iced-clicked'):
+        raise RuntimeError(f'{what}: the fixture says {g.verdict(seq)!r} for iclick {key}')
+    time.sleep(settle)
+    g.note(f'UI {what}: iclick {key} at {int(x)},{int(y)}')
 
 
 def bmp_pixels(data):
@@ -814,7 +853,12 @@ def editor_players(g, results, form):
     game view and, on a wide window, the strip right of the original's 1024 columns (else both keep the picture under
     them: the map, the loading screen), and the closed list's pixels are drawn over again (else the list stays)."""
     w, h = fixture_driver.window_state(g)['window'] or (1024, 768)
-    lclick(g, form, 236, h - 18, 'the players tab')
+    iced_editor = bool(g.state()['iced'])
+    pclick(g, form, 236, h - 18, 'the players tab')
+    if iced_editor:   # the iced tab's first frame (its Scenfull tiles load on its first open)
+        start = time.monotonic()
+        iced_listing(g, form, True, settle=30, keys=('esub_players_general',))
+        g.note(f'UI the iced players tab drawn after {time.monotonic() - start:.1f} s more')
     players = milestone(g, results, 'editor-players', form, differ='editor')
     editor = (g.out / 'editor.bmp').read_bytes()
     checks = {}
@@ -827,9 +871,11 @@ def editor_players(g, results, form):
         checks['right'] = f'{n}/{of}'
         if n < of // 2:
             raise RuntimeError(f'the players tab: the strip right of x 1024 was not drawn ({n} of {of} pixels changed)')
-    lclick(g, form, 640, 147, 'an epoch list opened')
+    pclick(g, form, 640, 147, 'an epoch list opened')
+    wait_combo_view(g, 'combo_open', 'the players tab')
     opened = milestone(g, results, 'editor-players-list', form, differ='editor-players')
-    lclick(g, form, 640, 147, 'the epoch list closed')
+    pclick(g, form, 640, 147, 'the epoch list closed')
+    wait_combo_view(g, 'combo_closed', 'the players tab')
     closed = milestone(g, results, 'editor-players-closed', form)
     # the list's pixels (those the opened list changed) must be the tab's again once it is closed
     _, _, po = bmp_pixels(opened)
@@ -845,12 +891,14 @@ def editor_players(g, results, form):
         raise RuntimeError(f'the players tab: the closed list stays drawn ({stale} of {len(listed)} pixels)')
     results[-1]['checks'] = checks
     g.note(f'EDITOR PLAYERS PASS: {checks}')
+    editor_players_controls(g, results, form)
     # the other tabs' frames, for the eye (elevation, terrain, units, triggers, instructions: 44 pixels apart)
     for tab, name in ((1, 'elevation'), (2, 'terrain'), (3, 'units'), (4, 'triggers'), (6, 'instructions')):
-        lclick(g, form, 44 * tab + 15, h - 18, f'the {name} tab')
+        pclick(g, form, 44 * tab + 15, h - 18, f'the {name} tab')
         milestone(g, results, f'editor-{name}', form)
-    lclick(g, form, 15, h - 18, 'the map tab again')
+    pclick(g, form, 15, h - 18, 'the map tab again')
     again = milestone(g, results, 'editor-map-again', form)
+    editor_map_mode(g, results, form)
     if w > 1100:   # the map tab's game view and bottom panel reach the right edge: the tab's picture is gone there
         for name, box in (('right view', (1028, 0, w, 600)), ('right panel', (1080, 620, w, h - 10))):
             n, of = changed(closed, again, box)
@@ -858,6 +906,75 @@ def editor_players(g, results, form):
                 raise RuntimeError(f'the map tab: its {name} was not drawn ({n} of {of} pixels changed)')
             checks[name] = f'{n}/{of}'
         g.note(f'EDITOR MAP PASS: {checks}')
+
+
+def checked_boxes(raw):
+    """The toolkit's checked check boxes and radios of the top form (ui-state `check <index> 1` lines)."""
+    return {line.split()[1] for line in raw.splitlines() if line.startswith('check ') and line.split()[2:3] == ['1']}
+
+
+def editor_players_controls(g, results, form):
+    """The Players tab's AI page as a person uses it (P3-5b): a click on the All Players row's Active box checks the
+    toolkit's box (one more checked box in the form's `check` lines) and clicks on its citizen track page the toolkit's
+    slider (the thumb moves); a click on the box again unchecks it. Then back to page 1."""
+    _, win_h = g.state().get('window') or (1024, 768)
+    s = win_h / 768
+    pclick(g, form, int(375 * s), int(12 * s), 'the AI Settings page')
+    iced_listing(g, form, bool(g.state()['iced']), settle=10, keys=('esub_players_ai_check',))
+    before = checked_boxes(g.raw())
+    frame0 = fixture_driver.capture_frame(g, 'editor-players-ai-before')
+    pclick(g, form, int(192 * s), int(84 * s), 'the Active box')
+    time.sleep(1.0)
+    after = checked_boxes(g.raw())
+    if len(after - before) != 1 or before - after:
+        raise RuntimeError(f'the AI page: the Active box did not check the toolkit box ({sorted(before)} -> '
+                           f'{sorted(after)})')
+    for _ in range(6):
+        pclick(g, form, int(676 * s), int(84 * s), 'the citizen track', settle=0.5)
+    time.sleep(1.0)
+    frame1 = milestone(g, results, 'editor-players-ai-edited', form)
+    n, of = changed(frame0, frame1, (int(570 * s), int(74 * s), int(690 * s), int(94 * s)), step=1)
+    if n < 20:
+        raise RuntimeError(f'the AI page: the citizen slider did not move ({n} of {of} pixels changed)')
+    pclick(g, form, int(192 * s), int(84 * s), 'the Active box again')
+    time.sleep(1.0)
+    if checked_boxes(g.raw()) != before:
+        raise RuntimeError('the AI page: a second click did not uncheck the Active box')
+    results[-1]['checks'] = dict(active='checked and unchecked', slider=f'{n}/{of}')
+    g.note(f'EDITOR AI PASS: {results[-1]["checks"]}')
+    pclick(g, form, int(75 * s), int(12 * s), 'Player Page 1 again')
+    time.sleep(1.0)
+
+
+def editor_map_mode(g, results, form):
+    """The map tab's radios as a person uses them (P3-5b): Random shows the random map's boxes (its size and style
+    in place of the width, height, terrain and elevation file: two combo boxes, not four; captured), Blank shows the
+    blank map's again."""
+    def combos():
+        return sum(1 for w in g.state()['iced'].values() if w['key'] == 'se_map_combo')
+
+    def combos_become(want, timeout=30):
+        """The boxes once they number `want` (a loaded machine shows the switch seconds late), or as they stand then."""
+        end = time.monotonic() + timeout
+        n = combos()
+        while n != want and time.monotonic() < end:
+            time.sleep(0.25)
+            n = combos()
+        return n
+    if not g.state()['iced']:
+        return
+    _, win_h = g.state().get('window') or (1024, 768)
+    s = win_h / 768
+    blank = combos()
+    pclick(g, form, int(60 * s), int(646 * s), 'the Random radio')
+    random = combos_become(2)
+    time.sleep(0.5)
+    milestone(g, results, 'editor-map-random', form)
+    pclick(g, form, int(60 * s), int(626 * s), 'the Blank radio')
+    again = combos_become(4)
+    if (blank, random, again) != (4, 2, 4):
+        raise RuntimeError(f'the map tab: the radios did not switch its boxes ({blank}, {random}, {again} boxes)')
+    g.note(f'EDITOR MAP MODE PASS: blank {blank}, random {random} combo boxes')
 
 
 TEST_SCENARIO, RETURN_TO_EDITOR_YES = 0x242a, 0x1c12   # the editor's Test button; the options menu's "yes"
@@ -997,30 +1114,146 @@ ICED_HALT_HUD_PT = 30
 ICED_HALT_SELECTED_PT = 1000
 ICED_HALT_ONE_UNIT_PT = 2000
 ICED_HALT_BUILDING_PT = 3000
-ICED_HALT_TRAINING_CHECK_PT = 3600   # the Citizen clicks checked (fixture_game iced: hud-training-queue)
+# the Citizen clicks checked (hud-training-queue), or later when the server has scheduled them past it (the server runs
+# on while halted: a loaded machine's slow clicks and captures leave it further ahead); short of the milestone's tick by
+# ICED_HALT_CHECK_ROOM at most
+ICED_HALT_TRAINING_CHECK_PT = 3600
+ICED_HALT_CHECK_ROOM = 100
 ICED_HALT_TRAINING_PT = 4000
 # the quit to the post-game summary: the communications ticks held at this server tick (the test profile's commhold)
 # from the hud-training-queue milestone on, so the quit given while halted executes here in every run (the summary's
 # end time and timeline); past ICED_HALT_TRAINING_PT and the lag the server has at that milestone (some 400 PTs)
 ICED_EXIT_PT = 5000
-ICED_PT_PER_CT = 8   # PTs per communications tick (7.3 measured: ct 77 -> 141 over PT 30 -> 500), rounded up
+ICED_PT_PER_CT = 8   # PTs per communications tick when the telemetry has no local server pace (a 44 PT/s run has 15)
 ICED_TRAINED = 4   # citizens queued at the capitol (about 600 PTs each: the queue still trains at the milestone)
 ICED_CITIZEN_BUTTON = (246 / 1024, 674 / 768)   # the capitol's Citizen: the command grid's second button (control 79)
 ICED_CAPITOL_TYPE = 0x29   # kUnitTypeCapitol (ee/EEUnitClassIDs.h)
 ICED_FROZEN_MS = 10000
 DIK_C = 46
+# The pace the HUD milestones assume. Left to itself, the server's CPU tuning (ee_net tune.rs tune_for_slow_cpu) sets
+# the PTs a second from the physics' average tick work in whole ms, 1000 / (ms * 3.33) narrowed to a byte as the
+# original did: 1 ms -> 300 -> 44 PT/s, 2 ms -> 150 -> 125 (the maximum). A physics tick that averages 2 ms or more
+# (a slower build, or a machine busy with other games) almost triples the rate, and the server, which runs on in real
+# time while the simulation is halted, then stands thousands of PTs ahead: the inputs given while halted land past
+# their milestone ticks (Wave 5's media table scan, 8a38841b3: the second HUD selection missed its tick, the server
+# at PT 23282 by hud-training-queue against some 4400). So the exercise pins the rate (--pt-rate, unless given) at
+# ICED_PT_RATE, the healthy 44's pace (15 PTs a communications tick) just under it: a 1 ms tick's 44 is then cut to
+# the maximum, not counted as a slow CPU (a pin at 44 would count it, and report the local player as lagging). The
+# server's lead over the halted simulation at each HUD milestone is checked against ICED_MAX_LEAD (a healthy run:
+# some 150 to 450 PTs).
+ICED_PT_RATE = 43
+ICED_MAX_LEAD = 900
+# The server's lead over the halted simulation, capped: at each HUD halt the communications ticks are held (commhold)
+# this far past the halt's tick, so a halt that lasts long (a loaded machine's slow box selection and capture: 16 s at
+# 43 PTs a second is 690 PTs) leaves the server no further ahead than a healthy run's lead (some 150 to 450 PTs: the
+# hold never binds there). An input given while halted then executes by the cap's tick at the latest.
+ICED_LEAD_CAP = 600
+
+
+def check_iced_pace(pace):
+    """A HUD milestone's pace (hold_at's `pace`: the PT, the server's PT and lead, the PT rate, the PTs a communications
+    tick, the average physics tick) -> raises when the server runs further ahead of the halted simulation than a
+    healthy run does, naming the pace that put it there."""
+    lead = pace.get('lead')
+    if lead is None or lead <= ICED_MAX_LEAD:
+        return
+    raise RuntimeError(
+        f'iced_tour: {pace["milestone"]}: the server stands {lead} PTs ahead of the halted simulation (PT {pace["pt"]}, '
+        f'server PT {pace["server_pt"]}; at most {ICED_MAX_LEAD} in a healthy run) at {pace["pt_rate"]} PTs a second, '
+        f'{pace["per_ct"]} a communications tick, the physics tick averaging {pace["tick_ms"]} ms: a slower physics '
+        f'tick (2 ms or more on average) almost triples the PT rate (tune_for_slow_cpu), and the inputs given while '
+        f'halted then land past their milestones')
+
+
+def iced_check_tick(pt, due, per_ct):
+    """The halt of a check no capture compares (hud-training-queue's clicks landed): `pt`, or, when the server has
+    scheduled the input (`due`, its PT) at or past it, the next communications tick after the input's and one more
+    (the server stands further ahead of a simulation halted longer: a loaded machine's slower clicks and captures)."""
+    return max(pt, due + 2 * per_ct)
+
+
+# The game's ui_iced switches (crates/ee_game/src/app/settings.rs), all on by default since Phase 3
+# (docs/progress/iced-phase3-plan.md): a run draws the toolkit's form only where it pins ui_iced.<screen>=false.
+ICED_SWITCHES = ('main_menu', 'single_player', 'settings', 'random_map', 'campaign', 'load_save', 'scenario_picker',
+                 'pause_menu', 'chat_log', 'post_game', 'civ_builder', 'hud', 'save_game', 'game_tools',
+                 'scenario_intro', 'diplomacy', 'scenario_editor', 'custom_campaign', 'campaign_scenario',
+                 'civ_choice', 'chat_input', 'splash', 'editor_subscreens', 'campaign_editor', 'editor_triggers',
+                 'lan_lobby', 'won_internet', 'won_dialogs', 'won_staging', 'modal_dialog')
+
+
+# The model-backed screens (docs/progress/iced-phase3-plan.md, "The pattern"; crates/ee_game/src/iced_ui/nav.rs): no
+# toolkit form, so iced always draws them, whatever their switch says.
+MODEL_BACKED = ('main_menu', 'game_tools', 'single_player', 'campaign', 'custom_campaign', 'campaign_scenario',
+                'civ_choice', 'civ_builder', 'random_map')
+# The model-backed game tools' buttons the editor exercises click (its screen events' iced keys).
+SCREEN_CLICK_KEYS = {(EDITORS, EDITORS_SCENARIO_EDITOR): 'scenario_editor',
+                     (EDITORS, CAMPAIGN_EDITOR_OPEN): 'campaign_editor'}
+
+
+def iced_count(raw, name):
+    """The fixture's `<name> <n>` line (iced_pumps, iced_drawn): n, or None without the line."""
+    for line in raw.splitlines():
+        part = line.split()
+        if part[:1] == [name] and len(part) >= 2:
+            return int(part[1])
+    return None
+
+
+def wait_iced_synced(g, what, frames=2, timeout=60):
+    """Waits until the UI thread finished a pump of the iced screens begun after this call (they took the game's
+    state as it stands now: the pump copies the toolkit's stack and the screens' snapshots) and the graphics thread
+    then drew `frames` frames (a capture shows that state). A loaded machine can hold the pump back for seconds, so a
+    capture after a fixed sleep could show the screen as it was before (the multiplayer loading screen without its
+    full bars, a lobby without its dialog). Nothing to wait for without iced (no iced_pumps line)."""
+    start = iced_count(g.raw(), 'iced_pumps')
+    if start is None:
+        return
+    end = time.monotonic() + timeout
+    drawn = None
+    while True:
+        raw = g.raw()
+        pumps, now = iced_count(raw, 'iced_pumps'), iced_count(raw, 'iced_drawn')
+        if drawn is None and pumps is not None and pumps >= start + 2:
+            drawn = now
+        if drawn is not None and now is not None and now >= drawn + frames:
+            return
+        if time.monotonic() > end:
+            raise RuntimeError(f'{what}: the iced screens not synced (pumps {start} -> {pumps}, drawn {drawn} -> {now}) '
+                               f'within {timeout} s')
+        time.sleep(0.1)
+
+
+def wait_iced_help(g, what, timeout=30):
+    """Waits until the graphics thread drew the top iced screen's help banner (the ui-state's `iced_help 1`: the
+    pointer rested over a control the screen's help delay)."""
+    g.wait(lambda s: 'iced_help 1' in g.raw(), what, timeout)
 
 
 def iced_switches(a):
-    """The ui_iced switches the run turned on (--config ui_iced.<screen>=true)."""
-    return {c.split('=')[0].split('.', 1)[1] for c in a.config
-            if c.startswith('ui_iced.') and c.split('=', 1)[1].lower() in ('true', '1', 'yes')}
+    """The ui_iced switches on in the run: every switch (the game's default), less those it pins off
+    (--config ui_iced.<screen>=false); the last pin of a switch wins, as in the config file. A model-backed screen's
+    is always on."""
+    on = set(ICED_SWITCHES)
+    for c in a.config:
+        c = c.replace(' ', '')
+        if not c.startswith('ui_iced.') or '=' not in c:
+            continue
+        key, value = c.split('=', 1)
+        key = key.split('.', 1)[1]
+        if value.lower() in ('true', '1', 'yes'):
+            on.add(key)
+        else:
+            on.discard(key)
+    on.update(MODEL_BACKED)
+    return on
 
 
-def iced_listing(g, form, wanted, settle=3.0, keys=None):
+def iced_listing(g, form, wanted, settle=60.0, keys=None):
     """The top form's iced widgets once its screen has drawn ({index: {key, rect}}; empty for a toolkit form).
     When `keys` is given and `wanted` is true, waits up to `settle` s for one of `keys` to appear so a stale listing
-    from the previous form on the frame of a transition does not cause a spurious miss."""
+    from the previous form on the frame of a transition does not cause a spurious miss. The wait ends at the listing:
+    iced takes the toolkit's new form on the UI thread's next pump, which a loaded machine can hold back for over
+    10 s (the pause menu opened again in a gate run: no pump within the fixture's 2 s, no listing within 10 s)."""
     st = g.wait(lambda s: s['form'] == form, f'form {form}', 60)
     end = time.monotonic() + (settle if wanted else 0.5)
     while time.monotonic() < end:
@@ -1297,6 +1530,61 @@ def random_map_combo(g, a, cov, results):
     g.note('UI random-map-combo-open: opened and closed')
 
 
+# The Players tab's Human row End Epoch combo box (620, 130, 175 x 20 at 1024 x 768): the point clicked to open and
+# close its list. The editor keeps its 1024-pixel places on a wide window, so the point scales with the height.
+EDITOR_EPOCH_COMBO = (707, 139)
+
+
+def wait_combo_view(g, want, what, timeout=15):
+    """Until the top form shows a combo box's list open ('combo_open') or none ('combo_closed'), then a second for
+    the frame that draws it (a loaded machine presents it after the state says so)."""
+    end = time.monotonic() + timeout
+    while combo_open_view(g.raw()) != want:
+        if time.monotonic() > end:
+            raise RuntimeError(f'{what}: the combo box is not {want} ({combo_open_view(g.raw())})')
+        time.sleep(0.2)
+    time.sleep(1.0)
+
+
+def editor_epoch_list(g, results, form):
+    """The Players tab's End Epoch combo box opened by a click (the toolkit's list, or the iced drop-down over the
+    toolkit-drawn tab), captured, and closed by a click on the box again."""
+    def toggle(open_):
+        _, win_h = g.state().get('window') or (1024, 768)
+        s = win_h / 768
+        x, y = (int(v * s) for v in EDITOR_EPOCH_COMBO)
+        pclick(g, form, x, y, 'the epoch list ' + ('opened' if open_ else 'closed'), settle=0)
+        wait_combo_view(g, 'combo_open' if open_ else 'combo_closed', 'editor-players-epoch-list')
+
+    toggle(True)
+    milestone(g, results, 'editor-players-epoch-list', form, differ='editor-players-tab', view=combo_open_view)
+    toggle(False)
+    g.note('UI editor-players-epoch-list: opened and closed')
+
+
+# The Players tab's edited states (P3-5b), at 1024 x 768 (the editor keeps its 1024-pixel places): the All Players
+# row's Active box and citizen percentage track on the AI page (a new scenario's player 2 is no computer, so it has
+# no AI row); the Teams Locked and Use Carbon Resource boxes on
+# the options page. Each is clicked as a person does (pclick: the iced widget, or the toolkit's control in run A).
+EDITOR_AI_EDITS = (('the Active box', 192, 84), ) + tuple(('the citizen track', 676, 84) for _ in range(6))
+# (Not the diplomacy pair: the toolkit's button shows its help in the editor form's help label, which stays drawn
+# over the next tabs in run A; iced shows no help label.)
+EDITOR_OPTIONS_EDITS = (('the Teams Locked box', 680, 224), ('the Use Carbon Resource box', 680, 299))
+
+
+def editor_players_edits(g, form, edits, what):
+    """`edits` (name, x, y at 1024 x 768) clicked in turn on the Players tab, each given a second to draw."""
+    _, win_h = g.state().get('window') or (1024, 768)
+    s = win_h / 768
+    for name, x, y in edits:
+        pclick(g, form, int(x * s), int(y * s), f'{what}: {name}', settle=1.0)
+    # the pointer off the controls (on the toolkit's side a pointer left on a control shows its help balloon, which
+    # the next milestones would capture in run A only)
+    seq = g.command(f'pointer {form} {int(900 * s)} {int(420 * s)} 0')
+    g.wait(lambda st: st['command'] >= seq, f'{what}: the pointer away', 30)
+    time.sleep(1.5)
+
+
 def iced_tour(g, a, summary):
     """--exercise iced: settings, the single-player shells (campaign picker, custom campaign, scenario select / civ
     choice, load game, scenario picker, random map), a deterministic random map game's HUD (unselected and with a unit
@@ -1347,6 +1635,7 @@ def iced_tour(g, a, summary):
     ms('editor', form)
     editor_tab(g, a, cov, form, 5, ('se_tab_players', 'esub_tab_players'), 'editor-players-tab')
     ms('editor-players-tab', form, differ='editor')
+    editor_epoch_list(g, results, form)
     prev_pl = 'editor-players-tab'
     for name, page_idx, key in (('editor-players-page2', 1, 'esub_players_diplomacy'),
                                 ('editor-players-ai', 2, 'esub_players_ai'),
@@ -1355,6 +1644,10 @@ def iced_tour(g, a, summary):
         editor_players_page(g, a, cov, form, page_idx, key, name)
         ms(name, form, differ=prev_pl)
         prev_pl = name
+        edits = {2: EDITOR_AI_EDITS, 4: EDITOR_OPTIONS_EDITS}.get(page_idx)
+        if edits:   # a checked box, a moved slider, a toggled pair: the controls work and draw as the toolkit's
+            editor_players_edits(g, form, edits, f'{name}-edited')
+            ms(f'{name}-edited', form, differ=name)
     editor_tab(g, a, cov, form, 6, ('se_tab_instructions', 'esub_tab_instructions'), 'editor-instructions-tab')
     ms('editor-instructions-tab', form, differ=prev_pl)
     editor_tab(g, a, cov, form, 4, ('se_tab_triggers', 'et_tab_triggers'), 'editor-triggers-tab')
@@ -1438,10 +1731,13 @@ def iced_tour(g, a, summary):
     random_map_combo(g, a, cov, results)
     # disable Allow Custom Civilizations (control 216) so clicking hud_civ_builder in-game opens form 35 (civ-choice)
     if g.state()['checks'].get(216) != 0:
-        seq_cc = g.command(f'check {LOBBY} 216 0')
+        seq_cc = g.command(f'mcheck {LOBBY} 216 0')
         g.wait(lambda s2: s2['command'] >= seq_cc and s2['checks'].get(216) == 0, 'disable custom civs', 30)
         time.sleep(0.5)
     cmd(f'halt {LOBBY} 0 {ICED_HALT_HUD_PT}', ('halted',))
+    # the load held before it begins, so the splash is captured as it opens (no progress, no status text: the frozen
+    # toolkit capture's state), in every run
+    cmd(f'loadhold {LOBBY} 1 1', ('load-held',))
     # trigger Start Game and capture the Splash / Loading screen (form 23) before landing on GAME (form 11)
     st_lobby = g.wait(lambda s: s['form'] == LOBBY, f'form {LOBBY}', 60)
     end_iced = time.monotonic() + 3
@@ -1453,9 +1749,11 @@ def iced_tour(g, a, summary):
         start_idx = next(idx for idx, w in st_lobby['iced'].items() if w['key'] == 'start_game')
         seq_start = g.command(f'iclick {LOBBY} {start_idx}')
     else:
-        seq_start = g.command(f'click {LOBBY} 10')
+        seq_start = g.command(f'mclick {LOBBY} 10 0')
     st_load = g.wait(lambda s: s['command'] >= seq_start and s['form'] in (SPLASH, GAME), 'splash or game form', 150)
     if st_load['form'] == SPLASH:
+        g.wait(lambda s: 'loadstart 1 1' in g.raw(), 'the load held at its start', 60)
+        time.sleep(1.0)   # the splash's frames with the held state
         pixels = fixture_driver.capture_frame(g, 'splash')
         raw = g.raw()
         (g.out / 'splash.txt').write_text(raw, encoding='latin-1')
@@ -1466,11 +1764,15 @@ def iced_tour(g, a, summary):
         results.append(row)
         (g.out / 'milestones.json').write_text(json.dumps(results, indent=2) + '\n')
         g.note(f'UI MILESTONE splash: form {SPLASH}')
+        cmd(f'loadhold {SPLASH} 1 0', ('load-held',))
         g.wait(lambda s: s['form'] == GAME, 'the game form after splash', 150)
     else:
         g.note('UI splash: form 23 transitioned directly to form 11 before poll')
+        cmd(f'loadhold {GAME} 1 0', ('load-held',))
     g.wait(lambda s: s['telemetry'].get('map') and s['telemetry'].get('ticks', 0) >= ICED_HALT_HUD_PT,
            f'PT {ICED_HALT_HUD_PT}', 180)
+    # the server's lead capped from the first halt on (ICED_LEAD_CAP)
+    cmd(f'commhold {GAME} 0 {ICED_HALT_HUD_PT + ICED_LEAD_CAP}', ('comm-held',))
     cmd(f'freeze {GAME} 1 {ICED_FROZEN_MS}', ('frozen',))
     time.sleep(1.0)
     # open the Predefined Civilization Choice screen (form 35) while halted at ICED_HALT_HUD_PT, capture, then cancel
@@ -1504,23 +1806,52 @@ def iced_tour(g, a, summary):
                 return int(p[1]), int(p[2])
         raise RuntimeError('iced_tour: the fixture reports no commhold line (not a test-profile build?)')
 
-    def hold_at(pt, what):
-        """Moves the halt on to `pt` and waits for the simulation to stand there; raises, before moving it, when the
-        input just given is scheduled past `pt` (its communications tick's PT, from the telemetry)."""
+    halted_since = [time.monotonic()]
+
+    def cap_lead(pt):
+        """The server's communications ticks held ICED_LEAD_CAP past the halt at `pt` (ICED_LEAD_CAP)."""
+        cmd(f'commhold {GAME} 0 {pt + ICED_LEAD_CAP}', ('comm-held',))
+
+    def hold_at(pt, what, latest=None, given=True):
+        """Moves the halt on to `pt` and waits for the simulation to stand there -> the PT it stands at. Raises, before
+        moving it, when the input just given is scheduled past `pt` (its communications tick's PT, from the
+        telemetry). With `latest` (a halt no capture compares: its PT need not match between runs) the halt is the
+        server's own schedule instead when that is later: the input's PT and a margin (iced_check_tick), raising only
+        from `latest` on. `given=False`: no input since the last halt (nothing to schedule; the pace is still checked)."""
         tel = g.state()['telemetry']
         ticks, ct, last = tel.get('ticks', 0), tel.get('ct', 0), tel.get('last_tick', 0)
-        per_ct = ICED_PT_PER_CT
-        due = ticks + (max(last - ct, 0) + 2) * per_ct
-        g.note(f'HUD {what}: PT {ticks} ct {ct} last {last}: the input executes by about PT {due}; halt at {pt}')
-        if due >= pt:
+        server_pt, per_ct = tel.get('server_pt', -1), tel.get('per_ct', -1)
+        if server_pt >= 0 and per_ct >= 0:
+            # the local server's own tick: the input goes out with its next communications tick or the one after
+            due = server_pt + 2 * per_ct
+        else:
+            due = ticks + (max(last - ct, 0) + 2) * ICED_PT_PER_CT
+        halted_s = round(time.monotonic() - halted_since[0], 1)
+        pace = dict(milestone=what, pt=ticks, server_pt=server_pt, lead=server_pt - ticks if server_pt >= 0 else None,
+                    pt_rate=tel.get('pt_rate'), per_ct=per_ct, tick_ms=tel.get('tick_ms'), halted_s=halted_s)
+        if latest is not None:
+            pt = iced_check_tick(pt, due, per_ct if per_ct > 0 else ICED_PT_PER_CT)
+            pace['halt'] = pt
+        summary.setdefault('hud_pace', []).append(pace)
+        g.note(f'HUD {what}: PT {ticks} ct {ct} last {last} server PT {server_pt} ({per_ct} a communications tick, '
+               f'{pace["pt_rate"]} PTs a second, average physics tick {pace["tick_ms"]} ms, halted {halted_s} s): the '
+               f'input executes by about PT {due}; halt at {pt}')
+        check_iced_pace(pace)
+        late = pt >= latest if latest is not None else given and due >= pt
+        if late:
+            limit = pt if latest is None else latest
             raise RuntimeError(f'iced_tour: {what}: the input is scheduled for about PT {due} (comm ct {ct}, last '
-                               f'{last}), past the milestone tick {pt}: the simulation was halted too long')
+                               f'{last}, server PT {server_pt}), past the milestone tick {limit}: the simulation was '
+                               f'halted too long ({halted_s} s)')
+        cap_lead(pt)
         cmd(f'halt {GAME} 0 {pt}', ('halted',))
         g.wait(lambda s: s['telemetry'].get('ticks', 0) >= pt, f'PT {pt} ({what})', 120)
         time.sleep(0.5)
         ticks_now = g.state()['telemetry'].get('ticks')
         if ticks_now != pt:
             raise RuntimeError(f'iced_tour: {what}: the halt at PT {pt} landed on PT {ticks_now}')
+        halted_since[0] = time.monotonic()
+        return pt
 
     def selected_kinds(what, want, timeout=30):
         """Waits for the selection to hold `want(selection, kinds)` -> (selection, kinds); raises with both."""
@@ -1595,14 +1926,16 @@ def iced_tour(g, a, summary):
             lclick(g, GAME, ICED_CITIZEN_BUTTON[0] * win_w, ICED_CITIZEN_BUTTON[1] * win_h, 'the Citizen button', 1.0)
 
     citizen_clicks()
-    hold_at(ICED_HALT_TRAINING_CHECK_PT, 'hud-training-queue (the clicks landed)')
+    check_pt = hold_at(ICED_HALT_TRAINING_CHECK_PT, 'hud-training-queue (the clicks landed)',
+                       latest=ICED_HALT_TRAINING_PT - ICED_HALT_CHECK_ROOM)
     queue_now = fixture_driver.box_state(g.raw())['kinds'].get(bldg_sel[0], {}).get('queue', 0)
-    if queue_now <= queue_before:
-        g.note(f'HUD hud-training-queue: no Citizen click landed by PT {ICED_HALT_TRAINING_CHECK_PT} (queue '
+    requeued = queue_now <= queue_before
+    if requeued:
+        g.note(f'HUD hud-training-queue: no Citizen click landed by PT {check_pt} (queue '
                f'{queue_now}): the clicks again')
         summary['hud_training_requeued'] = True
         citizen_clicks()
-    hold_at(ICED_HALT_TRAINING_PT, 'hud-training-queue')
+    hold_at(ICED_HALT_TRAINING_PT, 'hud-training-queue', given=requeued)
     _, kinds = selected_kinds(
         'hud-training-queue',
         lambda sel, k: sel == bldg_sel and k[sel[0]]['queue'] > queue_before)
@@ -1708,7 +2041,11 @@ def iced_tour(g, a, summary):
         g.wait(lambda s: s['command'] >= seq and s['form'] in (PAUSE, GAME), 'confirm dialog dismissed', 60)
     # unfreeze and unhalt before exiting to post-game summary (form 25) so leave_map completes cleanly. The quit
     # executes at the local server's latest communications tick, which runs on in real time while the simulation is
-    # halted; held at ICED_EXIT_PT (commhold above), the summary ends at the same game time in both runs
+    # halted; held at ICED_EXIT_PT (commhold above), the summary ends at the same game time in both runs. Close the
+    # pause menu first if still open after confirm-dialog: while form 28 is open the server is paused (`pts = 0`) and
+    # cannot advance to ICED_EXIT_PT.
+    if g.state()['form'] == PAUSE and comm_hold_state()[1] < ICED_EXIT_PT:
+        press(g, a, cov, PAUSE, 'return_to_game', EV['go_return'], (GAME,), 'pause menu closed for commhold')
     g.wait(lambda s: comm_hold_state()[1] == ICED_EXIT_PT, f'the server at the held PT {ICED_EXIT_PT}', 120)
     cur_form = g.state()['form']
     cmd(f'freeze {cur_form} 0 0', ('frozen',))
@@ -1753,7 +2090,7 @@ def ai_game(g, a, summary):
             fixture_driver.capture_frame(g, 'ai-lobby')
         except RuntimeError as error:   # evidence only
             g.note(f'CAPTURE ai-lobby skipped: {error}')
-    seq = g.command(f'click {LOBBY} 10')
+    seq = g.command(f'mclick {LOBBY} 10 0')
     g.note('UI ACTION Start Game queued')
     g.wait(lambda s: s['command'] >= seq and s['form'] == GAME, 'the game form', 600)
     summary['civ_preempt'] = fixture_driver.civ_preempt(g)
@@ -1846,7 +2183,7 @@ def scenes(g, a, summary):
         # the first halt before the start: the game never runs past it, however long the start takes
         first = next(s['halt'] for s in session['steps'] if 'halt' in s)
         command(f'halt {LOBBY} 0 {first}', ('halted',))
-        seq = g.command(f'click {LOBBY} 10')
+        seq = g.command(f'mclick {LOBBY} 10 0')
         g.wait(lambda s: s['command'] >= seq and s['form'] == GAME, 'the game form', 600)
         g.wait(lambda s: s['telemetry'].get('map') and s['telemetry'].get('ticks', 0) >= first, f'PT {first}', 600)
         summary['civ_preempt'] = fixture_driver.civ_preempt(g)
@@ -1968,7 +2305,7 @@ def scenes(g, a, summary):
             summary['lobby_game2'] = fixture_driver.setup_lobby(g, a)
             first2 = step['restart_game']
             command(f'halt {LOBBY} 0 {first2}', ('halted',))
-            seq = g.command(f'click {LOBBY} 10')
+            seq = g.command(f'mclick {LOBBY} 10 0')
             g.wait(lambda s: s['command'] >= seq and s['form'] == GAME, 'the game form (game 2)', 600)
             g.wait(lambda s: s['telemetry'].get('map') and s['telemetry'].get('ticks', 0) >= first2,
                    f'PT {first2} (game 2)', 600)
@@ -2071,6 +2408,10 @@ def run(a):
         summary['switches'] = switches_taken(g, a)
         g.note('MAIN MENU reached')
         time.sleep(2)
+        if 'main_menu' in iced_switches(a):
+            # the pointer rests on Multiplayer from the start: the capture waits for its help banner, which the
+            # toolkit's form shows after its help delay (2 s) and the frozen captures show, not for a time
+            wait_iced_help(g, 'the main menu help banner')
         milestone(g, summary['milestones'], 'main-menu', MAIN)
         if a.exercise == 'menu':
             summary['result'] = 'PASS'
@@ -2178,8 +2519,11 @@ def main():
     ap.add_argument('--no-render', action='store_true', help="GX's null 3D device (EE_GX_NULL3D)")
     ap.add_argument('--render-key-ms', type=int, default=1000, help='with --no-render: one drawn scene every MS real ms')
     ap.add_argument('--seed', type=lambda v: int(v, 0), help='the start seed (EE_TEST_SEED)')
-    ap.add_argument('--pt-rate', type=int, help='pin the PT rate (network.pt_rate.min = max = N)')
+    ap.add_argument('--pt-rate', type=int,
+                    help=f'pin the PT rate (network.pt_rate.min = max = N; iced: {ICED_PT_RATE} unless given)')
     a = ap.parse_args()
+    if a.exercise == 'iced' and not a.pt_rate:
+        a.pt_rate = ICED_PT_RATE
     if not 1 <= a.ai_players < VISIBLE_SLOTS:
         ap.error('--ai-players must be 1..7')
     if a.seed is not None and not 0 <= a.seed <= 0xffffffff:

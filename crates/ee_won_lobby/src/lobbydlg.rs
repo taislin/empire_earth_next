@@ -23,7 +23,7 @@ use std::ops::Deref;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use ee_won_gui::handles::{StateCell, SyncCell};
+use ee_won_core::handles::{StateCell, SyncCell};
 
 use crate::dialogs;
 use crate::eegame::{game_call, EeWonEeGameCall as GC};
@@ -785,7 +785,7 @@ const FD_LIST: usize = 0;
 const FD_DELETE: usize = 1;
 const FD_LOAD: usize = 2;
 /// The dialogs' OK (100001) and Cancel (100002) results.
-const DIALOG_OK: isize = 100001;
+pub(crate) const DIALOG_OK: isize = 100001;
 const DIALOG_CANCEL: isize = 100002;
 /// `HTTPDocType_TOU` (WONRouting.h): the terms of use document.
 const HTTPDOC_TYPE_TOU: isize = 1;
@@ -952,7 +952,7 @@ impl EeWonLobbyDlg {
             if let Some(r) = comp_op(op, a, b, c) {
                 return r;
             }
-            if op == Op::Find && ee_won_gui::compobj::is_real_game() {
+            if op == Op::Find && ee_won_core::game::is_game() {
                 return game_find(a, b);
             }
             if let Some(r) = crate::widgets::dlg_op(self.dialog as isize, op, a, b, c) {
@@ -1337,6 +1337,32 @@ impl EeWonLobbyDlg {
         self.on(CG_ASK, Op::SetVisible, internet as isize, 0);
     }
 
+    /// The dialog's answer as its own controls hold it, after a run that gave `result` (the lobby logic's asked
+    /// dialogs, `logicshell.rs`'s `ask`; an external UI answers with its own): the inputs the logic reads after the
+    /// run, in order. LanName, LanPort, Password, AddFriend: the input; DirectConnect: the name and the address;
+    /// CreateGame: the name, the password (empty unless its radio is checked), ask to join and invite only ("1" or
+    /// "0") and the skill combo's selection.
+    pub(crate) fn answer(&self, result: i32) -> crate::lanview::DialogAnswer {
+        use EeWonLobbyDlgKind as K;
+        let text = |i: usize| {
+            let units = ee_won_gui::inputobj::game_text(self.ctl(i)).unwrap_or_default();
+            ee_won_core::text::WonText::from_units(&units).to_string()
+        };
+        let checked = |i: usize| if self.flag(i, Op::ButtonIsChecked) { "1" } else { "0" }.to_owned();
+        let inputs = match self.kind {
+            K::LanName | K::LanPort | K::Password | K::AddFriend => vec![text(S_INPUT)],
+            K::DirectConnect => vec![text(S_INPUT), text(DC_ADDRESS)],
+            K::CreateGame => {
+                let password =
+                    if self.flag(CG_PASSWORD_RADIO, Op::ButtonIsChecked) { text(CG_PASSWORD) } else { String::new() };
+                let skill = self.on(CG_SKILL, Op::ComboGetSel, 0, 0) as i32;
+                vec![text(S_INPUT), password, checked(CG_ASK), checked(CG_INVITE), skill.to_string()]
+            }
+            _ => Vec::new(),
+        };
+        crate::lanview::DialogAnswer { accepted: result as isize == DIALOG_OK, inputs }
+    }
+
     fn get_game(&self) -> isize {
         let game = self.op(Op::GameCreate, 0, self.game_type.get() as isize, 0);
         self.op(Op::GameSetName, game, self.ctl(S_INPUT), 0);
@@ -1567,16 +1593,35 @@ impl EeWonLobbyDlg {
     }
 
     /// Delete's press: after a yes, the selected file and its entry removed (true); a no leaves both (false).
+    /// Delete's press: its question, then the selected file removed on a yes. In the game the question is asked
+    /// (P3-6 step 2) and the press counts as handled; a driver's world answers `FileAskDelete` at once (a no: not
+    /// handled, the press goes to the dialog).
     fn delete_selected_file(&self) -> bool {
+        if ee_won_net::cppnet::bound() {
+            let id = self.id as isize;
+            crate::gameprv::ask_file_delete(Box::new(move |result| {
+                if result as isize == DIALOG_OK {
+                    if let Some(dialog) = lookup(id) {
+                        dialog.delete_file_now();
+                    }
+                }
+            }));
+            return true;
+        }
         if self.op(Op::FileAskDelete, 0, 0, 0) != DIALOG_OK {
             return false;
         }
+        self.delete_file_now();
+        true
+    }
+
+    /// The selected file removed, and its entry from the list.
+    fn delete_file_now(&self) {
         let path = self.selected_file();
         self.op(Op::FileDelete, path.as_ptr() as isize, 0, 0);
         let list = self.ctl(FD_LIST);
         let item = self.op(Op::ListGetSel, list, 0, 0);
         self.op(Op::ListRemove, list, item, 0);
-        true
     }
 
     // ---- an external UI standing in for the dialog (iced_ui::won_dialogs through lanview.rs): its rows read from
@@ -1714,6 +1759,49 @@ impl EeWonLobbyDlg {
         if self.running.get() {
             return false;
         }
+        if self.connect_list(game) {
+            return true;
+        }
+        self.on(CN_LIST, Op::RequestFocus, 0, 0);
+        self.ended.set(false);
+        self.running.set(true);
+        let _guard =
+            crate::lanview::push_dialog_on(crate::lanview::LobbyDialogKind::ConnectWait, lookup(self.id as isize));
+        let result = self.me(Op::DoDialog, 0, 0);
+        self.running.set(false);
+        result == DIALOG_OK
+    }
+
+    /// EELobbyConnectDialog::Run without its nested loop (the lobby driver, P3-6 step 3): the lines listed as Run
+    /// lists them; unless all are ready the dialog is begun, and `then` gets whether every player connected (its OK)
+    /// once it has ended (false while a run is under way).
+    pub(crate) fn connect_begin(&self, game: isize, then: Box<dyn FnOnce(bool) + Send>) {
+        if self.kind != EeWonLobbyDlgKind::Connect || self.running.get() {
+            return then(false);
+        }
+        if self.connect_list(game) {
+            return then(true);
+        }
+        self.on(CN_LIST, Op::RequestFocus, 0, 0);
+        self.ended.set(false);
+        self.running.set(true);
+        let id = self.id as isize;
+        let shown = crate::lanview::push_dialog_on(crate::lanview::LobbyDialogKind::ConnectWait, lookup(id));
+        crate::lobbyprv::dlg_begin_driven(
+            self.dialog as isize,
+            Box::new(move |result| {
+                drop(shown);
+                if let Some(d) = lookup(id) {
+                    d.running.set(false);
+                }
+                then(result as isize == DIALOG_OK);
+            }),
+        );
+    }
+
+    /// The connect dialog's lines for `game`'s seated players (the host ready, the others searching) and its button
+    /// (Abort Launch for the host, else Leave Game): whether every listed player is ready already.
+    fn connect_list(&self, game: isize) -> bool {
         let mut all = true;
         let host = self.op(Op::GameIsHost, game, 0, 0) != 0;
         let text = if host { EeWonLobbyDlgString::AbortLaunch } else { EeWonLobbyDlgString::LeaveGame };
@@ -1733,17 +1821,7 @@ impl EeWonLobbyDlg {
             }
         }
         self.on(CN_LIST, Op::ListEndUpdate, 0, 0);
-        if all {
-            return true;
-        }
-        self.on(CN_LIST, Op::RequestFocus, 0, 0);
-        self.ended.set(false);
-        self.running.set(true);
-        let _guard =
-            crate::lanview::push_dialog_on(crate::lanview::LobbyDialogKind::ConnectWait, lookup(self.id as isize));
-        let result = self.me(Op::DoDialog, 0, 0);
-        self.running.set(false);
-        result == DIALOG_OK
+        all
     }
 
     /// EELobbyConnectDialog::End: the dialog closed as launched or cancelled.

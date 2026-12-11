@@ -9,7 +9,7 @@
 //! maximise buttons are held with a reference, as the original's `SmartPtr`s) and the events. `guictl` keeps the
 //! split's decisions, as before.
 
-use crate::handles::StateCell as RefCell;
+use ee_won_core::handles::StateCell as RefCell;
 use std::ffi::c_void;
 use std::sync::Arc;
 

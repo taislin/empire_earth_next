@@ -5,11 +5,12 @@ use std::sync::Mutex;
 use ee_iced::Probed;
 use iced_core::{Event, Point, Rectangle};
 
+pub(super) use super::actions::ScreenAction;
 use super::{
     campaign, campaign_editor, campaign_scenario, chat_input, chat_log, civ_builder, civ_choice, custom_campaign,
     diplomacy, editor_subscreens, editor_triggers, file_picker, game_tools, hud, lan_lobby, main_menu, modal_dialog,
-    pause_menu, post_game, random_map, save_game, scenario_editor, scenario_intro, settings, single_player, splash,
-    theme, won_dialogs, won_internet, won_staging, ScreenId, ScreenSet,
+    nav, pause_menu, post_game, random_map, save_game, scenario_editor, scenario_intro, settings, single_player,
+    splash, theme, won_dialogs, won_internet, won_staging, ScreenId, ScreenSet,
 };
 
 #[cfg_attr(test, allow(dead_code))]
@@ -118,124 +119,6 @@ pub(super) enum ScreenMessage {
     ModalDialog(modal_dialog::Message),
 }
 
-/// Actions sent from the graphics thread back to the UI thread.
-#[cfg_attr(test, allow(dead_code))]
-#[derive(Debug, PartialEq)]
-pub(super) enum ScreenAction {
-    Event(u32),
-    SetEditText {
-        control: u32,
-        text: String,
-    },
-    Settings(settings::Action),
-    LobbyEvent {
-        control: u32,
-        event: u32,
-    },
-    LobbyCombo {
-        control: u32,
-        selection: u32,
-        event: u32,
-    },
-    LobbyCheckbox {
-        control: u32,
-        checked: bool,
-        event: u32,
-    },
-    SaveLoadEvent(u32),
-    TriggerFormControl(u32),
-    ListSelect {
-        form: u32,
-        control: u32,
-        line: u32,
-    },
-    PauseMenuEvent(u32),
-    ChatEvent(u32),
-    PostGameEvent(u32),
-    CivBuilder(civ_builder::Action),
-    Hud(hud::Action),
-    ScenarioIntroEvent(u32),
-    Diplomacy(diplomacy::Action),
-    ScenarioEditor(scenario_editor::Action),
-    CustomCampaign(custom_campaign::Action),
-    CampaignScenario(campaign_scenario::Action),
-    CivChoice(civ_choice::Action),
-    ChatInput(chat_input::Action),
-    EditorSubscreens(editor_subscreens::Action),
-    CampaignEditor(campaign_editor::Action),
-    EditorTriggers(editor_triggers::Action),
-    LanLobby(lan_lobby::Action),
-    WonInternet(won_internet::Action),
-    WonDialogs(won_dialogs::Action),
-    WonStaging(won_staging::Action),
-    ModalDialog(modal_dialog::Action),
-    /// Plays an explicit UI sound effect on the UI thread (non-blocking for the graphics thread).
-    #[allow(dead_code)]
-    PlaySound(&'static str),
-}
-
-impl ScreenAction {
-    /// Whether this dispatched action represents a UI button click that should play `mButtonDownSound`
-    /// (`sounds\button3.wav`).
-    pub(super) fn plays_click_sound(&self) -> bool {
-        matches!(
-            self,
-            ScreenAction::Event(_)
-                | ScreenAction::Hud(
-                    hud::Action::MainGameEvent(_) | hud::Action::OptionsEvent(_) | hud::Action::TriggerControl { .. },
-                )
-                | ScreenAction::Settings(settings::Action::Event(_))
-                | ScreenAction::LobbyEvent { .. }
-                | ScreenAction::SaveLoadEvent(_)
-                | ScreenAction::TriggerFormControl(_)
-                | ScreenAction::PauseMenuEvent(_)
-                | ScreenAction::ChatEvent(_)
-                | ScreenAction::PostGameEvent(_)
-                | ScreenAction::ScenarioIntroEvent(_)
-                | ScreenAction::Diplomacy(diplomacy::Action::Event(_) | diplomacy::Action::TributeClick { .. })
-                | ScreenAction::CustomCampaign(custom_campaign::Action::Event(_))
-                | ScreenAction::CampaignScenario(campaign_scenario::Action::Event(_))
-                | ScreenAction::CivChoice(civ_choice::Action::Event(_))
-                | ScreenAction::ChatInput(chat_input::Action::Event(_))
-                | ScreenAction::WonInternet(
-                    won_internet::Action::SelectRootTab(_)
-                        | won_internet::Action::OpenOptions
-                        | won_internet::Action::BackToMainMenu
-                        | won_internet::Action::Login { .. }
-                        | won_internet::Action::CreateAccount { .. }
-                        | won_internet::Action::AcceptTou
-                        | won_internet::Action::DeclineTou
-                        | won_internet::Action::CreateRoom { .. }
-                        | won_internet::Action::JoinGame { .. }
-                        | won_internet::Action::HostGame
-                        | won_internet::Action::RefreshGames
-                        | won_internet::Action::Logout
-                )
-                | ScreenAction::WonDialogs(won_dialogs::Action::DirectConnect { .. })
-                | ScreenAction::WonDialogs(won_dialogs::Action::SetLanName(_))
-                | ScreenAction::WonDialogs(won_dialogs::Action::SetLanPort(_))
-                | ScreenAction::WonDialogs(won_dialogs::Action::SubmitPassword(_))
-                | ScreenAction::WonDialogs(won_dialogs::Action::AddFriend(_))
-                | ScreenAction::WonDialogs(won_dialogs::Action::SelectNetworkAdapter(_))
-                | ScreenAction::WonDialogs(won_dialogs::Action::AbortLaunch)
-                | ScreenAction::WonDialogs(won_dialogs::Action::LeaveGame)
-                | ScreenAction::WonDialogs(won_dialogs::Action::LoadSavedGame { .. })
-                | ScreenAction::WonDialogs(won_dialogs::Action::DeleteSavedGame { .. })
-                | ScreenAction::WonDialogs(won_dialogs::Action::CancelStatus)
-                | ScreenAction::WonDialogs(won_dialogs::Action::ConfirmAccepted)
-                | ScreenAction::WonDialogs(won_dialogs::Action::RetryLobby)
-                | ScreenAction::WonDialogs(won_dialogs::Action::DismissDialog)
-                | ScreenAction::WonStaging(
-                    won_staging::Action::LaunchGame
-                        | won_staging::Action::LeaveGame
-                        | won_staging::Action::SetReady(_)
-                        | won_staging::Action::KickPlayer { .. }
-                )
-                | ScreenAction::ModalDialog(modal_dialog::Action::TriggerButton(_))
-        )
-    }
-}
-
 /// Live visual metadata recorded by `EEUIFMGStatusBox` for the iced HUD (stored on [`Mailbox`],
 /// cleared on selection change and map unload).
 #[derive(Default)]
@@ -302,9 +185,29 @@ pub(crate) fn clear_hud_icon_bar_snapshot() {
 pub(super) struct Mailbox {
     /// the iced screens up, bottom first (the UI thread's last pump): the top one gets the input
     pub(super) stack: Vec<ScreenId>,
+    /// the model-backed screens' stack (they have no toolkit form: [`nav`]), the UI thread's
+    pub(super) nav: nav::Nav,
+    /// the model-backed screens' `SwitchToForm` / `OpenForm` waiting for the UI thread's message, in order
+    pub(super) screen_requests: std::collections::VecDeque<nav::ScreenRequest>,
+    /// the civilization builder's forms' model (the UI thread's: `with_civ_builder`)
+    #[cfg_attr(test, allow(dead_code))]
+    pub(super) civ_builder: crate::screens::civ_builder_model::CivBuilderForms,
+    /// the game lobby's form's model (the UI thread's, read by the fixture's poll: `with_lobby`)
+    #[cfg_attr(test, allow(dead_code))]
+    pub(super) lobby: crate::screens::lobby_model::LobbyControls,
+    /// the campaign scenario selection screen's manager (the campaign chosen and its texts: `campaign_form_manager`),
+    /// from its first use until the UI manager goes, as the form that held it lived
+    #[cfg(not(test))]
+    pub(super) campaign_form: Option<crate::screens::form_managers::CampaignManager>,
+    /// the civilization choice's model (the UI thread's: `with_civ_choice`)
+    #[cfg_attr(test, allow(dead_code))]
+    pub(super) civ_choice: crate::screens::civ_choice::CivChoice,
     /// the toolkit form under the top screen (its id; 0 for none): the fixture's `iclick` names it, as its `click`
     /// does, also for a screen that is no toolkit form of its own (the editor's sub-dialogs over the editor's form)
     pub(super) top_form: u32,
+    /// the UI thread's pump passes finished (`pump_begin`): a thread that changed the UI waits for the next ones
+    /// (`await_pump`)
+    pub(super) pumps: u64,
     /// to the top screen: input events, each at the pointer (`None`) or at a point of its own (the fixture's clicks)
     pub(super) events: Vec<(Event, Option<Point>)>,
     /// to the screens: their texts, as each (re)opened (it starts over)
@@ -324,8 +227,6 @@ pub(super) struct Mailbox {
     /// last civ builder snapshot sent from the UI thread (for change detection)
     #[cfg_attr(test, allow(dead_code))]
     pub(super) last_civ_builder: Option<civ_builder::Snapshot>,
-    /// from the civ builder screen: scrollbar offsets to sync back to toolkit list bars (`SetScrollValue`)
-    pub(super) civ_scroll_outbox: Vec<civ_builder::ScrollSync>,
     /// to the HUD screen: live HUD refreshes (resources, selection, command card, clock)
     pub(super) updated_hud: Option<Box<hud::Snapshot>>,
     /// last HUD snapshot sent from the UI thread (for change detection)
@@ -408,6 +309,13 @@ pub(super) struct Mailbox {
     /// fixture's `iced_drawn` line: a capture can wait for a frame that drew its screen)
     pub(super) drawn: Vec<ScreenId>,
     pub(super) drawn_frames: u64,
+    /// from the graphics thread: its last frame showed the top screen's help banner (its help delay passed; the
+    /// fixture's `iced_help` line: a capture can wait for the banner, as the toolkit's capture shows it)
+    pub(super) help_shown: bool,
+    /// from the graphics thread: the LAN lobby's game selection after its last frame, when it is the top screen:
+    /// `(a game is selected, its Join is enabled)` (the fixture's `iced_lan` line: the harness clicks Join only once
+    /// the lobby lists the selected game as joinable)
+    pub(super) lan_selection: Option<(bool, bool)>,
     /// from the top screen: a widget (a text input) held the keyboard focus after its last frame, so the keys are
     /// its, not the game's
     pub(super) text_focused: bool,

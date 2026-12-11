@@ -199,3 +199,9 @@ Unit tests (the section above) are part of step 3, not a later step.
   - `iced` — **15/34 PASS** on Linux (`editor-triggers-tab` 0.53%, `hud` 0.65%, `editor` 0.90%, `editor-map-tab` 0.91%, `save-game` 0.96%, `hud-selected` 1.14%, `scenario-picker` 1.17%, `load-game` 1.18%, `editor-triggers-areas` 1.27%, `editor-players-tab` 1.41%, `editor-terrain-tab` 1.53%, `game-tools` 1.59%, `editor-triggers-effects` 1.69%, `splash` 1.71%, `chat-input` 1.75%; **26/34 PASS** on Windows at `874672d80`).
   - `won` — **6/9 PASS** (`host-lan-screen` 1.15%, `joiner-lan-screen` 1.15%, `joiner-lan-list` 1.29%, `host-lobby-open` 1.75%, `joiner-lobby-open` 1.75%, `host-create-dialog` 1.88%; remaining 3 staging milestones `0.21%–0.42%` non-text).
 - See [iced-followup.md](iced-followup.md) for the full Phase 2 Review breakdown and Phase 3 hand-off.
+
+## Status (2026-12-10, Phase 3 started)
+
+- The entry check passed on rust b5111357e (iced-followup.md 5h). Lane `p3a`: every `ui_iced.*` switch defaults
+  on (the off path kept for `iced_compare.py`'s run A); the Phase 3 census, the screen-model pattern, the
+  frozen-reference parity gate and the lane plan are in [iced-phase3-plan.md](iced-phase3-plan.md).

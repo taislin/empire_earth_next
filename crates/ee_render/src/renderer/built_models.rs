@@ -102,6 +102,8 @@ pub struct BuiltModel {
     revision: u64,
     /// a root's entry in the model store and the revision it was built at
     synced: Option<(ModelId, u64)>,
+    /// what the last kept scroll of each texture axis changed (u, v), put back by its restore
+    kept: [Vec<f32>; 2],
 }
 
 impl BuiltModel {
@@ -122,6 +124,7 @@ impl BuiltModel {
             draw: ModelDrawState::default(),
             revision: 0,
             synced: None,
+            kept: [Vec::new(), Vec::new()],
         }
     }
 
@@ -378,11 +381,12 @@ impl BuiltModels {
         Some(ModelVolumes { center: m.center, radius: m.radius, bbox: m.bounds })
     }
 
-    /// Every vertex's texture coordinate `axis` moved by `delta`; the old values.
-    pub fn scroll(&mut self, id: BuiltModelId, axis: TexAxis, delta: f32) -> Vec<f32> {
+    /// Every vertex's texture coordinate `axis` moved by `delta`; with `keep`, the old values kept for
+    /// [`Self::restore`].
+    pub fn scroll(&mut self, id: BuiltModelId, axis: TexAxis, delta: f32, keep: bool) {
         let which = axis.index();
-        let Some(m) = self.models.get_mut(id) else { return Vec::new() };
-        let kept = m
+        let Some(m) = self.models.get_mut(id) else { return };
+        let old = m
             .vertices
             .iter_mut()
             .map(|v| {
@@ -391,15 +395,17 @@ impl BuiltModels {
                 old
             })
             .collect();
+        if keep {
+            m.kept[which] = old;
+        }
         self.changed(id);
-        kept
     }
 
-    /// The texture coordinates `axis` put back to `kept`.
-    pub fn restore(&mut self, id: BuiltModelId, axis: TexAxis, kept: &[f32]) {
+    /// The texture coordinates `axis` put back to what the last kept [`Self::scroll`] changed.
+    pub fn restore(&mut self, id: BuiltModelId, axis: TexAxis) {
         let which = axis.index();
         let Some(m) = self.models.get_mut(id) else { return };
-        for (v, &k) in m.vertices.iter_mut().zip(kept) {
+        for (v, &k) in m.vertices.iter_mut().zip(&m.kept[which]) {
             v.uv[which] = k;
         }
         self.changed(id);
@@ -520,6 +526,7 @@ impl BuiltModels {
         Some(BuiltView {
             name: String::from_utf8_lossy(&m.name).into_owned(),
             points: m.points(),
+            uvs: m.vertices.iter().map(|v| v.uv).collect(),
             normals: m
                 .vertices
                 .iter()
@@ -552,6 +559,7 @@ impl BuiltModels {
 pub struct BuiltView {
     pub name: String,
     pub points: Vec<Ge3DPoint>,
+    pub uvs: Vec<[f32; 2]>,
     pub normals: Vec<ee_base::math::types::GeVector>,
     pub opacities: Vec<f32>,
     pub triangles: Vec<[u32; 3]>,

@@ -10,9 +10,17 @@ use std::sync::Once;
 
 use super::*;
 
-/// The GE model at `a` (the fixtures' addresses).
-fn ge(a: usize) -> EeGfxModel {
-    EeGfxModel::Ge(a as *mut c_void)
+/// The fixtures' loaded model `n` (its index the fixture's number).
+fn ge(n: u32) -> EeGfxModel {
+    EeGfxModel::test_loaded(n)
+}
+
+/// The handle of the fixtures' loaded model `n`.
+fn h(n: u32) -> Option<ee_sim::geom::model_handle::ModelHandle> {
+    match ge(n) {
+        EeGfxModel::Loaded(h) => Some(h),
+        _ => None,
+    }
 }
 use crate::gfx::effect_state::EeGfxEffectRecord;
 use crate::gfx::golden_fill_replay::{FClass, FCommand, FPlayer, FStats};
@@ -22,11 +30,11 @@ use ee_sim::world::unit_fields::EeUnitsComplexUnitFields;
 
 pub(crate) struct FGobj {
     pub(crate) fields: EeDataGraphicObjectFields,
-    pub(crate) models: [usize; 14],
-    pub(crate) textures: [usize; 14],
+    pub(crate) models: [Option<ee_sim::geom::model_handle::ModelHandle>; 14],
+    pub(crate) textures: [Option<crate::renderer::textures::AnimatedTextureId>; 14],
     pub(crate) tag_points: [usize; 14],
     pub(crate) tags: usize,
-    pub(crate) model: usize,
+    pub(crate) model: Option<ee_sim::geom::model_handle::ModelHandle>,
     pub(crate) default_point: Ge3DPoint,
     pub(crate) top_point: Ge3DPoint,
     pub(crate) turrets: [usize; 3],
@@ -38,11 +46,11 @@ impl Default for FGobj {
     fn default() -> Self {
         FGobj {
             fields: ee_data::tables::graphic_object_default(),
-            models: [0; 14],
-            textures: [0; 14],
+            models: [None; 14],
+            textures: [None; 14],
             tag_points: [0; 14],
             tags: 0,
-            model: 0,
+            model: None,
             default_point: Ge3DPoint::default(),
             top_point: Ge3DPoint::default(),
             turrets: [0; 3],
@@ -56,14 +64,14 @@ impl Default for FGobj {
 #[repr(C)]
 struct FTurret {
     position: [f32; 3],
-    model: usize,
+    model: Option<ee_sim::geom::model_handle::ModelHandle>,
 }
 
 #[derive(Default)]
 #[repr(C)]
 struct FOrbital {
     vtable: usize,
-    model: usize,
+    model: Option<ee_sim::geom::model_handle::ModelHandle>,
     speed: f32,
     angle: f32,
 }
@@ -193,20 +201,20 @@ fn world(kind: i32) -> World {
     graphic.fields.mFrameCounts[13] = 6;
     graphic.fields.mLastFrames[2] = 9;
     graphic.fields.mLoops[3] = true;
-    graphic.textures[1] = 0x7100;
-    graphic.models[2] = 0x7200;
-    graphic.model = 0x7300;
+    graphic.textures[1] = crate::renderer::textures::AnimatedTextureId::from_raw(0x7100);
+    graphic.models[2] = h(0x7200);
+    graphic.model = h(0x7300);
     stats.links.mModel = ee_sim::world::unit_class_fields::GraphicObjectHandle::from_raw(addr(&*graphic));
     let turrets = vec![
-        Box::new(FTurret { model: 0x8100, ..Default::default() }),
-        Box::new(FTurret { model: 0x8200, ..Default::default() }),
+        Box::new(FTurret { model: h(0x8100), ..Default::default() }),
+        Box::new(FTurret { model: h(0x8200), ..Default::default() }),
     ];
-    let orbitals = vec![Box::new(FOrbital { model: 0x9100, speed: 2.0, angle: 0.25, ..Default::default() })];
+    let orbitals = vec![Box::new(FOrbital { model: h(0x9100), speed: 2.0, angle: 0.25, ..Default::default() })];
     let lists =
         vec![turrets.iter().map(|t| addr(&**t)).collect::<Vec<_>>(), orbitals.iter().map(|o| addr(&**o)).collect()];
     graphic.turrets = vector(&lists[0]);
     graphic.orbitals = vector(&lists[1]);
-    let effect_object = Box::new(FGobj { model: 0x7400, ..Default::default() });
+    let effect_object = Box::new(FGobj { model: h(0x7400), ..Default::default() });
     let mut effect = Box::new(FGeffect::default());
     effect.fields.mSize = 3.0;
     effect.fields.mFlag1 = true;
@@ -280,7 +288,7 @@ fn refs(w: &World) -> EeGfxEffectRefs {
         target: &w.target,
         from_unit: &w.none,
         to_unit: &w.none,
-        plane_model: ge(w.plane as usize),
+        plane_model: ge(w.plane as u32),
         volcano_model: &w.volcano,
         unit_graphic,
     }
@@ -295,7 +303,7 @@ fn the_kept_objects_members_and_records() {
     let w = world(0x1a);
     let r = refs(&w);
     let a = ask(&w, &r, 0);
-    assert_eq!(a.texture_at(1) as usize, 0x7100);
+    assert_eq!(a.texture_at(1), EeGfxTexture::loaded(crate::renderer::textures::AnimatedTextureId::from_raw(0x7100)));
     assert_eq!(a.model_at(2), ge(0x7200));
     assert_eq!(a.model(), ge(0x7300));
     assert_eq!(a.unit_model_at(2), ge(0x7200));
@@ -305,8 +313,8 @@ fn the_kept_objects_members_and_records() {
     assert_eq!(a.orbital_count(), 1);
     assert_eq!(a.orbital(0), EeGfxOrbital { model: ge(0x9100), speed: 2.0, angle: 0.25 });
     assert_eq!(Gobj(addr(&*w.graphic)).num_parts(), 2);
-    assert_eq!(Gobj(addr(&*w.graphic)).find_turret_part(0x8200), (0, Some(1)));
-    assert_eq!(Gobj(addr(&*w.graphic)).find_turret_part(0x8300), (3, None));
+    assert_eq!(Gobj(addr(&*w.graphic)).find_turret_part(h(0x8200)), (0, Some(1)));
+    assert_eq!(Gobj(addr(&*w.graphic)).find_turret_part(h(0x8300)), (3, None));
     assert_eq!(a.default_point(), Ge3DPoint { x: 0.0, y: 0.0, z: 2.0 });
 }
 

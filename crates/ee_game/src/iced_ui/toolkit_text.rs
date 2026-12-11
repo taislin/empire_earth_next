@@ -543,6 +543,20 @@ impl TextLayout<'_> {
         Some(self.finish(&f, font, label_line(&f, text, rect, border, align, fit), color))
     }
 
+    /// A multi-line text label's lines ([`multi_line_label`], no scroll strip unless the lines overflow it).
+    pub fn multi_line(
+        &self,
+        text: &str,
+        rect: Rectangle,
+        font: ControlFont,
+        border: f32,
+        color: Color,
+    ) -> Option<PlacedText> {
+        let f = self.font(font, rect, border).filter(|_| !text.is_empty())?;
+        let (glyphs, _) = multi_line_label(&f, text, rect, border, false);
+        Some(self.finish(&f, font, glyphs, color))
+    }
+
     /// A button's text ([`button_line`]).
     pub fn button(
         &self,

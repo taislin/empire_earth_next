@@ -14,7 +14,7 @@
 //! Every method is the original's statements in order with the calls out at the same points (`guimulti` and
 //! `guidraw` keep the decisions). The states are behind `RefCell`s never borrowed across a call out.
 
-use crate::handles::StateCell as RefCell;
+use ee_won_core::handles::StateCell as RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ops::Deref;

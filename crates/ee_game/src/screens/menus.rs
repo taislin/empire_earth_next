@@ -4,7 +4,7 @@
 //! toolkit makes an `EEScreenEvent` (`ee/EEScreenEvent.h`) for each of their controls and form-open events, carrying
 //! one of the codes below, and its `ProcessEvent` comes here ([`dispatch`]). What stays C++ is the registration (the
 //! control-event factory asks [`event_for_control`]) and the [`MenuHost`] calls: the toolkit's (push, pop, a form's
-//! open event, a control's display mode and text, a hot key, a resource string, a message box) and the game's (quit,
+//! open event, an edit box's text, a resource string, a message box) and the game's (quit,
 //! the external lobby, the editors, the civilization builder, the lobby's options, the local server).
 //!
 //! The pattern for every form that moves whole (docs/RUST_PLAN.md "R6 game screens", step 2): the form's events are
@@ -23,7 +23,8 @@ use crate::screens::single_player::{self, EeScreensSinglePlayerSlot};
 
 // ---- the events (EEScreenEvent::mEvent)
 
-/// The main menu's open event (form event 1).
+/// The main menu's open event (form event 1): its screen's open since the main menu is model-backed (iced_ui::nav,
+/// `bridge::menus::nav_opened`).
 pub const EE_SCREENS_MAIN_OPEN: u32 = 0x0c01;
 pub const EE_SCREENS_MAIN_SINGLE_PLAYER: u32 = 0x0c02;
 pub const EE_SCREENS_MAIN_MULTI_PLAYER: u32 = 0x0c03;
@@ -48,19 +49,16 @@ pub const EE_SCREENS_SP_LEARNING: u32 = 0x0604;
 pub const EE_SCREENS_SP_LOAD_GAME: u32 = 0x0605;
 pub const EE_SCREENS_SP_MAIN_MENU: u32 = 0x0606;
 pub const EE_SCREENS_SP_RANDOM_MAP: u32 = 0x0607;
-/// The play campaign screen: Back, the three campaigns, the mouse over their buttons, its open event (set by the
-/// single player screen's Campaign), Custom Campaign, the learning campaign.
+/// The play campaign screen: Back, the three campaigns, its open event (set by the single player screen's Campaign),
+/// Custom Campaign, the learning campaign. (The mouse over a campaign's button, 0x0805, showed its description in
+/// the form's label: the screen's model since the screen is model-backed, [`campaign_description`].)
 pub const EE_SCREENS_PC_BACK: u32 = 0x0801;
 pub const EE_SCREENS_PC_CAMPAIGN_1: u32 = 0x0802;
 pub const EE_SCREENS_PC_CAMPAIGN_2: u32 = 0x0803;
 pub const EE_SCREENS_PC_CAMPAIGN_3: u32 = 0x0804;
-pub const EE_SCREENS_PC_MOUSE_OVER: u32 = 0x0805;
 pub const EE_SCREENS_PC_OPEN: u32 = 0x0806;
 pub const EE_SCREENS_PC_CUSTOM: u32 = 0x0807;
 pub const EE_SCREENS_PC_LEARNING: u32 = 0x0808;
-
-/// The main game form's events the main menu hangs on itself (the media dump's hot keys; main_game.rs).
-use crate::screens::main_game::{EE_SCREENS_MG_DUMP_MEDIA, EE_SCREENS_MG_DUMP_MEDIA_ALL};
 
 // ---- the game's calls (MenuHost::call, call_with)
 
@@ -123,19 +121,9 @@ const FORM_CAMPAIGN_EDITOR: u32 = 24;
 const FORM_LOBBY: u32 = 26;
 const FORM_CAMPAIGN_SELECT: u32 = 33;
 const FORM_CUSTOM_CAMPAIGN: u32 = 34;
-const PC_INTRO_LABEL: u32 = 2;
-const PC_CAMPAIGN_BUTTONS: [u32; 3] = [3, 4, 5];
-const TRIGGER_MOUSE_OVER: u32 = 0x3f2;
 const IDS_NO_DESCRIPTION_PROVIDED: u32 = 7124;
 const IDS_PLEASE_WAIT: u32 = 31842;
-const MAIN_BUILD_LABEL: u32 = 5;
-const MAIN_COPYRIGHT_LABEL: u32 = 8;
 const SP_NAME_BOX: u32 = 8;
-const DISPLAY_SHOWN: u32 = 1;
-const KEY_D: u32 = 0x20;
-const KEY_CONTROL: u32 = 0xe0;
-const KEY_SHIFT: u32 = 0xe1;
-const KEY_NONE: u32 = 0x7fff;
 const IDS_PLAYER_NAME_IS_INVALID: u32 = 10004;
 const IDS_SE_HUMAN: u32 = 20552;
 const IDS_COMPUTER: u32 = 30241;
@@ -149,30 +137,18 @@ pub trait MenuHost {
     fn switch_to(&mut self, form: u32);
     /// Form `form`'s open event becomes `event` (a screen event's code or an `EE_SCREENS_CPP_*`).
     fn set_open_event(&mut self, form: u32, event: u32);
-    /// Control `control` of the event's form: `SetDisplayMode(mode)`.
-    fn show(&mut self, control: u32, mode: u32);
-    /// A text label's text.
-    fn set_label(&mut self, control: u32, text: &[u8]);
     /// An edit box's first line, and setting its text.
     fn edit_text(&mut self, control: u32) -> Vec<u8>;
     fn set_edit_text(&mut self, control: u32, text: &[u8]);
-    /// The event's form: `AddHotKey(key, m1, m2, none, NULL, NULL, event, NULL, 0, false)`.
-    fn add_hot_key(&mut self, key: u32, m1: u32, m2: u32, event: u32);
     /// Form `form`'s close event becomes `event`.
     fn set_close_event(&mut self, form: u32, event: u32);
-    /// Control `control` of form `form`: `SetTriggerEvent(trigger, event)`.
-    fn set_trigger(&mut self, form: u32, control: u32, trigger: u32, event: u32);
     /// `gUserInterface->OpenForm(form)`.
     fn open_form(&mut self, form: u32);
-    /// The control index of the event's entity.
-    fn entity_index(&mut self) -> u32;
     /// A resource string (whatever `GetString` left when it fails), and one that may be missing.
     fn string(&mut self, id: u32) -> Vec<u8>;
     fn string_checked(&mut self, id: u32) -> Option<Vec<u8>>;
     /// The message box (`DisplayMessage(text, true, NULL, 0, last)`).
     fn message(&mut self, text: &[u8], last: bool);
-    /// A text label of form `form`: its lines deleted, then `text` appended.
-    fn set_label_lines(&mut self, form: u32, control: u32, text: &[u8]);
     /// `EE_SCREENS_TEXT_*` (`arg`: the campaign).
     fn text(&mut self, which: u32, arg: u32) -> Vec<u8>;
     /// The campaign form manager's name, description or first scenario (`EE_SCREENS_TEXT_CAMPAIGN_*`).
@@ -280,6 +256,16 @@ fn random_map<H: MenuHost>(host: &mut H) {
     }
 }
 
+/// The description the play campaign screen shows while the pointer is over campaign `campaign`'s button (0..3, as
+/// its open loaded it; none for another), as the mouse over put it into the form's label.
+pub fn campaign_description(state: &Menus, campaign: usize) -> Vec<u8> {
+    if campaign < 3 {
+        state.descriptions[campaign].clone()
+    } else {
+        Vec::new()
+    }
+}
+
 fn lock(state: &Mutex<Menus>) -> std::sync::MutexGuard<'_, Menus> {
     state.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -328,11 +314,8 @@ fn start_campaign<H: MenuHost>(host: &mut H, state: &Mutex<Menus>, campaign: usi
 pub fn dispatch<H: MenuHost>(host: &mut H, state: &Mutex<Menus>, event: u32) -> bool {
     match event {
         EE_SCREENS_MAIN_OPEN => {
-            host.show(MAIN_COPYRIGHT_LABEL, DISPLAY_SHOWN);
-            let version = host.text(EE_SCREENS_TEXT_VERSION, 0);
-            host.set_label(MAIN_BUILD_LABEL, &version);
-            host.add_hot_key(KEY_D, KEY_CONTROL, KEY_NONE, EE_SCREENS_MG_DUMP_MEDIA);
-            host.add_hot_key(KEY_D, KEY_CONTROL, KEY_SHIFT, EE_SCREENS_MG_DUMP_MEDIA_ALL);
+            // (the copyright label shown, the build label's version and the media dump's two hot keys are the main
+            // menu's screen model's: iced_ui::main_menu)
             host.call(EE_SCREENS_GAME_DELETE_EDITOR);
             host.call(EE_SCREENS_GAME_DELETE_WON);
         }
@@ -393,21 +376,10 @@ pub fn dispatch<H: MenuHost>(host: &mut H, state: &Mutex<Menus>, event: u32) -> 
         EE_SCREENS_PC_CAMPAIGN_1 | EE_SCREENS_PC_CAMPAIGN_2 | EE_SCREENS_PC_CAMPAIGN_3 => {
             start_campaign(host, state, (event - EE_SCREENS_PC_CAMPAIGN_1) as usize, false)
         }
-        EE_SCREENS_PC_MOUSE_OVER => {
-            // the description of the campaign whose button the mouse is over (another control's: none)
-            let index = host.entity_index();
-            let text = match PC_CAMPAIGN_BUTTONS.iter().position(|&b| b == index) {
-                Some(campaign) => lock(state).descriptions[campaign].clone(),
-                None => Vec::new(),
-            };
-            host.set_label_lines(FORM_PLAY_CAMPAIGN, PC_INTRO_LABEL, &text);
-        }
         EE_SCREENS_PC_OPEN => {
+            // (the campaign buttons' mouse-over descriptions are the screen's: campaign_description)
             for campaign in 0..3 {
                 load_campaign_info(host, state, campaign);
-            }
-            for button in PC_CAMPAIGN_BUTTONS {
-                host.set_trigger(FORM_PLAY_CAMPAIGN, button, TRIGGER_MOUSE_OVER, EE_SCREENS_PC_MOUSE_OVER);
             }
         }
         EE_SCREENS_PC_CUSTOM => {
@@ -434,7 +406,6 @@ pub(crate) mod fake {
     pub(crate) struct Rec {
         pub(crate) calls: Vec<String>,
         pub(crate) box_text: Vec<u8>,
-        pub(crate) entity: u32,
         pub(crate) missing: bool,
     }
     impl MenuHost for Rec {
@@ -450,32 +421,17 @@ pub(crate) mod fake {
         fn set_open_event(&mut self, form: u32, event: u32) {
             self.calls.push(format!("open {form} {event:#x}"));
         }
-        fn show(&mut self, control: u32, mode: u32) {
-            self.calls.push(format!("show {control} {mode}"));
-        }
-        fn set_label(&mut self, control: u32, text: &[u8]) {
-            self.calls.push(format!("label {control} {}", String::from_utf8_lossy(text)));
-        }
         fn edit_text(&mut self, _: u32) -> Vec<u8> {
             self.box_text.clone()
         }
         fn set_edit_text(&mut self, control: u32, text: &[u8]) {
             self.calls.push(format!("edit {control} {}", String::from_utf8_lossy(text)));
         }
-        fn add_hot_key(&mut self, key: u32, m1: u32, m2: u32, event: u32) {
-            self.calls.push(format!("hotkey {key:#x} {m1:#x} {m2:#x} {event:#x}"));
-        }
         fn set_close_event(&mut self, form: u32, event: u32) {
             self.calls.push(format!("close {form} {event:#x}"));
         }
-        fn set_trigger(&mut self, form: u32, control: u32, trigger: u32, event: u32) {
-            self.calls.push(format!("trigger {form} {control} {trigger:#x} {event:#x}"));
-        }
         fn open_form(&mut self, form: u32) {
             self.calls.push(format!("openform {form}"));
-        }
-        fn entity_index(&mut self) -> u32 {
-            self.entity
         }
         fn string(&mut self, id: u32) -> Vec<u8> {
             format!("S{id}").into_bytes()
@@ -485,9 +441,6 @@ pub(crate) mod fake {
         }
         fn message(&mut self, text: &[u8], last: bool) {
             self.calls.push(format!("message {} {}", String::from_utf8_lossy(text), last as u8));
-        }
-        fn set_label_lines(&mut self, form: u32, control: u32, text: &[u8]) {
-            self.calls.push(format!("lines {form} {control} {}", String::from_utf8_lossy(text)));
         }
         fn text(&mut self, which: u32, arg: u32) -> Vec<u8> {
             format!("T{which}.{arg}").into_bytes()
@@ -562,17 +515,7 @@ mod tests {
 
     #[test]
     fn the_main_menu() {
-        assert_eq!(
-            run(EE_SCREENS_MAIN_OPEN, ""),
-            [
-                "show 8 1",
-                "label 5 T1.0",
-                "hotkey 0x20 0xe0 0x7fff 0xb02",
-                "hotkey 0x20 0xe0 0xe1 0xb03",
-                "call 6",
-                "call 7"
-            ]
-        );
+        assert_eq!(run(EE_SCREENS_MAIN_OPEN, ""), ["call 6", "call 7"]);
         assert_eq!(run(EE_SCREENS_MAIN_SINGLE_PLAYER, ""), ["call 3", "call 4", "open 6 0x601", "push 6"]);
         assert_eq!(run(EE_SCREENS_MAIN_MULTI_PLAYER, ""), ["call 3", "call 5", "call 2"]);
         assert_eq!(run(EE_SCREENS_MAIN_GAME_SETTINGS, ""), ["open 5 0x501", "push 5"]);
@@ -594,18 +537,16 @@ mod tests {
     #[test]
     fn the_play_campaign_screen() {
         let state = Mutex::default();
-        let mut h = Rec { entity: 4, ..Default::default() };
+        let mut h = Rec::default();
         // the descriptions are loaded on open (the Pacific campaign's file does not load), then shown and used
         assert!(dispatch(&mut h, &state, EE_SCREENS_PC_OPEN));
-        assert!(dispatch(&mut h, &state, EE_SCREENS_PC_MOUSE_OVER));
+        assert_eq!(campaign_description(&state.lock().unwrap(), 1), b"S7124");
+        assert_eq!(campaign_description(&state.lock().unwrap(), 0), b"DT8.0");
+        assert_eq!(campaign_description(&state.lock().unwrap(), 3), b"");
         assert!(dispatch(&mut h, &state, EE_SCREENS_PC_CAMPAIGN_1));
         assert_eq!(
             h.calls,
             [
-                "trigger 8 3 0x3f2 0x805",
-                "trigger 8 4 0x3f2 0x805",
-                "trigger 8 5 0x3f2 0x805",
-                "lines 8 2 S7124",
                 "campaign 11 T8.0",
                 "campaign 12 DT8.0",
                 "call 15",
@@ -618,15 +559,13 @@ mod tests {
         );
         h.calls.clear();
         h.missing = true;
-        h.entity = 6;
-        assert!(dispatch(&mut h, &state, EE_SCREENS_PC_MOUSE_OVER));
+        assert!(!dispatch(&mut h, &state, 0x0805), "the mouse over is the screen's");
         assert!(dispatch(&mut h, &state, EE_SCREENS_PC_LEARNING));
         assert!(dispatch(&mut h, &state, EE_SCREENS_PC_CUSTOM));
         assert!(dispatch(&mut h, &state, EE_SCREENS_PC_BACK));
         assert_eq!(
             h.calls,
             [
-                "lines 8 2 ",
                 "campaign 11 T8.3",
                 "campaign 12 DT8.3",
                 "call 15 1",

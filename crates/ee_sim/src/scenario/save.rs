@@ -596,6 +596,133 @@ pub struct MessageNumbers {
     pub cinematic: bool,
 }
 
+/// Scans a saved `PS_TAG_SCENARIO` chunk's payload directly into `(mType, mMediaAction, mFileName)` tuples for every
+/// effect in the scenario, without allocating or mutating [`crate::World`] or [`crate::scenario::store::ScenarioStore`].
+pub fn scan_manager_effects(
+    file: &mut dyn ee_base::fs::FsFile,
+    major: u32,
+    minor: u32,
+) -> Result<Vec<(i32, i32, Vec<u8>)>, i32> {
+    struct FileScan<'a> {
+        file: &'a mut dyn ee_base::fs::FsFile,
+        major: u32,
+        minor: u32,
+        reading_effect: bool,
+        file_name: Vec<u8>,
+        effects: Vec<(i32, i32, Vec<u8>)>,
+    }
+
+    impl Stream for FileScan<'_> {
+        fn read_ulong(&mut self, value: &mut u32) -> i32 {
+            self.file.read_u32(value)
+        }
+        fn read_long(&mut self, value: &mut i32) -> i32 {
+            let mut u = 0u32;
+            let r = self.file.read_u32(&mut u);
+            if r == 0 {
+                *value = u as i32;
+            }
+            r
+        }
+        fn read_float(&mut self, value: &mut f32) -> i32 {
+            let mut u = 0u32;
+            let r = self.file.read_u32(&mut u);
+            if r == 0 {
+                *value = f32::from_bits(u);
+            }
+            r
+        }
+        fn read_bool(&mut self, value: &mut bool) -> i32 {
+            let mut b = [0u8; 1];
+            let (r, n) = self.file.read_bytes(&mut b);
+            if r != 0 {
+                r
+            } else if n != 1 {
+                ee_base::fs::status::FAILED
+            } else {
+                *value = b[0] != 0;
+                0
+            }
+        }
+        fn write_ulong(&mut self, _: u32) -> i32 {
+            ee_base::fs::status::FAILED
+        }
+        fn write_long(&mut self, _: i32) -> i32 {
+            ee_base::fs::status::FAILED
+        }
+        fn write_float(&mut self, _: f32) -> i32 {
+            ee_base::fs::status::FAILED
+        }
+        fn write_bool(&mut self, _: bool) -> i32 {
+            ee_base::fs::status::FAILED
+        }
+        fn load_string(&mut self, slot: u32) -> i32 {
+            let mut text = crate::wide_text::WideText::new();
+            let r = text.load(self.file);
+            if r == 0 && self.reading_effect && slot == EE_SCENARIO_EFFECT_FILE_NAME {
+                self.file_name = text.bytes_vec();
+            }
+            r
+        }
+        fn save_string(&mut self, _: u32) -> i32 {
+            ee_base::fs::status::FAILED
+        }
+        fn list_clear(&mut self, _: u32) {}
+        fn list_push(&mut self, _: u32, _: u32) {}
+        fn list_count(&mut self, _: u32) -> u32 {
+            0
+        }
+        fn list_at(&mut self, _: u32, _: u32) -> u32 {
+            0
+        }
+        fn element_load(&mut self, kind: crate::scenario::stream::ScenarioElementKind) -> i32 {
+            use crate::scenario::stream::ScenarioElementKind;
+            match kind {
+                ScenarioElementKind::Triggers => trigger_load(self, &mut EeScenarioTriggerFields::default()),
+                ScenarioElementKind::Conditions => condition_load(self, &mut EeScenarioConditionFields::default()),
+                ScenarioElementKind::Effects => {
+                    self.reading_effect = true;
+                    self.file_name.clear();
+                    let mut f = effect_defaults();
+                    let r = effect_load(self, &mut f, self.major, self.minor);
+                    self.reading_effect = false;
+                    if r == 0 {
+                        self.effects.push((f.mType as i32, f.mMediaAction as i32, std::mem::take(&mut self.file_name)));
+                    }
+                    r
+                }
+                ScenarioElementKind::Objects => {
+                    object_load(self, &mut EeScenarioObjectFields::default(), self.major, self.minor)
+                }
+                ScenarioElementKind::Areas => area_load(self, &mut EeScenarioAreaSave::default()),
+                ScenarioElementKind::Pending => effect_load(self, &mut effect_defaults(), self.major, self.minor),
+            }
+        }
+        fn media(&mut self, save: bool) -> i32 {
+            strings(self, 7, save)
+        }
+        fn messages(&mut self, save: bool) -> i32 {
+            let mut count = 0u32;
+            let mut r = self.read_ulong(&mut count);
+            let mut i = 0u32;
+            while i < count && r == 0 {
+                r = message_io(self, &mut MessageNumbers::default(), self.major, self.minor, save);
+                i += 1;
+            }
+            r
+        }
+    }
+
+    let mut scan = FileScan { file, major, minor, reading_effect: false, file_name: Vec::new(), effects: Vec::new() };
+    let mut mgr_fields = crate::scenario::manager::EeScenarioManagerFields::default();
+    let r = crate::scenario::manager::load(&mut scan, &mut mgr_fields, minor, &mut |_| {});
+    if r == 0 {
+        Ok(scan.effects)
+    } else {
+        Err(r)
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::field_reassign_with_default)] // the tests set a few fields of a sample
 mod tests {
@@ -820,5 +947,101 @@ mod tests {
         let mut r = Bytes::over(b.data[..14].to_vec());
         assert_eq!(strings(&mut r, 7, false), 9);
         assert_eq!(r.strings.len(), 2);
+    }
+
+    #[test]
+    fn scan_manager_effects_reads_effect_media_without_touching_world() {
+        use ee_base::fs::{EeFsMemFile, FsWrite};
+
+        struct MemWriter<'a> {
+            mem: &'a mut EeFsMemFile,
+            strings: Vec<Vec<u8>>,
+        }
+        impl Stream for MemWriter<'_> {
+            fn read_ulong(&mut self, _: &mut u32) -> i32 {
+                9
+            }
+            fn read_long(&mut self, _: &mut i32) -> i32 {
+                9
+            }
+            fn read_float(&mut self, _: &mut f32) -> i32 {
+                9
+            }
+            fn read_bool(&mut self, _: &mut bool) -> i32 {
+                9
+            }
+            fn write_ulong(&mut self, v: u32) -> i32 {
+                self.mem.write_u32(v)
+            }
+            fn write_long(&mut self, v: i32) -> i32 {
+                self.mem.write_u32(v as u32)
+            }
+            fn write_float(&mut self, v: f32) -> i32 {
+                self.mem.write_u32(v.to_bits())
+            }
+            fn write_bool(&mut self, v: bool) -> i32 {
+                self.mem.write_bytes(&[u8::from(v)]).0
+            }
+            fn load_string(&mut self, _: u32) -> i32 {
+                9
+            }
+            fn save_string(&mut self, slot: u32) -> i32 {
+                let bytes = self.strings.get(slot as usize).map_or(&[][..], Vec::as_slice);
+                crate::wide_text::WideText::from_bytes(bytes).save(self.mem)
+            }
+            fn list_clear(&mut self, _: u32) {}
+            fn list_push(&mut self, _: u32, _: u32) {}
+            fn list_count(&mut self, _: u32) -> u32 {
+                0
+            }
+            fn list_at(&mut self, _: u32, _: u32) -> u32 {
+                0
+            }
+        }
+
+        let mut mem = EeFsMemFile::new(1024, true, 1);
+        let write_u32 = |m: &mut EeFsMemFile, v: u32| assert_eq!(m.write_u32(v), 0);
+        // 0 triggers, 0 conditions, 1 effect (`mType = 2`, `mMediaAction = 0`, `mFileName = "horn.wav"`)
+        write_u32(&mut mem, 0);
+        write_u32(&mut mem, 0);
+        write_u32(&mut mem, 1);
+        {
+            let mut eff = effect_defaults();
+            eff.mType = 2;
+            eff.mMediaAction = 0;
+            let mut strings = vec![Vec::new(); 8];
+            strings[EE_SCENARIO_EFFECT_FILE_NAME as usize] = b"horn.wav".to_vec();
+            let mut w = MemWriter { mem: &mut mem, strings };
+            assert_eq!(effect_save(&mut w, &eff, 1, 0x2a), 0);
+        }
+        // 0 objects, 0 areas, 0 timed entries, 0 pending effects
+        for _ in 0..4 {
+            write_u32(&mut mem, 0);
+        }
+        // 5 next-id counters + 2 floats
+        for _ in 0..7 {
+            write_u32(&mut mem, 0);
+        }
+        // 7 media strings
+        {
+            let mut w = MemWriter { mem: &mut mem, strings: vec![Vec::new(); 7] };
+            assert_eq!(strings(&mut w, 7, true), 0);
+        }
+        // minor >= 0x14: mIsMovingCamera (bool), mStartX (f32), mStartY (f32), mShowDebugIDs (bool)
+        assert_eq!(mem.write_bytes(&[0]).0, 0);
+        write_u32(&mut mem, 0);
+        write_u32(&mut mem, 0);
+        assert_eq!(mem.write_bytes(&[0]).0, 0);
+        // 0 dialog messages
+        write_u32(&mut mem, 0);
+        // export name + last chat strings
+        {
+            let mut w = MemWriter { mem: &mut mem, strings: vec![Vec::new(); 2] };
+            assert_eq!(strings(&mut w, 2, true), 0);
+        }
+        assert_eq!(mem.set_position(0, 0), 0);
+
+        let scanned = scan_manager_effects(&mut mem, 1, 0x2a).expect("valid scenario chunk");
+        assert_eq!(scanned, vec![(2, 0, b"horn.wav".to_vec())]);
     }
 }

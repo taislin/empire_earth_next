@@ -13,14 +13,10 @@ use crate::screens::campaign_editor::{
     EE_SCREENS_CE_IS_EDIT, EE_SCREENS_CE_IS_LABEL, EE_SCREENS_CE_IS_LIST, EE_SCREENS_OP_CE_IS,
 };
 use crate::screens::chat::{EE_SCREENS_GAME_CL_UNPAUSE, EE_SCREENS_OP_CH_MOUSE_INSIDE};
-use crate::screens::civ_choice::{
-    EE_SCREENS_GAME_PDCS_FILL, EE_SCREENS_GAME_PDCS_PAUSE, EE_SCREENS_OP_PDCS_CLEAR_STATS, EE_SCREENS_OP_PDCS_CONTROLS,
-    EE_SCREENS_OP_PDCS_HIDE_LABEL, EE_SCREENS_OP_PDCS_RESET, EE_SCREENS_OP_PDCS_SELECTION,
-    EE_SCREENS_OP_PDCS_SET_UPGRADES,
-};
+use crate::screens::civ_choice::EE_SCREENS_GAME_PDCS_PAUSE;
 use crate::screens::debug_sound::{EE_SCREENS_GAME_DSU_SOUND, EE_SCREENS_GAME_DSU_VOLUME};
 use crate::screens::diplomacy::{EE_SCREENS_OP_DS_BUTTON_NUMBER, EE_SCREENS_OP_DS_LABEL_NUMBER};
-use crate::screens::game_cpp::{Cpp, EeScreensShimULongOut};
+use crate::screens::game_cpp::Cpp;
 use crate::screens::hot_keys::{
     EE_SCREENS_GAME_HK_RESET_SAVED, EE_SCREENS_GAME_HK_SHIFT, EE_SCREENS_GAME_HK_UPDATE_SELECTION,
     EE_SCREENS_OP_HK_GROUP_BUTTON,
@@ -28,7 +24,7 @@ use crate::screens::hot_keys::{
 use crate::screens::lobby_form::{
     EE_SCREENS_GAME_LE_DISCONNECT, EE_SCREENS_GAME_LE_PLAYER_INFO, EE_SCREENS_GAME_LE_RULE,
     EE_SCREENS_GAME_LE_SAVE_LAST_OPTIONS, EE_SCREENS_GAME_LE_SEND_OPTION, EE_SCREENS_GAME_LE_SET_OPTION,
-    EE_SCREENS_GAME_LE_START_LOADING, EE_SCREENS_GAME_LE_START_PING, EE_SCREENS_OP_LE_BITMAP, EE_SCREENS_OP_LE_PING,
+    EE_SCREENS_GAME_LE_START_LOADING, EE_SCREENS_GAME_LE_START_PING,
 };
 use crate::screens::main_game::{
     EE_SCREENS_GAME_MG_CLEAR_GATE_GHOSTS, EE_SCREENS_GAME_MG_ENTITY_GROUP, EE_SCREENS_GAME_MG_MARK_HIDDEN_MOVED,
@@ -209,40 +205,9 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: 
             c.sc_preferences_save();
             0
         }
-        // the civilization choice form's (civ_choice.rs): its controls 3 (the list), 4 (the statistics), 5 (the label)
-        EE_SCREENS_GAME_PDCS_FILL => {
-            c.sc_pdcs_fill(form, a);
-            0
-        }
+        // the civilization choice's (civ_choice.rs; its controls are its model's)
         EE_SCREENS_GAME_PDCS_PAUSE => {
             c.world_pause(true);
-            0
-        }
-        EE_SCREENS_OP_PDCS_CLEAR_STATS => {
-            c.sc_pdcs_clear_stats();
-            0
-        }
-        EE_SCREENS_OP_PDCS_SELECTION => {
-            let mut selection: u32 = 0;
-            if c.pdcs_selection(EeScreensShimULongOut::of(&mut selection)) != 0 {
-                0
-            } else {
-                selection.wrapping_add(1)
-            }
-        }
-        EE_SCREENS_OP_PDCS_CONTROLS => {
-            (c.sc_pdcs_control(3) != 0 && c.sc_pdcs_control(4) != 0 && c.sc_pdcs_control(5) != 0) as u32
-        }
-        EE_SCREENS_OP_PDCS_SET_UPGRADES => {
-            c.sc_pdcs_set_upgrades();
-            0
-        }
-        EE_SCREENS_OP_PDCS_HIDE_LABEL => {
-            c.sc_pdcs_hide_label();
-            0
-        }
-        EE_SCREENS_OP_PDCS_RESET => {
-            c.sc_pdcs_reset();
             0
         }
         // the debug sound panel's (debug_sound.rs): the first selected unit's sound of kind a (1..10)
@@ -447,18 +412,6 @@ fn root<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: u32) -> Opt
             c.lobby_set_option(a, b as i32 as i64);
             0
         }
-        EE_SCREENS_OP_LE_BITMAP => {
-            if b != 0 {
-                c.rc_le_bitmap_on(form, a)
-            } else {
-                c.rc_le_bitmap_off(form, a)
-            }
-            0
-        }
-        EE_SCREENS_OP_LE_PING => {
-            c.rc_le_ping(form, a, float(b));
-            0
-        }
         EE_SCREENS_GAME_LE_DISCONNECT => {
             c.rc_le_disconnect();
             0
@@ -543,19 +496,6 @@ mod tests {
     }
 
     #[test]
-    fn the_civilization_choice_needs_its_three_controls() {
-        let mut f = Fake::default();
-        f.answer("sc_pdcs_control", &[1, 0]);
-        assert_eq!(run(&mut f, EE_SCREENS_OP_PDCS_CONTROLS, 0, 0, 0), Some(0));
-        assert_eq!(f.calls(), "sc_pdcs_control(3)\nsc_pdcs_control(4)");
-        let mut f = Fake::default();
-        f.out("pdcs_selection", 4);
-        assert_eq!(run(&mut f, EE_SCREENS_OP_PDCS_SELECTION, 0, 0, 0), Some(5));
-        f.answer("pdcs_selection", &[1]);
-        assert_eq!(run(&mut f, EE_SCREENS_OP_PDCS_SELECTION, 0, 0, 0), Some(0));
-    }
-
-    #[test]
     fn the_won_object_is_cleared_before_its_delete_and_the_sends_keep_their_signs() {
         let mut f = Fake::default();
         run(&mut f, EE_SCREENS_GAME_DELETE_WON, 0, 0, 0);
@@ -612,12 +552,7 @@ mod tests {
             EE_SCREENS_GAME_PGS_SCI_DELETE,
             EE_SCREENS_GAME_PGS_SAVE,
             EE_SCREENS_GAME_PGS_ADD_SERIES,
-            EE_SCREENS_GAME_PDCS_FILL,
             EE_SCREENS_GAME_PDCS_PAUSE,
-            EE_SCREENS_OP_PDCS_CLEAR_STATS,
-            EE_SCREENS_OP_PDCS_SET_UPGRADES,
-            EE_SCREENS_OP_PDCS_HIDE_LABEL,
-            EE_SCREENS_OP_PDCS_RESET,
             EE_SCREENS_GAME_DSU_VOLUME,
             EE_SCREENS_GAME_SINGLE,
             EE_SCREENS_GAME_LE_SEND_OPTION,
@@ -641,10 +576,8 @@ mod tests {
         assert_eq!(run(&mut f, EE_SCREENS_GAME_SCREEN_COUNT, 1, 0, 0), Some(3));
         assert_eq!(run(&mut f, EE_SCREENS_GAME_SCREEN_COUNT, 2, 0, 0), Some(0));
         let mut f = Fake::default();
-        run(&mut f, EE_SCREENS_OP_LE_BITMAP, 4, 1, 0);
-        run(&mut f, EE_SCREENS_OP_LE_BITMAP, 4, 0, 0);
         run(&mut f, EE_SCREENS_GAME_LE_SET_OPTION, 3, u32::MAX, 0);
-        assert_eq!(f.calls(), "rc_le_bitmap_on(16, 4)\nrc_le_bitmap_off(16, 4)\nlobby_set_option(3, -1)");
+        assert_eq!(f.calls(), "lobby_set_option(3, -1)");
         for op in [
             EE_SCREENS_OP_RESIZE_MENU,
             EE_SCREENS_OP_SRAND_TIME,
@@ -674,7 +607,6 @@ mod tests {
             EE_SCREENS_GAME_SI_GET_SCENARIO,
             EE_SCREENS_GAME_SI_POST_LOAD,
             EE_SCREENS_GAME_CAMPAIGN_UPDATE_CHECKSUM,
-            EE_SCREENS_OP_LE_PING,
             EE_SCREENS_GAME_LE_DISCONNECT,
             EE_SCREENS_GAME_LE_SAVE_LAST_OPTIONS,
             EE_SCREENS_GAME_LE_START_PING,

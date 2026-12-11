@@ -69,6 +69,30 @@ pub const EE_SCENARIO_ELEMENT_OBJECTS: u32 = 3;
 pub const EE_SCENARIO_ELEMENT_AREAS: u32 = 4;
 pub const EE_SCENARIO_ELEMENT_PENDING: u32 = 5;
 
+/// Typed scenario element list identifier for [`Stream`] load/save operations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScenarioElementKind {
+    Triggers,
+    Conditions,
+    Effects,
+    Objects,
+    Areas,
+    Pending,
+}
+
+impl ScenarioElementKind {
+    pub const fn code(self) -> u32 {
+        match self {
+            Self::Triggers => EE_SCENARIO_ELEMENT_TRIGGERS,
+            Self::Conditions => EE_SCENARIO_ELEMENT_CONDITIONS,
+            Self::Effects => EE_SCENARIO_ELEMENT_EFFECTS,
+            Self::Objects => EE_SCENARIO_ELEMENT_OBJECTS,
+            Self::Areas => EE_SCENARIO_ELEMENT_AREAS,
+            Self::Pending => EE_SCENARIO_ELEMENT_PENDING,
+        }
+    }
+}
+
 /// The trigger's condition entries (`EESMTConditionWrapper`) and effect entries (`EESMTEffectWrapper`).
 pub const EE_SCENARIO_ENTRIES_CONDITIONS: u32 = 0;
 pub const EE_SCENARIO_ENTRIES_EFFECTS: u32 = 1;
@@ -104,13 +128,13 @@ pub trait Stream {
         EeScenarioEntry::default()
     }
     fn entry_set(&mut self, _slot: u32, _index: u32, _entry: EeScenarioEntry) {}
-    fn element_load(&mut self, _kind: u32) -> i32 {
+    fn element_load(&mut self, _kind: ScenarioElementKind) -> i32 {
         0
     }
-    fn element_save(&mut self, _kind: u32, _index: u32) -> i32 {
+    fn element_save(&mut self, _kind: ScenarioElementKind, _index: u32) -> i32 {
         0
     }
-    fn element_count(&mut self, _kind: u32) -> u32 {
+    fn element_count(&mut self, _kind: ScenarioElementKind) -> u32 {
         0
     }
     fn media(&mut self, _save: bool) -> i32 {
@@ -226,19 +250,19 @@ impl Stream for EeScenarioStream<'_> {
         set_entry(&mut GameTrHost, t, k, i, first, entry.value as i64);
         set_operator(&mut GameTrHost, t, k, i, entry.op as i64);
     }
-    fn element_load(&mut self, kind: u32) -> i32 {
+    fn element_load(&mut self, kind: ScenarioElementKind) -> i32 {
         // composed of the C++'s single statements (manager_compose.rs)
         crate::scenario::manager_compose::element_load(
             &mut |op, slot, index, value| self.call(op, slot, index, value),
-            kind,
+            kind.code(),
         )
     }
-    fn element_save(&mut self, kind: u32, index: u32) -> i32 {
-        self.call(EE_SCENARIO_IO_ELEMENT_SAVE, kind, index, StreamArg::None)
+    fn element_save(&mut self, kind: ScenarioElementKind, index: u32) -> i32 {
+        self.call(EE_SCENARIO_IO_ELEMENT_SAVE, kind.code(), index, StreamArg::None)
     }
-    fn element_count(&mut self, kind: u32) -> u32 {
+    fn element_count(&mut self, kind: ScenarioElementKind) -> u32 {
         let mut value: u32 = 0;
-        self.call(EE_SCENARIO_IO_ELEMENT_COUNT, kind, 0, StreamArg::U32Ref(&mut value));
+        self.call(EE_SCENARIO_IO_ELEMENT_COUNT, kind.code(), 0, StreamArg::U32Ref(&mut value));
         value
     }
     fn media(&mut self, save: bool) -> i32 {
@@ -494,7 +518,7 @@ impl Stream for Bytes {
         }
         list[i].op = entry.op;
     }
-    fn element_load(&mut self, kind: u32) -> i32 {
+    fn element_load(&mut self, kind: ScenarioElementKind) -> i32 {
         if let Some(n) = self.fail_element_after.as_mut() {
             if *n == 0 {
                 return 9;
@@ -502,16 +526,16 @@ impl Stream for Bytes {
             *n -= 1;
         }
         let Some(v) = self.u32() else { return 9 };
-        self.elements[kind as usize].push(v);
+        self.elements[kind.code() as usize].push(v);
         0
     }
-    fn element_save(&mut self, kind: u32, index: u32) -> i32 {
-        let v = self.elements[kind as usize][index as usize];
+    fn element_save(&mut self, kind: ScenarioElementKind, index: u32) -> i32 {
+        let v = self.elements[kind.code() as usize][index as usize];
         self.data.extend_from_slice(&v.to_le_bytes());
         0
     }
-    fn element_count(&mut self, kind: u32) -> u32 {
-        self.elements[kind as usize].len() as u32
+    fn element_count(&mut self, kind: ScenarioElementKind) -> u32 {
+        self.elements[kind.code() as usize].len() as u32
     }
     fn media(&mut self, save: bool) -> i32 {
         if save {

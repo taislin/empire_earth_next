@@ -20,13 +20,12 @@
 use ee_base::math::transform::RotationOrder;
 use ee_base::math::types::{Ge3DPoint, GeVector};
 
+use crate::gfx::draw_list::DrawList;
 use crate::gfx::effect_rising::{EeGfxEffect3DOp, EeGfxGraphicFacts, Effect3DHost};
 use crate::gfx::effect_shot::{load_line, save_line};
 use crate::gfx::effect_state::{identity, random, EeGfxEffectRecord, EffectFile};
 use crate::gfx::lighting::EeGfxLighting;
-use crate::gfx::raster::{
-    EeGfxModel, Raster, BLEND_INV_SRC_ALPHA, BLEND_SRC_ALPHA, ZBUFFER_TEST_AND_WRITE, ZBUFFER_TEST_ONLY,
-};
+use crate::gfx::raster::{EeGfxModel, BLEND_INV_SRC_ALPHA, BLEND_SRC_ALPHA, ZBUFFER_TEST_AND_WRITE, ZBUFFER_TEST_ONLY};
 use ee_base::math::um::lrintf;
 use std::ffi::c_char;
 
@@ -73,7 +72,7 @@ impl EeGfxOrbital {
 }
 
 /// The effect's orbitals (`mOrbitals`, copies of the graphic's) and the angles the draw uses (`mAngles`).
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct EeGfxOrbitals {
     pub list: Vec<EeGfxOrbital>,
     pub angles: Vec<f32>,
@@ -187,7 +186,7 @@ pub(crate) fn keep_angles(r: &mut EeGfxEffectRecord) {
 ///
 /// # Safety
 /// As `orbit`.
-pub(crate) fn turn_orbitals<R: Raster>(r: &mut EeGfxEffectRecord, x: &mut R) {
+pub(crate) fn turn_orbitals(r: &mut EeGfxEffectRecord, x: &mut DrawList) {
     // SAFETY: the function's contract; the rasterizer does not reach the record
     {
         let count = r.orbit.count;
@@ -201,7 +200,7 @@ pub(crate) fn turn_orbitals<R: Raster>(r: &mut EeGfxEffectRecord, x: &mut R) {
 }
 
 /// The draw of the model at `opacity` (fading below 1); the draw's result.
-fn draw_faded<R: Raster>(x: &mut R, model: EeGfxModel, opacity: Option<f32>) -> i32 {
+fn draw_faded(x: &mut DrawList, model: EeGfxModel, opacity: Option<f32>) -> i32 {
     match opacity {
         Some(o) => {
             x.model_opacity(model, o);
@@ -217,12 +216,12 @@ fn draw_faded<R: Raster>(x: &mut R, model: EeGfxModel, opacity: Option<f32>) -> 
 ///
 /// # Safety
 /// As `effect_rising::effect3d`.
-pub(crate) fn orbit<H: Effect3DHost, R: Raster>(
+pub(crate) fn orbit<H: Effect3DHost>(
     op: EeGfxEffect3DOp,
     r: &mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    x: &mut DrawList,
 ) -> i32 {
     // SAFETY (every access below): the function's contract; no reference to the record is kept across a host call
     if r.kind != EE_GFX_EFFECT_KIND_LINEAR_PROJECTILE {
@@ -296,11 +295,11 @@ pub(crate) fn orbit<H: Effect3DHost, R: Raster>(
 ///
 /// # Safety
 /// As `orbit`.
-fn draw_projectile<H: Effect3DHost, R: Raster>(
+fn draw_projectile<H: Effect3DHost>(
     r: &mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    x: &mut DrawList,
 ) -> i32 {
     let model = h.model();
     x.set_alpha_ref(if g.has_object { g.alpha_ref } else { 0.0 });
@@ -319,7 +318,6 @@ fn draw_projectile<H: Effect3DHost, R: Raster>(
     turn_orbitals(r, x);
     let texture = h.texture();
     x.model_own_texture(model, texture);
-    x.model_prepare(model);
     draw_faded(x, model, if draw_position >= 0.8 { Some((1.0 - draw_position) * 5.0) } else { None })
 }
 
@@ -370,12 +368,12 @@ pub(crate) fn save_orbit<F: EffectFile>(r: &EeGfxEffectRecord, f: &mut F) -> i32
 ///
 /// # Safety
 /// As `effect_rising::effect3d`.
-fn sick<H: Effect3DHost, R: Raster>(
+fn sick<H: Effect3DHost>(
     op: EeGfxEffect3DOp,
     r: &mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    x: &mut DrawList,
 ) -> i32 {
     // SAFETY (every access below): the function's contract; no reference to the record is kept across a host call
     let virus = r.kind == EE_GFX_EFFECT_KIND_VIRUS;
@@ -480,11 +478,11 @@ fn step_sick<H: Effect3DHost>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, 
 ///
 /// # Safety
 /// As `sick`.
-fn draw_sick<H: Effect3DHost, R: Raster>(
+fn draw_sick<H: Effect3DHost>(
     r: &mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    x: &mut DrawList,
     virus: bool,
 ) -> i32 {
     let model = h.model();
@@ -509,7 +507,6 @@ fn draw_sick<H: Effect3DHost, R: Raster>(
         x.model_scroll_u(model, draw_scroll);
     }
     turn_orbitals(r, x);
-    x.model_prepare(model);
     let texture = h.texture();
     x.model_own_texture(model, texture);
     let result = draw_faded(x, model, if draw_age >= 0.9 { Some((1.0 - draw_age) * 10.0) } else { None });

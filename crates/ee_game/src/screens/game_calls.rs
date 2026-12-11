@@ -68,6 +68,24 @@ fn spec_file<C: Cpp + ?Sized>(c: &mut C, fill: impl FnOnce(&mut C, usize)) -> Ve
     file
 }
 
+/// The campaign's background image (a file of Scenarios, below the scenario prefix) given to `show` when the data
+/// path has it (`EE_SCREENS_GAME_CS_MAP_BACKDROP`: the form's backdrop made, or a model-backed screen's model's); the
+/// found spec deleted after.
+pub(crate) fn campaign_backdrop<C: Cpp + ?Sized>(c: &mut C, show: impl FnOnce(&mut C, &[u8])) {
+    let mut name = Vec::new();
+    c.campaign_background_image(Out::of(&mut name));
+    let mut prefix = Vec::new();
+    c.scenario_prefix(Out::of(&mut prefix));
+    let file = [&b"Scenarios\\"[..], &prefix, &name].concat();
+    let mut spec = 0usize;
+    if c.data_find_file(Text::of(&file), OutPtr::of(&mut spec)) == 0 {
+        show(c, &file);
+        if spec != 0 {
+            c.spec_delete(spec);
+        }
+    }
+}
+
 /// The background id -2 (`GetBackgroundByID(-2)`, `unsigned long`).
 const BACKDROP: u32 = 0xffff_fffe;
 
@@ -82,9 +100,6 @@ pub(crate) fn new_backdrop<C: Cpp + ?Sized>(c: &mut C, form: usize, file: &[u8],
     }
     c.form_unlock_background(form);
 }
-
-/// The colours of a lobby slot's name: loaded game, observer, normal, the local player's.
-const NAME_COLOURS: [[f32; 3]; 4] = [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 1.0], [0.0, 1.0, 0.0]];
 
 /// The case of `op` (its C++ arguments a..d), `None` for an op that is not here.
 pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: u32, cc: u32, d: u32) -> Option<u32> {
@@ -246,18 +261,7 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: 
         }
         EE_SCREENS_GAME_CS_MAP_BACKDROP => {
             // the campaign's background image (a file of Scenarios) as the form's backdrop (-2)
-            let mut name = Vec::new();
-            c.campaign_background_image(Out::of(&mut name));
-            let mut prefix = Vec::new();
-            c.scenario_prefix(Out::of(&mut prefix));
-            let file = [&b"Scenarios\\"[..], &prefix, &name].concat();
-            let mut spec = 0usize;
-            if c.data_find_file(Text::of(&file), OutPtr::of(&mut spec)) == 0 {
-                new_backdrop(c, form, &file, 2, false);
-                if spec != 0 {
-                    c.spec_delete(spec);
-                }
-            }
+            campaign_backdrop(c, |c, file| new_backdrop(c, form, file, 2, false));
             0
         }
         EE_SCREENS_GAME_CS_SET_DIFFICULTY => {
@@ -281,16 +285,6 @@ pub(crate) fn call<C: Cpp + ?Sized>(c: &mut C, form: usize, op: u32, a: u32, b: 
         EE_SCREENS_GAME_LE_DIFFICULTY_LEVELS => {
             c.set_difficulty_level(a as i32);
             c.set_difficulty_level2(a as i32);
-            0
-        }
-        EE_SCREENS_OP_LE_NAME_COLOUR => {
-            // a slot's name colour (the type box's label too)
-            let [r, g, bl] = NAME_COLOURS[(b & 3) as usize];
-            if cc != 0 {
-                c.combo_text_colour(form, a, r, g, bl);
-            } else {
-                c.label_text_colour(form, a, r, g, bl);
-            }
             0
         }
         EE_SCREENS_GAME_LE_REMOVE_HOST => {

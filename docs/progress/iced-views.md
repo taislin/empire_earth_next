@@ -2,10 +2,10 @@
 
 Source of truth: [`docs/progress/iced-views.json`](iced-views.json). Verified by `python3 -I tools/iced_view_coverage.py --check`.
 
-- **Total reachable iced views**: 98
-- **Covered by live parity milestone**: 95
+- **Total reachable iced views**: 101
+- **Covered by live parity milestone**: 98
 - **Explicitly excluded (with reason)**: 3
-- **Backed by snapshot golden**: 97/98
+- **Backed by snapshot golden**: 100/101
 - **`dbuiforms.csv` forms audited**: 38/38
 
 ## Reachable Views
@@ -69,9 +69,12 @@ Source of truth: [`docs/progress/iced-views.json`](iced-views.json). Verified by
 | `editor_triggers_objects` | `editor_triggers` | — | Scenario Editor — Triggers > Objects Sub-Tab | `iced:editor-triggers-objects` | `editor_triggers_objects` | `editor_triggers_tests::golden_snapshots_for_trigger_condition_effect_object_and_area_sub_dialogs` |  |
 | `editor_triggers_areas` | `editor_triggers` | — | Scenario Editor — Triggers > Areas Sub-Tab | `iced:editor-triggers-areas` | `editor_triggers_areas` | `editor_triggers_tests::golden_snapshots_for_trigger_condition_effect_object_and_area_sub_dialogs` |  |
 | `editor_players_tab` | `editor_subscreens` | — | Scenario Editor — Players Tab (Page 1: Resources & Epochs) | `iced:editor-players-tab` | `editor_subscreens_players` | `editor_subscreens_tests::golden_snapshots_for_editor_subscreens` |  |
+| `editor_players_epoch_list` | `editor_subscreens` | — | Scenario Editor — Players Tab, an End Epoch List Open | `iced:editor-players-epoch-list` | `editor_subscreens_players_epoch_list` | `editor_subscreens_tests::golden_snapshots_for_open_combo_boxes` |  |
 | `editor_players_page2` | `editor_subscreens` | — | Scenario Editor — Players > Page 2 (Names, Civilizations, CPU/LOS, AI Engine) | `iced:editor-players-page2` | `editor_subscreens_players_page2` | `editor_subscreens_tests::golden_snapshots_for_editor_subscreens` |  |
 | `editor_players_ai` | `editor_subscreens` | — | Scenario Editor — Players > AI Settings Sub-Page | `iced:editor-players-ai` | `editor_subscreens_players_ai` | `editor_subscreens_tests::golden_snapshots_for_editor_subscreens` |  |
+| `editor_players_ai_edited` | `editor_subscreens` | — | Scenario Editor — Players > AI Settings, the All Players Active Box Checked and Its Citizen Slider Paged | `iced:editor-players-ai-edited` | `editor_subscreens_players_ai_checked` | `editor_subscreens_tests::golden_snapshots_for_checked_boxes_moved_sliders_and_the_grid` |  |
 | `editor_players_options` | `editor_subscreens` | — | Scenario Editor — Players > Game Options & Mutual Diplomacy Sub-Page | `iced:editor-players-options` | `editor_subscreens_players_options` | `editor_subscreens_tests::golden_snapshots_for_editor_subscreens` |  |
+| `editor_players_options_edited` | `editor_subscreens` | — | Scenario Editor — Players > Game Options, Teams Locked and Use Carbon Resource Checked | `iced:editor-players-options-edited` | `editor_subscreens_players_options_grid` | `editor_subscreens_tests::golden_snapshots_for_checked_boxes_moved_sliders_and_the_grid` |  |
 | `editor_areas_tab` | `editor_subscreens` | — | Scenario Editor — Areas Sub-Dialog (Standalone) | — | `editor_subscreens_areas` | `editor_subscreens_tests::golden_snapshots_for_editor_subscreens` | the toolkit cannot draw it, even forced: the scenario editor's tabs are full views only on Players and Instructions (screens/editor_form.rs EDITOR_TABS full_view; editor_form/tests.rs asserts two), so the toolkit never draws a full-view Areas screen; its Triggers tab Areas sub-screen (editor_area.rs EESETSArea) is a panel over the world, which iced draws as editor_triggers' Areas sub-tab (milestone iced:editor-triggers-areas). The editor sub-dialogs screen stands in only on full-view tabs (editor_subscreens::is_subscreen_tab); forcing it onto the Triggers tab would compare an iced full view with the toolkit's panel, another view, so there is no state to force the same on A and B |
 | `editor_instructions_tab` | `editor_subscreens` | — | Scenario Editor — Instructions Tab | `iced:editor-instructions-tab` | `editor_subscreens_instructions` | `editor_subscreens_tests::golden_snapshots_for_editor_subscreens` |  |
 | `editor_groups_tab` | `editor_subscreens` | — | Scenario Editor — Groups Sub-Dialog (Standalone) | — | `editor_subscreens_groups` | `editor_subscreens_tests::golden_snapshots_for_editor_subscreens` | the toolkit cannot draw it, even forced: the scenario editor's tabs are full views only on Players and Instructions (screens/editor_form.rs EDITOR_TABS full_view; editor_form/tests.rs asserts two), so the toolkit never draws a full-view Groups screen; its Units tab unit list is a panel over the world, which iced draws as scenario_editor's Units tab (milestone iced:editor-units-tab). The editor sub-dialogs screen stands in only on full-view tabs (editor_subscreens::is_subscreen_tab); forcing it onto the Units tab would compare an iced full view with the toolkit's panel, another view, so there is no state to force the same on A and B |

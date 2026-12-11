@@ -3,7 +3,7 @@
 //! releases, the corners, the stretched coordinates, the flips, the per-vertex colours, opacities, depths and texture
 //! coordinates, `SetTexture`) and the header's accessors.
 //!
-//! As `modobj.rs`: the C++ `GEBitmap` stays the type the UI, the renderer and the fonts use; its methods are one-line
+//! The C++ `GEBitmap` stays the type the UI, the renderer and the fonts use; its methods are one-line
 //! forwarders and its only member is this object. Every call the original made on another object (the rasterizer,
 //! the vertex array, the textures) is one host operation (`EeGeBmpOp`, `GEBitmap::Host`), in the original's order.
 //! Floats cross the host as their bits. The corners and the stretch are `bitmap.rs`'s.

@@ -283,3 +283,34 @@ fn layout_fits_viewport_at_800x600_and_1920x1080() {
     let screen = CampaignEditorScreen::new(synthetic_assets(), Snapshot::read(&mut host));
     crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080("campaign_editor", |size| screen.view::<Cpu>(size));
 }
+
+#[test]
+fn the_assets_list_selects_a_line_as_the_toolkits_list_does() {
+    theme::load_test_fonts();
+    let mut host = FakeCampaignEditorHost::sample();
+    let mut screen = CampaignEditorScreen::new(synthetic_assets(), Snapshot::read(&mut host));
+    let mut renderer = Cpu::new(Font::with_name("Fira Sans"), Pixels(16.0));
+    let probed = ee_iced::probe::probe(screen.view::<Cpu>(SIZE), SIZE, &mut renderer);
+    let list = probed.iter().find(|p| p.key == "ce_list_assets").expect("the assets list").bounds;
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    let at = iced_core::Point::new(list.x + 20.0, list.y + 4.0);
+    ui.point_at(at);
+    ui.simulate(ee_iced::events::click_at(at));
+    let msgs: Vec<Message> = ui.into_messages().collect();
+    assert_eq!(msgs, vec![Message::SelectAsset(0)]);
+    // the line's selection is the list's own: no toolkit action; a line past the list clears it
+    assert_eq!(screen.update(Message::SelectAsset(1)), vec![]);
+    let probed = ee_iced::probe::probe(screen.view::<Cpu>(SIZE), SIZE, &mut renderer);
+    let label = &probed.iter().find(|p| p.key == "ce_list_assets").expect("the assets list").label;
+    assert_eq!(label, "briefing.mp3");
+    screen.update(Message::SelectAsset(9));
+    // new lines clear it
+    screen.update(Message::SelectAsset(1));
+    let mut other = FakeCampaignEditorHost::sample();
+    other.lists.insert(CTL_ASSETS_LIST, vec!["rome_bg.jpg".into()]);
+    screen.set_snapshot(Snapshot::read(&mut other));
+    let probed = ee_iced::probe::probe(screen.view::<Cpu>(SIZE), SIZE, &mut renderer);
+    let label = &probed.iter().find(|p| p.key == "ce_list_assets").expect("the assets list").label;
+    assert_eq!(label, "1 items");
+}

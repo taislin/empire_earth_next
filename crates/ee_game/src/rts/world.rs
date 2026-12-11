@@ -315,7 +315,8 @@ pub(crate) mod ffi {
 
     /// `RTSWorld::RTSWorld`.
     pub fn construct_direct(world: usize) {
-        let mut lock = || ee_base::ts::EeTsLock::create(&ee_base::ts::PlatHost).map(|l| Box::into_raw(l).cast());
+        crate::sim_world::mark_lock_ready(true);
+        let mut lock = || Ok(core::ptr::null_mut());
         let mut verify = |ok: bool| {
             if !ok {
                 ee_base::error::verify(

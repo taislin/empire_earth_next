@@ -35,11 +35,6 @@ pub unsafe fn ee_screens_ping_draw(rec: *mut EeScreensPingFields, ctl: *mut c_vo
     ping::draw(&Rec::new(rec), &mut PingCpp(ctl))
 }
 
-/// `EEUICPing::SetPing`.
-pub unsafe fn ee_screens_ping_set(rec: *mut EeScreensPingFields, ctl: *mut c_void, value: f32) {
-    ping::set_ping(&Rec::new(rec), &mut PingCpp(ctl), value)
-}
-
 /// The record of the chat line `ctl` (its shell's kind's, `shells_chat.rs`); None for NULL or another control.
 pub(crate) fn chat_record(ctl: *mut c_void) -> Option<*mut EeScreensChatLineFields> {
     use crate::screens::shells_chat::EE_SCREENS_SKOP_CHAT_RECORD;

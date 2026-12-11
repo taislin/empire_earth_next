@@ -161,6 +161,14 @@ pub const EE_SCREENS_UI_OP_LOBBY: u32 = 75;
 pub const EE_SCREENS_UI_OP_LAG: u32 = 76;
 /// `this->mMessageQueueDone->Set()`.
 pub const EE_SCREENS_UI_OP_QUEUE_DONE: u32 = 77;
+/// The screen stack's oldest queued request run (`iced_ui::take_screen_request`: a model-backed screen pushed or
+/// swapped in).
+pub const EE_SCREENS_UI_OP_SCREEN_REQUEST: u32 = 78;
+
+/// `SwitchToForm` or `OpenForm` of a model-backed screen (`iced_ui::nav`): it has no form for the message to carry,
+/// so the request waits on the screen stack's queue and the message has no parameter; the UI thread runs it as 0x414
+/// and 0x40d ran theirs.
+pub const EE_SCREENS_UI_MSG_SCREEN_REQUEST: u32 = 0x450;
 
 const SCREENS_UI_LOCK_UI: i64 = 0;
 const SCREENS_UI_LOCK_READ: i64 = 1;
@@ -347,6 +355,9 @@ pub fn handle_message(host: &mut impl UiHost, message: u32, p1: i64, p2: i64) {
         }),
         0x414 => h.paused_ui_read(|h| {
             h.a(EE_SCREENS_UI_OP_PUSH, p1);
+        }),
+        EE_SCREENS_UI_MSG_SCREEN_REQUEST => h.paused_ui_read(|h| {
+            h.o(EE_SCREENS_UI_OP_SCREEN_REQUEST);
         }),
         0x417 => {
             h.o(EE_SCREENS_UI_OP_PAUSE);

@@ -9,7 +9,7 @@
 //!
 //! Every text comes from the lobby's resource files ([`Texts`], by the old GUI's ids). The screen changes nothing
 //! itself: its [`Action`]s are the lobby's actions, and the next snapshot shows their outcome. Behind
-//! `config.yaml` `ui_iced.lan_lobby` (default off).
+//! `config.yaml` `ui_iced.lan_lobby` (default on).
 
 use ee_iced::{Element, ProbeWrap, UiRenderer};
 use ee_won_lobby::lanview::{

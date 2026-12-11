@@ -3,7 +3,7 @@ fixture_game.py without a game. It speaks the fixture's protocol in $EE_TEST_UI:
 stack, a few controls and combos, the telemetry lines), the newest test.command line executed once per sequence
 number with a "TEST UI <verdict> ..." line on stderr, frame.request -> frame.bmp, and a game log (Logs/game-*.log) in
 its current directory. Forms: main menu 12 -(click 12 0)-> 6 -(click 6 1)-> lobby 26 -(click 26 10)-> game 11, whose
-clock runs at 1000 game ms per 100 ms; "click 11 5" opens the civilization builder 7, "click 7 16" closes it. Prints
+clock runs at 1000 game ms per 100 ms; "click 11 5" opens the civilization builder 7, its Exit screen event ("screenevent 7 1808") closes it. Prints
 "TEST UI clock factor ..." and "TEST UI seed ..." for EE_TEST_TIME_FACTOR / EE_TEST_SEED, as the game does. On the game
 form, "boxselect 11 <mode> <x0> <y0> <x1> <y1>" selects among ten units at x = 100 + 60 k, y = 250 of the view
 0 0 800 500 (mode 1 adds, mode 2 deletes the selection's first unit before the box executes), with the fixture's
@@ -59,7 +59,7 @@ def box_select(mode, x0, y0, x1, y1):
     selection = sorted(set(before) | set(picked)) if mode == 1 else picked
     box = dict(seq=last, mode=mode, lasso=lasso, before=before, dead=dead,
                dead_in_lasso=int(dead in lasso), dead_state='gone' if dead >= 0 else 'none')
-moves = {('click', 12, 0): 6, ('click', 6, 1): 26, ('click', 26, 10): 11, ('click', 11, 5): 7, ('click', 7, 16): 11}
+moves = {('click', 12, 0): 6, ('click', 6, 1): 26, ('click', 26, 10): 11, ('click', 11, 5): 7, ('screenevent', 7, 1808): 11}
 pathlib.Path('Logs').mkdir(exist_ok=True)
 log = open('Logs/game-20260101-000000.log', 'w')
 log.write('EE-GAME 0 p0 start map=Continental size=1 difficulty=2 players=4\n')
@@ -92,6 +92,7 @@ while True:
     lines.append(f'game ms {game_ms} ticks {ticks} over 0 players {4 if form in (11, 7) else 0} map '
                  f'{int(form in (11, 7))} local 1')
     lines.append(f'comm ct {ct} last {ct} paused {int(form == 7)} multiplayer 0')
+    lines.append(f'pace tick_ms 1 rate 44 server_pt {ticks + 400} per_ct 15')
     for i in range(4):
         lines.append(f'player {i} observer 0 result 0 population {5 * i} victory {i} civ 0 {int(i == 1 and civ)} '
                      f'stock 1/2/3/4/5')

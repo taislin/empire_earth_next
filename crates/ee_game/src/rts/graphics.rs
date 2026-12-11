@@ -97,7 +97,6 @@ ee_base::cpp_shims! {
     fn set_rasterizer(graphics: usize, rasterizer: usize) = rust::set_rasterizer;
     fn surface(graphics: usize) -> usize = rust::surface;
     fn set_surface_field(graphics: usize, surface: usize) = rust::set_surface_field;
-    fn u38(graphics: usize) -> usize = rust::u38;
     fn set_u38(graphics: usize, surface: usize) = rust::set_u38;
     fn mouse(graphics: usize) -> usize = rust::mouse;
     fn set_mouse(graphics: usize, mouse: usize) = rust::set_mouse;
@@ -159,11 +158,6 @@ ee_base::cpp_shims! {
     fn surf_dereference(surface: usize) = crate::screens::obj_direct::ref_release;
     fn surf_copy(from: usize, to: usize, source: *mut f32, destination: *mut f32) -> i32 = crate::rts::ge_direct::surf_copy;
     fn pack_row(source: *const u8, row: *mut u8, width: u32, format: u32) = self::pack_bgrx_row;
-    fn mouse_begin_frame(mouse: usize) = crate::rts::ge_direct::mouse_begin_frame;
-    fn mouse_save_under(mouse: usize, surface: usize) = crate::rts::ge_direct::mouse_save_under;
-    fn mouse_draw(mouse: usize, surface: usize) = crate::rts::ge_direct::mouse_draw;
-    fn mouse_restore_under(mouse: usize, surface: usize) = crate::rts::ge_direct::mouse_restore_under;
-    fn mouse_end_frame(mouse: usize) = crate::rts::ge_direct::mouse_end_frame;
     fn lobby_surface_size(width: ShimOut<c_int>, height: ShimOut<c_int>) = crate::won_glue::entry::lobby_surface_size;
     fn lobby_set_presentation(scale: f32, left: f32, top: f32, width: f32, height: f32) = crate::won_glue::entry::lobby_set_presentation;
     fn lobby_lock_frame(frame: *mut EeRtsLobbyFrame) -> bool = crate::won_glue::entry::lobby_lock_frame;
@@ -292,9 +286,6 @@ mod rust {
     }
     pub fn set_surface_field(graphics: usize, surface: usize) {
         g(graphics).mSurface = core::ptr::with_exposed_provenance_mut(surface);
-    }
-    pub fn u38(graphics: usize) -> usize {
-        g(graphics).mU38 as usize
     }
     pub fn set_u38(graphics: usize, surface: usize) {
         g(graphics).mU38 = core::ptr::with_exposed_provenance_mut(surface);
@@ -553,53 +544,45 @@ pub fn render<C: GraphicsCpp>(c: &mut C, graphics: usize, draw_mouse: bool, show
     let screen = f.mScreen;
     let rasterizer = c.rasterizer(graphics);
     c.frame_starting(graphics);
-    c.scene_starting(graphics);
-    if f.mShowOverdraw {
-        c.raster_clear_view(rasterizer, screen);
-    }
-    c.lobby_lock();
     let mut result = 5;
-    if !c.lobby_shown() {
-        let surface = c.surface(graphics);
-        result = c.raster_begin(rasterizer, surface, screen);
-        if result == OK {
-            c.render_scene(graphics);
-            result = c.raster_end(rasterizer, screen);
+    {
+        let _draw_pass = crate::sim_world::enter_render_draw_pass();
+        c.scene_starting(graphics);
+        if f.mShowOverdraw {
+            c.raster_clear_view(rasterizer, screen);
         }
+        c.lobby_lock();
+        if !c.lobby_shown() {
+            let surface = c.surface(graphics);
+            result = c.raster_begin(rasterizer, surface, screen);
+            if result == OK {
+                c.render_scene(graphics);
+                result = c.raster_end(rasterizer, screen);
+            }
+        }
+        c.lobby_unlock();
+        c.frame_done(graphics);
     }
-    c.lobby_unlock();
-    c.frame_done(graphics);
     let surface = c.surface(graphics);
     c.surf_text_unlock(surface);
     if result == OK {
         // an iced screen into the frame, under the pointer (docs/progress/iced-migration-plan.md)
         #[cfg(not(test))]
         crate::iced_ui::draw_frame();
+        // the pointer as a sprite over the frame (renderer::pointer: R3.9)
         let mouse = c.mouse(graphics);
         #[cfg(not(test))]
         if draw_mouse {
             super::frame::draw_pointer(mouse);
         }
         #[cfg(test)]
-        if draw_mouse {
-            c.mouse_begin_frame(mouse);
-            let surface = c.surface(graphics);
-            c.mouse_save_under(mouse, surface);
-            let surface = c.surface(graphics);
-            c.mouse_draw(mouse, surface);
-        }
+        let _ = (mouse, draw_mouse);
         if show_scene {
             c.lobby_lock();
             if !c.lobby_shown() {
                 c.raster_show(rasterizer, screen);
             }
             c.lobby_unlock();
-        }
-        #[cfg(test)]
-        if draw_mouse {
-            let u38 = c.u38(graphics);
-            c.mouse_restore_under(mouse, u38);
-            c.mouse_end_frame(mouse);
         }
     } else if result == FAILED {
         c.restore_surfaces(graphics);
@@ -1068,10 +1051,9 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_draws_the_scene_the_mouse_and_shows() {
+    fn a_frame_draws_the_scene_and_shows() {
         let mut f = record();
         let mut c = fake(&mut f);
-        c.answer("u38", &[0x81]);
         render(&mut c, 1, true, true);
         let order: Vec<&str> = c
             .log
@@ -1092,16 +1074,10 @@ mod tests {
                 "lobby_unlock",
                 "frame_done",
                 "surf_text_unlock",
-                "mouse_begin_frame",
-                "mouse_save_under",
-                "mouse_draw",
                 "lobby_lock",
                 "lobby_shown",
                 "raster_show",
-                "lobby_unlock",
-                "u38",
-                "mouse_restore_under",
-                "mouse_end_frame"
+                "lobby_unlock"
             ]
         );
         // a lost surface: restored, nothing drawn
@@ -1109,7 +1085,7 @@ mod tests {
         c.answer("raster_begin", &[9]);
         render(&mut c, 1, true, true);
         assert_eq!(c.count("restore_surfaces"), 1);
-        assert_eq!(c.count("mouse_draw"), 0);
+        assert_eq!(c.count("raster_show"), 0);
     }
 
     #[test]

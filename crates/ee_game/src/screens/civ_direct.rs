@@ -13,12 +13,8 @@
 
 use core::ffi::c_void;
 
-use ee_ui::direct::{self, Cpp as UiCpp, Kind};
-use ee_ui::editobj::EeUiEditCall;
-use ee_ui::formobj::EeUiFormCall;
-use ee_ui::listobj::EeUiListCall;
+use ee_ui::direct::{self, Cpp as UiCpp};
 use ee_ui::managerobj::EeUiManagerCall;
-use ee_ui::obj::EeUiOp;
 
 use ee_audio::sound::managerobj::{ee_sound_manager_load, ee_sound_manager_play, ee_sound_manager_unload};
 use ee_base::math::types::Ge2DPoint;
@@ -34,10 +30,7 @@ use ee_sim::world::{ClassView, NodeView, PlayerView, StatsView, UnitView, WorldR
 
 use crate::app::game_options::EeAppOptionsFields;
 use crate::civilization::EeGameCivFields;
-use crate::screens::civ_list_state;
-use crate::screens::editor_direct::{edit_line, edit_set_text};
-use crate::screens::game_cpp::{Cpp as _, EeScreensShimOut, EeScreensShimText, EeScreensShimULongOut, Ffi};
-use crate::screens::hud_direct::{label_set_long, label_set_text, label_text};
+use crate::screens::game_cpp::{Cpp as _, EeScreensShimText, Ffi};
 
 fn ui(p: usize) -> UiCpp {
     p as UiCpp
@@ -57,92 +50,11 @@ fn text(t: EeScreensShimText) -> &'static [u8] {
     unsafe { core::slice::from_raw_parts(t.ptr, t.len) }
 }
 
-/// The out text's bytes appended (`EEShimOut`).
-fn out(o: EeScreensShimOut, bytes: &[u8]) {
-    // SAFETY: an out text is a live Vec<u8> for the call
-    unsafe { crate::screens::game_cpp::ee_screens_shim_out(o.0, bytes.as_ptr(), bytes.len()) };
-}
-
-/// `dynamic_cast<K*>(control)`: the control itself when it is a toolkit object of `kind` (the toolkit's classes
-/// have one base chain, so the cast moves no pointer), else 0.
-fn cast(kind: Kind, control: usize) -> usize {
-    if !direct::is(kind, control as *const c_void) {
-        0
-    } else {
-        control
-    }
-}
-
 // ---- EECivilizationBuilder.cpp's builder host (civ_host.rs)
 
 /// `gUIManager->GetFormByID(id)`.
 pub(crate) fn cbh_form(id: u32) -> usize {
     direct::form_by_id(manager(), id as u32) as usize
-}
-
-/// `form->GetControlById(id)`.
-pub(crate) fn cbh_control_by_id(form: usize, id: u32) -> usize {
-    direct::form_call(ui(form), EeUiFormCall::ControlById, id as u32 as isize, 0) as usize
-}
-
-/// `form->GetControl(index)`.
-pub(crate) fn cbh_control(form: usize, index: u32) -> usize {
-    direct::control(ui(form), index as u32) as usize
-}
-
-/// `dynamic_cast<UIEditBox*>(control)`.
-pub(crate) fn cbh_as_edit(control: usize) -> usize {
-    cast(Kind::Edit, control)
-}
-
-/// `dynamic_cast<UITextLabel*>(control)`.
-pub(crate) fn cbh_as_label(control: usize) -> usize {
-    cast(Kind::Label, control)
-}
-
-/// `edit->GetText(0)`.
-pub(crate) fn cbh_edit_text(edit: usize, o: EeScreensShimOut) {
-    out(o, &edit_line(ui(edit)));
-}
-
-/// `edit->SetText(text)`.
-pub(crate) fn cbh_edit_set_text(edit: usize, t: EeScreensShimText) {
-    edit_set_text(ui(edit), text(t));
-}
-
-/// `edit->SelectText()`.
-pub(crate) fn cbh_edit_select(edit: usize) {
-    direct::edit_call(ui(edit), EeUiEditCall::SelectAll, 0, 0);
-}
-
-/// `edit->GetIndex()`.
-pub(crate) fn cbh_edit_index(edit: usize) -> u32 {
-    direct::with_fields(ui(edit), |r| r.mIndex as u32).unwrap_or(0)
-}
-
-/// `form->SetTabStop(index)`.
-pub(crate) fn cbh_form_set_tab_stop(form: usize, index: u32) {
-    direct::form_call(ui(form), EeUiFormCall::SetTabStop, index as u32 as isize, 0);
-}
-
-/// `label->GetText(0)`.
-pub(crate) fn cbh_label_text(label: usize, o: EeScreensShimOut) {
-    out(o, &label_text(ui(label)));
-}
-
-/// `label->SetText(text)`.
-pub(crate) fn cbh_label_set_text(label: usize, t: EeScreensShimText) {
-    label_set_text(ui(label), text(t));
-}
-
-/// `label->SetText((long)number)`.
-pub(crate) fn cbh_label_set_number(label: usize, number: i32) {
-    label_set_long(ui(label), number as i32);
-}
-
-/// `gUIManager->Push(form)`.
-pub(crate) fn cbh_push(form: usize) -> i32 {
-    direct::manager_call(manager(), EeUiManagerCall::Push, form as isize, 0, 0) as i32
 }
 
 /// `gUIManager->GetCurrentForm()`.
@@ -157,21 +69,6 @@ pub(crate) fn current_form_is_main_game() -> bool {
         .is_some_and(|form| ee_ui::formobj::ee_ui_form_kind(&form) == ee_ui::formobj::EeUiFormKind::MainGame)
 }
 
-/// `form->SetFormOpenEvent(event)`.
-pub(crate) fn cbh_form_set_open_event(form: usize, event: usize) {
-    direct::form_call(ui(form), EeUiFormCall::SetEvent, 0, event as isize);
-}
-
-/// `form->SetFormCloseEvent(event)`.
-pub(crate) fn cbh_form_set_close_event(form: usize, event: usize) {
-    direct::form_call(ui(form), EeUiFormCall::SetEvent, 1, event as isize);
-}
-
-/// `form->GetFormID()`.
-pub(crate) fn cbh_form_id(form: usize) -> u32 {
-    direct::form_call(ui(form), EeUiFormCall::FormId, 0, 0) as u32
-}
-
 /// `kFormMainGame`.
 pub(crate) fn cbh_main_game_form_id() -> u32 {
     crate::screens::ui_ids::EEFormID::kFormMainGame as u32
@@ -180,123 +77,7 @@ pub(crate) fn cbh_main_game_form_id() -> u32 {
 // ---- the builder's list box (EECBUIListBox: a UILBString, its lines and selection the Rust list's; civ_host.rs's
 // list ops)
 
-/// An op of the list's direct path (0 for another control).
-fn list_op(control: usize, op: EeUiOp, a: isize) -> isize {
-    direct::list_op(ui(control), op, a, 0, 0).map_or(0, |r| r.0)
-}
-
-/// One of `UIListBox`'s methods (0 for another control).
-fn list_call(control: usize, call: EeUiListCall, a: isize, b: isize) -> isize {
-    direct::list_call(ui(control), call, a, b).unwrap_or(0)
-}
-
-/// `list->GetNumLines()` (the lines: no class overrides it).
-pub(crate) fn cbl_count(list: usize) -> u32 {
-    list_op(list, EeUiOp::ListLineCount, 0) as u32
-}
-
-/// `list->mData[line]`.
-pub(crate) fn cbl_line(list: usize, line: u32, o: EeScreensShimOut) {
-    out(o, &direct::list_line(ui(list), line as isize).unwrap_or_default());
-}
-
-/// `list->UIListBox<UWideString>::AppendLine(text)` (no class overrides it).
-pub(crate) fn cbl_append(list: usize, t: EeScreensShimText) {
-    let line = direct::c_text(text(t));
-    list_op(list, EeUiOp::ListAppendText, line.as_ptr() as isize);
-}
-
-/// `list->UIListBox<UWideString>::DeleteLine(line)` (the base's, not the builder's override).
-pub(crate) fn cbl_delete(control: usize, line: u32) {
-    if let Some(l) = direct::list(ui(control)) {
-        ee_ui::listobj::ee_ui_list_delete_line(&l, line as u32);
-    }
-}
-
-/// `list->DeleteAllEntries()` (no class overrides it).
-pub(crate) fn cbl_delete_all(list: usize) {
-    list_op(list, EeUiOp::ListDeleteAll, 0);
-}
-
-/// `list->UIListBox<UWideString>::ChangeSelectionIndex(line, fire, scroll)` (the base's).
-pub(crate) fn cbl_select(list: usize, line: u32, fire: bool, scroll: bool) {
-    list_call(list, EeUiListCall::ChangeSelectionIndex, line as u32 as isize, fire as isize | (scroll as isize) << 1);
-}
-
-/// `list->GetCurrentSelection(*index)`.
-pub(crate) fn cbl_current(control: usize, index: EeScreensShimULongOut) -> i32 {
-    let Some(l) = direct::list(ui(control)) else {
-        return 0;
-    };
-    // SAFETY: a live list box; the out number of the call
-    unsafe { ee_ui::listobj::ee_ui_list_current_selection(&l, index.0) as i32 }
-}
-
-/// `list->GetAutoSelect()`.
-pub(crate) fn cbl_auto(list: usize) -> bool {
-    list_call(list, EeUiListCall::AutoSelect, 0, 0) != 0
-}
-
-/// `list->GetHasSelection()`.
-pub(crate) fn cbl_has(list: usize) -> bool {
-    list_call(list, EeUiListCall::HasSelection, 0, 0) != 0
-}
-
-/// `list->GetSelectionIndex()`.
-pub(crate) fn cbl_index(list: usize) -> u32 {
-    list_call(list, EeUiListCall::SelectionIndex, 0, 0) as u32
-}
-
-/// `list->SetDirty(true)` (the virtual).
-pub(crate) fn cbl_dirty(list: usize) {
-    direct::control_virtual(ui(list), EeUiOp::SetDirty, 1, 0, &mut [0.0; 4]);
-}
-
-/// `list->GetDrawCount()`.
-pub(crate) fn cbl_draw_count(list: usize) -> u32 {
-    list_call(list, EeUiListCall::DrawCount, 0, 0) as u32
-}
-
-/// `list->GetLineHeight()`.
-pub(crate) fn cbl_line_height(list: usize) -> u32 {
-    list_call(list, EeUiListCall::LineHeight, 0, 0) as u32
-}
-
-/// `list->DrawScrollBarText()`.
-pub(crate) fn cbl_draw_end(list: usize) -> i32 {
-    list_call(list, EeUiListCall::DrawScrollBarText, 0, 0) as i32
-}
-
 // ---- the list's constructor and copy (EECBUIListBox.cpp's: hud_bodies.rs)
-
-/// A list call with three floats (0 for another control).
-fn list_call_f(control: usize, call: EeUiListCall, f0: f32, f1: f32, f2: f32) {
-    if let Some(l) = direct::list(ui(control)) {
-        let mut f = [f0, f1, f2, 0.0];
-        // SAFETY: a live list box
-        unsafe { ee_ui::listobj::ee_ui_list_call(&l, call, 0, 0, f.as_mut_ptr()) };
-    }
-}
-
-/// `list->SetScrollBarBgColor(GEColor(red, green, blue))`.
-pub(crate) fn cbb_scroll_bg_colour(list: usize, red: f32, green: f32, blue: f32) {
-    list_call_f(list, EeUiListCall::SetScrollBarBgColor, red, green, blue);
-}
-
-/// `list->SetScrollBarBgOpacity(opacity)`.
-pub(crate) fn cbb_scroll_bg_opacity(list: usize, opacity: f32) {
-    list_call_f(list, EeUiListCall::SetScrollBarBgOpacity, opacity, 0.0, 0.0);
-}
-
-/// `list->GetSelectionIndex()`.
-pub(crate) fn cbb_selection(list: usize) -> u64 {
-    list_call(list, EeUiListCall::SelectionIndex, 0, 0) as u32 as u64
-}
-
-/// `list->SetCopiedHasSelection(false)`.
-pub(crate) fn cbb_copied_no_selection(list: usize) {
-    list_call(list, EeUiListCall::SetCopiedHasSelection, 0, 0);
-}
 
 // ---- the world's players and units through ee_sim's views (the builder's, the civilization capture's, the area
 // effects' hosts: the simulation or UI thread inside a call from C++, which holds the world)
@@ -960,114 +741,6 @@ pub(crate) fn aeh_node_kind(node: usize) -> i64 {
     let t = token();
     // SAFETY: live tech node data under WorldRead
     NodeView::of(&t, node as u64).and_then(|n| n.data()).map_or(0, |d| d.mKind as i64)
-}
-
-// ---- the builder list box's own members (civ_list_state.rs)
-
-/// `list->mSelectUpgradesOnly`.
-pub(crate) fn cbl_upgrades_only(list: usize) -> bool {
-    civ_list_state::get(list).upgrades_only
-}
-
-/// `list->mShowPoints`.
-pub(crate) fn cbl_show_points(list: usize) -> bool {
-    civ_list_state::get(list).show_points
-}
-
-/// `list->mSortLines`.
-pub(crate) fn cbl_sort(list: usize) -> bool {
-    civ_list_state::get(list).sort
-}
-
-/// `list->mCopiedShowPoints`.
-pub(crate) fn cbl_copied_points(list: usize) -> bool {
-    civ_list_state::get(list).copied_points
-}
-
-/// `list->mSelectUpgradesOnly = value`.
-pub(crate) fn cbl_set_upgrades_only(list: usize, value: bool) {
-    civ_list_state::update(list, |s| s.upgrades_only = value);
-}
-
-/// `list->mShowPoints = value`.
-pub(crate) fn cbl_set_show_points(list: usize, value: bool) {
-    civ_list_state::update(list, |s| s.show_points = value);
-}
-
-/// `list->mSortLines = value`.
-pub(crate) fn cbl_set_sort(list: usize, value: bool) {
-    civ_list_state::update(list, |s| s.sort = value);
-}
-
-/// `list->mCopiedShowPoints = value`.
-pub(crate) fn cbl_set_copied_points(list: usize, value: bool) {
-    civ_list_state::update(list, |s| s.copied_points = value);
-}
-
-/// `list->GetTabable()` (the builder list's `mIsTabable`).
-pub(crate) fn cbl_tabable(list: usize) -> bool {
-    civ_list_state::get(list).tabable
-}
-
-/// `text->SetFgColor(list->mC148)`.
-pub(crate) fn cbl_colour_header(text: usize, list: usize) {
-    let [r, g, b] = civ_list_state::get(list).copied_header;
-    Ffi.cbl_colour(text, r, g, b);
-}
-
-/// `list->mC13C = GEColor(red, green, blue)` (the constructor's body).
-pub(crate) fn cbb_set_header_colour(list: usize, red: f32, green: f32, blue: f32) {
-    civ_list_state::update(list, |s| s.header = [red, green, blue]);
-}
-
-/// `list->mSelectUpgradesOnly = value`.
-pub(crate) fn cbb_set_select_upgrades_only(list: usize, value: bool) {
-    cbl_set_upgrades_only(list, value);
-}
-
-/// `list->mShowPoints = value`.
-pub(crate) fn cbb_set_show_points(list: usize, value: bool) {
-    cbl_set_show_points(list, value);
-}
-
-/// `list->mIsTabable = value`.
-pub(crate) fn cbb_set_tabable(list: usize, value: bool) {
-    civ_list_state::update(list, |s| s.tabable = value);
-}
-
-/// `list->mC148 = list->mC13C` (CopyData).
-pub(crate) fn cbb_copy_header(list: usize) {
-    civ_list_state::update(list, |s| s.copied_header = s.header);
-}
-
-/// `list->mCopiedShowPoints = list->mShowPoints`.
-pub(crate) fn cbb_copy_show_points(list: usize) {
-    civ_list_state::update(list, |s| s.copied_points = s.show_points);
-}
-
-/// `list->SetSortLines(value)`.
-pub(crate) fn cbb_set_sort_lines(list: usize, value: bool) {
-    cbl_set_sort(list, value);
-}
-
-/// The choice form's `list->mShowPoints = value` (EEScreens.cpp's).
-pub(crate) fn cb_list_set_show_points(list: usize, value: bool) {
-    cbl_set_show_points(list, value);
-}
-
-/// `list->mSelectUpgradesOnly = value`.
-pub(crate) fn cb_list_set_select_upgrades_only(list: usize, value: bool) {
-    cbl_set_upgrades_only(list, value);
-}
-
-/// `list->SetSortLines(value)`.
-pub(crate) fn cb_list_set_sort(list: usize, value: bool) {
-    cbl_set_sort(list, value);
-}
-
-/// `list->mC13C = GEColor(red, green, blue)`.
-pub(crate) fn cb_list_set_colour(list: usize, red: f32, green: f32, blue: f32) {
-    cbb_set_header_colour(list, red, green, blue);
 }
 
 // ---- a civilization's plain members (its Rust base: ee_game civilization.rs)

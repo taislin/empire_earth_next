@@ -15,12 +15,14 @@
 //! Pure safe Rust, generic over [`ee_iced::UiRenderer`] for both `iced_wgpu` and `iced_tiny_skia`,
 //! dispatching strictly through `screens::scenario_editor_ffi` and safe toolkit control triggers (never `with_world_mut`).
 
+use std::collections::BTreeMap;
+
 use ee_iced::{
-    toggle_tree_node, EditorWidgetSkin, Element, FlatButton, FlatButtonSkin, PaletteItem, ProbeWrap, PropertyChange,
-    PropertyGrid, PropertyRow, PropertyValue, TreeNode, TreeView, UiRenderer,
+    toggle_tree_node, BevelRect, EditorWidgetSkin, Element, FlatButton, FlatButtonSkin, PaletteItem, ProbeWrap,
+    PropertyChange, PropertyGrid, PropertyRow, PropertyValue, TreeNode, TreeView, UiRenderer,
 };
 use iced_core::{alignment, Background, Border, Color, ContentFit, Length, Rectangle, Size};
-use iced_widget::{button, column, container, image, row, scrollable, text, Space, Stack};
+use iced_widget::{button, column, container, image, mouse_area, row, scrollable, text, text_input, Space, Stack};
 
 use super::scenario_editor::{self, EditorChromeAssets, ToolbarAction};
 use super::theme;
@@ -72,8 +74,35 @@ pub const CTL_PLAYERS_END_EPOCH_LABEL: u32 = 0x16b;
 pub const CTL_PLAYERS_ALL_RES_BASE: u32 = 400;
 pub const CTL_PLAYERS_ALL_END_EPOCH: u32 = 405;
 pub const CTL_PLAYERS_ALL_START_EPOCH: u32 = 406;
+pub const CTL_PLAYERS_ALL_CIV: u32 = 407;
 pub const CTL_PLAYERS_ROW_BASE: u32 = 418;
 pub const CTL_PLAYERS_ROW_STRIDE: u32 = 24;
+/// A player row's controls from its base (`make_row`'s order): resources `+ 1..=+ 5`, end epoch, start epoch,
+/// civilization, name, ..., the AI engine.
+pub const ROW_RESOURCES: u32 = 1;
+pub const ROW_END_EPOCH: u32 = 6;
+pub const ROW_START_EPOCH: u32 = 7;
+pub const ROW_CIV: u32 = 8;
+pub const ROW_NAME: u32 = 9;
+pub const ROW_COLOR: u32 = 10;
+pub const ROW_CPU_ONLY: u32 = 11;
+pub const ROW_SHARED_LOS: u32 = 12;
+pub const ROW_ENGINE: u32 = 13;
+/// A player row's eight AI check boxes from `+ 14`, its citizen percentage slider and the slider's count label.
+pub const ROW_AI_FIRST: u32 = 14;
+pub const ROW_SLIDER: u32 = 22;
+pub const ROW_SLIDER_LABEL: u32 = 23;
+/// The All Players row (ids from 400, no title, name or colour): its AI check boxes, slider and count label.
+pub const CTL_PLAYERS_ALL_AI_FIRST: u32 = 408;
+pub const CTL_PLAYERS_ALL_SLIDER: u32 = 416;
+pub const CTL_PLAYERS_ALL_SLIDER_LABEL: u32 = 417;
+/// Set All Players (`EESEPSSetPlayers`, made with the id 0x144): the first row copied to every player.
+pub const CTL_PLAYERS_SET_ALL: u32 = 0x144;
+/// The options page's sliders (the game's unit limit, the wonders for victory) and its five check boxes.
+pub const CTL_OPT_UNIT_LIMIT: u32 = 0x160;
+pub const CTL_OPT_WONDERS: u32 = 0x164;
+pub const CTL_OPT_CHECKS: [u32; 5] = [0x166, 0x167, 0x168, 0x169, 0x17c];
+/// The diplomacy grid's first button: the upper triangle's pairs from here in `pair_index` order.
 pub const CTL_PLAYERS_DIPLOMACY_BASE: u32 = 1245;
 pub const CTL_TECH_PLAYER_LABEL: u32 = 0x145;
 pub const CTL_TECH_UNIT_TYPES_LABEL: u32 = 0x146;
@@ -97,11 +126,18 @@ pub const CTL_INSTR_MOVIE_FILES: u32 = 0x44f;
 pub const CTL_INSTR_SOUND_LABEL: u32 = 0x450;
 pub const CTL_INSTR_SOUND_FILES: u32 = 0x451;
 pub const CTL_INSTR_TEXT_LABEL: u32 = 0x452;
+/// The Instructions tab's three file combo boxes (map image, movie, sound over).
+pub const INSTR_FILE_COMBOS: [u32; 3] = [CTL_INSTR_MAP_FILES, CTL_INSTR_MOVIE_FILES, CTL_INSTR_SOUND_FILES];
 pub const CTL_INSTR_TEXT: u32 = 0x453;
 pub const CTL_INSTR_AFTERMATH_LABEL: u32 = 0x454;
 pub const CTL_INSTR_AFTERMATH: u32 = 0x455;
 pub const CTL_INSTR_HINTS_LABEL: u32 = 0x456;
 pub const CTL_INSTR_HINTS: u32 = 0x457;
+/// The History box: it reuses the hints box's id (as the original), so it is named here as the second control of
+/// that id (the bridge resolves it); the hints box is the first.
+pub const CTL_INSTR_HISTORY: u32 = 0x1_0000 | CTL_INSTR_HINTS;
+/// The Instructions tab's text boxes: Enter runs the box's own Enter (the `///` text lookup's screen event).
+pub const INSTR_TEXT_BOXES: [u32; 3] = [CTL_INSTR_TEXT, CTL_INSTR_HINTS, CTL_INSTR_HISTORY];
 pub const CTL_INSTR_IMPORT: u32 = 0x458;
 pub const CTL_INSTR_EXPORT: u32 = 0x459;
 pub const CTL_INSTR_LOCALIZATION_LABEL: u32 = 0x45a;
@@ -319,6 +355,10 @@ pub trait EditorSubscreensHost {
     fn slider_value(&mut self, _control: u32) -> Option<i32> {
         None
     }
+    /// The slider's thumb (the toolkit's thumb rectangle: left, top, right, bottom), if it is a slider.
+    fn slider_thumb(&mut self, _control: u32) -> Option<[i32; 4]> {
+        None
+    }
     fn players_page(&mut self) -> usize {
         0
     }
@@ -337,6 +377,9 @@ pub trait EditorSubscreensHost {
 /// Live data for one visible player row across Players Page 1, Page 2, and AI Settings (`editor_players.rs`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlayerRowSnapshot {
+    /// The row's first control id (`CTL_PLAYERS_ROW_BASE + player * CTL_PLAYERS_ROW_STRIDE`): its resource cells are
+    /// `+ 1..=+ 5`, end and start epoch `+ 6`, `+ 7`, civilization `+ 8`, name `+ 9`, AI engine `+ 13`.
+    pub control_base: u32,
     pub title: String,
     pub color_rgb: [u8; 3],
     pub resources: [String; 5],
@@ -356,6 +399,41 @@ pub struct PlayerRowSnapshot {
     pub ai_flags: [bool; 8],
     pub ai_citizen_pct: i32,
     pub ai_citizen_text: String,
+    /// The citizen percentage slider's thumb (left and right edges, the toolkit's).
+    pub ai_citizen_thumb: Option<[i32; 4]>,
+}
+
+/// A shown button of the options page's diplomacy grid: players `row` and `col` (1-based, `row < col`), allied or
+/// enemies (`EESEUIBDiplomacy`'s state 0 or 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiplomacyCell {
+    pub control: u32,
+    pub row: u32,
+    pub col: u32,
+    pub allies: bool,
+}
+
+impl DiplomacyCell {
+    /// The button's place (`make_game_page`: 23 x 23, 25 pixels apart, column `col` at `(col - 1) * 25 + 274`,
+    /// row `row` at `(row - 1) * 25 + 125`).
+    pub fn rect(&self) -> [f32; 4] {
+        [(self.col - 1) as f32 * 25.0 + 274.0, (self.row - 1) as f32 * 25.0 + 125.0, 23.0, 23.0]
+    }
+}
+
+/// The diplomacy grid's buttons in their making order: each pair `row < col` of the 16 players.
+pub fn diplomacy_pairs() -> impl Iterator<Item = (u32, u32, u32)> {
+    (1..=16u32).flat_map(|row| {
+        let first = crate::screens::editor_players::pair_index(row);
+        (row + 1..=16).map(move |col| (CTL_PLAYERS_DIPLOMACY_BASE + first + (col - row - 1), row, col))
+    })
+}
+
+/// A toolkit combo box's lines and selected line (its list's), read for the drop-down the iced combo opens.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ComboSnapshot {
+    pub lines: Vec<String>,
+    pub selected: Option<usize>,
 }
 
 /// Live data for the Players > Options & Diplomacy page (`editor_players.rs:735-846`).
@@ -375,6 +453,10 @@ pub struct GameOptionsPageSnapshot {
     pub wonders_text: String,
     pub check_labels: [String; 5],
     pub check_values: [bool; 5],
+    pub unit_limit_thumb: Option<[i32; 4]>,
+    pub wonders_thumb: Option<[i32; 4]>,
+    /// The diplomacy grid's shown buttons.
+    pub diplomacy_cells: Vec<DiplomacyCell>,
 }
 
 /// Live data for the Instructions full-view tab (`editor_instructions.rs`).
@@ -423,11 +505,14 @@ pub struct Snapshot {
     pub all_players_ai_flags: [bool; 8],
     pub all_players_ai_pct: i32,
     pub all_players_ai_text: String,
+    pub all_players_ai_thumb: Option<[i32; 4]>,
     pub page2_player_label: String,
     pub page2_civ_label: String,
     pub page2_los_labels: [String; 4],
     pub ai_headers: [String; 9],
     pub player_rows: Vec<PlayerRowSnapshot>,
+    /// The lines of the combo boxes the Players and Instructions tabs show, by control id (the drop-downs).
+    pub combos: BTreeMap<u32, ComboSnapshot>,
     pub game_options_page: GameOptionsPageSnapshot,
     pub players: Vec<PaletteItem>,
     pub selected_player: u32,
@@ -612,11 +697,12 @@ impl Snapshot {
             }
         };
 
-        let all_players_civ = selected_list_text(host, 407);
-        let all_players_ai_flags = core::array::from_fn(|k| host.is_checked(408 + k as u32));
-        let all_players_ai_pct = host.slider_value(416).unwrap_or(0).clamp(0, 100);
+        let all_players_civ = selected_list_text(host, CTL_PLAYERS_ALL_CIV);
+        let all_players_ai_flags = core::array::from_fn(|k| host.is_checked(CTL_PLAYERS_ALL_AI_FIRST + k as u32));
+        let all_players_ai_pct = host.slider_value(CTL_PLAYERS_ALL_SLIDER).unwrap_or(0).clamp(0, 100);
+        let all_players_ai_thumb = host.slider_thumb(CTL_PLAYERS_ALL_SLIDER);
         let all_players_ai_text = {
-            let s = host.label_text(417);
+            let s = host.label_text(CTL_PLAYERS_ALL_SLIDER_LABEL);
             if s.is_empty() {
                 all_players_ai_pct.to_string()
             } else {
@@ -654,23 +740,24 @@ impl Snapshot {
                 continue;
             }
             let title = if p == 0 { human_str.clone() } else { format!("{player_str} {}", p + 1) };
-            let resources = core::array::from_fn(|c| host.label_text(base + 1 + c as u32));
-            let end_epoch = selected_list_text(host, base + 6);
-            let start_epoch = selected_list_text(host, base + 7);
-            let civilization = selected_list_text(host, base + 8);
-            let name = host.label_text(base + 9);
+            let resources = core::array::from_fn(|c| host.label_text(base + ROW_RESOURCES + c as u32));
+            let end_epoch = selected_list_text(host, base + ROW_END_EPOCH);
+            let start_epoch = selected_list_text(host, base + ROW_START_EPOCH);
+            let civilization = selected_list_text(host, base + ROW_CIV);
+            let name = host.label_text(base + ROW_NAME);
             let color_rgb = host.player_color_rgb(p as usize);
-            let cpu_only_visible = host.is_visible(base + 11);
-            let cpu_only = host.is_checked(base + 11);
-            let shared_los_visible = host.is_visible(base + 12);
-            let shared_los = host.is_checked(base + 12);
-            let engine_visible = host.is_visible(base + 13);
-            let engine = selected_list_text(host, base + 13);
-            let ai_visible = host.is_visible(base + 14);
-            let ai_flags = core::array::from_fn(|k| host.is_checked(base + 14 + k as u32));
-            let ai_citizen_pct = host.slider_value(base + 22).unwrap_or(0).clamp(0, 100);
+            let cpu_only_visible = host.is_visible(base + ROW_CPU_ONLY);
+            let cpu_only = host.is_checked(base + ROW_CPU_ONLY);
+            let shared_los_visible = host.is_visible(base + ROW_SHARED_LOS);
+            let shared_los = host.is_checked(base + ROW_SHARED_LOS);
+            let engine_visible = host.is_visible(base + ROW_ENGINE);
+            let engine = selected_list_text(host, base + ROW_ENGINE);
+            let ai_visible = host.is_visible(base + ROW_AI_FIRST);
+            let ai_flags = core::array::from_fn(|k| host.is_checked(base + ROW_AI_FIRST + k as u32));
+            let ai_citizen_pct = host.slider_value(base + ROW_SLIDER).unwrap_or(0).clamp(0, 100);
+            let ai_citizen_thumb = host.slider_thumb(base + ROW_SLIDER);
             let ai_citizen_text = {
-                let s = host.label_text(base + 23);
+                let s = host.label_text(base + ROW_SLIDER_LABEL);
                 if s.is_empty() {
                     ai_citizen_pct.to_string()
                 } else {
@@ -678,6 +765,7 @@ impl Snapshot {
                 }
             };
             player_rows.push(PlayerRowSnapshot {
+                control_base: base,
                 title,
                 color_rgb,
                 resources,
@@ -695,6 +783,7 @@ impl Snapshot {
                 ai_flags,
                 ai_citizen_pct,
                 ai_citizen_text,
+                ai_citizen_thumb,
             });
         }
 
@@ -707,7 +796,8 @@ impl Snapshot {
             let lbl = host.label_text(1216 + (i as u32) * 2);
             opt_player_names.push(if lbl.is_empty() && i == 0 { human_str.clone() } else { lbl });
         }
-        let unit_limit_value = host.slider_value(0x160).unwrap_or(500);
+        let unit_limit_value = host.slider_value(CTL_OPT_UNIT_LIMIT).unwrap_or(500);
+        let unit_limit_thumb = host.slider_thumb(CTL_OPT_UNIT_LIMIT);
         let unit_limit_text = {
             let s = host.label_text(0x16a);
             if s.is_empty() {
@@ -724,7 +814,8 @@ impl Snapshot {
                 s
             }
         };
-        let wonders_value = host.slider_value(0x164).unwrap_or(3).clamp(0, 6);
+        let wonders_value = host.slider_value(CTL_OPT_WONDERS).unwrap_or(3).clamp(0, 6);
+        let wonders_thumb = host.slider_thumb(CTL_OPT_WONDERS);
         let wonders_text = {
             let s = host.label_text(0x165);
             if s.is_empty() {
@@ -757,6 +848,19 @@ impl Snapshot {
                 opt_ctl_or_str(host, OPT_CHECK_IDS[k].0, OPT_CHECK_IDS[k].1, OPT_CHECK_IDS[k].2)
             }),
             check_values: core::array::from_fn(|k| host.is_checked(OPT_CHECK_IDS[k].0)),
+            unit_limit_thumb,
+            wonders_thumb,
+            diplomacy_cells: diplomacy_pairs()
+                .filter(|&(control, _, _)| host.is_visible(control))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|(control, row, col)| DiplomacyCell {
+                    control,
+                    row,
+                    col,
+                    allies: host.diplomacy_stance(row as usize - 1, col as usize - 1) == Some(DiplomaticStance::Ally),
+                })
+                .collect(),
         };
 
         let cpu_str = tr(host, IDS_CPU);
@@ -863,7 +967,7 @@ impl Snapshot {
             hints_label: tr(host, IDS_INSTR_HINTS),
             hints_text: host.label_text(CTL_INSTR_HINTS),
             history_label: opt_ctl_or_str(host, 0, 20555, "History"),
-            history_text: String::new(),
+            history_text: host.label_text(CTL_INSTR_HISTORY),
             localization_label: ctl_or_str(host, CTL_INSTR_LOCALIZATION_LABEL, IDS_INSTR_LOCALIZATION),
             localization_text: host.label_text(CTL_INSTR_LOCALIZATION),
         };
@@ -930,6 +1034,29 @@ impl Snapshot {
         let tech_display_epochs_label = ctl_or_str(host, CTL_TECH_DISPLAY_EPOCH, EE_SCREENS_SEPL_IDS_DISPLAY_EPOCHS);
         let tech_display_epochs = host.is_checked(CTL_TECH_DISPLAY_EPOCH);
 
+        // the drop-downs' lines, for the tabs that show combo boxes
+        let mut combo_ids = Vec::new();
+        if active_subscreen == SubscreenKind::Players {
+            combo_ids.extend([CTL_PLAYERS_MAX_COMBO, CTL_PLAYERS_ALL_END_EPOCH, CTL_PLAYERS_ALL_START_EPOCH]);
+            combo_ids.push(CTL_PLAYERS_ALL_CIV);
+            for r in &player_rows {
+                let b = r.control_base;
+                combo_ids.extend([b + ROW_END_EPOCH, b + ROW_START_EPOCH, b + ROW_CIV, b + ROW_ENGINE]);
+            }
+        } else if active_subscreen == SubscreenKind::Instructions {
+            combo_ids.extend(INSTR_FILE_COMBOS);
+        } else if active_subscreen == SubscreenKind::Tech {
+            combo_ids.push(CTL_PLAYER_COMBO);
+        }
+        let combos = combo_ids
+            .into_iter()
+            .map(|c| {
+                let lines = host.list_lines(c);
+                let selected = host.list_selection(c).filter(|&i| i < lines.len());
+                (c, ComboSnapshot { lines, selected })
+            })
+            .collect();
+
         Self {
             active_subscreen,
             map_mode,
@@ -953,11 +1080,13 @@ impl Snapshot {
             all_players_ai_flags,
             all_players_ai_pct,
             all_players_ai_text,
+            all_players_ai_thumb,
             page2_player_label,
             page2_civ_label,
             page2_los_labels,
             ai_headers,
             player_rows,
+            combos,
             game_options_page,
             players,
             selected_player,
@@ -999,6 +1128,35 @@ impl Snapshot {
     }
 }
 
+/// The drop-down's border (the list's 2 px sunken bevel), line pitch and selection colour, measured at 1024 x 768.
+const LIST_BORDER: f32 = 2.0;
+const LIST_LINE_PITCH: f32 = 17.0;
+const LIST_SELECTION: Color = Color::from_rgb(0.0, 0.0, 1.0);
+/// The list's limit (`UIComboBox`'s maximum height, inclusive pixels): 400 for the players' combo boxes
+/// (`editor_shells.rs` `combo(2, 400, 0)`), 16 lines of the screen font for the max players box.
+const LIST_MAX_HEIGHT: f32 = 400.0;
+const LIST_MAX_HEIGHT_MAX_PLAYERS: f32 = 16.0 * LIST_LINE_PITCH;
+/// The Instructions tab's file combo boxes' width.
+const INSTR_COMBO_WIDTH: f32 = 151.0;
+/// The form's height the toolkit lays the list out in (`OpenListBox`'s window height).
+const FORM_HEIGHT: f32 = 768.0;
+
+/// `UIComboBox::OpenListBox`'s list for a combo box at `y` (its 19-pixel text box from there) with `lines` lines
+/// and the limit `max` -> its top and height (drawn pixels): below the text box when it fits or there is more room
+/// below, else above; never taller than the room on that side.
+pub fn dropdown_rect(y: f32, lines: usize, max: f32) -> (f32, f32) {
+    let wanted = (lines as f32 * LIST_LINE_PITCH + 2.0 * LIST_BORDER + 1.0).min(max);
+    let tb_bottom = y + 18.0;
+    let below = FORM_HEIGHT - tb_bottom - 1.0;
+    let above = y - 1.0;
+    if wanted > below && below < above {
+        let h = wanted.min(above);
+        (y - 1.0 - h, h + 1.0)
+    } else {
+        (tb_bottom + 1.0, wanted.min(below) + 1.0)
+    }
+}
+
 /// GPU/CPU visual assets for [`EditorSubscreensScreen`].
 #[derive(Clone, Debug)]
 pub struct Assets {
@@ -1024,6 +1182,23 @@ pub enum Action {
     SelectListLine { control: u32, line: usize },
     /// Select a player on the live `EEUIFScenarioEditor` form.
     SelectPlayer(usize),
+    /// Commit line `line` of the toolkit combo box `control` as a click on it in the open list does
+    /// (`UIComboBox`'s commit: its selection, then its `ChangeSelection` and the selection-changed trigger, so the
+    /// start epoch keeps the end epoch at or after it and the max players box sets the player count).
+    CommitComboLine { control: u32, line: usize },
+    /// Set the text of the toolkit edit box `control` (a Players cell: the tab stores its edits when it is left).
+    SetEditText { control: u32, text: String },
+    /// The toolkit slider `control`'s thumb dragged to the design point (`x`, `y`) (`EeUiSliderCall::DragTo`: the
+    /// value, its trigger and the count label's update are the slider's).
+    SliderDragTo { control: u32, x: i32, y: i32 },
+    /// A click on the toolkit slider `control`'s track released at (`x`, `y`): a page toward it
+    /// (`EeUiSliderCall::ButtonUpAt`).
+    SliderReleaseAt { control: u32, x: i32, y: i32 },
+    /// The player colour button `control` clicked: the next colour, or the previous (`back`: a right click).
+    CycleColor { control: u32, back: bool },
+    /// Enter in the toolkit edit box `control` (its `ProcessEnterKey`: a line break in a text box, then the box's
+    /// Enter event, the `///` text lookup).
+    EnterKey(u32),
 }
 
 /// Messages produced by [`EditorSubscreensScreen`] widgets.
@@ -1064,10 +1239,44 @@ pub enum Message {
     TechMoveArrow(usize),
     ToggleDisplayEpochs,
     OpenCivBuilder,
+    // Combo boxes and edit cells (Players, Instructions): open or close a drop-down, a click outside the open one
+    // (it only closes it, as the toolkit's list takes that click), a line picked, a cell's new text
+    ToggleCombo(u32),
+    CloseCombo,
+    SelectComboLine {
+        control: u32,
+        line: usize,
+    },
+    EditCell {
+        control: u32,
+        text: String,
+    },
+    // Check boxes, sliders and buttons the toolkit's controls handle (Players, the options page)
+    ToggleCheck(u32),
+    SliderDrag {
+        control: u32,
+        x: i32,
+        y: i32,
+    },
+    SliderRelease {
+        control: u32,
+        x: i32,
+        y: i32,
+    },
+    SetAllPlayers,
+    CycleColor {
+        control: u32,
+        back: bool,
+    },
+    ToggleDiplomacy(u32),
+    /// Enter in a text box or the localization file name.
+    SubmitText(u32),
     // Switch directly to a scenario editor form tab (0..=6)
     SwitchFormTab(usize),
     // Dialog close
     CloseDialog,
+    /// A toolbar button (the editor form's own: the same call as on the other tabs).
+    Toolbar(ToolbarAction),
 }
 
 /// Applies a [`PropertyChange`] to the matching row in `rows`.
@@ -1100,6 +1309,38 @@ pub struct EditorSubscreensScreen {
     fonts: FontCache,
     player_category: Option<String>,
     player_filter: String,
+    /// The combo box whose drop-down is open (its toolkit control id).
+    open_combo: Option<u32>,
+}
+
+/// The most characters a Players edit cell takes and whether it takes digits only (`make_row`: a resource cell 6,
+/// numbers only; a name 50); `None` for a control that is no cell.
+pub fn cell_limits(control: u32) -> Option<(usize, bool)> {
+    // the Instructions tab: its text boxes take any length (`text_box`: no limit), the file name 0x100 characters
+    if INSTR_TEXT_BOXES.contains(&control) {
+        return Some((usize::MAX, false));
+    }
+    if control == CTL_INSTR_LOCALIZATION {
+        return Some((0x100, false));
+    }
+    if (CTL_PLAYERS_ALL_RES_BASE..CTL_PLAYERS_ALL_RES_BASE + 5).contains(&control) {
+        return Some((6, true));
+    }
+    let off = control.checked_sub(CTL_PLAYERS_ROW_BASE)?;
+    if off >= 16 * CTL_PLAYERS_ROW_STRIDE {
+        return None;
+    }
+    match off % CTL_PLAYERS_ROW_STRIDE {
+        o if (ROW_RESOURCES..ROW_RESOURCES + 5).contains(&o) => Some((6, true)),
+        ROW_NAME => Some((50, false)),
+        _ => None,
+    }
+}
+
+/// A typed text as the toolkit's single-line edit box keeps it (`UIEditBox::AddChar`): a numbers-only box drops
+/// other characters, and the box takes at most `max` characters.
+pub fn edit_filter(text: &str, max: usize, numeric: bool) -> String {
+    text.chars().filter(|c| !numeric || c.is_ascii_digit()).take(max).collect()
 }
 
 impl EditorSubscreensScreen {
@@ -1110,7 +1351,100 @@ impl EditorSubscreensScreen {
     }
 
     pub fn new(assets: Assets, snapshot: Snapshot) -> Self {
-        Self { assets, snapshot, fonts: FontCache::default(), player_category: None, player_filter: String::new() }
+        Self {
+            assets,
+            snapshot,
+            fonts: FontCache::default(),
+            player_category: None,
+            player_filter: String::new(),
+            open_combo: None,
+        }
+    }
+
+    /// The combo box whose drop-down is open, if any.
+    pub fn open_combo(&self) -> Option<u32> {
+        self.open_combo
+    }
+
+    /// Shows line `text` in the snapshot's field for combo box `control` (until the next read).
+    fn show_combo_text(&mut self, control: u32, text: String) {
+        let s = &mut self.snapshot;
+        match control {
+            CTL_PLAYERS_MAX_COMBO => s.max_players_text = text,
+            CTL_PLAYERS_ALL_START_EPOCH => s.all_players_start_epoch = text,
+            CTL_PLAYERS_ALL_END_EPOCH => s.all_players_end_epoch = text,
+            CTL_PLAYERS_ALL_CIV => s.all_players_civ = text,
+            CTL_INSTR_MAP_FILES => s.instr_full.map_file = text,
+            CTL_INSTR_MOVIE_FILES => s.instr_full.movie_file = text,
+            CTL_INSTR_SOUND_FILES => s.instr_full.sound_file = text,
+            _ => {
+                if let Some(r) = s.player_rows.iter_mut().find(|r| control.wrapping_sub(r.control_base) < 24) {
+                    match control - r.control_base {
+                        ROW_START_EPOCH => r.start_epoch = text,
+                        ROW_END_EPOCH => r.end_epoch = text,
+                        ROW_CIV => r.civilization = text,
+                        ROW_ENGINE => r.engine = text,
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    /// Shows `text` in the snapshot's field for edit cell `control` (until the next read).
+    fn show_cell_text(&mut self, control: u32, text: String) {
+        let s = &mut self.snapshot;
+        let instructions = match control {
+            CTL_INSTR_TEXT => Some(&mut s.instr_full.instructions_text),
+            CTL_INSTR_HINTS => Some(&mut s.instr_full.hints_text),
+            CTL_INSTR_HISTORY => Some(&mut s.instr_full.history_text),
+            CTL_INSTR_LOCALIZATION => Some(&mut s.instr_full.localization_text),
+            _ => None,
+        };
+        if let Some(field) = instructions {
+            *field = text;
+            return;
+        }
+        if let Some(i) = control.checked_sub(CTL_PLAYERS_ALL_RES_BASE).filter(|&i| i < 5) {
+            s.all_players_resources[i as usize] = text;
+        } else if let Some(r) = s.player_rows.iter_mut().find(|r| control.wrapping_sub(r.control_base) < 24) {
+            match control - r.control_base {
+                o if (ROW_RESOURCES..ROW_RESOURCES + 5).contains(&o) => {
+                    r.resources[(o - ROW_RESOURCES) as usize] = text
+                }
+                ROW_NAME => r.name = text,
+                _ => {}
+            }
+        }
+    }
+
+    /// Shows check box `control` toggled (until the next read); whether it is one the tabs show.
+    fn show_check_toggled(&mut self, control: u32) -> bool {
+        let s = &mut self.snapshot;
+        let flag: Option<&mut bool> = if let Some(k) = control.checked_sub(CTL_PLAYERS_ALL_AI_FIRST).filter(|&k| k < 8)
+        {
+            Some(&mut s.all_players_ai_flags[k as usize])
+        } else if let Some(k) = CTL_OPT_CHECKS.iter().position(|&c| c == control) {
+            Some(&mut s.game_options_page.check_values[k])
+        } else if let Some(r) = s.player_rows.iter_mut().find(|r| control.wrapping_sub(r.control_base) < 24) {
+            match control - r.control_base {
+                ROW_CPU_ONLY => Some(&mut r.cpu_only),
+                ROW_SHARED_LOS => Some(&mut r.shared_los),
+                o if (ROW_AI_FIRST..ROW_AI_FIRST + 8).contains(&o) => {
+                    Some(&mut r.ai_flags[(o - ROW_AI_FIRST) as usize])
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        match flag {
+            Some(f) => {
+                *f = !*f;
+                true
+            }
+            None => false,
+        }
     }
 
     pub fn snapshot(&self) -> &Snapshot {
@@ -1123,6 +1457,10 @@ impl EditorSubscreensScreen {
 
     /// Processes a widget message, updating local state and returning zero or more UI-thread [`Action`]s.
     pub fn update(&mut self, message: Message) -> Vec<Action> {
+        // a drop-down closes on any other message (the toolkit's list closes when the click leaves it)
+        if !matches!(message, Message::ToggleCombo(_) | Message::EditCell { .. }) {
+            self.open_combo = None;
+        }
         match message {
             Message::SelectSubscreen(kind) => {
                 self.snapshot.active_subscreen = kind;
@@ -1272,8 +1610,67 @@ impl EditorSubscreensScreen {
                 vec![Action::TriggerControl(CTL_TECH_DISPLAY_EPOCH)]
             }
             Message::OpenCivBuilder => vec![Action::ScenarioEvent(EE_SCREENS_SE_OPEN_CIV_BUILDER)],
+            Message::ToggleCombo(control) => {
+                self.open_combo = if self.open_combo == Some(control) { None } else { Some(control) };
+                Vec::new()
+            }
+            Message::CloseCombo => Vec::new(),
+            Message::SelectComboLine { control, line } => {
+                let Some(combo) = self.snapshot.combos.get_mut(&control) else {
+                    return Vec::new();
+                };
+                let Some(text) = combo.lines.get(line).cloned() else {
+                    return Vec::new();
+                };
+                combo.selected = Some(line);
+                if control == CTL_PLAYER_COMBO {
+                    self.snapshot.selected_player = line as u32;
+                }
+                self.show_combo_text(control, text);
+                vec![Action::CommitComboLine { control, line }]
+            }
+            Message::EditCell { control, text } => {
+                let Some((max, numeric)) = cell_limits(control) else {
+                    return Vec::new();
+                };
+                let text = edit_filter(&text, max, numeric);
+                self.show_cell_text(control, text.clone());
+                vec![Action::SetEditText { control, text }]
+            }
+            Message::ToggleCheck(control) => {
+                if self.show_check_toggled(control) {
+                    vec![Action::TriggerControl(control)]
+                } else {
+                    Vec::new()
+                }
+            }
+            Message::SliderDrag { control, x, y } => vec![Action::SliderDragTo { control, x, y }],
+            Message::SliderRelease { control, x, y } => vec![Action::SliderReleaseAt { control, x, y }],
+            Message::SetAllPlayers => vec![Action::TriggerControl(CTL_PLAYERS_SET_ALL)],
+            Message::CycleColor { control, back } => vec![Action::CycleColor { control, back }],
+            Message::ToggleDiplomacy(control) => {
+                let cells = &mut self.snapshot.game_options_page.diplomacy_cells;
+                match cells.iter_mut().find(|c| c.control == control) {
+                    Some(cell) => {
+                        cell.allies = !cell.allies;
+                        vec![Action::TriggerControl(control)]
+                    }
+                    None => Vec::new(),
+                }
+            }
+            Message::SubmitText(control) => {
+                if INSTR_TEXT_BOXES.contains(&control) || control == CTL_INSTR_LOCALIZATION {
+                    vec![Action::EnterKey(control)]
+                } else {
+                    Vec::new()
+                }
+            }
             Message::SwitchFormTab(idx) => vec![Action::TriggerControl(CTL_TAB_BASE + idx as u32)],
             Message::CloseDialog => vec![Action::TriggerControl(CTL_TAB_BASE + 2)], // Return to Terrain view
+            Message::Toolbar(act) => match scenario_editor::toolbar_call(act) {
+                scenario_editor::ToolbarCall::Event(ev) => vec![Action::ScenarioEvent(ev)],
+                scenario_editor::ToolbarCall::Control(c) => vec![Action::TriggerControl(c)],
+            },
         }
     }
 
@@ -1303,8 +1700,9 @@ impl EditorSubscreensScreen {
 
     /// Builds the iced element tree for the active full-view Scenario Editor sub-screen (`scenfull` parchment backdrop).
     pub fn view<R: UiRenderer + 'static>(&self, size: Size) -> Element<'_, Message, R> {
-        let sx = size.width / theme::DESIGN.width;
         let sy = size.height / theme::DESIGN.height;
+        // the toolkit keeps the tabs' controls at their 1024-pixel places on a wide window; Scenfull stretches
+        let sx = scenario_editor::editor_x_scale(size.width / theme::DESIGN.width, sy);
         let mut layers: Vec<Element<'_, Message, R>> = Vec::with_capacity(32);
 
         // 1. Full-screen tiled parchment backdrop (`scenfull_1_1..3_4.png`)
@@ -1343,13 +1741,75 @@ impl EditorSubscreensScreen {
             active_tab_idx,
             Message::SwitchFormTab,
             Message::OpenCivBuilder,
-            |act| match act {
-                ToolbarAction::MenuExit => Message::CloseDialog,
-                _ => Message::CloseDialog,
-            },
+            Message::Toolbar,
         ));
 
+        // 4. An open combo box's drop-down over everything; a click anywhere else only closes it
+        if let Some(control) = self.open_combo {
+            if let Some(list) = self.combo_dropdown::<R>(control, sx, sy) {
+                layers.push(dropdown_click_catcher(Message::CloseCombo));
+                layers.push(list);
+            }
+        }
+
         Stack::with_children(layers).width(Length::Fixed(size.width)).height(Length::Fixed(size.height)).into()
+    }
+
+    /// Combo box `control`'s toolkit rectangle (x, y, width; 20 high) on the shown tab, at 1024 x 768.
+    pub fn combo_rect(&self, control: u32) -> Option<[f32; 3]> {
+        let s = &self.snapshot;
+        let general = s.players_page == PlayersPage::General;
+        let page2 = s.players_page == PlayersPage::Diplomacy;
+        match s.active_subscreen {
+            // the tech page's player box (the editor's player combo box moved onto the page)
+            SubscreenKind::Tech => (control == CTL_PLAYER_COMBO).then_some([5.0, 74.0, 140.0]),
+            SubscreenKind::Instructions => {
+                let k = INSTR_FILE_COMBOS.iter().position(|&c| c == control)?;
+                Some([[20.0, 437.0, 854.0][k], 22.0, INSTR_COMBO_WIDTH])
+            }
+            SubscreenKind::Players if s.players_page != PlayersPage::GameOptions => match control {
+                // `EE_SCREENS_SEPL_MAX_PLAYER`: 125 wide (`sized(whole(c.w), 20.0)`)
+                CTL_PLAYERS_MAX_COMBO => Some([5.0, 47.0, 125.0]),
+                CTL_PLAYERS_ALL_START_EPOCH if general => Some([440.0, 74.0, 175.0]),
+                CTL_PLAYERS_ALL_END_EPOCH if general => Some([620.0, 74.0, 175.0]),
+                CTL_PLAYERS_ALL_CIV if page2 => Some([325.0, 74.0, 175.0]),
+                _ => {
+                    let r = s.player_rows.iter().position(|r| control.wrapping_sub(r.control_base) < 24)?;
+                    let y = 130.0 + r as f32 * 26.0;
+                    let x = match control - s.player_rows[r].control_base {
+                        ROW_START_EPOCH if general => 440.0,
+                        ROW_END_EPOCH if general => 620.0,
+                        ROW_CIV if page2 => 325.0,
+                        ROW_ENGINE if page2 && s.player_rows[r].engine_visible => 605.0,
+                        _ => return None,
+                    };
+                    Some([x, y, 175.0])
+                }
+            },
+            _ => None,
+        }
+    }
+
+    /// The toolkit's drop-down of combo box `control` (UIComboBox's list, a UILBString), measured at 1024 x 768 on
+    /// the Players tab: from the combo box's left, right under its 19-pixel text box, as wide as the control (a
+    /// pixel wider than the closed box), a 2 px sunken bevel around a black list, a line every 17 px from 2 px in
+    /// with its text 3 px in, the selected line pure blue from its top for 16 px and as wide as the list's inside
+    /// less a pixel, gold text in the screen font. As `UIComboBox::OpenListBox` it opens above the box when it does
+    /// not fit below and there is more room above, never taller than the room or the list's limit; a list longer
+    /// than that shows its first lines. Probed as `combo_popup` with the selected line.
+    fn combo_dropdown<'a, R: UiRenderer + 'static>(
+        &'a self,
+        control: u32,
+        sx: f32,
+        sy: f32,
+    ) -> Option<Element<'a, Message, R>> {
+        let at = self.combo_rect(control)?;
+        let combo = self.snapshot.combos.get(&control)?;
+        let max = if control == CTL_PLAYERS_MAX_COMBO { LIST_MAX_HEIGHT_MAX_PLAYERS } else { LIST_MAX_HEIGHT };
+        Some(toolkit_dropdown(&self.fonts, combo, at, max, (sx, sy), move |line| Message::SelectComboLine {
+            control,
+            line,
+        }))
     }
 
     fn push_players_full_view<'a, R: UiRenderer + 'static>(
@@ -1363,7 +1823,8 @@ impl EditorSubscreensScreen {
         };
         let font = theme::sans(iced_core::font::Weight::Normal);
         let text_sz = (11.5 * sy).clamp(9.0, 16.0);
-        let arrow = &self.assets.chrome.scroll_down_normal;
+        // the combo box's own arrow (`uicontrols` 100..120 x 20..40, as the toolkit's box draws it)
+        let arrow = &self.assets.chrome.controls.combo.arrow;
         let gold = Color::from_rgb8(255, 248, 32);
         let dark_bg = Color::from_rgba(0.0, 0.0, 0.0, 0.40);
         let text_layout = TextLayout {
@@ -1417,7 +1878,7 @@ impl EditorSubscreensScreen {
                 .into()
         };
 
-        let dark_cell = |value: &'a str, w: f32, h: f32| -> Element<'a, Message, R> {
+        let dark_cell = |control: u32, value: &'a str, w: f32, h: f32| -> Element<'a, Message, R> {
             let rect = Rectangle { x: 0.0, y: 0.0, width: (w * sx - 4.0).max(1.0), height: (h * sy - 4.0).max(1.0) };
             let inner_text: Element<'a, Message, R> =
                 if let Some(placed) = text_layout.label(value, rect, large_font, 0.0, Align::Left, false, gold) {
@@ -1437,10 +1898,10 @@ impl EditorSubscreensScreen {
                     ..container::Style::default()
                 })
                 .into();
-            theme::bevel_frame(inner, 2.0, true)
+            edit_cell(theme::bevel_frame(inner, 2.0, true), control, value, text_sz)
         };
 
-        let dark_combo = |value: &'a str, w: f32| -> Element<'a, Message, R> {
+        let dark_combo = |key: &'static str, control: u32, value: &'a str, w: f32| -> Element<'a, Message, R> {
             let box_w = (w * sx - 19.0 * sx - 4.0).max(1.0);
             let box_h = (19.0 * sy - 4.0).max(1.0);
             let rect = Rectangle { x: 0.0, y: 0.0, width: box_w, height: box_h };
@@ -1453,25 +1914,8 @@ impl EditorSubscreensScreen {
                         .align_y(alignment::Vertical::Center)
                         .into()
                 };
-            let box_inner = container(inner_text)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(dark_bg)),
-                    border: Border::default(),
-                    ..container::Style::default()
-                })
-                .into();
-            row![
-                theme::bevel_frame(box_inner, 2.0, true),
-                image::Image::new(arrow.clone())
-                    .width(Length::Fixed(19.0 * sx))
-                    .height(Length::Fixed(19.0 * sy))
-                    .content_fit(ContentFit::Fill),
-            ]
-            .spacing(0.0)
-            .align_y(alignment::Vertical::Center)
-            .into()
+            let shown = closed_combo(inner_text, dark_bg, arrow, (sx, sy));
+            combo_button(key, control, value, shown)
         };
 
         let bevel_btn = |key: &'static str,
@@ -1552,7 +1996,15 @@ impl EditorSubscreensScreen {
         let title_font = ControlFont::global(FONT_ARIAL18);
         let dark_bg_50 = Color::from_rgba(0.0, 0.0, 0.0, 0.50);
 
-        let horiz_slider = |w: f32, val: i32, min_v: i32, max_v: i32| -> Element<'a, Message, R> {
+        // a toolkit slider at `left` (`w` wide): the track, the thumb where the toolkit's is (else where its value
+        // puts it), and the input layer that drags and pages the toolkit's slider
+        let horiz_slider = |control: u32,
+                            left: f32,
+                            w: f32,
+                            val: i32,
+                            (min_v, max_v): (i32, i32),
+                            thumb: Option<[i32; 4]>|
+         -> Element<'a, Message, R> {
             let track = container(Space::new().width(Length::Fill).height(Length::Fill))
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -1564,7 +2016,19 @@ impl EditorSubscreensScreen {
             let track_bevel = theme::bevel_frame(track.into(), 2.0, true);
             let span = (max_v - min_v).max(1) as f32;
             let frac = ((val - min_v) as f32 / span).clamp(0.0, 1.0);
-            let thumb_x = (frac * (w - 20.0)).round() * sx;
+            let thumb = thumb.map(|[l, _, r, _]| (l as f32, r as f32)).unwrap_or_else(|| {
+                let at = left + (frac * (w - 20.0)).round();
+                (at, at + 19.0)
+            });
+            let thumb_x = (thumb.0 - left) * sx;
+            let input = slider::EditorSliderInput::new(
+                "esub_slider",
+                val.to_string(),
+                thumb,
+                (sx, sy),
+                move |p| Message::SliderDrag { control, x: p.x as i32, y: p.y as i32 },
+                move |p| Message::SliderRelease { control, x: p.x as i32, y: p.y as i32 },
+            );
             Stack::with_children(vec![
                 track_bevel,
                 theme::place(
@@ -1577,6 +2041,7 @@ impl EditorSubscreensScreen {
                     Length::Fixed(20.0 * sx),
                     Length::Fixed(20.0 * sy),
                 ),
+                input.into(),
             ])
             .width(Length::Fill)
             .height(Length::Fill)
@@ -1594,6 +2059,10 @@ impl EditorSubscreensScreen {
                 .height(Length::Fill)
                 .content_fit(ContentFit::Fill)
                 .into()
+        };
+        // a toolkit check box: a click toggles it (`UICheckBox::ButtonUp`)
+        let check = |key: &'static str, control: u32, checked: bool, shown: Element<'a, Message, R>| {
+            clickable(key, if checked { "1" } else { "0" }, shown, Message::ToggleCheck(control))
         };
 
         if self.snapshot.players_page == PlayersPage::GameOptions {
@@ -1697,6 +2166,21 @@ impl EditorSubscreensScreen {
                 layers.push(place(7.0, y, 124.0, 22.0, dark_label(pname, 124.0, 22.0)));
             }
 
+            // the grid's buttons (`EESEUIBDiplomacy`): the allies or enemies sprite, a click toggles the pair
+            for cell in &opt.diplomacy_cells {
+                let [x, y, w, h] = cell.rect();
+                let (normal, _) = &self.assets.chrome.diplomacy[usize::from(!cell.allies)];
+                let picture = image::Image::new(normal.clone())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .content_fit(ContentFit::Fill)
+                    .into();
+                let label = if cell.allies { "allies" } else { "enemies" };
+                let el =
+                    clickable("esub_players_diplomacy_cell", label, picture, Message::ToggleDiplomacy(cell.control));
+                layers.push(place(x, y, w, h, el));
+            }
+
             // Right column: Game Options (`editor_players.rs:790-845`: `gU531934` = Tahoma 12)
             let med_label = |caption: &'a str, w: f32, h: f32| -> Element<'a, Message, R> {
                 let rect = Rectangle { x: 0.0, y: 0.0, width: w * sx, height: h * sy };
@@ -1717,16 +2201,19 @@ impl EditorSubscreensScreen {
                     .into()
             };
             layers.push(place(600.0, 100.0, 175.0, 12.0, med_label(opt.unit_limit_label.as_str(), 175.0, 12.0)));
-            layers.push(place(600.0, 113.0, 125.0, 20.0, horiz_slider(125.0, opt.unit_limit_value, 100, 1200)));
+            let unit_limit =
+                horiz_slider(CTL_OPT_UNIT_LIMIT, 600.0, 125.0, opt.unit_limit_value, (100, 1200), opt.unit_limit_thumb);
+            layers.push(place(600.0, 113.0, 125.0, 20.0, unit_limit));
             layers.push(place(726.0, 113.0, 50.0, 12.0, med_label(opt.unit_limit_text.as_str(), 50.0, 12.0)));
             layers.push(place(600.0, 134.0, 125.0, 12.0, med_label(opt.per_player_label.as_str(), 125.0, 12.0)));
             layers.push(place(726.0, 134.0, 50.0, 12.0, med_label(opt.per_player_text.as_str(), 50.0, 12.0)));
             layers.push(place(600.0, 151.0, 175.0, 12.0, med_label(opt.wonders_label.as_str(), 175.0, 12.0)));
-            layers.push(place(600.0, 164.0, 125.0, 20.0, horiz_slider(125.0, opt.wonders_value, 0, 6)));
+            let wonders = horiz_slider(CTL_OPT_WONDERS, 600.0, 125.0, opt.wonders_value, (0, 6), opt.wonders_thumb);
+            layers.push(place(600.0, 164.0, 125.0, 20.0, wonders));
             layers.push(place(726.0, 164.0, 50.0, 12.0, med_label(opt.wonders_text.as_str(), 50.0, 12.0)));
 
             // 5 option checkboxes (`0x166..0x169, 0x17c`: x=600, y=189 + k*25, w=175, h=20)
-            for k in 0..5 {
+            for (k, &control) in CTL_OPT_CHECKS.iter().enumerate() {
                 let y = 189.0 + k as f32 * 25.0;
                 let caption = opt.check_labels[k].as_str();
                 let rect = Rectangle { x: 0.0, y: 0.0, width: 175.0 * sx, height: 20.0 * sy };
@@ -1757,6 +2244,7 @@ impl EditorSubscreensScreen {
                 } else {
                     bg_row.into()
                 };
+                let el = check("esub_players_option_check", control, opt.check_values[k], el);
                 layers.push(place(600.0, y, 175.0, 20.0, el));
             }
             return;
@@ -1764,14 +2252,27 @@ impl EditorSubscreensScreen {
 
         // Left column shared by Page 1, Page 2, and AI Settings (`editor_players.rs:634, 662-671`)
         layers.push(place(5.0, 25.0, 125.0, 16.0, dark_hdr(self.snapshot.max_players_label.as_str(), 125.0, 16.0)));
-        layers.push(place(5.0, 47.0, 124.0, 19.0, dark_combo(self.snapshot.max_players_text.as_str(), 124.0)));
+        layers.push(place(
+            5.0,
+            47.0,
+            124.0,
+            19.0,
+            dark_combo("esub_players_max_combo", CTL_PLAYERS_MAX_COMBO, self.snapshot.max_players_text.as_str(), 124.0),
+        ));
         layers.push(place(5.0, 74.0, 100.0, 16.0, dark_hdr(self.snapshot.all_players_label.as_str(), 100.0, 16.0)));
         layers.push(place(
             5.0,
             91.0,
             100.0,
             25.0,
-            bevel_btn("esub_players_set_all", self.snapshot.set_all_players_label.as_str(), 100.0, 25.0, false, None),
+            bevel_btn(
+                "esub_players_set_all",
+                self.snapshot.set_all_players_label.as_str(),
+                100.0,
+                25.0,
+                false,
+                Some(Message::SetAllPlayers),
+            ),
         ));
 
         match self.snapshot.players_page {
@@ -1797,7 +2298,12 @@ impl EditorSubscreensScreen {
                         74.0,
                         55.0,
                         24.0,
-                        dark_cell(self.snapshot.all_players_resources[c].as_str(), 55.0, 24.0),
+                        dark_cell(
+                            CTL_PLAYERS_ALL_RES_BASE + c as u32,
+                            self.snapshot.all_players_resources[c].as_str(),
+                            55.0,
+                            24.0,
+                        ),
                     ));
                 }
 
@@ -1821,14 +2327,24 @@ impl EditorSubscreensScreen {
                     74.0,
                     174.0,
                     19.0,
-                    dark_combo(self.snapshot.all_players_start_epoch.as_str(), 174.0),
+                    dark_combo(
+                        "esub_players_start_epoch",
+                        CTL_PLAYERS_ALL_START_EPOCH,
+                        self.snapshot.all_players_start_epoch.as_str(),
+                        174.0,
+                    ),
                 ));
                 layers.push(place(
                     620.0,
                     74.0,
                     174.0,
                     19.0,
-                    dark_combo(self.snapshot.all_players_end_epoch.as_str(), 174.0),
+                    dark_combo(
+                        "esub_players_end_epoch",
+                        CTL_PLAYERS_ALL_END_EPOCH,
+                        self.snapshot.all_players_end_epoch.as_str(),
+                        174.0,
+                    ),
                 ));
             }
             PlayersPage::Diplomacy => {
@@ -1863,7 +2379,13 @@ impl EditorSubscreensScreen {
                     ));
                 }
                 // Row 0 (`All Players`) civilization combo
-                layers.push(place(325.0, 74.0, 174.0, 19.0, dark_combo(self.snapshot.all_players_civ.as_str(), 174.0)));
+                layers.push(place(
+                    325.0,
+                    74.0,
+                    174.0,
+                    19.0,
+                    dark_combo("esub_players_civ", CTL_PLAYERS_ALL_CIV, self.snapshot.all_players_civ.as_str(), 174.0),
+                ));
             }
             PlayersPage::Ai => {
                 // AI Settings headers (`editor_players.rs:650-661`)
@@ -1912,21 +2434,21 @@ impl EditorSubscreensScreen {
                 }
                 // Row 0 (`All Players`): 8 checkboxes + slider + value label
                 for k in 0..8 {
-                    layers.push(place(
-                        182.0 + 50.0 * k as f32,
-                        74.0,
-                        20.0,
-                        20.0,
-                        checkbox_icon(self.snapshot.all_players_ai_flags[k]),
-                    ));
+                    let on = self.snapshot.all_players_ai_flags[k];
+                    let control = CTL_PLAYERS_ALL_AI_FIRST + k as u32;
+                    let el = check("esub_players_ai_check", control, on, checkbox_icon(on));
+                    layers.push(place(182.0 + 50.0 * k as f32, 74.0, 20.0, 20.0, el));
                 }
-                layers.push(place(
+                let s = &self.snapshot;
+                let pct = horiz_slider(
+                    CTL_PLAYERS_ALL_SLIDER,
                     570.0,
-                    74.0,
                     116.0,
-                    20.0,
-                    horiz_slider(116.0, self.snapshot.all_players_ai_pct, 0, 100),
-                ));
+                    s.all_players_ai_pct,
+                    (0, 100),
+                    s.all_players_ai_thumb,
+                );
+                layers.push(place(570.0, 74.0, 116.0, 20.0, pct));
                 let pct_rect = Rectangle { x: 0.0, y: 0.0, width: 50.0 * sx, height: 20.0 * sy };
                 let pct_inner: Element<'a, Message, R> = if let Some(placed) = text_layout.label(
                     self.snapshot.all_players_ai_text.as_str(),
@@ -1963,6 +2485,7 @@ impl EditorSubscreensScreen {
         // Live visible player rows (`editor_players.rs:675, 859, 895`, `y = 130 + r * 26`)
         for (r, row_data) in self.snapshot.player_rows.iter().enumerate() {
             let y = 130.0 + r as f32 * 26.0;
+            let base = row_data.control_base;
             layers.push(place(5.0, y, 100.0, 24.0, dark_label(row_data.title.as_str(), 100.0, 24.0)));
             let [cr, cg, cb] = row_data.color_rgb;
             let swatch = Color::from_rgb8(cr, cg, cb);
@@ -1975,41 +2498,69 @@ impl EditorSubscreensScreen {
                     ..container::Style::default()
                 })
                 .into();
-            layers.push(place(110.0, y, 25.0, 25.0, theme::bevel_frame(swatch_inner, 3.0, false)));
+            // `EEUIBColor`: a left click the next colour, a right click the previous (on the release)
+            let swatch = mouse_area(ProbeWrap::new(
+                "esub_players_color",
+                row_data.title.clone(),
+                theme::bevel_frame(swatch_inner, 3.0, false),
+            ))
+            .on_release(Message::CycleColor { control: base + ROW_COLOR, back: false })
+            .on_right_release(Message::CycleColor { control: base + ROW_COLOR, back: true });
+            layers.push(place(110.0, y, 25.0, 25.0, swatch.into()));
 
             match self.snapshot.players_page {
                 PlayersPage::General => {
                     for (c, val) in row_data.resources.iter().enumerate() {
-                        layers.push(place(145.0 + c as f32 * 55.0, y, 55.0, 24.0, dark_cell(val.as_str(), 55.0, 24.0)));
+                        let control = base + ROW_RESOURCES + c as u32;
+                        let cell = dark_cell(control, val.as_str(), 55.0, 24.0);
+                        layers.push(place(145.0 + c as f32 * 55.0, y, 55.0, 24.0, cell));
                     }
-                    layers.push(place(440.0, y, 174.0, 19.0, dark_combo(row_data.start_epoch.as_str(), 174.0)));
-                    layers.push(place(620.0, y, 174.0, 19.0, dark_combo(row_data.end_epoch.as_str(), 174.0)));
+                    let start = row_data.start_epoch.as_str();
+                    let start = dark_combo("esub_players_start_epoch", base + ROW_START_EPOCH, start, 174.0);
+                    layers.push(place(440.0, y, 174.0, 19.0, start));
+                    let end = row_data.end_epoch.as_str();
+                    let end = dark_combo("esub_players_end_epoch", base + ROW_END_EPOCH, end, 174.0);
+                    layers.push(place(620.0, y, 174.0, 19.0, end));
                 }
                 PlayersPage::Diplomacy => {
-                    layers.push(place(145.0, y, 175.0, 20.0, dark_cell(row_data.name.as_str(), 175.0, 20.0)));
-                    layers.push(place(325.0, y, 174.0, 19.0, dark_combo(row_data.civilization.as_str(), 174.0)));
+                    let name = dark_cell(base + ROW_NAME, row_data.name.as_str(), 175.0, 20.0);
+                    layers.push(place(145.0, y, 175.0, 20.0, name));
+                    let civ = row_data.civilization.as_str();
+                    let civ = dark_combo("esub_players_civ", base + ROW_CIV, civ, 174.0);
+                    layers.push(place(325.0, y, 174.0, 19.0, civ));
                     if row_data.cpu_only_visible {
-                        layers.push(place(519.0, y, 20.0, 20.0, checkbox_icon(row_data.cpu_only)));
+                        let on = row_data.cpu_only;
+                        let el = check("esub_players_cpu_only", base + ROW_CPU_ONLY, on, checkbox_icon(on));
+                        layers.push(place(519.0, y, 20.0, 20.0, el));
                     }
                     if row_data.shared_los_visible {
-                        layers.push(place(574.0, y, 20.0, 20.0, checkbox_icon(row_data.shared_los)));
+                        let on = row_data.shared_los;
+                        let el = check("esub_players_shared_los", base + ROW_SHARED_LOS, on, checkbox_icon(on));
+                        layers.push(place(574.0, y, 20.0, 20.0, el));
                     }
                     if row_data.engine_visible {
-                        layers.push(place(605.0, y, 174.0, 19.0, dark_combo(row_data.engine.as_str(), 174.0)));
+                        let engine = row_data.engine.as_str();
+                        let engine = dark_combo("esub_players_engine", base + ROW_ENGINE, engine, 174.0);
+                        layers.push(place(605.0, y, 174.0, 19.0, engine));
                     }
                 }
                 PlayersPage::Ai => {
                     if row_data.ai_visible {
                         for k in 0..8 {
-                            layers.push(place(
-                                182.0 + 50.0 * k as f32,
-                                y,
-                                20.0,
-                                20.0,
-                                checkbox_icon(row_data.ai_flags[k]),
-                            ));
+                            let on = row_data.ai_flags[k];
+                            let control = base + ROW_AI_FIRST + k as u32;
+                            let el = check("esub_players_ai_check", control, on, checkbox_icon(on));
+                            layers.push(place(182.0 + 50.0 * k as f32, y, 20.0, 20.0, el));
                         }
-                        layers.push(place(570.0, y, 116.0, 20.0, horiz_slider(116.0, row_data.ai_citizen_pct, 0, 100)));
+                        let pct = horiz_slider(
+                            base + ROW_SLIDER,
+                            570.0,
+                            116.0,
+                            row_data.ai_citizen_pct,
+                            (0, 100),
+                            row_data.ai_citizen_thumb,
+                        );
+                        layers.push(place(570.0, y, 116.0, 20.0, pct));
                         let pct_rect = Rectangle { x: 0.0, y: 0.0, width: 50.0 * sx, height: 20.0 * sy };
                         let pct_inner: Element<'a, Message, R> = if let Some(placed) = text_layout.label(
                             row_data.ai_citizen_text.as_str(),
@@ -2208,7 +2759,7 @@ impl EditorSubscreensScreen {
         };
         let font = theme::sans(iced_core::font::Weight::Normal);
         let text_sz = (11.5 * sy).clamp(9.0, 16.0);
-        let arrow = &self.assets.chrome.scroll_down_normal;
+        let arrow = &self.assets.chrome.controls.combo.arrow;
         let gold = Color::from_rgb8(255, 248, 32);
         let dark_bg = Color::from_rgba(0.0, 0.0, 0.0, 0.40);
         let text_layout = TextLayout {
@@ -2239,7 +2790,7 @@ impl EditorSubscreensScreen {
                 .into()
         };
 
-        let dark_combo = |value: &'a str, w: f32| -> Element<'a, Message, R> {
+        let dark_combo = |key: &'static str, control: u32, value: &'a str, w: f32| -> Element<'a, Message, R> {
             let box_w = (w * sx - 19.0 * sx - 4.0).max(1.0);
             let box_h = (19.0 * sy - 4.0).max(1.0);
             let rect = Rectangle { x: 0.0, y: 0.0, width: box_w, height: box_h };
@@ -2249,35 +2800,25 @@ impl EditorSubscreensScreen {
                 } else {
                     text(value).font(font).size(text_sz).color(gold).into()
                 };
-            let box_inner = container(inner_text)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(dark_bg)),
-                    border: Border::default(),
-                    ..container::Style::default()
-                })
-                .into();
-            row![
-                theme::bevel_frame(box_inner, 2.0, true),
-                image::Image::new(arrow.clone())
-                    .width(Length::Fixed(19.0 * sx))
-                    .height(Length::Fixed(19.0 * sy))
-                    .content_fit(ContentFit::Fill),
-            ]
-            .spacing(0.0)
-            .align_y(alignment::Vertical::Center)
-            .into()
+            let shown = closed_combo(inner_text, dark_bg, arrow, (sx, sy));
+            combo_button(key, control, value, shown)
         };
 
-        let dark_box = |value: &'a str, w: f32, h: f32| -> Element<'a, Message, R> {
+        // an edit box: its text laid out as the toolkit's (a text box's lines wrapped, the file name's one line)
+        // under the input that takes the typing; Enter runs the box's own Enter
+        let dark_box = |control: u32, value: &'a str, w: f32, h: f32, lines: bool| -> Element<'a, Message, R> {
             let inner_w = (w * sx - 4.0).max(1.0);
             let inner_h = (h * sy - 4.0).max(1.0);
             let inner_text: Element<'a, Message, R> = if value.is_empty() {
                 Space::new().width(Length::Fill).height(Length::Fill).into()
             } else {
                 let rect = Rectangle { x: 0.0, y: 0.0, width: inner_w, height: inner_h };
-                if let Some(placed) = text_layout.label(value, rect, large_font, 0.0, Align::Left, false, gold) {
+                let placed = if lines {
+                    text_layout.multi_line(value, rect, large_font, 0.0, gold)
+                } else {
+                    text_layout.label(value, rect, large_font, 0.0, Align::Left, false, gold)
+                };
+                if let Some(placed) = placed {
                     placed.width(Length::Fill).height(Length::Fill).into()
                 } else {
                     text(value).font(font).size(text_sz).color(gold).into()
@@ -2292,7 +2833,7 @@ impl EditorSubscreensScreen {
                     ..container::Style::default()
                 })
                 .into();
-            theme::bevel_frame(inner, 2.0, true)
+            edit_box(theme::bevel_frame(inner, 2.0, true), control, value, text_sz, h * sy, true)
         };
 
         let instr_btn = |key: &'static str, caption: &'a str, msg: Message| -> Element<'a, Message, R> {
@@ -2328,17 +2869,36 @@ impl EditorSubscreensScreen {
         layers.push(place(20.0, 2.0, 150.0, 16.0, dark_hdr(f.map_label.as_str(), 150.0, 16.0)));
         layers.push(place(437.0, 2.0, 150.0, 16.0, dark_hdr(f.movie_label.as_str(), 150.0, 16.0)));
         layers.push(place(854.0, 2.0, 150.0, 16.0, dark_hdr(f.sound_label.as_str(), 150.0, 16.0)));
-        layers.push(place(20.0, 22.0, 150.0, 19.0, dark_combo(f.map_file.as_str(), 150.0)));
-        layers.push(place(437.0, 22.0, 150.0, 19.0, dark_combo(f.movie_file.as_str(), 150.0)));
-        layers.push(place(854.0, 22.0, 150.0, 19.0, dark_combo(f.sound_file.as_str(), 150.0)));
+        layers.push(place(
+            20.0,
+            22.0,
+            150.0,
+            19.0,
+            dark_combo("esub_instr_map_files", CTL_INSTR_MAP_FILES, f.map_file.as_str(), 150.0),
+        ));
+        layers.push(place(
+            437.0,
+            22.0,
+            150.0,
+            19.0,
+            dark_combo("esub_instr_movie_files", CTL_INSTR_MOVIE_FILES, f.movie_file.as_str(), 150.0),
+        ));
+        layers.push(place(
+            854.0,
+            22.0,
+            150.0,
+            19.0,
+            dark_combo("esub_instr_sound_files", CTL_INSTR_SOUND_FILES, f.sound_file.as_str(), 150.0),
+        ));
 
         // Scenario Instructions, Hints, History (`editor_instructions.rs:150-164`; edit boxes reserve 19px on right for scrollbar -> 965px)
         layers.push(place(20.0, 62.0, 984.0, 16.0, dark_hdr(f.instructions_label.as_str(), 984.0, 16.0)));
-        layers.push(place(20.0, 80.0, 965.0, 120.0, dark_box(f.instructions_text.as_str(), 965.0, 120.0)));
+        let text_box = |control: u32, value: &'a str| dark_box(control, value, 965.0, 120.0, true);
+        layers.push(place(20.0, 80.0, 965.0, 120.0, text_box(CTL_INSTR_TEXT, f.instructions_text.as_str())));
         layers.push(place(20.0, 202.0, 984.0, 16.0, dark_hdr(f.hints_label.as_str(), 984.0, 16.0)));
-        layers.push(place(20.0, 220.0, 965.0, 120.0, dark_box(f.hints_text.as_str(), 965.0, 120.0)));
+        layers.push(place(20.0, 220.0, 965.0, 120.0, text_box(CTL_INSTR_HINTS, f.hints_text.as_str())));
         layers.push(place(20.0, 342.0, 984.0, 16.0, dark_hdr(f.history_label.as_str(), 984.0, 16.0)));
-        layers.push(place(20.0, 360.0, 965.0, 120.0, dark_box(f.history_text.as_str(), 965.0, 120.0)));
+        layers.push(place(20.0, 360.0, 965.0, 120.0, text_box(CTL_INSTR_HISTORY, f.history_text.as_str())));
 
         // Import & Export buttons (`editor_instructions.rs:185-200`)
         layers.push(place(
@@ -2358,7 +2918,8 @@ impl EditorSubscreensScreen {
 
         // Localization Text File Name label & edit box (`editor_instructions.rs:201-208`)
         layers.push(place(200.0, 494.0, 400.0, 20.0, dark_hdr(f.localization_label.as_str(), 400.0, 20.0)));
-        layers.push(place(200.0, 516.0, 400.0, 20.0, dark_box(f.localization_text.as_str(), 400.0, 20.0)));
+        let file_name = dark_box(CTL_INSTR_LOCALIZATION, f.localization_text.as_str(), 400.0, 20.0, false);
+        layers.push(place(200.0, 516.0, 400.0, 20.0, file_name));
     }
 
     /// Renders the Groups / Units list (`CTL_UNIT_LIST`, `0x3f1`) using the toolkit's `EE_SCREENS_SEPL_FONT_530`
@@ -2566,27 +3127,10 @@ impl EditorSubscreensScreen {
         } else {
             text(active_player_name).font(font).size(text_sz).color(gold).into()
         };
-        let p_inner = container(p_lbl).width(Length::Fill).height(Length::Fill).style(move |_| container::Style {
-            background: Some(Background::Color(dark_bg)),
-            border: Border::default(),
-            ..container::Style::default()
-        });
-        layers.push(place(
-            5.0,
-            74.0,
-            140.0,
-            19.0,
-            row![
-                theme::bevel_frame(p_inner.into(), 2.0, true),
-                image::Image::new(self.assets.chrome.controls.combo.arrow.clone())
-                    .width(Length::Fixed(20.0 * sx))
-                    .height(Length::Fixed(19.0 * sy))
-                    .content_fit(ContentFit::Fill),
-            ]
-            .spacing(0.0)
-            .align_y(alignment::Vertical::Center)
-            .into(),
-        ));
+        let arrow = &self.assets.chrome.controls.combo.arrow;
+        let p_combo = closed_combo(p_lbl, dark_bg, arrow, (sx, sy));
+        let p_combo = combo_button("esub_tech_player_combo", CTL_PLAYER_COMBO, active_player_name, p_combo);
+        layers.push(place(5.0, 74.0, 140.0, 19.0, p_combo));
         layers.push(place(
             5.0,
             200.0,
@@ -2877,11 +3421,225 @@ fn flat_btn<'a, R: UiRenderer + 'a>(
     container(FlatButton::new(skin, key, label).on_press(msg)).width(width).height(height).into()
 }
 
+/// The toolkit's drop-down of a combo box at `at` (x, y, width at 1024 x 768; its lines and selection `combo`, its
+/// list's limit `max`), at the editor's scale: from the combo box's left, right under its 19-pixel text box, as wide
+/// as the control (a pixel wider than the closed box), a 2 px sunken bevel around a black list, a line every 17 px
+/// from 2 px in with its text 3 px in, the selected line pure blue from its top for 16 px and as wide as the list's
+/// inside less a pixel, gold text in the screen font (`gU531938`). As `UIComboBox::OpenListBox` it opens above the
+/// box when it does not fit below and there is more room above, never taller than the room or the limit; a list
+/// longer than that shows its first lines. Probed as `combo_popup` with the selected line; a line's click is
+/// `on_select(line)`.
+pub fn toolkit_dropdown<'a, M: Clone + 'a, R: UiRenderer + 'static>(
+    fonts: &FontCache,
+    combo: &ComboSnapshot,
+    at: [f32; 3],
+    max: f32,
+    (sx, sy): (f32, f32),
+    on_select: impl Fn(usize) -> M,
+) -> Element<'a, M, R> {
+    let [cx, cy, cw] = at;
+    let (top, height) = dropdown_rect(cy, combo.lines.len(), max);
+    let shown = ((height - 2.0 * LIST_BORDER - 2.0) / LIST_LINE_PITCH).floor().max(0.0) as usize;
+    let gold = Color::from_rgb8(255, 248, 32);
+    let text_layout =
+        TextLayout { fonts, window_height: sy * theme::DESIGN.height, designed_height: theme::DESIGN.height };
+    let font = text_layout.font(ControlFont::global(FONT_U531938), Rectangle::default(), 0.0);
+    let mut layers: Vec<Element<'a, M, R>> = vec![BevelRect::new(Color::BLACK, LIST_BORDER * sy, false).into()];
+    for (i, line) in combo.lines.iter().enumerate().take(shown) {
+        let line_top = LIST_BORDER + i as f32 * LIST_LINE_PITCH;
+        let mut item = Stack::new();
+        if combo.selected == Some(i) {
+            item = item.push(
+                container(Space::new())
+                    .width(Length::Fixed((cw - 2.0 * LIST_BORDER - 1.0) * sx))
+                    .height(Length::Fixed((LIST_LINE_PITCH - 1.0) * sy))
+                    .style(|_| container::Style { background: Some(LIST_SELECTION.into()), ..Default::default() }),
+            );
+        }
+        if let Some(f) = &font {
+            // `UILBString::DrawTextA`: the line at the list's inset (its border and a pixel); the item starts at the
+            // border, and the placed text stands a pixel right of and below its origin (measured: the glyphs' first
+            // column at x 623 and the line's top at y 152 for the list at 620, 149)
+            let glyphs = super::toolkit_text::list_row(f, line, -1.0, 0);
+            item = item.push(f.text(glyphs, gold).width(Length::Fill).height(Length::Fill));
+        }
+        let item = button(item.width(Length::Fill).height(Length::Fill))
+            .on_press(on_select(i))
+            .padding(0)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(|_, _| button::Style { background: None, ..button::Style::default() });
+        layers.push(theme::place(
+            item,
+            LIST_BORDER * sx,
+            line_top * sy,
+            Length::Fixed((cw - 2.0 * LIST_BORDER - 1.0) * sx),
+            Length::Fixed(LIST_LINE_PITCH * sy),
+        ));
+    }
+    let list = Stack::with_children(layers).width(Length::Fixed(cw * sx)).height(Length::Fixed(height * sy));
+    let selected = combo.selected.and_then(|i| combo.lines.get(i)).cloned().unwrap_or_default();
+    let list = ProbeWrap::new("combo_popup", selected, list);
+    theme::place(list, cx * sx, top * sy, Length::Fixed(cw * sx), Length::Fixed(height * sy))
+}
+
+/// A click anywhere outside an open drop-down: it only closes it (the toolkit's list takes that click).
+pub fn dropdown_click_catcher<'a, M: Clone + 'a, R: UiRenderer + 'a>(close: M) -> Element<'a, M, R> {
+    button(Space::new().width(Length::Fill).height(Length::Fill))
+        .padding(0)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_, _| button::Style { background: None, ..button::Style::default() })
+        .on_press(close)
+        .into()
+}
+
+/// `shown` made a click target (a toolkit control the click goes to), probed as `key` with `label`.
+fn clickable<'a, R: UiRenderer + 'a>(
+    key: &'static str,
+    label: &str,
+    shown: Element<'a, Message, R>,
+    message: Message,
+) -> Element<'a, Message, R> {
+    let b = button(shown)
+        .padding(0)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_, _| button::Style { background: None, border: Border::default(), ..button::Style::default() })
+        .on_press(message);
+    ProbeWrap::new(key, label.to_string(), b).into()
+}
+
 fn place_rect<'a, M: 'a, R: UiRenderer + 'a>(
     rect: Rectangle,
     content: impl Into<Element<'a, M, R>>,
 ) -> Element<'a, M, R> {
     theme::place(content, rect.x, rect.y, Length::Fixed(rect.width), Length::Fixed(rect.height))
+}
+
+/// A closed combo box as the toolkit draws it: its text box (the box's background under the toolkit's 2-pixel sunken
+/// border, cut at the corners as it draws it: [`border::ToolkitBorder`]) with the line `text` in it, then its
+/// 19-pixel arrow button.
+pub(super) fn closed_combo<'a, M: 'a, R: UiRenderer + 'static>(
+    text: Element<'a, M, R>,
+    background: Color,
+    arrow: &iced_core::image::Handle,
+    (sx, sy): (f32, f32),
+) -> Element<'a, M, R> {
+    let text_box = Stack::with_children(vec![
+        border::ToolkitBorder::new(background, 2, true, (sx, sy)).into(),
+        container(text).padding(2.0).width(Length::Fill).height(Length::Fill).into(),
+    ])
+    .width(Length::Fill)
+    .height(Length::Fill);
+    row![
+        text_box,
+        image::Image::new(arrow.clone())
+            .width(Length::Fixed(19.0 * sx))
+            .height(Length::Fixed(19.0 * sy))
+            .content_fit(ContentFit::Fill),
+    ]
+    .spacing(0.0)
+    .align_y(alignment::Vertical::Center)
+    .into()
+}
+
+/// A closed combo box `shown` made a button: a click opens its drop-down (`UIComboBox::MouseLButtonDown`). Probed as
+/// `key` with its shown line.
+fn combo_button<'a, R: UiRenderer + 'a>(
+    key: &'static str,
+    control: u32,
+    value: &'a str,
+    shown: Element<'a, Message, R>,
+) -> Element<'a, Message, R> {
+    let b = button(shown)
+        .padding(0)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_, _| button::Style { background: None, border: Border::default(), ..button::Style::default() })
+        .on_press(Message::ToggleCombo(control));
+    ProbeWrap::new(key, value.to_string(), b).into()
+}
+
+/// An edit cell: the box `shown` (its text laid out the toolkit's way) under a text input that takes the typing. The
+/// input draws nothing of its own, so the cell looks as the toolkit's edit box does; each change goes to the
+/// toolkit's box ([`Message::EditCell`]).
+fn edit_cell<'a, R: UiRenderer + 'a>(
+    shown: Element<'a, Message, R>,
+    control: u32,
+    value: &'a str,
+    size: f32,
+) -> Element<'a, Message, R> {
+    let input = text_input("", value)
+        .on_input(move |text| Message::EditCell { control, text })
+        .size(size)
+        .padding(0)
+        .width(Length::Fill)
+        .style(|_, _| text_input::Style {
+            background: Color::TRANSPARENT.into(),
+            border: Border::default(),
+            icon: Color::TRANSPARENT,
+            placeholder: Color::TRANSPARENT,
+            value: Color::TRANSPARENT,
+            selection: Color::TRANSPARENT,
+        });
+    let input = container(input).width(Length::Fill).height(Length::Fill).center_y(Length::Fill);
+    Stack::with_children(vec![shown, input.into()]).width(Length::Fill).height(Length::Fill).into()
+}
+
+/// The editor's sliders' input layer (a file of its own: `editor_widgets/slider.rs`).
+#[path = "editor_widgets/slider.rs"]
+pub mod slider;
+
+/// The toolkit's control border, drawn as the toolkit draws it (`editor_widgets/border.rs`).
+#[path = "editor_widgets/border.rs"]
+pub mod border;
+
+/// An edit box: the box `shown` (its text laid out the toolkit's way) under a text input as high as the box
+/// (`height`, logical pixels) that takes the typing. The input draws nothing of its own; each change goes to the
+/// toolkit's box ([`Message::EditCell`]) and Enter, when `submit`, to its Enter ([`Message::SubmitText`]).
+fn edit_box<'a, R: UiRenderer + 'a>(
+    shown: Element<'a, Message, R>,
+    control: u32,
+    value: &'a str,
+    size: f32,
+    height: f32,
+    submit: bool,
+) -> Element<'a, Message, R> {
+    let on_submit = submit.then_some(Message::SubmitText(control));
+    typing_layer(shown, value, size, height, move |text| Message::EditCell { control, text }, on_submit)
+}
+
+/// A toolkit edit box drawn by `shown` with a text input over it that takes the typing: transparent (no background,
+/// text, caret or selection of its own: the box shows the toolkit's text), as high as the box (`height`, logical
+/// pixels) so a click anywhere in it focuses it; each change is `on_input(text)`, Enter `on_submit`.
+pub fn typing_layer<'a, M: Clone + 'a, R: UiRenderer + 'a>(
+    shown: Element<'a, M, R>,
+    value: &str,
+    size: f32,
+    height: f32,
+    on_input: impl Fn(String) -> M + 'a,
+    on_submit: Option<M>,
+) -> Element<'a, M, R> {
+    let pad = ((height - size * 1.3) * 0.5).max(0.0);
+    let mut input = text_input("", value)
+        .on_input(on_input)
+        .size(size)
+        .padding(iced_core::Padding { top: pad, bottom: pad, left: 0.0, right: 0.0 })
+        .width(Length::Fill)
+        .style(|_, _| text_input::Style {
+            background: Color::TRANSPARENT.into(),
+            border: Border::default(),
+            icon: Color::TRANSPARENT,
+            placeholder: Color::TRANSPARENT,
+            value: Color::TRANSPARENT,
+            selection: Color::TRANSPARENT,
+        });
+    if let Some(m) = on_submit {
+        input = input.on_submit(m);
+    }
+    let input = container(input).width(Length::Fill).height(Length::Fill).center_y(Length::Fill);
+    Stack::with_children(vec![shown, input.into()]).width(Length::Fill).height(Length::Fill).into()
 }
 
 #[cfg(test)]

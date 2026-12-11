@@ -30,8 +30,8 @@ use crate::screens::diplomacy::{
     EE_SCREENS_TEXT_DS_CIVILIZATION, EE_SCREENS_TEXT_DS_NAME,
 };
 use crate::screens::lobby_form::{
-    EE_SCREENS_GAME_LE_HEADER_PLAYERS, EE_SCREENS_GAME_LE_IS_CLIENT, EE_SCREENS_OP_LE_PLAYER_COLOUR,
-    EE_SCREENS_TEXT_LE_MAP_TYPE, EE_SCREENS_TEXT_LE_MISSING,
+    EE_SCREENS_GAME_LE_HEADER_PLAYERS, EE_SCREENS_GAME_LE_IS_CLIENT, EE_SCREENS_TEXT_LE_MAP_TYPE,
+    EE_SCREENS_TEXT_LE_MISSING,
 };
 use crate::screens::main_game::*;
 use crate::screens::main_game_options::{
@@ -204,8 +204,6 @@ pub(crate) trait ViewHost {
     fn form_exists(&mut self, id: u32) -> bool;
     /// A lobby slot (`gWorld.GetLobbyOptions().mPlayers[index]`): its type, local flag, colour and name.
     fn lobby_slot(&mut self, index: u32) -> (u32, bool, u32, Vec<u8>);
-    /// `control->SetBgColor(colour)` on the event's form's control.
-    fn set_bg_colour(&mut self, control: u32, colour: [f32; 3]);
     /// The status bar's `SetStatusBarColor(colour)` on the event's form's control.
     fn set_bar_colour(&mut self, control: u32, colour: [f32; 3]);
 }
@@ -384,11 +382,6 @@ pub(crate) fn op<H: ViewHost + ?Sized>(h: &mut H, op: u32, a: u32, b: u32) -> Op
         EE_SCREENS_GAME_SS_PLAYER => {
             let (kind, local, _, _) = h.lobby_slot(a);
             (kind & 0xff) | if local { 1 << 8 } else { 0 }
-        }
-        EE_SCREENS_OP_LE_PLAYER_COLOUR => {
-            let colour = h.view(EE_SCREENS_VIEW_COLOUR, b).colour;
-            h.set_bg_colour(a, colour);
-            0
         }
         EE_SCREENS_OP_SS_BAR_PLAYER_COLOUR => {
             let (_, _, slot_colour, _) = h.lobby_slot(b);

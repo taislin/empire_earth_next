@@ -318,13 +318,13 @@ pub(crate) fn set_unit_location_xyz(unit: u64, x: f32, y: f32, z: f32) {
 }
 
 /// `unit->mPhysicalModel.GetModel()`.
-pub(crate) fn unit_pm_model(unit: u64) -> *mut c_void {
-    with_unit(unit, |u| u.physical_model.model as *mut c_void).unwrap_or(null_mut())
+pub(crate) fn unit_pm_model(unit: u64) -> Option<crate::geom::model_handle::ModelHandle> {
+    with_unit(unit, |u| u.physical_model.model).flatten()
 }
 
 /// `unit->mPhysicalModel.GetModel() != NULL`: a GE model or a built model's bounds (the farm's ground).
 pub(crate) fn unit_has_model(unit: u64) -> bool {
-    with_unit(unit, |u| u.physical_model.model != 0 || u.physical_model.built_volumes.is_some()).unwrap_or(false)
+    with_unit(unit, |u| u.physical_model.model.is_some() || u.physical_model.built_volumes.is_some()).unwrap_or(false)
 }
 
 /// `unit->mPhysicalModel.GetScale()` / `SetScale(s)`.
@@ -625,22 +625,20 @@ pub(crate) fn map_size(b: i64) -> i64 {
 /// The answer of `ee_units_cu_host`'s statement `op` (None: the C++ host answers it).
 ///
 /// # Safety
-/// As the host's: `unit` a live `EEComplexUnit`, `a` a live `GEModel*` for `EE_UNITS_CU_T_PM_SET_MODEL`.
+/// As the host's: `unit` a live `EEComplexUnit` (`a` a model handle's integer for `EE_UNITS_CU_T_PM_SET_MODEL`).
 pub(crate) unsafe fn cu(op: i32, unit: u64, a: u64, b: i64, c: i64, f: &mut [f32; 4]) -> Option<i64> {
     use crate::combat::cg_query::{cgq_capture_ignored, cgq_world, EE_COMBAT_XR_IGNORE, EE_COMBAT_XR_IS_IGNORED};
     use crate::combat::world as cw;
     use crate::units::cu_more::*;
-    let set_unit_pm_model = |unit: u64, model: *mut c_void| {
-        let Some(cur_addr) = with_unit(unit, |u| u.physical_model.model) else {
+    let set_unit_pm_model = |unit: u64, model: Option<crate::geom::model_handle::ModelHandle>| {
+        let Some(mut cur) = with_unit(unit, |u| u.physical_model.model) else {
             return;
         };
-        let mut cur = p(cur_addr as u64);
-        // SAFETY: `cur` is the unit's current `GEModel*` (or NULL) and `model` is NULL or a live `GEModel*`.
         // Run outside `with_unit_mut` because dereferencing the old model may destroy it and remove its
         // collision entry from `World::collision_mut()`.
-        let collision_id = unsafe { (crate::host::game().ee_ge_pm_set_model)(&mut cur, model) };
+        let collision_id = (crate::host::game().ee_ge_pm_set_model)(&mut cur, model);
         with_unit_mut(unit, |u| {
-            u.physical_model.model = cur as usize;
+            u.physical_model.model = cur;
             u.physical_model.collision_model = collision_id;
             u.physical_model.built_volumes = None;
         });
@@ -670,7 +668,7 @@ pub(crate) unsafe fn cu(op: i32, unit: u64, a: u64, b: i64, c: i64, f: &mut [f32
             0
         }
         crate::units::u12a_small::EE_UNITS_CU_T_PM_SET_MODEL => {
-            set_unit_pm_model(unit, p(a));
+            set_unit_pm_model(unit, crate::geom::model_handle::ModelHandle::from_raw(a));
             0
         }
         crate::units::u12a_small::EE_UNITS_CU_T_PM_SET_TILE_SCALE => {
@@ -745,7 +743,7 @@ pub(crate) unsafe fn cu(op: i32, unit: u64, a: u64, b: i64, c: i64, f: &mut [f32
             0
         }
         EE_UNITS_CU_PM_CLEAR_MODEL => {
-            set_unit_pm_model(unit, null_mut());
+            set_unit_pm_model(unit, None);
             0
         }
         EE_UNITS_CU_PM_SET_SCALE => {
@@ -1259,11 +1257,11 @@ pub(crate) unsafe fn cu(op: i32, unit: u64, a: u64, b: i64, c: i64, f: &mut [f32
         EE_UNITS_CU_S_ANIMATION_MODEL => {
             let anim = with_unit(unit, |u| u.complex.mAnimation as usize).unwrap_or(0);
             let m = (crate::host::game().ee_units_gobj_model)(unit_model(unit), anim);
-            set_unit_pm_model(unit, p(m));
+            set_unit_pm_model(unit, m);
             0
         }
         EE_UNITS_CU_PM_SET_MODEL => {
-            set_unit_pm_model(unit, p((crate::host::game().ee_units_gobj_model)(a, b as usize)));
+            set_unit_pm_model(unit, (crate::host::game().ee_units_gobj_model)(a, b as usize));
             0
         }
         EE_UNITS_CU_MODEL_SOUND1 => (crate::host::game().ee_units_gobj_sound)(a, false, b as usize) as i64,
@@ -1277,12 +1275,12 @@ pub(crate) unsafe fn cu(op: i32, unit: u64, a: u64, b: i64, c: i64, f: &mut [f32
                 0,
                 0,
             ) as u64;
-            set_unit_pm_model(unit, p((crate::host::game().ee_units_gobj_main_model)(g)));
+            set_unit_pm_model(unit, (crate::host::game().ee_units_gobj_main_model)(g));
             0
         }
         EE_UNITS_CU_PM_SET_ANIMATION_MODEL => {
             let anim = with_unit(unit, |u| u.complex.mAnimation as usize).unwrap_or(0);
-            set_unit_pm_model(unit, p((crate::host::game().ee_units_gobj_model)(a, anim)));
+            set_unit_pm_model(unit, (crate::host::game().ee_units_gobj_model)(a, anim));
             0
         }
         EE_UNITS_CU_RESIZE_TURRET_ANGLES => {
@@ -1412,7 +1410,7 @@ pub(crate) unsafe fn cu(op: i32, unit: u64, a: u64, b: i64, c: i64, f: &mut [f32
         }
         EE_UNITS_CUM_HAS_MODEL => i64::from(
             with_unit(a, |u| u.unit.mComplexUnit.is_some()).unwrap_or(false)
-                && (crate::host::game().ee_units_gobj_main_model)(unit_model(a)) != 0,
+                && (crate::host::game().ee_units_gobj_main_model)(unit_model(a)).is_some(),
         ),
         EE_UNITS_CUM_TOP_POINT_OF => {
             let pt = (crate::host::game().ee_units_gobj_point)(unit_model(a), true);
@@ -2940,7 +2938,7 @@ pub(crate) fn uu_spot(which: i32, unit: u64, out: &mut [f32; 6]) -> Option<i32> 
             0
         }
         // spot 6: GetModel()->mModel != NULL
-        6 => i32::from((crate::host::game().ee_units_gobj_main_model)(unit_model(unit)) != 0),
+        6 => i32::from((crate::host::game().ee_units_gobj_main_model)(unit_model(unit)).is_some()),
         // spot 7: GetModel()->mTopPoint
         7 => {
             let pt = (crate::host::game().ee_units_gobj_point)(unit_model(unit), true);
@@ -2979,8 +2977,6 @@ pub(crate) fn lf(op: i32, a: u64, b: u64, c: i64, _d: i64, f: &mut [f32; 4]) -> 
         EE_UNITS_LF_LIST_POINT_AT => (crate::host::game().ee_units_tag_op)(1, a, c as usize).0 as i64,
         EE_UNITS_LF_LIST_SIZE | EE_UNITS_LF_TAG_POINT_COUNT => (crate::host::game().ee_units_tag_op)(0, a, 0).1 as i64,
         EE_UNITS_LF_LIST_TAG_POINT => (crate::host::game().ee_units_tag_op)(1, a, c as u32 as usize).0 as i64,
-        EE_UNITS_LF_POINT_MODEL => (crate::host::game().ee_units_tag_op)(2, a, 0).0 as i64,
-        EE_UNITS_LF_PARENT => (crate::host::game().ee_units_gemod_parent)(a) as i64,
         EE_UNITS_LF_MODEL => unit_model(a) as i64,
         EE_UNITS_LF_FRAME => unit_frame(a) as i64,
         EE_UNITS_LF_SCALE => {

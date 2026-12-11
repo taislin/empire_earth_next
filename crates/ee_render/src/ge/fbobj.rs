@@ -339,7 +339,7 @@ impl EeGeFontBitmap {
     unsafe fn op(p: *mut Self, op: EeGeFbOp, obj: usize, a: isize, b: isize) -> isize {
         let (host, owner, direct) = ((*p).host, (*p).owner, (*p).direct);
         if direct {
-            use crate::ge::manobj::EeGeManOp;
+            use crate::ge::texobj::EeGeManOp;
             match op {
                 EeGeFbOp::TexStage => {
                     return crate::ge::texobj::tex_direct(EeGeManOp::TexSetStage, obj, a, b).unwrap_or(0)

@@ -133,10 +133,6 @@ pub(crate) fn manager_form_visible(form: u32) -> bool {
 pub(crate) fn manager_form_set_open_event(form: u32, event: usize) {
     direct::form_call(form_by_id(form), F::SetEvent, 0, event as isize);
 }
-/// `GetFormByID(id)->SetFormCloseEvent(event)` (the Rust form's event 1).
-pub(crate) fn manager_form_set_close_event(form: u32, event: usize) {
-    direct::form_call(form_by_id(form), F::SetEvent, 1, event as isize);
-}
 pub(crate) fn manager_pop_to(form: u32) {
     mgr(manager(), M::PopTo, form_by_id(form) as isize);
 }
@@ -649,8 +645,8 @@ pub(crate) fn quick_save_set_load(action: usize) {
 pub(crate) fn cu_set_listener(cu: usize, listener: usize) {
     with_rec!(cu, CommandUnits, CuO, |r| r.mListener = ui(listener))
 }
-pub(crate) fn cu_set_texture(cu: usize, texture: usize) {
-    with_rec!(cu, CommandUnits, CuO, |r| r.mTexture = ui(texture))
+pub(crate) fn cu_set_texture(cu: usize, texture: u64) {
+    with_rec!(cu, CommandUnits, CuO, |r| r.mTexture = texture)
 }
 pub(crate) fn uim_icon_bar_posted_clear(ui: usize) {
     with_rec!(ui, UserInterface, UiF, |r| r.mIconBarUpdatePosted = false)

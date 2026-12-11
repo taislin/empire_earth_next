@@ -138,7 +138,7 @@ fn container(out: &dyn Fn(EeWonErrScreenOp) -> isize) -> isize {
             O::BackgroundDrop,
             O::DialogDrop,
         ];
-        if ee_won_gui::compobj::is_real_game() {
+        if ee_won_core::game::is_game() {
             game_build(out);
         } else {
             for op in build {

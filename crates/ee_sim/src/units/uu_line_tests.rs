@@ -49,9 +49,11 @@ impl LfHost for Mock {
         self.log.push((EE_UNITS_LF_POINT_LOCAL, point, 0, frame as i64));
         [0.5, 0.25, 1.5]
     }
-    fn internal_transform(&mut self, link: u64, frame: u32) -> [f32; 16] {
-        self.log.push((EE_UNITS_LF_INTERNAL_TRANSFORM, link, 0, frame as i64));
-        [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    /// The chain's steps: as many as `by_object[(EE_UNITS_LF_TAG_CHAIN, point)]`.
+    fn tag_chain(&mut self, point: u64, frame: u32) -> Vec<[f32; 16]> {
+        self.log.push((EE_UNITS_LF_TAG_CHAIN, point, 0, frame as i64));
+        let steps = self.by_object.get(&(EE_UNITS_LF_TAG_CHAIN, point)).copied().unwrap_or(0);
+        vec![[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]; steps as usize]
     }
     fn tile_top_above(&mut self, x: i32, y: i32, _height: f32, _bare: bool) -> (bool, u64) {
         self.walls.push((x, y));
@@ -129,11 +131,11 @@ fn the_weapon_point_walks_the_model_chain() {
     m.by_op.insert(EE_UNITS_LF_WEAPON_INDEX, 0);
     m.by_op.insert(EE_UNITS_LF_LIST_SIZE, 1);
     m.by_op.insert(EE_UNITS_LF_LIST_TAG_POINT, 50);
-    m.by_object.insert((EE_UNITS_LF_POINT_MODEL, 50), 60);
-    m.by_object.insert((EE_UNITS_LF_PARENT, 60), 61);
+    // the point's model and its parent: two steps
+    m.by_object.insert((EE_UNITS_LF_TAG_CHAIN, 50), 2);
     let h = start_height(&mut m, 1, false);
     let codes: Vec<i32> = m.log.iter().map(|l| l.0).collect();
-    assert_eq!(codes.iter().filter(|&&c| c == EE_UNITS_LF_INTERNAL_TRANSFORM).count(), 2);
+    assert_eq!(codes.iter().filter(|&&c| c == EE_UNITS_LF_TAG_CHAIN).count(), 1);
     assert!(!codes.contains(&EE_UNITS_LF_BOX_TOP));
     assert!(h.is_finite());
     // no list: the box

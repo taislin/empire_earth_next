@@ -117,7 +117,6 @@ fn build<H: Effect3DHost, R: Raster>(r: &mut EeGfxEffectRecord, h: &mut H, x: &m
     x.model_normals(model);
     x.model_bounds(model);
     x.model_transform(model, &t);
-    x.model_prepare(model);
     let texture = h.texture_at(0);
     x.model_texture(model, texture);
     OK

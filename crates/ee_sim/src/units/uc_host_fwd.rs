@@ -1610,7 +1610,7 @@ pub(crate) unsafe fn uc(op: i32, class: u64, unit: u64, a: u64, b: i64, c: i64, 
                         .unwrap_or((0, 0));
                 let list = (crate::host::game().ee_units_gobj_tag_points)(m, anim);
                 let tag = (crate::host::game().ee_units_tag_op)(1, list, weapon_tag).0;
-                let (tag_model, _) = (crate::host::game().ee_units_tag_op)(2, tag, 0);
+                let tag_model = (crate::host::game().ee_units_tag_point_model)(tag).map(|(model, _)| model);
                 i64::from((crate::host::game().ee_preload_find_turret_part)(m, tag_model, &mut *ptr_mut::<u32>(a)))
             }
             EE_UNITS_UC_MODEL_TAGS => {

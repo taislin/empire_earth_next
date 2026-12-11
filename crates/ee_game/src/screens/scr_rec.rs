@@ -12,8 +12,6 @@
 #![allow(clippy::unnecessary_cast)]
 #![cfg_attr(test, allow(dead_code))]
 
-use ee_sim::world::unit_fields::EeUnitsUnitFields;
-
 use crate::app::game_options::{EeAppOptionsFields, EeAppOptionsPlayerFields};
 use crate::screens::form_managers::sci_fields;
 use crate::screens::main_form_fields::EeScreensMainFormFields as MfF;
@@ -282,13 +280,9 @@ pub(crate) fn unit_class_command(unit: usize, index: u32) -> u32 {
 pub(crate) fn sc_complex_can_be_hidden(complex: usize) -> bool {
     with_unit(complex, false, |c| c.complex_fields().mCanBeHidden)
 }
-/// `mHiddenFlags |= kHiddenFlagMoved` (the complex unit's EEUnit record).
+/// `hidden_flags |= kHiddenFlagMoved` (the complex unit's see-through flag).
 pub(crate) fn sc_complex_mark_moved(complex: usize) {
-    with_unit(complex, (), |c| {
-        let f = c.fields().ptr() as *mut EeUnitsUnitFields;
-        // SAFETY: the live unit's record (the UI thread writes it as the C++ did)
-        unsafe { (*f).mHiddenFlags |= ee_sim::units::hidden::EE_UNITS_HIDDEN_MOVED }
-    })
+    with_unit(complex, (), |c| c.or_hidden_flags(ee_sim::units::hidden::EE_UNITS_HIDDEN_MOVED))
 }
 
 // ---- the scenario intro manager's flags (`SCI(m)`), the main game form's

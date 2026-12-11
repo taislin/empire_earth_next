@@ -171,7 +171,10 @@ pub struct GameHost {
     pub ee_rts_world_flush_queued_placements: fn(),
     pub ee_rts_world_unit: fn(u32) -> *mut c_void,
     pub ee_rts_eeplayer_add_pending_units: fn(*mut c_void, bool, bool),
-    pub ee_ge_pm_set_model: unsafe fn(*mut *mut c_void, *mut c_void) -> crate::geom::collision::CollisionModelId,
+    pub ee_ge_pm_set_model: fn(
+        &mut Option<crate::geom::model_handle::ModelHandle>,
+        Option<crate::geom::model_handle::ModelHandle>,
+    ) -> crate::geom::collision::CollisionModelId,
     pub ee_rts_minimap_ping: fn(&[f32; 2]),
     pub ee_screens_aem_find: fn(*mut c_void, i32, f32, f32, u32, bool, *mut c_void) -> *mut c_void,
     pub ee_units_snd_get: fn(u32) -> *mut c_void,
@@ -187,20 +190,24 @@ pub struct GameHost {
     pub ee_units_btn_get: fn(i32) -> *mut c_void,
     pub ee_units_btn_acquire: fn(i32, bool),
     pub ee_gfx_orbital_update: fn(&mut f32, f32, f32),
-    pub ee_units_gobj_model: fn(u64, usize) -> u64,
+    pub ee_units_gobj_model: fn(u64, usize) -> Option<crate::geom::model_handle::ModelHandle>,
     pub ee_units_gobj_fields: fn(u64) -> Option<ee_data::tables::EeDataGraphicObjectFields>,
-    pub ee_units_gobj_main_model: fn(u64) -> u64,
+    pub ee_units_gobj_main_model: fn(u64) -> Option<crate::geom::model_handle::ModelHandle>,
     pub ee_units_gobj_sound: fn(u64, bool, usize) -> u64,
     pub ee_units_gobj_tag_points: fn(u64, usize) -> u64,
     pub ee_units_gobj_find_tags: fn(u64, u8, i32) -> u64,
     pub ee_units_tag_op: fn(u8, u64, usize) -> (u64, usize),
+    /// a tag point's model and index (`EETagPoint::mModel`, `mIndex`; none for no point)
+    pub ee_units_tag_point_model: fn(u64) -> Option<(crate::geom::model_handle::ModelHandle, u32)>,
+    /// a tag point's chain at a frame: its model's internal transform, then each parent's up to the root (the
+    /// model's record: R4.5b step 6)
+    pub ee_units_tag_chain: fn(u64, u32) -> Vec<[[f32; 4]; 4]>,
     pub ee_units_gobj_vec_len: fn(u64, i32) -> usize,
-    pub ee_units_gemod_parent: fn(u64) -> u64,
-    pub ee_units_gemod_frame_count: fn(u64) -> u32,
+    pub ee_units_gemod_frame_count: fn(Option<crate::geom::model_handle::ModelHandle>) -> u32,
     pub ee_gfx_tag_point: unsafe fn(*const c_void, u32, *const [[f32; 4]; 4], *const f32, *mut [f32; 3]),
     pub ee_gfx_tag_offset: unsafe fn(*const c_void, u32, *const f32, *mut [f32; 3]),
     pub ee_gfx_tags_scale: fn(&mut GeTransformation, f32),
-    pub ee_preload_find_turret_part: fn(u64, u64, &mut u32) -> i32,
+    pub ee_preload_find_turret_part: fn(u64, Option<crate::geom::model_handle::ModelHandle>, &mut u32) -> i32,
     /// `EECPNextClassName(key)` (`op` 0) or `EECPNextTechName(key)` (1) into `text` -> its length; `EEGameLogLine`
     /// of the NUL-ended `text` (2) (ee_game game_log.rs)
     pub ee_units_order_log_host: fn(u8, i64, &mut [u8]) -> usize,
@@ -255,10 +262,11 @@ pub struct GameHost {
     pub ee_units_uu_host_sound_view: fn(i32, Option<&[f32; 3]>, Option<&mut [f32; 4]>) -> f32,
     pub ee_units_gobj_point: fn(u64, bool) -> [f32; 3],
     pub ee_units_gobj_turret_part: fn(u64, usize, Option<&mut [f32; 3]>, Option<&mut [[f32; 4]; 4]>),
-    pub ee_units_gemod_box_top: fn(u64, u32) -> [f32; 3],
-    pub ee_units_gemod_box_transform_top_z: fn(u64, u32, &[[f32; 4]; 4]) -> f32,
-    pub ee_units_gemod_internal_transform: fn(u64, u32) -> [[f32; 4]; 4],
-    pub ee_units_gemod_tag_point: fn(u64, [u32; 2]) -> [f32; 3],
+    pub ee_units_gemod_box_top: fn(Option<crate::geom::model_handle::ModelHandle>, u32) -> [f32; 3],
+    pub ee_units_gemod_box_transform_top_z:
+        fn(Option<crate::geom::model_handle::ModelHandle>, u32, &[[f32; 4]; 4]) -> f32,
+    pub ee_units_gemod_internal_transform: fn(Option<crate::geom::model_handle::ModelHandle>, u32) -> [[f32; 4]; 4],
+    pub ee_units_gemod_tag_point: fn(Option<crate::geom::model_handle::ModelHandle>, [u32; 2]) -> [f32; 3],
     /// the class host (EEUnitClass.cpp)
     pub ee_units_uc_host: fn(i32, u64, u64, u64, i64, i64, Option<&mut [f32; 4]>) -> i64,
     pub ee_units_ub_host: fn(i32, u64, u64, i64, i64, i64, Option<&mut [f32; 4]>) -> i64,

@@ -25,7 +25,10 @@ use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use ee_won_gui::handles::{StateCell, SyncCell};
+use ee_won_core::handles::{StateCell, SyncCell};
+use ee_won_core::text::WonText;
+
+use crate::lobbytext::GuiText;
 
 /// The host's ops. `a`..`d` as documented; a read answers `isize::MIN` when it threw.
 #[repr(u32)]
@@ -452,7 +455,16 @@ pub struct EeWonEeGame {
     num_reserved: SyncCell<u8>,
     options: [SyncCell<i32>; 16],
     slots: [Slot; 8],
+    /// The GUI texts of the model's values this game hands out (the game's: the model keeps [`WonText`]s since
+    /// P3-6b): each slot's client name ([`GUI_SLOT`]), one read at a time ([`GUI_SCRATCH`]) and the transfer's file
+    /// name ([`GUI_FILE`]). Each is the original's borrowed `GetName()`, live until its next read of another text.
+    gui_texts: [StateCell<Option<(WonText, GuiText)>>; 10],
 }
+
+/// [`EeWonEeGame::gui_texts`]' entries: 0..8 the slots', then the scratch and the file name.
+const GUI_SLOT: usize = 0;
+const GUI_SCRATCH: usize = 8;
+const GUI_FILE: usize = 9;
 
 /// Typed shared reference to an `EELobbyGame` object.
 #[derive(Clone)]
@@ -532,6 +544,7 @@ impl EeWonEeGame {
             num_reserved: SyncCell::new(0),
             options: Default::default(),
             slots: [0u8, 1, 2, 3, 4, 5, 6, 7].map(Slot::new),
+            gui_texts: std::array::from_fn(|_| StateCell::new(None)),
         };
         if !TYPES_INITIALIZED.swap(true, Ordering::Relaxed) {
             MAP_TYPE_LIMIT.store(g.op(Op::NumMapTypes, 0, 0, 0, 0) as u32, Ordering::Relaxed);
@@ -593,7 +606,7 @@ impl EeWonEeGame {
     /// The transfer `a`'s Rust object: a Rust-made RefCount's in the game (R6 WON round 54: no
     /// EELobbyFileTransfer), the host's elsewhere.
     fn xfer_rust(&self, a: isize) -> *const crate::eexfer::EeWonEeXfer {
-        if ee_won_gui::compobj::is_real_game() {
+        if ee_won_core::game::is_game() {
             // SAFETY: the game's transfers are made by TransferNew below
             return unsafe { ee_won_net::rckind::boxed_data(a as *const c_void) } as *const crate::eexfer::EeWonEeXfer;
         }
@@ -611,9 +624,11 @@ impl EeWonEeGame {
         let p = self.xfer_rust(a);
         match op {
             Op::TransferSetName => {
-                crate::eexfer::with_xfer(p, |x| x.set_name(b));
+                crate::eexfer::with_xfer(p, |x| x.set_name(crate::lobbytext::won_text(b)));
             }
-            Op::TransferName => return Some(crate::eexfer::with_xfer(p, |x| x.name()).unwrap_or(0)),
+            Op::TransferName => {
+                return Some(crate::eexfer::with_xfer(p, |x| x.name()).map_or(0, |n| self.gui_text(GUI_FILE, n)))
+            }
             Op::TransferSetSavesPath => {
                 crate::eexfer::with_xfer(p, |x| x.set_saves_path());
             }
@@ -645,7 +660,7 @@ impl EeWonEeGame {
         };
         // SAFETY (the glue's calls): the glue's own calls, as the C++ wrappers made them
         let glue = |call: GL, x: isize, y: isize| unsafe { ee_won_eeglue_call(call, x, y, 0) };
-        if ee_won_gui::compobj::is_real_game() {
+        if ee_won_core::game::is_game() {
             if let Some(r) = self.real_game_op(op, a, b) {
                 return Some(r);
             }
@@ -856,7 +871,27 @@ impl EeWonEeGame {
             }
             return 0;
         }
-        self.op1(Op::ClientName, client)
+        self.client_name(client, GUI_SLOT + usize::from(s.index))
+    }
+
+    /// `client->GetName()`: the host's text in a driver's world; in the game the model's value made a GUI text,
+    /// kept in `gui_texts[entry]`.
+    fn client_name(&self, client: isize, entry: usize) -> isize {
+        if !self.model.get() {
+            return self.op1(Op::ClientName, client);
+        }
+        let name = crate::modelobj::text(client, crate::modelobj::ModelText::ClientName);
+        self.gui_text(entry, name)
+    }
+
+    /// The GUI text of `text` in `gui_texts[entry]`, made again when the text differs (not held for the caller).
+    fn gui_text(&self, entry: usize, text: WonText) -> isize {
+        let mut cell = self.gui_texts[entry].borrow_mut();
+        if cell.as_ref().is_none_or(|(t, _)| *t != text) {
+            let made = GuiText::new(&text);
+            *cell = Some((text, made));
+        }
+        cell.as_ref().map_or(0, |(_, g)| g.data())
     }
 
     fn slot_set_state(&self, s: &Slot, state: u8) {
@@ -1191,7 +1226,7 @@ impl EeWonEeGame {
                     let id = self.op1(Op::ClientId, s.client.get());
                     self.append(Op::AppendShort, buffer, id);
                 } else {
-                    let name = self.op1(Op::ClientName, s.client.get());
+                    let name = self.client_name(s.client.get(), GUI_SCRATCH);
                     self.append(Op::AppendWString, buffer, name);
                 }
             }
@@ -1218,7 +1253,7 @@ impl EeWonEeGame {
                     let id = self.read(Op::ReadShort, buffer)? as u16;
                     let client = self.op(Op::ServerClient, server, id as isize, 0, 0);
                     if client != 0 {
-                        let name = self.op1(Op::ClientName, client);
+                        let name = self.client_name(client, GUI_SCRATCH);
                         if name != 0 {
                             self.op1(Op::AddRef, name);
                         }
@@ -1294,7 +1329,7 @@ impl EeWonEeGame {
                     break;
                 }
             } else if s.opt(0) == 4 {
-                let name = self.op1(Op::ClientName, client);
+                let name = self.client_name(client, GUI_SCRATCH);
                 let slot_name = self.slot_get_name(s);
                 if self.op(Op::StringsEqual, name, slot_name, 0, 0) != 0 {
                     break;
@@ -1391,7 +1426,7 @@ impl EeWonEeGame {
         }
         let s = &self.slots[slot as usize];
         if self.has_game_file() {
-            let name = self.op1(Op::ClientName, client);
+            let name = self.client_name(client, GUI_SCRATCH);
             self.slot_set_name(s, name);
         } else {
             self.slot_set_state(s, 0);

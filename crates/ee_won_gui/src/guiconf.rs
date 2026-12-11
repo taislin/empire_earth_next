@@ -398,8 +398,8 @@ mod tests {
     fn nocase(t: i32, s: &str) -> i32 {
         let units: Vec<u32> = s.chars().map(u32::from).collect();
         name_index(t, |n| {
-            let narrow = crate::guistring::widen(n, 4);
-            crate::guistring::compare_no_case_narrow(&units, 0, &narrow, &CChat) == 0
+            let narrow = ee_won_core::guistring::widen(n, 4);
+            ee_won_core::guistring::compare_no_case_narrow(&units, 0, &narrow, &CChat) == 0
         })
     }
 

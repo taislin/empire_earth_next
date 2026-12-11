@@ -291,7 +291,7 @@ fn game_hooks(
     d: isize,
 ) -> Option<isize> {
     use ee_won_net::cfgobject::EeWonCfgoOp as Op;
-    if !matches!(op, Op::ObjHandleValueInstruction | Op::ObjPostParse) || !ee_won_gui::compobj::is_real_game() {
+    if !matches!(op, Op::ObjHandleValueInstruction | Op::ObjPostParse) || !ee_won_core::game::is_game() {
         return None;
     }
     let group = rust();

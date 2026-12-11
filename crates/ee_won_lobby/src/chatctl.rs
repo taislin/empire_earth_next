@@ -9,7 +9,7 @@
 //! [`EeWonLobbyCtlFormat`] (`LobbyAppendFormattedText`'s arguments). Texts the original made on the stack are held
 //! data the Rust releases where the original's local went out of scope.
 
-use ee_won_gui::handles::SyncCell as Cell;
+use ee_won_core::handles::SyncCell as Cell;
 
 use crate::lobbyctl::{EeWonLobbyCtl, EeWonLobbyCtlEvField as EF, EeWonLobbyCtlEvent as Ev, EeWonLobbyCtlOp as Op};
 use crate::modelobj::{EeWonModelCall as MC, EeWonModelField as MF};
@@ -340,7 +340,8 @@ impl EeWonLobbyCtl {
         self.op(Op::EvSetHandled, event, EF::AfHandled as isize, 0);
         // the IPAddr copy and the location text (a GUIString copy: held)
         let address = self.mget_c(friend, MF::FriendAddress);
-        let location = self.mget_c(friend, MF::FriendLocation);
+        let location_text = self.mtext(friend, crate::modelobj::ModelText::FriendLocation);
+        let location = location_text.data();
         self.op(Op::AddRef, location, 0, 0);
         let flags = || self.mget_c(friend, MF::FriendFlags) as u8;
         let has_location =
@@ -777,8 +778,8 @@ impl EeWonLobbyCtl {
                         i += 1;
                         if self.op(Op::MCall, me, MC::ClientIsTeammate as isize, client) != 0 {
                             names = self.append_comma(names);
-                            let name = self.mget_c(client, MF::ClientName);
-                            names = self.op(Op::TextAppend, names, name, 0);
+                            let name = self.mtext(client, crate::modelobj::ModelText::ClientName);
+                            names = self.op(Op::TextAppend, names, name.data(), 0);
                         }
                     }
                     self.add_formatted(self.res_text(res(R::ChatCtrl_TeamMembers_String)), &[names], &[]);

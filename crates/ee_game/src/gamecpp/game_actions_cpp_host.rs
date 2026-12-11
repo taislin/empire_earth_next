@@ -604,54 +604,6 @@ pub unsafe fn ga(op: u32, r: *mut c_void, p: *mut c_void, i: *mut i64, f: *mut f
             #[cfg(test)]
             0
         }
-        EE_SCREENS_GAH_N_CHAT_APPEND => {
-            let text = (*ga_obj(r)).text.string();
-            ee_ui::direct::label_call(p, ee_ui::labelobj::EeUiLabelCall::SetText, text as isize, 0);
-            0
-        }
-        EE_SCREENS_GAH_N_CHAT_BAR => {
-            ee_ui::direct::label_call(p, ee_ui::labelobj::EeUiLabelCall::ScrollBar, 0, 0).unwrap_or(0) as i64
-        }
-        EE_SCREENS_GAH_N_CHAT_MAX => {
-            let sb = ee_ui::direct::label_call(p, ee_ui::labelobj::EeUiLabelCall::ScrollBar, 0, 0).unwrap_or(0)
-                as *mut c_void;
-            let sl = ee_ui::direct::get_ref::<ee_ui::scrollbarobj::EeUiScrollBar>(ee_ui::direct::Kind::ScrollBar, sb)
-                .map_or(null_mut(), |sb_obj| {
-                    ee_ui::scrollbarobj::ee_ui_scroll_bar_call(
-                        &sb_obj,
-                        ee_ui::scrollbarobj::EeUiScrollBarCall::Slider,
-                        0,
-                        0,
-                        null_mut(),
-                    ) as *mut c_void
-                });
-            ee_ui::direct::slider_call(sl, ee_ui::sliderobj::EeUiSliderCall::MaxRange, 0, 0).unwrap_or(0) as i32 as i64
-        }
-        EE_SCREENS_GAH_N_CHAT_CURRENT => {
-            let sb = ee_ui::direct::label_call(p, ee_ui::labelobj::EeUiLabelCall::ScrollBar, 0, 0).unwrap_or(0)
-                as *mut c_void;
-            let sl = ee_ui::direct::get_ref::<ee_ui::scrollbarobj::EeUiScrollBar>(ee_ui::direct::Kind::ScrollBar, sb)
-                .map_or(null_mut(), |sb_obj| {
-                    ee_ui::scrollbarobj::ee_ui_scroll_bar_call(
-                        &sb_obj,
-                        ee_ui::scrollbarobj::EeUiScrollBarCall::Slider,
-                        0,
-                        0,
-                        null_mut(),
-                    ) as *mut c_void
-                });
-            ee_ui::direct::slider_call(sl, ee_ui::sliderobj::EeUiSliderCall::CurrentRangeValue, 0, 0).unwrap_or(0)
-                as i32 as i64
-        }
-        EE_SCREENS_GAH_N_CHAT_START_LINE => {
-            ee_ui::direct::label_call(
-                p,
-                ee_ui::labelobj::EeUiLabelCall::SetStartingDisplayLine,
-                iv(1) as u32 as isize,
-                0,
-            );
-            0
-        }
         EE_SCREENS_GAH_N_STRING => {
             let mut s = crate::screens::hud_direct::resource_string(iv(1)).unwrap_or(b"").to_vec();
             s.push(0);
@@ -825,9 +777,10 @@ pub unsafe fn ga(op: u32, r: *mut c_void, p: *mut c_void, i: *mut i64, f: *mut f
             ee_net::net::ffi_client::ee_net_cl_send_start_connect_message((*c).client, p as usize);
             0
         }
+        // the lobby's form (kFormLobby) is model-backed: its open event's code into its model
         EE_SCREENS_GAH_N_OPEN_EVENT => {
-            let lobby = ee_ui::direct::form_by_id(ee_ui::direct::manager_of(null_mut()), 26); // kFormLobby
-            ee_ui::direct::form_call(lobby, ee_ui::formobj::EeUiFormCall::SetEvent, 0, p as isize);
+            #[cfg(not(test))]
+            crate::screens::lobby_form_ffi::set_open_event(p as u32);
             0
         }
         x if x == ga_k(EE_SCREENS_GA_OP_NET, EE_SCREENS_GA_N_DETECTED_COUNT) => {

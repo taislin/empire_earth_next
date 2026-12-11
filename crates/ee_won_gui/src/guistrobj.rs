@@ -158,7 +158,7 @@ fn write(text: *mut c_void, ws: usize, at: usize, v: &[u32]) {
 /// The offset of a `GUIStringData`'s text block (`EeWonGstr::buf`).
 pub const EE_WON_GSTR_DATA_AT: usize = std::mem::offset_of!(EeWonGstr, buf);
 /// The `wchar_t` size of the game's texts.
-pub const EE_WON_GSTR_WCHAR: usize = if cfg!(windows) { 2 } else { 4 };
+pub const EE_WON_GSTR_WCHAR: usize = ee_won_core::guistring::WCHAR;
 
 /// A C++ `GUIStringData*`'s units (to its length), read in place; NULL: none (R6 WONLobby round 17: the lobby's
 /// Rust objects read the model's and the resources' texts without a host op).
@@ -230,7 +230,7 @@ impl EeWonGuiStrBuf {
     pub fn assign_narrow(&mut self, bytes: &[u8], ws: usize) {
         self.resize(0, false, ws);
         if !bytes.is_empty() {
-            let v = crate::guistring::widen(bytes, ws as u32);
+            let v = ee_won_core::guistring::widen(bytes, ws as u32);
             self.resize(v.len() as i32, false, ws);
             write(self.text, ws, 0, &v);
         }
@@ -428,7 +428,7 @@ pub unsafe fn ee_won_gstr(
             EeWonGstrOp::Free => (*b).free(),
             EeWonGstrOp::Upper | EeWonGstrOp::Lower => {
                 let mut v = (*b).units(ws);
-                crate::guistring::change_case(&mut v, op == EeWonGstrOp::Upper, &ee_won_net::chat::CrtChat);
+                ee_won_core::guistring::change_case(&mut v, op == EeWonGstrOp::Upper, &ee_won_net::chat::CrtChat);
                 write((*b).text, ws, 0, &v);
             }
         }
@@ -779,14 +779,14 @@ pub enum EeWonGstrRead {
 /// # Safety
 /// `t` is a live text; `other` as the read needs it.
 pub unsafe fn ee_won_gstr_read(op: EeWonGstrRead, t: *const EeWonGstr, other: *const c_void, a: i32, b: i32) -> i32 {
-    use crate::guistring as g;
+    use ee_won_core::guistring as g;
     use ee_won_net::chat::CrtChat;
     // SAFETY: the contract
     let x = unsafe { data_units(t.cast()) };
     // SAFETY: the contract (a text)
     let y = || unsafe { data_units(other) };
     // SAFETY: the contract (NUL-terminated bytes)
-    let n = || g::widen(unsafe { g::narrow_text(other.cast()) }, EE_WON_GSTR_WCHAR as u32);
+    let n = || g::widen(unsafe { crate::guistring::narrow_text(other.cast()) }, EE_WON_GSTR_WCHAR as u32);
     match op {
         EeWonGstrRead::Compare => g::compare(&x, &y()),
         EeWonGstrRead::CompareNoCase => g::compare_no_case(&x, &y(), &CrtChat),

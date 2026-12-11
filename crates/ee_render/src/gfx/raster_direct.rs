@@ -1,82 +1,32 @@
-//! The raster table's model, material, vertex array and texture operations made on the Graphics Engine's Rust
-//! objects directly (the graphics + LLE cluster's third round): the C++ table's lambdas (EERenderObject.cpp's
-//! `gEERustRaster`) called the C++ shells' members, which forward to these same objects (`GEModel`, `GEMaterial`,
-//! `GEVertexArray`, `GETexture`: cppobj.rs reads their Rust objects in place). Each function is the lambda's
-//! statements over those forwarders, in their order. The rasterizer's state, the managers, the screen and the camera
-//! stay the table's.
+//! The raster table's model, material and texture operations (the graphics + LLE cluster's third round: the C++
+//! table's lambdas, EERenderObject.cpp's `gEERustRaster`, each the lambda's statements in their order). The
+//! rasterizer's state, the screen and the camera stay the table's.
 //!
-//! A model built in Rust (`EeGfxModel::Built`, R4.5b step 3) is the renderer's: its operations are the table's
-//! (`renderer::built_models`), reached through the renderer.
+//! A loaded model (`EeGfxModel::Loaded`) is a node of the model cache (R4.5b step 6): its draws' setters write its
+//! root's draw state there. A model built in Rust (`EeGfxModel::Built`, R4.5b step 3) is the renderer's: its
+//! operations are the table's (`renderer::built_models`), reached through the renderer.
 
 #![allow(clippy::unnecessary_cast)] // c_ulong and c_long are u64 and i64 on LP64
 
-use std::ffi::c_void;
-use std::sync::Mutex;
-
 use ee_base::math::types::{Ge3DPoint, GeTransformation};
+use ee_sim::geom::model_handle::ModelHandle;
 
-#[cfg(not(test))]
-use crate::dx7::rastobj::{
-    ee_dx7r_card_flag, ee_dx7r_set, ee_dx7r_set_blending, ee_dx7r_set_color, ee_dx7r_set_culling, ee_dx7r_set_float,
-    ee_dx7r_set_fog_range, EeDx7RastColor, EeDx7RastSet, EeDx7Rasterizer,
-};
-use crate::ge::cppobj;
-use crate::ge::modobj::{ee_ge_mod_dereference, ee_ge_mod_get, ee_ge_mod_ptr, EeGeModPtr, EeGeModVal, EeGeModel};
-use crate::ge::rastobj::{
-    ee_ge_rast_color, ee_ge_rast_get, ee_ge_rast_screen, ee_ge_rast_screen_set, EeGeRastColor, EeGeRastScreen,
-    EeGeRastState, EeGeRastVal, EeGeRasterizer,
-};
-use crate::ge::smallobj::{ee_ge_mat_get, EeGeMat, EeGeMatField};
-use crate::ge::vertarr::{ee_ge_va_get, ee_ge_va_set, ee_ge_va_size, EeGeVaField, EeGeVertexArray};
 use crate::gfx::beam::{self, EeGfxBeamVertex};
 use crate::gfx::effects::{EeGfxColor, EeGfxTexCoord};
 use crate::gfx::mesh::{EeGfxMeshTriangle, EeGfxMeshVertex};
-use crate::gfx::raster::{EeGfxFogAttributes, EeGfxGeModel, EeGfxModel, EeGfxObject, EeGfxTexture, ModelVolumes};
-use crate::gfx::tags::{CppModels, EeGfxGraphicTags};
+use crate::gfx::raster::{EeGfxModel, EeGfxObject, EeGfxTexture, ModelVolumes};
+use crate::gfx::tags::{CacheModels, EeGfxGraphicTags};
+use crate::model_cache::cache;
+use crate::openformats::model_info::ModelInfo;
 use crate::renderer::built_models::{BuiltModelId, BuiltModels, ModelCounts, TexAxis};
 use crate::renderer::model_store::ModelDrawState;
 use crate::renderer::models::AddressMode;
+use crate::renderer::scene_state::SceneState;
 use crate::renderer::textures::{AnimatedTextures, MaterialTexture};
 
-/// A GE model (`GEModel*`, the drawers' live model).
-type GeModel = EeGfxGeModel;
-
-fn model(m: GeModel) -> *mut EeGeModel {
-    // SAFETY: a live GEModel (the drawers')
-    unsafe { cppobj::counted::<EeGeModel>(m as usize) }
-}
-
-fn ptr(m: GeModel, field: EeGeModPtr) -> *mut c_void {
-    // SAFETY: a live model
-    unsafe { ee_ge_mod_ptr(model(m), field) }
-}
-
-fn val(m: GeModel, field: EeGeModVal) -> usize {
-    // SAFETY: a live model
-    unsafe { ee_ge_mod_get(model(m), field) as usize }
-}
-
-/// `GetMaterial(i)`'s Rust object.
-fn material(m: GeModel, i: usize) -> *mut EeGeMat {
-    // SAFETY: the model's materials (the C++ indexed them alike)
-    unsafe { cppobj::counted::<EeGeMat>(*ptr(m, EeGeModPtr::Materials).cast::<usize>().add(i)) }
-}
-
-/// `GetSubModel(i)` of a GE model.
-fn ge_sub_model(m: GeModel, i: u32) -> GeModel {
-    // SAFETY: the model's sub-models
-    unsafe { *ptr(m, EeGeModPtr::SubModels).cast::<GeModel>().add(i as usize) }
-}
-
-/// `GetVertexArray(0)`'s Rust object (the game's arrays are the base class: cppobj.rs `CppArray`).
-fn vertices(m: GeModel) -> *mut EeGeVertexArray {
-    // SAFETY: the model's vertex arrays; a live array
-    unsafe { (*(*ptr(m, EeGeModPtr::VertexArrays).cast::<*const cppobj::CppArray>())).rust.cast::<EeGeVertexArray>() }
-}
-
-fn internal0(m: GeModel) -> GeTransformation {
-    // SAFETY: the model's per-frame transformations
-    unsafe { *ptr(m, EeGeModPtr::InternalTransforms).cast::<GeTransformation>() }
+/// A loaded model's record (its facts as loaded: R4.5b step 4; a stale handle's, a model as constructed).
+fn info(m: ModelHandle) -> std::sync::Arc<ModelInfo> {
+    cache().info(m).unwrap_or_else(ModelInfo::constructed)
 }
 
 /// `f` on the renderer's built models.
@@ -121,7 +71,7 @@ pub(crate) fn create_sub_model(polygons: u32, vertices: u32, parent: EeGfxModel)
         EeGfxModel::Built(id) => {
             with_built(|b| b.create_sub(polygons, vertices, id)).map_or(EeGfxModel::NULL, EeGfxModel::Built)
         }
-        EeGfxModel::Ge(_) => EeGfxModel::NULL,
+        EeGfxModel::None | EeGfxModel::Loaded(_) => EeGfxModel::NULL,
     }
 }
 
@@ -133,48 +83,36 @@ pub(crate) fn store_mesh(m: EeGfxModel, vertices: &[EeGfxMeshVertex], triangles:
 }
 
 /// `f` on the draw state a setter on `m` writes (its root's, at `m`'s sub-model path: R4.5b step 1, the draws'
-/// per-frame state as a `ModelDrawState` instead of the model's own fields); None for a stale built model.
+/// per-frame state as a `ModelDrawState` instead of the model's own fields); None for no model or a stale one.
 fn edit_draw<R>(m: EeGfxModel, f: impl FnOnce(&mut ModelDrawState, &[u32]) -> R) -> Option<R> {
     match m {
-        // SAFETY: a live model and its parents (the drawers')
-        EeGfxModel::Ge(p) => Some(unsafe { EeGeModel::with_root_draw(model(p), f) }),
+        EeGfxModel::None => None,
+        EeGfxModel::Loaded(h) => cache().with_root_draw(h, f),
         EeGfxModel::Built(id) => with_built(|b| b.with_draw(id, f)),
     }
 }
 
-/// `m`'s own path from its root (`[]` for a root or a stale built model).
+/// `m`'s own path from its root (`[]` for a root or a stale model).
 fn own_path(m: EeGfxModel) -> Vec<u32> {
     edit_draw(m, |_, path| path.to_vec()).unwrap_or_default()
 }
 
 // The mesh operations below (the vertices, the bounding volumes, the normals, material 0's ranges) are the procedural
-// models' (R4.5b step 3): every one is built in Rust, so a GE model (a loaded one) has none of them done (0, nothing).
+// models' (R4.5b step 3): every one is built in Rust, so a loaded model has none of them done (0, nothing).
 
 /// The vertex array's size (`GetSize()`).
 pub(crate) fn vertex_count(m: EeGfxModel) -> u32 {
     match m {
         EeGfxModel::Built(id) => with_built(|b| b.vertex_count(id)),
-        EeGfxModel::Ge(_) => 0,
+        EeGfxModel::None | EeGfxModel::Loaded(_) => 0,
     }
-}
-
-fn get<const N: usize>(a: *mut EeGeVertexArray, field: EeGeVaField, i: u32) -> [f32; N] {
-    let mut out = [0.0; N];
-    // SAFETY: a live array; room for the field's floats
-    ee_ge_va_get(unsafe { &*a }, field, i, &mut out);
-    out
-}
-
-fn set<const N: usize>(a: *mut EeGeVertexArray, field: EeGeVaField, i: u32, value: [f32; N]) {
-    // SAFETY: a live array
-    ee_ge_va_set(unsafe { &mut *a }, field, i, &value)
 }
 
 /// `GetVertexArray(0)->GetPoint(point, index)`.
 pub(crate) fn vertex_point(m: EeGfxModel, index: u32) -> Ge3DPoint {
     match m {
         EeGfxModel::Built(id) => with_built(|b| b.vertex_point(id, index)),
-        EeGfxModel::Ge(_) => Ge3DPoint::default(),
+        EeGfxModel::None | EeGfxModel::Loaded(_) => Ge3DPoint::default(),
     }
 }
 
@@ -231,21 +169,16 @@ pub(crate) fn normals(m: EeGfxModel) {
 
 pub(crate) fn reference(m: EeGfxModel) {
     match m {
-        EeGfxModel::Ge(p) => reference_counted(p),
+        EeGfxModel::None => {}
+        EeGfxModel::Loaded(h) => cache().reference(h),
         EeGfxModel::Built(id) => with_built(|b| b.reference(id)),
     }
 }
 
-/// `Reference` of a GE model's or a texture's reference counter (both `UReferenceCounter`s).
-fn reference_counted(object: GeModel) {
-    // SAFETY: a live reference-counted object (the drawers' model or texture)
-    unsafe { cppobj::reference(object as usize) }
-}
-
 pub(crate) fn dereference(m: EeGfxModel) {
     match m {
-        // SAFETY: a live model (`GEModel::Dereference`)
-        EeGfxModel::Ge(p) => unsafe { ee_ge_mod_dereference(model(p)) },
+        EeGfxModel::None => {}
+        EeGfxModel::Loaded(h) => cache().dereference(h),
         EeGfxModel::Built(id) => dereference_built(id),
     }
 }
@@ -263,7 +196,8 @@ pub(crate) fn dereference_built(id: BuiltModelId) {
 /// `GetSubModel(i)`.
 pub(crate) fn sub_model(m: EeGfxModel, i: u32) -> EeGfxModel {
     match m {
-        EeGfxModel::Ge(p) => EeGfxModel::Ge(ge_sub_model(p, i)),
+        EeGfxModel::None => EeGfxModel::NULL,
+        EeGfxModel::Loaded(h) => EeGfxModel::loaded(cache().sub_model(h, i)),
         EeGfxModel::Built(id) => with_built(|b| b.sub_model(id, i)).map_or(EeGfxModel::NULL, EeGfxModel::Built),
     }
 }
@@ -271,17 +205,17 @@ pub(crate) fn sub_model(m: EeGfxModel, i: u32) -> EeGfxModel {
 /// `GetBoundingRadius(0)`.
 pub(crate) fn bounding_radius(m: EeGfxModel) -> f32 {
     match m {
-        // SAFETY: the model's per-frame radii
-        EeGfxModel::Ge(p) => unsafe { *ptr(p, EeGeModPtr::BoundingRadii).cast::<f32>() },
+        EeGfxModel::None => 0.0,
+        EeGfxModel::Loaded(h) => info(h).radius(0).unwrap_or_default(),
         EeGfxModel::Built(id) => with_built(|b| b.bounding_radius(id)),
     }
 }
 
-/// A built model's centre, radius and box (None for a GE model or a stale one).
+/// A built model's centre, radius and box (None for a loaded model or a stale one).
 pub(crate) fn bounding_volumes(m: EeGfxModel) -> Option<ModelVolumes> {
     match m {
         EeGfxModel::Built(id) => with_built(|b| b.bounding_volumes(id)),
-        EeGfxModel::Ge(_) => None,
+        EeGfxModel::None | EeGfxModel::Loaded(_) => None,
     }
 }
 
@@ -296,16 +230,18 @@ pub(crate) fn own_texture(m: EeGfxModel, t: EeGfxTexture) {
     let texture = t.material();
     // the paths of `m` and of all its sub-models below it, each with its material count
     let paths = match m {
-        EeGfxModel::Ge(p) => {
+        EeGfxModel::None => return,
+        EeGfxModel::Loaded(h) => {
             let mut paths = Vec::new();
-            let mut queue = vec![(p, own_path(m))];
-            while let Some((p, path)) = queue.pop() {
-                for j in 0..val(p, EeGeModVal::SubModelCount) as u32 {
-                    let mut sub = path.clone();
-                    sub.push(j);
-                    queue.push((ge_sub_model(p, j), sub));
+            let mut queue = vec![(info(h), own_path(m))];
+            while let Some((node, path)) = queue.pop() {
+                for (j, sub) in node.sub_models.iter().enumerate() {
+                    let mut sub_path = path.clone();
+                    sub_path.push(j as u32);
+                    // (an empty slot: the original called through it)
+                    queue.push((sub.clone().unwrap_or_else(ModelInfo::constructed), sub_path));
                 }
-                paths.push((path, val(p, EeGeModVal::MaterialCount)));
+                paths.push((path, node.materials.len()));
             }
             paths
         }
@@ -345,99 +281,81 @@ pub(crate) fn copy_vertices(from: EeGfxModel, to: EeGfxModel, with_normals: bool
     }
 }
 
-/// What the texture-coordinate scrolls changed (`model_scroll_v` / `_u`), put back by the restores (the graphics
-/// thread's, as the C++'s statics).
-static KEPT_V: Mutex<Vec<f32>> = Mutex::new(Vec::new());
-static KEPT_U: Mutex<Vec<f32>> = Mutex::new(Vec::new());
-
-/// Each vertex's coordinate `axis` moved by `delta`, the old values kept.
-fn scroll(m: EeGfxModel, axis: TexAxis, delta: f32, kept: Option<&Mutex<Vec<f32>>>) {
-    match m {
-        EeGfxModel::Ge(p) => scroll_array(vertices(p), axis, delta, kept),
-        EeGfxModel::Built(id) => {
-            let old = with_built(|b| b.scroll(id, axis, delta));
-            if let Some(k) = kept {
-                *k.lock().unwrap() = old;
+/// A loaded model's frame-0 points and texture coordinates as the draws show them now: its draw-state vertex edit's,
+/// else the loaded ones.
+fn shown_vertices(h: ModelHandle) -> (Vec<[f32; 3]>, Vec<[f32; 2]>) {
+    let (mut points, mut uvs) = cache().mesh(h).map(|mesh| mesh.frame0_vertices()).unwrap_or_default();
+    let m = EeGfxModel::Loaded(h);
+    edit_draw(m, |d, path| {
+        if let Some(e) = d.vertex_edit(path) {
+            if let Some(edited) = &e.shown.points {
+                points.clone_from(edited);
+            }
+            if let Some(edited) = &e.shown.uvs {
+                uvs.clone_from(edited);
             }
         }
-    }
+    });
+    (points, uvs)
 }
 
-fn scroll_array(a: *mut EeGeVertexArray, axis: TexAxis, delta: f32, kept: Option<&Mutex<Vec<f32>>>) {
-    let which = axis.index();
-    let mut kept = kept.map(|k| k.lock().unwrap());
-    if let Some(k) = kept.as_mut() {
-        k.clear();
-    }
-    // SAFETY: a live array
-    let n = ee_ge_va_size(unsafe { &*a }, false);
-    for i in 0..n {
-        let mut uv: [f32; 2] = get(a, EeGeVaField::Uv, i);
-        if let Some(k) = kept.as_mut() {
-            k.push(uv[which]);
-        }
-        uv[which] += delta;
-        set(a, EeGeVaField::Uv, i, uv);
-    }
-}
-
-fn restore(m: EeGfxModel, axis: TexAxis, kept: &Mutex<Vec<f32>>) {
+/// Each vertex's coordinate `axis` moved by `delta`; with `keep`, given back by [`restore`] after the draw. A loaded
+/// model's scroll is a vertex edit in its draw state (R4.5b step 6: the loaded mesh is never written); a built model's
+/// is its own mesh's.
+fn scroll(m: EeGfxModel, axis: TexAxis, delta: f32, keep: bool) {
     match m {
-        EeGfxModel::Ge(p) => restore_array(vertices(p), axis, kept),
-        EeGfxModel::Built(id) => {
-            let kept = kept.lock().unwrap();
-            with_built(|b| b.restore(id, axis, &kept));
+        EeGfxModel::None => {}
+        EeGfxModel::Loaded(h) => {
+            let (_, mut uvs) = shown_vertices(h);
+            let which = axis.index();
+            for uv in &mut uvs {
+                uv[which] += delta;
+            }
+            if keep {
+                edit_draw(m, |d, path| d.push_vertex_edit(path, None, uvs));
+            } else {
+                edit_draw(m, |d, path| d.set_vertex_uvs(path, uvs));
+            }
         }
+        EeGfxModel::Built(id) => with_built(|b| b.scroll(id, axis, delta, keep)),
     }
 }
 
-fn restore_array(a: *mut EeGeVertexArray, axis: TexAxis, kept: &Mutex<Vec<f32>>) {
-    let which = axis.index();
-    let kept = kept.lock().unwrap();
-    // SAFETY: a live array
-    let n = ee_ge_va_size(unsafe { &*a }, false);
-    for i in 0..n {
-        let mut uv: [f32; 2] = get(a, EeGeVaField::Uv, i);
-        uv[which] = kept[i as usize];
-        set(a, EeGeVaField::Uv, i, uv);
+fn restore(m: EeGfxModel, axis: TexAxis) {
+    match m {
+        EeGfxModel::None => {}
+        EeGfxModel::Loaded(_) => {
+            edit_draw(m, |d, path| d.pop_vertex_edit(path));
+        }
+        EeGfxModel::Built(id) => with_built(|b| b.restore(id, axis)),
     }
 }
 
 pub(crate) fn scroll_v(m: EeGfxModel, delta: f32) {
-    scroll(m, TexAxis::V, delta, Some(&KEPT_V));
+    scroll(m, TexAxis::V, delta, true);
 }
 
 pub(crate) fn restore_v(m: EeGfxModel) {
-    restore(m, TexAxis::V, &KEPT_V);
+    restore(m, TexAxis::V);
 }
 
 pub(crate) fn scroll_u(m: EeGfxModel, delta: f32) {
-    scroll(m, TexAxis::U, delta, Some(&KEPT_U));
+    scroll(m, TexAxis::U, delta, true);
 }
 
 pub(crate) fn restore_u(m: EeGfxModel) {
-    restore(m, TexAxis::U, &KEPT_U);
+    restore(m, TexAxis::U);
 }
 
 /// The v coordinates moved by `delta`, nothing kept.
 pub(crate) fn shift_v(m: EeGfxModel, delta: f32) {
-    scroll(m, TexAxis::V, delta, None);
+    scroll(m, TexAxis::V, delta, false);
 }
 
-/// The tracer beam's vertices before the stretch.
-static KEPT_BEAM: Mutex<Vec<EeGfxBeamVertex>> = Mutex::new(Vec::new());
-
-fn set_beam_vertices(a: *mut EeGeVertexArray, values: &[EeGfxBeamVertex]) {
-    for (i, v) in values.iter().enumerate() {
-        set(a, EeGeVaField::Point, i as u32, [v.point.x, v.point.y, v.point.z]);
-        set(a, EeGeVaField::Uv, i as u32, [v.coord.u, v.coord.v]);
-    }
-}
-
-/// The draw-state paths of a GE model's sub-models (its own path, then each sub-model's index).
-fn sub_paths(m: GeModel) -> Vec<Vec<u32>> {
-    let own = own_path(EeGfxModel::Ge(m));
-    (0..val(m, EeGeModVal::SubModelCount) as u32)
+/// The draw-state paths of a loaded model's sub-models (its own path, then each sub-model's index).
+fn sub_paths(m: ModelHandle) -> Vec<Vec<u32>> {
+    let own = own_path(EeGfxModel::Loaded(m));
+    (0..info(m).sub_models.len() as u32)
         .map(|j| {
             let mut path = own.clone();
             path.push(j);
@@ -446,28 +364,24 @@ fn sub_paths(m: GeModel) -> Vec<Vec<u32>> {
         .collect()
 }
 
-/// EEE3DTracerBeam::DrawPass6's stretch (0xfca9b): vertex array 0 kept and stretched (beam.rs), the sub-models'
-/// frame-0 internal ys stretched in the draw state (the model's own transforms untouched), the bounding volumes. The
-/// beam is a loaded (GE) model: nothing for a built one.
+/// EEE3DTracerBeam::DrawPass6's stretch (0xfca9b): frame 0's vertices stretched (beam.rs) and the sub-models'
+/// frame-0 internal ys stretched, both in the draw state (the model's mesh and transforms untouched), the bounding
+/// volumes. The beam is a loaded model: nothing for a built one.
 pub(crate) fn stretch(m: EeGfxModel, length: f32, width: f32, scroll: f32) {
-    let EeGfxModel::Ge(p) = m else { return };
-    let a = vertices(p);
-    let mut kept = KEPT_BEAM.lock().unwrap();
-    // SAFETY: a live array
-    let n = ee_ge_va_size(unsafe { &*a }, false);
-    *kept = (0..n)
-        .map(|i| {
-            let [x, y, z] = get(a, EeGeVaField::Point, i);
-            let [u, v] = get(a, EeGeVaField::Uv, i);
-            EeGfxBeamVertex { point: Ge3DPoint { x, y, z }, coord: EeGfxTexCoord { u, v } }
-        })
+    let EeGfxModel::Loaded(p) = m else { return };
+    let (points, uvs) = shown_vertices(p);
+    let mut stretched: Vec<EeGfxBeamVertex> = points
+        .iter()
+        .zip(&uvs)
+        .map(|(&[x, y, z], &[u, v])| EeGfxBeamVertex { point: Ge3DPoint { x, y, z }, coord: EeGfxTexCoord { u, v } })
         .collect();
-    let mut stretched = kept.clone();
     beam::stretch(&mut stretched, length, width, scroll);
-    set_beam_vertices(a, &stretched);
-    drop(kept);
+    let points = stretched.iter().map(|v| [v.point.x, v.point.y, v.point.z]).collect();
+    let uvs = stretched.iter().map(|v| [v.coord.u, v.coord.v]).collect();
+    edit_draw(m, |d, path| d.push_vertex_edit(path, Some(points), uvs));
+    let node = info(p);
     for (j, path) in sub_paths(p).into_iter().enumerate() {
-        let mut t = internal0(ge_sub_model(p, j as u32));
+        let mut t = node.sub_model(j).and_then(|sub| sub.internal(0)).unwrap_or(GeTransformation::IDENTITY);
         t.m[1][3] = beam::stretch_y(t.y(), length);
         edit_draw(m, |d, _| d.set_internal_frame0(&path, Some(t.m)));
     }
@@ -476,10 +390,8 @@ pub(crate) fn stretch(m: EeGfxModel, length: f32, width: f32, scroll: f32) {
 
 /// The stretch put back: the vertices, the sub-models' internal transforms.
 pub(crate) fn unstretch(m: EeGfxModel) {
-    let EeGfxModel::Ge(p) = m else { return };
-    let kept = KEPT_BEAM.lock().unwrap();
-    set_beam_vertices(vertices(p), &kept);
-    drop(kept);
+    let EeGfxModel::Loaded(p) = m else { return };
+    edit_draw(m, |d, path| d.pop_vertex_edit(path));
     for path in sub_paths(p) {
         edit_draw(m, |d, _| d.set_internal_frame0(&path, None));
     }
@@ -487,15 +399,14 @@ pub(crate) fn unstretch(m: EeGfxModel) {
 
 /// A gate side's sub-model 0 placed against its internal offset (EEROUnits::DrawUnitModel): its post-model
 /// transformation's position minus the internal one's times `scale`; the transformation set (in the draw state). A
-/// unit's loaded (GE) model: the identity for a built one.
+/// unit's loaded model: the identity for a built one.
 pub(crate) fn sub_model_offset(m: EeGfxModel, scale: f32) -> GeTransformation {
-    let EeGfxModel::Ge(p) = m else { return GeTransformation::IDENTITY };
-    let sub = ge_sub_model(p, 0);
+    let EeGfxModel::Loaded(p) = m else { return GeTransformation::IDENTITY };
     let path = sub_paths(p).swap_remove(0);
     // (a model's post-model transformation is the identity until a draw sets one)
     let mut t =
         edit_draw(m, |d, _| d.post(&path)).flatten().map_or(GeTransformation::IDENTITY, |m| GeTransformation { m });
-    let i = internal0(sub);
+    let i = info(p).sub_model(0).and_then(|sub| sub.internal(0)).unwrap_or(GeTransformation::IDENTITY);
     // (the C++'s `* -1.0f`: a negation, bit for bit)
     t.m[0][3] = -(i.x() * scale);
     t.m[1][3] = -(i.y() * scale);
@@ -520,36 +431,33 @@ fn frame_texture(t: EeGfxTexture, frame: u32) -> Option<MaterialTexture> {
     Some(if frame == 0 { m } else { MaterialTexture { texture: m.texture, frame: Some(frame) } })
 }
 
-fn texture_index(mat: *mut EeGeMat) -> u32 {
-    // SAFETY: a live material
-    unsafe { ee_ge_mat_get(mat, EeGeMatField::TextureIndex, 0) }
-}
-
 /// A unit model's frame textures (EEROUnits::DrawUnitModel 0x515cc7: past the frame count, frame 0): for each
 /// material after the first, its frame of `texture`, then every sub-model's materials' frames (those in range), in
 /// the draw state. (The original set the sub-models' frames again for each material after the first: the same
-/// frames each time.) A unit's loaded (GE) model: nothing for a built one (one material).
+/// frames each time.) A unit's loaded model: nothing for a built one (one material).
 pub(crate) fn frame_textures(m: EeGfxModel, t: EeGfxTexture) {
-    let EeGfxModel::Ge(p) = m else { return };
-    let count = val(p, EeGeModVal::MaterialCount);
+    let EeGfxModel::Loaded(p) = m else { return };
+    // the materials' texture indices: the model's record's (R4.5b step 4)
+    let node = info(p);
+    let count = node.materials.len();
     if t.is_none() || count <= 1 {
         return;
     }
     let own = own_path(m);
     let frames = frame_count(t);
     let mut sets = Vec::new();
-    for i in 1..count {
-        let index = texture_index(material(p, i));
+    for (i, material) in node.materials.iter().enumerate().skip(1) {
+        let index = material.texture_index;
         // (past the frames, frame 0: none for a fixed frame's texture, which has no frames)
         let frame = if index < frames { frame_texture(t, index) } else { frame_texture(t, 0).filter(|_| frames > 0) };
         sets.push((own.clone(), i, frame));
     }
-    for s in 0..val(p, EeGeModVal::SubModelCount) as u32 {
-        let sub = ge_sub_model(p, s);
+    for (s, sub) in node.sub_models.iter().enumerate() {
+        let Some(sub) = sub else { continue };
         let mut path = own.clone();
-        path.push(s);
-        for j in 0..val(sub, EeGeModVal::MaterialCount) {
-            let index = texture_index(material(sub, j));
+        path.push(s as u32);
+        for (j, material) in sub.materials.iter().enumerate() {
+            let index = material.texture_index;
             if index < frames {
                 sets.push((path.clone(), j, frame_texture(t, index)));
             }
@@ -587,172 +495,26 @@ pub(crate) fn group_color(object: EeGfxObject, c: EeGfxColor, part: u32) {
             object as usize + crate::gfx::effect_reads::layout().gobj_tags as usize,
         ));
         if let Some(tags) = tags.as_ref() {
-            tags.set_color(&CppModels, part as usize, [c.red, c.green, c.blue]);
+            tags.set_color(&CacheModels(cache()), part as usize, [c.red, c.green, c.blue]);
         }
     }
 }
 
-// ---- the rasterizer's state (the DX7 rasterizer's overrides and the base's inline getters: the game's only
-// rasterizer is the DX7 one, its two Rust objects given by the table's `rasterizer`)
+// ---- the 3D scene's draw state (the renderer's, R4 step 5 part 2)
 
-/// The current rasterizer's Rust objects and the screen.
-#[derive(Clone, Copy)]
-pub(crate) struct Rast {
-    pub(crate) dx7: *mut EeDx7Rasterizer,
-    pub(crate) ge: *mut EeGeRasterizer,
-    pub(crate) screen: u32,
+/// The 3D scene's draw state, to read or set (the effects' and units' render states, ambient and fog).
+#[cfg(not(test))]
+pub(crate) fn scene<R>(f: impl FnOnce(&mut SceneState) -> R) -> R {
+    crate::gx::ffi::with_renderer(|r| f(r.scene_state_mut()))
 }
 
-impl Rast {
-    fn screen_state(self) -> &'static EeGeRastScreen {
-        // SAFETY: the live rasterizer's screen record (read before the next state call)
-        unsafe { &*ee_ge_rast_screen(self.ge, self.screen) }
-    }
-    fn set(self, which: EeDx7RastSet, value: u32) {
-        // SAFETY: the live rasterizer
-        unsafe { ee_dx7r_set(self.dx7, which, value as u32, self.screen) }
-    }
-    pub(crate) fn set_fog(self, state: u32) {
-        self.set(EeDx7RastSet::Fog, state)
-    }
-    pub(crate) fn set_zbuffer(self, mode: u32) {
-        self.set(EeDx7RastSet::ZBuffer, mode)
-    }
-    pub(crate) fn set_zcompare(self, mode: u32) {
-        self.set(EeDx7RastSet::ZCompare, mode)
-    }
-    pub(crate) fn set_shading_source(self, source: u32) {
-        self.set(EeDx7RastSet::ShadingColorSource, source)
-    }
-    pub(crate) fn set_alpha_testing(self, state: u32) {
-        self.set(EeDx7RastSet::AlphaTesting, state)
-    }
-    pub(crate) fn set_ambient(self, c: EeGfxColor) {
-        self.set_color(EeDx7RastColor::Ambient, c)
-    }
-    pub(crate) fn set_fog_color(self, c: EeGfxColor) {
-        self.set_color(EeDx7RastColor::Fog, c)
-    }
-    pub(crate) fn set_alpha_ref(self, value: f32) {
-        // SAFETY: as above
-        unsafe { ee_dx7r_set_float(self.dx7, false, value, self.screen) }
-    }
-    pub(crate) fn set_ambient_intensity(self, value: f32) {
-        // SAFETY: as above
-        unsafe { ee_dx7r_set_float(self.dx7, true, value, self.screen) }
-    }
-    fn set_color(self, which: EeDx7RastColor, c: EeGfxColor) {
-        let color = EeGeRastColor { red: c.red, green: c.green, blue: c.blue };
-        // SAFETY: as above
-        unsafe { ee_dx7r_set_color(self.dx7, which, &color, self.screen) }
-    }
-    pub(crate) fn set_blending(self, source: u32, destination: u32) {
-        // SAFETY: as above
-        unsafe { ee_dx7r_set_blending(self.dx7, source as u32, destination as u32, self.screen) }
-    }
-    pub(crate) fn set_culling(self, mode: u32) {
-        // SAFETY: as above
-        unsafe { ee_dx7r_set_culling(self.dx7, mode as u32) }
-    }
-    pub(crate) fn set_fog_range(self, start: f32, end: f32) {
-        // SAFETY: as above
-        unsafe { ee_dx7r_set_fog_range(self.dx7, start, end, self.screen) }
-    }
-    /// `SetFogType`: the base's (the DX7 rasterizer does not override it).
-    pub(crate) fn set_fog_type(self, kind: u32) {
-        // SAFETY: as above
-        unsafe { ee_ge_rast_screen_set(self.ge, self.screen, EeGeRastState::FogType, kind as isize) }
-    }
-    pub(crate) fn can_modulate_alpha(self) -> bool {
-        // SAFETY: as above
-        unsafe { ee_dx7r_card_flag(self.dx7, self.screen, false) }
-    }
-    pub(crate) fn ambient(self) -> EeGfxColor {
-        // SAFETY: the rasterizer's ambient colour
-        let c = unsafe { *ee_ge_rast_color(self.ge, false) };
-        EeGfxColor { red: c.red, green: c.green, blue: c.blue }
-    }
-    pub(crate) fn culling(self) -> u32 {
-        // SAFETY: the live rasterizer
-        unsafe { ee_ge_rast_get(self.ge, EeGeRastVal::Culling) as u32 }
-    }
-    pub(crate) fn fog(self) -> u32 {
-        self.screen_state().fog_state as u32
-    }
-    pub(crate) fn zbuffer(self) -> u32 {
-        self.screen_state().z_buffer as u32
-    }
-    pub(crate) fn zcompare(self) -> u32 {
-        self.screen_state().z_compare as u32
-    }
-    pub(crate) fn alpha_testing(self) -> u32 {
-        self.screen_state().alpha_testing as u32
-    }
-    pub(crate) fn alpha_ref(self) -> f32 {
-        self.screen_state().alpha_testing_ref_value
-    }
-    pub(crate) fn blending(self) -> (u32, u32) {
-        let s = self.screen_state();
-        (s.blend_source as u32, s.blend_destination as u32)
-    }
-    pub(crate) fn fog_attributes(self) -> EeGfxFogAttributes {
-        let f = self.screen_state().fog;
-        EeGfxFogAttributes {
-            kind: f.kind as u32,
-            color: EeGfxColor { red: f.color.red, green: f.color.green, blue: f.color.blue },
-            start: f.start,
-            end: f.end,
-            scale: f.scale,
-        }
-    }
-}
-
-// the test builds have no DX7 rasterizer (rastobj.rs imports the C++): its calls are never made there
+// the test builds have no GX: the scene's draw state is the test thread's
 #[cfg(test)]
-use no_dx7::*;
-#[cfg(test)]
-mod no_dx7 {
-    use super::*;
-    pub(crate) struct EeDx7Rasterizer;
-    #[derive(Clone, Copy)]
-    pub(crate) enum EeDx7RastSet {
-        AlphaTesting,
-        Fog,
-        ShadingColorSource,
-        ZBuffer,
-        ZCompare,
+pub(crate) fn scene<R>(f: impl FnOnce(&mut SceneState) -> R) -> R {
+    thread_local! {
+        static SCENE: std::cell::RefCell<SceneState> = std::cell::RefCell::default();
     }
-    #[derive(Clone, Copy)]
-    pub(crate) enum EeDx7RastColor {
-        Ambient,
-        Fog,
-    }
-    pub(crate) unsafe fn ee_dx7r_set(_: *mut EeDx7Rasterizer, _: EeDx7RastSet, _: u32, _: u32) {
-        unreachable!()
-    }
-    pub(crate) unsafe fn ee_dx7r_set_float(_: *mut EeDx7Rasterizer, _: bool, _: f32, _: u32) {
-        unreachable!()
-    }
-    pub(crate) unsafe fn ee_dx7r_set_color(
-        _: *mut EeDx7Rasterizer,
-        _: EeDx7RastColor,
-        _: *const EeGeRastColor,
-        _: u32,
-    ) {
-        unreachable!()
-    }
-    pub(crate) unsafe fn ee_dx7r_set_blending(_: *mut EeDx7Rasterizer, _: u32, _: u32, _: u32) {
-        unreachable!()
-    }
-    pub(crate) unsafe fn ee_dx7r_set_culling(_: *mut EeDx7Rasterizer, _: u32) {
-        unreachable!()
-    }
-    pub(crate) unsafe fn ee_dx7r_set_fog_range(_: *mut EeDx7Rasterizer, _: f32, _: f32, _: u32) {
-        unreachable!()
-    }
-    pub(crate) unsafe fn ee_dx7r_card_flag(_: *mut EeDx7Rasterizer, _: u32, _: bool) -> bool {
-        unreachable!()
-    }
+    SCENE.with(|s| f(&mut s.borrow_mut()))
 }
 
 #[cfg(test)]

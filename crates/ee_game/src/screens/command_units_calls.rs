@@ -8,7 +8,7 @@ use ee_render::gfx::mesh::{
     EeGfxMeshTriangle, EeGfxMeshVertex, EE_GFX_MESH_COORD, EE_GFX_MESH_NORMAL, EE_GFX_MESH_POINT,
 };
 
-use crate::screens::game_cpp::{Cpp, EeScreensShimText};
+use crate::screens::game_cpp::Cpp;
 
 /// The arrow's corners and their texture coordinates.
 const CU_POINTS: [[f32; 3]; 4] = [[-0.25, 0.5, 0.0], [0.25, 0.5, 0.0], [0.25, 0.0, 0.0], [-0.25, 0.0, 0.0]];
@@ -40,20 +40,9 @@ pub(crate) fn construct(c: &mut impl Cpp, cu: usize, listener: usize) {
     // the arrow's model with its quad (`arrow_mesh`), its ranges and its bounding volumes
     c.cu_model_new(cu);
     c.cu_model_reference(cu);
-    c.cu_set_description();
-    let description = c.cu_description();
-    let texture = c.texture_load(EeScreensShimText::of(b"textures\\Unit Facing Arrow"), description);
+    // the "Unit Facing Arrow" texture with its stage (`obj_direct::cu_load_texture`: the renderer's, R4.5b step 5)
+    let texture = c.cu_load_texture();
     c.cu_set_texture(cu, texture);
-    if texture != 0 {
-        c.texture_reference(texture);
-        c.texture_alpha_texture(texture);
-        c.texture_color_texture(texture);
-        c.texture_min_filter(texture, 1);
-        c.texture_mag_filter(texture, 1);
-        c.texture_mip_point(texture);
-        c.texture_mip_bias(texture, -1.0);
-        c.texture_clamp(texture);
-    }
     // (the original then set the arrow's material 0 texture: the draw takes the arrow's texture itself,
     // `cu_direct::cu_model_draw`, so no material holds it)
 }
@@ -87,18 +76,17 @@ mod tests {
     #[test]
     fn the_arrow_model_and_texture() {
         let mut f = Fake::default();
-        f.answer("texture_load", &[9]);
+        f.answer("cu_load_texture", &[9]);
         construct(&mut f, 0x10, 0x20);
         let calls = f.calls();
         assert!(calls
             .starts_with("cu_set_listener(16, 32)\ncu_listener_reference(16)\ncu_always_dirty(16)\ncu_model_new(16)"));
-        assert!(calls.contains("cu_model_new(16)\ncu_model_reference(16)\ncu_set_description()"));
+        assert!(calls.contains("cu_model_new(16)\ncu_model_reference(16)\ncu_load_texture()"));
         let (vertices, triangles) = arrow_mesh();
         assert_eq!(vertices[3].point, Ge3DPoint { x: -0.25, y: 0.0, z: 0.0 });
         assert_eq!(vertices[2].coord, EeGfxTexCoord { u: 1.0, v: 1.0 });
         assert_eq!(triangles.iter().map(|t| t.v).collect::<Vec<_>>(), [[0, 1, 2], [0, 2, 3]]);
-        assert!(calls.contains("cu_set_texture(16, 9)\ntexture_reference(9)\ntexture_alpha_texture(9)"));
-        assert!(calls.ends_with("texture_mip_bias(9, -1.0)\ntexture_clamp(9)"));
+        assert!(calls.ends_with("cu_load_texture()\ncu_set_texture(16, 9)"));
         let mut f = Fake::default();
         construct(&mut f, 0x10, 0x20);
         assert!(f.calls().ends_with("cu_set_texture(16, 0)"));

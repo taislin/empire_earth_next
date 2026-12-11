@@ -11,13 +11,14 @@
 use ee_base::math::transform::RotationOrder;
 use ee_base::math::types::{Ge3DPoint, GeTransformation};
 
+use crate::gfx::draw_list::DrawList;
 use crate::gfx::effect_2d::Effect2DHost;
 use crate::gfx::effect_rising::{EeGfxEffect3DOp, EeGfxGraphicFacts};
 use crate::gfx::effect_state::{
     marching_offsets_into, square_radius, EeGfxEffectRecord, EffectFile, EE_GFX_EFFECT_KIND_SQUARE_ICONS, OK,
 };
 use crate::gfx::lighting::EeGfxLighting;
-use crate::gfx::raster::{Raster, BLEND_ONE, BLEND_ZERO, ZBUFFER_TEST_ONLY};
+use crate::gfx::raster::{BLEND_ONE, BLEND_ZERO, ZBUFFER_TEST_ONLY};
 
 /// The degrees-to-radians factor's first half (0x43fe2c, loaded from memory: `1 / 180`).
 const DEGREES_TO_PI: f32 = 1.0 / 180.0;
@@ -153,12 +154,12 @@ fn lay_out<H: Effect2DHost>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h:
 ///
 /// # Safety
 /// As `effect_2d::effect2d`.
-pub fn marching<H: Effect2DHost, R: Raster>(
+pub fn marching<H: Effect2DHost>(
     op: EeGfxEffect3DOp,
     r: &mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    x: &mut DrawList,
 ) -> i32 {
     // SAFETY (every access below): the function's contract; no reference to the record lives across a host call
     match op {
@@ -238,7 +239,7 @@ pub fn marching<H: Effect2DHost, R: Raster>(
 ///
 /// # Safety
 /// As `marching`.
-fn draw<H: Effect2DHost, R: Raster>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut H, x: &mut R) -> i32 {
+fn draw<H: Effect2DHost>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut H, x: &mut DrawList) -> i32 {
     let model = h.model();
     let mut scale = g.size;
     x.set_alpha_ref(if g.has_object { g.alpha_ref } else { 0.0 });
@@ -269,7 +270,6 @@ fn draw<H: Effect2DHost, R: Raster>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicF
             t.m[2][3] = p.z;
             x.model_transform(model, &t);
             x.model_scale(model, scale);
-            x.model_prepare(model);
             res = x.model_draw(model, 1.0);
         }
     }

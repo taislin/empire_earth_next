@@ -124,6 +124,27 @@ fn lag_status_falls_through_to_the_splash_bar_and_the_queue() {
 }
 
 #[test]
+fn a_model_backed_screens_request_runs_as_the_form_messages_did() {
+    // as 0x414 and 0x40d: paused and under the UI's and the read locks; the message carries nothing (the request waits
+    // on the screen stack's queue)
+    let mut h = Log::default();
+    handle_message(&mut h, EE_SCREENS_UI_MSG_SCREEN_REQUEST, 0, 0);
+    let ops: Vec<(u32, i64)> = h.0.iter().map(|&(op, a, _, _)| (op, a)).collect();
+    assert_eq!(
+        ops,
+        [
+            (EE_SCREENS_UI_OP_PAUSE, 0),
+            (EE_SCREENS_UI_OP_LOCK, 0),
+            (EE_SCREENS_UI_OP_LOCK, 1),
+            (EE_SCREENS_UI_OP_SCREEN_REQUEST, 0),
+            (EE_SCREENS_UI_OP_UNLOCK, 1),
+            (EE_SCREENS_UI_OP_UNLOCK, 0),
+            (EE_SCREENS_UI_OP_RESUME, 0),
+        ]
+    );
+}
+
+#[test]
 fn unknown_messages_do_nothing() {
     for m in [0, 0x400, 0x405, 0x423, 0x444] {
         let mut h = Log::default();

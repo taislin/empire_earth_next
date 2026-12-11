@@ -1,5 +1,5 @@
 //! The game's constructors of the GE objects whose inline C++ constructors name their host (lle/GEBitmap.h,
-//! GELine.h, GERhombus.h, GEText.h, GEMaterial.h, GEFont.h): the same objects over the game's two hosts,
+//! GELine.h, GERhombus.h, GEText.h, GEFont.h): the same objects over the game's two hosts,
 //! `GEVertexHost` and `GEObjectHost` (GEBitmap.cpp, C linkage), which this module names, so no unit that constructs
 //! one names a symbol of GEBitmap.cpp (tools/cpp_deps.py: the UI's units drew 40 edges to it for the hosts alone).
 //! The hosted constructors stay for the tests' own hosts.
@@ -10,7 +10,7 @@ use ee_base::math::types::Ge2DPoint;
 
 use crate::ge::bmpobj::{ee_ge_bmp_new, EeGeBitmap, EeGeBmpOp};
 use crate::ge::prim::{ee_ge_prim_new, ee_ge_prim_new_line, EeGePrim, EeGePrimKind};
-use crate::ge::smallobj::{ee_ge_font_new, ee_ge_mat_new, ee_ge_text_new, EeGeFont, EeGeMat, EeGeObjOp, EeGeText};
+use crate::ge::smallobj::{ee_ge_font_new, ee_ge_text_new, EeGeFont, EeGeObjOp, EeGeText};
 
 #[cfg(not(test))]
 #[allow(non_snake_case)]
@@ -98,14 +98,6 @@ pub unsafe fn ee_ge_game_text_new(owner: *mut c_void, font: *mut c_void) -> *mut
     ee_ge_text_new(GEObjectHost, owner, font)
 }
 
-/// `GEMaterial(screens, lods)` over the game's object host.
-///
-/// # Safety
-/// `owner` is the C++ material, live until `ee_ge_mat_destroy`.
-pub unsafe fn ee_ge_game_mat_new(owner: *mut c_void, screens: u32, lods: u32) -> *mut EeGeMat {
-    ee_ge_mat_new(GEObjectHost, owner, screens, lods)
-}
-
 /// `GEFont(name, size, style, quality)` over the game's object host.
 ///
 /// # Safety
@@ -134,21 +126,13 @@ pub fn ee_ge_game_win_new(
 
 unsafe fn noop_man_host(
     _: *mut c_void,
-    _: crate::ge::manobj::EeGeManOp,
+    _: crate::ge::texobj::EeGeManOp,
     _: *mut c_void,
     _: isize,
     _: isize,
     _: isize,
 ) -> isize {
     0
-}
-
-/// `GEModelManager(path)` over the game's Rust host.
-///
-/// # Safety
-/// `owner` and `path` are live.
-pub unsafe fn ee_ge_game_modman_new(owner: *mut c_void, path: *mut c_void) -> *mut crate::ge::manobj::EeGeModelManager {
-    crate::ge::manobj::ee_ge_modman_new(noop_man_host, owner, path)
 }
 
 /// `GETextureManager(path)` over the game's Rust host.
@@ -340,12 +324,11 @@ mod tests {
     // names the game's host and nothing else
     #[test]
     fn the_game_constructors_exist() {
-        let f: [usize; 6] = [
+        let f: [usize; 5] = [
             super::ee_ge_game_bmp_new as *const () as usize,
             super::ee_ge_game_prim_new as *const () as usize,
             super::ee_ge_game_prim_new_line as *const () as usize,
             super::ee_ge_game_text_new as *const () as usize,
-            super::ee_ge_game_mat_new as *const () as usize,
             super::ee_ge_game_font_new as *const () as usize,
         ];
         assert!(f.iter().all(|p| *p != 0));

@@ -517,12 +517,54 @@ The owner's pass for Phase 3: non-text under the limit and the text's style matc
   has no iced view); the inventory's `won_dialog_lobby_help` row names WonDialogs' Status view though the live Help
   page is `lan_lobby`'s (the Status dialog has no milestone of its own).
 
+#### 5h. The Phase 3 entry check: the crash, the training check, the first complete run (`icedfix1`, 2026-12-10)
+
+- **The crash** (blank-glyph run B at the campaign scenario screen: "memory allocation of 211106232532992 bytes
+  failed", 0xc0000409; reproduced as 0xc0000374 heap corruption in loop 9 of a campaign / campaign scenario /
+  scenario intro loop). A data race, not the font switch. The UI fixture's poll thread called
+  `iced_ui::pump_begin()` after each UI-changing command (d2a70052a), at the same time as the UI thread's own pump.
+  The campaign scenario snapshot's lists clear and refill the shared `kScratchTextList`, so two pumps freed its
+  strings twice. Now `pump_begin` runs only on the window pump's thread (`ee_base::ts::on_pump_thread`), and the
+  fixture waits for two UI-thread passes (`iced_ui::await_pump`, outside the copy lock) instead of pumping. With the
+  fix: 75 loops (two runs) and four full exercises without a fault. The single failure in those loops ("form 8 lists
+  no iced widget" within the 3 s settle, while the Rust gate ran beside it) is the known Windows flake under load
+  noted in 5b.
+- **The training check** (hud-training-queue failed "halted too long": server 720 PTs ahead, clicks due at about PT
+  3750 against the check's fixed 3600). The check's halt is compared by no capture, so it now follows the server's
+  schedule (`iced_check_tick`) and fails only within 100 PTs of the milestone's 4000. The captured ticks and the
+  900-PT lead check are unchanged. `hud_pace` records `halted_s`.
+- **The measurement** (this branch = origin/rust b683bbcfd + the fixes; Windows, 1024 x 768, tolerance 8, limit
+  2.00%, `--text-mask`; `iced_compare --exercise iced --all-switches`): **complete, 66/66 milestones compared**, 58
+  pass. All in-game milestones were compared for the first time since the Wave 5 regression, and all pass: post-game
+  0.94 (non-text 0.41), timeline 1.24, military 1.15, economy 1.17, epoch 1.00, society 1.20, misc 1.30 (non-text
+  0.50-0.62), save-game 0.58, in-game-load 0.27, confirm-dialog 1.71 (0.34), settings-in-game 0.80. Over 2%:
+
+  | milestone | total | text | non-text | style |
+  |---|---|---|---|---|
+  | campaign-scenario | 2.32 | 2.23 | 0.09 | matches |
+  | civ-builder | 2.69 | 2.57 | 0.12 | matches |
+  | civ-load | 2.17 | 1.85 | 0.32 | matches |
+  | civ-save | 2.12 | 1.91 | 0.21 | matches |
+  | editor-tech-tab | 2.06 | 1.78 | 0.28 | matches |
+  | scenario-intro | 5.10 | 4.58 | 0.52 | matches (dense text) |
+  | scenario-intro-hints | 2.75 | 2.23 | 0.52 | matches |
+  | scenario-intro-history | 9.21 | 8.72 | 0.49 | matches (same face, weight and line breaks; rasterization) |
+
+  Every failing screen's non-text is under 0.53%, and its text style matches. By section 6's rule, the iced
+  exercise meets the Phase 3 criteria. Tour (`--exercise tour`, same flags): 8/8 pass (gameplay 0.50, main menu
+  1.94 the largest). WON (`--exercise won`): 33/33 compared, 31 pass. Over 2%: host-lobby-help 2.35 (text 2.13,
+  non-text 0.22) and host-staging-ready 2.13 (1.70 / 0.43), both with matching style and as in 5g. joiner-lobby-open's
+  state race did not recur (it passed). All three exercises meet the criteria.
+
 ### 6. Then: default on, and Phase 3
 
 A screen's switch defaults on only after it passes the gate, its tests, a tour and a macOS menu run. Phase 3 then
 moves each screen's state and logic off the hidden toolkit forms into Rust screen models, and deletes `ee_ui`,
 `ee_won_gui`, the GUI half of `ee_won_lobby`, the dx7 2D paths, `ttf.rs` and the switches. After that, winit
 (MODERNIZATION_PLAN E1/E2).
+
+Started 2026-12-10 (`p3a`): the switches default on; the census and the lanes are in
+[iced-phase3-plan.md](iced-phase3-plan.md).
 
 ## Checks before each merge
 

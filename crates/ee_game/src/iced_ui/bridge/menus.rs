@@ -1,16 +1,21 @@
-//! Screen open readers, per-frame pollers, and Splash host adapter.
+//! Screen open readers, per-frame pollers, the Splash host adapter, and the front-end menus' executor
+//! (`run_menu_action`, lane P3-1).
 
 #[cfg(not(test))]
 use ee_ui::direct::{self, Cpp};
 
 #[cfg(not(test))]
+use super::super::actions::MenuAction;
+#[cfg(not(test))]
 use super::super::mailbox::{mailbox, OpenedTexts};
 #[cfg(not(test))]
 use super::super::{
-    campaign, campaign_scenario, chat_input, chat_log, civ_builder, custom_campaign, diplomacy, file_picker,
-    form_id_of, game_tools, main_menu, pause_menu, post_game, save_game, scenario_intro, settings, single_player,
-    splash, ui_manager, won, ScreenId,
+    campaign, campaign_scenario, chat_input, chat_log, custom_campaign, diplomacy, file_picker, form_id_of, game_tools,
+    main_menu, modal_dialog, pause_menu, post_game, save_game, scenario_intro, settings, single_player, splash, won,
+    ScreenId,
 };
+#[cfg(not(test))]
+use super::campaign_editor::read_campaign_editor_snapshot;
 #[cfg(not(test))]
 use super::dialogs::read_modal_dialog_snapshot;
 #[cfg(not(test))]
@@ -18,9 +23,7 @@ use super::editor::{read_editor_subscreens_snapshot, read_editor_triggers_snapsh
 #[cfg(not(test))]
 use super::hud::read_hud_snapshot;
 #[cfg(not(test))]
-use super::setup::{
-    read_campaign_editor_snapshot, read_civ_builder_snapshot, read_civ_choice_snapshot, read_random_map_snapshot,
-};
+use super::setup::{read_civ_builder_snapshot, read_civ_choice_snapshot, read_random_map_snapshot};
 
 /// The texts (or snapshot) of `screen` as it opens, read from its toolkit form `form`.
 #[cfg(not(test))]
@@ -33,11 +36,12 @@ pub(crate) fn read_opened(screen: ScreenId, form: Cpp) -> OpenedTexts {
             &mut host,
             crate::screens::settings_form_ffi::is_in_game(),
         ))),
-        ScreenId::RandomMap => {
-            let snap = read_random_map_snapshot(&mut host);
-            OpenedTexts::RandomMap(Box::new(snap))
+        ScreenId::RandomMap => OpenedTexts::RandomMap(Box::new(read_random_map_snapshot())),
+        ScreenId::Campaign => {
+            // (its open loaded the campaigns' descriptions into the menus' state)
+            let menus = crate::screens::menus_ffi::MENUS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            OpenedTexts::Campaign(campaign::Texts::read(&mut host, &menus))
         }
-        ScreenId::Campaign => OpenedTexts::Campaign(campaign::Texts::read(&mut host)),
         ScreenId::LoadSave => {
             let snap = file_picker::Snapshot::read(&mut host, file_picker::FilePickerKind::LoadGame);
             OpenedTexts::FilePicker(file_picker::FilePickerKind::LoadGame, snap)
@@ -54,9 +58,7 @@ pub(crate) fn read_opened(screen: ScreenId, form: Cpp) -> OpenedTexts {
         ScreenId::ChatLog => OpenedTexts::ChatLog(chat_log::Texts::read(&mut host)),
         ScreenId::PostGame => OpenedTexts::PostGame(Box::new(post_game::Texts::read(&mut host))),
         ScreenId::CivBuilder | ScreenId::CivName | ScreenId::CivSave | ScreenId::CivLoad => {
-            let mut snap = read_civ_builder_snapshot(form_id_of(form));
-            read_civ_builder_scroll_offsets(&mut snap);
-            OpenedTexts::CivBuilder(Box::new(snap))
+            OpenedTexts::CivBuilder(Box::new(read_civ_builder_snapshot(form_id_of(form))))
         }
         ScreenId::Hud => {
             let snap = read_hud_snapshot(form);
@@ -84,11 +86,7 @@ pub(crate) fn read_opened(screen: ScreenId, form: Cpp) -> OpenedTexts {
             let snap = custom_campaign::Snapshot::read(&mut host);
             OpenedTexts::CustomCampaign(snap)
         }
-        ScreenId::CampaignScenario => {
-            let mut snap = campaign_scenario::Snapshot::read(&mut host);
-            snap.backdrop = read_form_backdrop(form);
-            OpenedTexts::CampaignScenario(Box::new(snap))
-        }
+        ScreenId::CampaignScenario => OpenedTexts::CampaignScenario(Box::new(read_campaign_scenario())),
         ScreenId::CivChoice => {
             let snap = read_civ_choice_snapshot(form);
             OpenedTexts::CivChoice(snap)
@@ -134,8 +132,7 @@ pub(crate) fn read_opened(screen: ScreenId, form: Cpp) -> OpenedTexts {
 #[cfg(not(test))]
 pub(crate) fn poll_screen(screen: ScreenId, form: Cpp) {
     if screen == ScreenId::RandomMap {
-        let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
-        let snap = read_random_map_snapshot(&mut host);
+        let snap = read_random_map_snapshot();
         mailbox(|m| {
             if m.last_random_map.as_ref() != Some(&snap) {
                 m.last_random_map = Some(snap.clone());
@@ -157,8 +154,7 @@ pub(crate) fn poll_screen(screen: ScreenId, form: Cpp) {
             }
         });
     } else if screen.is_civ_builder() {
-        let mut snap = read_civ_builder_snapshot(form_id_of(form));
-        read_civ_builder_scroll_offsets(&mut snap);
+        let snap = read_civ_builder_snapshot(form_id_of(form));
         mailbox(|m| {
             if m.last_civ_builder.as_ref() != Some(&snap) {
                 m.last_civ_builder = Some(snap.clone());
@@ -209,9 +205,7 @@ pub(crate) fn poll_screen(screen: ScreenId, form: Cpp) {
             }
         });
     } else if screen == ScreenId::CampaignScenario {
-        let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
-        let mut snap = campaign_scenario::Snapshot::read(&mut host);
-        snap.backdrop = read_form_backdrop(form);
+        let snap = read_campaign_scenario();
         mailbox(|m| {
             if m.last_campaign_scenario.as_ref() != Some(&snap) {
                 m.last_campaign_scenario = Some(snap.clone());
@@ -358,6 +352,16 @@ pub(in crate::iced_ui) fn read_splash_snapshot(form: Cpp) -> splash::Snapshot {
     splash::Snapshot::read(&mut LiveSplashHost(form))
 }
 
+/// The campaign scenario select screen's snapshot: the game's campaign and the screen's model (its scenario list and
+/// its map backdrop; the screen is model-backed, so its host has no form).
+#[cfg(not(test))]
+fn read_campaign_scenario() -> campaign_scenario::Snapshot {
+    let mut host = crate::screens::menus_ffi::Form(std::ptr::null_mut(), std::ptr::null_mut());
+    let mut snap = campaign_scenario::Snapshot::read(&mut host);
+    snap.backdrop = super::super::with_nav_model(super::super::FORM_CAMPAIGN_SCENARIO, |m| m.backdrop()).flatten();
+    snap
+}
+
 /// The live dynamic map/campaign backdrop (`id = -2`, `EEUIBMapBackground`) of `form`: the picture its
 /// `LoadBackground` kept (decoded once from the toolkit's own image file, `backgrounds_calls::load_map`), while the
 /// toolkit shows it (`mIsVisible && mBitmapCount > 0`). No file is read here.
@@ -377,42 +381,165 @@ fn read_form_backdrop(form: Cpp) -> Option<super::super::theme::MapBackdrop> {
     .flatten()
 }
 
-/// Reads the live toolkit list scrollbar offsets (`EeUiListCall::DisplayLine` -> `Op::BarValue`)
-/// into `snap.scroll` so iced starts and stays synced with the toolkit's scrollbars.
-#[cfg(not(test))]
-fn read_civ_builder_scroll_offsets(snap: &mut civ_builder::Snapshot) {
-    let mgr = ui_manager();
-    if mgr.is_null() {
-        return;
-    }
-    let read_one = |list: civ_builder::ScrollList| -> usize {
-        let (form_id, control_id) = list.toolkit_target();
-        let form = direct::form_by_id(mgr, form_id);
-        if form.is_null() {
-            return 0;
-        }
-        let ctl = direct::form_control_by_id(form, control_id);
-        if ctl.is_null() {
-            return 0;
-        }
-        direct::list_call(ctl, ee_ui::listobj::EeUiListCall::DisplayLine, 0, 0).unwrap_or(0).max(0) as usize
-    };
-    snap.scroll.available = read_one(civ_builder::ScrollList::Available);
-    snap.scroll.purchased = read_one(civ_builder::ScrollList::Purchased);
-    snap.scroll.save_files = if matches!(snap.dialog, civ_builder::DialogSnapshot::Save { .. }) {
-        read_one(civ_builder::ScrollList::SaveFiles)
-    } else {
-        0
-    };
-    snap.scroll.load_files = if matches!(snap.dialog, civ_builder::DialogSnapshot::Load { .. }) {
-        read_one(civ_builder::ScrollList::LoadFiles)
-    } else {
-        0
-    };
-}
-
 /// Reads the live WON Internet snapshot directly from `ee_won_lobby` logic state.
 #[cfg(not(test))]
 fn read_won_internet_snapshot_live() -> super::super::won_internet::Snapshot {
     won::read_won_internet_snapshot()
+}
+
+/// What the form of a model-backed screen did when the toolkit pushed it (its open event), now that it is pushed on
+/// the screen stack (`nav_push`, on the pusher's UI lock): the main menu's open (the editor and the WON lobby
+/// deleted; its labels and hot keys are its model's: `iced_ui::main_menu`), the single player screen's (the player
+/// name into its box). The open event the menus set on such a form goes nowhere: there is no form.
+#[cfg(not(test))]
+pub(in crate::iced_ui) fn nav_opened(screen: ScreenId) {
+    match screen {
+        ScreenId::MainMenu => run_nav_event(crate::screens::menus::EE_SCREENS_MAIN_OPEN),
+        // the player name into its box (the model's)
+        ScreenId::SinglePlayer => run_nav_event(crate::screens::menus::EE_SCREENS_SP_OPEN),
+        // the campaigns' descriptions loaded (the menus' state, which the screen shows on hover)
+        ScreenId::Campaign => run_nav_event(crate::screens::menus::EE_SCREENS_PC_OPEN),
+        // its controls' triggers, the campaign list filled and its first line chosen (the dialog's model's)
+        ScreenId::CustomCampaign => {
+            let mut host = crate::screens::menus_ffi::Form(std::ptr::null_mut(), std::ptr::null_mut());
+            crate::screens::custom_campaign::dispatch(&mut host, crate::screens::custom_campaign::EE_SCREENS_CC_OPEN);
+        }
+        // its lists' and difficulty box's events, the campaign's scenarios listed and the next one chosen, the
+        // difficulty and the campaign's map (the screen's model's): the open event its openers set on form 33
+        ScreenId::CampaignScenario => {
+            let mut host = crate::screens::menus_ffi::Form(std::ptr::null_mut(), std::ptr::null_mut());
+            crate::screens::scenario_screens_ffi::dispatch(
+                &mut host,
+                crate::screens::scenario_screens::EE_SCREENS_CS_OPEN,
+            );
+        }
+        _ => {}
+    }
+}
+
+/// A menus' event run now (no form: the host reaches the manager without one).
+#[cfg(not(test))]
+fn run_nav_event(event: u32) {
+    let mut host = crate::screens::menus_ffi::Form(std::ptr::null_mut(), std::ptr::null_mut());
+    crate::screens::menus::dispatch(&mut host, &crate::screens::menus_ffi::MENUS, event);
+}
+
+/// One front-end action on `form` (the UI's lock held; a null `form` for a model-backed screen: the host reaches the
+/// manager without one).
+#[cfg(not(test))]
+pub(super) fn run_menu_action(form: Cpp, action: MenuAction) {
+    use super::super::{FORM_CAMPAIGN_SCENARIO, FORM_CUSTOM_CAMPAIGN};
+    match action {
+        MenuAction::Event(event) => {
+            let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+            crate::screens::menus::dispatch(&mut host, &crate::screens::menus_ffi::MENUS, event);
+        }
+        MenuAction::MainGameEvent(event) => {
+            let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+            crate::screens::main_game_ffi::dispatch(&mut host, event);
+        }
+        MenuAction::SetEditText { control, text } => {
+            use crate::screens::menus::MenuHost;
+            let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+            host.set_edit_text(control, text.as_bytes());
+        }
+        MenuAction::Settings(act) => {
+            use crate::screens::settings_form::{SettingsHost, EE_SCREENS_GAME_MASTER_VOLUME};
+            let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+            match act {
+                settings::Action::Event(event) => {
+                    crate::screens::settings_form_ffi::dispatch(&mut host, event);
+                }
+                settings::Action::SetCheckbox { control, checked } => host.set_checkbox(control, checked),
+                settings::Action::CheckRadio { control } => host.check_radio(control),
+                settings::Action::SetRange { control, value } => host.set_range(control, value),
+                settings::Action::ComboSelect { control, line } => host.combo_select(control, line),
+                settings::Action::SetSoundVolume(v) => {
+                    let vol = v as u32 as f32 * 0.01f32;
+                    host.call_with(EE_SCREENS_GAME_MASTER_VOLUME, vol.to_bits(), 0);
+                }
+            }
+        }
+        MenuAction::SaveLoadEvent(event) => {
+            let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+            crate::screens::save_load_ffi::dispatch(&mut host, event);
+        }
+        MenuAction::TriggerFormControl(control) => {
+            const TRIGGER_BUTTON_UP: isize = 0x3f0; // kControlTriggerButtonUp
+            let ctl = direct::control(form, control);
+            if !ctl.is_null() {
+                direct::control_call(ctl, ee_ui::controlobj::EeUiControlCall::FireTrigger, TRIGGER_BUTTON_UP, 0);
+            }
+        }
+        MenuAction::ListSelect { form: form_id, control, line } => {
+            let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+            host.op(file_picker::OP_FORM_LIST_SELECT, form_id, control, line, 0);
+        }
+        MenuAction::ScenarioIntroEvent(event) => {
+            let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+            crate::screens::scenario_screens_ffi::dispatch(&mut host, event);
+        }
+        MenuAction::CustomCampaign(act) => match act {
+            custom_campaign::Action::SelectCampaign(line) => {
+                let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+                host.op(
+                    file_picker::OP_FORM_LIST_SELECT,
+                    FORM_CUSTOM_CAMPAIGN,
+                    custom_campaign::CTL_CAMPAIGN_LIST,
+                    line,
+                    0,
+                );
+                crate::screens::custom_campaign::dispatch(&mut host, custom_campaign::EVENT_SELECT);
+            }
+            custom_campaign::Action::Event(event) => {
+                let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+                crate::screens::custom_campaign::dispatch(&mut host, event);
+            }
+        },
+        MenuAction::CampaignScenario(act) => match act {
+            campaign_scenario::Action::SelectScenario(line) => {
+                let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+                host.op(
+                    file_picker::OP_FORM_LIST_SELECT,
+                    FORM_CAMPAIGN_SCENARIO,
+                    campaign_scenario::CTL_SCENARIO_LIST,
+                    line,
+                    0,
+                );
+                crate::screens::scenario_screens_ffi::dispatch(&mut host, campaign_scenario::EVENT_SELECT_SCENARIO);
+            }
+            campaign_scenario::Action::SelectDifficulty(level) => {
+                use crate::screens::scenario_screens::ScenarioHost;
+                use crate::screens::settings_form::EE_SCREENS_OP_COMBO_SELECT;
+                let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+                // (the box's selection on the screen's model, as the toolkit's box took it)
+                host.call(
+                    FORM_CAMPAIGN_SCENARIO,
+                    EE_SCREENS_OP_COMBO_SELECT,
+                    campaign_scenario::CTL_DIFFICULTY_COMBO,
+                    level,
+                    0,
+                    0,
+                );
+                crate::screens::scenario_screens_ffi::dispatch(&mut host, campaign_scenario::EVENT_DIFFICULTY);
+            }
+            campaign_scenario::Action::Event(event) => {
+                let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+                crate::screens::scenario_screens_ffi::dispatch(&mut host, event);
+            }
+        },
+        MenuAction::ModalDialog(act) => match act {
+            modal_dialog::Action::SetEditText(text) => {
+                use crate::screens::menus::MenuHost;
+                let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
+                host.set_edit_text(modal_dialog::CTL_EDIT, text.as_bytes());
+            }
+            modal_dialog::Action::TriggerButton(control) => {
+                let ctl = direct::control(form, control);
+                if !ctl.is_null() {
+                    direct::button_virtual_up(ctl);
+                }
+            }
+        },
+    }
 }
