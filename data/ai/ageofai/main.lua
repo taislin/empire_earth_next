@@ -196,7 +196,14 @@ local function nomad_sail(view, memory)
                 end
                 local beside = (u.x == sx and math.abs(u.y - sy) <= 1) or (u.y == sy and math.abs(u.x - sx) <= 1)
                 if beside then
-                    ai.unload({id}, sx, sy)
+                    -- (a cliff or an edge tile is no landing: CanUnloadAt refuses it; explore on for a real shore)
+                    if ai.can_unload ~= nil and not ai.can_unload(id, sx, sy) then
+                        if ai.explore ~= nil then
+                            ai.explore({id})
+                        end
+                    else
+                        ai.unload({id}, sx, sy)
+                    end
                 else
                     -- (a space transport lands from space: the tile beside the shore on its own space, not the
                     -- planet's sea `ai.shore` names)

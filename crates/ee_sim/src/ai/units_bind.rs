@@ -3110,7 +3110,9 @@ fn lua_shore(l: LuaCtx<'_>) -> i32 {
                 if tx < 0 || ty < 0 || tx >= w || ty >= h {
                     continue;
                 }
-                if !map.tile(tx as i64, ty as i64).is_some_and(|t| g.tile_explored(&t)) {
+                let Some(tile) = map.tile(tx as i64, ty as i64) else { continue };
+                // (a cliff or an edge tile is no landing: CanUnloadAt refuses it)
+                if !g.tile_explored(&tile) || tile.terrain_type() == 9 {
                     continue;
                 }
                 let mass = continent(tx, ty, false) as i32;

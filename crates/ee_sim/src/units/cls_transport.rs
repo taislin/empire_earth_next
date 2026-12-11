@@ -363,24 +363,30 @@ fn region_can_unload_at<H: TrHost + ?Sized>(h: &mut H, transport: u64, x: i32, y
     let t = Un(h.unit(transport)).tile();
     let from = h.continent_at(t[0], t[1]);
     let to = h.continent_at(x, y);
-    if from == 0 || to == 0 {
+    // (a space transport's space region may be unassigned in the open data: a land tile beside it is still a landing)
+    if to == 0 || (from == 0 && region != TR_CONTINENT_SPACE) {
         return false;
     }
-    // the base class decides; a continent of another kind keeps its answer
-    let mut result = transport_can_unload_at(h, x, y);
-    if result {
-        let category = h.continent_category(from);
-        if category == TR_CONTINENT_LAND {
-            let to_id = h.continent_number(to);
-            let from_id = h.continent_number(from);
-            result = continents_connect(h, from_id, to_id);
-        } else if category == region {
-            let from_id = h.continent_number(from);
-            let to_id = h.continent_number(to);
-            result = h.continent_link(from_id, to_id);
-        }
+    // the base class decides
+    let result = transport_can_unload_at(h, x, y);
+    // A space region's landfall: the open data's space regions carry no CNTQ link to their planet (the engine's
+    // LinkSubSectorGrid gives the land and water bodies theirs), and a space tile's continent may be the planet's
+    // land; a space transport may therefore unload at a land tile beside it on the base test alone.
+    if !result || region == TR_CONTINENT_SPACE {
+        return result;
     }
-    result
+    let category = h.continent_category(from);
+    if category == TR_CONTINENT_LAND {
+        let to_id = h.continent_number(to);
+        let from_id = h.continent_number(from);
+        continents_connect(h, from_id, to_id)
+    } else if category == region {
+        let from_id = h.continent_number(from);
+        let to_id = h.continent_number(to);
+        h.continent_link(from_id, to_id)
+    } else {
+        true
+    }
 }
 
 /// `CanUnloadAt`'s dispatch (the fortress's range or teleporter's sight, the helicopter's ground, the land

@@ -47116,3 +47116,11 @@ they mark their water by zeroing the tile (space!), not by height alone.
   (`region_can_unload_at`'s `continent_link`), and those transports' space regions are not linked to the planets near
   them. That is the mapgen's space-region/CNTQ link, not the Lua. The one AI whose region is linked lands and founds
   (P4, seed 43). A long `ai.move` in space is accepted but not carried out (`ai.explore` moves).
+
+- **A space transport can land beside its planet on the base unload test.** The open data's space regions have no
+  CNTQ link to their planet (LinkSubSectorGrid links land and water bodies), and a space tile's `continent_at` may be
+  the planet's land or 0, so `region_can_unload_at` for `TR_CONTINENT_SPACE` now uses `transport_can_unload_at` alone;
+  `ai.shore` skips cliff/edge tiles (a cliff shore is no landing) and the bootstrap tests `ai.can_unload` before
+  unloading. The planetfall transports also start in the space **nearest** their planet, not the farthest (upstream's
+  far-off start is unreachable by the AI). P4 lands and founds; P2/P3 still do not because the engine does not carry
+  out a long space `ai.move` (accepted, action idle; `ai.explore` moves). A sea landfall still all three towns.

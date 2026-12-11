@@ -1209,6 +1209,46 @@ impl<'a> Game<'a> {
             let all = self.land_distances(&self.water_cells(host));
             (deep, all)
         };
+        if space {
+            // A planetfall ship starts in the space nearest its planet (1-3 tiles off the coast): the AI's landing
+            // and the space region's landfall are both short-range.
+            let mut placed: Vec<(i32, i32)> = Vec::new();
+            for &p in &seats {
+                let (sx, sy) = (self.players[p].position.x as i32, self.players[p].position.y as i32);
+                let mut best = None;
+                let mut score = (i64::MAX, i64::MAX);
+                for i in 0..(n * n) as usize {
+                    if deep[i] == 0 || all[i] == 0 || all[i] == 255 {
+                        continue;
+                    }
+                    let (x, y) = ((i as i32) % n, (i as i32) / n);
+                    let mut own = seats[0];
+                    let mut od = -1i64;
+                    for &o in &seats {
+                        let (ox, oy) = (self.players[o].position.x as i32, self.players[o].position.y as i32);
+                        let q = i64::from(x - ox) * i64::from(x - ox) + i64::from(y - oy) * i64::from(y - oy);
+                        if od < 0 || q < od {
+                            od = q;
+                            own = o;
+                        }
+                    }
+                    if own != p || placed.contains(&(x, y)) {
+                        continue;
+                    }
+                    let q = i64::from(x - sx) * i64::from(x - sx) + i64::from(y - sy) * i64::from(y - sy);
+                    let s = (i64::from(all[i]), q);
+                    if s < score {
+                        score = s;
+                        best = Some((x, y));
+                    }
+                }
+                if let Some(at) = best {
+                    placed.push(at);
+                    out[p] = Some(at);
+                }
+            }
+            return out;
+        }
         for use_deep in [true, false] {
             let water = if use_deep { &deep } else { &all };
             let usable: Vec<u8> = water
