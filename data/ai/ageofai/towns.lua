@@ -39,8 +39,12 @@
 -- a barracks too; 128 FOLLOW: a ring of four towers, a guard of 4, only while it holds the sea and its army is
 -- 1.5 x the enemy's); once the Settlement stands the citizens gather at the island's free mines, the guard stays by
 -- it and attacks what it sees within 14 tiles; more citizens (expand_trips in all) every 2 minutes while the island
--- has free places, no enemy was seen there for a minute and the army is not outmatched. Lost (nothing of it there
--- 20 s): again after 8 minutes, 3 losses: never. 8 EARLY: from expand_minute without waiting for the home mines,
+-- has free places, no enemy was seen there for a minute and the army is not outmatched. 256 FORT: a square fort round
+-- the free mine nearest the drop site - its four towers at the corners 4 tiles out (the side towards the drop site
+-- stays open), the three other sides walled between the corners once two stand (20 s, no enemy there, the stock above
+-- 100 stone); its guard wants a third of the island's citizens, 8 once an enemy was seen there in 5 minutes, 12 at
+-- most, and a soldier-only trip every 2 minutes while short; 2 losses give an island up (not 3). Lost (nothing of it
+-- there 20 s): again after 8 minutes (15 with FORT), 3 losses (2 with FORT): never. 8 EARLY: from expand_minute without waiting for the home mines,
 -- from 20 workers. 32 MORE: once an outpost holds it is left to its own gatherers and the next island is planned (at
 -- most expand_max, the nearest to what it holds). 64 FORWARD: an outpost nearer the enemy's known buildings than
 -- home gets a barracks and two more towers while the AI holds the sea.
@@ -61,8 +65,8 @@
 -- nobody: they stand and fight what comes) and the force leaves them alone (M.leave_front_guards, expand_front_guard).
 --
 -- Not ported (UPSTREAM says so): towns.c 4 FORWARD PRODUCTION, 32 SCOUT, 64 GROW, 128 FORT, 256 TAKE MINES and
--- 512 MINE RAIDS (armies.c's), the sites' memory and the crew; expand.c 16 EXTRA (the citizens' goal), 188 FORT,
--- 256 FORT and 512 GUNS, 1024 THE LANDING AS THE PLAYER DOES IT (the beachhead, its phases 5-7 and the tower at the
+-- 512 MINE RAIDS (armies.c's), the sites' memory and the crew; expand.c 16 EXTRA (the citizens' goal) and 512 GUNS,
+-- 1024 THE LANDING AS THE PLAYER DOES IT (the beachhead, its phases 5-7 and the tower at the
 -- unload tile: towns.lua's outpost keeps phases 1-4), the empty transport's scouting trip (phase 4: here an island's
 -- mines are known only once explored), THE LANDING'S AIR TRANSPORT (a transport helicopter: no API), the FIRST COME
 -- turn-backs (the outpost's own ferry only), the stranded citizens' rescue and citizens_useful, the islands log.
@@ -98,6 +102,11 @@ local K_NAME = {"drop site", "tower", "production building", "house", "arrival t
 local EX_PROJ = 8
 local XK_TOWER, XK_DROP, XK_BARRACKS = 1, 2, 3
 local XK_NAME = {"tower", "drop site", "barracks"}
+local SF_R = 4                  -- FORT: its corner towers this far from the mine (defence.c SF_R)
+local SF_GARRISON = 12          -- FORT: the guard it wants at most (EX_GARRISON)
+local SF_LOSSES = 2             -- FORT: an island given up after this many losses (EX_LOSSES)
+-- FORT's sides: 0 -x, 1 +x, 2 -y, 3 +y, and each side's two corner indices (sf_walls)
+local SF_SIDES = {{3, 0}, {1, 2}, {0, 1}, {2, 3}}
 local DROP_TYPES = {b_town_center = true, b_capitol = true, b_settlement = true}
 local TOWN_TYPES = {b_town_center = true, b_capitol = true}
 local MINERALS = {"stone", "gold", "iron"}
@@ -1778,7 +1787,7 @@ local function ex_guard()
 end
 
 local function ex_losses()
-    return has(ex_bits(), 256) and 2 or 3
+    return has(ex_bits(), SF_LOSSES) and 2 or 3
 end
 
 -- the land continents and what the player knows of them (ex_scan): the explored mines, its own buildings, citizens
@@ -2073,11 +2082,7 @@ local function ex_ferry_ship(mem, memory, view, order, budget, now)
     if x.held_trip then   -- FRONT GUARDS: a held island's guard wanted, less those standing there (ex_guard_want)
         guard = x.guard_trip and math.max((x.hwant or 0) - x.nsold, 0) or 0
     elseif has(bits, 256) then
-        local want = ex_guard()
-        if x.ncit // 3 > want then
-            want = x.ncit // 3
-        end
-        guard = x.guard_trip and math.max(want - x.nsold, 0) or 0
+        guard = x.guard_trip and math.max(ex_guard_want(x, now) - x.nsold, 0) or 0
     end
     guard = math.min(guard, cap)
     local cits = x.guard_only and 0 or (x.ever_ashore and cap - guard or S.expand_citizens)
@@ -2466,6 +2471,127 @@ local function ex_free_mine(x, px, py)
     return best
 end
 
+-- the soldiers it wants on the island (ex_guard_want): the base guard; with FORT a third of the citizens, 8 once an
+-- enemy was seen there within 5 minutes, at most EX_GARRISON
+local function ex_guard_want(x, now)
+    local g = ex_guard()
+    if not has(ex_bits(), 256) then
+        return g
+    end
+    if (x.ncit or 0) // 3 > g then
+        g = x.ncit // 3
+    end
+    if (x.foe_t or 0) ~= 0 and now - x.foe_t < 300000 and g < 8 then
+        g = 8
+    end
+    return math.min(g, SF_GARRISON)
+end
+
+-- FORT: its square round the free mine nearest the drop site; the side towards the drop site stays open for the
+-- citizens (ex_fort_set, defence.c sf_corner/sf_walls)
+local function ex_fort_set(x, mx, my, now)
+    if x.fort_set then
+        return
+    end
+    local id = ex_free_mine(x, mx, my)
+    local mine = id ~= nil and ai.unit(id) or nil
+    local fx, fy = mx, my
+    if mine ~= nil then
+        local cls = ai.class(mine.type)
+        local sz = cls ~= nil and cls.size or 1
+        local half = (sz > 1 and sz < 8) and sz // 2 or 0
+        fx, fy = mine.x + half, mine.y + half
+    end
+    local gx, gy = mx - fx, my - fy
+    local open
+    if math.abs(gx) >= math.abs(gy) then
+        open = gx < 0 and 0 or 1
+    else
+        open = gy < 0 and 2 or 3
+    end
+    x.fort = {x = fx, y = fy, open = open, tries = 0}
+    x.fort_set = true
+    say("fort_planned island=%d at=%d,%d open=%d drop=%d,%d", x.cont, fx, fy, open, mx, my)
+end
+
+local function sf_corner(f, k)
+    return f.x + ((k == 1 or k == 2) and SF_R or -SF_R), f.y + (k >= 2 and SF_R or -SF_R)
+end
+
+-- FORT's walls (sf_walls): a run between the corner towers on the three sides away from the open one, as far as the
+-- stock and the room go (the wall manager's place tests stand in: land, can_place, no wall)
+local function ex_fort_walls(view, x)
+    local f = x.fort
+    if f == nil or f.tries >= 12 then
+        return
+    end
+    local wtype = wall_class(view)
+    if wtype == nil then
+        return
+    end
+    local cost = cost_of(view, wtype)
+    local most = 12
+    for _, r in ipairs(V.resources) do
+        local have = (view.stock[r] or 0) - (r == "stone" and 100 or 0)
+        local c = cost[r] or 0
+        if c > 0 then
+            local n = have // c
+            if n < most then
+                most = n
+            end
+        end
+    end
+    if most < 1 then
+        return
+    end
+    local builders = ai.units{category = "citizen", near = {f.x, f.y, 30}, limit = 16}
+    if #builders == 0 then
+        return
+    end
+    for sd = 0, 3 do
+        if sd ~= f.open then
+            local ax, ay = sf_corner(f, SF_SIDES[sd + 1][1])
+            local bx, by = sf_corner(f, SF_SIDES[sd + 1][2])
+            local dx = bx > ax and 1 or (bx < ax and -1 or 0)
+            local dy = by > ay and 1 or (by < ay and -1 or 0)
+            local len = math.max(math.abs(bx - ax), math.abs(by - ay))
+            local rs, best_s, best_l = nil, nil, 0
+            for j = 2, len - 2 do
+                local px, py = ax + dx * j, ay + dy * j
+                local t = ai.tile(px, py)
+                local free = t ~= nil and (t.continent or 0) ~= 0 and ai.can_place(wtype, px, py)
+                if free then
+                    if rs == nil then
+                        rs = j
+                    end
+                elseif rs ~= nil then
+                    if j - rs > best_l then
+                        best_l, best_s = j - rs, rs
+                    end
+                    rs = nil
+                end
+            end
+            if rs ~= nil and len - 1 - rs > best_l then
+                best_l, best_s = len - 1 - rs, rs
+            end
+            if best_l >= 1 then
+                local n = math.min(best_l, most)
+                local sx, sy = ax + dx * best_s, ay + dy * best_s
+                local ex, ey = ax + dx * (best_s + n - 1), ay + dy * (best_s + n - 1)
+                local code = ai.wall(builders, wtype, sx, sy, ex, ey)
+                if code == "ok" then
+                    f.tries = f.tries + 1
+                    x.walls = (x.walls or 0) + 1
+                    say("fort_wall island=%d type=%s from=%d,%d to=%d,%d side=%d", x.cont, wtype, sx, sy, ex, ey, sd)
+                    return
+                elseif code == "busy" then
+                    return
+                end
+            end
+        end
+    end
+end
+
 -- SEA CONTROL as the AI knows it (sea_held): no enemy warship seen in its own waters (40 tiles of its dock) within
 -- 5 minutes, and its warships at least the enemy's it saw within 10 minutes
 local function sea_held(view, now)
@@ -2694,6 +2820,19 @@ local function ex_outpost(mem, view, now)
     if drop_ok and has(bits, 64) then
         ex_forward(mem, view, now)
     end
+    -- FORT's walls: once two corner towers stand, no enemy there, every 20 s
+    if has(bits, 256) and x.fort_set and drop_ok and e.foe == 0 and now - (x.wall_t or 0) >= 20000 then
+        local up = 0
+        for _, p in ipairs(x.proj) do
+            if p.kind == XK_TOWER and p.state == 2 then
+                up = up + 1
+            end
+        end
+        if up >= 2 then
+            x.wall_t = now
+            ex_fort_walls(view, x)
+        end
+    end
     if drop_ok and has(bits, 32) and ex_holds(mem, view, now) then
         return
     end
@@ -2750,14 +2889,17 @@ local function ex_outpost(mem, view, now)
                     break
                 end
                 local cx, cy = x.mines_x, x.mines_y
-                if p.kind == XK_TOWER then   -- between the mines and the sea (the first), else by the drop site
-                    local first = true
+                if p.kind == XK_TOWER then
+                    local nth = 0
                     for q = 1, j - 1 do
                         if x.proj[q].kind == XK_TOWER then
-                            first = false
+                            nth = nth + 1
                         end
                     end
-                    if first then
+                    if has(bits, 256) then   -- FORT: its four corners round the mine
+                        ex_fort_set(x, mx, my, now)
+                        cx, cy = sf_corner(x.fort, nth % 4)
+                    elseif nth == 0 then   -- between the mines and the sea (the first), else by the drop site
                         cx, cy = (x.mines_x + x.unload_x) // 2, (x.mines_y + x.unload_y) // 2
                     else
                         cx, cy = mx, my
@@ -3000,7 +3142,19 @@ local function ex_plan(mem, memory, view, order, now)
     local bits = ex_bits()
     local why = nil
     local hc = x.hc
-    if x.active then   -- more citizens: the drop site stands, slots left, trips left, not into a fight
+    if x.active then
+        -- FORT: a boat of soldiers while the island stands short of its guard (ex_guard_want), 2 minutes apart
+        if has(bits, 256) and x.ever_ashore and (x.ncit or 0) > 0 and (x.nsold or 0) < ex_guard_want(x, now)
+                and ((x.trip_t or 0) == 0 or now - x.trip_t >= 120000) then
+            local out, mine, theirs = outmatched(view)
+            if not out and ex_follow_no(view, now, mine, theirs) == nil then
+                x.guard_trip, x.guard_only = true, true
+                x.fphase, x.fsince, x.ftrain_t = 1, now, 0
+                say("soldiers_for_island island=%d there=%d want=%d citizens=%d", x.cont, x.nsold, ex_guard_want(x, now), x.ncit)
+                return
+            end
+        end
+        -- more citizens: the drop site stands, slots left, trips left, not into a fight
         if not x.drop_ok or x.trips >= S.expand_trips or ((x.trip_t or 0) ~= 0 and now - x.trip_t < 120000)
                 or ((x.foe_t or 0) ~= 0 and now - x.foe_t < 60000) or now - (x.more_t or 0) < 30000 then
             return
@@ -3122,6 +3276,7 @@ local function ex_plan(mem, memory, view, order, now)
     x.ever_ashore, x.trips, x.drop_ok, x.empty_t, x.base_t, x.plan_t, x.ncit, x.nsold = false, 1, false, 0, 0, 0, 0, 0
     x.guard, x.forward, x.fwd_added, x.sea_no, x.guard_only, x.foe_t = {}, false, false, 0, false, 0
     x.held_trip, x.hwant = false, 0
+    x.fort_set, x.fort, x.wall_t = false, nil, 0
     x.slots = c.mn * mine_cap(view)
     x.proj = {}
     local plan = {XK_DROP, XK_TOWER, XK_TOWER}
@@ -3222,6 +3377,11 @@ end
 -- is written by M.step)
 -- [metal.c] calm_navy_cap reads the sea as this module knows it
 M.sea_held = sea_held
+
+-- TEST ONLY: the FORT's geometry and rules over a fake map (the Lua test the_fort_corners_and_walls_hold)
+M._sf_corner = sf_corner
+M._ex_guard_want = ex_guard_want
+M._ex_fort_walls = ex_fort_walls
 
 function M.near_town(eco_mem, x, y, r)
     for _, t in ipairs(eco_mem.town_spots or {}) do

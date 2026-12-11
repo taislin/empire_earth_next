@@ -47154,3 +47154,17 @@ they mark their water by zeroing the tile (space!), not by height alone.
   where the one placeable spot would shut an old house in: the spot is refused (log `pocket=1`) and no spot chosen; the
   same search without the house and its blockers finds one. In EE-SIM the module runs on the real map (a temporary
   probe called it once a minute: `packing none ...`), though those seeds had no kin building near the base yet.
+
+- **expand.c FORT is a plan over the outpost's own projects.** ex_guard_want = the base guard, with FORT a third of the
+  island's citizens, 8 once an enemy was seen there within 5 minutes, capped at 12; a soldier-only ferry trip every 2
+  minutes while short. ex_fort_set centres the square on the free mine nearest the outpost's drop site (open on the
+  side towards it); each of the four tower projects takes the next corner at SF_R = 4 (sf_corner), and once two stand
+  the walls run between corners on the three closed sides (`ai.wall`, the stock above 100 stone, no enemy there, every
+  20 s). A wall run must stop a tile short of the far corner tower, as sf_walls does (`j < len - 1`). In EE-SIM the
+  normal outpost path never passed its gates in 40-minute Small/Large/Tournament Islands runs (`none_planned
+  why=no_dock`, `no_other_island_with_2_mines`, `every_island_held_defended_or_lost`), so a temporary probe planned the
+  fort on the real map: `fort_planned island=27 at=18,69 open=1` and `fort_wall island=12 type=b_wall_middle
+  from=64,105 to=64,101 side=0`. The forced local outpost that also built its projects crashed in `make_building` (an
+  artificial home-land setup, not the fort code). The Lua test `the_fort_corners_and_walls_hold` pins the corners, the
+  guard want and a stock-capped wall run. **Lua locals are not forward-declared:** a `local function` used by an
+  earlier-defined local resolves to a nil global; the FORT helpers had to move below `ex_free_mine`.

@@ -1923,6 +1923,85 @@ mod tests {
     }
 
     #[test]
+    fn the_fort_corners_and_walls_hold() {
+        // expand.c FORT's geometry over fake ground: the four corners round the mine (SF_R), the guard it wants
+        // (a third of the citizens, 8 once an enemy was seen, at most 12), and a wall run between two corners on the
+        // side after the open one, as far as the stock goes (towns.lua's sf_corner/ex_guard_want/ex_fort_walls).
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 8_000_000,
+            memory_limit: 64 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            local walls = {}
+            ai = {
+                tile = function(x, y)
+                    if x < 1 or y < 1 or x > 100 or y > 100 then return nil end
+                    return {explored = true, continent = 7}
+                end,
+                can_place = function() return true end,
+                units = function() return {1, 2} end,
+                wall = function(ids, t, x1, y1, x2, y2)
+                    walls[#walls + 1] = {t = t, x1 = x1, y1 = y1, x2 = x2, y2 = y2, n = #ids}
+                    return "ok"
+                end,
+            }
+            local T = require("ageofai.towns")
+            local f = {x = 50, y = 50}
+            local corners = {}
+            for k = 0, 3 do
+                local x, y = T._sf_corner(f, k)
+                corners[#corners + 1] = string.format("%d,%d", x, y)
+            end
+            local view = {
+                town_x = 20, town_y = 20, time = 100000,
+                costs = {{type = "b_wall_space", cost = {food = 0, wood = 0, stone = 10, gold = 0, iron = 0}}},
+                stock = {food = 0, wood = 0, stone = 200, gold = 0, iron = 0},
+            }
+            local x = {cont = 1, fort = {x = 50, y = 50, open = 0, tries = 0}}
+            T._ex_fort_walls(view, x)
+            local w = walls[1]
+            local wall = w and string.format("%s %d,%d-%d,%d n=%d tries=%d walls=%d", w.t, w.x1, w.y1, w.x2, w.y2,
+                w.n, x.fort.tries, x.walls) or "none"
+            -- the guard wanted: base 3; a third of the citizens; 8 on a recent enemy; at most 12
+            local S = require("ageofai.settings")
+            local was = S.expand_islands
+            S.expand_islands = 256
+            local base = T._ex_guard_want({ncit = 0, foe_t = 0}, 100000)
+            local third = T._ex_guard_want({ncit = 30, foe_t = 0}, 100000)
+            local cap = T._ex_guard_want({ncit = 60, foe_t = 0}, 100000)
+            local foe = T._ex_guard_want({ncit = 10, foe_t = 10000}, 100000)
+            local foe_old = T._ex_guard_want({ncit = 10, foe_t = 10000}, 100000 + 400000)
+            S.expand_islands = was
+            return string.format("%s|%s|%d %d %d %d %d", table.concat(corners, " "), wall, base, third, cap, foe, foe_old)
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"fort", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        assert_eq!(
+            r,
+            Value::Str(b"46,46 54,46 54,54 46,54|b_wall_space 54,48-54,52 n=2 tries=1 walls=1|3 10 12 8 3".to_vec()),
+            "the fort's corners, wall and guard: {r:?}"
+        );
+    }
+
+    #[test]
     fn the_army_view_sums_and_links() {
         // army_view.c's pure parts: the summary of members, its damage a second at a target, and the linking of
         // known enemies into armies (the game records are the caller's; these are plain tables).

@@ -544,8 +544,13 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 that is short of its guard wanted by more than a quarter (a third of its citizens, 3..12, 8 with
                 enemies seen) gets a boat of soldiers on the outpost's own ferry - no new outpost in the making, 2
                 minutes apart; a backland island none. The soldiers land free and the force leaves them alone
-                (M.leave_front_guards, armies.c expand_front_guard; army.lua filters its free list). Missing: EXTRA
-                (the citizens' goal), FORT, FORT'S GUNS, the stranded citizens'
+                (M.leave_front_guards, armies.c expand_front_guard; army.lua filters its free list). FORT (EX_FORT):
+                ex_guard_want (a third of the citizens, 8 once an enemy was seen there in 5 minutes, EX_GARRISON 12
+                at most), a soldier-only trip every 2 minutes while short, ex_fort_set's square round the free mine
+                nearest the drop site (open towards the drop site), the four corner towers (sf_corner, SF_R 4, one
+                project each), the walls between the corners on the three closed sides once two stand (every 20 s, no
+                enemy there, the stock above 100 stone, SF_SIDES, a run at most 12 pieces), 2 losses before an island
+                is given up and a retry 15 minutes later. Missing: EXTRA (the citizens' goal), the stranded citizens'
                 rescue (rs_look / rs_act), citizens_useful, the islands log (autotest). The sea risk is the enemy
                 warships known near the way against the own warships' strength (upstream's ld_sea_risk models the
                 crossing); the guard comes from the free soldiers, then the force at home (ar_take).
