@@ -195,6 +195,7 @@ pub mod tech_cases;
 pub mod tick;
 pub mod tile_sight;
 pub mod tile_sight_host;
+pub mod town_place;
 pub mod town_save;
 pub mod town_split;
 pub mod turret;

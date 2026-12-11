@@ -501,6 +501,7 @@ impl GameHost for PassHost<'_> {
             is_land_citizen: h(O::ClassIsLandCitizen, c, &[]) as u8,
             is_wall: views::class_of(c).is_wall as u8,
             transport_capacity: views::class_of(c).transport_capacity,
+            epoch: views::class_of(c).epoch,
         })
     }
     fn class_allows_terrain(&mut self, class: u32, terrain_type: i32) -> bool {

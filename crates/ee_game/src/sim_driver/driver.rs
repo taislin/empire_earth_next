@@ -682,8 +682,18 @@ impl Driver {
                     due
                 };
                 if report {
-                    for (p, ships, citizens, aboard) in self.game.landfall_report() {
-                        self.note(&format!("MAP-START-aboard P{p} ships {ships} citizens {citizens} aboard {aboard}"));
+                    if options.map_start == 3 {
+                        for (p, ships, citizens, aboard) in self.game.landfall_report() {
+                            self.note(&format!(
+                                "MAP-START-aboard P{p} ships {ships} citizens {citizens} aboard {aboard}"
+                            ));
+                        }
+                    }
+                    if options.map_start == 1 {
+                        for (p, buildings) in self.game.town_report() {
+                            let list: Vec<String> = buildings.iter().map(|(n, c)| format!("{n}={c}")).collect();
+                            self.note(&format!("TOWN P{p} {}", list.join(" ")));
+                        }
                     }
                 }
             }
@@ -1333,6 +1343,7 @@ impl Driver {
         }
         if options.map_start >= 0 {
             self.note(&format!("MAP-START kind {}", options.map_start));
+
             for (p, ships, citizens, aboard) in self.game.landfall_report() {
                 self.note(&format!("MAP-START P{p} ships {ships} citizens {citizens} aboard {aboard}"));
             }

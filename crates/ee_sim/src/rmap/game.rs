@@ -218,6 +218,8 @@ pub struct EeRmapGameClass {
     pub is_wall: u8,
     /// `mTransportCapacity` (a start's ships take the citizens aboard; 0: none)
     pub transport_capacity: i32,
+    /// `mEpoch` (the TOWN start leaves out a building of a later epoch)
+    pub epoch: i32,
 }
 
 /// The map, the mesh, the tables and the units, for the passes.
@@ -1368,6 +1370,172 @@ impl<'a> Game<'a> {
         }
     }
 
+    /// A free low corner near (cx, cy) for a building of `class` and `size` tiles a side (`radius` tiles out): the
+    /// footprint on the player's land, clear of the map's edge, of another building and of a mine or a tree.
+    fn town_spot(
+        &self,
+        host: &mut impl GameHost,
+        class: u32,
+        size: u32,
+        cx: i32,
+        cy: i32,
+        radius: i32,
+    ) -> Option<(i32, i32)> {
+        let n = self.s.grid_size as i32;
+        let mut best = None;
+        let mut bd = i64::MAX;
+        for y in (cy - radius)..=(cy + radius) {
+            for x in (cx - radius)..=(cx + radius) {
+                let dx = i64::from(x - cx);
+                let dy = i64::from(y - cy);
+                let d = dx * dx + dy * dy;
+                if d > i64::from(radius) * i64::from(radius) || (best.is_some() && d >= bd) {
+                    continue;
+                }
+                let mut ok = true;
+                'footprint: for ty in 0..size as i32 {
+                    for tx in 0..size as i32 {
+                        let (px, py) = (x + tx, y + ty);
+                        if px < 0 || py < 0 || px >= n || py >= n {
+                            ok = false;
+                            break 'footprint;
+                        }
+                        let (ux, uy) = (px as u32, py as u32);
+                        let Some(tile) = host.tile(ux, uy) else {
+                            ok = false;
+                            break 'footprint;
+                        };
+                        if host.is_edge_tile(px, py)
+                            || self.is_near_edge(ux, uy, 1)
+                            || !host.class_allows_terrain(class, tile.terrain_type)
+                            || !self.is_area_free(ux, uy, 1)
+                        {
+                            ok = false;
+                            break 'footprint;
+                        }
+                        // (a mine or a tree of the map's: its object is made after the features)
+                        if self.objects.iter().any(|o| floor(o.location.x) == px && floor(o.location.y) == py) {
+                            ok = false;
+                            break 'footprint;
+                        }
+                    }
+                }
+                if ok {
+                    best = Some((x, y));
+                    bd = d;
+                }
+            }
+        }
+        best
+    }
+
+    /// A town building of the data `name` near (cx, cy): the class by its name, left out when the data has none or
+    /// the start epoch has not got it; the nearest spot, claimed, made through the game's create (which levels its
+    /// ground). Returns the building's low corner.
+    fn town_build(
+        &mut self,
+        host: &mut impl GameHost,
+        player: u32,
+        name: &[u8],
+        cx: i32,
+        cy: i32,
+        radius: i32,
+    ) -> Option<(i32, i32)> {
+        let id = crate::ai::names_db::class_by_name(name);
+        if id < 0 {
+            return None;
+        }
+        let class = id as u32;
+        let c = host.unit_class(class)?;
+        if c.epoch > self.s.start_epoch.max(0) {
+            return None;
+        }
+        let size = c.tile_size.max(1) as u32;
+        let (x, y) = self.town_spot(host, class, size, cx, cy, radius)?;
+        self.claim_area(x as u32, y as u32, size);
+        // (made at the game's safe point: a granary's create while the map is made sends a message before the
+        // players exist - see units::town_place)
+        crate::units::town_place::enqueue(player, class, x as f32 + size as f32 * 0.5, y as f32 + size as f32 * 0.5);
+        Some((x, y))
+    }
+
+    /// The nearest stone, gold or iron mine within `radius` (the generator's objects, made as units later).
+    fn nearest_mine(&self, cx: i32, cy: i32, radius: i32) -> Option<(i32, i32)> {
+        let mut best = None;
+        let mut bd = i64::MAX;
+        for o in self.objects {
+            if !matches!(o.kind, 0 | 1 | 6) {
+                continue;
+            }
+            let (x, y) = (floor(o.location.x), floor(o.location.y));
+            let (dx, dy) = (i64::from(x - cx), i64::from(y - cy));
+            let d = dx * dx + dy * dy;
+            if d > i64::from(radius) * i64::from(radius) {
+                continue;
+            }
+            if d < bd {
+                bd = d;
+                best = Some((x, y));
+            }
+        }
+        best
+    }
+
+    /// The TOWN start (`mg_start_town`, the first part): round the borrowed script's Capitol a granary and its farms,
+    /// one of each production building the start epoch has, a Settlement by the nearest mine (or the town's own drop
+    /// site) with two towers of its epoch's line, the Temple, Hospital and University and the Houses. Each building on
+    /// free land within reach of the Capitol; one the town has no room for is left out, as upstream's. The citizens
+    /// are the feature loop's (the Capitol's crescent).
+    fn place_town(&mut self, host: &mut impl GameHost, player: u32, px: f32, py: f32) {
+        let (cx, cy) = (floor(px), floor(py));
+        // EE-SIM: a start's town stopped after a part (a bisect of the mapgen; unset: the whole town)
+        // the Capitol comes from the borrowed script's start (the feature loop); reserve its 2x2 so the town's buildings
+        // keep off it
+        self.claim_area(cx as u32, cy as u32, 2);
+        if let Some((gx, gy)) = self.town_build(host, player, b"b_granary", cx, cy, 12) {
+            for _ in 0..6 {
+                self.town_build(host, player, b"b_farm", gx, gy, 8);
+            }
+        } else {
+            for _ in 0..6 {
+                self.town_build(host, player, b"b_farm", cx, cy, 12);
+            }
+        }
+        // a Settlement at the start's mine, two towers of the epoch's line flanking it; no mine near (or no room
+        // there): the town's own drop site, so a town always has one
+        let at_mine = self
+            .nearest_mine(cx, cy, 24)
+            .and_then(|(mx, my)| self.town_build(host, player, b"b_settlement", mx, my, 10));
+        let settlement = at_mine.or_else(|| self.town_build(host, player, b"b_settlement", cx, cy, 20));
+        if let Some((sx, sy)) = settlement {
+            let tower: &[u8] = if self.s.start_epoch >= 4 {
+                b"b_guard_tower_middle"
+            } else if self.s.start_epoch >= 3 {
+                b"b_guard_tower_bronze"
+            } else if self.s.start_epoch >= 2 {
+                b"b_guard_tower_copper"
+            } else {
+                b"b_guard_tower_paleo"
+            };
+            self.town_build(host, player, tower, sx, sy, 3);
+            self.town_build(host, player, tower, sx, sy, 3);
+        }
+        for name in [
+            &b"b_barracks"[..],
+            b"b_archery_range",
+            b"b_stable",
+            b"b_siege_factory",
+            b"b_temple",
+            b"b_hospital",
+            b"b_university",
+        ] {
+            self.town_build(host, player, name, cx, cy, 16);
+        }
+        for _ in 0..6 {
+            self.town_build(host, player, b"b_house", cx, cy, 10);
+        }
+    }
+
     /// `EERandomMap::PlaceFeatures`: each player's start units (citizens up to the player's limit, ring units on
     /// random free tiles) and walls, then the herds, owned by nature.
     pub fn place_features(&mut self, host: &mut impl GameHost) {
@@ -1380,6 +1548,7 @@ impl<'a> Game<'a> {
         let ships =
             if self.aoi && start_kind == 3 && !self.is_space_map() { self.landfall_ships(host) } else { Vec::new() };
         let landfall = ships.iter().any(|s| s.is_some());
+        let town = self.aoi && start_kind == 1;
         if landfall {
             self.place_landfall(host, &ships);
         }
@@ -1389,6 +1558,10 @@ impl<'a> Game<'a> {
             }
             let (px, py) = (p.position.x, p.position.y);
             let player = p.index;
+            // the TOWN start's town (the script's Capitol and citizens still go through the feature loop below)
+            if town {
+                self.place_town(host, player, px, py);
+            }
             let citizen_limit = host.max_starting_citizens(player) as u32;
             let mut citizens = 0u32;
             for f in self.features {
@@ -1490,7 +1663,7 @@ impl<'a> Game<'a> {
             }
             // the borrowed script's start walls are placed on a normal "Age of AI" map; on a space map they can
             // be space walls (buildings), so they are skipped there; a landfall start has no town
-            if !landfall && (!self.aoi || !self.is_space_map()) {
+            if !town && !landfall && (!self.aoi || !self.is_space_map()) {
                 for w in self.walls {
                     let Some(entry) = self.unit_name(w.unit_type) else { continue };
                     if entry.unit_class as u32 >= class_count {

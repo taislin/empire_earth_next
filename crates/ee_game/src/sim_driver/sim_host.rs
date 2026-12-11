@@ -309,6 +309,51 @@ pub fn set_switches(s: &EeSimDriverSwitches) {
     ee_sim::rmap::game::set_aoi_start_override(s.map_start);
 }
 
+/// --map-start 1: per player, its first town's buildings standing (the TOWN start's Capitol, granary, farms, houses,
+/// production buildings, Temple/Hospital/University, the mine's Settlement and towers).
+pub fn town_report() -> Vec<(u32, Vec<(String, u32)>)> {
+    const NAMES: [&str; 12] = [
+        "b_capitol",
+        "b_granary",
+        "b_farm",
+        "b_house",
+        "b_barracks",
+        "b_archery_range",
+        "b_stable",
+        "b_siege_factory",
+        "b_temple",
+        "b_hospital",
+        "b_university",
+        "b_settlement",
+    ];
+    let ids: Vec<u32> = NAMES.iter().map(|n| ee_sim::ai::names_db::class_by_name(n.as_bytes()).max(0) as u32).collect();
+    let players = h(O::NumPlayers, 0, &[]) as u32;
+    let mut out = Vec::new();
+    for player in 1..=players {
+        let mut counts = vec![0u32; NAMES.len()];
+        crate::sim_world::with_world(|w| {
+            for (_, u) in w.units().iter() {
+                if (u.rts.mUnitID >> 24) != player || u.unit.mHitPoints <= 0 {
+                    continue;
+                }
+                let Some(cid) = u.unit.mUnitClass else { continue };
+                let Some(c) = w.class(cid) else { continue };
+                if let Some(i) = ids.iter().position(|&id| id == c.fields.mUnitType) {
+                    counts[i] += 1;
+                }
+            }
+        });
+        let mut got = Vec::new();
+        for (i, n) in counts.iter().enumerate() {
+            if *n > 0 {
+                got.push((NAMES[i].to_string(), *n));
+            }
+        }
+        out.push((player, got));
+    }
+    out
+}
+
 /// --map-start: per player, the transports, the citizens and how many are aboard (the landfall start's safe point).
 pub fn landfall_report() -> Vec<(u32, u32, u32, u32)> {
     let players = h(O::NumPlayers, 0, &[]) as u32;

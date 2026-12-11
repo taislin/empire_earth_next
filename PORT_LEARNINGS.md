@@ -47077,3 +47077,13 @@ they mark their water by zeroing the tile (space!), not by height alone.
   from a citizen off its footprint - the finisher moves one there) every 5 s for the first 5 minutes. Verified:
   `--map-start 3` Middle Ages seeds 43 and 44, all three AIs towncenters=1 by 240 s (seed 43 ~1 min), 11-12 citizens
   and 12-13 units; `--map-start 2` (nomads) still builds Town Centers.
+
+- **The TOWN start's buildings cannot be made with the map through `CreateUnitAtPoint`.** A granary's create at
+  mapgen sends a network message (`player_by_slot` null) before the players exist and crashes the session; the Capitol
+  and citizens are fine. The other buildings are listed by the mapgen (`units::town_place`) and made on the first
+  ticks. `uck_dispatch::create_unit_at` takes the class object's **handle**, not the class table index
+  (`ClassView::by_index(...).handle()`); passing the index crashed in `body_of`. The buildings are made as the
+  editor's Create does (`SetBuilt(1,1,1)`, `mIsPaidFor`), at the game clock's 2 s. The Capitol and citizens stay the
+  borrowed script's feature-loop ones (a town start skips only the walls), so the human seat gets the same citizens.
+  Verified: `--map-start 1` Middle Ages seed 43, `TOWN P2/P3/P4` list capitol/granary/farms/houses/production/
+  settlement, `cmd gather` and `cp trips` 4-5 gatherers a player, units 9/17 by 120 s.

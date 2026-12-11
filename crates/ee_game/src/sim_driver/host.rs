@@ -104,6 +104,10 @@ pub trait Game: Send + Sync {
     fn landfall_report(&self) -> Vec<(u32, u32, u32, u32)> {
         Vec::new()
     }
+    /// --map-start 1: per player, the first town's buildings standing
+    fn town_report(&self) -> Vec<(u32, Vec<(String, u32)>)> {
+        Vec::new()
+    }
     fn cancel_game(&self);
     fn editor_step(&self, words: &[String]) -> super::editor::Step;
     fn flare(&self, player: u32) -> EeSimDriverSpot;
@@ -215,6 +219,9 @@ impl Game for CppGame {
     }
     fn landfall_report(&self) -> Vec<(u32, u32, u32, u32)> {
         super::sim_host::landfall_report()
+    }
+    fn town_report(&self) -> Vec<(u32, Vec<(String, u32)>)> {
+        super::sim_host::town_report()
     }
     fn cancel_game(&self) {
         super::sim_host::cancel_game()

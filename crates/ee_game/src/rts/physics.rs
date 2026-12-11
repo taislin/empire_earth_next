@@ -605,6 +605,8 @@ fn tick_once<C: PhysicsCpp>(c: &mut C, physics: usize) {
     #[cfg(not(test))]
     {
         ee_sim::units::start_board::board_if_pending();
+        // the TOWN start's buildings (the map lists them; a granary made while the map is made crashes the session)
+        ee_sim::units::town_place::place_pending();
     }
     let f = pf(c, physics);
     f.mTicksRun = f.mTicksRun.wrapping_add(1);

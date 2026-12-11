@@ -63,6 +63,8 @@ pub struct RmapClassReads {
     pub terrain_types: [bool; 17],
     /// `mTransportCapacity` (a start's landfall ships take the citizens aboard)
     pub transport_capacity: i32,
+    /// `mEpoch` (the town start skips a building past the game's start epoch)
+    pub epoch: i32,
 }
 
 /// The class `class`'s members.
@@ -75,6 +77,7 @@ pub fn class_of(class: usize) -> RmapClassReads {
             ai_kind: k.ai_kind() as i32,
             terrain_types: k.fields().get().mTerrainTypes,
             transport_capacity: k.fields().get().mTransportCapacity,
+            epoch: k.fields().get().mEpoch,
         })
     })
 }
