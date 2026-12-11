@@ -235,7 +235,7 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 (raid_parties, army.lua: a part of the force that beats a raid by 200% answers it as an army of its
                 own). Missing of the newer armies.c: TRAINING BY NEED (ar_fill_type), SCOUTING by the fastest
                 soldier, HELD GROUND and FRONT STATION (territories.c), OVER THE SEA (the landing's lending),
-                ALLY AID (off upstream), the force's army view (army_view.c).
+                ALLY AID (off upstream); the force's army view is army_view.lua (see its line).
   territories.c PARTLY -> territories.lua (port forward 7a17182). Ported: the foes and the guard of each territory,
                 UNSAFE with its calm timers and the TV_HOT rotation, the guard wanted, holds (its finished buildings
                 that shoot or train; no wall piece, no Fortress), front and backland, the seas' claim by the shore
@@ -286,8 +286,17 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 THE TOWERS, THE WAY/A BREACH, THE CALL, THE RESERVE/THE LOADS, QUARANTINE, AN ESCORT (holy.c), A
                 STANDING FORMATION, THE CLEARED GROUND, SCOUTS ACROSS (explore.lua not wired), THE SQUADRON AHEAD
                 (squadrons.c), A WAVE'S ORDERS, A SCENARIO'S TOGGLES/TARGETS, THROUGH THE TERRITORY. Default off.
-  army_view.c   NOT STARTED -> nothing to port yet (port forward 7a17182): a summary of the force for the deciding
-                parts to read as one army; the port's lib.groups sums the members on demand.
+  army_view.c   PARTLY -> army_view.lua (port forward 7a17182; log only, as upstream's steps 1 and 5). Ported: THE
+                FORCE (the members, those aboard, hit points now and at full, the longest reach, the slowest and the
+                mean speed, the middle and the spread, siege/rams/ranged, and its damage a second at each enemy type
+                it knows: attack x the hit table x the reload + the shot overhead), THE ENEMY'S ARMIES (the memory's
+                enemy mobile units within 10 min, linked within AVE_LINK 10 on the same land/sea, aircraft anywhere,
+                each summed and with its newest sighting), WHAT THE ENEMY FIELDS and WHAT IT HAS SEEN (the most of
+                each type it knew at once and the most of the AI's own soldiers that stood within AVX_SEEN of an
+                enemy it saw now, fading with AVX_HALF). DEVIATIONS: the summary's "what it is good against" aims at
+                the enemy types the AI knows (ai.class gives no type of a family to aim at); another player's units
+                use base class stats (the script has only its own upgrades). NOT PORTED: THE COUNTERS (priority.c's
+                prio_buildable for another player is not exposed) and THE FLEET BY NEED (off upstream).
   crossing.c    PORTED -> crossing.lua (port forward 7a17182; ferry_safety, off until measured). Ported: THE THREATS
                 (the enemy ships/submarines/aircraft seen, the defences and coast guns remembered, the remembered
                 ships with drift, the storms, the places its transports were sunk, a ship in a fight with its fleet
@@ -830,8 +839,8 @@ lines here:
             cover, expand.c's front guards, navy.c's fleet station and harbours, towns.c's party, the ferry and the
             crossings (ferry.c, crossing.c), the plan and the returns (plans.c, returns.c), garrison.c's newer rules,
             news.c - all in, with the push across the water, the party and the squadrons off until measured. Still
-            open: convoy.c, army_view.c, creep.c's consumers, holy's consumers, and the modified
-            files' lines brought up to 7a17182.
+            open: convoy.c, creep.c's consumers, holy's consumers, army_view.c's counters and fleet by need,
+            and the modified files' lines brought up to 7a17182.
 A decision this engine cannot express (no territory split of the retail game, no stance-claimed orders, no
 personality leanings, no unit-improvement data) is a gap named in the file's line, not a silent omission.
 

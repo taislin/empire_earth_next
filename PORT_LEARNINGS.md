@@ -46835,3 +46835,28 @@ they mark their water by zeroing the tile (space!), not by height alone.
   in the open tree, so the sim sets the store directly: `--scen-target PLAYER:KIND:X:Y` (KIND `attack`/`defend`) calls
   `scenario::effect_ai::add_target` before the first AI step. A live run then shows `scenario defend: the force holds
   at X,Y` in the trace and the group log's `task=defend ... tx=X ty=Y`; a tile in a water territory is skipped.
+
+## The army view: plain tables for the pure parts
+
+- **The summary and the linking do not touch `ai`.** `army_view.lua`'s `M.summary(members)` and `M.armies(records)`
+  take plain member/record tables, so the Rust Lua-host test feeds fabricated soldiers (one aboard, a siege ram, two
+  types) and asserts the counts, the middle/spread, the reach/slowest/mean and the damage a second, and that enemies
+  within 10 tiles on one land are one army while a far one, another area or another player is not. Only `M.step` calls
+  `ai.memory`, `ai.units`, `ai.class`, `ai.tile` and `ai.damage`.
+- **`ai.class` has no type of a family to aim at, so aim at the enemies known.** Upstream's `vs[]` is per damage
+  family. The port's summary keeps each own type's attack and reload and `M.damage` applies `ai.damage(t, enemy_type)`
+  for the enemy types the memory knows; the log lists the top four. Another player's remembered units use base class
+  stats (only the AI's own upgrades are in `ai.class`).
+- **The counters are an engine gap.** Upstream's `avx_class_type` asks `prio_buildable` for another player's tree and
+  civilization. No `ai.*` call exposes that, so step 6 stops at fields/seen and UPSTREAM names the gap.
+
+- **`ai.damage` was documented, not bound.** The army view needs the hit factor at a target; only `ai.can_hurt`
+  existed. `ai.damage(attacker_type, target_type)` is now units_more.rs's `lua_damage`: the attacker's `mAmmoType`
+  column and the target family's row of `combat::damage_table::ee_combat_damage_factor`, as a percent, 0 for a flare
+  or no row. A new binding must be added to `UNITS_FUNCTION_COUNT`, `UNITS_FUNCTIONS` **and** both `dispatch_table!`
+  index lists, or the release build fails where a cached test binary did not.
+- **The saved AI memory holds no floats.** `av.fields`/`av.seen` first stored faded floats; the engine's memory
+  validator failed the script (`memory.av.seen[3].inf01_clubman: a float`). The counts are now integer hundredths,
+  faded with the same arithmetic and logged at 0.01. Also, a class's type in the Lua records is its **name**
+  (`inf01_clubman`), not an id, and `ai.memory` holds citizens: the army view filters with the class category and
+  attack (upstream's `cv_mil`), else the "armies" were crowds of citizens.

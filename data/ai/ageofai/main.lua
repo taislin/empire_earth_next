@@ -8,6 +8,7 @@
 -- diplomacy (ageofai.diplo: war answered, opinions, peace, blocks, vassals, capitulation, surrender).
 local E = require("ageofai.econ")
 local A = require("ageofai.army")
+local AV = require("ageofai.army_view")   -- [army_view.c] the force's summary, the enemy's armies
 local T = require("ageofai.tactics")
 local TW = require("ageofai.towns")   -- [towns.c, expand.c]
 local DP = require("ageofai.diplo")   -- [diplo.c]
@@ -262,6 +263,8 @@ function M.step(view, memory)
     -- [creep.c] tower creep: its own crew walks up and towers an unguarded enemy building (off unless S.tower_creep)
     CR.step(view, memory, orders)
     memory.army_plan = A.step(view, memory, orders, budget, events) or memory.army_plan
+    -- [army_view.c] the army view's minute line: the force summed, the enemy's armies, what each enemy fields
+    AV.step(view, memory)
     -- [stations.c] the force by territory: the alternative land force (off as shipped). It takes every land soldier
     -- and siege weapon out of the force above at its look, and gives them back while the setting is off.
     if S.stations then

@@ -1817,6 +1817,64 @@ mod tests {
     }
 
     #[test]
+    fn the_army_view_sums_and_links() {
+        // army_view.c's pure parts: the summary of members, its damage a second at a target, and the linking of
+        // known enemies into armies (the game records are the caller's; these are plain tables).
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 4_000_000,
+            memory_limit: 32 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            local AV = require("ageofai.army_view")
+            local members = {
+                {type = 1, hp = 100, hp_max = 100, atk = 10, range = 5, speed = 1.0, reload = 1.0, x = 10, y = 10},
+                {type = 1, hp = 50, hp_max = 100, atk = 10, range = 5, speed = 1.0, reload = 1.0, x = 12, y = 10},
+                {type = 2, hp = 200, hp_max = 200, atk = 20, range = 1, speed = 0.5, reload = 2.0, x = 20, y = 20,
+                 siege = true, ram = true},
+                {type = 3, hp = 40, hp_max = 40, atk = 5, range = 0, speed = 1.5, reload = 0.5, x = 0, y = 0,
+                 aboard = true},
+            }
+            local s = AV.summary(members)
+            local dmg = AV.damage(s, 9, function() return 50 end)
+            local armies = AV.armies({
+                {player = 2, field = 1, area = 1, x = 10, y = 10},
+                {player = 2, field = 1, area = 1, x = 15, y = 10},
+                {player = 2, field = 1, area = 1, x = 40, y = 10},
+                {player = 2, field = 1, area = 2, x = 12, y = 10},
+                {player = 3, field = 1, area = 1, x = 10, y = 10},
+            })
+            return string.format("%d %d %d %d %d %d %d %d %.1f %.1f %.1f %d %d %.2f %.3f %d",
+                s.n, s.aboard, s.siege, s.rams, s.ranged, s.cnt[1], s.hp, s.hp_full, s.reach, s.slowest, s.speed,
+                s.mid_x, s.mid_y, s.spread, dmg, #armies)
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"army_view", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        assert_eq!(
+            r,
+            Value::Str(b"4 1 1 1 2 2 390 440 5.0 0.5 1.0 14 13 6.39 6.833 4".to_vec()),
+            "the army view: {r:?}"
+        );
+    }
+
+    #[test]
     fn module_names_and_paths() {
         assert!(module_name(b"lib.util") && module_name(&[b'a'; 96]) && !module_name(&[b'a'; 97]));
         for bad in [&b""[..], b".a", b"a.", b"a..b", b"a/b", b"a\\b", b"C:", b"a-b"] {

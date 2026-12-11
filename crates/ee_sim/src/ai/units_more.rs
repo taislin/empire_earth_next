@@ -341,6 +341,32 @@ pub(super) fn lua_can_hurt(l: LuaCtx<'_>) -> i32 {
     1
 }
 
+/// `ai.damage(attacker_type, target_type)` -> the hit factor (percent) the attacker's weapon does to the target's
+/// family (the damage table's row x column; 0: nothing, or a flare). docs/AI_LUA_UNITS §2.2's promise; the tables are
+/// combat.yaml's, which a human can read too.
+pub(super) fn lua_damage(l: LuaCtx<'_>) -> i32 {
+    let me_ptr = me_of(l);
+    let s = StateRef::of(me_ptr);
+    charge(l, s, COST_CALL);
+    let attacker = class_arg(l, 1);
+    let target = class_arg(l, 2);
+    let t = read_token();
+    let mut pct = 0;
+    if let Some(g) = Game::new(&t, me_ptr) {
+        if let (Some(a), Some(b)) = (class_ok(&g, attacker), class_ok(&g, target)) {
+            let ammo = a.unit_class().fields.mAmmoType;
+            let family = b.family() as i32;
+            let flare = b.unit_class().fields.mIsFlare;
+            if ammo >= 0 && family >= 0 && !flare {
+                let f = crate::combat::damage_table::ee_combat_damage_factor(family, ammo);
+                pct = (f * 100.0).round() as i32;
+            }
+        }
+    }
+    l.push_integer(i64::from(pct));
+    1
+}
+
 /// `ai.wonders()` -> {victory, to_win, players = {{player, team, count}}, list = {{id, player, team, type, built,
 /// x, y}}}: the wonders; a wonder's tile only where the player has explored it (or "sees_all")
 pub(super) fn lua_wonders(l: LuaCtx<'_>) -> i32 {
