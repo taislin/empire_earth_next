@@ -1009,13 +1009,34 @@ impl<'a> Game<'a> {
 
     /// A free tile of `player`'s own land for a nomad start's citizen (upstream `mg_start_nomads`: anywhere on the
     /// start's landmass), or `None` when the search found none.
-    fn nomad_spot(&mut self, host: &mut impl GameHost, player: u32, class_index: u32) -> Option<(f32, f32)> {
+    fn nomad_spot(
+        &mut self,
+        host: &mut impl GameHost,
+        player: u32,
+        class_index: u32,
+        px: f32,
+        py: f32,
+    ) -> Option<(f32, f32)> {
         let n = self.s.maximum_y;
-        for _ in 0..200 {
+        let range = (self.s.max_int_elevation.wrapping_sub(self.s.min_int_elevation)) as f32;
+        let sea = if range > 0.0 { -(self.s.min_int_elevation as f32 / range) } else { 0.0 };
+        for _ in 0..300 {
             let x = self.random_integers.generate_int(0, n as i32 - 1) as u32;
             let y = self.random_integers.generate_int(0, n as i32 - 1) as u32;
             // this player's own land (the value aoi_land wrote for a human/computer seat)
             if self.valid_tiles.get(x, y) == 0 || self.tiles.get(x, y) != player + 1 {
+                continue;
+            }
+            // within reach of the start (the AI's first town is founded at a citizen): the start's own gentle land
+            let (dx, dy) = (x as f32 - px, y as f32 - py);
+            if dx * dx + dy * dy > 14.0 * 14.0 {
+                continue;
+            }
+            // not water and no cliff: the tile's four corners close in height
+            let (a, b) = (self.heights.get(x, y), self.heights.get(x + 1, y));
+            let (c, d) = (self.heights.get(x, y + 1), self.heights.get(x + 1, y + 1));
+            let (lo, hi) = (a.min(b).min(c).min(d), a.max(b).max(c).max(d));
+            if lo < sea || hi - lo > 0.25 {
                 continue;
             }
             if self.claimed_tiles.get(x, y) != 0 || !self.is_area_free(x, y, 1) {
@@ -1072,7 +1093,7 @@ impl<'a> Game<'a> {
                 let (mut x, mut y) = (0.0f32, 0.0f32);
                 let mut at_slot = false;
                 if nomads && is_citizen {
-                    if let Some((nx, ny)) = self.nomad_spot(host, player, class_index) {
+                    if let Some((nx, ny)) = self.nomad_spot(host, player, class_index, px, py) {
                         x = nx;
                         y = ny;
                         at_slot = true;
