@@ -2287,24 +2287,28 @@ mod tests {
         let mut host = LuaHost::new(config);
         let src = r#"
             local AV = require("ageofai.army_view")
-            local pool = {"inf02_spearman", "inf01_clubman", "arch03_simple_bowman", "gun_spear06_balistae"}
+            local pool = {"inf02_spearman", "inf01_clubman", "arch03_simple_bowman", "gun_spear06_balistae",
+                          "inf12_halberdier"}
             local kinds = {inf02_spearman = {ai_kind = 6}, inf01_clubman = {ai_kind = 4},
-                           arch03_simple_bowman = {ai_kind = 24}, gun_spear06_balistae = {ai_kind = 10}}
+                           arch03_simple_bowman = {ai_kind = 24}, gun_spear06_balistae = {ai_kind = 10},
+                           inf12_halberdier = {ai_kind = 6}}
             local stats = {inf02_spearman = {hp = 85, attack = 15, epoch = 1},
                            inf01_clubman = {hp = 135, attack = 8, epoch = 0},
                            arch03_simple_bowman = {hp = 75, attack = 6, epoch = 1},
-                           gun_spear06_balistae = {hp = 60, attack = 20, epoch = 2}}
+                           gun_spear06_balistae = {hp = 60, attack = 20, epoch = 2},
+                           inf12_halberdier = {hp = 40, attack = 5, epoch = 3}}
             local counters = {inf01_clubman = {6, 0, 0}, arch03_simple_bowman = {4, 4, 10},
                               inf02_spearman = {24, 24, 20}}
             local function rps(t) return AV.rps_kind(kinds[t]) end
             local function st(t) return stats[t] end
             local function cs(t) return counters[t] end
             local spear = AV.class_type(pool, 6, rps, st, 1)
+            local newer = AV.class_type(pool, 6, rps, st, 3)
             local arch = AV.class_type(pool, 24, rps, st, 1)
             local field = AV.class_type(pool, 10, rps, st, 2)
             local exp = AV.counters({inf01_clubman = 2}, pool, rps, st, 1, 10, cs)
-            return string.format("%s %s %s %.0f", tostring(spear), tostring(arch), tostring(field),
-                exp["inf02_spearman"] or 0)
+            return string.format("%s %s %s %s %.0f", tostring(spear), tostring(newer), tostring(arch),
+                tostring(field), exp["inf02_spearman"] or 0)
         "#;
         let mut r = Value::Nil;
         assert!(
@@ -2314,7 +2318,7 @@ mod tests {
         );
         assert_eq!(
             r,
-            Value::Str(b"inf02_spearman arch03_simple_bowman gun_spear06_balistae 5".to_vec()),
+            Value::Str(b"inf02_spearman inf12_halberdier arch03_simple_bowman gun_spear06_balistae 5".to_vec()),
             "the counters: {r:?}"
         );
     }

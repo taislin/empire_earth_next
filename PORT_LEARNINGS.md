@@ -47041,3 +47041,8 @@ they mark their water by zeroing the tile (space!), not by height alone.
   4,4,10) makes the AI expect `gun_spear06_balistae` (kind 10) as well as its sword line. Live: with six crossbows a
   side, `army view: P2 expects our counters to be 2.5 inf06_longsword, 0.5 gun_spear06_balistae`. Note the minute
   line's `top` keeps only values >= 0.5, so one spawned unit's whole 0.5 can show while a split vote cannot.
+
+- **The counter's type is the newest epoch's, not the strongest overall.** `avx_class_type` tracks the latest epoch
+  first (`ep > bep`) and only compares hit points x attack within it. Picking the strongest over every epoch instead
+  chose a lancer (`cav05_cataphract`) over the long sword for the same class 4 at Middle Ages, and the two AIs'
+  lines disagreed about the same enemy. With the epoch rule both read `inf06_longsword`.

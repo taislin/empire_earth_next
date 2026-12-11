@@ -295,19 +295,20 @@ function M.rps_kind(c)
     return c.ai_kind
 end
 
--- the strongest type of RPS class k the enemy may field at `epoch`: hp x attack, attack > 0, not a building
+-- the type of RPS class k the enemy may field at `epoch`: the newest epoch's (upstream's avx_class_type takes the
+-- latest epoch, `ep > bep`), the strongest of those (hp x attack); attack > 0, not a building
 function M.class_type(pool, k, rps_of, stats_of, epoch)
     if k == nil or k <= 0 then
         return nil
     end
-    local best, bs = nil, nil
+    local best, bep, bs = nil, nil, nil
     for _, t in ipairs(pool) do
         local st = stats_of(t)
         if st ~= nil and (st.epoch or 0) <= (epoch or 99) and (st.attack or 0) > 0 and not st.building
                 and rps_of(t) == k then
-            local s = (st.hp or 0) * (st.attack or 0)
-            if bs == nil or s > bs then
-                best, bs = t, s
+            local ep, s = st.epoch or 0, (st.hp or 0) * (st.attack or 0)
+            if bep == nil or ep > bep or (ep == bep and s > bs) then
+                best, bep, bs = t, ep, s
             end
         end
     end

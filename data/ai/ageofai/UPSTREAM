@@ -301,8 +301,9 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 armies expected; navy_pick takes it when settings.fleet_by_need is on - off upstream, its own
                 measurements showed no gain). THE COUNTERS are in for every class
                 (avx_class_type/avx_counters: the 3/2/1 vote over the AI's own types the enemy saw, AVX_ANTICIPATE of
-                what it fields, each class mapped to the strongest type the enemy may field at its epoch, its pool
-                from the AI's tech tree - logged in the minute line). The class is the class's AI kind
+                what it fields, each class mapped to the newest-epoch type the enemy may field, the strongest of that
+                epoch, its pool from the AI's tech tree - logged in the minute line). DEVIATION: upstream logs the
+                counters per seen field (land/sea/air); the port's one line sums the fields' votes. The class is the class's AI kind
                 (dbobjects.mAIKind, ai.class(t).ai_kind), the key the engine's GetScreenedTypesByLine groups the
                 types by; the kinds a unit counters are its mCounterKind1..3, also in dbobjects. Both are open data,
                 so no family table is needed and every class works. Verified live: "P2 expects our counters to be 0.5
