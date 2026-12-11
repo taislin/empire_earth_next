@@ -201,9 +201,12 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 locks a gate). From the port forward (7a17182): BUILDERS UNDER COVER (build_held -> safety.lua: a
                 builder's site holds while 4 of its soldiers and towers stand within 14 and are not losing to the
                 enemy soldiers seen within 12, or none is seen; the muster branch exempts it too), TOWN GUARDS
-                (bunker.c, below) and STRONG ANTI-AIR's priority part (airguard.lua publishes aa_hold/aa_urgent; the
-                row "air" in priority.lua, AA types S_AIR). Not ported: aa_strong's blocks, its land AA types and
-                maker.
+                (bunker.c, below) and STRONG ANTI-AIR (airguard.lua publishes aa_hold/aa_urgent for the priority list's
+                row "air", AA types S_AIR, and lays the block: a town or other drop site short of 2 (4 with a big
+                threat) AA buildings gets the missing ones at the nearest free spots 3..8 out, a 2x2 of the footprint
+                else a line, two builders on each, every 20 s). Not ported: aa_strong's land AA types and their maker,
+                and the full threat model (aa_weight/aa_threat_expected: the port counts the aircraft seen and an
+                enemy Airport).
   armies.c      PARTLY -> army.lua: the force (one land army ordered as one: home at the station, the push at the
                 The raid answer as upstream (the fidelity pass): every 4 s with 3 soldiers, the raider nearest home
                 with a band of 3 within 14 of an own building or one hitting ours, seen there twice running, the
@@ -906,8 +909,8 @@ upstream's voice: llm_ai_decide between the AIs (the model answering another AI'
 through ai.offer/ai.offers, not the model).
 
 Still not ported of the files modified since 0ac6495 (their lines above describe the port at 0ac6495 unless they
-name a newer piece): defence.c's anti-air record (airguard.lua builds and counts the AA itself) and aa_strong's
-blocks, bunker.c's stash_by_territory, let-out-few and territory reserve, airstrike.c's bomber harassment,
+name a newer piece): defence.c's land AA units and maker (airguard.lua builds and counts the AA buildings itself),
+bunker.c's stash_by_territory, let-out-few and territory reserve, airstrike.c's bomber harassment,
 expand.c's THE LANDING AS THE PLAYER DOES IT, fleet.c's busy-dock bookkeeping and its kill/loss counters,
 and the newer parts of intel.c,
 cover.c, sites.c, stage.c, forces.c, stats.c, metal.c, diplo.c and skirmish.c, which are engine-level or named in

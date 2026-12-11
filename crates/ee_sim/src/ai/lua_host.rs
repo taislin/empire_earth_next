@@ -2194,6 +2194,102 @@ mod tests {
     }
 
     #[test]
+    fn aa_strong_lays_its_blocks() {
+        // defence.c aa_strong's blocks over a fake map: a town short of 2 AA buildings gets a 2x2 block laid (the
+        // nearest free spots 3..8 out); with 2 standing nothing is laid; a 4-block lays the four spots. airguard.lua's
+        // aa_block_at/aa_strong_blocks, the layer the priority row's held cost pays for.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 8_000_000,
+            memory_limit: 64 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            local builds, aa = {}, {}
+            ai = {
+                units = function(f)
+                    if f ~= nil and f.category == "building" then
+                        local ids = {1}
+                        for k, a in ipairs(aa) do ids[#ids + 1] = 2 + k - 1 end
+                        return ids
+                    end
+                    if f ~= nil and f.category == "citizen" then return {10, 11} end
+                    return {}
+                end,
+                get = function(ids, _cols)
+                    local out = {type = {}, x = {}, y = {}, inside = {}}
+                    for i, id in ipairs(ids) do
+                        if id == 1 then out.type[i], out.x[i], out.y[i] = "b_town_center", 10, 10 end
+                        if id == 10 then out.x[i], out.y[i] = 9, 9 end
+                        if id == 11 then out.x[i], out.y[i] = 11, 11 end
+                        if id >= 2 and aa[id - 1] ~= nil then out.type[i], out.x[i], out.y[i] = "b_aa10_gun_88", aa[id - 1].x, aa[id - 1].y end
+                    end
+                    return out
+                end,
+                unit = function(id)
+                    if id == 1 then return {id = 1, type = "b_town_center", x = 10, y = 10} end
+                    if id >= 2 and aa[id - 1] ~= nil then return {id = id, type = "b_aa10_gun_88", x = aa[id - 1].x, y = aa[id - 1].y} end
+                    if id == 10 then return {id = 10, type = "citizen", x = 9, y = 9} end
+                    if id == 11 then return {id = 11, type = "citizen", x = 11, y = 11} end
+                    return nil
+                end,
+                class = function(t)
+                    if t == "b_aa10_gun_88" then return {size = 1, building = true, family = 46, epoch = 5} end
+                    return {size = 1}
+                end,
+                can_place = function() return true end,
+                build = function(ids, t, x, y)
+                    builds[#builds + 1] = string.format("%s@%d,%d n=%d", t, x, y, #ids)
+                    return "ok", "none", 1, 100 + #builds
+                end,
+                seen = function() return {} end,
+                danger = function() return 0 end,
+            }
+            local T = require("ageofai.airguard")
+            local S = require("ageofai.settings")
+            local was = S.aa_strong
+            S.aa_strong = true
+            local view = {
+                town_x = 10, town_y = 10, time = 100000, epoch = 5,
+                costs = {{type = "b_aa10_gun_88", building = true, cost = {food = 0, wood = 10, stone = 10, gold = 0, iron = 0}}},
+                stock = {food = 0, wood = 1000, stone = 1000, gold = 1000, iron = 1000},
+            }
+            local n1 = T._aa_strong_blocks(view, {aa_urgent = 1, aa_block = 2}, 100000)
+            local first = table.concat(builds, " ")
+            builds = {}
+            aa = {{x = 7, y = 7}, {x = 8, y = 7}}
+            local n2 = T._aa_strong_blocks(view, {aa_urgent = 1, aa_block = 2}, 200000)
+            local n3 = T._aa_strong_blocks(view, {aa_urgent = 1, aa_block = 4}, 300000)
+            local four = table.concat(builds, " ")
+            S.aa_strong = was
+            return string.format("%d|%s|%d|%d|%s", n1, first, n2, n3, four)
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"aa", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        assert_eq!(
+            r,
+            Value::Str(b"2|b_aa10_gun_88@7,7 n=2 b_aa10_gun_88@8,7 n=2|0|4|b_aa10_gun_88@7,7 n=2 b_aa10_gun_88@8,7 n=2 b_aa10_gun_88@7,8 n=2 b_aa10_gun_88@8,8 n=2".to_vec()),
+            "the AA blocks: {r:?}"
+        );
+    }
+
+    #[test]
     fn the_army_view_sums_and_links() {
         // army_view.c's pure parts: the summary of members, its damage a second at a target, and the linking of
         // known enemies into armies (the game records are the caller's; these are plain tables).

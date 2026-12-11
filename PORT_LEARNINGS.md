@@ -47178,3 +47178,12 @@ they mark their water by zeroing the tile (space!), not by height alone.
   cargo is every unit aboard (the binding has no citizen count). A focused Lua test walks the phases (look, sent,
   loading, unloaded, home); the mock caught a `DROPS` table that does not exist in towns.lua (the drop types are
   `DROP_TYPES`). EE-SIM Middle Ages 600 s still runs clean; no stranded citizens occurred there.
+
+- **aa_strong's row holds the cost; the block has to be laid by the script.** The port already published
+  `aa_hold`/`aa_urgent` for priority.lua's "air" row, so with an enemy Airport known the economy saved for AA and
+  nothing spent it. `aa_strong_blocks` now finds the town (then other drop sites) short of its block, picks the
+  nearest free spots 3..8 tiles out (2x2 of the footprint, else a line), and lays the missing buildings through
+  `ai.build` with two nearby citizens, 20 s apart. Live EE-SIM with `aa_strong` and the urgent state forced (both
+  reverted): `anti-air strong: a block of 1 b_aa10_gun_88mm at 30,67 for the place at 33,69`. The land AA units and
+  their maker (upstream trains `2 + threat` and lays the maker) are still missing, as is `aa_weight`/`aa_threat_expected`
+  (the port counts the aircraft seen and an enemy Airport, not the enemy's expected air force).

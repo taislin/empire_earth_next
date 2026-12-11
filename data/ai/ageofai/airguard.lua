@@ -22,7 +22,9 @@
 --     seen near its towns in AG_SEEN, or an enemy Airport it knows) what it still lacks of the block of AA buildings is
 --     published for the priority list's FIRST row - memory.airguard.aa_hold (its cost, held from every other spender)
 --     and aa_urgent - and its AA types wait for no row (priority.lua's S_AIR). Nothing is published with no aircraft
---     known. It trains no land AA (upstream's AA units and their maker are a gap: see the report).
+--     known. The block itself is laid: a town (then another drop site) short of its 2 (4 with a big threat) AA
+--     buildings gets the missing ones at the nearest free spots 3..8 tiles out (a 2x2 of the footprint, else a line),
+--     two builders on each, 20 s apart. It trains no land AA (upstream's AA units and their maker are a gap).
 --   THE AIR FORCE'S SIZE (air_force_share) - of its military (land soldiers, fighters, bombers) that share is
 --     aircraft: fighters as many as the enemy's fighters known and AG_SPARE more, else AFS_FIGHTERS (40%) of it; the
 --     rest bombers (the wing's, air.lua: memory.airguard.bombers); an Airport for every AFS_PORT_HOLDS (15) of them,
@@ -453,6 +455,169 @@ local function aa_tick(view, memory, s, budget, bld, now)
     return {verb = "build", type = bt, near = "town"}
 end
 
+-- STRONG ANTI-AIR's blocks (defence.c aa_block_at/sf_corner's answer for AA): the places are the towns first, then the
+-- other drop sites, nearest the base first; a place wants a block of 2 (4 with a big threat) AA buildings within
+-- AAS_R of it, laid as a 2x2 (the building's footprint), else a line, the nearest free spot 3..AAS_R out.
+local AAS_R = 8
+local AAS_EVERY = 20000
+local AAS_BUILDERS = 2
+local AAS_DROPS = {b_settlement = true, b_town_center = true, b_capitol = true, b_granary = true,
+                   b_granary_improved = true}
+local AAS_TOWNS = {b_settlement = true, b_town_center = true, b_capitol = true}
+
+local function raiders_near(x, y, r)
+    return #ai.seen{enemy = true, armed = true, category = "soldier", near = {x, y, r}, limit = 1} > 0
+        or ai.danger(x, y) ~= 0
+end
+
+-- a block of n (2 or 4) of bt at p: the square (2x2 of its footprint), else a line along x, else y; the spots in out
+local function aa_block_at(view, bt, px, py, n, out, rmax)
+    local size = (cls(bt).size or 1)
+    local sq = {{0, 0}, {1, 0}, {0, 1}, {1, 1}}
+    for shape = 0, 2 do
+        for r = 3, rmax do
+            for ax = -r, r do
+                for ay = -r, r do
+                    if math.abs(ax) == r or math.abs(ay) == r then
+                        local ox, oy = px + ax, py + ay
+                        if not raiders_near(ox, oy, 8) then
+                            local ok = true
+                            for k = 0, n - 1 do
+                                local qx, qy
+                                if shape == 0 then
+                                    qx, qy = ox + sq[k + 1][1] * size, oy + sq[k + 1][2] * size
+                                elseif shape == 1 then
+                                    qx, qy = ox + k * size, oy
+                                else
+                                    qx, qy = ox, oy + k * size
+                                end
+                                if not ai.can_place(bt, qx, qy) then
+                                    ok = false
+                                    break
+                                end
+                                out[k + 1] = {x = qx, y = qy}
+                            end
+                            if ok then
+                                return n
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return 0
+end
+
+-- the builders: the nearest free citizens to the place (bk_builders' answer)
+local function aa_builders(px, py, n)
+    local ids = ai.units{category = "citizen", near = {px, py, 30}, limit = 16}
+    local cols = ai.get(ids, {"x", "y", "inside"})
+    local cand = {}
+    for k = 1, #ids do
+        if cols.x[k] ~= nil and cols.inside[k] == nil then
+            cand[#cand + 1] = {id = ids[k], d = d2(cols.x[k], cols.y[k], px, py)}
+        end
+    end
+    table.sort(cand, function(a, b)
+        if a.d ~= b.d then
+            return a.d < b.d
+        end
+        return a.id < b.id
+    end)
+    local out = {}
+    for k = 1, math.min(n, #cand) do
+        out[#out + 1] = cand[k].id
+    end
+    return out
+end
+
+-- the places and the AA buildings standing (foundations count): towns before the other drop sites, nearest the base
+local function aa_sites(view)
+    local ids = ai.units{category = "building", limit = 128}
+    local cols = ai.get(ids, {"type", "x", "y"})
+    local places, aa = {}, {}
+    for k = 1, #ids do
+        local t = cols.type[k]
+        if t ~= nil and cols.x[k] ~= nil then
+            if AIR.is_aa(t) then
+                aa[#aa + 1] = {x = cols.x[k], y = cols.y[k]}
+            end
+            if AAS_DROPS[t] then
+                places[#places + 1] = {x = cols.x[k], y = cols.y[k], town = AAS_TOWNS[t] and 1 or 0,
+                                       d = d2(cols.x[k], cols.y[k], view.town_x, view.town_y)}
+            end
+        end
+    end
+    table.sort(places, function(a, b)
+        if a.town ~= b.town then
+            return a.town > b.town
+        end
+        return a.d < b.d
+    end)
+    return places, aa
+end
+
+-- STRONG ANTI-AIR's blocks: a place short of its block gets the missing AA buildings laid (2 a look at most, the
+-- nearest free spots), paid from the stock as the build manager's own placing is; the row's hold (aa_hold) shrinks as
+-- the foundations stand. Returns how many were laid.
+local function aa_strong_blocks(view, s, now)
+    if not S.aa_strong or not s.aa_urgent then
+        return 0
+    end
+    if s.aa_block_t ~= nil and now - s.aa_block_t < AAS_EVERY then
+        return 0
+    end
+    local best = aa_newest(view)
+    if best == nil then
+        return 0
+    end
+    local places, aa = aa_sites(view)
+    if #places == 0 then
+        return 0
+    end
+    local block = s.aa_block or 2
+    for _, p in ipairs(places) do
+        local have = 0
+        for _, a in ipairs(aa) do
+            if d2(a.x, a.y, p.x, p.y) <= AAS_R * AAS_R then
+                have = have + 1
+            end
+        end
+        if have < block then
+            s.aa_block_t = now > 0 and now or 1
+            local out = {}
+            local n = aa_block_at(view, best.type, p.x, p.y, block, out, AAS_R)
+            if n == 0 and block == 4 then
+                n = aa_block_at(view, best.type, p.x, p.y, 2, out, AAS_R)
+            end
+            if n > 0 then
+                local builders = aa_builders(p.x, p.y, AAS_BUILDERS)
+                local laid = 0
+                for k = 1, n do
+                    if #builders == 0 then
+                        break
+                    end
+                    local code, _, _, id = ai.build(builders, best.type, out[k].x, out[k].y)
+                    if code ~= "ok" or id == nil then
+                        break
+                    end
+                    laid = laid + 1
+                end
+                if laid > 0 then
+                    s.aa_blocks = (s.aa_blocks or 0) + 1
+                    s.aa_laid = (s.aa_laid or 0) + laid
+                    print(string.format("anti-air strong: a block of %d %s at %d,%d for the place at %d,%d (threat urgent)",
+                        laid, best.type, out[1].x, out[1].y, p.x, p.y))
+                    return laid
+                end
+            end
+            return 0
+        end
+    end
+    return 0
+end
+
 -- STRONG ANTI-AIR ([ai_base] aa_strong; defence.c aa_strong, priority.c's row "air"): while its air threat is real -
 -- enemy aircraft seen near its towns in the last AG_SEEN, or an enemy Airport it knows - the anti-air it still wants is
 -- the priority list's FIRST row: its cost is held from every other spender (memory.airguard.aa_hold) and its own AA
@@ -472,6 +637,7 @@ local function aa_publish(view, s, have_aa, air)
     end
     s.aa_urgent = 1   -- the threat is real: its AA types wait for no row from now on
     local block = air >= AAS_BIG and 2 * AAS_BLOCK or AAS_BLOCK
+    s.aa_block = block
     local miss = block - (have_aa or 0)
     if port and miss < 1 then
         miss = 1   -- an airport known: static guns stand before the first wave
@@ -921,6 +1087,10 @@ local function sw_watch(s, now)
     s.sw = keep
 end
 
+-- TEST ONLY: the AA block's spots and laying over a fake map (the Lua test aa_strong_lays_its_blocks)
+M._aa_block_at = aa_block_at
+M._aa_strong_blocks = aa_strong_blocks
+
 -- ---------------------------------------------------------------------------------------------------------------
 -- The step (airguard_tick): every AG_EVERY
 
@@ -946,8 +1116,10 @@ function M.step(view, memory, orders, budget, events)
         orders[#orders + 1] = aa_order
     end
     local air = (s.aa_seen_t or 0) > 0 and now - s.aa_seen_t < AG_SEEN and (s.aa_seen_n or 0) or 0
-    -- STRONG ANTI-AIR: what the priority list's first row holds while the threat is real (priority.lua reads it)
+    -- STRONG ANTI-AIR: what the priority list's first row holds while the threat is real (priority.lua reads it), and
+    -- the block itself laid at the place short of it
     aa_publish(view, s, have_aa, air)
+    aa_strong_blocks(view, s, now)
     -- THE AIR FORCE'S SIZE and the Airports for it
     local nm = #ids
     local pct = S.air_force_share or 0
