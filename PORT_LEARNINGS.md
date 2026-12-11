@@ -47064,7 +47064,14 @@ they mark their water by zeroing the tile (space!), not by height alone.
 - **The map side is `grid_size`, not `maximum_y + 1`.** `maximum_y` is the mesh points' last index (the grid has one
   more row/column); using it made the water grid one tile too large and a ship landed at `y = 116` on a 116-tile map
   (the minimap index proved it). The tiles are `0 .. grid_size - 1`.
-- **The AI landing is the existing nomad bootstrap.** main.lua's `nomad_containers`/`nomad_sail` sees the ship
-  (`category = "transport"`, `cargo = 5`), sails to `ai.shore` and unloads; some starts unload on the ship's own tile
-  (`ai.shore` returning it) or find no `b_settlement` site within 8 tiles, so the first town on a landfall start is
-  still a gap. A clean run: ships beside the start's water, 5 citizens aboard each, outcome time-cap, exit 0.
+- **The AI landing is the existing nomad bootstrap, now place-first.** main.lua's `nomad_containers`/`nomad_sail`
+  sees the ship (`category = "transport"`, `cargo = 5`); the first shore stays the landing, a buildable Settlement
+  place is sought 2..16 tiles inland from it and remembered (`memory.nomad.site`) for the first town - **never on the
+  landing tile**: citizens unloaded onto the site's own 2x2 stand on the footprint, idle, and the engine's build order
+  never starts. The first town is a Town Center when `V.cost(view, "b_town_center")` is there (founding.c THE FIRST
+  TOWN), else a Settlement. `find_site`'s `margin = true` returns nil on a tight landfall shore (drop it and widen the
+  radius); `ai.shore` can return the ship's own tile when that tile is coastal land (the water test must be the painted
+  terrain); a citizen on a foundation *can* `ai.repair` it, and the first Town Center's foundation gets a builder every
+  5 s for the first 5 minutes. Verified: `--map-start 3` seed 43, all three AIs a Town Center by ~1 min, 11 citizens
+  and 12 units by 240 s; `--map-start 2` (nomads) still builds Town Centers. Limit: on a tight shore (seed 44) one
+  foundation can stay unbuilt (the economy's builders, not the landing, are the limit there).

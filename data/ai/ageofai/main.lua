@@ -131,6 +131,23 @@ local function nomad_sail(view, memory)
             local from_sea = ut ~= nil and ut.sea or nil
             local sx, sy, sea = ai.shore(u.x, u.y, {sea = from_sea, max = 40})
             if sx ~= nil then
+                -- THE LANDING IS A PLACE, NOT THE FIRST SHORE (founding.c's sea start): the first shore stays the
+                -- landing, and the place is sought 2..16 tiles inland from it - never on it, so the citizens put
+                -- off beside the place and can build it. A shore with no room that way lands at the first shore.
+                local bx, by = ai.find_site("b_settlement", sx, sy, {min = 2, max = 16})
+                if bx ~= nil and ai.reach(sx, sy, bx, by) then
+                    -- the place the landing was chosen for: the first town goes there, not on the shore
+                    memory.nomad.site = {bx, by}
+                else
+                    -- no inland room: the shore nearest a place, when there is one (a one-tile island's shore)
+                    bx, by = ai.find_site("b_settlement", sx, sy, {min = 0, max = 16})
+                    if bx ~= nil then
+                        local lx, ly, lsea = ai.shore(bx, by, {sea = from_sea, max = 8})
+                        if lx ~= nil and lsea == from_sea and ai.reach(lx, ly, bx, by) then
+                            sx, sy, sea = lx, ly, lsea
+                        end
+                    end
+                end
                 local beside = (u.x == sx and math.abs(u.y - sy) <= 1) or (u.y == sy and math.abs(u.x - sx) <= 1)
                 if beside then
                     ai.unload({id}, sx, sy)
@@ -171,6 +188,9 @@ local function nomad_bootstrap(view, memory)
     end
     nomad_sail(view, memory)
     local sites = {}
+    if memory.nomad.site ~= nil then
+        sites[#sites + 1] = {memory.nomad.site[1], memory.nomad.site[2]}
+    end
     for _, id in ipairs(avail) do
         local u = ai.unit(id)
         sites[#sites + 1] = {u.x, u.y}
@@ -188,20 +208,47 @@ local function nomad_bootstrap(view, memory)
     end
     for _, site in ipairs(sites) do
         if site[1] ~= nil and site[1] >= 0 then
+            -- the first settlement: a roomy site when the landing has room, else the nearest buildable one (a sea
+            -- start's shore is often tight; margin asks room the shore may not have)
             local x, y = ai.find_site("b_settlement", site[1], site[2], {min = 0, max = 8, margin = true})
+            if x == nil then
+                x, y = ai.find_site("b_settlement", site[1], site[2], {min = 0, max = 16})
+            end
+            if x == nil then
+                x, y = ai.find_site("b_settlement", site[1], site[2], {min = 0, max = 32})
+            end
             if x ~= nil then
-                local builder = nil
+                -- the first town is a Town Center (founding.c THE FIRST TOWN), the Settlement only when the rules
+                -- offer no Town Center yet
+                local kind = "b_settlement"
+                if V.cost(view, "b_town_center") ~= nil then
+                    kind = "b_town_center"
+                end
+                local size = (ai.class(kind) and ai.class(kind).size) or 2
+                local builder, inside = nil, nil
                 for _, id in ipairs(avail) do
                     local u = ai.unit(id)
-                    if u ~= nil and u.inside == nil and u.action ~= "build" then
-                        builder = id
-                        break
+                    -- the builder must be able to walk there (same land: a strait's far side is not) and must not
+                    -- stand on the footprint: a citizen on the site never starts the building (it was idle on it)
+                    if u ~= nil and u.inside == nil and u.action ~= "build" and ai.reach(u.x, u.y, x, y) then
+                        if math.abs(u.x - x) < size and math.abs(u.y - y) < size then
+                            inside = inside or id
+                        else
+                            builder = id
+                            break
+                        end
                     end
                 end
-                if builder ~= nil then
-                    ai.build({builder}, "b_settlement", x, y)
+                -- a citizen on the footprint cannot start the building, but the foundation it lays is finished
+                -- by `ai.repair` (THE FIRST TOWN'S FOUNDATION below: the sea start often lands on the site)
+                if builder == nil and inside ~= nil then
+                    ai.build({inside}, kind, x, y)
+                    return
                 end
-                return
+                if builder ~= nil then
+                    ai.build({builder}, kind, x, y)
+                    return
+                end
             end
         end
     end
@@ -210,6 +257,7 @@ end
 function M.step(view, memory)
     local orders = {}
     if nomad_needed(view) then
+        -- (a start's place is kept until the first town stands; after that the town system's)
         nomad_bootstrap(view, memory)
         return orders
     end
@@ -219,6 +267,38 @@ function M.step(view, memory)
     if nomad_townless() and nomad_aboard() then
         nomad_sail(view, memory)
         return orders
+    end
+    -- THE FIRST TOWN'S FOUNDATION (founding.c: the sea start ends with a town laid): a Town Center still going up
+    -- gets a builder - `ai.repair` continues a foundation (it was the one order that did not start when the
+    -- citizens unloaded onto the site's footprint: a citizen stands on the site, so one is moved off first).
+    if view.time < 300000 and view.time >= (memory.town_fix_t or 0) then
+        local tcs = ai.units{type = "b_town_center", limit = 2}
+        if #tcs > 0 then
+            memory.town_fix_t = view.time + 5000
+            local u = ai.unit(tcs[1])
+            if u ~= nil and (not u.built or (u.hp or 0) < 4000) then
+                local b, off = nil, nil
+                for _, id in ipairs(ai.units{category = "citizen", limit = 8}) do
+                    local c = ai.unit(id)
+                    if c ~= nil and c.inside == nil then
+                        if math.abs(c.x - u.x) >= 2 or math.abs(c.y - u.y) >= 2 then
+                            b = id
+                        else
+                            off = off or id
+                        end
+                        if b ~= nil then
+                            break
+                        end
+                    end
+                end
+                if b ~= nil then
+                    ai.repair({b}, tcs[1])
+                elseif off ~= nil then
+                    -- even a citizen standing on the site can repair it (repair does not need a footprint edge)
+                    ai.repair({off}, tcs[1])
+                end
+            end
+        end
     end
     -- the events: the micro step takes them every 250 ms and keeps the attacks for the step (memory.hits)
     local events = memory.hits or {}

@@ -925,9 +925,14 @@ water terrains (deep 1, shallow 10), not a height test; the ship is put on its t
 tile/region half, the minimap left alone - it is not sized for the map yet); the boarding is the first ticks' rather
 than the map's (`LoadCargo` with the units still off the map segfaults). Not ported: the planet layouts' TOWN start
 (the Capitol plus a town round it) and the planetfall start. The AI's own landing from it is main.lua's nomad
-bootstrap (the nomad start's): it sails the loaded transport to a shore and unloads, then founds a settlement; a
-landfall shore may be too cramped for `find_site` (the start's own site is the sea start's, founding.c) - the first
-town is still the weak part of a sea start. The nomad start is in: no
+bootstrap (the nomad start's): the first shore stays the landing, and a buildable Settlement place is sought 2..16
+tiles inland from it - never on it, or the citizens put off on the site's footprint can never start its building
+(founding.c's sea start: the landing is a place) - and remembered for the first town; it is a Town Center when the
+rules offer one (founding.c THE FIRST TOWN), a Settlement otherwise. The site search drops `margin` after the roomy
+search (a sea start's shore is often tight); an unfinished Town Center gets a builder (`ai.repair` continues a
+foundation; the citizens on its footprint included). Verified in EE-SIM: `--map-start 3` Middle Ages, seed 43: every
+AI a Town Center by ~1 min, 11 citizens and 12 units by 240 s. A tight shore can still leave one foundation unbuilt
+(seed 44, one AI) - the economy's builders, not the landing, are the limit there. The nomad start is in: no
 Capitol, the citizens spread over the start's land, the AI's first settlement built from one of them
 (`start_nomads`). The planet layouts are in: layout 7 borrows AoC's "Small Planets" space
 script and makes two round planets (a half's starts each) with a moon beside each and space between; layout 8 one new
