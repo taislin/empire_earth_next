@@ -10,8 +10,10 @@
 -- state, not saved, as upstream's is not) and ferry.lua, towns.lua and lib/navy.lua do not reorder it. It ends when
 -- the hold is empty or CY_LIFE has passed; the passengers are then the others' where they landed.
 --
--- NOT PORTED: THE ESCORT (upstream asks squadrons.c for one; its own measurements are within noise and off upstream)
--- and the counts of sunk escorted transports. THE CONVOYS' log is the lifeboat's.
+-- THE ESCORT: a loaded transport asks the squadrons each look (M.escort_ask; a scout group on its sea not running,
+-- else a main squadron, SQ_AHEAD ahead at sea with THE SCREEN), off upstream within noise and behind convoy_escort +
+-- sea_squadrons + squadrons.lua's M.PORTED. NOT PORTED: the counts of sunk escorted transports. THE CONVOYS' log is
+-- the lifeboat's.
 --
 -- Cost: one look a second over the own transports (ai.units, one record each); a beach is searched only when a loss
 -- passes the decision's tests.
@@ -207,6 +209,21 @@ function M.step(view, memory, api)
                     if aboard > 0 then
                         decide(view, c, e, u, now, A)
                     end
+                end
+            end
+        end
+    end
+    -- THE ESCORT (squadrons.c, convoy.c's transport_escort; off upstream, its measurements within noise): a loaded
+    -- transport asks the squadrons each look for the nearest scout group on its sea, else a main squadron
+    if S.convoy_escort == true then
+        local ok, SQ = pcall(require, "ageofai.squadrons")
+        if ok and SQ.PORTED and S.sea_squadrons == true then
+            for _, id in ipairs(A.units{category = "transport"}) do
+                local u = A.unit(id)
+                if u ~= nil and (u.cargo or 0) > 0 and u.x ~= nil then
+                    local t = A.tile(u.x, u.y)
+                    SQ.escort_ask(view, memory, id, t ~= nil and (t.sea or 0) or 0, u.x, u.y, u.tx or u.x,
+                        u.ty or u.y)
                 end
             end
         end

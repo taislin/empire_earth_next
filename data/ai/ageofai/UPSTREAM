@@ -311,8 +311,11 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 a turn for the nearest free beach of its sea within CY_BEACH_R when it would not make it there in
                 CY_MARGIN's time + 2 s - ai.shore and ai.unload - the unload given again, the end when it is empty or
                 CY_LIFE passed; the managers stand back through M.lifeboat, ferry.lua, towns.lua, lib/navy's landing
-                and tactics.lua). NOT PORTED: THE ESCORT (squadrons.c's scout, THE SCREEN: off upstream, its own
-                measurements within noise) and the sunk-escorted count. The list is a module local for the stand-back
+                and tactics.lua), THE ESCORT (a loaded transport asks the squadrons each look: M.escort_ask; a scout
+                group on its sea not running, else a main squadron, escorts it - the way's middle before the crossing,
+                SQ_AHEAD ahead at sea with THE SCREEN on the near enemy warships; off upstream and behind convoy_escort
+                + sea_squadrons + the squadrons' M.PORTED gate, as its own measurements were within noise). NOT
+                PORTED: the sunk-escorted count. The list is a module local for the stand-back
                 (as upstream's ship list is not saved; the counters are in memory.convoy, integers).
   stage.c       PORTED -> army.lua: the staging point (the last point of the way out of the enemy's reach).
   intel.c       ENGINE -> C++ (ai.memory, ai.seen): honest vision's memory (buildings until seen gone, soldiers
@@ -459,8 +462,9 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 not seen 5 minutes), STRIKE (the missile subs with frigates and a cruiser against the most worth in
                 reach, away from warships they do not beat), THE SHORE (sea_shore_fire: plain moves when quiet, a
                 land target only within reach, shelling the defences that reach the water first while it wins),
-                CONCENTRATION. Each squadron is a lib.groups manual group per sea and role. Missing/ENGINE: the
-                ferries' and pushes' escort and THE SCREEN (convoy.c/crossing.c), THE SQUADRON AHEAD, the kill and
+                CONCENTRATION, THE ESCORT (M.escort_ask/escort_pick: a transport's escort on its sea, the scout group
+                first, SQ_AHEAD ahead at sea, THE SCREEN within SQ_SCREEN_R; convoy.lua asks with convoy_escort).
+                Missing/ENGINE: the pushes' landing escort (crossing.c/stations.c), THE SQUADRON AHEAD, the kill and
                 loss counters by squadron (no event with a target), the claims' priority, the missile subs' own role
                 in navy's mix (navy.lua trains them), the [autotest] variants.
   storms.c      PORTED -> storms.lua (port forward 7a17182). Ported: the storm units (hurricane, anti_matter_storm:
@@ -856,8 +860,7 @@ lines here:
             cover, expand.c's front guards, navy.c's fleet station and harbours, towns.c's party, the ferry and the
             crossings (ferry.c, crossing.c), the plan and the returns (plans.c, returns.c), garrison.c's newer rules,
             news.c - all in, with the push across the water, the party and the squadrons off until measured. Still
-            open: convoy.c's escort, army_view.c's counters and fleet by need, and the modified files' lines brought
-            up to 7a17182.
+            open: army_view.c's counters and fleet by need, and the modified files' lines brought up to 7a17182.
 A decision this engine cannot express (no territory split of the retail game, no stance-claimed orders, no
 personality leanings, no unit-improvement data) is a gap named in the file's line, not a silent omission.
 

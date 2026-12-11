@@ -47,8 +47,8 @@
 -- below is the port's own gate, so a squadron path that cannot be measured here never runs by accident. Turn both on
 -- together once it has been played (the report says so).
 --
--- Missing (the UPSTREAM line names them too): the escort of the ferries' transports and of a push's landing (convoy.c,
--- crossing.c and stations.c are not ported), the kill and loss counters by squadron and by what it did (the port's
+-- Missing (the UPSTREAM line names them too): the push's landing escort (crossing.c/stations.c), THE SQUADRON AHEAD,
+-- the kill and loss counters by squadron and by what it did (the port's
 -- events carry no target), the claims' priority (one squadron owns a ship, nobody else may order it meanwhile), and
 -- missile subs are trained by navy.lua (the port's mix has no missile-sub role: a Trident hits no ship).
 local G = require("lib.groups")
@@ -78,6 +78,10 @@ local SQ_SPLIT = 130         -- the whole sea's ratio from which it splits into 
 local SQ_REPAIR = 50         -- percent of its hit points: to the dock
 local SQ_BEHIND = 10         -- so far past the main squadron's middle a hurt ship under fire waits
 local SQ_BEHIND_E = 12       -- ... under fire: an enemy warship seen so near
+local SQ_AHEAD = 10           -- ESCORT (convoy.c): the scouts so far ahead of the transport on its way
+local SQ_SCREEN_R = 16        -- THE SCREEN: enemy warships this near the loaded transport, or its escort, are attacked
+local SQ_ESCORT_T = 60000     -- an escort ask is fresh this long (convoy asks each look)
+local SQ_ESCORTS = 4          -- the asks it holds
 local SQ_BEHIND_M = 30       -- ... a main squadron so near
 local SQ_HOME_R = 15
 local SQ_SHELL_HP = 70       -- percent of its hit points from which a main squadron shells
@@ -199,7 +203,8 @@ local function state(memory, now)
     local st = memory.squadrons
     if st == nil or (st.t or 0) > now then
         st = {q = {}, t = 0, look_t = 0, nlook = 0, zone_t = 0, look_at = {}, of = {}, split = {}, ms = {}, ms_t = 0,
-              moved = 0, repairs = 0, flees = 0, drops = 0, behind = 0, shore_drops = 0, docked = 0, log_t = 0}
+              moved = 0, repairs = 0, flees = 0, drops = 0, behind = 0, shore_drops = 0, docked = 0, log_t = 0,
+              esc = {}}
         for i = 1, SQ_MAX do
             st.q[i] = {i = i, on = false, u = {}, n = 0, want = 0, state = "rest", help = 0, call = false}
         end
@@ -230,7 +235,7 @@ end
 -- the counters by state (sq_state)
 local STATE_COUNT = {engage = "engages", hold = "holds", help = "helps", push = "pushes", raid = "raids",
                      hunt = "hunts", flee = "flees", shell = "shells", strike = "strikes", scout = "scouted",
-                     rest = "rests"}
+                     escort = "escorts", screen = "screens", rest = "rests"}
 local function sq_state(q, s, now)
     if q.state ~= s then
         q.state = s
@@ -277,6 +282,140 @@ local function sq_go(q, x, y, fight, now)
         sq_move(q, x, y, fight, now)
     end
 end
+-- ---------------------------------------------------------------------------------------------------------------
+-- ESCORT (convoy.c, squadrons.c): a transport asks from the start of its trip; the nearest scout group on its sea
+-- not running, else the nearest main squadron at rest, escorts it - before the crossing to the way's middle, at sea
+-- SQ_AHEAD ahead of it with THE SCREEN on the enemy warships near it. The ask is the convoy's (convoy.lua).
+
+-- the group an ask gets: pass 1 a scout group, pass 2 a main squadron (nil: none on that sea, all taken or running)
+function M.escort_pick(groups, sea, x, y)
+    local best, bd = nil, nil
+    for pass = 1, 2 do
+        for _, q in ipairs(groups) do
+            local kind_ok = (pass == 1 and q.kind == SCOUT) or (pass == 2 and q.kind == MAIN)
+            if q.on and kind_ok and q.escort == nil and q.state ~= "flee" and (sea == 0 or q.ocean == sea) then
+                local qx, qy = q.zc_x or -1, q.zc_y or -1
+                local d = qx < 0 and 0 or d2(qx, qy, x, y)
+                if best == nil or d < bd then
+                    best, bd = q, d
+                end
+            end
+        end
+        if best ~= nil then
+            return best
+        end
+    end
+    return nil
+end
+
+-- the asks: a fresh one per transport (16 at most, the stalest replaced; convoy asks each look)
+function M.escort_ask(view, memory, id, sea, from_x, from_y, x, y)
+    if id == nil then
+        return false
+    end
+    local st = state(memory, view.time)
+    for _, e in ipairs(st.esc) do
+        if e.id == id then
+            e.sea, e.from_x, e.from_y, e.x, e.y, e.t = sea, from_x, from_y, x, y, view.time
+            return true
+        end
+    end
+    local slot = nil
+    for k = 1, #st.esc do
+        if (st.esc[k].id or 0) == 0 then
+            slot = k
+            break
+        end
+    end
+    if slot == nil then
+        if #st.esc < SQ_ESCORTS then
+            st.esc[#st.esc + 1] = {}
+            slot = #st.esc
+        else
+            slot = 1
+            for k = 2, #st.esc do
+                if (st.esc[k].t or 0) < (st.esc[slot].t or 0) then
+                    slot = k
+                end
+            end
+        end
+    end
+    st.esc[slot] = {id = id, sea = sea, from_x = from_x, from_y = from_y, x = x, y = y, t = view.time}
+    return true
+end
+
+-- the asks answered each look: a fresh transport with no escorting group gets one
+local function escort_assign(st, now)
+    for _, e in ipairs(st.esc) do
+        if (e.id or 0) ~= 0 then
+            local ship = ai.unit(e.id)
+            if ship == nil or now - (e.t or 0) > SQ_ESCORT_T then
+                e.id = 0
+            else
+                local have = false
+                for i = 1, SQ_MAX do
+                    local q = st.q[i]
+                    if q.escort ~= nil and q.escort.ship == e.id then
+                        have = true
+                    end
+                end
+                if not have then
+                    local q = M.escort_pick(st.q, e.sea or 0, ship.x, ship.y)
+                    if q ~= nil then
+                        q.escort = {ship = e.id, from_x = e.from_x, from_y = e.from_y, x = e.x, y = e.y, t = now}
+                        q.escorts = (q.escorts or 0) + 1
+                        e.id = 0
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- an escorting squadron's step; false: the escort is over (the squadron's own state again)
+local function escort_step(q, now)
+    local e = q.escort
+    local ship = e ~= nil and ai.unit(e.ship) or nil
+    if e == nil or ship == nil or #q.u == 0 or (ship.cargo or 0) <= 0 or now - (e.t or 0) > SQ_ESCORT_T then
+        q.escort = nil
+        return false
+    end
+    local t = ai.tile(ship.x, ship.y)
+    if t == nil then
+        q.escort = nil
+        return false
+    end
+    if t.land then   -- before the crossing: the way's middle
+        local fx, fy = e.from_x or ship.x, e.from_y or ship.y
+        sq_go(q, (fx + (e.x or ship.x)) // 2, (fy + (e.y or ship.y)) // 2, false, now)
+        sq_state(q, "escort", now)
+        return true
+    end
+    -- THE SCREEN first: an enemy warship near the transport or the escort, the one nearest the transport
+    local foes = ai.seen{enemy = true, category = "ship", armed = true, near = {ship.x, ship.y, SQ_SCREEN_R}, limit = 4}
+    if #foes == 0 and #q.u > 0 then
+        foes = ai.seen{enemy = true, category = "ship", armed = true, near = {q.u[1].x, q.u[1].y, SQ_SCREEN_R}, limit = 4}
+    end
+    if #foes > 0 then
+        local f = ai.unit(foes[1])
+        if f ~= nil then
+            sq_go(q, f.x, f.y, true, now)
+            sq_state(q, "screen", now)
+            return true
+        end
+    end
+    -- at sea: SQ_AHEAD ahead of it towards where it goes
+    local dx, dy = (e.x or ship.x) - ship.x, (e.y or ship.y) - ship.y
+    local d = math.sqrt(dx * dx + dy * dy)
+    local ax, ay = ship.x, ship.y
+    if d >= 1 then
+        ax, ay = ship.x + dx / d * SQ_AHEAD, ship.y + dy / d * SQ_AHEAD
+    end
+    sq_go(q, ax, ay, false, now)
+    sq_state(q, "escort", now)
+    return true
+end
+
 -- the enemies of a sea: all of them known, or those within r of a point
 local function foes_on(s, oc, x, y, r)
     local out = {}
@@ -1473,6 +1612,7 @@ function M.step(view, memory, mem, s, exclude)
         end
     end
     assign(memory, st, look, now)
+    escort_assign(st, now)
     -- each squadron's decision
     for i = 1, SQ_MAX do
         local q = st.q[i]
@@ -1483,7 +1623,9 @@ function M.step(view, memory, mem, s, exclude)
                     whole = sea.ratio
                 end
             end
-            if q.kind == MAIN then
+            if q.escort ~= nil and escort_step(q, now) then
+                -- ESCORT: the convoy's transport, not its zone
+            elseif q.kind == MAIN then
                 main_step(st, q, s, now, whole)
             elseif q.kind == HUNT then
                 hunt_step(st, q, s, now)
@@ -1499,5 +1641,7 @@ function M.step(view, memory, mem, s, exclude)
         sq_log(st, seas)
     end
 end
+
+M.KIND = {main = MAIN, scout = SCOUT, hunt = HUNT, strike = STRIKE}
 
 return M

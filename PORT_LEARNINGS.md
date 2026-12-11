@@ -46926,3 +46926,15 @@ they mark their water by zeroing the tile (space!), not by height alone.
   6, an animal's 3 (the hunt list's hunters), read through `ai.resources{kind = "food", near = town 60}` + `ai.unit` +
   `ai.class` (an animal is family 0x11). `ai.resources` has no `source` filter, so the class family is the test.
   `M.stale_food` is the pure cap; the Lua host feeds it fabricated bushes/animals and checks the floor flag.
+
+## The transport's escort: an ask, not a manager
+
+- **The ask is the convoy's, the answer the squadrons'.** `squadrons.lua` gains `M.escort_ask(view, memory, id, sea,
+  from_x, from_y, x, y)` (4 slots, refreshed each look, 60 s fresh) and `M.escort_pick(groups, sea, x, y)`: a scout
+  group on the transport's sea not fleeing first, else a main squadron. A group with `q.escort` runs `escort_step` in
+  place of its zone state: the way's middle before the crossing, `SQ_AHEAD` (10) ahead at sea, and THE SCREEN - an
+  enemy warship within `SQ_SCREEN_R` (16) of the transport or the group is attacked. The ask is released when the
+  transport is empty, the group has no ships, or the ask is a minute old.
+- **Off by default, as upstream.** `convoy_escort` false plus `sea_squadrons` false plus `M.PORTED` false; the
+  measurements that made upstream ship it off are in convoy.c's header. The queues and the pick are the Lua test's;
+  the live runs keep the gate closed.

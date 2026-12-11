@@ -2161,6 +2161,58 @@ mod tests {
     }
 
     #[test]
+    fn the_squadrons_answer_a_transports_escort_ask() {
+        // convoy.c / squadrons.c ESCORT: the ask is refreshed on one slot, a second transport fills another, and the
+        // pick is a scout group on the transport's sea not running before a main squadron.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 4_000_000,
+            memory_limit: 32 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            local SQ = require("ageofai.squadrons")
+            local mem, view = {}, {time = 1000}
+            local ok = SQ.escort_ask(view, mem, 7, 2, 10, 10, 90, 90)
+            local fx1 = mem.squadrons.esc[1].from_x
+            view.time = 2000
+            SQ.escort_ask(view, mem, 7, 2, 11, 11, 91, 91)
+            local fx2 = mem.squadrons.esc[1].from_x
+            SQ.escort_ask(view, mem, 8, 2, 12, 12, 92, 92)
+            local n = #mem.squadrons.esc
+            local groups = {
+                {i = 1, on = true, kind = SQ.KIND.main, ocean = 2, state = "rest", zc_x = 10, zc_y = 10},
+                {i = 2, on = true, kind = SQ.KIND.scout, ocean = 2, state = "rest", zc_x = 50, zc_y = 50},
+                {i = 3, on = true, kind = SQ.KIND.scout, ocean = 2, state = "flee", zc_x = 12, zc_y = 12},
+                {i = 4, on = true, kind = SQ.KIND.scout, ocean = 3, state = "rest", zc_x = 11, zc_y = 11},
+            }
+            local pick = SQ.escort_pick(groups, 2, 12, 12)
+            groups[2].escort = {ship = 7}
+            local pick2 = SQ.escort_pick(groups, 2, 12, 12)
+            return string.format("%s %d %d %d %d %d", tostring(ok), fx1, fx2, n, pick.i, pick2.i)
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"escort", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        assert_eq!(r, Value::Str(b"true 10 11 2 2 1".to_vec()), "the escort: {r:?}");
+    }
+
+    #[test]
     fn module_names_and_paths() {
         assert!(module_name(b"lib.util") && module_name(&[b'a'; 96]) && !module_name(&[b'a'; 97]));
         for bad in [&b""[..], b".a", b"a.", b"a..b", b"a/b", b"a\\b", b"C:", b"a-b"] {

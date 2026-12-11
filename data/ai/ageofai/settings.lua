@@ -347,6 +347,8 @@ return {
     -- convoy.c (THE LIFEBOAT; transport_lifeboat is always on upstream)
     convoy_lifeboat = true,         -- a loaded transport under fire turns for the nearest beach and unloads (the
                                     -- ferry, the outposts and the landings stand back); upstream measured it on
+    convoy_escort = false,          -- a loaded transport asks the squadrons for an escort (squadrons.c; off upstream:
+                                    -- its own measurements were within noise), needs sea_squadrons too
     -- army_view.c (the observation records; log only, as upstream's steps 1 and 5)
     army_view = true,               -- the minute line: the force's summary, the enemy's armies, what each enemy fields
                                     -- and has seen of the AI's own units (no counters: the game's offer to another
