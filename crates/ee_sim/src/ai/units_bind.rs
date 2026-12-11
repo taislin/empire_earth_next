@@ -122,6 +122,14 @@ fn host_out_abc(op: i32, player: CpHandle, args: [i64; 3], out: *mut c_void) -> 
             let Some(r) = cm else { return 0 };
             i64::from(r.region_id(a as i32, b as i32, if c != 0 { 1 } else { 2 }))
         }
+        EE_AI_UNITS_HOST_CAN_UNLOAD => {
+            let unit = crate::world::game_hooks::world_unit(a as u32);
+            if unit == 0 {
+                0
+            } else {
+                i64::from(crate::units::cls_host::can_unload_unit(unit, b as i32, c as i32))
+            }
+        }
         EE_AI_UNITS_HOST_LAST_ATTACKER => crate::ai::ai_world(|w| {
             let units = w.units();
             crate::ai::unit_id_in(w, a as u64)
@@ -2342,6 +2350,23 @@ fn lua_build(l: LuaCtx<'_>) -> i32 {
     result(l, reason, if new != 0 { n } else { 0 }, new)
 }
 
+/// `ai.can_unload(container, x, y)`: whether the transport may unload at that tile now (a space transport only at a
+/// land linked to its space region; a naval one at its own water's shore).
+fn lua_can_unload(l: LuaCtx<'_>) -> i32 {
+    let me_ptr = me_of(l);
+    let s = StateRef::of(me_ptr);
+    charge(l, s, COST_CALL);
+    if !is_int(l, 1) || !is_int(l, 2) || !is_int(l, 3) {
+        l.push_boolean(false);
+        return 1;
+    }
+    let id = int_at(l, 1);
+    let x = int_at(l, 2);
+    let y = int_at(l, 3);
+    l.push_boolean(host(EE_AI_UNITS_HOST_CAN_UNLOAD, me_ptr, id as i64, x as i64, y as i64) != 0);
+    1
+}
+
 /// `ai.repair(ids, target)` and `ai.heal(ids, target)`: an own or allied unit
 fn repair_heal(l: LuaCtx<'_>, heal: bool) -> i32 {
     let verb = if heal { "heal" } else { "repair" };
@@ -2777,6 +2802,8 @@ fn lua_wall(l: LuaCtx<'_>) -> i32 {
 pub const EE_AI_UNITS_HOST_SEES_ALL: i32 = 43;
 /// `EEPlayerBlockTakes(player, a, b - 1, c - 1, size + 2, size + 2, 0)` with `out` the size (a `c_long`).
 pub const EE_AI_UNITS_HOST_BLOCK_TAKES: i32 = 44;
+/// `EEUnitClass::CanUnloadAt(unit a, (b, c))`: the transport may unload at the tile.
+pub const EE_AI_UNITS_HOST_CAN_UNLOAD: i32 = 45;
 
 const TYPE_TOWN_CENTER: u64 = 0x23;
 const TYPE_CAPITOL: u64 = 0x29;
@@ -3124,7 +3151,7 @@ fn lua_shore(l: LuaCtx<'_>) -> i32 {
 
 type Binding = fn(LuaCtx<'_>) -> i32;
 
-const UNITS_FUNCTION_COUNT: usize = 99;
+const UNITS_FUNCTION_COUNT: usize = 100;
 
 static UNITS_FUNCTIONS: [(&CStr, Binding); UNITS_FUNCTION_COUNT] = [
     (c"me", lua_me),
@@ -3140,6 +3167,7 @@ static UNITS_FUNCTIONS: [(&CStr, Binding); UNITS_FUNCTION_COUNT] = [
     (c"tile", lua_tile),
     (c"class", more::lua_class),
     (c"can_hurt", more::lua_can_hurt),
+    (c"can_unload", lua_can_unload),
     (c"damage", more::lua_damage),
     (c"wonders", more::lua_wonders),
     (c"events", lua_events),
@@ -3251,12 +3279,12 @@ macro_rules! dispatch_table {
 
 static UNITS_UNTRACED: [lua_CFunction; UNITS_FUNCTION_COUNT] = dispatch_table!(
     untraced;
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99
 );
 
 static UNITS_TRACED: [lua_CFunction; UNITS_FUNCTION_COUNT] = dispatch_table!(
     traced;
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99
 );
 
 /// The ai.* functions (`EECPLuaConfig::mOpen`: the `ai` table on top of the stack; the context is the

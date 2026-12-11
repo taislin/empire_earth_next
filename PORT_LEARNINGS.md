@@ -47109,3 +47109,10 @@ they mark their water by zeroing the tile (space!), not by height alone.
   Center (5 -> 10 citizens); the others stay in space - the space regions/planets are not distinguished by the AI's
   view, and the long space move/unload is an engine gap. The planetfall start itself is verified: every AI one Space
   Transport, 5 citizens aboard.
+
+- **`ai.can_unload(container, x, y)`** is the engine's `EEUnitClass::CanUnloadAt` for an AI unit (a transport's class,
+  the tile): `units::cls_host::can_unload_unit` over `TrHost`. On the planetfall starts it is false at the land beside
+  the hull for two of three AIs: a space transport unloads only on a land **linked to its space region**
+  (`region_can_unload_at`'s `continent_link`), and those transports' space regions are not linked to the planets near
+  them. That is the mapgen's space-region/CNTQ link, not the Lua. The one AI whose region is linked lands and founds
+  (P4, seed 43). A long `ai.move` in space is accepted but not carried out (`ai.explore` moves).

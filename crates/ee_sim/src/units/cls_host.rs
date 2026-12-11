@@ -249,6 +249,13 @@ pub fn ee_units_cls_push(list: &mut EeUnitsClsListHandle, x: i32, y: i32) {
 /// The game's world for the class bodies.
 pub struct ClsGame(pub Game);
 
+/// Whether the transport `unit` may unload at tile (x, y) (`EEUnitClass::CanUnloadAt`): the AI's can_unload test.
+pub fn can_unload_unit(unit: u64, x: i32, y: i32) -> bool {
+    let mut h = ClsGame(Game);
+    let cls = tr::Cls(TrHost::unit(&mut h, unit).class);
+    tr::can_unload_at(&mut h, cls, unit, x, y)
+}
+
 /// The naval building's `HasSunk` (the dock): the trigger's sunk test ([`cond::sunk`]) over the same statements.
 pub(crate) fn has_sunk(unit: u64) -> bool {
     cond::sunk(&mut ClsGame(Game), unit)

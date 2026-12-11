@@ -943,7 +943,10 @@ farthest from land the open space; the AI's space landing is main.lua's nomad bo
 `nomad_water` (sea 0). Verified: `--map-start 4` Space Age seed 43, every AI a Space Transport with 5 citizens aboard;
 240 s: one AI (P4) lands and founds a Town Center (citizens 5 -> 10), the other two transports stay in space. The gap
 is the engine's space transport move/unload: a long `ai.move` to a space tile is accepted but the hull does not move
-(`ai.explore` does), and the planets' space regions are not told apart. A sea landfall still one ship per AI. Not ported: the planet layouts' TOWN variant. The AI's own landing from a
+(`ai.explore` does), and the planets' space regions are not told apart. `ai.can_unload(container, x, y)` now exposes
+the engine's `CanUnloadAt`; at the starts' adjacent land it is false for P2/P3 (their space regions are not linked to
+that planet), so the remaining fix is the mapgen's space-region links (or the long move), not more Lua. A sea landfall
+still one ship per AI. Not ported: the planet layouts' TOWN variant. The AI's own landing from a
 landfall is main.lua's nomad
 bootstrap (the nomad start's): the first shore stays the landing, and a buildable Settlement place is sought 2..16
 tiles inland from it - never on it, or the citizens put off on the site's footprint can never start its building
