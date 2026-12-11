@@ -46991,3 +46991,10 @@ they mark their water by zeroing the tile (space!), not by height alone.
   contacts (`CONTACT 0`); by the time one had an army the minute's order had passed. No error either way.
 - The counter log line is therefore still not exercised live: the pure Lua test is the evidence (class -> type, the
   3/2/1 vote), and a scenario-based spawn/contact (or AIs that build soldiers earlier) is the next way to it.
+
+- **`--contact` reads the world arena, not the player list.** The computer players' units are not in
+  `mFirstUnit` for this scan (the player view returned none), so `first_soldier` now walks `World::units()` and takes
+  the owner from `mUnitID >> 24`. It still reported `CONTACT 0` in every late-start run: those AIs had no attacking
+  land soldier (the army sample counts the dog/heroes too), and the spawned units are still not in their sight/memory.
+  The counter line's live check needs either a real scenario effect object (its `FindPlacement`) or an AI that trains
+  soldiers in these short games.

@@ -356,27 +356,28 @@ fn first_building(player: u32) -> usize {
     0
 }
 
-/// the first land soldier `player` has on the map (a class of category 5 with attack; not a building): (unit, x, y)
+/// the first land soldier `player` has on the map (a class of category 5 with attack; not a building): (unit, x, y).
+/// The unit id's top byte is the owner, so the world arena (not the player's mFirstUnit list, which the computer
+/// players' units are not in for this scan) finds it.
 fn first_soldier(player: u32) -> (usize, i32, i32) {
-    let p = crate::tech_tree::objects::world_player(player as i64);
-    let mut u = if p != 0 { gc::pobj(p).mFirstUnit.raw() } else { 0 };
-    while u != 0 {
-        let cl = crate::gamecpp::records::unit_class(u);
-        if cl != 0
-            && crate::gamecpp::records::un(u).mComplexUnit.is_some()
-            && (crate::gamecpp::records::un(u).mHitPoints as i64) as i32 > 0
-            && crate::gamecpp::records::uc(cl).mCategory == 5
-            && crate::gamecpp::records::uc(cl).mAttack > 0
-        {
-            let x = (crate::gamecpp::records::rts(u).mTileX as i64) as i32;
-            let y = (crate::gamecpp::records::rts(u).mTileY as i64) as i32;
-            if x != -10000 {
-                return (u, x, y);
+    crate::sim_world::with_world(|w| {
+        for (id, u) in w.units().iter() {
+            if (u.rts.mUnitID >> 24) != player {
+                continue;
+            }
+            let Some(cid) = u.unit.mUnitClass else { continue };
+            let Some(c) = w.class(cid) else { continue };
+            if c.fields.mCategory == 5
+                && c.fields.mAttack > 0
+                && u.unit.mHitPoints > 0
+                && u.unit.mComplexUnit.is_some()
+                && u.rts.mTileX != -10000
+            {
+                return (w.units().handle_of(id).unwrap_or(0) as usize, u.rts.mTileX, u.rts.mTileY);
             }
         }
-        u = crate::gamecpp::records::unit_next(u);
-    }
-    (0, 0, 0)
+        (0, 0, 0)
+    })
 }
 
 /// --contact: the nearest pair of the computer players' soldiers ordered to their middle (a forced contact for the
