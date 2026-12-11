@@ -812,6 +812,32 @@ function M.step(view, memory, orders)
     end
 end
 
+-- creep.c THE MODE, the consumers' reading (stations.c sn_stale, work.c): the stalemate - CR_STARVED without a
+-- citizen gathering food - and a tower it can build; the engine's classic AI is no mode here (every seat is the port)
+function M.mode(view, memory)
+    if S.tower_creep ~= true then
+        return false
+    end
+    local c = memory.creep
+    if c == nil or c.fed_t == nil then
+        return false
+    end
+    local now = view.time
+    return now >= c.fed_t and now - c.fed_t >= CR_STARVED and tower_class(view) ~= nil
+end
+
+-- creep.c creep_guard: a creep on (a target) - its crew's place, where stations.c stands the land's main force
+function M.guard(memory)
+    if S.tower_creep ~= true then
+        return nil
+    end
+    local c = memory.creep
+    if c == nil or c.target == nil or c.behind_x == nil or c.behind_y == nil then
+        return nil
+    end
+    return c.behind_x, c.behind_y
+end
+
 -- a new game (creep_new_game): nothing to give back
 function M.clear(memory)
     memory.creep = nil

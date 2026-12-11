@@ -159,6 +159,7 @@ local SN_SCOUT_GIVE_UP = 180000
 local SN_SCOUT_REST = 300000
 local SN_RESCOUT = 600000
 local SN_SIEGE_ESCORT = 3           -- THE SIEGE'S ESCORT: soldiers left for a push (siege alone is no push)
+local SN_GUARD_FREE = 180000        -- THE MODE's guard set free: no enemy soldier seen this long
 local SN_EB = 8                     -- enemy buildings remembered a territory (the nearest to its place)
 local SN_FOE_R = 20                 -- tiles round a target the enemy there is judged in (army.lua's SG_FOE)
 local SN_PUSH_THERE = 15            -- a soldier this near its station's place is "there" for a push
@@ -653,6 +654,22 @@ local function shares(c, mem)
                 tc[b] = tc[b] + tc[r]
                 tc[r] = 0
             end
+        end
+    end
+    -- THE CREEP'S GUARD (creep.c's creep_guard, stations.c): a creep on, the main force of its land is stationed at
+    -- its crew's place - the last soldiers there for its citizens and their towers
+    mem.creep_r = nil
+    if mem.creep_at ~= nil then
+        local cr = T.terr_at(mem.creep_at.x, mem.creep_at.y)
+        if cr ~= nil and cr >= 1 and cr <= c.n and c.land[cr] == 1 then
+            local land = T.area_of(cr)
+            for r = 1, c.n do
+                if r ~= cr and tc[r] > 0 and c.land[r] == 1 and (land == 0 or T.area_of(r) == land) then
+                    tc[cr] = tc[cr] + tc[r]
+                    tc[r] = 0
+                end
+            end
+            mem.creep_r = cr
         end
     end
     for r = 1, c.n do
@@ -1596,6 +1613,10 @@ local function log(mem, c, now)
         .. "orders taken for dead %d | territory:stationed/share:%s", mem.n, c.main, c.siege, c.scouts, on,
         mem.pushes, mem.won, mem.lost, mem.moved, mem.orders, mem.groups, mem.grouped, mem.scouted, mem.demos,
         mem.stale, table.concat(parts)))
+    if mem.creep_r ~= nil then
+        print(string.format("stations P%d at %.1f min: the creep's guard - territory %d holds the main force of its "
+            .. "land", view.player or 0, now / 60000.0, mem.creep_r))
+    end
     if (mem.df_n or 0) > 0 then
         -- A SCENARIO'S DEFEND TARGETS: the territories it was asked to hold and their shares
         print(string.format("stations scenario: %d defend target(s), %d soldiers each, at territory:share %s",
@@ -1655,6 +1676,24 @@ local function look(view, memory, mem, now)
         return
     end
     enemy_facts(c)
+    -- THE MODE (creep.c's stalemate; stations.c's sn_stale): with an enemy soldier seen in the last 3 minutes a
+    -- stalemate's creep keeps its guard and starts no new push; alone, the old rules (the guard joins the force)
+    local foes = 0
+    for r = 1, c.n do
+        foes = foes + (c.foe[r] or 0)
+    end
+    if foes > 0 then
+        mem.foe_t = now > 0 and now or 1
+    end
+    local alone = mem.foe_t == nil or (now >= mem.foe_t and now - mem.foe_t >= SN_GUARD_FREE)
+    mem.creep_stale = CR.mode(view, memory) and not alone
+    local gx, gy = mem.creep_stale and CR.guard(memory) or nil
+    mem.creep_at = gx ~= nil and {x = gx, y = gy} or nil
+    if mem.creep_was ~= mem.creep_stale then
+        mem.creep_was = mem.creep_stale
+        print(string.format("stations P%d at %.1f min: the mode - %s", view.player or 0, now / 60000.0,
+            mem.creep_stale and "a stalemate with an enemy soldier seen: its soldiers guard, no push" or "pushes again"))
+    end
     -- A STUCK ORDER (sn_idle), once a look
     for k, e in ipairs(mem.u) do
         c.idle[k] = stuck(e, now, mem) and 1 or 0
@@ -1694,7 +1733,9 @@ local function look(view, memory, mem, now)
     local attack = ai.toggle == nil or ai.toggle("attack") ~= false
     if attack then
         pushes_on(c, mem, view, memory, now)
-        pushes_new(c, mem, mem.ac, now)
+        if not mem.creep_stale then
+            pushes_new(c, mem, mem.ac, now)
+        end
     end
     -- SCOUTS and PATROLS (the scenario's Explore toggle, as explore.lua)
     if ai.toggle == nil or ai.toggle("explore") ~= false then

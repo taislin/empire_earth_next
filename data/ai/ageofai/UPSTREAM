@@ -768,7 +768,11 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 place_foundation/bd_send/bd_pays (ai.build places, pays and binds the crew), work.c wk_danger
                 (ai.danger), the per-tile intel ages (ai.unexplored), game/territory.c (territories.lua's foes,
                 ai.tile's continent for the land), citizen_free's list (ai.units' gather/idle), unit_destroy
-                (ai.delete), the [autotest] variant. Deviations: the crew is held (the economy leaves a held citizen
+                (ai.delete), the [autotest] variant. THE CONSUMERS: stations.lua's THE MODE (a stalemate and a tower it
+                can build, with an enemy soldier seen in the last 3 minutes: no new push) and THE CREEP'S GUARD (the
+                creep's land's main force stationed at its crew's place), from creep.lua's M.mode/M.guard. NOT PORTED:
+                work.c's food places in the mode and priority.c's THE STONE (the next tower's price, and a Temple's,
+                held for it). Deviations: the crew is held (the economy leaves a held citizen
                 alone; upstream's went back to work between two towers), the danger layer includes armed units, the
                 exposed case is not tested against the other defences, a fogged target stands as last seen and "the
                 towers don't hurt it" is skipped while unseen, a remembered foundation is taken for a building.
@@ -849,8 +853,8 @@ lines here:
             cover, expand.c's front guards, navy.c's fleet station and harbours, towns.c's party, the ferry and the
             crossings (ferry.c, crossing.c), the plan and the returns (plans.c, returns.c), garrison.c's newer rules,
             news.c - all in, with the push across the water, the party and the squadrons off until measured. Still
-            open: convoy.c's escort, creep.c's consumers, army_view.c's counters and fleet by need, and the
-            modified files' lines brought up to 7a17182.
+            open: convoy.c's escort, creep.c's economy consumers (work.c's food places, priority.c's THE STONE),
+            army_view.c's counters and fleet by need, and the modified files' lines brought up to 7a17182.
 A decision this engine cannot express (no territory split of the retail game, no stance-claimed orders, no
 personality leanings, no unit-improvement data) is a gap named in the file's line, not a silent omission.
 

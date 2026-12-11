@@ -2019,6 +2019,53 @@ mod tests {
     }
 
     #[test]
+    fn the_creep_mode_and_guard_read_the_stalemate() {
+        // creep.c's consumers read the mode (a stalemate and a tower it can build) and the guard (a creep on: the
+        // crew's place). The settings table is the script's, so the test turns the creep on itself.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 4_000_000,
+            memory_limit: 32 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            local CR = require("ageofai.creep")
+            local S = require("ageofai.settings")
+            local mem = {creep = {fed_t = 1000, target = 7, behind_x = 12, behind_y = 34}}
+            local view = {time = 181000, costs = {}}
+            local off = CR.mode(view, mem)                 -- the creep is off
+            local g_off = CR.guard(mem)
+            S.tower_creep = true
+            local no_tower = CR.mode(view, mem)            -- no tower it can build
+            view.costs = {{type = "b_guard_tower_paleo"}}
+            local late = CR.mode(view, mem)                -- 180000 ms without a food gatherer
+            local early = CR.mode({time = 180000, costs = view.costs}, mem)
+            local gx, gy = CR.guard(mem)
+            return string.format("%s %s %s %s %s %s,%s", tostring(off), tostring(g_off), tostring(no_tower),
+                tostring(late), tostring(early), tostring(gx), tostring(gy))
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"creep_mode", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        assert_eq!(r, Value::Str(b"false nil false true false 12,34".to_vec()), "the creep's mode: {r:?}");
+    }
+
+    #[test]
     fn module_names_and_paths() {
         assert!(module_name(b"lib.util") && module_name(&[b'a'; 96]) && !module_name(&[b'a'; 97]));
         for bad in [&b""[..], b".a", b"a.", b"a..b", b"a/b", b"a\\b", b"C:", b"a-b"] {

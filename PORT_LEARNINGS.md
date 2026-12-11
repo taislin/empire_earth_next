@@ -46892,3 +46892,15 @@ they mark their water by zeroing the tile (space!), not by height alone.
   closures; storing it at `memory.build.tvm` failed the engine's validator ("`memory.build.tvm.cost: a function`")
   the moment `build_by_territory` was on. The view is now a module-local cache (`tv_cache`/`tv_t`, one per seat's Lua
   state) and only its time is remembered; a time going backwards (a new game) drops it.
+
+## The creep's consumers: the mode and the guard
+
+- **A stalemate is a state the other modules can read.** `creep.lua` now exposes `M.mode(view, memory)` (the
+  stalemate: `CR_STARVED` without a food gatherer, a tower it can build - and `tower_creep` on) and `M.guard(memory)`
+  (a creep on: its crew's place), the Lua side of `creep_mode`/`creep_guard`.
+- **stations.lua reads them.** With an enemy soldier seen in the last 3 minutes (`SN_GUARD_FREE`, upstream's
+  `g_sn_alone`) the mode stops **new** pushes only (ongoing waves go on), and the creep's land's main-force shares are
+  moved to the crew's territory (`T.terr_at`/`T.area_of`) so the last soldiers stand there. Alone, the guard joins the
+  force and pushes resume. The mode's transition prints once.
+- **Not ported:** work.c's food places in the mode and priority.c's THE STONE (the tower's, and a Temple's, price held
+  for the creep). Both need the economy's work plan and the priority rows.
