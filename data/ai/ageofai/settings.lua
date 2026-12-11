@@ -326,7 +326,8 @@ return {
     holy_log = false,               -- holy.lua's minute line (upstream: [autotest] only)
     creep_log = false,              -- creep.lua's log (upstream: [autotest] only)
     -- the strategy plans (plans.c, returns.c): off until the consumers (metal/econ/defence/territories/build/airguard/
-    -- navy) are wired to plan_f/worth; default leanings are 50 (neutral) since personas are not ported
+    -- navy) are wired to plan_f/worth; the leanings stay 50 (neutral) until persona_style or a plan asks for the
+    -- persona's own (personas.lua has them)
     strategy_plans = false,
     plan_lean_air = 50, plan_lean_navy = 50, plan_lean_anti_air = 50,
     plan_lean_pressure = 50, plan_lean_defences = 50, plan_lean_spread = 50,

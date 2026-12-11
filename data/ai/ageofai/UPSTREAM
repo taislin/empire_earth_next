@@ -886,9 +886,10 @@ effect in the headless simulation) and the Lua side speaks through them: voice.l
 alliance, betrayal, capitulation, push, greeting; settings.ai_lines), the LLM's own lines (settings.llm_enabled),
 and settings.llm_decide, where the model may refuse a capitulation, an alliance offer or a betrayal within the
 rules (asynchronous, 30 s, the rule's answer as fallback), and an inbox of the game's chat lines (ai.chat; the human's
-lines answered by the model with settings.llm_ai_talk). What is still missing for upstream's voice: the retail
-.eeai persona files (personas.lua is the port's own table), and llm_ai_decide between the AIs (an offer between two
-AIs is still unanswered - this engine gives the script no door into another AI's opinion).
+lines answered by the model with settings.llm_ai_talk). The mod's .eeai persona files are in: tools/personas.py turns
+personalities/*.eeai into personas_data.lua (settings.persona; `--check` says it is current). What is still missing for
+upstream's voice: llm_ai_decide between the AIs (upstream answers an offer from another AI at once with that AI's
+opinion; here the offer stands - OFFER_AI_MS - because this engine gives a script no door into another AI's memory).
 
 Still not ported of the files modified since 0ac6495 (their lines above describe the port at 0ac6495 unless they
 name a newer piece): defence.c's anti-air record (airguard.lua builds and counts the AA itself) and aa_strong's
