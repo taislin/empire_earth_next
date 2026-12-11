@@ -452,7 +452,13 @@ pub fn spawn_unit(player: u32, unit_type: &str, x: i32, y: i32) -> u32 {
         if let Some(v) = host_native::world(&mut target, op, args, &unit_fn, &manager_fn) {
             return v;
         }
-        crate::gamecpp::scenario_world::answer(run_ptr, op, args).unwrap_or(0)
+        #[cfg(not(test))]
+        if let Some(v) = crate::gamecpp::scenario_world::answer(run_ptr, op, args) {
+            return v;
+        }
+        #[cfg(test)]
+        let _ = run_ptr;
+        0
     };
     let unit = world(EE_SCENARIO_WC_CREATE, &[class as i64, i64::from(player)]);
     if unit == 0 {
