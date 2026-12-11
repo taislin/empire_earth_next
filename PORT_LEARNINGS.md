@@ -47196,3 +47196,12 @@ they mark their water by zeroing the tile (space!), not by height alone.
   cargo: the engine rightly refuses to place a citizen on the sea (`find_placement`), which is why the order is for a
   Fortress on land - the seam and the Lua call were exercised, the fortress case is the engine's own
   `unload_cargo_now` tests. Still unported: bunker.c's stash_by_territory and territory reserve.
+
+- **The fleet's kills come from `died` events, attributed by the killer's side.** Each event's `killer` is a unit id:
+  its player says whether the kill was ours; the dead's type gives the kind (fishing/transport first, then the
+  warship role, then citizen/building/other). A warship killed by an enemy is a loss. The 10-minute rings are kept as
+  minute-keyed buckets in memory (upstream `fl_ring`). The events must be passed main -> army -> navy -> fleet; they
+  are drained by main's step, so the fleet reads the same list. Deviation: upstream credits the kill to the ship whose
+  target the dead was; the port credits the killer's side. The minute line now ends `kills W/B/T/C/Bd/O lost=N`.
+  Live runs on Tournament/Large Islands in 20 minutes had no dock/fleet, so the counters are covered by the focused
+  Lua test, not a live fleet battle.

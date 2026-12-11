@@ -1053,7 +1053,7 @@ function M.step(view, memory, orders, budget, events)
         MS.report(view, memory, mem, force)
     end
     scouts(view, memory, mem)
-    NV.step(view, memory, orders, budget, G.role(memory, "force"))
+    NV.step(view, memory, orders, budget, G.role(memory, "force"), events)
     G.step(view, memory)
     if view.time % 60000 < 1000 then
         local force = G.role(memory, "force")

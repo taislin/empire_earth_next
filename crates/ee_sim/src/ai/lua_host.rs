@@ -2335,6 +2335,66 @@ mod tests {
     }
 
     #[test]
+    fn the_fleet_counts_its_kills_and_losses() {
+        // fleet.c fleet_kill/fleet_lost over died events: a kill by one of its ships counts the dead by kind (a
+        // warship also goes into the sunk ring); an enemy's kill of one of its warships is a loss (the lost ring), a
+        // citizen's no ship loss.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 8_000_000,
+            memory_limit: 64 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            ai = {
+                unit = function(id)
+                    if id == 10 then return {id = 10, player = 1, type = "frigate_ship"} end
+                    if id == 20 then return {id = 20, player = 2, type = "frigate_ship"} end
+                    return nil
+                end,
+                class = function(t)
+                    if t == "b_barracks" then return {building = true, category = "building"} end
+                    if t == "citizen" then return {building = false, category = "citizen"} end
+                    return {building = false, category = "ship"}
+                end,
+            }
+            local F = require("ageofai.fleet")
+            local mem = {fl = {}}
+            F._fleet_died(mem, {
+                {kind = "died", type = "frigate_ship", killer = 10, unit = 101},
+                {kind = "died", type = "fishing_boat", killer = 10, unit = 102},
+                {kind = "died", type = "b_barracks", killer = 10, unit = 103},
+                {kind = "died", type = "frigate_ship", killer = 20, unit = 104},
+                {kind = "died", type = "citizen", killer = 20, unit = 105},
+            }, 100000, 1)
+            local k = mem.fl.kills
+            local s = mem.fl.sunkm and mem.fl.sunkm[1] or {}
+            local l = mem.fl.lostm and mem.fl.lostm[1] or {}
+            return string.format("%d %d %d %d %d %d|%d|%d|%d", k[1], k[2], k[3], k[4], k[5], k[6], mem.fl.lost or 0,
+                s.n or 0, l.n or 0)
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"fleet", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        assert_eq!(r, Value::Str(b"1 1 0 0 1 0|1|1|1".to_vec()), "the fleet's counts: {r:?}");
+    }
+
+    #[test]
     fn the_army_view_sums_and_links() {
         // army_view.c's pure parts: the summary of members, its damage a second at a target, and the linking of
         // known enemies into armies (the game records are the caller's; these are plain tables).

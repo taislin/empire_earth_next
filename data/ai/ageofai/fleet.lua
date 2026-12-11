@@ -46,6 +46,9 @@
 --   in the bank (fleet.c fl_harbours);
 -- - THE SQUADRONS (sea_squadrons, off in the port): ageofai.squadrons leads the ships instead of this one fleet; the
 --   switch is read here and the ships are handed over after the scan (fleet.c fleet_tick's sq_tick).
+-- - KILLS AND LOSSES: a died event whose killer is one of its warships counts the dead by kind (warship, fishing boat,
+--   transport, citizen, building, other), a warship kill into the sunk ring; an enemy's kill of one of its warships is
+--   a loss, into the lost ring (10 game minutes). The minute line prints kills W/B/T/C/Bd/O and lost.
 -- The fleet's own warship orders (fl_build) are in ageofai.navy (the account pays them).
 local S = require("ageofai.settings")
 local ST = require("ageofai.storms")   -- [storms.c] the enemy storms' danger zones
@@ -1904,8 +1907,78 @@ end
 -- exclude: ids the fleet leaves alone (the landing's escorts, the sea scout). `memory`: the AI's memory (the squadrons
 -- keep their groups in it; nil: none). Returns the scan (navy.lua reads the docks and towers from it)
 
-function M.step(view, mem, L, exclude, memory)
+-- THE KILLS AND LOSSES (fleet.c fleet_kill / fleet_lost): a died event whose killer is one of its warships counts the
+-- dead by kind (warship, fishing boat, transport, citizen, building, other); one killed by an enemy that is a warship
+-- of its own is a loss. The 10-minute rings (lostm/sunkm) follow fl_ring.
+local function kill_kind(t)
+    if t == nil then
+        return 6
+    end
+    if t:find("fishing") then
+        return 2
+    end
+    if t:find("transport") or t:find("carrier") then
+        return 3
+    end
+    if M.role(t) ~= 0 then
+        return 1
+    end
+    local c = ai.class(t)
+    if c ~= nil then
+        if c.category == "citizen" then
+            return 4
+        end
+        if c.building then
+            return 5
+        end
+    end
+    return 6
+end
+
+local function ring_add(f, key, now)
+    local mi = now // 60000
+    local b = mi % 10
+    local r = f[key]
+    if r == nil then
+        r = {}
+        f[key] = r
+    end
+    if r[b] == nil or r[b].m ~= mi then
+        r[b] = {m = mi, n = 0}
+    end
+    r[b].n = r[b].n + 1
+end
+
+local function fleet_died(mem, events, now, me)
+    local f = mem.fl
+    if f == nil then
+        f = {}
+        mem.fl = f
+    end
+    f.kills = f.kills or {0, 0, 0, 0, 0, 0}
+    for _, e in ipairs(events or {}) do
+        if e.kind == "died" and e.type ~= nil then
+            local k = e.killer ~= nil and ai.unit(e.killer) or nil
+            if k ~= nil and k.player == me then
+                local kind = kill_kind(e.type)
+                f.kills[kind] = f.kills[kind] + 1
+                if kind == 1 then
+                    ring_add(f, "sunkm", now)
+                end
+            elseif k ~= nil and M.role(e.type) ~= 0 then
+                f.lost = (f.lost or 0) + 1
+                ring_add(f, "lostm", now)
+            end
+        end
+    end
+end
+
+function M.step(view, mem, L, exclude, memory, events)
     local now = view.time
+    local me = view.player or 0
+    if events ~= nil then
+        fleet_died(mem, events, now, me)
+    end
     if mem.last ~= nil and now - mem.last < 2000 then
         return nil
     end
@@ -2047,14 +2120,19 @@ function M.step(view, mem, L, exclude, memory)
     if now - (mem.log_t or 0) >= 60000 then
         mem.log_t = now
         local hp, hm = hp_of(f.ships)
-        print(string.format("fleet ships=%d hp=%d%% ratio=%.2f known=%d target=%d %s rally=%d,%d towers=%d guard=%d,%d haven=%d,%d danger=%d pulled=%d repaired=%d masses=%d strikes=%d forces=e%d/h%d/hu%d/r%d/p%d",
+        local k = f.kills or {0, 0, 0, 0, 0, 0}
+        print(string.format("fleet ships=%d hp=%d%% ratio=%.2f known=%d target=%d %s rally=%d,%d towers=%d guard=%d,%d haven=%d,%d danger=%d pulled=%d repaired=%d masses=%d strikes=%d forces=e%d/h%d/hu%d/r%d/p%d | kills W%d B%d T%d C%d Bd%d O%d lost=%d",
             #f.ships, hm > 0 and 100 * hp // hm or 0, math.min(rr, 99), #s.es, target, mem.mass and "massing" or mem.split and "split" or "one-fleet",
             mem.rx or -1, mem.ry or -1, mem.rcover or 0, mem.gx, mem.gy, mem.hx or -1, mem.hy or -1, #s.dz, mem.pulls or 0, mem.repaired or 0,
-            mem.masses or 0, mem.strikes or 0, #forces.escort, #forces.home, #forces.hunt, #forces.raid, #forces.patrol))
+            mem.masses or 0, mem.strikes or 0, #forces.escort, #forces.home, #forces.hunt, #forces.raid, #forces.patrol,
+            k[1], k[2], k[3], k[4], k[5], k[6], f.lost or 0))
     end
     f.ships = nil
     return s
 end
+
+-- TEST ONLY: the died events' kills/losses (the Lua test the_fleet_counts_its_kills_and_losses)
+M._fleet_died = fleet_died
 
 -- the fleet's own warship orders need the scan's docks: the last scan
 function M.last_scan()

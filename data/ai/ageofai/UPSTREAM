@@ -462,8 +462,12 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 (the fishing grounds cleared 3 minutes, the shore, the sweep), the retreat 45 s, fleet_cover (to
                 a dock under half, until 80%; retreats under the towers), fl_boats (to the dock, released after a
                 minute), fl_move round a zone, fl_flee, fl_rally_tower (in navy.lua: the newest tower on the coast by
-                the dock farthest from the enemy, every 2 minutes, 3 a game). Missing: the kill / loss counters
-                and the losing-at-sea shelter (no kill events by target). From the port forward (7a17182): FLEET
+                the dock farthest from the enemy, every 2 minutes, 3 a game). THE KILLS AND LOSSES: a died event
+                whose killer is one of its warships counts the dead by kind (warships, fishing boats, transports,
+                citizens, buildings, other; a warship into the sunk ring), an enemy's kill of one of its warships is a
+                loss (the lost ring); the minute line prints them. DEVIATION: the kill is the killer's side's, not the
+                ship whose target it was (the port keeps no target serials for the dead). From the port forward
+                (7a17182): FLEET
                 STATION (territories.c's sea with the longest shore along land it holds, weighted by the enemy
                 warships seen, kept unless another weighs a third more), HARBOURS (a dock for each sea territory
                 along its land that has none, a tower by every dock, a second where enemy warships were seen or with

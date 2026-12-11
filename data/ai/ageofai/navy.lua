@@ -1622,7 +1622,7 @@ end
 -- ---------------------------------------------------------------------------------------------------------------
 -- The step
 
-function M.step(view, memory, orders, budget, force)
+function M.step(view, memory, orders, budget, force, events)
     memory.navy = memory.navy or {}
     local mem = memory.navy
     memory.eco = memory.eco or {}
@@ -1767,7 +1767,7 @@ function M.step(view, memory, orders, budget, force)
     mem.fleet = mem.fleet or {}
     mem.fleet.target = mem.target
     if share(view, mem) > 0 then
-        F.step(view, mem.fleet, landing_phase(mem), exclude, memory)
+        F.step(view, mem.fleet, landing_phase(mem), exclude, memory, events)
         mem.shelter = mem.fleet.shelter
         if S.navy_fleet_mass then
             rally_tower(view, mem, order)
