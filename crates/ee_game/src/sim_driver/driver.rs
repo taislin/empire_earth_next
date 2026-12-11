@@ -136,6 +136,7 @@ struct Run {
     volcano_shots: u32,
     volcano_total: u32,
     volcano_seen: Vec<u32>,
+    next_contact: i32,
 }
 
 /// The after-tick's schedules, kept over a batch's games (the C++ driver's function statics).
@@ -681,6 +682,25 @@ impl Driver {
             }
             if !options.quiet {
                 self.note(&format!("game s {} PT {pt}:{line}", time / 1000));
+            }
+        }
+        // --contact: every minute from the first, the nearest pair of the computer players' soldiers to their middle
+        if options.contact_ms >= 0 {
+            let due = {
+                let mut run = lock(&self.run);
+                if run.next_contact < 0 {
+                    run.next_contact = options.contact_ms;
+                }
+                if time >= run.next_contact {
+                    run.next_contact = time + 60000;
+                    true
+                } else {
+                    false
+                }
+            };
+            if due {
+                let n = self.game.contact();
+                self.note(&format!("CONTACT {n} at game ms {time}"));
             }
         }
         // --flare: once, the idle human's flare at the player's first building, told to its allies
@@ -1286,6 +1306,11 @@ impl Driver {
         for &(p, attack, x, y) in &options.scen_targets {
             ee_sim::scenario::effect_ai::add_target(p, x, y, attack);
             self.note(&format!("SCEN-TARGET P{p} {} {x},{y}", if attack { "attack" } else { "defend" }));
+        }
+        // a unit made by hand before the AI's first step (upstream's `spawn` test command): a forced contact
+        for (p, unit_type, x, y) in &options.spawns {
+            let id = self.game.spawn_unit(*p, unit_type, *x, *y);
+            self.note(&format!("SPAWN P{p} {unit_type} {x},{y} -> {id}"));
         }
         self.game.lock(EE_SIM_DRIVER_WRITE_LOCK);
         let (count, current) = {

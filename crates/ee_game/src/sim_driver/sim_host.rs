@@ -356,6 +356,86 @@ fn first_building(player: u32) -> usize {
     0
 }
 
+/// the first land soldier `player` has on the map (a class of category 5 with attack; not a building): (unit, x, y)
+fn first_soldier(player: u32) -> (usize, i32, i32) {
+    let p = crate::tech_tree::objects::world_player(player as i64);
+    let mut u = if p != 0 { gc::pobj(p).mFirstUnit.raw() } else { 0 };
+    while u != 0 {
+        let cl = crate::gamecpp::records::unit_class(u);
+        if cl != 0
+            && crate::gamecpp::records::un(u).mComplexUnit.is_some()
+            && (crate::gamecpp::records::un(u).mHitPoints as i64) as i32 > 0
+            && crate::gamecpp::records::uc(cl).mCategory == 5
+            && crate::gamecpp::records::uc(cl).mAttack > 0
+        {
+            let x = (crate::gamecpp::records::rts(u).mTileX as i64) as i32;
+            let y = (crate::gamecpp::records::rts(u).mTileY as i64) as i32;
+            if x != -10000 {
+                return (u, x, y);
+            }
+        }
+        u = crate::gamecpp::records::unit_next(u);
+    }
+    (0, 0, 0)
+}
+
+/// --contact: the nearest pair of the computer players' soldiers ordered to their middle (a forced contact for the
+/// counter/escort/creep paths): the units moved
+pub fn contact() -> u32 {
+    let mut sol = Vec::new();
+    for p in 2..h(O::NumPlayers, 0, &[]) {
+        let (u, x, y) = first_soldier(p as u32);
+        if u != 0 {
+            sol.push((p as u32, u, x, y));
+        }
+    }
+    if sol.len() < 2 {
+        return 0;
+    }
+    let mut bi = (0usize, 1usize);
+    let mut bd = i64::MAX;
+    for i in 0..sol.len() {
+        for j in i + 1..sol.len() {
+            let dx = i64::from(sol[i].2 - sol[j].2);
+            let dy = i64::from(sol[i].3 - sol[j].3);
+            let d = dx * dx + dy * dy;
+            if d < bd {
+                bd = d;
+                bi = (i, j);
+            }
+        }
+    }
+    let mx = (sol[bi.0].2 + sol[bi.1].2) / 2;
+    let my = (sol[bi.0].3 + sol[bi.1].3) / 2;
+    for k in [bi.0, bi.1] {
+        let unit = sol[k].1;
+        // SAFETY: a live unit of the world, on the simulation thread
+        ee_sim::units::eu_body::game::ee_units_eu_body(
+            ee_sim::units::eu_body::EE_UNITS_EU_DO_MOVE_TO,
+            unit as *mut c_void,
+            i64::from(mx),
+            i64::from(my),
+            1,
+        );
+    }
+    2
+}
+
+/// --spawn: a unit of the data's `unit_type` for `player` at the tile (the class's CreateUnit, as a scenario
+/// effect's create / upstream's `spawn` test command): the id, 0 when the type or the player is not there.
+pub fn spawn_unit(player: u32, unit_type: &str, x: i32, y: i32) -> u32 {
+    let class_id = ee_sim::ai::names_db::class_by_name(unit_type.as_bytes());
+    if class_id < 0 || class_id >= h(O::ClassCount, 0, &[]) {
+        return 0;
+    }
+    let class = crate::tech_tree::objects::class_at(class_id);
+    if class == 0 {
+        return 0;
+    }
+    // the CreateUnit body takes the player's index (the world compose's *2); the option's is that index
+    h(O::ClassCreateUnit, class as usize, &[x as i64, y as i64, i64::from(player), 0]) as u32
+}
+
 /// --flare: the idle human's flare at the building, told to the human's allies as EEMSendFlare::Execute tells them
 /// (EEPlayer::FlareReceived): the AIs' answer to an ally's flare, which no computer sends.
 pub fn flare(player: u32) -> EeSimDriverSpot {

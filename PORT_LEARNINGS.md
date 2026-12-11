@@ -46975,3 +46975,17 @@ they mark their water by zeroing the tile (space!), not by height alone.
   AI's own types the enemy saw, `AVX_ANTICIPATE` (0.5) of what it fields, and maps each class. The pool is the AI's
   tech tree at the enemy's epoch (its own civilization's offer, a deviation); the minute line names the expectation.
   The pure pair takes the classes/stats/counters callbacks, so the Lua host tests them without a game.
+
+## Forcing a contact in EE-SIM: `--spawn` and `--contact`
+
+- **`--spawn PLAYER:TYPE:X:Y`** makes a unit before the AI's first step through the class's `CreateUnit`
+  (`ClassCreateUnit`, the body the missile sweep and the scenario effects use). A 15-minute Middle Ages game with two
+  clubmen spawned at a town's edge made them fight (the survivor stood at 3 of 135 hit points), but the AI's memory
+  never recorded the enemy (`army view: ... against what it knows: nothing known`), so the counters' `av.seen` stayed
+  empty: the class `CreateUnit` at a tile is not the scenario's full create (FindPlacement/AddToMap), and a unit made
+  that way is not seen.
+- **`--contact SECONDS`** orders the nearest pair of the computer players' soldiers to their middle every minute
+  (`EU_DO_MOVE_TO`), existing units only. In the passive late-start games the AIs had no land soldier at the first
+  contacts (`CONTACT 0`); by the time one had an army the minute's order had passed. No error either way.
+- The counter log line is therefore still not exercised live: the pure Lua test is the evidence (class -> type, the
+  3/2/1 vote), and a scenario-based spawn/contact (or AIs that build soldiers earlier) is the next way to it.

@@ -59,9 +59,15 @@ pub struct Options {
     /// `--volcano SECONDS:PLAYER`: -1 none
     pub volcano_ms: i32,
     pub volcano_player: u32,
+    /// `--contact SECONDS`: every interval from this second, the nearest pair of the computer players' soldiers is
+    /// ordered to their middle (a forced contact for the counter/escort/creep paths); -1 none
+    pub contact_ms: i32,
     /// `--scen-target PLAYER:KIND:X:Y` (KIND attack or defend): a scenario military target set by hand, as upstream's
     /// `scentarget` test command adds one (the AI scripts read it through ai.scen_targets)
     pub scen_targets: Vec<(u32, bool, i32, i32)>,
+    /// `--spawn PLAYER:TYPE:X:Y`: a unit made for a player at a tile before the AI's first step (the AI test seam of
+    /// upstream's `spawn` command: a contact forced for the counters/escort/creep paths)
+    pub spawns: Vec<(u32, String, i32, i32)>,
     /// `--games`: the game's stderr ("" the process's)
     pub err: String,
     /// `--games`: the game's name in the batch's markers
@@ -111,7 +117,9 @@ impl Default for Options {
             flare_player: 0,
             volcano_ms: -1,
             volcano_player: 0,
+            contact_ms: -1,
             scen_targets: Vec::new(),
+            spawns: Vec::new(),
             err: String::new(),
             id: String::new(),
         }
@@ -265,7 +273,7 @@ pub enum Taken {
     Bad(String),
 }
 
-const WITH_VALUE: [&str; 19] = [
+const WITH_VALUE: [&str; 21] = [
     "--seed",
     "--ai",
     "--map-size",
@@ -278,6 +286,8 @@ const WITH_VALUE: [&str; 19] = [
     "--flare",
     "--volcano",
     "--scen-target",
+    "--spawn",
+    "--contact",
     "--engine",
     "--report",
     "--trace",
@@ -286,6 +296,15 @@ const WITH_VALUE: [&str; 19] = [
     "--out",
     "--id",
 ];
+
+/// `PLAYER:TYPE:X:Y` of `--spawn` (the unit type by the data's name, as ai.class takes it).
+fn player_type_xy(a: &str, v: &str) -> Result<(u32, String, i32, i32), String> {
+    let p: Vec<&str> = v.split(':').collect();
+    if p.len() != 4 || p[1].is_empty() {
+        return Err(format!("{a} PLAYER:TYPE:X:Y"));
+    }
+    Ok((c_atol(p[0]) as u32, p[1].to_string(), c_atol(p[2]), c_atol(p[3])))
+}
 
 fn seconds_player(a: &str, v: &str) -> Result<(i32, u32), String> {
     let Some(c) = v.find(':') else { return Err(format!("{a} SECONDS:PLAYER")) };
@@ -342,8 +361,13 @@ pub fn game_option(args: &[String], index: &mut usize, o: &mut Options, make_dir
             Ok((ms, p)) => (o.volcano_ms, o.volcano_player) = (ms, p),
             Err(e) => return Taken::Bad(e),
         },
+        "--contact" => o.contact_ms = (c_atof(&v) * 1000.0) as i32,
         "--scen-target" => match player_kind_xy(a, &v) {
             Ok(t) => o.scen_targets.push(t),
+            Err(e) => return Taken::Bad(e),
+        },
+        "--spawn" => match player_type_xy(a, &v) {
+            Ok(t) => o.spawns.push(t),
             Err(e) => return Taken::Bad(e),
         },
         "--engine" => o.engine = v,

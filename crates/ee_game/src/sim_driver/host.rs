@@ -90,6 +90,14 @@ pub trait Game: Send + Sync {
     fn set_after_tick(&self, on: bool);
     fn set_switches(&self, s: &EeSimDriverSwitches);
     fn no_human_defeat_hits(&self, op: i32) -> i32;
+    /// a unit of `unit_type` (a data name) for `player` at the tile, before the AI's first step (0: not made)
+    fn spawn_unit(&self, _player: u32, _unit_type: &str, _x: i32, _y: i32) -> u32 {
+        0
+    }
+    /// --contact: the nearest pair of the computer players' soldiers ordered to their middle (the units moved)
+    fn contact(&self) -> u32 {
+        0
+    }
     fn cancel_game(&self);
     fn editor_step(&self, words: &[String]) -> super::editor::Step;
     fn flare(&self, player: u32) -> EeSimDriverSpot;
@@ -192,6 +200,12 @@ impl Game for CppGame {
     }
     fn no_human_defeat_hits(&self, op: i32) -> i32 {
         super::sim_host::no_human_defeat_hits(op)
+    }
+    fn spawn_unit(&self, player: u32, unit_type: &str, x: i32, y: i32) -> u32 {
+        super::sim_host::spawn_unit(player, unit_type, x, y)
+    }
+    fn contact(&self) -> u32 {
+        super::sim_host::contact()
     }
     fn cancel_game(&self) {
         super::sim_host::cancel_game()
