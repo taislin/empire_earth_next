@@ -272,7 +272,12 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 hit points x attack against the memory's, SN_PUSH, on to the next building, SN_BACK, SN_PUSH_WAIT),
                 SCOUTS (SN_SCOUTS, the fastest that sees furthest, SN_SCOUT_GIVE_UP, SN_SCOUT_REST, A LOOK AGAIN
                 SN_RESCOUT), PATROLS (watch.lua's patrols_wanted/patrol_target/skip), DEMOLITION (SN_DEMO idle
-                soldiers at the nearest enemy wall/gate it knows), A STUCK ORDER. Deviations: the territories are
+                soldiers at the nearest enemy wall/gate it knows), A STUCK ORDER, ACROSS THE WATER's GIVING (the
+                ferry's kind-1 trips also carry the stations' spare soldiers of a land: `SN.ferry_pick` is
+                sn_ferry_pick - a pool's soldiers beyond their territories' shares, not a push's, nearest the
+                pick-up; the ferry's lands count the soldiers stationed there, so a short land has its gap; the
+                destination territory is `SN.ferry_dest`, the land's most short, and `SN.ferried` gives each put-off
+                soldier its station). Deviations: the territories are
                 the port's cell model; the shares are computed from the territory's facts (held land 10, +10 an enemy
                 soldier seen, +10 an enemy building beside it, +guard_want/3) because produce.lua has no per-
                 territory share; the judgement has no damage tables; the first building of a push is the one nearest
@@ -933,7 +938,6 @@ through ai.offer/ai.offers, not the model).
 
 Still not ported of the files modified since 0ac6495 (their lines above describe the port at 0ac6495 unless they
 name a newer piece): defence.c's land AA units and maker (airguard.lua builds and counts the AA buildings itself),
-bunker.c's territory giving (stations.c SN_GIVE_STEPS: soldiers moved to a territory short of its share),
 airstrike.c's bomber harassment,
 expand.c's THE LANDING AS THE PLAYER DOES IT, fleet.c's busy-dock bookkeeping and its kill/loss counters,
 and the newer parts of intel.c,

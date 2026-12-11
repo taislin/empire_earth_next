@@ -47258,3 +47258,12 @@ they mark their water by zeroing the tile (space!), not by height alone.
   floor is the port's stand-in for upstream's spend_reserve subtraction. Pinned by
   `towns_grow_the_one_with_the_fewest_buildings` (town 33 with 0 built; tower; six towers -> Hospital; a full town ->
   none). The bit is off upstream's default; no resource town stood in the short runs, so the test is the evidence.
+
+- **The stations' cross-water giving rides the ferry's existing kind-1 trips.** The ferry's lands already carry a
+  `gap = sold - want` from the territories' guard wants; with `settings.stations` on the lands add the soldiers the
+  stations station there (`SN.stationed`), so their spare ones show. `start(kind=1)` fills the rest of the transport
+  from `SN.ferry_pick` (a pool's soldiers beyond their territories' shares, not a push's, nearest the pick-up), and the
+  trip's `to_ter` is `SN.ferry_dest` (the land's territory most short). On unloading, `SN.ferried` makes them that
+  territory's. A pure `spare_pick` is pinned by `the_stations_spare_soldiers_fill_a_short_land` (two in territory 1
+  against a share of 1 give one, territory 2 under its share gives none; a pushing territory none). A 600 s Tournament
+  Islands run with stations on reached no transport (no trip), but ran clean; the default is stations off.

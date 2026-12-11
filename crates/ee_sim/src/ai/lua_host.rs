@@ -2722,6 +2722,62 @@ mod tests {
     }
 
     #[test]
+    fn the_stations_spare_soldiers_fill_a_short_land() {
+        // stations.c sn_ferry_pick: a pool's soldiers on a land beyond their territories' shares, not a push's, the
+        // nearest to the pick-up first; a territory under its share gives none.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 8_000_000,
+            memory_limit: 64 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            ai = {
+                unit = function(id)
+                    if id == 10 then return {id = 10, x = 10, y = 10, inside = nil} end
+                    if id == 12 then return {id = 12, x = 20, y = 20, inside = nil} end
+                    if id == 11 then return {id = 11, x = 50, y = 50, inside = nil} end
+                    return nil
+                end,
+            }
+            local S = require("ageofai.stations")
+            local units = {
+                {id = 10, pool = 1, scout = 0, hp = 100, ter = 1},
+                {id = 11, pool = 1, scout = 0, hp = 100, ter = 2},
+                {id = 12, pool = 1, scout = 0, hp = 100, ter = 1},
+                {id = 13, pool = 2, scout = 0, hp = 100, ter = 1},
+                {id = 14, pool = 1, scout = 1, hp = 100, ter = 1},
+            }
+            local tc = {[1] = 1, [2] = 2}
+            local area = {[1] = 7, [2] = 7}
+            local got = S._spare_pick(units, tc, 2, function(r) return area[r] end, 7, 10, 10, 2,
+                function(id) return ai.unit(id) end, function() return false end)
+            local none = S._spare_pick(units, tc, 2, function(r) return area[r] end, 7, 10, 10, 2,
+                function(id) return ai.unit(id) end, function(ter) return ter == 1 end)
+            return string.format("%d,%d|%s", got[1], got[2], #none == 0 and "none" or "some")
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"spare", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        assert_eq!(r, Value::Str(b"10,12|none".to_vec()), "the spare soldiers: {r:?}");
+    }
+
+    #[test]
     fn the_army_view_sums_and_links() {
         // army_view.c's pure parts: the summary of members, its damage a second at a target, and the linking of
         // known enemies into armies (the game records are the caller's; these are plain tables).

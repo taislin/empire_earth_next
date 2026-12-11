@@ -1954,6 +1954,80 @@ function M.ferried(memory, id, ter, scout)
     mem.ferried = (mem.ferried or 0) + 1
 end
 
+-- THE STATIONS' SPARE SOLDIERS for the ferry (stations.c sn_ferry_pick / sn_lands): a pool's soldiers on a land
+-- beyond their territories' shares (not a push's, not one the enemy is in), nearest a point first.
+local function spare_pick(units, tc, count, area_of, land, x, y, max, unit_of, is_push)
+    local cnt = {}
+    for _, e in ipairs(units) do
+        if e.pool == SNP_MAIN and e.scout == SC_TER and e.ter >= 1 and e.ter <= count then
+            cnt[e.ter] = (cnt[e.ter] or 0) + 1
+        end
+    end
+    local cand = {}
+    for _, e in ipairs(units) do
+        if e.pool == SNP_MAIN and e.scout == SC_TER and e.hp > 0 and e.ter >= 1 and e.ter <= count
+                and (cnt[e.ter] or 0) > (tc[e.ter] or 0) and area_of(e.ter) == land and not is_push(e.ter) then
+            local u = unit_of(e.id)
+            if u ~= nil and u.inside == nil and u.x ~= nil then
+                cand[#cand + 1] = {id = e.id, d = d2(u.x, u.y, x, y)}
+            end
+        end
+    end
+    table.sort(cand, function(a, b)
+        if a.d ~= b.d then
+            return a.d < b.d
+        end
+        return a.id < b.id
+    end)
+    local out = {}
+    for k = 1, math.min(max or 0, #cand) do
+        out[k] = cand[k].id
+    end
+    return out
+end
+
+-- the stations' spare soldiers on `land` near (x, y), at most max: the ferry's passengers for a short land there
+function M.ferry_pick(view, memory, land, x, y, max)
+    local mem = memory.stations
+    if not S.stations or mem == nil or land == nil or land == 0 then
+        return {}
+    end
+    local function is_push(ter)
+        for k = 1, SN_PUSHES do
+            local p = mem.push[k]
+            if p ~= nil and p.on ~= 0 and (p.from == ter or p.into == ter) then
+                return true
+            end
+        end
+        return false
+    end
+    return spare_pick(mem.u or {}, mem.tc or {}, T.count(), T.area_of, land, x, y, max, function(id)
+        return ai.unit(id)
+    end, is_push)
+end
+
+-- the territory on `land` most short of its share: the ferry's destination there (nil when none)
+function M.ferry_dest(memory, land)
+    local mem = memory.stations
+    if mem == nil or land == nil then
+        return nil
+    end
+    local best, bd = nil, 0
+    for r = 1, T.count() do
+        local q = T.info(r)
+        if q ~= nil and q.land and T.area_of(r) == land then
+            local d = (mem.tc[r] or 0) - (mem.ac[r] or 0)
+            if d > bd then
+                best, bd = r, d
+            end
+        end
+    end
+    return best
+end
+
+-- TEST ONLY: the spare-soldier picker (the Lua test the_stations_spare_soldiers_fill_a_short_land)
+M._spare_pick = spare_pick
+
 -- a citizen of push k put off by its beach (sn_bh_land): the bridgehead's from now on
 function M.bh_land(memory, k, id)
     local mem = memory.stations

@@ -318,6 +318,18 @@ local function lands_fresh(view, memory, f, now)
             end
         end
     end
+    if S.stations then
+        for r = 1, TV.count() do
+            local n = SN.stationed(memory, r)
+            if n > 0 then
+                local info = TV.info(r)
+                if info ~= nil and info.land and (info.cont or 0) ~= 0 then
+                    local l = land_of(lands, order, info.cont)
+                    l.sold = l.sold + n
+                end
+            end
+        end
+    end
     ids = ai.units{category = "citizen", held = "engine", limit = 200}
     if #ids > 0 then
         local cols = ai.get(ids, {"x", "y", "inside", "action", "gathers"})
@@ -576,9 +588,9 @@ local function start(view, memory, f, kind, imp, a, b, n, dx, dy, now, orders, t
     local cits = 0
     if kind == 1 then
         local ids = ai.units{category = "soldier", held = "engine", near = {dx, dy, 2000}, limit = 32}
+        local want = math.min(n, FY_PASS_MAX)
         if #ids > 0 then
             local cols = ai.get(ids, {"x", "y", "inside", "action"})
-            local want = math.min(n, FY_PASS_MAX)
             for k, id in ipairs(ids) do
                 if #pass >= want then
                     break
@@ -590,6 +602,11 @@ local function start(view, memory, f, kind, imp, a, b, n, dx, dy, now, orders, t
                         pass[#pass + 1] = id
                     end
                 end
+            end
+        end
+        if S.stations and #pass < want then
+            for _, id in ipairs(SN.ferry_pick(view, memory, a, dx, dy, want - #pass)) do
+                pass[#pass + 1] = id
             end
         end
     elseif kind == 2 then
@@ -736,6 +753,7 @@ local function start(view, memory, f, kind, imp, a, b, n, dx, dy, now, orders, t
     t.phase, t.kind, t.imp, t.npass, t.pass = 1, kind, imp, #pass, pass
     t.push, t.nsold = push or -1, #pass - cits
     t.ship, t.stype, t.from, t.to, t.ocean = best.id, best.type, a, b, bsea
+    t.to_ter = (S.stations and kind == 1) and SN.ferry_dest(memory, b) or nil
     t.pick_x, t.pick_y, t.pick_wx, t.pick_wy = bslot.pick_x, bslot.pick_y, bslot.pick_wx, bslot.pick_wy
     t.drop_x, t.drop_y, t.drop_wx, t.drop_wy = bslot.drop_x, bslot.drop_y, bslot.drop_wx, bslot.drop_wy
     t.dest_x, t.dest_y = dx, dy
@@ -1022,6 +1040,8 @@ local function trip_act(view, memory, f, t, now)
                         ai.move(id, t.dest_x, t.dest_y)
                         if t.kind == 3 then
                             SN.ferried(memory, id, t.from)   -- ACROSS: the push's soldier, its station again
+                        elseif t.kind == 1 and t.to_ter ~= nil then
+                            SN.ferried(memory, id, t.to_ter)   -- GIVING BY FERRY: the short territory's now
                         end
                     end
                 end
