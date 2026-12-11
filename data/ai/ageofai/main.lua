@@ -163,6 +163,30 @@ local function nomad_sail(view, memory)
             -- the shore must be on the boat's own sea: a land tile on another water body is not a linked landing
             local ut = ai.tile(u.x, u.y)
             local from_sea = ut ~= nil and ut.sea or nil
+            if ut ~= nil and ut.terrain == 12 then
+                -- SPACE (a planetfall transport): the hull is over a planet's space. Unload onto an orthogonal land
+                -- tile the engine allows a space transport to unload at (the open space regions carry no CNTQ link to
+                -- their planet, so CanUnloadAt's base test decides); there is no sea shore to sail to. ai.shore names
+                -- the planet's sea and its diagonal coast, which is no unload for a space hull.
+                local lx, ly
+                for _, d in ipairs({{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) do
+                    local qx, qy = u.x + d[1], u.y + d[2]
+                    local t = ai.tile(qx, qy)
+                    if t ~= nil and t.continent ~= nil and t.continent ~= 0
+                            and (ai.can_unload == nil or ai.can_unload(id, qx, qy)) then
+                        lx, ly = qx, qy
+                        break
+                    end
+                end
+                if lx ~= nil then
+                    ai.unload({id}, lx, ly)
+                elseif ai.explore ~= nil then
+                    -- a hull with no land beside it: fly on until a planet's coast is in reach
+                    ai.explore({id})
+                end
+                sailed = true
+                goto next_ship
+            end
             local sx, sy, sea = ai.shore(u.x, u.y, {sea = from_sea, max = 40})
             if sx ~= nil and not nomad_land_room(sx, sy) then
                 -- a shore whose land is only its own footprint (a tiny island): sail on and look for one with room;

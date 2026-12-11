@@ -47124,3 +47124,11 @@ they mark their water by zeroing the tile (space!), not by height alone.
   unloading. The planetfall transports also start in the space **nearest** their planet, not the farthest (upstream's
   far-off start is unreachable by the AI). P4 lands and founds; P2/P3 still do not because the engine does not carry
   out a long space `ai.move` (accepted, action idle; `ai.explore` moves). A sea landfall still all three towns.
+
+- **A planetfall transport's landing is an orthogonal tile, not `ai.shore`'s diagonal coast.** The space hull sits on
+  a planet's space; `ai.shore` names the planet's sea and returns a diagonal coast tile, but `ai.move` to it never
+  moves the hull (it is land, and the space move targets a space tile). The fix is the engine seam `ai.can_unload`
+  (`EEUnitClass::CanUnloadAt`): scan the four tiles beside the hull and unload onto a land tile whose continent is set
+  and that the test allows. A space transport passes on the base test alone, because the open space regions carry no
+  CNTQ link to their planet. With that, both planetfall seeds land all three AIs (seed 43 by 240 s; seed 44 P2/P4 by
+  240 s, P3 by 480 s). The sea landfall's `ai.shore` path is untouched.
