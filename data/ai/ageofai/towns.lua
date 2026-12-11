@@ -72,7 +72,7 @@
 -- WORK (expand.c citizens_useful, for the surrender): a citizen counts when it is aboard or inside something, on a
 -- land with a drop site, able to build one (the wood for a Settlement) or reachable by the rescue - not every citizen.
 --
--- Not ported (UPSTREAM says so): towns.c 64 GROW, 128 FORT, 256 TAKE MINES and
+-- Not ported (UPSTREAM says so): towns.c 128 FORT, 256 TAKE MINES and
 -- 512 MINE RAIDS (armies.c's), the sites' memory and the crew; expand.c 16 EXTRA (the citizens' goal) and 512 GUNS,
 -- 1024 THE LANDING AS THE PLAYER DOES IT (the beachhead, its phases 5-7 and the tower at the
 -- unload tile: towns.lua's outpost keeps phases 1-4), the empty transport's scouting trip (phase 4: here an island's
@@ -1759,6 +1759,98 @@ local function tn_scout_watch(mem, view, now)
     end
 end
 
+-- SPREAD's GROWTH (towns.c 64, with 16): every 30 s, with wood and stone beyond what the budget holds back by
+-- TN_GROW_WOOD / TN_GROW_STONE, one more project at the standing town with the fewest built and nothing going up:
+-- towers up to 6, then a Hospital, a Temple, a University, then production (army_plan's pick, else Barracks) up to 3.
+local TN_GROW_WOOD = 400
+local TN_GROW_STONE = 200
+local TN_GROW_TOWERS = 6
+local TN_GROW_PROD = 3
+
+local function grow_town(towns)
+    local best, fewest = nil, nil
+    for _, t in ipairs(towns) do
+        if t.state == 2 and not t.forward and #t.proj < TN_PROJ then
+            local busy, n = false, 0
+            for _, p in ipairs(t.proj) do
+                busy = busy or p.state < 2
+                if p.state == 2 then
+                    n = n + 1
+                end
+            end
+            if not busy and (fewest == nil or n < fewest) then
+                best, fewest = t, n
+            end
+        end
+    end
+    return best, fewest
+end
+
+local function grow_project(t, view, memory)
+    local towers, prods = 0, 0
+    local has_h, has_t, has_u = false, false, false
+    for _, p in ipairs(t.proj) do
+        if p.state ~= 3 then
+            if p.kind == TK_TOWER then
+                towers = towers + 1
+            elseif p.kind == TK_PROD then
+                if p.want == "b_hospital" then
+                    has_h = true
+                elseif p.want == "b_temple" then
+                    has_t = true
+                elseif p.want == "b_university" then
+                    has_u = true
+                else
+                    prods = prods + 1
+                end
+            end
+        end
+    end
+    if towers < TN_GROW_TOWERS then
+        return TK_TOWER, nil
+    end
+    if not has_h and V.cost(view, "b_hospital") ~= nil then
+        return TK_PROD, "b_hospital"
+    end
+    if not has_t and V.cost(view, "b_temple") ~= nil then
+        return TK_PROD, "b_temple"
+    end
+    if not has_u and V.cost(view, "b_university") ~= nil then
+        return TK_PROD, "b_university"
+    end
+    if prods < TN_GROW_PROD then
+        return TK_PROD, prod_type(memory)
+    end
+    return nil
+end
+
+local function towns_grow(mem, memory, view, now)
+    if not (has(S.towns, 16) and has(S.towns, 64)) then
+        return
+    end
+    if mem.grow_t ~= nil and now - mem.grow_t < 30000 then
+        return
+    end
+    if (view.stock.wood or 0) < TN_GROW_WOOD or (view.stock.stone or 0) < TN_GROW_STONE then
+        return
+    end
+    local t = grow_town(mem.towns)
+    if t == nil then
+        return
+    end
+    local kind, want = grow_project(t, view, memory)
+    if kind == nil then
+        return
+    end
+    mem.grow_t = now > 0 and now or 1
+    t.proj[#t.proj + 1] = {kind = kind, want = want, state = 0, tries = 0, waits = 0, id = 0, x = 0, y = 0, type = ""}
+    if #t.cit < 3 then
+        take_cits(mem, view, t, 3)
+    end
+    mem.grown = (mem.grown or 0) + 1
+    say("grow %s at=%d,%d towns=%d", want or "tower", t.x, t.y, #mem.towns)
+end
+
 local function tn_plan(mem, memory, view, budget, hc, now)
     local n, going, nf, fgoing = 0, 0, 0, 0
     for _, t in ipairs(mem.towns) do
@@ -1888,6 +1980,7 @@ local function tn_plan(mem, memory, view, budget, hc, now)
         mem.why = nil
     end
     towns_production(mem, memory, view, w, now)
+    towns_grow(mem, memory, view, now)
     if w ~= nil then
         tn_scout(mem, view, w, hc, now)
     end
@@ -3888,6 +3981,8 @@ end
 -- SPREAD's scout target (the test the_scout_looks_at_the_unseen_land_by_its_towns)
 M._prod_town = prod_town
 M._scout_target = scout_target
+M._grow_town = grow_town
+M._grow_project = grow_project
 M.sea_held = sea_held
 
 -- TEST ONLY: the FORT's geometry and rules over a fake map (the Lua test the_fort_corners_and_walls_hold), and the

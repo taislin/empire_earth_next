@@ -2662,6 +2662,66 @@ mod tests {
     }
 
     #[test]
+    fn towns_grow_the_one_with_the_fewest_buildings() {
+        // towns.c GROW: the standing town with the fewest built and nothing going up; towers to 6, then Hospital,
+        // Temple, University, then production to 3.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 8_000_000,
+            memory_limit: 64 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            ai = {}
+            local T = require("ageofai.towns")
+            local function proj(kind, state, want) return {kind = kind, state = state, want = want} end
+            local t1 = {x = 11, y = 1, state = 2, forward = false, proj = {proj(2, 2), proj(2, 1)}}
+            local t2 = {x = 22, y = 2, state = 2, forward = false, proj = {proj(2, 2)}}
+            local t3 = {x = 33, y = 3, state = 2, forward = false, proj = {}}
+            local t4 = {x = 44, y = 4, state = 2, forward = true, proj = {}}
+            local t5 = {x = 55, y = 5, state = 1, proj = {}}
+            local bt, bn = T._grow_town({t1, t2, t3, t4, t5})
+            local view = {costs = {
+                {type = "b_hospital", building = true, cost = {}},
+                {type = "b_temple", building = true, cost = {}},
+                {type = "b_university", building = true, cost = {}},
+            }}
+            local mem = {army = {last_producer = "b_barracks"}}
+            local k0, w0 = T._grow_project({proj = {}}, view, mem)
+            local six = {}
+            for k = 1, 6 do six[k] = proj(2, 2) end
+            local k1, w1 = T._grow_project({proj = six}, view, mem)
+            local full = {}
+            for k = 1, 6 do full[#full + 1] = proj(2, 2) end
+            full[#full + 1] = proj(3, 2, "b_hospital")
+            full[#full + 1] = proj(3, 2, "b_temple")
+            full[#full + 1] = proj(3, 2, "b_university")
+            for k = 1, 3 do full[#full + 1] = proj(3, 2, "b_barracks") end
+            local k2 = T._grow_project({proj = full}, view, mem)
+            return string.format("%d,%d|%d,%s|%d,%s|%s", bt.x, bn, k0, tostring(w0), k1, tostring(w1), tostring(k2))
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"grow", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        assert_eq!(r, Value::Str(b"33,0|2,nil|3,b_hospital|nil".to_vec()), "the growth choice: {r:?}");
+    }
+
+    #[test]
     fn the_army_view_sums_and_links() {
         // army_view.c's pure parts: the summary of members, its damage a second at a target, and the linking of
         // known enemies into armies (the game records are the caller's; these are plain tables).

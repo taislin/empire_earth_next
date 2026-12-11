@@ -47249,3 +47249,12 @@ they mark their water by zeroing the tile (space!), not by height alone.
   beyond the front line none; no enemies frees any unseen cell; a covered cell none). The bit is off upstream's default;
   900 s runs with 1+16+32 did not send one (no idle soldier near the base / no unseen cell at the look), so the test is
   the evidence.
+
+- **GROW: the emptiest standing town takes one project, the reserve's floor in stock.** With SPREAD + GROW (16 + 64),
+  every 30 s and with wood/stone at 400/200, `grow_town` picks the state-2 non-forward town with the fewest built
+  (state 2) and no project below state 2. `grow_project` orders: a tower while under 6; then the first of Hospital,
+  Temple, University whose cost the view has; then production (army_plan's producer, else Barracks) under 3. The
+  project is `TK_PROD` for the civil ones (the existing placement), and 3 of the town's citizens build it. The stock
+  floor is the port's stand-in for upstream's spend_reserve subtraction. Pinned by
+  `towns_grow_the_one_with_the_fewest_buildings` (town 33 with 0 built; tower; six towers -> Hospital; a full town ->
+  none). The bit is off upstream's default; no resource town stood in the short runs, so the test is the evidence.
