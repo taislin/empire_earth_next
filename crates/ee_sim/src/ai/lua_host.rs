@@ -2264,8 +2264,8 @@ mod tests {
 
     #[test]
     fn the_army_view_maps_a_counter_class_to_its_type() {
-        // army_view.c avx_class_type/avx_counters over fabricated classes: the core RPS mapping (a spear's counter
-        // class 6, a shock unit's 4, an archer's 24), the class's strongest type, and the 3/2/1 vote at
+        // army_view.c avx_class_type/avx_counters over fabricated classes: the class is the class's AI kind (a
+        // spearman's 6, a clubman's 4, an archer's 24), the class's strongest type, and the 3/2/1 vote at
         // AVX_ANTICIPATE of what the enemy fields.
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let read_root = root.clone();
@@ -2287,20 +2287,24 @@ mod tests {
         let mut host = LuaHost::new(config);
         let src = r#"
             local AV = require("ageofai.army_view")
-            local pool = {"inf02_spearman", "inf01_clubman", "arch03_simple_bowman"}
-            local fam = {inf02_spearman = 40, inf01_clubman = 13, arch03_simple_bowman = 29}
+            local pool = {"inf02_spearman", "inf01_clubman", "arch03_simple_bowman", "gun_spear06_balistae"}
+            local kinds = {inf02_spearman = {ai_kind = 6}, inf01_clubman = {ai_kind = 4},
+                           arch03_simple_bowman = {ai_kind = 24}, gun_spear06_balistae = {ai_kind = 10}}
             local stats = {inf02_spearman = {hp = 85, attack = 15, epoch = 1},
                            inf01_clubman = {hp = 135, attack = 8, epoch = 0},
-                           arch03_simple_bowman = {hp = 75, attack = 6, epoch = 1}}
-            local counters = {inf01_clubman = {6, 0, 0}, arch03_simple_bowman = {4, 0, 0},
+                           arch03_simple_bowman = {hp = 75, attack = 6, epoch = 1},
+                           gun_spear06_balistae = {hp = 60, attack = 20, epoch = 2}}
+            local counters = {inf01_clubman = {6, 0, 0}, arch03_simple_bowman = {4, 4, 10},
                               inf02_spearman = {24, 24, 20}}
-            local function rps(t) return AV.rps_of(fam[t]) end
+            local function rps(t) return AV.rps_kind(kinds[t]) end
             local function st(t) return stats[t] end
             local function cs(t) return counters[t] end
             local spear = AV.class_type(pool, 6, rps, st, 1)
             local arch = AV.class_type(pool, 24, rps, st, 1)
+            local field = AV.class_type(pool, 10, rps, st, 2)
             local exp = AV.counters({inf01_clubman = 2}, pool, rps, st, 1, 10, cs)
-            return string.format("%s %s %.0f", tostring(spear), tostring(arch), exp["inf02_spearman"] or 0)
+            return string.format("%s %s %s %.0f", tostring(spear), tostring(arch), tostring(field),
+                exp["inf02_spearman"] or 0)
         "#;
         let mut r = Value::Nil;
         assert!(
@@ -2308,7 +2312,11 @@ mod tests {
             "the chunk failed to run: {}",
             String::from_utf8_lossy(host.error())
         );
-        assert_eq!(r, Value::Str(b"inf02_spearman arch03_simple_bowman 5".to_vec()), "the counters: {r:?}");
+        assert_eq!(
+            r,
+            Value::Str(b"inf02_spearman arch03_simple_bowman gun_spear06_balistae 5".to_vec()),
+            "the counters: {r:?}"
+        );
     }
 
     #[test]

@@ -299,16 +299,17 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 use base class stats (the script has only its own upgrades). THE FLEET BY NEED is in (M.fleet_pick:
                 the candidate whose 1000 resources' worth adds most to fleet.lua's fight estimate against the sea
                 armies expected; navy_pick takes it when settings.fleet_by_need is on - off upstream, its own
-                measurements showed no gain). THE COUNTERS are in for the core and the early families
+                measurements showed no gain). THE COUNTERS are in for every class
                 (avx_class_type/avx_counters: the 3/2/1 vote over the AI's own types the enemy saw, AVX_ANTICIPATE of
                 what it fields, each class mapped to the strongest type the enemy may field at its epoch, its pool
-                from the AI's tech tree - logged in the minute line, verified live: "P2 expects our counters to be
-                0.5 arch05_cross_bow"). DEVIATION: the engine's runtime RPS class is not in the open tables; the
-                classes are read off the retail counter kinds and dbfamily ids (6 spear: human_spear 40, spear_thrower
-                10; 4 shock: human_sword 13, viking 45; 24 archers: human_archer 29; 20 cavalry: mounted_archer 14,
-                lancer 15, curiassier 19, mounted_spear 41, cavalry_archer 54, war_elephant 48, elephant_archer 49).
-                The enemy's epoch is the AI's own view epoch (ai.players' is 0 for a computer seat). NOT PORTED: the
-                other RPS classes (no runtime class table in the open data).
+                from the AI's tech tree - logged in the minute line). The class is the class's AI kind
+                (dbobjects.mAIKind, ai.class(t).ai_kind), the key the engine's GetScreenedTypesByLine groups the
+                types by; the kinds a unit counters are its mCounterKind1..3, also in dbobjects. Both are open data,
+                so no family table is needed and every class works. Verified live: "P2 expects our counters to be 0.5
+                arch05_cross_bow" and, with six crossbows a side (the vote split), "P2 expects our counters to be 2.5
+                inf06_longsword, 0.5 gun_spear06_balistae" - the balistae's class 10, which the earlier
+                dbfamily-id map could not name. The enemy's epoch is the AI's own view epoch (ai.players' is 0 for a
+                computer seat).
   crossing.c    PORTED -> crossing.lua (port forward 7a17182; ferry_safety, off until measured). Ported: THE THREATS
                 (the enemy ships/submarines/aircraft seen, the defences and coast guns remembered, the remembered
                 ships with drift, the storms, the places its transports were sunk, a ship in a fight with its fleet

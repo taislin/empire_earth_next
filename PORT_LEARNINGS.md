@@ -47032,3 +47032,12 @@ they mark their water by zeroing the tile (space!), not by height alone.
   then both AIs keep a soldier, each sees the other (`has seen of its own 1 inf04_phalanx`) and the line appears:
   `army view: P2 expects our counters to be 0.5 arch05_cross_bow`. The RPS map also gained spear_thrower 10, viking 45
   and the elephants 48/49.
+
+- **The RPS class is `mAIKind`, and it is already in the open data.** `EEComputerPlayer::GetScreenedTypesByLine`
+  (0x42db6d) groups the types by `EEUnitClass::mAIKind`, and `EECPUnitSelector::WeighCounters` (0x49b34e) weighs the
+  class's `mCounterKind1..3` against that same map. Both columns are in `data/db/dbobjects.csv`, so the counters need
+  no dbfamily table: `ai.class(t).ai_kind` is the RPS class of a type and `ai.class(t).counters` what it counters. The
+  old family map only knew 6/4/24/20 (and missed the classes of kind 10/1/17/20...); now e.g. a crossbow (counters
+  4,4,10) makes the AI expect `gun_spear06_balistae` (kind 10) as well as its sword line. Live: with six crossbows a
+  side, `army view: P2 expects our counters to be 2.5 inf06_longsword, 0.5 gun_spear06_balistae`. Note the minute
+  line's `top` keeps only values >= 0.5, so one spawned unit's whole 0.5 can show while a split vote cannot.

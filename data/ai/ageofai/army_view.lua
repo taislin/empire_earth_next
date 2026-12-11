@@ -281,21 +281,18 @@ end
 
 -- ---------------------------------------------------------------------------------------------------------------
 -- THE COUNTERS (army_view.c avx_counters/avx_class_type, step 6's last part): the types the enemy is expected to train
--- against what it saw of the AI's. The engine's runtime RPS class is not in the open tables; the core classes are read
--- off the retail counter kinds (a clubman's 6, a bowman's 4, a spearman's 24/20 - 6 the spear, 4 the shock infantry,
--- 24 the archers, 20 the cavalry) and the families' dbfamily ids. Other families have no class: their counters are
--- skipped until the retail runtime class table is in the open data.
+-- against what it saw of the AI's. The class is the class's own AI kind (`dbobjects.mAIKind`, EEUnitClass::mAIKind;
+-- `ai.class(t).ai_kind`), the same key the engine's EECPUnitSelector::GatherCandidates builds its classes by
+-- (EEComputerPlayer::GetScreenedTypesByLine: `mAIKind` -> the types), and the kinds a unit counters are its
+-- mCounterKind1..3 - both are in the open dbobjects table, so every family's counters work, not just infantry.
 local AVX_ANTICIPATE = 0.5
-local RPS_BY_FAMILY = {
-    [40] = 6, [10] = 6,                       -- spear infantry, the spear throwers (javelins)
-    [13] = 4, [45] = 4,                       -- shock infantry, the vikings
-    [29] = 24,                                -- the foot archers
-    [14] = 20, [15] = 20, [19] = 20, [41] = 20, [54] = 20, [48] = 20, [49] = 20,   -- the cavalry and the elephants
-}
-M.RPS_BY_FAMILY = RPS_BY_FAMILY
 
-function M.rps_of(family)
-    return RPS_BY_FAMILY[family]
+-- the RPS class of a class: its AI kind (0/nil: no kind, no counter)
+function M.rps_kind(c)
+    if c == nil or (c.ai_kind or 0) <= 0 then
+        return nil
+    end
+    return c.ai_kind
 end
 
 -- the strongest type of RPS class k the enemy may field at `epoch`: hp x attack, attack > 0, not a building
@@ -376,8 +373,7 @@ local function counters_of(t)
 end
 
 local function rps_of_type(t)
-    local c = ai.class(t)
-    return c ~= nil and M.rps_of(c.family) or nil
+    return M.rps_kind(ai.class(t))
 end
 
 local function field_of(c)
