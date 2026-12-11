@@ -67,6 +67,7 @@ pub fn ee_ai_new_game() {
     *NEXT_HASH.lock().unwrap_or_else(|e| e.into_inner()) = 0;
     new_game_losses();
     super::reflex::new_game();
+    crate::ai::offer::new_game();
 }
 
 fn counters<R>(id: u32, f: impl FnOnce(&mut Counters) -> R) -> R {

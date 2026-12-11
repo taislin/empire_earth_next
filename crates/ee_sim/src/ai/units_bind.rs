@@ -3147,13 +3147,78 @@ fn lua_shore(l: LuaCtx<'_>) -> i32 {
     0
 }
 
+/// `ai.offer(to, kind[, vs][, tribute])`: queue a diplomacy offer for another player's AI - `"ally"` against the
+/// common enemy `vs`, or `"capitulate"` with the tribute `tribute` - and say whether it was queued. The recipient
+/// answers on its next step (`ai.offers`); an acceptance is its stance turning allied, which `ai.players`' `hostile`
+/// shows the offerer (the engine's one-way stances are the channel).
+fn lua_offer(l: LuaCtx<'_>) -> i32 {
+    let s = StateRef::of(me_of(l));
+    charge(l, s, COST_CALL);
+    let me = {
+        let t = read_token();
+        let Some(g) = Game::new(&t, me_of(l)) else {
+            l.push_boolean(false);
+            return 1;
+        };
+        g.me.id()
+    };
+    let to = int_at(l, 1);
+    let kind = if l.str_eq(2, c"ally") {
+        crate::ai::offer::OFFER_ALLY
+    } else if l.str_eq(2, c"capitulate") {
+        crate::ai::offer::OFFER_CAPITULATE
+    } else {
+        l.push_boolean(false);
+        return 1;
+    };
+    let (vs, tribute) = if kind == crate::ai::offer::OFFER_ALLY {
+        (int_at(l, 3).clamp(0, 255) as u8, 0)
+    } else {
+        (0, l.to_integer(3) as i64)
+    };
+    let ok = to > 0 && to < 64 && to as u64 != u64::from(me);
+    if ok {
+        crate::ai::offer::push(crate::ai::offer::Offer { from: me as u8, to: to as u8, kind, vs, tribute, at: now() });
+    }
+    l.push_boolean(ok);
+    1
+}
+
+/// `ai.offers()`: the diplomacy offers made to this player since its last call, taken off the queue: each
+/// `{from, kind = "ally"|"capitulate", vs, tribute}`.
+fn lua_offers(l: LuaCtx<'_>) -> i32 {
+    let s = StateRef::of(me_of(l));
+    charge(l, s, COST_CALL);
+    let me = {
+        let t = read_token();
+        let Some(g) = Game::new(&t, me_of(l)) else {
+            l.create_table(0, 0);
+            return 1;
+        };
+        g.me.id()
+    };
+    let offers = crate::ai::offer::take(me as u8, now());
+    l.create_table(offers.len() as c_int, 0);
+    for (k, o) in offers.iter().enumerate() {
+        l.create_table(0, 4);
+        set_int(l, c"from", i32::from(o.from));
+        set_str(l, c"kind", if o.kind == crate::ai::offer::OFFER_CAPITULATE { c"capitulate" } else { c"ally" });
+        set_int(l, c"vs", i32::from(o.vs));
+        if o.kind == crate::ai::offer::OFFER_CAPITULATE {
+            set_int(l, c"tribute", o.tribute as i32);
+        }
+        l.raw_seti(-2, k as i64 + 1);
+    }
+    1
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // The registration (EECPUnitsOpen before; lane A, round 3): the `ai` table's functions in the C++ table's order (the
 // table's layout in Lua is unchanged), each a closure over the computer player (a light userdata upvalue)
 
 type Binding = fn(LuaCtx<'_>) -> i32;
 
-const UNITS_FUNCTION_COUNT: usize = 100;
+const UNITS_FUNCTION_COUNT: usize = 102;
 
 static UNITS_FUNCTIONS: [(&CStr, Binding); UNITS_FUNCTION_COUNT] = [
     (c"me", lua_me),
@@ -3256,6 +3321,9 @@ static UNITS_FUNCTIONS: [(&CStr, Binding); UNITS_FUNCTION_COUNT] = [
     (c"civ", more::lua_civ),
     (c"toggle", more::lua_toggle),
     (c"scen_targets", more::lua_scen_targets),
+    // (the port's AI-to-AI diplomacy offers: diplo.lua's answer of another AI's offer, upstream's one-process paths)
+    (c"offer", lua_offer),
+    (c"offers", lua_offers),
 ];
 
 unsafe extern "C-unwind" fn untraced<const K: usize>(l: *mut lua_State) -> c_int {
@@ -3281,12 +3349,12 @@ macro_rules! dispatch_table {
 
 static UNITS_UNTRACED: [lua_CFunction; UNITS_FUNCTION_COUNT] = dispatch_table!(
     untraced;
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101
 );
 
 static UNITS_TRACED: [lua_CFunction; UNITS_FUNCTION_COUNT] = dispatch_table!(
     traced;
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101
 );
 
 /// The ai.* functions (`EECPLuaConfig::mOpen`: the `ai` table on top of the stack; the context is the

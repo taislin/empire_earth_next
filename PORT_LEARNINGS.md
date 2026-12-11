@@ -47132,3 +47132,14 @@ they mark their water by zeroing the tile (space!), not by height alone.
   and that the test allows. A space transport passes on the base test alone, because the open space regions carry no
   CNTQ link to their planet. With that, both planetfall seeds land all three AIs (seed 43 by 240 s; seed 44 P2/P4 by
   240 s, P3 by 480 s). The sea landfall's `ai.shore` path is untouched.
+
+- **An AI's offer to another AI needs a queue, not a shared memory.** Each Age of AI script runs alone, but the
+  engine's one-way stances are visible (`ai.players()[k].hostile`, `allies`): an acceptance is the recipient calling
+  `ai.diplomacy(j, "ally")`, which the offerer sees next step. The offer itself needs a channel: `ai.offer(to, kind,
+  vs/tribute)` queues it and the recipient's step takes it with `ai.offers()` (a process-wide queue in
+  `ai/offer.rs`, cleared by `EECPNewGame`, stale/future entries dropped). The recipient answers by the rules
+  (`peace_score + 15` for an alliance, `+ tribute / tribute_worth` for a capitulation). A refusal is only a line: the
+  offerer sees nothing and withdraws after `OFFER_AI_MS`. In EE-SIM the alliance initiative rarely fires because
+  `world_scan` knows an enemy's power only from memory (seen units and buildings), while its own power is exact - an
+  engine stats gap, not the offer path. Forcing the threshold in a test showed p3 accepting p2's and p4's offers and
+  both stances turning allied.

@@ -4,19 +4,17 @@
 --
 -- Upstream (dll/ai/diplo.c) decides for every AI of the mod inside one process and reads the whole stance matrix.
 -- Here each AI runs alone and sees the game as a human does. What the engine shows: its OWN stance towards each
--- player (ai.players()[k].enemy / ally: EEPlayer::IsAlly = mEnemies[other] == 0, one-way as in the original) and
--- who is alive or human. What it does not show yet (ENGINE GAP, the accessors below take the fields when they come):
---   - a player's stance towards me (`hostile`: mEnemies[me], what the game's diplomacy screen shows a human). Until
---     then the PROXY: a player I stand allied with whose units hit mine (two `attacked` events within a minute) has
---     turned hostile towards me; the first look takes the stances as symmetric (the lobby's teams are), and a
---     stance turned hostile never turns allied again by itself (a peace offer of the other side is invisible);
---   - the alliances between two other players (`allies`: the world's teams, EEWorld::AddAlliance, which the game's
---     stance line announces). Until then a block is me and my direct allies (the chains are unknown);
---   - the other AIs' opinions (their own memory): the block veto knows only my own grudges;
+-- player (ai.players()[k].enemy / ally: EEPlayer::IsAlly = mEnemies[other] == 0, one-way as in the original), that
+-- player's stance towards it (`hostile`: mEnemies[me], what the game's diplomacy screen shows a human), who is alive
+-- or human, and the lobby's teams (`allies`: EEWorld::AddAlliance). What it does not show:
+--   - another AI's own memory of a third player (the block veto knows only my own grudges);
+--   - the `attacked`-within-a-minute PROXY below stays as a fallback for a build with no `hostile` field;
 --   - a tribute received (no event): no opinion for it, no thanks;
 --   - a resign command: the surrender decides and says so, the player stays in (no ai.resign).
--- Between two AIs upstream answered an offer at once with the other's opinion; here an offer to an AI stands as
--- one to a human does (OFFER_AI_MS, 2 minutes, then "no answer"): the AI fights on until the other turns allied.
+-- Between two AIs upstream answered an offer at once with the other's opinion. Here the offer is queued (ai.offer)
+-- and the recipient answers on its next step by the same rule (its peace score + 15, or + the tribute's worth), its
+-- stance turning allied - which the offerer sees. A refusal reaches the offerer as the offer's 2-minute "no answer"
+-- (its rules never act on a refusal, so the delay changes nothing it does).
 -- Not applicable here: the human's diplomacy screen and chat lines (persona_say, sysf, block_line, stance_lines),
 -- the language model (llm_*), the kill-stat thunk (the `died` events' killer stands in), the history for the
 -- texts (g_hist, g_hlog, g_hum), the situations' lines (diplo_situations: lines only), TEAMS_LOCKED / scenarios
@@ -32,7 +30,7 @@ local D = {}
 -- the personality's traits, 0-100 (persona.c trait(): 50 without a personality; the port has no personalities)
 local TRAIT = {aggression = 50, loyalty = 50, pride = 50, greed = 50, forgiveness = 50, caution = 50}
 local cur_memory = nil   -- the step's memory, for the lines (voice.lua) the diplomacy says
-local OFFER_AI_MS = 120000      -- an offer to an AI: off unanswered after 2 minutes
+local OFFER_AI_MS = 120000      -- an offer to an AI: off unanswered after 2 minutes (an accepted one is allied at once)
 local KILLS_RECENT_MIN = 20     -- the victor: whoever destroyed the most of it in the last 20 minutes
 local OFFER_KIND_ALLY, OFFER_KIND_CAPIT, OFFER_KIND_BLOCK = 0, 1, 2
 local BACKOFF = {1, 2, 4}        -- the next alliance offer to a player who let 0 / 1 / 2+ run out: 10 / 20 / 40 min
@@ -603,6 +601,8 @@ local function offer_alliance(M, me, best, lead, now, human)
     M.offer_t[best] = now > 0 and now or 1
     M.offer_kind[best] = OFFER_KIND_ALLY
     M.offer_vs[best] = lead
+    -- the other AI answers on its next step (ai.offers); its stance turning allied is the answer this side sees
+    if not human and ai.offer ~= nil then ai.offer(best, "ally", lead) end
     say("offer me=%d alliance to=%d against=%d opinion=%d ignored=%d", me, best, lead, math.floor(opinion(M, best)),
         g(M.offer_ignored, best))
     VC.say(cur_memory, "alliance")
@@ -747,6 +747,8 @@ local function capitulate(M, view, me, a, now, human)
     M.offer_t[a] = now > 0 and now or 1
     M.offer_kind[a] = OFFER_KIND_CAPIT
     M.offer_vs[a] = 0
+    -- an AI conqueror decides at once (upstream): the offer's tribute rides the queue and is paid when it accepts
+    if not human and ai.offer ~= nil then ai.offer(a, "capitulate", total) end
     say("capitulate me=%d to=%d tribute=%d share=%d power=%d/%d close=%d buildings=%d/%d", me, a, total,
         math.floor(share * 100), math.floor(power_of(M, me, me)), math.floor(power_of(M, me, a)), g(M.ws.close, a),
         M.ws.my_buildings, M.ws.peak)
@@ -836,6 +838,38 @@ local function vassal_tribute(M, by, view, me, now)
     if total > 0 then
         local code, reason = ai.tribute(M.lord, amounts)
         say("tribute me=%d to=%d total=%d why=vassal result=%s", me, M.lord, total, tostring(reason))
+    end
+end
+
+-- AN AI'S OFFER TO AN AI, ANSWERED AT ONCE (upstream's one-process offer_alliance/capitulate "decides at once" paths):
+-- the offer is queued by the other AI (ai.offer), this player's step answers it by its own rules - its peace score,
+-- +15 for an alliance against a common enemy, + the tribute's worth for a capitulation (diplo.c ai_offer_rules) - and
+-- a refusal is a line only: the offerer's rules never act on it.
+local function answer_offers(M, P, by, me, now)
+    if ai.offers == nil then return end
+    for _, o in ipairs(ai.offers()) do
+        local p = by[o.from]
+        if p ~= nil and p.alive and p.mine == 1 then
+            local s = peace_score(M, P, by, me, o.from, now)
+            local gain = 0
+            if o.kind == "capitulate" then
+                gain = (o.tribute or 0) / tribute_worth()   -- (the offerer's total; its own traits are its own memory)
+                s = s + gain
+            else
+                s = s + 15
+            end
+            if s > 0 and block_veto(M, P, by, me, o.from, now) ~= 0 then s = -1 end
+            if s > 0 then
+                make_peace(M, p, now, me, o.kind == "capitulate" and "capitulation accepted" or "alliance accepted",
+                    o.kind == "capitulate" and "capitulate_accepted" or "offer_accepted")
+                if gain > 0 then opinion_add(M, o.from, gain) end
+                say("ai offer me=%d kind=%s from=%d accepted score=%d tribute=%d", me, o.kind, o.from, math.floor(s),
+                    o.tribute or 0)
+            else
+                say("ai offer me=%d kind=%s from=%d refused score=%d", me, o.kind, o.from, math.floor(s))
+                VC.say(cur_memory, "peace_refuse")
+            end
+        end
     end
 end
 
@@ -1021,6 +1055,7 @@ function D.step(view, memory, events)
             if M.theirs[p.id] == nil then M.theirs[p.id] = p.mine end
         end
     end
+    answer_offers(M, P, by, me, now)
     diplo_tick(M, P, by, view, me, now)
     blocks_pass(M, P, by, view, me, now)
     diplo_minute(M, P, by, view, me, now)

@@ -39,6 +39,7 @@ pub mod next_game;
 pub mod next_save;
 pub mod next_state;
 pub mod next_value;
+pub mod offer;
 pub mod personality;
 pub mod seat;
 pub mod switches;
