@@ -46938,3 +46938,27 @@ they mark their water by zeroing the tile (space!), not by height alone.
 - **Off by default, as upstream.** `convoy_escort` false plus `sea_squadrons` false plus `M.PORTED` false; the
   measurements that made upstream ship it off are in convoy.c's header. The queues and the pick are the Lua test's;
   the live runs keep the gate closed.
+
+## The fleet by need: the mix's pick vs the gain per thousand
+
+- **The pick is pure over plain fleets.** `army_view.lua`'s `M.fleet_pick(own, enemy, candidates, cost_of, hp_of, mix,
+  ratio_of)` adds `1000 / cost` of a candidate (1..20) to a copy of the own fleet, takes the fight estimate against the
+  enemy expected (`fleet.lua`'s `ratio_of` by default), and keeps the candidate with the best `(r - r0) * 1000 / (n x
+  cost)`. No enemy expected: the mix's own pick. `M.fleet_need` builds the real fleets (`ai.units` armed ships, the
+  memory's sea armies) and logs when the need differs; `navy.lua`'s `navy_pick` takes it when `fleet_by_need` is on
+  (off upstream - its own measurements showed no gain).
+- **Without the enemy's counters.** Upstream's expected fleet includes the ships the enemy is expected to train as
+  counters to what it saw of the AI's; the port's class data has no runtime RPS class (`unit_type_get_rps_class`), so
+  the counter vote cannot be mapped to a type. The sea armies it knows stand for it; the UPSTREAM line says so.
+
+## The fleet by need: the mix's pick vs the gain per thousand
+
+- **The pick is pure over plain fleets.** `army_view.lua`'s `M.fleet_pick(own, enemy, candidates, cost_of, hp_of, mix,
+  ratio_of)` adds `1000 / cost` of a candidate (1..20) to a copy of the own fleet, takes the fight estimate against the
+  enemy expected (`fleet.lua`'s `ratio_of` by default), and keeps the candidate with the best `(r - r0) * 1000 / (n x
+  cost)`. No enemy expected: the mix's own pick. `M.fleet_need` builds the real fleets (`ai.units` armed ships, the
+  memory's sea armies) and logs when the need differs; `navy.lua`'s `navy_pick` takes it when `fleet_by_need` is on
+  (off upstream - its own measurements showed no gain).
+- **Without the enemy's counters.** Upstream's expected fleet includes the ships the enemy is expected to train as
+  counters to what it saw of the AI's; the port's class data has no runtime RPS class (`unit_type_get_rps_class`), so
+  the counter vote cannot be mapped to a type. The sea armies it knows stand for it; the UPSTREAM line says so.

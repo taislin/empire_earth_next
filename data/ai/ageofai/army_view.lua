@@ -27,6 +27,7 @@
 -- counts; the pure parts (summary, armies) take plain tables and do no ai calls.
 local G = require("lib.groups")
 local S = require("ageofai.settings")
+local F = require("ageofai.fleet")   -- [fleet.c] the fight estimate (fleet_need)
 
 local M = {}
 
@@ -185,6 +186,97 @@ function M.armies(records)
         end
     end
     return out
+end
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- THE FLEET BY NEED (army_view.c fleet_need_pick, off upstream)
+
+-- the warship whose 1000 resources' worth adds most to the fleet's fight estimate against the enemy fleet expected;
+-- plain records (own/enemy: {type, hp}; a candidate's hp and cost are the callbacks'): the test's. nil: no enemy
+function M.fleet_pick(own, enemy, candidates, cost_of, hp_of, mix, ratio_of)
+    if enemy == nil or #enemy == 0 then
+        return mix
+    end
+    ratio_of = ratio_of or function(a, b) return F.ratio_of(a, b) end
+    local r0 = ratio_of(own, enemy)
+    local best, bg = nil, nil
+    for _, t in ipairs(candidates) do
+        local cost = cost_of(t) or 0
+        local hp = hp_of(t) or 0
+        if cost > 0 and hp > 0 then
+            local n = math.max(math.min(1000 // cost, 20), 1)
+            local fleet = {}
+            for _, u in ipairs(own) do
+                fleet[#fleet + 1] = u
+            end
+            for _ = 1, n do
+                fleet[#fleet + 1] = {type = t, hp = hp}
+            end
+            local r = ratio_of(fleet, enemy)
+            local gain = (r - r0) * 1000.0 / (n * cost)
+            if bg == nil or gain > bg then
+                best, bg = t, gain
+            end
+        end
+    end
+    return best or mix
+end
+
+-- the enemy warships it expects at sea (the memory's sea armies - the counters it would also field are not
+-- readable: no runtime RPS class in the port's class data)
+local function enemy_sea(view)
+    local out = {}
+    for _, r in ipairs(known_enemies(view.time)) do
+        if r.field == AVF.sea then
+            out[#out + 1] = r
+        end
+    end
+    return out
+end
+
+local fleet_t = 0
+
+-- the type the fleet trains (fleet.c's fleet_by_need, off upstream): the mix's pick vs THE FLEET BY NEED
+function M.fleet_need(view, candidates, mix)
+    if S.fleet_by_need ~= true then
+        return nil
+    end
+    local enemy = enemy_sea(view)
+    if #enemy == 0 then
+        return mix
+    end
+    local own = {}
+    for _, id in ipairs(ai.units{category = "ship", armed = true}) do
+        local u = ai.unit(id)
+        if u ~= nil then
+            own[#own + 1] = {type = u.type, hp = u.hp or 0, x = u.x, y = u.y}
+        end
+    end
+    local function cost_of(t)
+        local c = ai.class(t)
+        if c == nil or c.cost == nil then
+            return 0
+        end
+        local sum = 0
+        for _, r in ipairs({"food", "wood", "stone", "gold", "iron"}) do
+            sum = sum + (c.cost[r] or 0)
+        end
+        return sum
+    end
+    local function hp_of(t)
+        local c = ai.class(t)
+        return c ~= nil and (c.hp or 0) or 0
+    end
+    local need = M.fleet_pick(own, enemy, candidates, cost_of, hp_of, mix)
+    if view.time - fleet_t >= 60000 then
+        fleet_t = view.time
+        if need ~= nil and need ~= mix then
+            print(string.format("army view: P%d at %.1f min: the fleet by need - the mix picks %s, the need %s "
+                .. "against %d ships expected at sea", ai.me(), view.time / 60000.0, tostring(mix), tostring(need),
+                #enemy))
+        end
+    end
+    return need
 end
 
 -- ---------------------------------------------------------------------------------------------------------------

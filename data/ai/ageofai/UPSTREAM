@@ -286,7 +286,8 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 THE TOWERS, THE WAY/A BREACH, THE CALL, THE RESERVE/THE LOADS, QUARANTINE, AN ESCORT (holy.c), A
                 STANDING FORMATION, THE CLEARED GROUND, SCOUTS ACROSS (explore.lua not wired), THE SQUADRON AHEAD
                 (squadrons.c), A WAVE'S ORDERS, A SCENARIO'S TOGGLES/TARGETS, THROUGH THE TERRITORY. Default off.
-  army_view.c   PARTLY -> army_view.lua (port forward 7a17182; log only, as upstream's steps 1 and 5). Ported: THE
+  army_view.c   PARTLY -> army_view.lua (port forward 7a17182; the summary and the enemy armies log only, as
+                upstream's steps 1 and 5; fleet_by_need is off upstream). Ported: THE
                 FORCE (the members, those aboard, hit points now and at full, the longest reach, the slowest and the
                 mean speed, the middle and the spread, siege/rams/ranged, and its damage a second at each enemy type
                 it knows: attack x the hit table x the reload + the shot overhead), THE ENEMY'S ARMIES (the memory's
@@ -295,8 +296,12 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 each type it knew at once and the most of the AI's own soldiers that stood within AVX_SEEN of an
                 enemy it saw now, fading with AVX_HALF). DEVIATIONS: the summary's "what it is good against" aims at
                 the enemy types the AI knows (ai.class gives no type of a family to aim at); another player's units
-                use base class stats (the script has only its own upgrades). NOT PORTED: THE COUNTERS (priority.c's
-                prio_buildable for another player is not exposed) and THE FLEET BY NEED (off upstream).
+                use base class stats (the script has only its own upgrades). THE FLEET BY NEED is in (M.fleet_pick:
+                the candidate whose 1000 resources' worth adds most to fleet.lua's fight estimate against the sea
+                armies expected; navy_pick takes it when settings.fleet_by_need is on - off upstream, its own
+                measurements showed no gain - without the enemy's counters, which the port cannot read). NOT PORTED:
+                THE COUNTERS (the game's offer to another player is not exposed, and the port's class data has no
+                runtime RPS class to map the counter kinds to a type).
   crossing.c    PORTED -> crossing.lua (port forward 7a17182; ferry_safety, off until measured). Ported: THE THREATS
                 (the enemy ships/submarines/aircraft seen, the defences and coast guns remembered, the remembered
                 ships with drift, the storms, the places its transports were sunk, a ship in a fight with its fleet
@@ -860,7 +865,7 @@ lines here:
             cover, expand.c's front guards, navy.c's fleet station and harbours, towns.c's party, the ferry and the
             crossings (ferry.c, crossing.c), the plan and the returns (plans.c, returns.c), garrison.c's newer rules,
             news.c - all in, with the push across the water, the party and the squadrons off until measured. Still
-            open: army_view.c's counters and fleet by need, and the modified files' lines brought up to 7a17182.
+            open: army_view.c's counters, and the modified files' lines brought up to 7a17182.
 A decision this engine cannot express (no territory split of the retail game, no stance-claimed orders, no
 personality leanings, no unit-improvement data) is a gap named in the file's line, not a silent omission.
 

@@ -2213,6 +2213,56 @@ mod tests {
     }
 
     #[test]
+    fn the_fleet_by_need_picks_the_ships_gain_per_cost() {
+        // army_view.c fleet_need_pick over plain records: the candidate whose 1000 resources' worth adds most to the
+        // fight estimate; with nothing expected at sea the mix's pick; a zero-cost candidate is no candidate.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 4_000_000,
+            memory_limit: 32 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            local AV = require("ageofai.army_view")
+            local own = {{type = "galley", hp = 100}}
+            local enemy = {{type = "battleship", hp = 1000}}
+            local costs = {galley = 100, frigate = 500, battleship = 1000, none = 0}
+            local hps = {galley = 100, frigate = 500, battleship = 2000, none = 1000}
+            local cands = {"galley", "frigate", "battleship", "none"}
+            local function ratio(o, e)
+                local oh, eh = 0, 0
+                for _, u in ipairs(o) do oh = oh + u.hp end
+                for _, u in ipairs(e) do eh = eh + u.hp end
+                return oh / eh
+            end
+            local function cost(t) return costs[t] end
+            local function hp(t) return hps[t] end
+            local best = AV.fleet_pick(own, enemy, cands, cost, hp, "frigate", ratio)
+            local none = AV.fleet_pick(own, {}, cands, cost, hp, "frigate", ratio)
+            return string.format("%s %s %d", tostring(best), tostring(none), #own)
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"fleet_need", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        assert_eq!(r, Value::Str(b"battleship frigate 1".to_vec()), "the fleet by need: {r:?}");
+    }
+
+    #[test]
     fn module_names_and_paths() {
         assert!(module_name(b"lib.util") && module_name(&[b'a'; 96]) && !module_name(&[b'a'; 97]));
         for bad in [&b""[..], b".a", b"a.", b"a..b", b"a/b", b"a\\b", b"C:", b"a-b"] {

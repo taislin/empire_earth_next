@@ -57,6 +57,7 @@ local V = require("lib.view")
 local G = require("lib.groups")
 local N = require("lib.navy")
 local CV = require("ageofai.convoy")   -- [convoy.c] the lifeboat: the landing stands back
+local AV = require("ageofai.army_view")   -- [army_view.c] the fleet by need (fleet_by_need)
 local LA = require("lib.army")   -- [forces.c] home_threat
 local S = require("ageofai.settings")
 local F = require("ageofai.fleet")
@@ -452,6 +453,23 @@ local function navy_pick(view, mem, budget)
             first = r0
         end
         local c = best[r0]
+        -- [army_view.c THE FLEET BY NEED, off upstream] the ship that adds most against the enemy's fleet expected
+        if S.fleet_by_need == true then
+            local list = {}
+            for rr = 1, 5 do
+                if best[rr] ~= nil then
+                    list[#list + 1] = best[rr].type
+                end
+            end
+            local need = AV.fleet_need(view, list, c.type)
+            if need ~= nil and need ~= c.type then
+                for rr = 1, 5 do
+                    if best[rr] ~= nil and best[rr].type == need then
+                        c, r0 = best[rr], rr
+                    end
+                end
+            end
+        end
         local pay, total = true, 0
         for _, r in ipairs(V.resources) do
             -- [priority.c] a warship with a target sees the stock but the rows marked apart (budget.ship)
