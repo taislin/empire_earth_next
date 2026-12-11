@@ -344,6 +344,9 @@ return {
     stations = false,               -- the switch; upstream runs it while [ai_base] game_ai = 0 (off as shipped)
     -- the holy (holy.c): priests and prophets, a strike category of their own
     holy = false,                   -- off until measured
+    -- convoy.c (THE LIFEBOAT; transport_lifeboat is always on upstream)
+    convoy_lifeboat = true,         -- a loaded transport under fire turns for the nearest beach and unloads (the
+                                    -- ferry, the outposts and the landings stand back); upstream measured it on
     -- army_view.c (the observation records; log only, as upstream's steps 1 and 5)
     army_view = true,               -- the minute line: the force's summary, the enemy's armies, what each enemy fields
                                     -- and has seen of the AI's own units (no counters: the game's offer to another

@@ -70,6 +70,7 @@ local V = require("lib.view")
 local N = require("lib.navy")
 local T = require("ageofai.territories")   -- [territories.c] the front's guard, the territory a site is in
 local S = require("ageofai.settings")
+local CV = require("ageofai.convoy")   -- [convoy.c] the lifeboat: its manager stands back
 local M = {}
 
 local FARM_EPOCH = 2
@@ -1943,7 +1944,7 @@ local function ex_ferry_end(mem, view, now, why)
         if tx == nil then
             tx, ty = ai.shore(ship.x, ship.y, {sea = x.sea, land = x.hc, max = 40})
         end
-        if tx ~= nil then
+        if tx ~= nil and not CV.lifeboat(x.ship) then
             ai.unload(x.ship, tx, ty)
         end
     end
@@ -2319,7 +2320,9 @@ local function ex_ferry_board(mem, view, now)
             ai.release(left)   -- those left at home are free again
         end
         x.pass = keep
-        ai.unload(x.ship, x.unload_x, x.unload_y)
+        if not CV.lifeboat(x.ship) then
+            ai.unload(x.ship, x.unload_x, x.unload_y)
+        end
         x.fphase, x.fsince, x.unload_t = 3, now, now
         x.sails = (x.sails or 0) + 1
         say("sails aboard=%d citizens=%d to=%d,%d island=%d", aboard, cits, x.unload_x, x.unload_y, x.cont)
@@ -2418,7 +2421,9 @@ local function ex_ferry_sail(mem, view, now)
     end
     x.unload_t = now
     x.retries = (x.retries or 0) + 1
-    ai.unload(x.ship, tx, ty)
+    if not CV.lifeboat(x.ship) then
+        ai.unload(x.ship, tx, ty)
+    end
 end
 
 local function xk_type(view, kind)

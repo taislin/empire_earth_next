@@ -27,6 +27,7 @@ local BD = require("ageofai.build")      -- [build.c] the buildings by territory
 local SN = require("ageofai.stations")   -- [stations.c] the force by territory (off unless S.stations)
 local TV = require("ageofai.territories")   -- [territories.c] the territories as the AI sees them
 local FY = require("ageofai.ferry")       -- [ferry.c] the ferry service (crossing.lua is its crossing)
+local CV = require("ageofai.convoy")     -- [convoy.c] the transports' lifeboat
 local WT = require("ageofai.watch")      -- [watch.c] the patches out of sight, the patrols, the watch towers
 local CR = require("ageofai.creep")      -- [creep.c] tower creep (off unless S.tower_creep)
 local HL = require("ageofai.holy")       -- [holy.c] the priests' conversions, the prophets' calamities (off unless S.holy)
@@ -257,6 +258,8 @@ function M.step(view, memory)
     -- own outpost ferry, so the service's hulls are its own
     FY.step(view, memory, orders)
     TW.step(view, memory, orders, budget)
+    -- [convoy.c] the transports' lifeboat: a loaded one under fire turns for the nearest beach (the managers stand back)
+    CV.step(view, memory)
     -- [defence.c walls, enclose] the front walls and their gates, the ring round the town or the island's coast
     -- (ageofai.walls; econ.lua reads the stone it owes and the ring's tower spots from memory.eco)
     W.step(view, memory)

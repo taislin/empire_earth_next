@@ -46860,3 +46860,17 @@ they mark their water by zeroing the tile (space!), not by height alone.
   faded with the same arithmetic and logged at 0.01. Also, a class's type in the Lua records is its **name**
   (`inf01_clubman`), not an id, and `ai.memory` holds citizens: the army view filters with the class category and
   attack (upstream's `cv_mil`), else the "armies" were crowds of citizens.
+
+## The convoy lifeboat: a manager has to stand back
+
+- **The lifeboat needs a way to keep its unload order.** The ferry, the outposts' ferry and the landing reorder their
+  transports' unloads every 2-4 s; the lifeboat's beach order would be overwritten. Upstream asks `convoy_lifeboat(pl,
+  ship)`; here `convoy.lua` keeps the active ids in a module table (`M.lifeboat(id)`, per seat's Lua state and not
+  saved, as upstream's list is not), and the four managers check it before reordering. Convoy requires nothing of them,
+  so there is no cycle.
+- **The ship's goal comes from the unit record.** `action` and `tx`/`ty` are enough: an unload's point or a move's
+  destination; an idle transport has no place to go and a beach is always nearer, so it turns.
+- **Only the real times in memory.** The hp/time rings live in `memory.convoy`; every stored number is an integer
+  (hp, ms, ids, counters). The rate and the time to sinking are locals, computed at the look. `ai.units{category =
+  "transport"}` includes air transports; `ai.class(type).domain == "air"` skips them (upstream's
+  `ld_is_air_transport`).

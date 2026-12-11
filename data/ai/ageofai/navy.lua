@@ -56,6 +56,7 @@
 local V = require("lib.view")
 local G = require("lib.groups")
 local N = require("lib.navy")
+local CV = require("ageofai.convoy")   -- [convoy.c] the lifeboat: the landing stands back
 local LA = require("lib.army")   -- [forces.c] home_threat
 local S = require("ageofai.settings")
 local F = require("ageofai.fleet")
@@ -1763,7 +1764,7 @@ function M.step(view, memory, orders, budget, force)
         L.escorts = alive(L.escorts or {})
         escorts_step(view, mem, L)
         sail_check(view, mem, L)
-        local result, detail = N.landing_step(L)
+        local result, detail = N.landing_step(L, {lifeboat = CV.lifeboat})
         if result == "landed" then
             -- the citizens ashore are the bridgehead's, the soldiers the landed group's
             local cits, sold = {}, {}
@@ -1801,7 +1802,9 @@ function M.step(view, memory, orders, budget, force)
             print(string.format("landing aborted why=%s state=%s aboard=%d wave=%s", detail, L.state, L.aboard or 0, tostring(L.wave or false)))
             -- the transports unload where they are, at the boarding shore
             for _, id in ipairs(alive(L.ships)) do
-                ai.unload(id, L.board_x, L.board_y)
+                if not CV.lifeboat(id) then
+                    ai.unload(id, L.board_x, L.board_y)
+                end
             end
             mem.aborted = (mem.aborted or 0) + 1
             if L.wave then

@@ -1875,6 +1875,105 @@ mod tests {
     }
 
     #[test]
+    fn the_convoy_reads_a_loss() {
+        // convoy.c's LIFEBOAT window on plain hp/time rings: a real loss gives its rate and the time to sinking; a
+        // stray shot (below CY_HIT of the hit points) and a flat hold give nothing.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 4_000_000,
+            memory_limit: 32 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            local CV = require("ageofai.convoy")
+            -- top 1200 at 0 s, a look 1 s ago at 800, now 600 of 6000: 600 lost at 150 a second, 4 s to sinking
+            local rate, die = CV.loss({1200, 800}, {0, 1000}, 2, 600, 6000, 4000)
+            -- the same 600 lost from 20000 hit points is a stray shot (under 8 percent)
+            local stray = CV.loss({1200, 800}, {0, 1000}, 2, 600, 20000, 4000)
+            -- no loss now
+            local flat = CV.loss({600}, {3000}, 1, 600, 6000, 4000)
+            return string.format("%.0f %.1f %s %s %s %s", rate or 0, die or 0, tostring(stray), tostring(flat),
+                tostring(CV.makes(10, 1, 5)), tostring(CV.makes(4, 1, 5)))
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"convoy", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        assert_eq!(r, Value::Str(b"150 4.0 nil nil true false".to_vec()), "the lifeboat's loss: {r:?}");
+    }
+
+    #[test]
+    fn the_convoy_turns_a_sinking_transport() {
+        // convoy.c's LIFEBOAT over a fake ai interface: a loaded transport losing hit points turns for the shore's
+        // beach and unloads there; its manager sees M.lifeboat; once empty the ship is the managers' again.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 4_000_000,
+            memory_limit: 32 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            local CV = require("ageofai.convoy")
+            local hp, cargo, calls = 1200, 5, {}
+            local A = {
+                units = function() return {7} end,
+                unit = function(id)
+                    return {id = id, type = "transport", x = 10, y = 10, hp = hp, hp_max = 6000, cargo = cargo,
+                            speed = 100, action = "move", tx = 90, ty = 90}
+                end,
+                class = function(t) return {type = t, domain = "sea", is_transport = true} end,
+                tile = function() return {sea = 2} end,
+                shore = function() return 5, 12 end,
+                unload = function(id, x, y) calls[#calls + 1] = string.format("%d:%d:%d", id, x, y) end,
+            }
+            local mem, view = {}, {time = 1000, player = 2}
+            CV.step(view, mem, A)
+            hp = 1100; view.time = 2000; CV.step(view, mem, A)
+            hp = 1000; view.time = 3000; CV.step(view, mem, A)
+            hp = 900; view.time = 4000; CV.step(view, mem, A)
+            hp = 800; view.time = 5000; CV.step(view, mem, A)
+            hp = 700; view.time = 6000; CV.step(view, mem, A)
+            local turned = CV.lifeboat(7)
+            cargo = 0; view.time = 7000; CV.step(view, mem, A)
+            return string.format("%s %s %s %d %d", tostring(turned), tostring(calls[1]), tostring(CV.lifeboat(7)),
+                mem.convoy.saved, mem.convoy.lifeboats)
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"convoy_step", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        assert_eq!(r, Value::Str(b"true 7:5:12 false 5 1".to_vec()), "the lifeboat: {r:?}");
+    }
+
+    #[test]
     fn module_names_and_paths() {
         assert!(module_name(b"lib.util") && module_name(&[b'a'; 96]) && !module_name(&[b'a'; 97]));
         for bad in [&b""[..], b".a", b"a.", b"a..b", b"a/b", b"a\\b", b"C:", b"a-b"] {

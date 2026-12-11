@@ -67,6 +67,7 @@
 -- not ported; the service carries citizens only to a land with a drop site and free places it wants, soldiers to one
 -- short of its share). navy.lua keeps its landings' transports taken, so the service never touches a landing's.
 local CX = require("ageofai.crossing")
+local CV = require("ageofai.convoy")   -- [convoy.c] the lifeboat: its manager stands back
 local CL = require("ageofai.claims")
 local TV = require("ageofai.territories")
 local SN = require("ageofai.stations")   -- [stations.c] the pushes across the water this ferry carries
@@ -502,7 +503,7 @@ local function end_trip(view, memory, f, t, now, why)
         if sx == nil then
             sx, sy = ai.shore(ship.x, ship.y, {sea = t.ocean, land = t.from, max = 40})
         end
-        if sx ~= nil then
+        if sx ~= nil and not CV.lifeboat(t.ship) then
             ai.unload(t.ship, sx, sy)
         end
     end
@@ -790,7 +791,7 @@ local function last_word(view, memory, f, t, now)
     for _, o in ipairs(f.trips) do
         if o.phase ~= 0 and o.phase < 3 and o.kind == 3 and o.push == t.push then
             local ship = ai.unit(o.ship)
-            if ship ~= nil and (ship.cargo or 0) > 0 then
+            if ship ~= nil and (ship.cargo or 0) > 0 and not CV.lifeboat(o.ship) then
                 ai.unload(o.ship, o.pick_x, o.pick_y)
             end
             end_trip(view, memory, f, o, now, "called off - a beach too strong, unloaded at home")
@@ -947,7 +948,7 @@ local function trip_act(view, memory, f, t, now)
             t.pass, t.npass = left, #left
             if t.has_via then
                 ai.move(t.ship, t.via_x, t.via_y, {forced = true})
-            else
+            elseif not CV.lifeboat(t.ship) then
                 ai.unload(t.ship, t.drop_x, t.drop_y)
             end
             t.phase, t.since, t.mv_t = 3, now, now
@@ -1052,7 +1053,7 @@ local function trip_act(view, memory, f, t, now)
             return
         end
     end
-    if ship.action ~= "unload" and now - t.unl_t >= 4000 then
+    if ship.action ~= "unload" and now - t.unl_t >= 4000 and not CV.lifeboat(t.ship) then
         t.unl_t = now
         ai.unload(t.ship, t.drop_x, t.drop_y)
     end

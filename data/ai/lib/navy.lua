@@ -278,7 +278,9 @@ function M.landing_step(L, opts)
             if (cols.cargo[k] or 0) > 0 then
                 local idle = acts.action[k] ~= "unload"
                 local due = (now - (L.order_t or 0)) >= 2000
-                if idle or (due and (now - (L.try_t or 0)) >= 6000) then
+                -- convoy.c: the lifeboat has the ship, the landing stands back
+                local held = opts.lifeboat ~= nil and opts.lifeboat(L.ships[k])
+                if not held and (idle or (due and (now - (L.try_t or 0)) >= 6000)) then
                     L.tries[k] = (L.tries[k] or 0) + (idle and 1 or 0)
                     local off = offsets[(L.tries[k] + k - 1) % #offsets + 1]
                     local ux, uy = ai.shore(L.site_x + off, L.site_y + (L.tries[k] % 3 - 1) * 3, {sea = L.sea, max = 8})

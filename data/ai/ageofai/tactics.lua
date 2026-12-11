@@ -28,6 +28,7 @@ local AT = require("ageofai.attack")   -- [attack.c] the siege's target and firi
 local LA = require("lib.army")        -- [forces.c] goal_near
 local G = require("lib.groups")       -- [bunker.c] the reserve takes the force's soldiers at home
 local FR = require("ageofai.fronts")  -- [bunker.c TOWN GUARDS] the front stations, [fronts.c]
+local CV = require("ageofai.convoy")   -- [convoy.c] the lifeboat has the ship
 local TV = require("ageofai.territories")   -- [work.c wk_workable / wk_beside] where its citizens may work
 local M = {}
 
@@ -865,6 +866,9 @@ local function unload_fort(mem, f)
     end
     mem.bk_out[f.id] = o
     local d = SIDES[o.side]
+    if CV.lifeboat(f.id) then
+        return 0   -- [convoy.c] the lifeboat has the ship
+    end
     local code = ai.unload(f.id, f.x + d[1], f.y + d[2])
     return code == "ok"
 end
