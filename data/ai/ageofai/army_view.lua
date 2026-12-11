@@ -286,7 +286,12 @@ end
 -- 24 the archers, 20 the cavalry) and the families' dbfamily ids. Other families have no class: their counters are
 -- skipped until the retail runtime class table is in the open data.
 local AVX_ANTICIPATE = 0.5
-local RPS_BY_FAMILY = {[40] = 6, [13] = 4, [29] = 24, [14] = 20, [15] = 20, [19] = 20, [41] = 20, [54] = 20}
+local RPS_BY_FAMILY = {
+    [40] = 6, [10] = 6,                       -- spear infantry, the spear throwers (javelins)
+    [13] = 4, [45] = 4,                       -- shock infantry, the vikings
+    [29] = 24,                                -- the foot archers
+    [14] = 20, [15] = 20, [19] = 20, [41] = 20, [54] = 20, [48] = 20, [49] = 20,   -- the cavalry and the elephants
+}
 M.RPS_BY_FAMILY = RPS_BY_FAMILY
 
 function M.rps_of(family)
@@ -476,7 +481,7 @@ local function known_enemies(now)
     return out
 end
 
-local function top(counts, names, n, scale)
+local function top(counts, names, n, scale, decimal)
     scale = scale or 1
     local used, parts = {}, {}
     for _ = 1, n do
@@ -490,7 +495,7 @@ local function top(counts, names, n, scale)
             break
         end
         used[b] = true
-        parts[#parts + 1] = string.format("%.0f %s", bv * scale, names[b] or tostring(b))
+        parts[#parts + 1] = string.format(decimal and "%.1f %s" or "%.0f %s", bv * scale, names[b] or tostring(b))
     end
     return table.concat(parts, ", ")
 end
@@ -637,10 +642,12 @@ function M.step(view, memory)
             end
             -- THE COUNTERS: what it is expected to train against what it saw of the AI's
             if av.seen[p] ~= nil then
-                local epoch, amount = 0, 0
+                -- the enemy's epoch as its player record gives it; the AI's own (the lobby's start) when that is 0 -
+                -- ai.players' epoch is the one the UI shows a human, 0 for a computer seat
+                local epoch, amount = view.epoch or 0, 0
                 for _, pl in ipairs(ai.players()) do
-                    if pl.id == p then
-                        epoch = pl.epoch or 0
+                    if pl.id == p and (pl.epoch or 0) > 0 then
+                        epoch = pl.epoch
                     end
                 end
                 local seen = {}
@@ -666,7 +673,7 @@ function M.step(view, memory)
                 for t in pairs(exp) do
                     exp_names[t] = t
                 end
-                local e = top(exp, exp_names, 3)
+                local e = top(exp, exp_names, 3, 1, true)
                 if e ~= "" then
                     print(string.format("army view: P%d expects our counters to be %s", p, e))
                 end

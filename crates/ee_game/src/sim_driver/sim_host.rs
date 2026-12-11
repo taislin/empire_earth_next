@@ -442,6 +442,14 @@ pub fn spawn_unit(player: u32, unit_type: &str, x: i32, y: i32) -> u32 {
     if unit == 0 {
         return 0;
     }
+    // the seam's units are long-lived: a spawned pair fights at once and one is gone before the minute's look
+    ee_sim::units::eu_body::game::ee_units_eu_body(
+        ee_sim::units::eu_body::EE_UNITS_EU_DO_SET_HIT_POINTS,
+        unit as *mut c_void,
+        1_000_000,
+        0,
+        0,
+    );
     unit as u32
 }
 

@@ -47021,3 +47021,14 @@ they mark their water by zeroing the tile (space!), not by height alone.
   (`army view: P2 land army 1 hp 140 at ...`, `P2 expects 1 inf01_clubman`), which no earlier spawn did. `--spawn` uses
   it. The `av.seen` direction/counter line still does not appear: the AI's own spawned unit is moved home/into a fight
   before the minute look, so the "has seen of its own" list is empty; the counter line remains the test's.
+
+## The counters, verified live
+
+- **`ai.players()`'s epoch is 0 for a computer seat.** The counter pool asked the enemy's epoch from `ai.players` and
+  got 0 in a Middle Ages game, so no type of class 6/24 was in the pool. The pool uses **`view.epoch`** (the AI's own,
+  the lobby's start) when the player record has none.
+- **A spawned pair must outlive the first minute.** `create_unit_at` puts the unit on the map; two spawned phalanxes
+  then fought and one was gone before the minute look. `--spawn` sets the created unit's hit points high (1,000,000):
+  then both AIs keep a soldier, each sees the other (`has seen of its own 1 inf04_phalanx`) and the line appears:
+  `army view: P2 expects our counters to be 0.5 arch05_cross_bow`. The RPS map also gained spear_thrower 10, viking 45
+  and the elephants 48/49.
