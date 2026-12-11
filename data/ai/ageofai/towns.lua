@@ -64,17 +64,26 @@
 -- minutes apart, none while a new outpost is in the making. A backland island gets none. The soldiers land free (held by
 -- nobody: they stand and fight what comes) and the force leaves them alone (M.leave_front_guards, expand_front_guard).
 --
+-- STRANDED CITIZENS (expand.c rs_look / rs_act, on for every mod AI whatever expand_islands says): idle citizens on a
+-- land with no drop site of the AI's (not its home land or the outpost's island) are watched 30 s, then a free
+-- transport on that sea (not the ferry's, the outpost's, a landing's or the rescue's; held at CARRY) fetches as many as
+-- it can and puts them off by a drop site at home. The look is 5 s, the trip gives up when the ship is gone, nobody is
+-- left, boarding took 4 minutes or home is 6; a dead transport's passengers are free again. CITIZENS THAT CAN STILL
+-- WORK (expand.c citizens_useful, for the surrender): a citizen counts when it is aboard or inside something, on a
+-- land with a drop site, able to build one (the wood for a Settlement) or reachable by the rescue - not every citizen.
+--
 -- Not ported (UPSTREAM says so): towns.c 4 FORWARD PRODUCTION, 32 SCOUT, 64 GROW, 128 FORT, 256 TAKE MINES and
 -- 512 MINE RAIDS (armies.c's), the sites' memory and the crew; expand.c 16 EXTRA (the citizens' goal) and 512 GUNS,
 -- 1024 THE LANDING AS THE PLAYER DOES IT (the beachhead, its phases 5-7 and the tower at the
 -- unload tile: towns.lua's outpost keeps phases 1-4), the empty transport's scouting trip (phase 4: here an island's
 -- mines are known only once explored), THE LANDING'S AIR TRANSPORT (a transport helicopter: no API), the FIRST COME
--- turn-backs (the outpost's own ferry only), the stranded citizens' rescue and citizens_useful, the islands log.
+-- turn-backs (the outpost's own ferry only), the islands log.
 local V = require("lib.view")
 local N = require("lib.navy")
 local T = require("ageofai.territories")   -- [territories.c] the front's guard, the territory a site is in
 local S = require("ageofai.settings")
 local CV = require("ageofai.convoy")   -- [convoy.c] the lifeboat: its manager stands back
+local CL = require("ageofai.claims")   -- [claims.c] the rescue holds its transport
 local M = {}
 
 local FARM_EPOCH = 2
@@ -3370,6 +3379,344 @@ local function expand_act(mem, memory, view, order, budget, now)
     end
 end
 
+-- the player's own drop sites (a granary counts: food is taken there), with the land each stands on
+local function own_drops(view)
+    local ids = ai.units{category = "building"}
+    local cols = ai.get(ids, {"type", "x", "y"})
+    local out = {}
+    for k = 1, #ids do
+        local t = cols.type[k]
+        if t ~= nil and DROP_TYPES[t] and cols.x[k] ~= nil then
+            out[#out + 1] = {x = cols.x[k], y = cols.y[k], cont = land_near(cols.x[k], cols.y[k])}
+        end
+    end
+    return out
+end
+
+-- a free transport on `sea` (not the ferry's, the outpost's, a landing's or the rescue's own)
+local function ship_taken(memory, id)
+    local ex = memory.towns ~= nil and memory.towns.ex or nil
+    if ex ~= nil and ex.ship == id then
+        return true
+    end
+    local landing = memory.navy ~= nil and memory.navy.landing or nil
+    for _, s in ipairs(landing ~= nil and landing.ships or {}) do
+        if s == id then
+            return true
+        end
+    end
+    local f = memory.ferry
+    for _, t in ipairs(f ~= nil and f.trips or {}) do
+        if t.ship == id then
+            return true
+        end
+    end
+    return false
+end
+
+local function on_sea(x, y, sea)
+    local t = ai.tile(x, y)
+    if t ~= nil and t.sea ~= nil and t.sea == sea then
+        return true
+    end
+    local _, _, s = ai.shore(x, y, {sea = sea, max = 2})
+    return s == sea
+end
+
+-- a stranded citizen can be fetched: a sea within 4 tiles of it, a free transport on that sea, and a drop site of
+-- another land with a shore on it (rs_look's tests)
+local function fetchable(px, py, cont, drops, memory)
+    local _, _, sea = ai.shore(px, py, {max = 4})
+    if sea == nil or sea == 0 then
+        return false
+    end
+    local ship = false
+    for _, tr in ipairs(N.transports()) do
+        if tr.cargo == 0 and on_sea(tr.x, tr.y, sea) and not ship_taken(memory, tr.id) then
+            ship = true
+            break
+        end
+    end
+    if not ship then
+        return false
+    end
+    for _, d in ipairs(drops) do
+        if d.cont ~= cont then
+            local _, _, s = ai.shore(d.x, d.y, {sea = sea, max = 20})
+            if s == sea then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+-- CITIZENS THAT CAN STILL WORK (expand.c citizens_useful, for the surrender): a citizen counts when it is aboard or
+-- inside something, on a land with a drop site, or able to build one (the wood for a Settlement) - or, stranded on
+-- another land, when a transport and a drop site's shore on its sea could fetch it. DEVIATION: the transports' cargo
+-- is every unit aboard (the binding has no citizen count), and the sea/drop test is the port's ai.shore.
+function M.citizens_useful(view, memory)
+    local cu = memory.citizens_useful or {}
+    memory.citizens_useful = cu
+    local now = view.time
+    if cu.t ~= nil and now >= cu.t and now - cu.t < 5000 then
+        return cu.n, cu.s
+    end
+    local drops = own_drops(view)
+    local drop_lands = {}
+    for _, d in ipairs(drops) do
+        if d.cont ~= 0 then
+            drop_lands[d.cont] = true
+        end
+    end
+    local settle = cost_of(view, "b_settlement").wood
+    local wood = view.stock.wood or 0
+    local n, s = 0, 0
+    for _, tr in ipairs(N.transports()) do
+        n = n + (tr.cargo or 0)
+    end
+    local sea_ok = {}
+    local ids = ai.units{category = "citizen"}
+    local cols = ai.get(ids, {"x", "y", "inside"})
+    for k = 1, #ids do
+        if cols.inside[k] ~= nil then
+            n = n + 1
+        elseif cols.x[k] ~= nil then
+            local t = ai.tile(cols.x[k], cols.y[k])
+            local c = t ~= nil and (t.continent or 0) or 0
+            if c == 0 or drop_lands[c] or (settle > 0 and wood >= settle) then
+                n = n + 1
+            else
+                if sea_ok[c] == nil then
+                    sea_ok[c] = fetchable(cols.x[k], cols.y[k], c, drops, memory)
+                end
+                if sea_ok[c] then
+                    n = n + 1
+                else
+                    s = s + 1
+                end
+            end
+        end
+    end
+    cu.t, cu.n, cu.s = now > 0 and now or 1, n, s
+    return n, s
+end
+
+-- STRANDED CITIZENS (expand.c rs_look/rs_act): idle citizens on a land with no drop site of the AI's (not the home or
+-- the outpost's island) are fetched by a free transport from that sea and put off by a drop site at home. The look is
+-- every 5 s, a land is watched 30 s first, and the trip gives up when the ship is gone, nobody is left, boarding took
+-- 4 minutes or home is 6 minutes away. The port's ship and the passengers are its own: the claims module holds the
+-- transport at CARRY so no other manager takes it.
+local function rs_state(memory)
+    memory.rescue = memory.rescue or {phase = 0, pass = {}, ship = 0, look_t = 0, seen_t = 0, seen_cont = 0,
+                                      since = 0, load_t = 0, mv_t = 0, trips = 0, failed = 0}
+    return memory.rescue
+end
+
+local function rs_say(r, now, fmt, ...)
+    print(string.format("rescue at %.1f min: " .. fmt, now / 60000.0, ...))
+end
+
+local function rs_end(memory, r, now, why)
+    if r.ship ~= 0 then
+        CL.end_(memory, r.ship, CL.WHO.task)
+        r.ship = 0
+    end
+    if why ~= nil then
+        rs_say(r, now, "%s", why)
+    end
+    r.phase, r.pass, r.seen_t, r.seen_cont = 0, {}, 0, 0
+end
+
+local function rs_look(view, memory, r, now)
+    local drops = own_drops(view)
+    if #drops == 0 then
+        return
+    end
+    local drop_lands = {}
+    for _, d in ipairs(drops) do
+        if d.cont ~= 0 then
+            drop_lands[d.cont] = true
+        end
+    end
+    local ex = memory.towns ~= nil and memory.towns.ex or nil
+    local ids = ai.units{category = "citizen"}
+    local cols = ai.get(ids, {"x", "y", "action", "inside"})
+    local lands = {}
+    for k = 1, #ids do
+        if cols.inside[k] == nil and cols.action[k] == "idle" and cols.x[k] ~= nil then
+            local t = ai.tile(cols.x[k], cols.y[k])
+            local c = t ~= nil and (t.continent or 0) or 0
+            if c ~= 0 and not drop_lands[c] and not (ex ~= nil and ex.active and ex.cont == c) then
+                local g = lands[c]
+                if g == nil then
+                    g = {cont = c, n = 0, x = cols.x[k], y = cols.y[k], ids = {}}
+                    lands[c] = g
+                end
+                g.n = g.n + 1
+                g.ids[#g.ids + 1] = ids[k]
+            end
+        end
+    end
+    local best = nil
+    for _, g in pairs(lands) do
+        if best == nil or g.n > best.n then
+            best = g
+        end
+    end
+    if best == nil then
+        r.seen_t, r.seen_cont = 0, 0
+        return
+    end
+    if r.seen_cont ~= best.cont then
+        r.seen_cont, r.seen_t = best.cont, now
+        return
+    end
+    if now - r.seen_t < 30000 then
+        return
+    end
+    local sx, sy, sea = ai.shore(best.x, best.y, {max = 4})
+    if sea == nil or sea == 0 then
+        rs_say(r, now, "%d idle citizens on land %d - no sea within 4 tiles", best.n, best.cont)
+        return
+    end
+    local ship, sd = nil, nil
+    for _, tr in ipairs(N.transports()) do
+        if tr.cargo == 0 and on_sea(tr.x, tr.y, sea) and not ship_taken(memory, tr.id) then
+            local d = d2(tr.x, tr.y, sx, sy)
+            if sd == nil or d < sd then
+                ship, sd = tr, d
+            end
+        end
+    end
+    if ship == nil then
+        rs_say(r, now, "%d idle citizens on land %d - no free transport on sea %d", best.n, best.cont, sea)
+        return
+    end
+    local drop, dd = nil, nil
+    for _, d in ipairs(drops) do
+        if d.cont ~= best.cont then
+            local hx, hy, hs = ai.shore(d.x, d.y, {sea = sea, max = 20})
+            if hx ~= nil and hs == sea then
+                local q = d2(hx, hy, best.x, best.y)
+                if dd == nil or q < dd then
+                    drop, dd = {x = hx, y = hy}, q
+                end
+            end
+        end
+    end
+    if drop == nil then
+        rs_say(r, now, "%d idle citizens on land %d - no drop site of its on sea %d", best.n, best.cont, sea)
+        return
+    end
+    local wx, wy = water_by(sx, sy, sea)
+    if wx == nil then
+        return
+    end
+    r.ship, r.cont, r.sea = ship.id, best.cont, sea
+    r.pick_x, r.pick_y, r.pick_wx, r.pick_wy = sx, sy, wx, wy
+    r.drop_x, r.drop_y = drop.x, drop.y
+    r.pass = {}
+    for k = 1, math.min(#best.ids, ship.cap or 1, 16) do
+        r.pass[#r.pass + 1] = best.ids[k]
+    end
+    r.phase, r.since, r.load_t, r.mv_t = 1, now, 0, 0
+    r.trips = (r.trips or 0) + 1
+    CL.take(view, memory, ship.id, CL.PRIO.CARRY, CL.WHO.task, 400000)
+    ai.move(r.ship, wx, wy, {forced = true})
+    rs_say(r, now, "%d idle citizens on land %d (by %d,%d) - the transport at %d,%d fetches %d, home at %d,%d",
+        best.n, best.cont, best.x, best.y, ship.x, ship.y, #r.pass, drop.x, drop.y)
+end
+
+local function rs_act(view, memory, now)
+    local r = rs_state(memory)
+    if r.phase == 0 then
+        if r.look_t ~= 0 and now >= r.look_t and now - r.look_t < 5000 then
+            return
+        end
+        r.look_t = now > 0 and now or 1
+        rs_look(view, memory, r, now)
+        return
+    end
+    local ship = ai.unit(r.ship)
+    if ship == nil then
+        rs_end(memory, r, now, "the transport is gone")
+        r.failed = (r.failed or 0) + 1
+        return
+    end
+    if CV.lifeboat(r.ship) then
+        return
+    end
+    local keep, aboard, n = {}, 0, 0
+    for _, id in ipairs(r.pass) do
+        local u = ai.unit(id)
+        if u ~= nil then
+            keep[#keep + 1] = id
+            n = n + 1
+            if u.inside ~= nil then
+                aboard = aboard + 1
+            end
+        end
+    end
+    r.pass = keep
+    if r.phase == 1 or r.phase == 2 then
+        if n == 0 then
+            rs_end(memory, r, now, "no one left to fetch")
+            return
+        end
+        if now - r.since >= 240000 and aboard == 0 then
+            rs_end(memory, r, now, "boarding failed in 4 minutes")
+            r.failed = (r.failed or 0) + 1
+            return
+        end
+        local there = d2(ship.x, ship.y, r.pick_wx, r.pick_wy) <= 49
+        if r.phase == 1 then
+            if not there and now - r.since < 120000 then
+                if r.mv_t == 0 or now - r.mv_t >= 20000 then
+                    r.mv_t = now
+                    ai.move(r.ship, r.pick_wx, r.pick_wy, {forced = true})
+                end
+                return
+            end
+            r.phase, r.load_t = 2, now > 0 and now or 1
+        end
+        if aboard == n or (aboard > 0 and now - r.load_t >= 90000) then
+            ai.unload({r.ship}, r.drop_x, r.drop_y)
+            r.phase, r.since = 3, now > 0 and now or 1
+            rs_say(r, now, "%d aboard - home to %d,%d", aboard, r.drop_x, r.drop_y)
+            return
+        end
+        if r.load_t ~= 0 and now - r.load_t >= 90000 then
+            return
+        end
+        local list = {}
+        for _, id in ipairs(r.pass) do
+            local u = ai.unit(id)
+            if u ~= nil and u.inside == nil then
+                list[#list + 1] = id
+            end
+        end
+        if #list > 0 then
+            ai.load(list, r.ship)
+        end
+        return
+    end
+    -- phase 3: home, the passengers off by the drop site
+    if (ship.cargo or 0) <= 0 then
+        rs_say(r, now, "%d citizens home", n)
+        rs_end(memory, r, now, nil)
+        return
+    end
+    if now - r.since >= 360000 then
+        rs_end(memory, r, now, "not home in 6 minutes - unloaded where it is")
+        r.failed = (r.failed or 0) + 1
+        return
+    end
+    if ship.action ~= "unload" then
+        ai.unload({r.ship}, r.drop_x, r.drop_y)
+    end
+end
+
 -- ---------------------------------------------------------------------------------------------------------------
 -- The step
 
@@ -3378,10 +3725,12 @@ end
 -- [metal.c] calm_navy_cap reads the sea as this module knows it
 M.sea_held = sea_held
 
--- TEST ONLY: the FORT's geometry and rules over a fake map (the Lua test the_fort_corners_and_walls_hold)
+-- TEST ONLY: the FORT's geometry and rules over a fake map (the Lua test the_fort_corners_and_walls_hold), and the
+-- stranded citizens' rescue step (the test the_rescue_fetches_stranded_citizens)
 M._sf_corner = sf_corner
 M._ex_guard_want = ex_guard_want
 M._ex_fort_walls = ex_fort_walls
+M._rs_act = rs_act
 
 function M.near_town(eco_mem, x, y, r)
     for _, t in ipairs(eco_mem.town_spots or {}) do
@@ -3414,6 +3763,7 @@ function M.step(view, memory, orders, budget)
     end
     if view.town_x >= 0 then
         expand_act(mem, memory, view, order, budget, now)
+        rs_act(view, memory, now)
         if (S.towns or 0) ~= 0 then
             if mem.t == 0 or now - mem.t >= 2000 then
                 mem.t = now

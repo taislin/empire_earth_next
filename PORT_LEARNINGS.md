@@ -47168,3 +47168,13 @@ they mark their water by zeroing the tile (space!), not by height alone.
   artificial home-land setup, not the fort code). The Lua test `the_fort_corners_and_walls_hold` pins the corners, the
   guard want and a stock-capped wall run. **Lua locals are not forward-declared:** a `local function` used by an
   earlier-defined local resolves to a nil global; the FORT helpers had to move below `ex_free_mine`.
+
+- **The stranded-citizens rescue is its own manager, not the outpost's.** `citizens_useful` (the surrender's count)
+  must treat a citizen on a land with no drop site as useful only if the AI can still build a Settlement there (the
+  wood) or fetch it: a sea within 4 tiles, a free transport on that sea and a drop site of another land with a shore on
+  it. The rescue (`rs_look`/`rs_act`) watches the land 30 s, then moves a free transport to the water, loads it and
+  unloads by a home drop site; it holds the ship at `claims` CARRY so the ferry cannot take it, and it runs even with
+  `expand_islands = 0` (as upstream). The port's `ai.shore` stands in for `ocean_near`/`ex_shore`; the transport's
+  cargo is every unit aboard (the binding has no citizen count). A focused Lua test walks the phases (look, sent,
+  loading, unloaded, home); the mock caught a `DROPS` table that does not exist in towns.lua (the drop types are
+  `DROP_TYPES`). EE-SIM Middle Ages 600 s still runs clean; no stranded citizens occurred there.

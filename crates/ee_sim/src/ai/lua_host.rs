@@ -2002,6 +2002,198 @@ mod tests {
     }
 
     #[test]
+    fn citizens_useful_counts_only_those_that_can_work() {
+        // expand.c citizens_useful: aboard/inside, on a land with a drop site, or able to build one (wood for a
+        // Settlement) count; a stranded citizen counts only when a free transport on its sea and a drop site's shore
+        // on that sea could fetch it. The fake world: drop site land 1, one citizen there, one stranded on land 2, one
+        // aboard; then wood for a Settlement; then a free transport on the stranded land's sea.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 8_000_000,
+            memory_limit: 64 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            local transports = {}
+            ai = {
+                units = function(f)
+                    if f ~= nil and f.category == "building" then return {1} end
+                    if f ~= nil and f.category == "transport" then return transports end
+                    if f ~= nil and f.category == "citizen" then return {10, 11, 12} end
+                    return {}
+                end,
+                get = function(ids, _cols)
+                    local out = {type = {}, x = {}, y = {}, inside = {}, cargo = {}}
+                    for i, id in ipairs(ids) do
+                        if id == 1 then out.type[i], out.x[i], out.y[i] = "b_settlement", 10, 10 end
+                        if id == 10 then out.x[i], out.y[i] = 12, 10 end
+                        if id == 11 then out.x[i], out.y[i] = 30, 30 end
+                        if id == 12 then out.x[i], out.y[i], out.inside[i] = 31, 30, 5 end
+                    end
+                    return out
+                end,
+                unit = function(id)
+                    if id == 20 then return {id = 20, type = "b_transport", cargo = 0, x = 33, y = 30} end
+                    return nil
+                end,
+                class = function(t)
+                    if t == "b_transport" then return {transport = 4} end
+                    return {size = 1}
+                end,
+                tile = function(x, y)
+                    if x >= 30 and x <= 40 and y >= 30 and y <= 40 then return {explored = true, continent = 2, sea = 0} end
+                    if x >= 32 and x <= 36 and y >= 28 and y <= 32 then return {explored = true, continent = 0, sea = 5} end
+                    if x >= 0 and x <= 20 and y >= 0 and y <= 20 then return {explored = true, continent = 1, sea = 0} end
+                    return nil
+                end,
+                shore = function(x, y, o)
+                    if x == 30 and y == 30 then return 32, 30, 5 end
+                    if x == 10 and y == 10 then return 12, 10, 5 end
+                    if x == 33 and y == 30 then return 32, 30, 5 end
+                    return nil
+                end,
+            }
+            local T = require("ageofai.towns")
+            local view = {
+                town_x = 10, town_y = 10, time = 100000,
+                costs = {{type = "b_settlement", cost = {food = 0, wood = 50, stone = 0, gold = 0, iron = 0}}},
+                stock = {food = 0, wood = 0, stone = 0, gold = 0, iron = 0},
+            }
+            local n1, s1 = T.citizens_useful(view, {})
+            view.stock.wood = 100
+            local n2, s2 = T.citizens_useful(view, {})
+            view.stock.wood = 0
+            transports = {20}
+            local n3, s3 = T.citizens_useful(view, {})
+            return string.format("%d %d|%d %d|%d %d", n1, s1, n2, s2, n3, s3)
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"useful", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        assert_eq!(r, Value::Str(b"2 1|3 0|3 0".to_vec()), "the useful/stranded split: {r:?}");
+    }
+
+    #[test]
+    fn the_rescue_fetches_stranded_citizens() {
+        // expand.c rs_look/rs_act: an idle citizen on a land with no drop site is watched 30 s, then a free transport
+        // on its sea is sent, the citizen loaded, and the ship unloaded by a drop site at home. The fake sea and ship
+        // make the phases walkable in time (the ship stands at its pick water from the start).
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 8_000_000,
+            memory_limit: 64 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            local moved, loaded, unloaded = 0, 0, 0
+            local craft = {id = 20, type = "b_transport", category = "transport", cargo = 0, x = 33, y = 30, inside = nil,
+                           action = "idle"}
+            local cit = {id = 11, type = "citizen", category = "citizen", x = 30, y = 30, inside = nil, action = "idle"}
+            ai = {
+                units = function(f)
+                    if f ~= nil and f.category == "building" then return {1} end
+                    if f ~= nil and f.category == "transport" then return {20} end
+                    if f ~= nil and f.category == "citizen" then return {11} end
+                    return {}
+                end,
+                get = function(ids, _cols)
+                    local out = {type = {}, x = {}, y = {}, inside = {}, action = {}}
+                    for i, id in ipairs(ids) do
+                        if id == 1 then out.type[i], out.x[i], out.y[i] = "b_settlement", 10, 10 end
+                        if id == 11 then
+                            out.type[i], out.x[i], out.y[i], out.inside[i], out.action[i] =
+                                cit.type, cit.x, cit.y, cit.inside, cit.action
+                        end
+                    end
+                    return out
+                end,
+                unit = function(id)
+                    if id == 20 then return craft end
+                    if id == 11 then return cit end
+                    return nil
+                end,
+                class = function(t)
+                    if t == "b_transport" then return {transport = 4} end
+                    return {size = 1}
+                end,
+                tile = function(x, y)
+                    if x >= 30 and x <= 40 and y >= 30 and y <= 40 and not (x >= 32 and x <= 36) then
+                        return {explored = true, continent = 2, sea = 0}
+                    end
+                    if x >= 32 and x <= 36 and y >= 28 and y <= 32 then return {explored = true, continent = 0, sea = 5} end
+                    if x >= 0 and x <= 20 and y >= 0 and y <= 20 then return {explored = true, continent = 1, sea = 0} end
+                    return nil
+                end,
+                shore = function(x, y, o)
+                    if x == 30 and y == 30 then return 32, 30, 5 end
+                    if x == 10 and y == 10 then return 12, 10, 5 end
+                    if x == 33 and y == 30 then return 32, 30, 5 end
+                    return nil
+                end,
+                move = function() moved = moved + 1; return "ok", "none" end,
+                load = function() loaded = loaded + 1; cit.inside = 20; craft.cargo = 1; return "ok", "none" end,
+                unload = function() unloaded = unloaded + 1; cit.inside = nil; craft.cargo = 0; return "ok", "none" end,
+            }
+            local T = require("ageofai.towns")
+            local view = {
+                town_x = 10, town_y = 10, time = 100000,
+                costs = {{type = "b_settlement", cost = {food = 0, wood = 50, stone = 0, gold = 0, iron = 0}}},
+                stock = {food = 0, wood = 0, stone = 0, gold = 0, iron = 0},
+            }
+            local memory = {}
+            T._rs_act(view, memory, 100000)   -- the look: the land starts its 30 s
+            local phase0 = memory.rescue.phase
+            view.time = 131000
+            T._rs_act(view, memory, 131000)   -- 30 s: the ship is sent
+            local phase1, ship = memory.rescue.phase, memory.rescue.ship
+            view.time = 132000
+            T._rs_act(view, memory, 132000)   -- there: loading
+            local phase2 = memory.rescue.phase
+            view.time = 152000
+            T._rs_act(view, memory, 152000)   -- aboard: unloaded at home
+            local phase3 = memory.rescue.phase
+            view.time = 153000
+            T._rs_act(view, memory, 153000)   -- nobody aboard: home
+            return string.format("%d|%d,%d|%d|%d|%d|%d %d %d", phase0, phase1, ship, phase2, phase3,
+                memory.rescue.phase, moved, loaded, unloaded)
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"rescue", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        assert_eq!(r, Value::Str(b"0|1,20|2|3|0|1 1 1".to_vec()), "the rescue's phases and orders: {r:?}");
+    }
+
+    #[test]
     fn the_army_view_sums_and_links() {
         // army_view.c's pure parts: the summary of members, its damage a second at a target, and the linking of
         // known enemies into armies (the game records are the caller's; these are plain tables).

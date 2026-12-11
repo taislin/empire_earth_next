@@ -794,10 +794,14 @@ local function check_capitulation(M, P, by, view, me, now)
     capitulate(M, view, me, a, now, by[a] and by[a].human)
 end
 
-local function check_surrender(M, P, view, me, now)
+local function check_surrender(M, P, view, memory, me, now)
     if not S.surrender or M.resigned then return end
-    if M.ws.citizens > 0 then   -- (citizens_useful of expand.c is not ported: every citizen counts)
-        M.no_cit_since = 0
+    -- citizens_useful (expand.c): the ones that can still work, not every citizen (stranded ones with no way to a
+    -- drop site or home count only when a transport and a shore could fetch them)
+    if require("ageofai.towns").citizens_useful(view, memory) > 0 then
+        if M.no_cit_since ~= 0 then
+            M.no_cit_since = 0
+        end
         return
     end
     if M.no_cit_since == 0 then
@@ -1063,7 +1067,7 @@ function D.step(view, memory, events)
         M.last_sit = now > 0 and now or 1
         world_scan(M, view, P, now)
         check_capitulation(M, P, by, view, me, now)
-        check_surrender(M, P, view, me, now)
+        check_surrender(M, P, view, memory, me, now)
     end
     if now - M.last_status >= 300000 then   -- the state every 5 minutes (the trace)
         M.last_status = now

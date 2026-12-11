@@ -550,8 +550,14 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 nearest the drop site (open towards the drop site), the four corner towers (sf_corner, SF_R 4, one
                 project each), the walls between the corners on the three closed sides once two stand (every 20 s, no
                 enemy there, the stock above 100 stone, SF_SIDES, a run at most 12 pieces), 2 losses before an island
-                is given up and a retry 15 minutes later. Missing: EXTRA (the citizens' goal), the stranded citizens'
-                rescue (rs_look / rs_act), citizens_useful, the islands log (autotest). The sea risk is the enemy
+                is given up and a retry 15 minutes later. STRANDED CITIZENS (rs_look/rs_act, on for every mod AI
+                whatever expand_islands says): idle citizens on a land with no drop site (not home or the outpost's)
+                are watched 30 s, then a free transport on that sea (not the ferry's, the outpost's, a landing's or
+                the rescue's) fetches as many as fit and unloads them by a drop site at home; a trip ends when the
+                ship is gone, nobody is left, boarding took 4 minutes or home 6; a dead transport's passengers are
+                freed. CITIZENS THAT CAN STILL WORK (citizens_useful): the surrender counts aboard/inside, a land
+                with a drop site, the wood for a Settlement, or a rescue that could fetch it. Missing: EXTRA (the
+                citizens' goal), the islands log (autotest). The sea risk is the enemy
                 warships known near the way against the own warships' strength (upstream's ld_sea_risk models the
                 crossing); the guard comes from the free soldiers, then the force at home (ar_take).
   towns.c       PARTLY -> towns.lua (econ.lua's settlements keep off a town's sites). Ported: tn_plan (from the
