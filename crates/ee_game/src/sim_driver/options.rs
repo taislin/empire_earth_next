@@ -59,6 +59,9 @@ pub struct Options {
     /// `--volcano SECONDS:PLAYER`: -1 none
     pub volcano_ms: i32,
     pub volcano_player: u32,
+    /// `--scen-target PLAYER:KIND:X:Y` (KIND attack or defend): a scenario military target set by hand, as upstream's
+    /// `scentarget` test command adds one (the AI scripts read it through ai.scen_targets)
+    pub scen_targets: Vec<(u32, bool, i32, i32)>,
     /// `--games`: the game's stderr ("" the process's)
     pub err: String,
     /// `--games`: the game's name in the batch's markers
@@ -108,6 +111,7 @@ impl Default for Options {
             flare_player: 0,
             volcano_ms: -1,
             volcano_player: 0,
+            scen_targets: Vec::new(),
             err: String::new(),
             id: String::new(),
         }
@@ -261,7 +265,7 @@ pub enum Taken {
     Bad(String),
 }
 
-const WITH_VALUE: [&str; 18] = [
+const WITH_VALUE: [&str; 19] = [
     "--seed",
     "--ai",
     "--map-size",
@@ -273,6 +277,7 @@ const WITH_VALUE: [&str; 18] = [
     "--wall-timeout",
     "--flare",
     "--volcano",
+    "--scen-target",
     "--engine",
     "--report",
     "--trace",
@@ -285,6 +290,20 @@ const WITH_VALUE: [&str; 18] = [
 fn seconds_player(a: &str, v: &str) -> Result<(i32, u32), String> {
     let Some(c) = v.find(':') else { return Err(format!("{a} SECONDS:PLAYER")) };
     Ok(((c_atof(&v[..c]) * 1000.0) as i32, c_atol(&v[c + 1..]) as u32))
+}
+
+/// `PLAYER:KIND:X:Y` of `--scen-target` (KIND attack or defend; the effect's add, as upstream's scentarget).
+fn player_kind_xy(a: &str, v: &str) -> Result<(u32, bool, i32, i32), String> {
+    let p: Vec<&str> = v.split(':').collect();
+    if p.len() != 4 {
+        return Err(format!("{a} PLAYER:KIND:X:Y"));
+    }
+    let attack = match p[1].to_ascii_lowercase().as_str() {
+        "attack" => true,
+        "defend" => false,
+        _ => return Err(format!("{a} PLAYER:KIND:X:Y: KIND is attack or defend")),
+    };
+    Ok((c_atol(p[0]) as u32, attack, c_atol(p[2]), c_atol(p[3])))
 }
 
 /// A game's own option (the command line's, or a `--games` line's) at `args[*index]`; `make_dir` makes `--out`'s
@@ -321,6 +340,10 @@ pub fn game_option(args: &[String], index: &mut usize, o: &mut Options, make_dir
         },
         "--volcano" => match seconds_player(a, &v) {
             Ok((ms, p)) => (o.volcano_ms, o.volcano_player) = (ms, p),
+            Err(e) => return Taken::Bad(e),
+        },
+        "--scen-target" => match player_kind_xy(a, &v) {
+            Ok(t) => o.scen_targets.push(t),
             Err(e) => return Taken::Bad(e),
         },
         "--engine" => o.engine = v,

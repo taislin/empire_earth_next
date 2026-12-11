@@ -46820,3 +46820,18 @@ they mark their water by zeroing the tile (space!), not by height alone.
   free tile of the player's own land (the `tiles` value `aoi_land` wrote, `index + 1`), up to 200 draws, else the
   script's own spot. The settlement is the AI's (main.lua's `nomad_bootstrap` builds a `b_settlement` at the citizens'
   site); the mapgen places no building. The option rides above the crescent (`... + 27 * citizens + 81 * nomads`).
+
+## Scenario military targets: the defend half
+
+- **A scenario's defend target is a station, not a trip.** Upstream `scen_targets.c` reads the trigger's two lists and
+  `stations.c` gives a defend target's land territory `SN_DEFEND` (40) percent of the main force, shared by the defend
+  targets, taken from the territories with the largest shares. The port has one land force (`army.lua`), so its station
+  (`mem.home_x`/`home_y`) is the defend target nearest the base on its own land: the force holds there while it is not
+  out, and comes back there after a push. `army.lua`'s `scen_defend` needs three checks: `ai.scen_targets()` entries
+  with `attack = false`, `ai.tile`'s land (its `continent` is 0 on a sea or none; `ai.tile` sets no `land` field even
+  though docs/AI_LUA_UNITS lists one), and `ai.reach` from the town. `stations.lua` (off by default) carries the
+  upstream share itself (`sn_defend`, 40) so the two agree when it is on.
+- **The test seam is upstream's `scentarget`.** A scenario file is a binary object graph and retail scenarios are not
+  in the open tree, so the sim sets the store directly: `--scen-target PLAYER:KIND:X:Y` (KIND `attack`/`defend`) calls
+  `scenario::effect_ai::add_target` before the first AI step. A live run then shows `scenario defend: the force holds
+  at X,Y` in the trace and the group log's `task=defend ... tx=X ty=Y`; a tile in a water territory is skipped.

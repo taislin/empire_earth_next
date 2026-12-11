@@ -76,7 +76,9 @@
 -- bunker.c), QUARANTINE (the plague, a Hospital/Temple cure), AN ESCORT (holy.c's prophet), A STANDING FORMATION (the
 -- patches' formation move), THE CLEARED GROUND (holding a cleared territory until a building of its claims it; the push
 -- ends and the shares say where the soldiers stand), A SCENARIO'S TOGGLES (the Explore and Attack toggles are read
--- through ai.toggle; the trigger's target lists are army.lua's ai.scen_targets), THROUGH THE TERRITORY (explore.c's
+-- through ai.toggle; the trigger's attack targets are army.lua's ai.scen_targets and its defend targets are the
+-- SN_DEFEND share here: a defend target's land territory holds 40 percent of the main force, shared by the defend
+-- targets), THROUGH THE TERRITORY (explore.c's
 -- goals inside a scout's territory), the anti-air pool
 -- and THE SQUADRON AHEAD (squadrons.c: not ported; the ferry's waves log it).
 --
@@ -104,6 +106,7 @@
 --   stations = false         -- the switch (upstream: the file runs while [ai_base] game_ai = 0)
 --   sn_every = 5000          -- the look, ms (SN_EVERY)
 --   sn_min = 3               -- a share worth fewer soldiers goes to a neighbour (SN_MIN)
+--   sn_defend = 40           -- percent of the main force a scenario defend target's territory holds (SN_DEFEND)
 --   sn_band = 25             -- percent: a share moves (SN_BAND 1/4)
 --   sn_band_min = 2          -- ... soldiers at least (SN_BAND_MIN)
 --   sn_moves = 16            -- changes of station a look (SN_MOVES)
@@ -159,6 +162,8 @@ local SN_SIEGE_ESCORT = 3           -- THE SIEGE'S ESCORT: soldiers left for a p
 local SN_EB = 8                     -- enemy buildings remembered a territory (the nearest to its place)
 local SN_FOE_R = 20                 -- tiles round a target the enemy there is judged in (army.lua's SG_FOE)
 local SN_PUSH_THERE = 15            -- a soldier this near its station's place is "there" for a push
+local SN_DEFEND = 40                -- A SCENARIO'S TARGETS: percent of the main force a defend target's territory
+                                    -- holds, shared by the defend targets (upstream's SN_DEFEND)
 
 -- ACROSS (PUSH_ACROSS; off in the port): the beach, the crossing's time, the bridgehead, the losses planned for, THE LAST
 -- WORD, and the news the ferry sends back
@@ -573,6 +578,51 @@ local function shares(c, mem)
             v = was
         end
         tc[r] = v
+    end
+    -- A SCENARIO'S DEFEND TARGETS (scen_targets.c, upstream's SN_DEFEND): a defend target's land territory holds at
+    -- least SN_DEFEND percent of the main force, shared by the defend targets, taken from the territories with the
+    -- largest shares (never from another defend target's; a target in a water territory holds no land soldiers)
+    mem.df_n, mem.df = 0, {}
+    if ai.scen_targets ~= nil then
+        local tg = ai.scen_targets()
+        local nat, dr = 0, {}
+        for _, t in ipairs(tg) do
+            local r = T.terr_at(t.x, t.y)
+            if t.attack then
+                nat = nat + 1
+            elseif r ~= nil and r >= 1 and r <= c.n then
+                dr[#dr + 1] = r
+            end
+        end
+        local nd = #tg - nat
+        if nd > 0 and #dr > 0 and c.main > 0 then
+            local dfl = {}
+            for _, r in ipairs(dr) do
+                dfl[r] = true
+            end
+            local want = c.main * s("sn_defend", SN_DEFEND) // 100 // nd
+            for _, r in ipairs(dr) do
+                if c.land[r] == 1 and want > 0 then
+                    local guard = 0
+                    while tc[r] < want and guard < 4096 do
+                        guard = guard + 1
+                        local b = -1
+                        for o = 1, c.n do
+                            if not dfl[o] and tc[o] > 0 and (b < 0 or tc[o] > tc[b]) then
+                                b = o
+                            end
+                        end
+                        if b < 0 then
+                            break
+                        end
+                        tc[b] = tc[b] - 1
+                        tc[r] = tc[r] + 1
+                    end
+                    mem.df[#mem.df + 1] = string.format("%d:%d", r, tc[r])
+                end
+            end
+            mem.df_n, mem.df_want = nd, want
+        end
     end
     -- SN_MIN: a share worth fewer soldiers goes to the land neighbour with the largest (single soldiers hold nothing)
     for r = 1, c.n do
@@ -1532,6 +1582,11 @@ local function log(mem, c, now)
         .. "orders taken for dead %d | territory:stationed/share:%s", mem.n, c.main, c.siege, c.scouts, on,
         mem.pushes, mem.won, mem.lost, mem.moved, mem.orders, mem.groups, mem.grouped, mem.scouted, mem.demos,
         mem.stale, table.concat(parts)))
+    if (mem.df_n or 0) > 0 then
+        -- A SCENARIO'S DEFEND TARGETS: the territories it was asked to hold and their shares
+        print(string.format("stations scenario: %d defend target(s), %d soldiers each, at territory:share %s",
+            mem.df_n, mem.df_want or 0, table.concat(mem.df or {}, " ")))
+    end
     local ac_on = 0
     for k = 1, SN_PUSHES do
         local p = mem.push[k]

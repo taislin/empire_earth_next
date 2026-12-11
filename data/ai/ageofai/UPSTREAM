@@ -661,8 +661,10 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 says the persona's line through voice.lua (the game's chat or the AI trace), one a minute at most,
                 with settings.news and settings.ai_lines. Missing: news.c's own situations and its judge of the
                 pushes, raids and blocks (the port's diplo and territories lines stand in), the log.
-  scen_targets.c NOT STARTED -> scen_targets.lua (port forward 7a17182). A scenario's military targets: the trigger's
-                two lists read as they stand, the attack targets the pushes' goal.
+  scen_targets.c IN -> ai.scen_targets (port forward 7a17182). A scenario's military targets: the trigger's two lists
+                read as they stand (this port's store: scenario/effect_ai.rs). The attack targets are the pushes' goal
+                (army.lua) and a defend target is where the force holds (army.lua's station) and, with stations on,
+                SN_DEFEND: 40 percent of the main force, shared by the defend targets, in its land territory.
   spoils.c      ENGINE -> nothing to port. Every part is the game's handling of a player out of the game, not a
                 decision of a living AI: sp_resigned (the out player at war with everyone, its fortresses and
                 airports let out), the roaming bands (the out player's own land fighters, an attack-move to the
@@ -828,7 +830,7 @@ lines here:
             cover, expand.c's front guards, navy.c's fleet station and harbours, towns.c's party, the ferry and the
             crossings (ferry.c, crossing.c), the plan and the returns (plans.c, returns.c), garrison.c's newer rules,
             news.c - all in, with the push across the water, the party and the squadrons off until measured. Still
-            open: convoy.c, scen_targets.c, army_view.c, creep.c's consumers, holy's consumers, and the modified
+            open: convoy.c, army_view.c, creep.c's consumers, holy's consumers, and the modified
             files' lines brought up to 7a17182.
 A decision this engine cannot express (no territory split of the retail game, no stance-claimed orders, no
 personality leanings, no unit-improvement data) is a gap named in the file's line, not a silent omission.
@@ -848,7 +850,7 @@ Still not ported of the files modified since 0ac6495 (their lines above describe
 name a newer piece): defence.c's anti-air record (airguard.lua builds and counts the AA itself) and aa_strong's
 blocks, bunker.c's stash_by_territory, let-out-few and territory reserve, airstrike.c's bomber harassment,
 expand.c's THE LANDING AS THE PLAYER DOES IT, fleet.c's busy-dock bookkeeping and its kill/loss counters,
-convoy.c, scen_targets.c, packing.c's NO SHUT-IN PLACES (the engine's placement), and the newer parts of intel.c,
+convoy.c, packing.c's NO SHUT-IN PLACES (the engine's placement), and the newer parts of intel.c,
 cover.c, sites.c, stage.c, forces.c, stats.c, metal.c, diplo.c and skirmish.c, which are engine-level or named in
 the module that carries the decision.
 
@@ -859,8 +861,11 @@ port forward are there too, each marked with the module that reads it or "not re
 THE SCENARIO'S TOGGLES AND TARGETS (2026-12-10): ai.toggle(kind) reads the trigger's Set AI Toggle on the seat
 (upstream player_ai_toggle): active, cheat, attack, defend, build, explore, ignore, gather; explore.lua and
 stations.lua read Explore and Attack. ai.scen_targets() reads the trigger's Modify AI Military Target lists (upstream
-scen_targets.c) as the target tiles; army.lua sends its next push to the enemy building nearest an attack target. The
-defend targets are read but not yet placed (the home guard keeps its own rules).
+scen_targets.c) as the target tiles; army.lua sends its next push to the enemy building nearest an attack target. A
+defend target is where the force holds: army.lua's station is the defend target nearest the base, on its land (one
+force here holds the one); stations.lua shares 40 percent of the main force (SN_DEFEND) among the defend targets'
+land territories, as upstream. The sim's `--scen-target PLAYER:KIND:X:Y` sets one by hand (upstream's `scentarget`
+test command), and `--scen-target` is how a live run checks them without a scenario file.
 
 THE MAPGEN (2026-12-10): the "Age of AI" type's generator is the engine's (ee_sim::rmap, dll/engine/mapgen.c ported so
 far): the two/one continent, old and new world, donut, archipelago, one landmass and land-with-lakes layouts, the

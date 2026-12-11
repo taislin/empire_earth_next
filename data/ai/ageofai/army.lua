@@ -4,7 +4,10 @@
 -- (docs/AI_LUA_UNITS.md) with lib.groups' state machine.
 --
 -- THE FORCE: every land soldier is one force, ordered as one. Its home is the station (a bit behind the own tower
--- nearest the front, else the base): a member idle away from it walks there. At the attack time the force takes
+-- nearest the front, else the base): a member idle away from it walks there. A scenario's defend target (the
+-- trigger's Modify AI Military Target, upstream scen_targets.c) is its home instead: the one nearest the base, on
+-- its land (stations.c holds SN_DEFEND percent of the main force in a defend target's territory; one force here
+-- holds the one). At the attack time the force takes
 -- the enemy building nearest its home that it knows (seen or remembered) when the whole force beats the enemy there
 -- (the fighters seen and remembered within SG_FOE of it, the defences covering it) by ar_go_pct. Under that it waits
 -- at home and grows. Its way goes round the danger it knows (ai.route over the threat and lost layers) to a staging
@@ -69,6 +72,30 @@ local function isqrt(v)
         r = r + 1
     end
     return r
+end
+
+-- A SCENARIO'S DEFEND TARGETS (the trigger's Modify AI Military Target, upstream scen_targets.c; stations.c holds
+-- SN_DEFEND percent of the main force in a defend target's territory): the defend target the force holds, the
+-- nearest the base on its own land, or nil. This engine's land soldiers are one force, so it holds one of them (the
+-- nearest while it is not out): a target across the water is not a hold for it.
+local function scen_defend(tx, ty)
+    if ai.scen_targets == nil then
+        return nil
+    end
+    local best, bd = nil, nil
+    for _, t in ipairs(ai.scen_targets()) do
+        if not t.attack then
+            -- ai.tile's land is its `continent` (0: a sea or none; lib/groups.lua's own reading)
+            local tile = ai.tile(t.x, t.y)
+            if tile ~= nil and (tile.continent or 0) ~= 0 and ai.reach(tx, ty, t.x, t.y) then
+                local d = d2(t.x, t.y, tx, ty)
+                if best == nil or d < bd then
+                    best, bd = t, d
+                end
+            end
+        end
+    end
+    return best
 end
 
 -- ---------------------------------------------------------------------------------------------------------------
@@ -243,6 +270,17 @@ local function station(view, mem, memory)
     local tx, ty = view.town_x, view.town_y
     if tx < 0 then
         return nil
+    end
+    -- A SCENARIO'S DEFEND TARGET (the trigger's Modify AI Military Target, upstream scen_targets.c / stations.c
+    -- SN_DEFEND): the scenario asks the player to hold these tiles, so while the force is home it stands at the one
+    -- nearest the base (nearest the town's own land); out, the pushes go as below and it comes back here
+    local sd = scen_defend(tx, ty)
+    if sd ~= nil then
+        if sd.x ~= mem.sd_x or sd.y ~= mem.sd_y then
+            mem.sd_x, mem.sd_y = sd.x, sd.y
+            print(string.format("scenario defend: the force holds at %d,%d", sd.x, sd.y))
+        end
+        return sd.x, sd.y
     end
     -- [territories.c AR_FRONT_TER, force_at_front] the force's home in the land front with the heaviest open
     -- border: its middle, toward the neighbour nobody of its side holds, and out of the danger

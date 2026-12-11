@@ -195,6 +195,41 @@ fn a_military_target_is_stored_for_the_computers_and_removed_by_its_off() {
 }
 
 #[test]
+fn a_defend_target_is_stored_apart_from_an_attack_target() {
+    effect_ai::clear_targets();
+    let mut w = World::new(4).object(5, &[7]).unit(7, living(2, 12, 34));
+    let mut e = effect(6);
+    e.mAIAction = 0; // Modify AI Military Target
+    e.mPlayer = 4; // every computer player
+    e.mTargetObject = 5;
+    e.mIsAttack = true;
+    e.mIsAddTarget = true;
+    execute(&mut w, &e, false);
+    assert_eq!(effect_ai::ai_targets(2), vec![(12, 34, true)]);
+    // the same tile on the defend list is an entry of its own
+    e.mIsAttack = false;
+    execute(&mut w, &e, false);
+    assert_eq!(effect_ai::ai_targets(2), vec![(12, 34, true), (12, 34, false)]);
+    // the defend entry's off takes only it back
+    e.mIsAddTarget = false;
+    execute(&mut w, &e, false);
+    assert_eq!(effect_ai::ai_targets(2), vec![(12, 34, true)]);
+    effect_ai::clear_targets();
+}
+
+#[test]
+fn the_test_seam_adds_a_target_once() {
+    // --scen-target's store call (upstream scentarget's add): no duplicate, and the lists stay separate
+    effect_ai::clear_targets();
+    effect_ai::add_target(3, 8, 9, false);
+    effect_ai::add_target(3, 8, 9, false);
+    effect_ai::add_target(3, 8, 9, true);
+    assert_eq!(effect_ai::ai_targets(3), vec![(8, 9, false), (8, 9, true)]);
+    assert!(effect_ai::ai_targets(2).is_empty());
+    effect_ai::clear_targets();
+}
+
+#[test]
 fn diplomacy_skips_the_player_itself_and_notices_only_enemies() {
     let mut w = World::new(4);
     let mut e = effect(2);

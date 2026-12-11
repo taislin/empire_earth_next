@@ -1281,6 +1281,12 @@ impl Driver {
             self.game.top_form() == FORM_GAME && p.present && p.timer_running && self.world_ready(loaded, expected)
         });
         sleep_ms(500);
+        // a scenario's military targets set by hand (upstream's `scentarget` test command): added before the AI's
+        // first step, so `ai.scen_targets()` sees them from the start
+        for &(p, attack, x, y) in &options.scen_targets {
+            ee_sim::scenario::effect_ai::add_target(p, x, y, attack);
+            self.note(&format!("SCEN-TARGET P{p} {} {x},{y}", if attack { "attack" } else { "defend" }));
+        }
         self.game.lock(EE_SIM_DRIVER_WRITE_LOCK);
         let (count, current) = {
             // SAFETY: the driver holds the world's write lock
