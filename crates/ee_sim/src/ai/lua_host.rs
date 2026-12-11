@@ -2053,8 +2053,12 @@ mod tests {
             local late = CR.mode(view, mem)                -- 180000 ms without a food gatherer
             local early = CR.mode({time = 180000, costs = view.costs}, mem)
             local gx, gy = CR.guard(mem)
-            return string.format("%s %s %s %s %s %s,%s", tostring(off), tostring(g_off), tostring(no_tower),
-                tostring(late), tostring(early), tostring(gx), tostring(gy))
+            mem.creep.wood = 1
+            local wood1 = CR.wood({}, mem)
+            mem.creep.wood = 0
+            local wood0 = CR.wood({}, mem)
+            return string.format("%s %s %s %s %s %s,%s %s %s", tostring(off), tostring(g_off), tostring(no_tower),
+                tostring(late), tostring(early), tostring(gx), tostring(gy), tostring(wood1), tostring(wood0))
         "#;
         let mut r = Value::Nil;
         assert!(
@@ -2062,7 +2066,57 @@ mod tests {
             "the chunk failed to run: {}",
             String::from_utf8_lossy(host.error())
         );
-        assert_eq!(r, Value::Str(b"false nil false true false 12,34".to_vec()), "the creep's mode: {r:?}");
+        assert_eq!(r, Value::Str(b"false nil false true false 12,34 true false".to_vec()), "the creep's mode: {r:?}");
+    }
+
+    #[test]
+    fn the_priority_holds_the_next_tower_and_temple() {
+        // creep.c THE STONE: in the stalemate the next tower's price is held from units (and a Temple's with an enemy
+        // prophet known); buildings may use it, and nothing is held without the mode.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 4_000_000,
+            memory_limit: 32 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            local P = require("ageofai.priority")
+            local view = {time = 1000,
+                costs = {
+                    {type = "b_guard_tower_paleo", cost = {food = 0, wood = 30, stone = 90, gold = 0, iron = 0}},
+                    {type = "b_temple", cost = {food = 0, wood = 100, stone = 0, gold = 50, iron = 0}},
+                },
+                stock = {food = 100, wood = 1000, stone = 1000, gold = 1000, iron = 1000},
+                gatherers = {food = 0, wood = 0}}
+            local mem = {creep = {mode = 1, can = 1, ttype = "b_guard_tower_paleo", prophets = 1}}
+            local r = P.hold(view, mem, P.S_MIL)
+            local b = P.hold(view, mem, P.S_BUILD)
+            mem.creep.prophets = 0
+            local r2 = P.hold(view, mem, P.S_MIL)
+            mem.creep.mode = 0
+            local r3 = P.hold(view, mem, P.S_MIL)
+            return string.format("%d/%d/%d/%d/%d %d/%d %d/%d/%d %d/%d/%d", r.food, r.wood, r.stone, r.gold, r.iron,
+                b.wood, b.stone, r2.wood, r2.stone, r2.gold, r3.wood, r3.stone, r3.gold)
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"creep_stone", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        assert_eq!(r, Value::Str(b"0/130/90/50/0 0/0 30/90/0 0/0/0".to_vec()), "THE STONE: {r:?}");
     }
 
     #[test]

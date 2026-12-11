@@ -1049,6 +1049,12 @@ local function pushes_on(c, mem, view, memory, now)
     local cls = {}
     for k = 1, SN_PUSHES do
         local p = mem.push[k]
+        -- ITS SOLDIERS (creep.c creep_wood): a stalemate and no wood - no soldier lost could be trained again, the push
+        -- is over
+        if p ~= nil and p.on ~= 0 and mem.creep_stale and not mem.creep_wood then
+            push_end(mem, p, now, "a stalemate and no wood: no soldier lost could be trained again")
+            p = nil
+        end
         if p ~= nil and p.on ~= 0 then
             if p.across ~= 0 and (p.ncits or 0) > 0 then
                 bridgehead(mem, p, view, memory, now)   -- THE BRIDGEHEAD
@@ -1687,6 +1693,7 @@ local function look(view, memory, mem, now)
     end
     local alone = mem.foe_t == nil or (now >= mem.foe_t and now - mem.foe_t >= SN_GUARD_FREE)
     mem.creep_stale = CR.mode(view, memory) and not alone
+    mem.creep_wood = CR.mode(view, memory) and CR.wood(view, memory)
     local gx, gy = mem.creep_stale and CR.guard(memory) or nil
     mem.creep_at = gx ~= nil and {x = gx, y = gy} or nil
     if mem.creep_was ~= mem.creep_stale then
@@ -1733,7 +1740,8 @@ local function look(view, memory, mem, now)
     local attack = ai.toggle == nil or ai.toggle("attack") ~= false
     if attack then
         pushes_on(c, mem, view, memory, now)
-        if not mem.creep_stale then
+        -- THE LIGHT PUSH (creep.c ITS SOLDIERS): a stalemate with an enemy seen and no wood to train more - no new push
+        if not (mem.creep_stale and not mem.creep_wood) then
             pushes_new(c, mem, mem.ac, now)
         end
     end

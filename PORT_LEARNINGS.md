@@ -46904,3 +46904,14 @@ they mark their water by zeroing the tile (space!), not by height alone.
   force and pushes resume. The mode's transition prints once.
 - **Not ported:** work.c's food places in the mode and priority.c's THE STONE (the tower's, and a Temple's, price held
   for the creep). Both need the economy's work plan and the priority rows.
+
+## THE STONE: the stalemate's next tower held from the spenders
+
+- **The priority row reads the creep's published facts.** `creep.lua`'s look now stores `c.mode/c.can/c.ttype/
+  c.wood/c.prophets` (the last from `ai.seen` enemy priests with a `prophet` class and a buildable Temple); the priority
+  row "creep" (after "air" and "laid", as upstream) adds the next tower's cost for units/orders/ships and a Temple's
+  with an enemy prophet known, but not for buildings (`skip S_BUILD`): the AI's own tower may use the stone. Nothing is
+  held outside the mode.
+- **The stations' gate was wrong for the wood case.** Upstream blocks a stalemate's pushes only while it has no wood
+  (`sn_stale && !creep_wood`); with wood, light pushes go on. `stations.lua` now computes `creep_wood` (stock 100 or a
+  wood gatherer) and ends a push in the stale-no-wood case instead of blocking every push in the mode.

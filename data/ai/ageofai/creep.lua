@@ -85,6 +85,7 @@ local CR_BAD_WAIT = 600000
 local CR_AGAIN = 20000      -- after a creep ends or is dropped, the next look for a target
 local CR_TRIES = 12         -- targets tried for a spot a look
 local CR_STARVED = 180000   -- THE STALEMATE: this long without a citizen gathering food
+local CR_WOOD = 100         -- ITS SOLDIERS: wood to train more with - this much in stock, or a citizen gathering it
 local CR_CREW_LOW = 3       -- THE LAST CITIZENS: a crew this small against a building when no more are left
 local CR_CREW_EXPOSED = 6   -- ... and in a tower's reach
 local CR_SCOUT_WAIT = 180000   -- a scout's walk to one place at most
@@ -190,6 +191,19 @@ end
 local function seen_unbuilt(id)
     local u = ai.unit(id)
     return u ~= nil and u.built == false and u.pending ~= true
+end
+
+-- the enemy prophets it sees now (creep.c cr_prophets: THE TEMPLE, and THE STONE's price)
+local function enemy_prophets()
+    local n = 0
+    for _, id in ipairs(ai.seen{enemy = true, category = "priest"}) do
+        local u = ai.unit(id)
+        local cls = u ~= nil and ai.class(u.type) or nil
+        if cls ~= nil and type(cls.type) == "string" and cls.type:find("prophet", 1, true) then
+            n = n + 1
+        end
+    end
+    return n
 end
 
 -- ---------------------------------------------------------------------------------------------------------------
@@ -795,6 +809,12 @@ function M.step(view, memory, orders)
         c.fed_t = now > 0 and now or 1   -- the first look: the stalemate's clock starts
     end
     local ttype = tower_class(view)
+    -- the facts the consumers read (creep.c's mode/can/wood/prophets): stations' THE MODE and guard, priority's THE
+    -- STONE (the next tower's price, and a Temple's while an enemy prophet is known)
+    c.can, c.ttype = ttype ~= nil and 1 or 0, ttype
+    c.wood = ((view.stock.wood or 0) >= CR_WOOD or (view.gatherers.wood or 0) > 0) and 1 or 0
+    c.mode = M.mode(view, memory) and 1 or 0
+    c.prophets = (c.mode == 1 and enemy_prophets() > 0 and V.cost(view, "b_temple") ~= nil) and 1 or 0
     if ttype == nil then
         return
     end
@@ -824,6 +844,26 @@ function M.mode(view, memory)
     end
     local now = view.time
     return now >= c.fed_t and now - c.fed_t >= CR_STARVED and tower_class(view) ~= nil
+end
+
+-- the next tower it can build (creep.c cr_tower), for priority.c's THE STONE
+function M.tower(view)
+    if S.tower_creep ~= true then
+        return nil
+    end
+    return tower_class(view)
+end
+
+-- ITS SOLDIERS: wood to train more with (creep.c creep_wood) - stations.c's pushes in the stalemate alone
+function M.wood(view, memory)
+    local c = memory.creep
+    if c ~= nil and c.wood ~= nil then
+        return c.wood == 1
+    end
+    if S.tower_creep ~= true then
+        return false
+    end
+    return (view.stock.wood or 0) >= CR_WOOD or (view.gatherers.wood or 0) > 0
 end
 
 -- creep.c creep_guard: a creep on (a target) - its crew's place, where stations.c stands the land's main force

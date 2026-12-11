@@ -13,6 +13,8 @@
 --   air       airguard.lua (memory.airguard.aa_hold: the anti-air it still wants while its air threat is real, aa_urgent;
 --             defence.c STRONG ANTI-AIR). FIRST: its cost is held from every other spender, and its own AA types wait
 --             for no row (M.refuses marks them S_AIR)
+--   creep     creep.lua (memory.creep: in the stalemate the next tower's price, and a Temple's while an enemy
+--             prophet is known - creep.c THE STONE; work.c needs what the bank has not got of it)
 --   epoch     econ.lua M.reserve (memory.eco.epoch_reserve: the next epoch's cost, spend_reserve's horizon)
 --   farms     econ.lua farms (memory.eco.farm_hold: the first two silos' 525 wood while it is their turn, farm_first;
 --             memory.eco.fields_open: the next fields' 50 wood each up to 2 for units)
@@ -113,6 +115,19 @@ local ROWS = {
      end},
     -- [research.c] what its ranks 1 and 2 still wait for, above the epoch as upstream's list has it (its own rank 1
     -- and 4 ask with it too: M.hold inside research.lua)
+    -- [creep.c THE STONE] in the stalemate, the next tower's price (and a Temple's while an enemy prophet is known):
+    -- work.c sends the citizens to stone for what the bank has not got; buildings may use it (skip S_BUILD)
+    {name = "creep", skip = M.S_TR_ECON | M.S_BUILD, only = 0, apart = false,
+     hold = function(view, memory, s, r)
+         local c = memory.creep
+         if c == nil or (c.mode or 0) ~= 1 or (c.can or 0) ~= 1 or c.ttype == nil then
+             return
+         end
+         add_cost(view, c.ttype, 1, r)
+         if (c.prophets or 0) == 1 then
+             add_cost(view, "b_temple", 1, r)
+         end
+     end},
     {name = "research", skip = M.S_TR_ECON, only = 0, apart = false,
      hold = function(view, memory, s, r)
          add_map((memory.rs or {}).hold, r)
