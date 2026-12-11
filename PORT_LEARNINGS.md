@@ -47187,3 +47187,12 @@ they mark their water by zeroing the tile (space!), not by height alone.
   reverted): `anti-air strong: a block of 1 b_aa10_gun_88mm at 30,67 for the place at 33,69`. The land AA units and
   their maker (upstream trains `2 + threat` and lays the maker) are still missing, as is `aa_weight`/`aa_threat_expected`
   (the port counts the aircraft seen and an enemy Airport, not the enemy's expected air force).
+
+- **LET OUT FEW is `UnloadCargoNow`, not the unload order.** The engine's `unit_let_out` is `cu_cargo::unload_cargo_now`
+  (the click on a held unit's icon): one unit out beside its holder, no side placement. `ai.let_out(container, n[,
+  "citizen"])` reads the container's `mCargo` last-in-first and calls it; a citizen filter uses the land/naval citizen
+  categories. The shelf now gives back only the citizens over its kept-out count (up to 20) this way, instead of
+  unloading the whole fortress; the soldiers stay. A live probe on a loaded naval transport returned 0 and kept the
+  cargo: the engine rightly refuses to place a citizen on the sea (`find_placement`), which is why the order is for a
+  Fortress on land - the seam and the Lua call were exercised, the fortress case is the engine's own
+  `unload_cargo_now` tests. Still unported: bunker.c's stash_by_territory and territory reserve.

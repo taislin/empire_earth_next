@@ -3212,13 +3212,79 @@ fn lua_offers(l: LuaCtx<'_>) -> i32 {
     1
 }
 
+/// `unit_let_out` over the live world: one cargo unit out beside its holder (`UnloadCargoNow`). The test build has no
+/// game host, so the binding compiles with a stub there.
+#[cfg(not(test))]
+fn let_out_now(building: u64, cargo: u64) -> bool {
+    let mut h = crate::units::cu_body::game::Game;
+    crate::units::cu_cargo::unload_cargo_now(&mut h, building, cargo)
+}
+
+#[cfg(test)]
+fn let_out_now(_building: u64, _cargo: u64) -> bool {
+    false
+}
+
+/// `ai.let_out(container, n[, "citizen"])`: up to n units out of a building/transport, the last in first, one at a
+/// time beside it (upstream's `unit_let_out`, the click on a held unit's icon - no unload order, so no side the game
+/// cannot put them on); `"citizen"` lets only citizens out. Returns how many.
+fn lua_let_out(l: LuaCtx<'_>) -> i32 {
+    let s = StateRef::of(me_of(l));
+    charge(l, s, COST_CALL);
+    if !is_int(l, 1) || !is_int(l, 2) {
+        l.push_integer(0);
+        return 1;
+    }
+    let id = int_at(l, 1) as u32;
+    let want = int_at(l, 2).max(0) as usize;
+    let citizens = l.str_eq(3, c"citizen");
+    let list = {
+        let t = read_token();
+        let Some(g) = Game::new(&t, me_of(l)) else {
+            l.push_integer(0);
+            return 1;
+        };
+        let Some(u) = g.unit(id as u64) else {
+            l.push_integer(0);
+            return 1;
+        };
+        let mut list = Vec::new();
+        for i in (0..u.cargo_len()).rev() {
+            let ch = u.cargo_handle(i as usize);
+            if !citizens
+                || g.unit(ch).and_then(|c| c.class()).is_some_and(|c| {
+                    let k = c.category();
+                    k == u64::from(crate::units::uu::k::UU_CATEGORY_LAND_CITIZEN)
+                        || k == u64::from(crate::units::uu::k::UU_CATEGORY_NAVAL_CITIZEN)
+                })
+            {
+                list.push(ch);
+            }
+        }
+        list
+    };
+    let mut out = 0usize;
+    for ch in list {
+        if out >= want {
+            break;
+        }
+        if let_out_now(id as u64, ch) {
+            out += 1;
+        } else {
+            break;
+        }
+    }
+    l.push_integer(out as i64);
+    1
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // The registration (EECPUnitsOpen before; lane A, round 3): the `ai` table's functions in the C++ table's order (the
 // table's layout in Lua is unchanged), each a closure over the computer player (a light userdata upvalue)
 
 type Binding = fn(LuaCtx<'_>) -> i32;
 
-const UNITS_FUNCTION_COUNT: usize = 102;
+const UNITS_FUNCTION_COUNT: usize = 103;
 
 static UNITS_FUNCTIONS: [(&CStr, Binding); UNITS_FUNCTION_COUNT] = [
     (c"me", lua_me),
@@ -3324,6 +3390,8 @@ static UNITS_FUNCTIONS: [(&CStr, Binding); UNITS_FUNCTION_COUNT] = [
     // (the port's AI-to-AI diplomacy offers: diplo.lua's answer of another AI's offer, upstream's one-process paths)
     (c"offer", lua_offer),
     (c"offers", lua_offers),
+    // (bunker.c UNIT LET OUT: the shelf gives a few citizens back one at a time)
+    (c"let_out", lua_let_out),
 ];
 
 unsafe extern "C-unwind" fn untraced<const K: usize>(l: *mut lua_State) -> c_int {
@@ -3349,12 +3417,12 @@ macro_rules! dispatch_table {
 
 static UNITS_UNTRACED: [lua_CFunction; UNITS_FUNCTION_COUNT] = dispatch_table!(
     untraced;
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102
 );
 
 static UNITS_TRACED: [lua_CFunction; UNITS_FUNCTION_COUNT] = dispatch_table!(
     traced;
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102
 );
 
 /// The ai.* functions (`EECPLuaConfig::mOpen`: the `ai` table on top of the stack; the context is the

@@ -2290,6 +2290,51 @@ mod tests {
     }
 
     #[test]
+    fn the_shelf_lets_a_few_out() {
+        // bunker.c LET OUT FEW's Lua wiring: the shelf passes the fortress, the wanted count and "citizen" to
+        // ai.let_out (the engine's unit_let_out one at a time), and takes its count back.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 8_000_000,
+            memory_limit: 64 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            local calls, answer = {}, 3
+            ai = {
+                let_out = function(id, n, kind)
+                    calls[#calls + 1] = string.format("%d %d %s", id, n, tostring(kind))
+                    return answer
+                end,
+            }
+            local T = require("ageofai.tactics")
+            local got = T._let_out_few({id = 7}, 4, "citizen")
+            answer = 0
+            local none = T._let_out_few({id = 8}, 15, "citizen")
+            return string.format("%s|%d|%s|%d", table.concat(calls, ","), got, calls[2] or "", none)
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"letout", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        assert_eq!(r, Value::Str(b"7 4 citizen,8 15 citizen|3|8 15 citizen|0".to_vec()), "the let-out calls: {r:?}");
+    }
+
+    #[test]
     fn the_army_view_sums_and_links() {
         // army_view.c's pure parts: the summary of members, its damage a second at a target, and the linking of
         // known enemies into armies (the game records are the caller's; these are plain tables).

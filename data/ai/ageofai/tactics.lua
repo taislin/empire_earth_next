@@ -832,7 +832,9 @@ end
 -- resource with the most in stock first, then of any resource at twice shelve_stock, never under max(cap / 8, 40)
 -- left out - and no new citizens are trained (econ.lua's citizens wanted); no room in the shelf: one more fortress
 -- (up to 8). Out again, a fortress at a time, once one of the four falls under half of shelve_stock or the citizens
--- out are under 3/4 of what is kept out; enemies near keep them in. TOWN GUARDS (town_guards, off as upstream ships
+-- out are under 3/4 of what is kept out: LET OUT FEW (ai.let_out, the engine's unit_let_out) gives back only the
+-- citizens over the kept-out count (up to 20), one at a time beside the fortress, the soldiers stay; enemies near keep
+-- them in. TOWN GUARDS (town_guards, off as upstream ships
 -- it; with the reserve): a fortress also at each front station (fronts.lua's FR.station 1 and 2) without one within
 -- TG_NEAR tiles, and the reserve fills each fortress from the free soldiers round it, not only those at the base - the
 -- one with the most - and it lets its guard out when enemies come near it. Deviations: the port's "free soldiers" are
@@ -871,6 +873,16 @@ local function unload_fort(mem, f)
     end
     local code = ai.unload(f.id, f.x + d[1], f.y + d[2])
     return code == "ok"
+end
+
+-- UNIT LET OUT (bunker.c bk_let_out / bk_let_out_kind): up to n units out of a fortress, the last in first, one at
+-- a time beside it - no unload order, so no side the game cannot put them on; `kind` "citizen" leaves the soldiers in
+-- (the shelf's citizens; SHARED's citizens only). 0: the lifeboat has it, or the game refused the first.
+local function let_out_few(f, n, kind)
+    if CV.lifeboat(f.id) then
+        return 0
+    end
+    return ai.let_out(f.id, n, kind) or 0
 end
 
 -- the citizens hit within r tiles of (x, y) in the last ms (the micro step's hurt spots)
@@ -1237,11 +1249,17 @@ function M.bunkers(view, mem, order, above, memory)
                     end
                 end
             end
-            if best ~= nil and unload_fort(mem, best) then
-                shelf.forts[best.id].unloading = true
-                shelf.n_out = (shelf.n_out or 0) + held
-                print(string.format("shelf out n=%d at=%d,%d out=%d keep=%d stock=%d/%d/%d/%d in=%d out_total=%d", held, best.x, best.y,
-                    out, keep_out, st.food, st.wood, st.gold, st.iron, shelf.n_in or 0, shelf.n_out))
+            if best ~= nil then
+                -- LET OUT FEW (bk_let_out_of): only what the shelf is over its kept-out count by (up to 20), one at a
+                -- time; the soldiers (none of the shelf's) stay, the record drops those no longer inside
+                local want = math.min(20, math.max(keep_out - out, 1))
+                local got = let_out_few(best, want, "citizen")
+                if got > 0 then
+                    shelf.forts[best.id].unloading = true
+                    shelf.n_out = (shelf.n_out or 0) + got
+                    print(string.format("shelf out n=%d at=%d,%d out=%d keep=%d stock=%d/%d/%d/%d in=%d out_total=%d",
+                        got, best.x, best.y, out, keep_out, st.food, st.wood, st.gold, st.iron, shelf.n_in or 0, shelf.n_out))
+                end
             end
         elseif room <= 5 and queued >= 1 and rich(S.shelve_stock) and out > keep_out then
             shelf.on_t = now
@@ -1385,6 +1403,9 @@ function M.shelter(mem, events, now)
         end
     end
 end
+
+-- TEST ONLY: the shelf's partial release over a fake ai (the Lua test the_shelf_lets_a_few_out)
+M._let_out_few = let_out_few
 
 -- whether a unit is committed to a counter-fire sortie (the force's orders leave it alone)
 function M.committed(mem, id, now)
