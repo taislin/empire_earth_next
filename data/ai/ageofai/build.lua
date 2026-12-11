@@ -433,14 +433,17 @@ local function tv_fallback(view, memory)
     return out
 end
 
--- the territory view (cached for TV_FRESH; in memory.build)
+-- the territory view (cached for TV_FRESH; the memory holds only its time: the view has functions in it and the
+-- engine's memory validator takes none - a module cache, as each seat has its own Lua state)
+local tv_cache = nil
+local tv_t = 0
 function M.tv(view, memory)
     memory.build = memory.build or {t = 0, pending = {}}
     local B = memory.build
-    if B.tvm ~= nil and view.time - (B.tv_t or 0) < TV_FRESH then
-        return B.tvm
+    if tv_cache ~= nil and view.time >= tv_t and view.time - tv_t < TV_FRESH then
+        return tv_cache
     end
-    B.tv_t = view.time
+    tv_cache, tv_t = nil, view.time
     local tv = nil
     if module_tv() then
         local ok, v = pcall(tv_from_module, view, memory)
@@ -448,8 +451,8 @@ function M.tv(view, memory)
             tv = v
         end
     end
-    B.tvm = tv or tv_fallback(view, memory)
-    return B.tvm
+    tv_cache = tv or tv_fallback(view, memory)
+    return tv_cache
 end
 
 -- ---------------------------------------------------------------------------------------------------------------
