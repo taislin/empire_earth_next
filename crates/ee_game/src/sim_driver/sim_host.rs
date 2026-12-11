@@ -432,8 +432,40 @@ pub fn spawn_unit(player: u32, unit_type: &str, x: i32, y: i32) -> u32 {
     if class == 0 {
         return 0;
     }
-    // the CreateUnit body takes the player's index (the world compose's *2); the option's is that index
-    h(O::ClassCreateUnit, class as usize, &[x as i64, y as i64, i64::from(player), 0]) as u32
+    // the scenario's full create (WorldCompose::create_unit's tail): CreateUnit at the run's location, the pending
+    // units, the flush and the ground placement - a bare ClassCreateUnit is not on the map and the AI never sees it
+    use ee_sim::scenario::host::ScenarioHostTarget;
+    use ee_sim::scenario::host_native;
+    use ee_sim::scenario::run_state::EeScenarioRun;
+    use ee_sim::scenario::world_compose::{
+        EE_SCENARIO_WC_CREATE, EE_SCENARIO_WC_FLUSH, EE_SCENARIO_WC_ON_NODE, EE_SCENARIO_WC_PENDING,
+        EE_SCENARIO_WC_PLACE_ON_GROUND, EE_SCENARIO_WC_PUSH_CREATED, EE_SCENARIO_WC_SET_BUILT,
+    };
+    let mut run = EeScenarioRun::new(std::ptr::null_mut());
+    run.state.mCreateLocation.x = x as f32;
+    run.state.mCreateLocation.y = y as f32;
+    let run_ptr = &mut run as *mut EeScenarioRun as *mut c_void;
+    let unit_fn = |id: i64| ee_sim::world::game_hooks::world_unit(id as u32);
+    let manager_fn = || crate::gamecpp::records::g_fields().mScenarioManager as *mut c_void;
+    let mut world = |op: u32, args: &[i64]| -> i64 {
+        let mut target = ScenarioHostTarget::Run(&mut run);
+        if let Some(v) = host_native::world(&mut target, op, args, &unit_fn, &manager_fn) {
+            return v;
+        }
+        crate::gamecpp::scenario_world::answer(run_ptr, op, args).unwrap_or(0)
+    };
+    let unit = world(EE_SCENARIO_WC_CREATE, &[class as i64, i64::from(player)]);
+    if unit == 0 {
+        return 0;
+    }
+    if world(EE_SCENARIO_WC_ON_NODE, &[unit]) != 0 {
+        world(EE_SCENARIO_WC_SET_BUILT, &[unit]);
+    }
+    world(EE_SCENARIO_WC_PENDING, &[i64::from(player)]);
+    world(EE_SCENARIO_WC_FLUSH, &[]);
+    world(EE_SCENARIO_WC_PLACE_ON_GROUND, &[unit]);
+    world(EE_SCENARIO_WC_PUSH_CREATED, &[unit]);
+    unit as u32
 }
 
 /// --flare: the idle human's flare at the building, told to the human's allies as EEMSendFlare::Execute tells them

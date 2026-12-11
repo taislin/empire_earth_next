@@ -46978,12 +46978,14 @@ they mark their water by zeroing the tile (space!), not by height alone.
 
 ## Forcing a contact in EE-SIM: `--spawn` and `--contact`
 
-- **`--spawn PLAYER:TYPE:X:Y`** makes a unit before the AI's first step through the class's `CreateUnit`
-  (`ClassCreateUnit`, the body the missile sweep and the scenario effects use). A 15-minute Middle Ages game with two
-  clubmen spawned at a town's edge made them fight (the survivor stood at 3 of 135 hit points), but the AI's memory
-  never recorded the enemy (`army view: ... against what it knows: nothing known`), so the counters' `av.seen` stayed
-  empty: the class `CreateUnit` at a tile is not the scenario's full create (FindPlacement/AddToMap), and a unit made
-  that way is not seen.
+- **`--spawn PLAYER:TYPE:X:Y`** now runs the scenario's full create tail (`WorldCompose::create_unit` after the
+  placement): `WC_CREATE` at the run's location, `WC_ON_NODE`/`SET_BUILT`, `WC_PENDING`, `WC_FLUSH`,
+  `WC_PLACE_ON_GROUND` and `WC_PUSH_CREATED`, through `host_native::world`/`scenario_world::answer`. A 15-minute
+  Middle Ages game with two clubmen spawned at a town's edge still did not record them in the AI's memory
+  (`army view: ... against what it knows: nothing known`), so `av.seen` stayed empty; the units fought (3/135 hp on the
+  survivor), but `--contact` also found no first land soldier (`CONTACT 0`), so the player's unit list still does not
+  show the spawned units to the driver's scan. The remaining gap is the create's `FindPlacement`/player-list binding,
+  not the class body alone.
 - **`--contact SECONDS`** orders the nearest pair of the computer players' soldiers to their middle every minute
   (`EU_DO_MOVE_TO`), existing units only. In the passive late-start games the AIs had no land soldier at the first
   contacts (`CONTACT 0`); by the time one had an army the minute's order had passed. No error either way.
