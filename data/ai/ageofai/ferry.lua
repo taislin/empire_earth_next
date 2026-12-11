@@ -161,7 +161,7 @@ local function state(memory)
     local f = memory.ferry
     if f == nil then
         f = {look_t = 0, trips = {}, n = 0, last_kind = 0, risky = {}, order_t = {}, lands = nil, order = {},
-             lands_t = 0, asks = {}, want_t = 0, trips_n = 0, soldiers = 0, citizens = 0, failed = 0, sunk = 0,
+             lands_t = 0, asks = {}, holy = {}, want_t = 0, trips_n = 0, soldiers = 0, citizens = 0, failed = 0, sunk = 0,
              trained = 0, no_ship = 0, no_shore = 0, no_dock = 0, small = 0, parked = 0, held = 0, held_load = 0,
              gone_high = 0, waited = 0, sailed = 0, way = nil, way_t = 0, log_t = 0, said = {}, park_t = 0,
              wave_t = {}, pord = {}, waves = 0, pushed = 0, off = 0, transit = {}}
@@ -594,6 +594,28 @@ local function start(view, memory, f, kind, imp, a, b, n, dx, dy, now, orders, t
         end
     elseif kind == 2 then
         pass = pick_cits(view, memory, a, dx, dy, n)
+    elseif kind == 5 then
+        -- PROPHETS ACROSS (holy.c's ask): a prophet and its escort, the engine's idle soldiers near it, as many as fit
+        if one ~= nil and ai.unit(one) ~= nil then
+            local pu = ai.unit(one)
+            pass[1] = one
+            local ids = ai.units{category = "soldier", held = "engine", idle = true, near = {pu.x, pu.y, 15}, limit = 16}
+            if #ids > 0 then
+                local cols = ai.get(ids, {"x", "y", "inside", "action"})
+                for k, id in ipairs(ids) do
+                    if #pass >= FY_PASS_MAX then
+                        break
+                    end
+                    if cols.x[k] ~= nil and cols.inside[k] == nil and cols.action[k] ~= "attack" then
+                        local tile = ai.tile(cols.x[k], cols.y[k])
+                        if tile ~= nil and tile.continent == a
+                                and CL.may(view, memory, id, CL.PRIO.carry, CL.WHO.ferry) then
+                            pass[#pass + 1] = id
+                        end
+                    end
+                end
+            end
+        end
     elseif kind == 3 then
         pass = SN.push_pick(view, memory, push, dx, dy, n)
         -- THE BRIDGEHEAD: its first wave's citizens first, FY_BH_TRIP a transport
@@ -765,7 +787,8 @@ local function start(view, memory, f, kind, imp, a, b, n, dx, dy, now, orders, t
     end
     ai.move(pass, t.pick_x, t.pick_y)   -- to the shore meanwhile
     log(f, view, "start", string.format("%d %s from land %d to land %d - the transport at %d,%d, boarding at %d,%d, off at %d,%d; risk %d",
-        #pass, kind == 1 and "soldiers" or "citizens", a, b, best.x, best.y, t.pick_x, t.pick_y, t.drop_x, t.drop_y, risk))
+        #pass, kind == 1 and "soldiers" or kind == 4 and "scouts" or kind == 5 and "prophets" or "citizens",
+        a, b, best.x, best.y, t.pick_x, t.pick_y, t.drop_x, t.drop_y, risk))
     return 1
 end
 
@@ -1005,7 +1028,8 @@ local function trip_act(view, memory, f, t, now)
             end
         end
         print(string.format("ferry P%d at %.1f min: trip %d (risk %d): %d %s put off on land %d at %d,%d%s",
-            view.player or 0, view.time / 60000.0, t.no, t.risk, off, t.kind == 2 and "citizens" or "soldiers",
+            view.player or 0, view.time / 60000.0, t.no, t.risk, off, t.kind == 2 and "citizens"
+                or t.kind == 4 and "scouts" or t.kind == 5 and "prophets" or "soldiers",
             t.to, t.drop_x, t.drop_y, offc > 0 and " - the bridgehead's citizens among them" or ""))
         end_trip(view, memory, f, t, now, nil)
         return
@@ -1422,6 +1446,32 @@ local function look(view, memory, f, orders, now)
             end
         end
     end
+    -- PROPHETS ACROSS (holy.c hl_go's ask): a prophet whose way lies on other land, and its escort, one transport
+    local holy = f.holy or {}
+    for k = 1, #holy do
+        local ask = holy[k]
+        if ask.id ~= 0 then
+            local u = ai.unit(ask.id)
+            if now - ask.t > 120000 or u == nil or u.inside ~= nil or carries(f, ask.id) then
+                ask.id = 0
+            else
+                local tile = ai.tile(u.x, u.y)
+                local a = tile ~= nil and (tile.continent or 0) or 0
+                if a ~= 0 and a == ask.from and ask.to ~= 0 then
+                    local t = free_trip_slot(f)
+                    if t ~= nil then
+                        local r = start(view, memory, f, 5, false, a, ask.to, 1, ask.x, ask.y, now, orders, t,
+                            ask.id)
+                        if r > 0 then
+                            ask.id = 0
+                        elseif r == -1 then
+                            missed(a, ask.to, u.x, u.y, ask.x, ask.y)
+                        end
+                    end
+                end
+            end
+        end
+    end
     if unserved > 0 then
         f.want_t = (now > 0) and now or 1
         order_transports(view, memory, f, orders, unserved, wt, now)
@@ -1471,6 +1521,54 @@ end
 
 -- ---------------------------------------------------------------------------------------------------------------
 -- The API
+
+-- a prophet (holy.c's hl_go) asks the ferry to carry it and its escort from land `from` to land `to`, off at the shore
+-- nearest (x, y); the ask is fresh 120 s (holy asks each look)
+function M.holy_ask(view, memory, id, from, to, x, y)
+    if S.ferry_service ~= true or id == nil or from == nil or to == nil or from == 0 or to == 0 then
+        return false
+    end
+    local f = state(memory)
+    f.holy = f.holy or {}
+    for k = 1, #f.holy do
+        local a = f.holy[k]
+        if a.id == id then
+            a.from, a.to, a.x, a.y, a.t = from, to, x, y, view.time
+            return true
+        end
+    end
+    local slot = nil
+    for k = 1, #f.holy do
+        if (f.holy[k].id or 0) == 0 then
+            slot = k
+            break
+        end
+    end
+    if slot == nil then
+        if #f.holy < 4 then
+            f.holy[#f.holy + 1] = {}
+            slot = #f.holy
+        else
+            slot = 1
+            for k = 2, #f.holy do
+                if (f.holy[k].t or 0) < (f.holy[slot].t or 0) then
+                    slot = k
+                end
+            end
+        end
+    end
+    f.holy[slot] = {id = id, from = from, to = to, x = x, y = y, t = view.time}
+    return true
+end
+
+-- whether a trip of the ferry has the unit (to the pick-up or aboard): holy.c's fy_carries_id
+function M.carries(memory, id)
+    local f = memory.ferry
+    if f == nil or id == nil then
+        return false
+    end
+    return carries(f, id)
+end
 
 -- a scout asks the ferry for a crossing to (x, y) on another land (stations.c's scout list, offered to explore.lua)
 function M.scout_ask(view, memory, id, x, y)

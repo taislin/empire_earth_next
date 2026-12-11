@@ -399,12 +399,16 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 earthquake HL_QUAKE_OFF before it), A PARTING GIFT, A STRIKE (HL_STRIKE, the guards, the tower struck
                 from beyond its reach), AT ITS TARGET, AWAY AT ONCE, WITH THE FORCE for the first prophet, the priests'
                 conversions (citizens first, HL_ALONE, out of the danger layer, the target kept, HL_PRIEST_LOOK), the
-                walk home and behind the force, the minute log (holy_log). Missing/ENGINE: the prophet's power and the
-                calamity's cost (no ai.unit power field, no calamity cost in ai.techs: the module keeps its own ready
-                clock HL_CAST_READY and gives a cast up at HL_CAST_LONG), calamity_check, the ferry across the water
-                (ferry.c PROPHETS ACROSS: its own land mass stands in for bk_land_of), hl_ordered's goal handle (the
-                unit's action `cast`), sn_escort/sn_escort_near/sn_prophet_escorted (the escort is the engine's idle
-                soldiers, ai.stop for the wait), g_priority_mil (the train verb), the [autotest] variant.
+                walk home and behind the force, the minute log (holy_log). THE CONSUMERS: PROPHETS ACROSS (the strike
+                and the way home may lie on another land: hl_go asks the ferry, ferry.lua's M.holy_ask/M.carries carry
+                the prophet and its escort, and holy keeps the strike, timed from the landing) and TEMPLE FIRST
+                (stations.lua: with prophets of its own a push goes at the enemy Temple in the territory first).
+                Missing/ENGINE: the prophet's power and the calamity's cost (no ai.unit power field, no calamity cost
+                in ai.techs: the module keeps its own ready clock HL_CAST_READY and gives a cast up at HL_CAST_LONG),
+                calamity_check, hl_ordered's goal handle (the unit's action `cast`), sn_escort/sn_escort_near/
+                sn_prophet_escorted (the escort is the engine's idle soldiers, ai.stop for the wait), g_priority_mil
+                (the train verb), the [autotest] variant. DEVIATIONS: the escort that the ferry carries is the idle
+                soldiers near the prophet (the engine's, not the force's), and it is not kept by id across a crossing.
                 Deviations: the kinds by the class category and the data's names; the temple "making" of any queue; the
                 losses from the count each look.
   navy.c        PARTLY -> navy.lua, fleet.lua (the roles). Ported: navy_detect (the water map: enemies with
@@ -845,8 +849,8 @@ lines here:
             cover, expand.c's front guards, navy.c's fleet station and harbours, towns.c's party, the ferry and the
             crossings (ferry.c, crossing.c), the plan and the returns (plans.c, returns.c), garrison.c's newer rules,
             news.c - all in, with the push across the water, the party and the squadrons off until measured. Still
-            open: convoy.c's escort, creep.c's consumers, holy's consumers, army_view.c's counters and fleet by
-            need, and the modified files' lines brought up to 7a17182.
+            open: convoy.c's escort, creep.c's consumers, army_view.c's counters and fleet by need, and the
+            modified files' lines brought up to 7a17182.
 A decision this engine cannot express (no territory split of the retail game, no stance-claimed orders, no
 personality leanings, no unit-improvement data) is a gap named in the file's line, not a silent omission.
 

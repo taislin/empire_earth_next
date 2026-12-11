@@ -46,6 +46,7 @@
 -- stands in for bk_land_of). THE REFUSED counts the engine's refusal of the order alone (upstream counted the power's
 -- check). The log is one line a minute (upstream: g_autotest only).
 local S = require("ageofai.settings")
+local FY = require("ageofai.ferry")   -- [ferry.c PROPHETS ACROSS] the prophets' crossing
 local G = require("lib.groups")
 local V = require("lib.view")
 
@@ -326,6 +327,16 @@ local function walk(id, px, py, x, y, tx, ty)
     return ai.move({id}, x, y, {forced = false}) == "ok"
 end
 
+-- holy.c hl_go: to another land the ferry's (PROPHETS ACROSS: asked each look, the prophet left where it stands
+-- meanwhile; the strike it keeps), else the walk
+local function go(id, px, py, x, y, tx, ty, view, memory)
+    local a, b = land_of(px, py), land_of(x, y)
+    if a ~= 0 and b ~= 0 and a ~= b and FY.holy_ask(view, memory, id, a, b, x, y) then
+        return false
+    end
+    return walk(id, px, py, x, y, tx, ty)
+end
+
 -- holy.c hl_powers: the powers a group of that kind gets, in order (its own soldiers and towers near it give the
 -- malaria first)
 local function power_order(kind, finish, now)
@@ -488,7 +499,7 @@ local function escort(h, ps, px, py, now, force)
     ps.by = #ai.units{category = "soldier", near = {px, py, HL_ESC_NEAR}}
 end
 
-local function prophet(h, u, now, town, known, fight, fx, fy, force, first, quake)
+local function prophet(h, u, now, town, known, fight, fx, fy, force, first, quake, view, memory)
     local id, px, py = u.id, u.x, u.y
     local ps = h.p[id]
     if ps == nil then
@@ -525,7 +536,7 @@ local function prophet(h, u, now, town, known, fight, fx, fy, force, first, quak
                 say("a prophet at %d,%d has cast - away home to %d,%d", px, py, home.x, home.y)
             end
         end
-        walk(id, px, py, home.x, home.y, u.tx, u.ty)
+        go(id, px, py, home.x, home.y, u.tx, u.ty, view, memory)
         return
     end
     ps.ready = ps.ready or 0
@@ -657,15 +668,14 @@ local function prophet(h, u, now, town, known, fight, fx, fy, force, first, quak
                 if land ~= 0 and land_of(bx, by) ~= land_of(fx, fy) then
                     bx, by = fx, fy
                 end
-                walk(id, px, py, bx, by, u.tx, u.ty)
+                go(id, px, py, bx, by, u.tx, u.ty, view, memory)
             elseif ps.x < 0 and not hurt and quake then
                 -- A STRIKE: the nearest enemy building unguarded (holy.c's box scan over the memory's buildings)
                 local best, bd = nil, nil
                 for _, m in ipairs(known) do
                     if kind_of(m.type) == KIND_BUILDINGS and (m.hp or 0) > 0 then
                         local d = d2(m.x, m.y, px, py)
-                        if d <= HL_STRIKE * HL_STRIKE and (land == 0 or land_of(m.x, m.y) == land)
-                                and (bd == nil or d < bd) then
+                        if d <= HL_STRIKE * HL_STRIKE and (bd == nil or d < bd) then
                             best, bd = m, d
                         end
                     end
@@ -682,8 +692,7 @@ local function prophet(h, u, now, town, known, fight, fx, fy, force, first, quak
                         for _, m in ipairs(known) do
                             if m ~= best and kind_of(m.type) == KIND_BUILDINGS and (m.hp or 0) > 0 then
                                 local d = d2(m.x, m.y, px, py)
-                                if d <= HL_STRIKE * HL_STRIKE and (land == 0 or land_of(m.x, m.y) == land)
-                                        and (nbd == nil or d < nbd) then
+                                if d <= HL_STRIKE * HL_STRIKE and (nbd == nil or d < nbd) then
                                     nb, nbd = m, d
                                 end
                             end
@@ -747,10 +756,10 @@ local function prophet(h, u, now, town, known, fight, fx, fy, force, first, quak
             end
         else
             ps.held_t = nil
-            walk(id, px, py, ps.x, ps.y, u.tx, u.ty)
+            go(id, px, py, ps.x, ps.y, u.tx, u.ty, view, memory)
         end
     elseif not casting and ord == nil then
-        walk(id, px, py, home.x, home.y, u.tx, u.ty)
+        go(id, px, py, home.x, home.y, u.tx, u.ty, view, memory)
     end
 end
 
@@ -869,19 +878,29 @@ function M.step(view, memory, orders)
     end
     -- its own: the priests and prophets, the towns, the temple
     local town, temple, making = own_places()
-    local pro, pri = {}, {}
+    local pro, pri, aboard = {}, {}, {}
+    local npro, npri = 0, 0   -- all of them, the ferry's too (THE LOST and the training count them)
     local ids = ai.units{category = "priest"}
     if #ids > 0 then
         local c = ai.get(ids, {"type", "x", "y", "hp", "hp_max", "action", "inside", "tx", "ty", "target"})
         for k = 1, #ids do
-            if c.x[k] ~= nil and c.x[k] >= 0 and (c.hp[k] or 0) > 0 and c.inside[k] == nil then
+            if c.x[k] ~= nil and c.x[k] >= 0 and (c.hp[k] or 0) > 0 and c.inside[k] ~= nil then
+                aboard[#aboard + 1] = ids[k]   -- a ferry's (PROPHETS ACROSS): its state kept, not processed
+                if is_prophet(c.type[k]) then
+                    npro = npro + 1
+                elseif is_priest(c.type[k]) then
+                    npri = npri + 1
+                end
+            elseif c.x[k] ~= nil and c.x[k] >= 0 and (c.hp[k] or 0) > 0 then
                 local u = {id = ids[k], t = c.type[k], x = c.x[k], y = c.y[k], hp = c.hp[k], hp_max = c.hp_max[k],
                            action = c.action[k], tx = c.tx[k], ty = c.ty[k], target = c.target[k]}
                 if is_prophet(u.t) then
+                    npro = npro + 1
                     if #pro < HL_UNITS then
                         pro[#pro + 1] = u
                     end
                 elseif is_priest(u.t) then
+                    npri = npri + 1
                     if #pri < HL_UNITS then
                         pri[#pri + 1] = u
                     end
@@ -891,7 +910,7 @@ function M.step(view, memory, orders)
     end
     -- THE LOST: a fall in the count is a loss
     for k = 1, 2 do
-        local n = k == 1 and #pro or #pri
+        local n = k == 1 and npro or npri
         local last = h.last[k] or 0
         if n < last then
             lost_add(h, k, last - n, now)
@@ -916,8 +935,8 @@ function M.step(view, memory, orders)
         if wc < 1 then
             wc = 1
         end
-        local want_p = #pro < wp and lost_count(h, 1, now) < HL_LOSS_MAX
-        local want_c = #pri < wc and lost_count(h, 2, now) < HL_LOSS_MAX
+        local want_p = npro < wp and lost_count(h, 1, now) < HL_LOSS_MAX
+        local want_c = npri < wc and lost_count(h, 2, now) < HL_LOSS_MAX
         local t = nil
         if want_p then
             t = "prophet"
@@ -961,7 +980,15 @@ function M.step(view, memory, orders)
         end
     end
     for i, u in ipairs(pro) do
-        prophet(h, u, now, town, known, fight, fx, fy, force, i == 1, quake)
+        if FY.carries(memory, u.id) then
+            -- PROPHETS ACROSS: the ferry has it (to the pick-up or aboard); its strike is kept, timed from the landing
+            local ps = h.p[u.id]
+            if ps ~= nil and ps.x >= 0 then
+                ps.t = now > 0 and now or 1
+            end
+        else
+            prophet(h, u, now, town, known, fight, fx, fy, force, i == 1, quake, view, memory)
+        end
     end
     for _, u in ipairs(pri) do
         priest(h, u, now, town, fight, fx, fy)
@@ -973,6 +1000,12 @@ function M.step(view, memory, orders)
     end
     for _, u in ipairs(pri) do
         live[u.id] = true
+    end
+    for _, id in ipairs(aboard) do
+        local u = ai.unit(id)
+        if u ~= nil and is_prophet(u.type) then
+            live[id] = true   -- its state kept while the ferry has it
+        end
     end
     for id in pairs(h.p) do
         if not live[id] then
@@ -987,7 +1020,7 @@ function M.step(view, memory, orders)
     if S.holy_log and ((h.log_t or 0) == 0 or now >= h.log_t and now - h.log_t >= 60000) then
         h.log_t = now > 0 and now or 1
         say("%d prophets, %d priests, Temple %s | trained %d prophets and %d priests, casts quake %d fire %d volcano %d plague %d hurricane %d malaria %d, %d strikes, %d at towers, %d parting gifts, %d at home, %d refused, %d conversions, %d away, %d casts given up, lost in 10 minutes %d prophets %d priests",
-            #pro, #pri, temple ~= nil and "1" or "0", h.trained_p, h.trained_c, h.casts[QUAKE], h.casts[FIRE],
+            npro, npri, temple ~= nil and "1" or "0", h.trained_p, h.trained_c, h.casts[QUAKE], h.casts[FIRE],
             h.casts[VOLCANO], h.casts[PLAGUE], h.casts[HURRICANE], h.casts[MALARIA], h.strikes, h.towers, h.gifts,
             h.defends, h.refused, h.converts, h.aways, h.stuck, lost_count(h, 1, now), lost_count(h, 2, now))
     end

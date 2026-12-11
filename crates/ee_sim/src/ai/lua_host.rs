@@ -1974,6 +1974,51 @@ mod tests {
     }
 
     #[test]
+    fn the_ferry_queues_a_prophets_crossing() {
+        // holy.c's PROPHETS ACROSS: the prophet asks, the ask is refreshed on the same slot, and the trip's passenger
+        // list says the ferry has it (no game state: the ferry's ask queue and the trips are memory).
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 4_000_000,
+            memory_limit: 32 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            local FY = require("ageofai.ferry")
+            local mem, view = {}, {time = 1000, player = 2}
+            local ok = FY.holy_ask(view, mem, 7, 1, 2, 30, 40)
+            local a = mem.ferry.holy[1]
+            local carried = FY.carries(mem, 7)
+            mem.ferry.trips = {{pass = {7}}}
+            local aboard = FY.carries(mem, 7)
+            view.time = 2000
+            FY.holy_ask(view, mem, 7, 1, 2, 35, 45)
+            local again = mem.ferry.holy[1]
+            return string.format("%s %d %d %d %s %s %s", tostring(ok), a.from, a.to, #mem.ferry.holy,
+                tostring(carried), tostring(aboard), tostring(again.x == 35 and again.t == 2000))
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"prophets_across", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        assert_eq!(r, Value::Str(b"true 1 2 1 false true true".to_vec()), "the ask: {r:?}");
+    }
+
+    #[test]
     fn module_names_and_paths() {
         assert!(module_name(b"lib.util") && module_name(&[b'a'; 96]) && !module_name(&[b'a'; 97]));
         for bad in [&b""[..], b".a", b"a.", b"a..b", b"a/b", b"a\\b", b"C:", b"a-b"] {

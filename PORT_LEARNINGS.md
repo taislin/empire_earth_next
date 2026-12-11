@@ -46874,3 +46874,21 @@ they mark their water by zeroing the tile (space!), not by height alone.
   (hp, ms, ids, counters). The rate and the time to sinking are locals, computed at the look. `ai.units{category =
   "transport"}` includes air transports; `ai.class(type).domain == "air"` skips them (upstream's
   `ld_is_air_transport`).
+
+## Holy's consumers: the prophet across the water, the temple first
+
+- **A prophet may strike across the water; the walk is the ferry's.** `holy.lua`'s strike candidates are no longer
+  filtered by the prophet's land mass (upstream does not filter them). `hl_go` becomes `go`: when the target's
+  `ai.tile().continent` differs from the prophet's, it asks `ferry.lua` (`M.holy_ask`) and stands still; the ferry's
+  trip kind 5 carries the prophet and nearby idle soldiers, and `ai.unload` puts them off at the shore nearest the
+  target. While the trip has the unit (`M.carries`, to the pick-up or aboard) holy skips it, keeps its strike in
+  `h.p` and resets its strike time each look (upstream: "timed from the landing"). Aboard priests/prophets are counted
+  in the training cap and THE LOST (otherwise boarding looked like a loss and the AI trained a replacement).
+- **TEMPLE FIRST is a station target, not a holy one.** `stations.lua` remembers the nearest enemy `b_temple` per
+  territory from the same memory pass as its `eb` list, and with a prophet of its own (`c.pro`, the class name) the
+  push's target is that temple (`target_eb`); the share then pushes it first.
+
+- **A cached view with functions cannot live in the AI's memory.** `build.lua`'s territory view holds `at`/`unsafe`
+  closures; storing it at `memory.build.tvm` failed the engine's validator ("`memory.build.tvm.cost: a function`")
+  the moment `build_by_territory` was on. The view is now a module-local cache (`tv_cache`/`tv_t`, one per seat's Lua
+  state) and only its time is remembered; a time going backwards (a new game) drops it.

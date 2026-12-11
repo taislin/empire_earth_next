@@ -291,8 +291,8 @@ end
 
 local function ctx_new(n)
     return {n = n, land = {}, role = {}, state = {}, foe = {}, bld = {}, ebld = {}, cx = {}, cy = {}, px = {}, py = {},
-            prank = {}, w = {}, fx = {}, fy = {}, fn = {}, eb = {}, wall_x = {}, wall_y = {}, wall_d = {},
-            wall_id = {}, main = 0, siege = 0, scouts = 0, idle = {}}
+            prank = {}, w = {}, fx = {}, fy = {}, fn = {}, eb = {}, temple = {}, wall_x = {}, wall_y = {},
+            wall_d = {}, wall_id = {}, main = 0, siege = 0, scouts = 0, idle = {}, pro = false}
 end
 
 -- a held land territory (upstream: g_ter.t[r].water 0 and t->role != TVR_NONE)
@@ -320,6 +320,7 @@ local function facts(c)
         c.prank[r] = 0
         c.fx[r], c.fy[r], c.fn[r] = 0, 0, 0
         c.eb[r] = {}
+        c.temple[r] = nil
         c.wall_x[r], c.wall_y[r], c.wall_d[r], c.wall_id[r] = -1, -1, -1, nil
     end
 end
@@ -485,8 +486,11 @@ local function enemy_facts(c)
                         end
                     end
                 else
-                    local list = c.eb[r]
                     local d = d2(x, y, c.px[r], c.py[r])
+                    if m.type == "b_temple" and (c.temple[r] == nil or d < c.temple[r].d) then
+                        c.temple[r] = {x = x, y = y, d = d}   -- TEMPLE FIRST: an enemy Temple's protection
+                    end
+                    local list = c.eb[r]
                     local at = #list + 1
                     for k = 1, #list, 3 do
                         if d < list[k + 2] then
@@ -537,6 +541,16 @@ local function nearest_eb(list, x, y)
         end
     end
     return bx, by
+end
+
+-- TEMPLE FIRST (stations.c, the player 2026-11-16: an enemy Temple's protection keeps its prophets' powers off
+-- everything in its reach): with prophets of its own a push goes at the Temple in the territory first
+local function target_eb(c, r, x, y)
+    local t = c.pro and c.temple[r] or nil
+    if t ~= nil then
+        return t.x, t.y
+    end
+    return nearest_eb(c.eb[r] or {}, x, y)
 end
 
 -- ---------------------------------------------------------------------------------------------------------------
@@ -1068,7 +1082,7 @@ local function pushes_on(c, mem, view, memory, now)
             elseif mn < SN_SIEGE_ESCORT then
                 push_end(mem, p, now, "too few soldiers left for its siege")
             else
-                local bx, by = nearest_eb(c.eb[p.into] or {}, mx, my)
+                local bx, by = target_eb(c, p.into, mx, my)
                 if bx == nil then
                     -- no building left there it knows: the push is over, the shares say where next
                     mem.won = mem.won + 1
@@ -1170,7 +1184,7 @@ local function pushes_new(c, mem, ac, now)
                     end
                 end
                 if cn > 0 and nthere * 4 >= cn * 3 then
-                    local bx, by = nearest_eb(c.eb[into] or {}, c.px[r], c.py[r])
+                    local bx, by = target_eb(c, into, c.px[r], c.py[r])
                     if bx ~= nil then
                         local own = 0
                         for _, e in ipairs(mem.u) do
@@ -1621,6 +1635,16 @@ local function look(view, memory, mem, now)
     end
     local c = ctx_new(n)
     facts(c)
+    -- TEMPLE FIRST: whether it has prophets of its own (holy.c holy_prophets)
+    c.pro = false
+    for _, id in ipairs(ai.units{category = "priest"}) do
+        local u = ai.unit(id)
+        local cls = u ~= nil and ai.class(u.type) or nil
+        if cls ~= nil and type(cls.type) == "string" and cls.type:find("prophet", 1, true) then
+            c.pro = true
+            break
+        end
+    end
     mem.join, mem.transit = mem.join or {}, mem.transit or {}
     if across_on() then   -- ACROSS: the transports' places, the losses planned for
         SN_TR_CAP = transport_cap()
