@@ -465,6 +465,15 @@ pub fn spawn_unit(player: u32, unit_type: &str, x: i32, y: i32) -> u32 {
     if unit == 0 {
         return 0;
     }
+    // RTSPlayer::AddUnit: the owner's list, the population and the unit's sight (a bare create leaves it unlinked:
+    // the AI's memory never sees it, and the contact scan found no soldier)
+    #[cfg(not(test))]
+    {
+        let pl = crate::tech_tree::objects::world_player(player as i64);
+        if pl != 0 {
+            crate::rts::units::ffi::player_calls::add_unit(pl as usize, unit as usize, true);
+        }
+    }
     if world(EE_SCENARIO_WC_ON_NODE, &[unit]) != 0 {
         world(EE_SCENARIO_WC_SET_BUILT, &[unit]);
     }

@@ -513,7 +513,7 @@ function M.step(view, memory)
     end
     av.t = now
     local s = M.summary(own_members(memory))
-    if s.n > 0 then
+    do
         local names = {}
         for _, t in ipairs(s.types) do
             local c = cls(t)
@@ -531,10 +531,12 @@ function M.step(view, memory)
             end
         end
         local versus = top(dmg, foe_names, 4)
-        print(string.format("army view: P%d the force %d (aboard %d) hp %d/%d reach %.1f slowest %.1f mean %.1f "
-            .. "at %d,%d spread %.1f; siege %d rams %d ranged %d | against what it knows: %s",
-            ai.me(), s.n, s.aboard, s.hp, s.hp_full, s.reach, s.slowest, s.speed, s.mid_x, s.mid_y, s.spread,
-            s.siege, s.rams, s.ranged, versus ~= "" and versus or "nothing known"))
+        if s.n > 0 then
+            print(string.format("army view: P%d the force %d (aboard %d) hp %d/%d reach %.1f slowest %.1f mean %.1f "
+                .. "at %d,%d spread %.1f; siege %d rams %d ranged %d | against what it knows: %s",
+                ai.me(), s.n, s.aboard, s.hp, s.hp_full, s.reach, s.slowest, s.speed, s.mid_x, s.mid_y, s.spread,
+                s.siege, s.rams, s.ranged, versus ~= "" and versus or "nothing known"))
+        end
         -- the enemy's armies
         local armies = M.armies(known)
         table.sort(armies, function(a, b)

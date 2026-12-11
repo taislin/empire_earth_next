@@ -46998,3 +46998,11 @@ they mark their water by zeroing the tile (space!), not by height alone.
   land soldier (the army sample counts the dog/heroes too), and the spawned units are still not in their sight/memory.
   The counter line's live check needs either a real scenario effect object (its `FindPlacement`) or an AI that trains
   soldiers in these short games.
+
+- **A created unit must be linked (`RTSPlayer::AddUnit`).** `--spawn` now calls
+  `rts::units::ffi::player_calls::add_unit` after the create: the owner's list, the population and the unit's sight.
+  With it `--contact` finds the spawned soldiers (`CONTACT 2`; before, 0), so the seam reaches the AI's unit scan.
+  The army view's enemy armies/fields/counters also moved out of the `force > 0` guard (the spawned pair died before
+  the minute look, and the whole block was skipped). The AI's memory still did not record the spawned enemies in the
+  300 s games, so the counter line remains unverified; the next probe is whether p2/p3 are at war in the lobby and
+  whether the spawned unit's `mPlayer` is set by `add_unit`.
