@@ -84,7 +84,14 @@ local function nomad_water(x, y, sea, from_x, from_y)
     for _, d in ipairs({{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) do
         local wx, wy = x + d[1], y + d[2]
         local t = ai.tile(wx, wy)
-        if t ~= nil and t.sea ~= nil and t.sea ~= 0 and (sea == nil or t.sea == sea) then
+        -- (sea 0: space, a tile of no continent and no sea - the planetfall transport's water)
+        local ok
+        if sea == 0 then
+            ok = t ~= nil and (t.continent == nil or t.continent == 0) and (t.sea == nil or t.sea == 0)
+        else
+            ok = t ~= nil and t.sea ~= nil and t.sea ~= 0 and (sea == nil or t.sea == sea)
+        end
+        if ok then
             local dx, dy = wx - from_x, wy - from_y
             local dd = dx * dx + dy * dy
             if best == nil or dd < best_d then
@@ -191,7 +198,10 @@ local function nomad_sail(view, memory)
                 if beside then
                     ai.unload({id}, sx, sy)
                 else
-                    local wx, wy = nomad_water(sx, sy, sea, u.x, u.y)
+                    -- (a space transport lands from space: the tile beside the shore on its own space, not the
+                    -- planet's sea `ai.shore` names)
+                    local move_sea = from_sea == 0 and 0 or sea
+                    local wx, wy = nomad_water(sx, sy, move_sea, u.x, u.y)
                     if wx ~= nil then
                         ai.move({id}, wx, wy, {forced = true})
                     else

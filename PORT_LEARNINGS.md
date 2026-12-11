@@ -47101,3 +47101,11 @@ they mark their water by zeroing the tile (space!), not by height alone.
   distance off the land, which is open space (a planet's sea is nearer). Verified: `--map-start 4 --lobby "183=Space
   Age"` seed 43 (the lobby takes the epoch's *name*, not its index), every AI one Space Transport with 5 citizens
   aboard, outcome time-cap exit 0; `--map-start 4` also forces layout 7 in the options when none is set.
+
+- **The space transport's long `ai.move` is dropped.** In the planetfall start a Space Transport accepts `ai.move` to
+  a space tile 5-20 tiles away (`cmd move result=ok`) but its action stays idle and the hull does not move; `ai.explore`
+  does move it. `ai.shore` names a planet sea, not the space beside it, so `nomad_water` needs the space case (sea 0:
+  `continent == 0` and `sea == 0`). With that, one of three AIs (seed 43, 240 s) lands, unloads and founds a Town
+  Center (5 -> 10 citizens); the others stay in space - the space regions/planets are not distinguished by the AI's
+  view, and the long space move/unload is an engine gap. The planetfall start itself is verified: every AI one Space
+  Transport, 5 citizens aboard.
