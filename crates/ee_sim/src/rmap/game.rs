@@ -841,6 +841,7 @@ impl<'a> Game<'a> {
         let (mut layout, mut start_resources) = (0i32, -1i32);
         let mut erosion = 0i32;
         let mut start_citizens = 0i32;
+        let mut nomads = 0i32;
         for line in text.split(|&c| c == b'\n') {
             // a comment starts at ; or #, a key and value are split on spaces, tabs and =
             let line = line.iter().copied().take_while(|&c| c != b'\r' && c != b';' && c != b'#').collect::<Vec<u8>>();
@@ -877,6 +878,13 @@ impl<'a> Game<'a> {
                 b"lakes" | b"map_lakes" => lakes = value.clamp(0, 2),
                 b"oases" | b"map_oases" => oases = value.clamp(0, 2),
                 b"swamps" | b"map_swamps" => swamps = value.clamp(0, 2),
+                b"start_nomads" | b"map_start_nomads" => {
+                    nomads = match val.to_ascii_lowercase().as_slice() {
+                        b"capitol" => 0,
+                        b"nomad" | b"nomads" | b"settlement" => 1,
+                        _ => value.clamp(0, 1),
+                    }
+                }
                 b"start_citizens" | b"map_start_citizens" => {
                     start_citizens = match val.to_ascii_lowercase().as_slice() {
                         b"script" | b"ring" => 0,
@@ -890,12 +898,12 @@ impl<'a> Game<'a> {
         }
         opts[0] = layout + 9 * (start_resources + 1);
         opts[2] = land + 5 * (hills + 3 * erosion);
-        opts[3] = climate + 3 * zones + 9 * swamps + 27 * start_citizens;
+        opts[3] = climate + 3 * zones + 9 * swamps + 27 * start_citizens + 81 * nomads;
         opts[4] = rivers + 3 * lakes + 9 * oases + 27 * fjords;
         #[cfg(not(test))]
         crate::rmap::object::debug_out(&format!(
-            "Age of AI map options: layout {} rotation {} land {} climate {} zones {} rivers {} lakes {} hills {} erosion {} oases {} swamps {} fjords {} start_resources {} start_citizens {}\n",
-            layout, opts[1], land, climate, zones, rivers, lakes, hills, erosion, oases, swamps, fjords, start_resources, start_citizens
+            "Age of AI map options: layout {} rotation {} land {} climate {} zones {} rivers {} lakes {} hills {} erosion {} oases {} swamps {} fjords {} start_resources {} start_citizens {} start_nomads {}\n",
+            layout, opts[1], land, climate, zones, rivers, lakes, hills, erosion, oases, swamps, fjords, start_resources, start_citizens, nomads
         ));
         opts
     }
@@ -999,6 +1007,33 @@ impl<'a> Game<'a> {
         }
     }
 
+    /// A free tile of `player`'s own land for a nomad start's citizen (upstream `mg_start_nomads`: anywhere on the
+    /// start's landmass), or `None` when the search found none.
+    fn nomad_spot(&mut self, host: &mut impl GameHost, player: u32, class_index: u32) -> Option<(f32, f32)> {
+        let n = self.s.maximum_y;
+        for _ in 0..200 {
+            let x = self.random_integers.generate_int(0, n as i32 - 1) as u32;
+            let y = self.random_integers.generate_int(0, n as i32 - 1) as u32;
+            // this player's own land (the value aoi_land wrote for a human/computer seat)
+            if self.valid_tiles.get(x, y) == 0 || self.tiles.get(x, y) != player + 1 {
+                continue;
+            }
+            if self.claimed_tiles.get(x, y) != 0 || !self.is_area_free(x, y, 1) {
+                continue;
+            }
+            let Some(tile) = host.tile(x, y) else { continue };
+            if host.is_edge_tile(x as i32, y as i32)
+                || self.is_near_edge(x, y, 1)
+                || !host.class_allows_terrain(class_index, tile.terrain_type)
+            {
+                continue;
+            }
+            self.claim_area(x, y, 1);
+            return Some((x as f32 + 0.5, y as f32 + 0.5));
+        }
+        None
+    }
+
     /// `EERandomMap::PlaceFeatures`: each player's start units (citizens up to the player's limit, ring units on
     /// random free tiles) and walls, then the herds, owned by nature.
     pub fn place_features(&mut self, host: &mut impl GameHost) {
@@ -1006,6 +1041,7 @@ impl<'a> Game<'a> {
         // "Age of AI": the start citizens in the crescent round the Capitol (upstream mg_start_capitol) instead of the
         // borrowed script's ring
         let crescent = self.aoi && crate::rmap::generator::aoi_citizens_opt(self.aoi_opts) > 0;
+        let nomads = self.aoi && crate::rmap::generator::aoi_nomads_opt(self.aoi_opts) > 0;
         for p in self.players {
             if p.is_neutral != 0 {
                 continue;
@@ -1021,16 +1057,28 @@ impl<'a> Game<'a> {
                 }
                 let class_index = entry.unit_class as u32;
                 let mut class = host.unit_class(class_index);
-                if class.is_some_and(|c| c.is_land_citizen != 0) {
+                let is_citizen = class.is_some_and(|c| c.is_land_citizen != 0);
+                if is_citizen {
                     citizens += 1;
                     if citizens > citizen_limit {
                         class = None;
                     }
                 }
                 let Some(class) = class else { continue };
+                // a nomad start has no Capitol: the citizens are its start (upstream mg_start_nomads)
+                if nomads && !is_citizen && class.tile_size > 1 {
+                    continue;
+                }
                 let (mut x, mut y) = (0.0f32, 0.0f32);
                 let mut at_slot = false;
-                if crescent && f.in_ring != 0 && class.is_land_citizen != 0 {
+                if nomads && is_citizen {
+                    if let Some((nx, ny)) = self.nomad_spot(host, player, class_index) {
+                        x = nx;
+                        y = ny;
+                        at_slot = true;
+                    }
+                }
+                if !at_slot && crescent && f.in_ring != 0 && is_citizen {
                     // the crescent: the slot's tile, when it is free (else the ring's own search below)
                     let slot = crate::rmap::generator::aoi_start_slot(px, py, (citizens - 1) as usize);
                     let (tx, ty) = (floor(slot.x), floor(slot.y));

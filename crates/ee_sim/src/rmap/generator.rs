@@ -227,9 +227,14 @@ pub(crate) fn aoi_swamps_opt(opts: [i32; 5]) -> i32 {
 }
 
 /// The start citizens' arrangement (0 the borrowed script's ring, 1 the crescent round the Capitol), packed above
-/// the swamps as `climate + 3 * zones + 9 * swamps + 27 * citizens`.
+/// the swamps as `climate + 3 * zones + 9 * swamps + 27 * citizens + 81 * nomads`.
 pub(crate) fn aoi_citizens_opt(opts: [i32; 5]) -> i32 {
     (opts[3] / 27).rem_euclid(3)
+}
+
+/// A nomad start (no Capitol; the citizens anywhere on the start's own land), packed above the crescent.
+pub(crate) fn aoi_nomads_opt(opts: [i32; 5]) -> i32 {
+    (opts[3] / 81).rem_euclid(2)
 }
 
 /// A citizen `k`'s place in the crescent round the Capitol at `(px, py)` (upstream `mg_start_capitol`): the camera's

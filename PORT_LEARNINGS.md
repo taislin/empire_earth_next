@@ -46813,3 +46813,10 @@ they mark their water by zeroing the tile (space!), not by height alone.
 - **A moon is a second round blob.** Beside each planet, offset by planet radius + moon radius + 5%, a small body
   (`0.10 * extent`); the owner mask gives it to the nearest player, so it is a separate landmass of theirs. The moons
   count in the `Age of AI planets:` line, and a live layout-7 run must show `bodies 2 moons 2`.
+
+- **A nomad start is the missing Capitol, not a missing citizen.** The borrowed script's start units are a `bCapitol`
+  (2x2, the only non-citizen start building) and 20 citizens. `place_features` with `start_nomads` skips a start
+  feature whose class is no land citizen and whose tile size is > 1 (the Capitol) and places each citizen on a random
+  free tile of the player's own land (the `tiles` value `aoi_land` wrote, `index + 1`), up to 200 draws, else the
+  script's own spot. The settlement is the AI's (main.lua's `nomad_bootstrap` builds a `b_settlement` at the citizens'
+  site); the mapgen places no building. The option rides above the crescent (`... + 27 * citizens + 81 * nomads`).

@@ -43,6 +43,7 @@ struct Fixture {
     forests: Vec<EeRmapGameForest>,
     forest_tree_types: Vec<u32>,
     animals: Vec<u32>,
+    aoi_opts: [i32; 5],
     state: EeRmapGameState,
 }
 
@@ -67,6 +68,7 @@ impl Fixture {
             forests: Vec::new(),
             forest_tree_types: Vec::new(),
             animals: Vec::new(),
+            aoi_opts: [0, -1, 1, 1, 1],
             state: EeRmapGameState {
                 grid_size: size,
                 maximum_y: size - 1,
@@ -115,7 +117,7 @@ impl Fixture {
                 self.claimed.rows(),
                 self.valid.rows(),
                 lists,
-                [0, -1, 1, 1, 1],
+                self.aoi_opts,
             );
             let r = pass(&mut game, host);
             (r, (game.random.seed, game.random_integers.seed))
@@ -427,6 +429,9 @@ fn aoi_options_read_layout_and_the_other_keys() {
     // the start citizens' crescent rides above the swamps
     std::fs::write(&file, "start_citizens crescent\n").unwrap();
     assert_eq!(read()[3], 1 + 27, "start_citizens was not packed");
+    // the nomad start rides above the crescent
+    std::fs::write(&file, "start_nomads settlement\n").unwrap();
+    assert_eq!(read()[3], 1 + 81, "start_nomads was not packed");
     // an absent file keeps the defaults
     std::fs::remove_file(&file).unwrap();
     assert_eq!(read(), [0, -1, 2, 1, 1]);
@@ -704,6 +709,37 @@ fn start_units_respect_the_citizen_limit_and_paint_resources() {
     );
     assert_eq!(h.painted, vec![(7, 7, 11), (3, 4, 11)]);
     assert_eq!(h.walls, vec![(4, Point::new(9.5, 9.5), Point::new(11.5, 9.5), 2)]);
+}
+
+#[test]
+fn a_nomad_start_places_no_capitol_and_scatters_the_citizens_on_the_land() {
+    let mut f = Fixture::new(16);
+    let mut h = Fake::new(16);
+    // class 1 a citizen, class 2 the Capitol (a 2-tile building that is no citizen)
+    h.classes = vec![
+        None,
+        Some(EeRmapGameClass { tile_size: 1, is_land_citizen: 1, is_wall: 0 }),
+        Some(EeRmapGameClass { tile_size: 2, is_land_citizen: 0, is_wall: 0 }),
+    ];
+    h.citizens = 2;
+    f.unit_names = vec![EeRmapGameUnitName { unit_class: 1, size: 1 }, EeRmapGameUnitName { unit_class: 2, size: 2 }];
+    f.players = vec![EeRmapGamePlayer { position: Point::new(8.0, 8.0), index: 2, is_neutral: 0 }];
+    // the player's own land (value index + 1): a few tiles apart
+    for (x, y) in [(3, 4), (10, 12), (12, 3), (4, 10)] {
+        f.tiles.set(x, y, 3);
+    }
+    let feature = |unit_type, x, y| Feature { position: Point::new(x, y), unit_type, angle: 0.0, ..Default::default() };
+    f.features = vec![feature(1, -0.5, -0.5), feature(0, 1.0, -1.5), feature(0, -1.0, -2.0)];
+    f.state.aoi = 1;
+    // climate 1, no zones/swamps/crescent, nomads on
+    f.aoi_opts = [0, -1, 2, 1 + 81, 1];
+    f.run(&mut h, |g, h| g.place_features(h));
+    assert!(!h.at_point.iter().any(|u| u.1 == 2), "the nomad start placed a Capitol");
+    assert_eq!(h.at_point.len(), 2, "the two citizens were not placed: {:?}", h.at_point);
+    for (_, class, x, y, _) in &h.at_point {
+        assert_eq!(*class, 1);
+        assert_eq!(f.tiles.get(*x as u32, *y as u32), 3, "a citizen is not on the player's land");
+    }
 }
 
 #[test]
