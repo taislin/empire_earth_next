@@ -72,7 +72,7 @@
 -- WORK (expand.c citizens_useful, for the surrender): a citizen counts when it is aboard or inside something, on a
 -- land with a drop site, able to build one (the wood for a Settlement) or reachable by the rescue - not every citizen.
 --
--- Not ported (UPSTREAM says so): towns.c 4 FORWARD PRODUCTION, 32 SCOUT, 64 GROW, 128 FORT, 256 TAKE MINES and
+-- Not ported (UPSTREAM says so): towns.c 32 SCOUT, 64 GROW, 128 FORT, 256 TAKE MINES and
 -- 512 MINE RAIDS (armies.c's), the sites' memory and the crew; expand.c 16 EXTRA (the citizens' goal) and 512 GUNS,
 -- 1024 THE LANDING AS THE PLAYER DOES IT (the beachhead, its phases 5-7 and the tower at the
 -- unload tile: towns.lua's outpost keeps phases 1-4), the empty transport's scouting trip (phase 4: here an island's
@@ -1602,6 +1602,60 @@ local function surplus(view, budget)
     return true
 end
 
+-- FORWARD PRODUCTION (towns.c 4 FORWARD): army_plan's next production building goes up in the standing town nearest an
+-- enemy building it knows, when that town is 15+ tiles nearer to it than its base is. One at a time, at most 5 a town;
+-- the town's own citizens build it (3, or the nearest free ones).
+local function prod_town(towns, bx, by, foes)
+    local best, bd, bbase = nil, nil, nil
+    for _, t in ipairs(towns) do
+        if t.state == 2 and not t.forward then
+            local np = 0
+            for _, p in ipairs(t.proj) do
+                if p.kind == TK_PROD and p.state ~= 3 then
+                    np = np + 1
+                end
+            end
+            if np < 5 and #t.proj < TN_PROJ then
+                for _, f in ipairs(foes) do
+                    local d = d2(t.x, t.y, f[1], f[2])
+                    if bd == nil or d < bd then
+                        best, bd, bbase = t, d, d2(bx, by, f[1], f[2])
+                    end
+                end
+            end
+        end
+    end
+    if best == nil or isqrt(bd) + 15 > isqrt(bbase) then
+        return nil
+    end
+    return best, isqrt(bd), isqrt(bbase)
+end
+
+local function towns_production(mem, memory, view, w, now)
+    if not has(S.towns, 4) or w == nil or #w.foe == 0 then
+        return
+    end
+    for _, t in ipairs(mem.towns) do
+        for _, p in ipairs(t.proj) do
+            if p.kind == TK_PROD and p.state < 2 then
+                return   -- one at a time
+            end
+        end
+    end
+    local t, dt, db = prod_town(mem.towns, view.town_x, view.town_y, w.foe)
+    if t == nil then
+        return
+    end
+    local ty = prod_type(memory)
+    t.proj[#t.proj + 1] = {kind = TK_PROD, want = ty, state = 0, tries = 0, waits = 0, id = 0, x = 0, y = 0, type = ""}
+    t.state = 2
+    if #t.cit < 3 then
+        take_cits(mem, view, t, 3)
+    end
+    mem.prods = (mem.prods or 0) + 1
+    say("production %s for the town at=%d,%d dist=%d base=%d", ty, t.x, t.y, dt, db)
+end
+
 local function tn_plan(mem, memory, view, budget, hc, now)
     local n, going, nf, fgoing = 0, 0, 0, 0
     for _, t in ipairs(mem.towns) do
@@ -1730,6 +1784,7 @@ local function tn_plan(mem, memory, view, budget, hc, now)
     elseif why == nil then
         mem.why = nil
     end
+    towns_production(mem, memory, view, w, now)
 end
 
 -- the resources the towns wait for (towns_reserve), into the economy's reserve: a town's first drop site (a Town
@@ -3723,6 +3778,8 @@ end
 -- whether a tile lies within r of a town of the script's (econ.lua's settlements keep off them; eco_mem.town_spots
 -- is written by M.step)
 -- [metal.c] calm_navy_cap reads the sea as this module knows it
+-- TEST ONLY: FORWARD PRODUCTION's town chooser (the Lua test the_production_goes_to_the_town_near_the_enemy)
+M._prod_town = prod_town
 M.sea_held = sea_held
 
 -- TEST ONLY: the FORT's geometry and rules over a fake map (the Lua test the_fort_corners_and_walls_hold), and the

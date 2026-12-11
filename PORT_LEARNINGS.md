@@ -47231,3 +47231,11 @@ they mark their water by zeroing the tile (space!), not by height alone.
   is laid, upstream's maker gap); the row's `aa_hold` adds the round's cost. Live EE-SIM with `aa_strong` and the urgent
   state forced (both reverted): `anti-air strong: 2 n10_aa_tank (has 0 of 2)` for all three AIs. The focused Lua test
   picks `aa13_tank_skywatcher` over `aa10_stinger_soldier` and orders 4 when 1 is had of 5 wanted, none at 5.
+
+- **FORWARD PRODUCTION is a town chooser, not the forward base's own building.** towns.c bit 4: `prod_town` scans the
+  standing (state 2) non-forward towns with fewer than 5 production projects, finds the one nearest a known enemy
+  building, and accepts when `sqrt(town dist) + 15 <= sqrt(base dist)`. One production project under way anywhere stops
+  the look; the new project is `TK_PROD` with army_plan's producer (else Barracks), the town's 3 citizens build it.
+  `tn_run`'s TK_PROD placement (by the drop site) already handles it. The chooser is pinned by
+  `the_production_goes_to_the_town_near_the_enemy` (100/10/134 chosen; 5 production out; 5 tiles from the enemy with
+  the base 7 out). The bit is off upstream's default and resource towns are rare in short runs, so no live observation.

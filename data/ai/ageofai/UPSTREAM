@@ -605,8 +605,9 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 tiles of the crossing), 3 land soldiers as an escort, the site looked free (its own eyes within 15
                 tiles, or after 4 minutes), then the site's tower, the drop site (reserve: both towers) and the town;
                 no tower of theirs up and 2+ enemy soldiers by them winning: home, the foundations removed, the spot
-                as a town lost; the escort released when the town stands. Missing:
-                4 FORWARD PRODUCTION (towns_production: econ.lua's production builds near home), 32 SCOUT, 64 GROW,
+                as a town lost; the escort released when the town stands; 4 FORWARD: army_plan's production building in
+                the standing town nearest a known enemy building, when it is 15+ tiles nearer than the base (one at a
+                time, 5 a town, its 3 citizens building it). Missing: 32 SCOUT, 64 GROW,
                 128 FORT (defence.c's square and sf_walls, the garrison), 256 TAKE MINES and 512 MINE RAIDS (the
                 force's part in armies.c, the sites' memory, the crew), towns_care parts 2-16 are in but off as
                 upstream. Deviations in the code: the miners cannot be told from the other gatherers (tn_free_cit),

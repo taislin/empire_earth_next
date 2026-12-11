@@ -2571,6 +2571,50 @@ mod tests {
     }
 
     #[test]
+    fn the_production_goes_to_the_town_near_the_enemy() {
+        // towns.c 4 FORWARD: the standing town nearest a known enemy building, when it is 15+ tiles nearer than the
+        // base; a town with 5 production buildings is out.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 8_000_000,
+            memory_limit: 64 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            ai = {}
+            local T = require("ageofai.towns")
+            local function town(x, y, prods)
+                local p = {}
+                for k = 1, prods do p[k] = {kind = 3, state = 0} end
+                return {x = x, y = y, state = 2, forward = false, proj = p}
+            end
+            local t1, d1, b1 = T._prod_town({town(100, 100, 0)}, 10, 10, {{110, 100}})
+            local t2 = T._prod_town({town(100, 100, 5)}, 10, 10, {{110, 100}})
+            local t3 = T._prod_town({town(12, 12, 0)}, 10, 10, {{12, 17}})
+            return string.format("%d,%d,%d|%s|%s", t1.x, d1, b1, tostring(t2), tostring(t3))
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"prod", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        assert_eq!(r, Value::Str(b"100,10,134|nil|nil".to_vec()), "the production town: {r:?}");
+    }
+
+    #[test]
     fn the_army_view_sums_and_links() {
         // army_view.c's pure parts: the summary of members, its damage a second at a target, and the linking of
         // known enemies into armies (the game records are the caller's; these are plain tables).
