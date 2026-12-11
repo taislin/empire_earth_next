@@ -2499,6 +2499,78 @@ mod tests {
     }
 
     #[test]
+    fn aa_strong_trains_its_land_units() {
+        // defence.c aa_strong's AA UNITS: the newest land AA type (family 32, an epoch tie broken by the last), up to 5
+        // a look while the threat wants more, through the train verb.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 8_000_000,
+            memory_limit: 64 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            local orders, have = {}, 1
+            ai = {
+                units = function(f)
+                    if f ~= nil and f.type == "aa13_tank_skywatcher" then
+                        local ids = {}
+                        for k = 1, have do ids[k] = 100 + k end
+                        return ids
+                    end
+                    return {}
+                end,
+                class = function(t)
+                    if t == "aa13_tank_skywatcher" then return {family = 32, epoch = 13, building = false, cost = {food = 0, wood = 10, stone = 0, gold = 20, iron = 0}} end
+                    if t == "aa10_stinger_soldier" then return {family = 32, epoch = 10, building = false, cost = {food = 0, wood = 10, stone = 0, gold = 10, iron = 0}} end
+                    if t == "b_aa10_gun_88mm" then return {family = 46, epoch = 10, building = true, cost = {food = 0, wood = 30, stone = 30, gold = 0, iron = 0}} end
+                    return {family = 0, building = false}
+                end,
+            }
+            local T = require("ageofai.airguard")
+            local S = require("ageofai.settings")
+            local was = S.aa_strong
+            S.aa_strong = true
+            local view = {
+                town_x = 10, town_y = 10, time = 100000, epoch = 10, population_cap = 200,
+                costs = {
+                    {type = "aa10_stinger_soldier", building = false, cost = {food = 0, wood = 10, stone = 0, gold = 10, iron = 0}},
+                    {type = "aa13_tank_skywatcher", building = false, cost = {food = 0, wood = 10, stone = 0, gold = 20, iron = 0}},
+                    {type = "b_aa10_gun_88mm", building = true, cost = {food = 0, wood = 30, stone = 30, gold = 0, iron = 0}},
+                },
+                stock = {food = 0, wood = 1000, stone = 1000, gold = 1000, iron = 1000},
+            }
+            local best = T._aa_unit_newest(view)
+            local s = {aa_urgent = 1}
+            T._aa_units_tick(view, s, orders, 3, 100000)
+            local first = orders[1] ~= nil and string.format("%s n=%d", orders[1].type, orders[1].n) or "none"
+            have = 5
+            orders = {}
+            T._aa_units_tick(view, s, orders, 3, 120000)
+            S.aa_strong = was
+            return string.format("%s|%s|%d", best ~= nil and best.type or "none", first, #orders)
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"aaunits", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        assert_eq!(r, Value::Str(b"aa13_tank_skywatcher|aa13_tank_skywatcher n=4|0".to_vec()), "the AA units: {r:?}");
+    }
+
+    #[test]
     fn the_army_view_sums_and_links() {
         // army_view.c's pure parts: the summary of members, its damage a second at a target, and the linking of
         // known enemies into armies (the game records are the caller's; these are plain tables).

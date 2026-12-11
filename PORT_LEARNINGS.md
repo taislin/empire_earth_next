@@ -47224,3 +47224,10 @@ they mark their water by zeroing the tile (space!), not by height alone.
   territories (soldiers moved to a territory short of its share) and the loads' arrival tracking (`sn_stash_look`).
   The capacity split and the small-share neighbour merge are pinned by `the_reserve_capacity_follows_the_territories_shares`;
   the IN/OUT need a full population/front (300 s runs never reached them).
+
+- **AA UNITS: the newest land AA type and the train verb, with the row's cost.** `aa_unit_newest` takes the newest
+  non-building `AIR.is_aa` type of family 32 (the port's classes carry `family`/`epoch`); the want is `2 + aircraft
+  seen`, at most a quarter of the unit limit, up to 5 every 10 s. It goes through the economy's train verb (no producer
+  is laid, upstream's maker gap); the row's `aa_hold` adds the round's cost. Live EE-SIM with `aa_strong` and the urgent
+  state forced (both reverted): `anti-air strong: 2 n10_aa_tank (has 0 of 2)` for all three AIs. The focused Lua test
+  picks `aa13_tank_skywatcher` over `aa10_stinger_soldier` and orders 4 when 1 is had of 5 wanted, none at 5.

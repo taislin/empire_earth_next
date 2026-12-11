@@ -24,7 +24,9 @@
 --     and aa_urgent - and its AA types wait for no row (priority.lua's S_AIR). Nothing is published with no aircraft
 --     known. The block itself is laid: a town (then another drop site) short of its 2 (4 with a big threat) AA
 --     buildings gets the missing ones at the nearest free spots 3..8 tiles out (a 2x2 of the footprint, else a line),
---     two builders on each, 20 s apart. It trains no land AA (upstream's AA units and their maker are a gap).
+--     two builders on each, 20 s apart. AA UNITS: the newest land AA type (family 32), 2 + the aircraft seen,
+--     a quarter of the unit limit at most, up to 5 every 10 s through the train verb and held in the row's cost. The
+--     maker is not laid (the train verb's own producer search stands in).
 --   THE AIR FORCE'S SIZE (air_force_share) - of its military (land soldiers, fighters, bombers) that share is
 --     aircraft: fighters as many as the enemy's fighters known and AG_SPARE more, else AFS_FIGHTERS (40%) of it; the
 --     rest bombers (the wing's, air.lua: memory.airguard.bombers); an Airport for every AFS_PORT_HOLDS (15) of them,
@@ -380,6 +382,54 @@ end
 -- ---------------------------------------------------------------------------------------------------------------
 -- AA BUILDINGS (airguard_tick's first block): the newest anti-air building it can pay, by the aircraft
 
+-- the newest land anti-air unit the game offers it now (aa_type_of KIND_LAND_AA: the newest epoch, the last of a tie) -
+-- its view.costs entry, or nil (a building's entry is not a unit)
+local function aa_unit_newest(view)
+    local best, epoch = nil, -2
+    for _, c in ipairs(view.costs) do
+        if not c.building and AIR.is_aa(c.type) and (cls(c.type).family == 32) then
+            local e = cls(c.type).epoch or -1
+            if e >= epoch then
+                best, epoch = c, e
+            end
+        end
+    end
+    return best
+end
+
+-- the land AA units wanted (2 + the threat in fighters' worth, a quarter of the unit limit at most; the port's threat
+-- is the aircraft seen near its towns) and how many it has of the newest type
+local function aa_unit_want(view, s, air)
+    local best = aa_unit_newest(view)
+    if best == nil then
+        return nil, 0, 0
+    end
+    local have = #ai.units{type = best.type}
+    local lim = math.max(view.population_cap // 4, 4)
+    local want = math.min(2 + (air or 0), lim)
+    return best, have, want
+end
+
+-- AA UNITS (defence.c aa_strong): while the threat is real, up to AAS_TRAIN of the newest land AA type every 10 s,
+-- through the train verb (its producer is the economy's search; without one the order waits, the maker is not laid)
+local function aa_units_tick(view, s, orders, air, now)
+    if not S.aa_strong or not s.aa_urgent then
+        return
+    end
+    if s.aa_train_t ~= nil and now - s.aa_train_t < 10000 then
+        return
+    end
+    local best, have, want = aa_unit_want(view, s, air)
+    if best == nil or have >= want then
+        return
+    end
+    s.aa_train_t = now > 0 and now or 1
+    local n = math.min(5, want - have)
+    orders[#orders + 1] = {verb = "train", type = best.type, n = n}
+    s.aa_trained = (s.aa_trained or 0) + n
+    print(string.format("anti-air strong: %d %s (has %d of %d)", n, best.type, have, want))
+end
+
 -- the newest anti-air building the game offers it now (aa_type_of KIND_AA_BUILDING: the newest epoch, the last of a
 -- tie) - its view.costs entry, or nil
 local function aa_newest(view)
@@ -649,6 +699,14 @@ local function aa_publish(view, s, have_aa, air)
     local hold = {}
     for _, r in ipairs(V.resources) do
         hold[r] = (c.cost[r] or 0) * miss
+    end
+    -- the land AA units of a round (up to 5) are part of what the row holds
+    local ub, have_u, want_u = aa_unit_want(view, s, air)
+    if ub ~= nil and have_u < want_u then
+        local n = math.min(5, want_u - have_u)
+        for _, r in ipairs(V.resources) do
+            hold[r] = (hold[r] or 0) + (ub.cost[r] or 0) * n
+        end
     end
     s.aa_hold = hold
 end
@@ -1090,6 +1148,8 @@ end
 -- TEST ONLY: the AA block's spots and laying over a fake map (the Lua test aa_strong_lays_its_blocks)
 M._aa_block_at = aa_block_at
 M._aa_strong_blocks = aa_strong_blocks
+M._aa_unit_newest = aa_unit_newest
+M._aa_units_tick = aa_units_tick
 
 -- ---------------------------------------------------------------------------------------------------------------
 -- The step (airguard_tick): every AG_EVERY
@@ -1120,6 +1180,7 @@ function M.step(view, memory, orders, budget, events)
     -- the block itself laid at the place short of it
     aa_publish(view, s, have_aa, air)
     aa_strong_blocks(view, s, now)
+    aa_units_tick(view, s, orders, air, now)
     -- THE AIR FORCE'S SIZE and the Airports for it
     local nm = #ids
     local pct = S.air_force_share or 0

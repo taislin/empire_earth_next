@@ -204,9 +204,11 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 (bunker.c, below) and STRONG ANTI-AIR (airguard.lua publishes aa_hold/aa_urgent for the priority list's
                 row "air", AA types S_AIR, and lays the block: a town or other drop site short of 2 (4 with a big
                 threat) AA buildings gets the missing ones at the nearest free spots 3..8 out, a 2x2 of the footprint
-                else a line, two builders on each, every 20 s). Not ported: aa_strong's land AA types and their maker,
-                and the full threat model (aa_weight/aa_threat_expected: the port counts the aircraft seen and an
-                enemy Airport).
+                else a line, two builders on each, every 20 s). AA UNITS: the newest land AA type (family 32), 2 + the
+                aircraft seen (a quarter of the unit limit at most), up to 5 every 10 s through the train verb; the row
+                holds their cost. Not ported: the maker is not laid (the train verb's producer search stands in), and
+                the full threat model (aa_weight/aa_threat_expected: the port counts the aircraft seen and an enemy
+                Airport).
   armies.c      PARTLY -> army.lua: the force (one land army ordered as one: home at the station, the push at the
                 The raid answer as upstream (the fidelity pass): every 4 s with 3 soldiers, the raider nearest home
                 with a band of 3 within 14 of an own building or one hitting ours, seen there twice running, the
