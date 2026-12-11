@@ -607,7 +607,10 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 no tower of theirs up and 2+ enemy soldiers by them winning: home, the foundations removed, the spot
                 as a town lost; the escort released when the town stands; 4 FORWARD: army_plan's production building in
                 the standing town nearest a known enemy building, when it is 15+ tiles nearer than the base (one at a
-                time, 5 a town, its 3 citizens building it). Missing: 32 SCOUT, 64 GROW,
+                time, 5 a town, its 3 citizens building it); 32 SCOUT (with SPREAD): the home continent's unseen cell
+                nearest its towns, no nearer to the enemy than its front (the base and its drop sites' nearest enemy
+                building) and outside the known defences, walked by the fastest idle soldier at home; a new one after
+                90 s, and back home when an enemy soldier comes within 12 or a known defence covers it. Missing: 64 GROW,
                 128 FORT (defence.c's square and sf_walls, the garrison), 256 TAKE MINES and 512 MINE RAIDS (the
                 force's part in armies.c, the sites' memory, the crew), towns_care parts 2-16 are in but off as
                 upstream. Deviations in the code: the miners cannot be told from the other gatherers (tn_free_cit),

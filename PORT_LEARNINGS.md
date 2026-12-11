@@ -47239,3 +47239,13 @@ they mark their water by zeroing the tile (space!), not by height alone.
   `tn_run`'s TK_PROD placement (by the drop site) already handles it. The chooser is pinned by
   `the_production_goes_to_the_town_near_the_enemy` (100/10/134 chosen; 5 production out; 5 tiles from the enemy with
   the base 7 out). The bit is off upstream's default and resource towns are rare in short runs, so no live observation.
+
+- **SPREAD's SCOUT is a cell grid over the home continent, bounded by the front.** `scout_target` walks 8-tile cells
+  (4, 12, ...), keeps the unseen ones on the home continent with `ai.danger` 0, drops any nearer to a known enemy
+  building than the front (the minimum over the base and the drop sites' distances to the nearest known enemy
+  building), and takes the nearest to the base/drop sites. The fastest idle soldier within 40 of the base walks there;
+  a new scout only after 90 s, and `tn_scout_watch` calls it home when a known defence covers it or an enemy soldier is
+  within 12. The target selection is pinned by `the_scout_looks_at_the_unseen_land_by_its_towns` (4,4 chosen; a cell
+  beyond the front line none; no enemies frees any unseen cell; a covered cell none). The bit is off upstream's default;
+  900 s runs with 1+16+32 did not send one (no idle soldier near the base / no unseen cell at the look), so the test is
+  the evidence.

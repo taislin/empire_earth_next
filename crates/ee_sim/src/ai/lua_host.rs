@@ -2615,6 +2615,53 @@ mod tests {
     }
 
     #[test]
+    fn the_scout_looks_at_the_unseen_land_by_its_towns() {
+        // towns.c's SCOUT: the unseen home-continent cell nearest the towns, no nearer to the enemy than the front (the
+        // base and its towns' nearest enemy building) and outside a known defence; none beyond the line.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 8_000_000,
+            memory_limit: 64 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            ai = {}
+            local T = require("ageofai.towns")
+            local map = {width = 32, height = 32}
+            local base = {10, 10}
+            local own = {{10, 10}}
+            local foe = {{28, 28}}
+            local function only(x0, y0)
+                return function(x, y) return x == x0 and y == y0 end
+            end
+            local x1, y1, d1 = T._scout_target(map, base, own, foe, only(4, 4), function() return false end)
+            local x2 = T._scout_target(map, base, own, foe, only(20, 20), function() return false end)
+            local x3, y3, d3 = T._scout_target(map, base, own, {}, only(28, 28), function() return false end)
+            local x4 = T._scout_target(map, base, own, foe, only(4, 4), function() return true end)
+            return string.format("%d,%d,%d|%s|%d,%d,%d|%s", x1, y1, d1, tostring(x2), x3, y3, d3, tostring(x4))
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"scout", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        assert_eq!(r, Value::Str(b"4,4,8|nil|28,28,25|nil".to_vec()), "the scout target: {r:?}");
+    }
+
+    #[test]
     fn the_army_view_sums_and_links() {
         // army_view.c's pure parts: the summary of members, its damage a second at a target, and the linking of
         // known enemies into armies (the game records are the caller's; these are plain tables).

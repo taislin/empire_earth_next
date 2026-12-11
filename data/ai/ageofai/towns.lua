@@ -72,7 +72,7 @@
 -- WORK (expand.c citizens_useful, for the surrender): a citizen counts when it is aboard or inside something, on a
 -- land with a drop site, able to build one (the wood for a Settlement) or reachable by the rescue - not every citizen.
 --
--- Not ported (UPSTREAM says so): towns.c 32 SCOUT, 64 GROW, 128 FORT, 256 TAKE MINES and
+-- Not ported (UPSTREAM says so): towns.c 64 GROW, 128 FORT, 256 TAKE MINES and
 -- 512 MINE RAIDS (armies.c's), the sites' memory and the crew; expand.c 16 EXTRA (the citizens' goal) and 512 GUNS,
 -- 1024 THE LANDING AS THE PLAYER DOES IT (the beachhead, its phases 5-7 and the tower at the
 -- unload tile: towns.lua's outpost keeps phases 1-4), the empty transport's scouting trip (phase 4: here an island's
@@ -1656,6 +1656,109 @@ local function towns_production(mem, memory, view, w, now)
     say("production %s for the town at=%d,%d dist=%d base=%d", ty, t.x, t.y, dt, db)
 end
 
+-- SPREAD's SCOUT (towns.c 32, with 16): land of the home continent it has never looked at, no nearer to the enemy than its
+-- front (the base and its drop sites' nearest enemy building) and outside the enemy defences it knows; the cell
+-- nearest its towns is scouted by the fastest idle soldier at home. One at a time, a new one after 90 s; back home at
+-- once when an enemy soldier comes within TN_SCOUT_SIGHT or a known defence covers it.
+local TN_SCOUT_CELL = 8
+local TN_SCOUT_SIGHT = 12
+
+local function scout_target(map, base, own, foe, look, danger)
+    local front = nil
+    if #foe > 0 then
+        front = isqrt(nearest(foe, base[1], base[2]))
+        for _, o in ipairs(own) do
+            local d = isqrt(nearest(foe, o[1], o[2]))
+            if d < front then
+                front = d
+            end
+        end
+    end
+    local best, bx, by = nil, 0, 0
+    for y = TN_SCOUT_CELL // 2, map.height - 1, TN_SCOUT_CELL do
+        for x = TN_SCOUT_CELL // 2, map.width - 1, TN_SCOUT_CELL do
+            if look(x, y) and not danger(x, y) then
+                local df = #foe > 0 and isqrt(nearest(foe, x, y)) or 0x7fffffff
+                if front == nil or df >= front then
+                    local d = d2(base[1], base[2], x, y)
+                    for _, o in ipairs(own) do
+                        local q = d2(o[1], o[2], x, y)
+                        if q < d then
+                            d = q
+                        end
+                    end
+                    if best == nil or d < best then
+                        best, bx, by = d, x, y
+                    end
+                end
+            end
+        end
+    end
+    if best == nil then
+        return nil
+    end
+    return bx, by, isqrt(best)
+end
+
+local function tn_scout(mem, view, w, hc, now)
+    if not (has(S.towns, 16) and has(S.towns, 32)) then
+        return
+    end
+    if mem.scout ~= nil and mem.scout.id ~= nil then
+        local u = ai.unit(mem.scout.id)
+        if u ~= nil and now - (mem.scout.t or 0) < 90000 then
+            return
+        end
+    end
+    local map = ai.map()
+    local function look(x, y)
+        local t = ai.tile(x, y)
+        return t ~= nil and t.explored ~= true and (t.continent or 0) == hc
+    end
+    local x, y, d = scout_target(map, {view.town_x, view.town_y}, w.own, w.foe, look, function(qx, qy)
+        return ai.danger(qx, qy) ~= 0
+    end)
+    if x == nil then
+        return
+    end
+    local ids = ai.units{category = "soldier", near = {view.town_x, view.town_y, 40}, limit = 32}
+    local cols = ai.get(ids, {"x", "y", "inside", "speed", "action"})
+    local best, fast = nil, 0
+    for k = 1, #ids do
+        if cols.x[k] ~= nil and cols.inside[k] == nil and cols.action[k] == "idle"
+                and (cols.speed[k] or 0) > fast then
+            best, fast = ids[k], cols.speed[k]
+        end
+    end
+    if best == nil then
+        return
+    end
+    ai.move({best}, x, y, {forced = true})
+    mem.scout = {id = best, t = now, x = x, y = y}
+    mem.scouts = (mem.scouts or 0) + 1
+    say("scout to=%d,%d dist=%d", x, y, d)
+end
+
+local function tn_scout_watch(mem, view, now)
+    local s = mem.scout
+    if s == nil or s.id == nil then
+        return
+    end
+    local u = ai.unit(s.id)
+    if u == nil then
+        mem.scout = nil
+        return
+    end
+    local seen = ai.danger(u.x, u.y) ~= 0
+            or #ai.seen{enemy = true, armed = true, category = "soldier", near = {u.x, u.y, TN_SCOUT_SIGHT}, limit = 1} > 0
+    if seen then
+        ai.move({s.id}, view.town_x, view.town_y, {forced = true})
+        mem.scout = nil
+        mem.scouts_back = (mem.scouts_back or 0) + 1
+        say("scout back at=%d,%d", u.x, u.y)
+    end
+end
+
 local function tn_plan(mem, memory, view, budget, hc, now)
     local n, going, nf, fgoing = 0, 0, 0, 0
     for _, t in ipairs(mem.towns) do
@@ -1785,6 +1888,9 @@ local function tn_plan(mem, memory, view, budget, hc, now)
         mem.why = nil
     end
     towns_production(mem, memory, view, w, now)
+    if w ~= nil then
+        tn_scout(mem, view, w, hc, now)
+    end
 end
 
 -- the resources the towns wait for (towns_reserve), into the economy's reserve: a town's first drop site (a Town
@@ -3778,8 +3884,10 @@ end
 -- whether a tile lies within r of a town of the script's (econ.lua's settlements keep off them; eco_mem.town_spots
 -- is written by M.step)
 -- [metal.c] calm_navy_cap reads the sea as this module knows it
--- TEST ONLY: FORWARD PRODUCTION's town chooser (the Lua test the_production_goes_to_the_town_near_the_enemy)
+-- TEST ONLY: FORWARD PRODUCTION's town chooser (the Lua test the_production_goes_to_the_town_near_the_enemy), and
+-- SPREAD's scout target (the test the_scout_looks_at_the_unseen_land_by_its_towns)
 M._prod_town = prod_town
+M._scout_target = scout_target
 M.sea_held = sea_held
 
 -- TEST ONLY: the FORT's geometry and rules over a fake map (the Lua test the_fort_corners_and_walls_hold), and the
@@ -3806,6 +3914,8 @@ function M.step(view, memory, orders, budget)
     mem.ex = mem.ex or {active = false, fphase = 0, pass = {}, ship = 0, proj = {}, gone = {}, held = {}, guard = {}, trips = 0,
                         ncit = 0, nsold = 0, slots = 0, cont = 0, hc = 0, last = 0, next_try = 0, fsince = 0, t = 0}
     local now = view.time
+    mem.scout = mem.scout or nil
+    tn_scout_watch(mem, view, now)
     local function order(o)
         orders[#orders + 1] = o
     end
