@@ -471,7 +471,14 @@ pub fn spawn_unit(player: u32, unit_type: &str, x: i32, y: i32) -> u32 {
     {
         let pl = crate::tech_tree::objects::world_player(player as i64);
         if pl != 0 {
-            crate::rts::units::ffi::player_calls::add_unit(pl as usize, unit as usize, true);
+            crate::rts::units::ffi::player_calls::add_unit(pl as usize, unit as usize, false);
+            // the map's tile and region chains (a create without these is in the player's list but not the map)
+            for what in [
+                ee_sim::units::eu_body::EE_UNITS_EU_ADD_TO_TILE,
+                ee_sim::units::eu_body::EE_UNITS_EU_ADD_TO_REGION,
+            ] {
+                ee_sim::units::eu_body::game::ee_units_eu_body(what, unit as *mut c_void, 0, 0, 0);
+            }
         }
     }
     if world(EE_SCENARIO_WC_ON_NODE, &[unit]) != 0 {

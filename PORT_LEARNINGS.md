@@ -47006,3 +47006,11 @@ they mark their water by zeroing the tile (space!), not by height alone.
   the minute look, and the whole block was skipped). The AI's memory still did not record the spawned enemies in the
   300 s games, so the counter line remains unverified; the next probe is whether p2/p3 are at war in the lobby and
   whether the spawned unit's `mPlayer` is set by `add_unit`.
+
+- **The probe of `--spawn`'s created unit.** After the create and `RTSPlayer::AddUnit(false)` the unit has
+  `mUnitID = 0xP0000NN`, `mTileNode = Some`, `mTile = Some`, a player, class, complex id, 135 hp and `mInUnitStore`
+  (with `keep_id = true` it kept `0xffffffff`: no id). It is nevertheless **not in the map tile's unit list**
+  (`MapView::tile(x, y).units()`), and after `AddToTile`/`AddToRegion` still not; the AI's memory records the enemy
+  capitol/citizens on the same town but never the clubman. The missing step is the engine's map insertion (the tile
+  list/sight path a scenario editor's PlaceUnit uses), not the owner link. `--spawn` keeps `AddUnit(false)` plus
+  `AddToTile`/`AddToRegion`; the counter line remains the test's.
