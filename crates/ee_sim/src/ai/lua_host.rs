@@ -2778,6 +2778,58 @@ mod tests {
     }
 
     #[test]
+    fn the_taken_mine_founds_its_claim() {
+        // towns.c TAKE MINES: the gatherable mines it has seen near the site, and the claim's plan - no houses, four
+        // towers round the mine, the claim flag.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 8_000_000,
+            memory_limit: 64 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            ai = {
+                resources = function(f)
+                    if f ~= nil and f.kind == "stone" then return {1} end
+                    if f ~= nil and f.kind == "gold" then return {2} end
+                    return {}
+                end,
+                unit = function(id)
+                    if id == 1 then return {id = 1, amount = 100} end
+                    if id == 2 then return {id = 2, amount = 0} end
+                    return nil
+                end,
+            }
+            local T = require("ageofai.towns")
+            local n = T._mine_near(50, 50, 12)
+            local t = {proj = {{kind = 1}, {kind = 4}, {kind = 2}}}
+            T._claim_plan(t)
+            local towers = 0
+            for _, p in ipairs(t.proj) do towers = towers + (p.kind == 2 and 1 or 0) end
+            return string.format("%d|%d,%d,%s", n, #t.proj, towers, tostring(t.claim))
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"claim", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        assert_eq!(r, Value::Str(b"1|5,4,true".to_vec()), "the mine claim: {r:?}");
+    }
+
+    #[test]
     fn the_army_view_sums_and_links() {
         // army_view.c's pure parts: the summary of members, its damage a second at a target, and the linking of
         // known enemies into armies (the game records are the caller's; these are plain tables).

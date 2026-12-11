@@ -1011,6 +1011,20 @@ function M.step(view, memory, orders, budget, events)
             mem.hit_by[e.attacker] = true
         end
     end
+    -- TAKE MINES (towns.c 256): an enemy drop site ours just razed with the force attacking there becomes a town
+    if (S.towns or 0) & 256 ~= 0 then
+        for _, e in ipairs(events or {}) do
+            if e.kind == "died" and (e.type == "b_town_center" or e.type == "b_capitol" or e.type == "b_settlement") then
+                local k = e.killer ~= nil and ai.unit(e.killer) or nil
+                if k ~= nil and k.player == (view.player or 0) then
+                    local force = G.role(memory, "force")
+                    if force ~= nil and force.x ~= nil and force.task == "attack" then
+                        require("ageofai.towns").claim(view, memory, force.x, force.y)
+                    end
+                end
+            end
+        end
+    end
     local function order(o)
         orders[#orders + 1] = o
     end

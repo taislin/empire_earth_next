@@ -47267,3 +47267,12 @@ they mark their water by zeroing the tile (space!), not by height alone.
   territory's. A pure `spare_pick` is pinned by `the_stations_spare_soldiers_fill_a_short_land` (two in territory 1
   against a share of 1 give one, territory 2 under its share gives none; a pushing territory none). A 600 s Tournament
   Islands run with stations on reached no transport (no trip), but ran clean; the default is stations off.
+
+- **TAKE MINES' town side is a claim plan, triggered by the force's position.** `M.claim(view, memory, x, y)` gates
+  on bit 256, the epoch, 20 workers, no base threat, the home land, a gatherable mine within 12 (`ai.resources` of the
+  three minerals with amount > 0), no town within 18 and no own drop site within 18; `tn_found` builds the usual
+  resource-town plan, then `claim_plan` removes the houses and raises the towers to 4 and flags `claim`. The army calls
+  it from a `died` event for a Town Center/Capitol/Settlement killed by one of its units while the force's task is
+  attack, at the force's middle (the razed site itself is not in the event). Pinned by
+  `the_taken_mine_founds_its_claim` (1 mine; drop + 3 towers becomes 5 projects, 4 towers, claim true). The crew behind
+  the push, walls/FORT and `site_taken` are not ported; the bit is off upstream's default.

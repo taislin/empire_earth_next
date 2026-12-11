@@ -982,6 +982,88 @@ local function tn_found(mem, memory, view, cx, cy, nmines, w, now, forward, fx, 
     return t
 end
 
+-- TAKE MINES (towns.c 256): the mines it has seen within r of c (gatherable minerals only)
+local function mine_near(x, y, r)
+    local n = 0
+    for _, kind in ipairs(MINERALS) do
+        for _, id in ipairs(ai.resources{kind = kind, near = {x, y, r}, limit = 64}) do
+            local u = ai.unit(id)
+            if u ~= nil and (u.amount or 0) > 0 then
+                n = n + 1
+            end
+        end
+    end
+    return n
+end
+
+-- TAKE MINES: the claim's plan - no houses, at least four towers on a square round the mine, rebuilt like FORT's
+local function claim_plan(t)
+    local keep = {}
+    for _, p in ipairs(t.proj) do
+        if p.kind ~= TK_HOUSE then
+            keep[#keep + 1] = p
+        end
+    end
+    t.proj = keep
+    local towers = 0
+    for _, p in ipairs(t.proj) do
+        if p.kind == TK_TOWER then
+            towers = towers + 1
+        end
+    end
+    while towers < 4 and #t.proj < TN_PROJ do
+        t.proj[#t.proj + 1] = {kind = TK_TOWER, state = 0, tries = 0, waits = 0, id = 0, x = 0, y = 0, type = ""}
+        towers = towers + 1
+    end
+    t.claim = true
+    return t
+end
+
+-- TAKE MINES: a town where the force has just razed what stood at (x, y) - a drop site by mines: 1 when founded
+function M.claim(view, memory, x, y)
+    if not has(S.towns, 256) then
+        return nil
+    end
+    local mem = memory.towns
+    if mem == nil or view.town_x < 0 then
+        return nil
+    end
+    if view.epoch < FARM_EPOCH or view.citizens < 20 or (view.threat_strength or 0) > 0 then
+        return nil
+    end
+    local hc = land_near(view.town_x, view.town_y)
+    if hc == 0 or land_near(x, y) ~= hc then
+        return nil
+    end
+    local now = view.time
+    for _, t in ipairs(mem.towns) do
+        if t.state ~= 0 and d2(t.x, t.y, x, y) < 18 * 18 then
+            return nil
+        end
+    end
+    local n = mine_near(x, y, 12)
+    if n == 0 then
+        return nil
+    end
+    local w = world(mem, view)
+    for _, o in ipairs(w.own) do
+        if d2(o[1], o[2], x, y) < 18 * 18 then
+            return nil
+        end
+    end
+    local t = tn_found(mem, memory, view, x, y, n, w, now, false)
+    if t == nil then
+        return nil
+    end
+    claim_plan(t)
+    if #t.cit < 3 then
+        take_cits(mem, view, t, 3)
+    end
+    mem.claims = (mem.claims or 0) + 1
+    say("mine_claim at=%d,%d mines=%d citizens=%d", x, y, n, #t.cit)
+    return t
+end
+
 -- THE PARTY's escort (tn_escort_run): TN_ESCORT land soldiers with its citizens - to where they arrive until that tower
 -- is laid, then on to the site (their eyes are what "looked at" means); what comes they fight on their own. Taken as
 -- FORT's garrison is (no soldier of two towns, none while the base is threatened), a quarter of the land army at most
@@ -3982,6 +4064,8 @@ end
 M._prod_town = prod_town
 M._scout_target = scout_target
 M._grow_town = grow_town
+M._mine_near = mine_near
+M._claim_plan = claim_plan
 M._grow_project = grow_project
 M.sea_held = sea_held
 
