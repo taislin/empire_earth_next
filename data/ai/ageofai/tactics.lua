@@ -826,7 +826,10 @@ end
 -- force's soldiers at home (within 25 tiles of the base, the force home; 4 stay out) go into the fortress with the
 -- most room and training fills the map again; once the population is 4 below the cap with nothing loaded for a
 -- minute (losses), or enemy soldiers come within 20 tiles of it, the fullest fortress lets everyone out (not one
--- where citizens shelter) and they are the force's again. THE SHELF (shelve_citizens): every 10 s from the Copper
+-- where citizens shelter) and they are the force's again. BY TERRITORY (stations.c THE RESERVE BY TERRITORY): the
+-- next fortress goes to the territory whose Fortresses fall shortest of its share (its guard want + 2 an enemy soldier
+-- there, 40 a fortress; a territory being lost gets none) - its town, else its middle; no place there, that territory
+-- is left out 5 minutes. The reserve's IN/OUT by territory is not ported (the port fills the fullest fortress). THE SHELF (shelve_citizens): every 10 s from the Copper
 -- Age, while the population stands at the cap (5 under at most, units queued) and food, wood, gold and iron each
 -- lie at shelve_stock or more, up to 20 citizens go into a fortress of the shelf - the nearest gatherers of the
 -- resource with the most in stock first, then of any resource at twice shelve_stock, never under max(cap / 8, 40)
@@ -956,6 +959,29 @@ local function hold_records(mem, recs, now)
 end
 
 -- the step's part: the fortress wanted, the quiet fortresses' unload, the reserve and the shelf
+-- THE RESERVE BY TERRITORY (stations.c: a territory's stash capacity is its share of the force, its Fortresses hold
+-- 40 each): the territory whose Fortresses fall shortest of its share gets the next one. A territory with enemy
+-- soldiers in it or being lost gets none; a share under SN_RES_TER_MIN is no reason for a Fortress of its own.
+local SN_RES_TER_MIN = 3
+local SN_RES_CAP = 40
+
+local function pick_territory(count, info, caps, refused)
+    local best, bd = nil, 0
+    for i = 1, count do
+        local q = info(i)
+        if q ~= nil and q.land and (q.state or 0) == 0 and not refused(i) then
+            local share = (q.want or 0) + (q.foe or 0) * 2
+            if share >= SN_RES_TER_MIN then
+                local d = share - (caps[i] or 0)
+                if d > bd then
+                    best, bd = i, d
+                end
+            end
+        end
+    end
+    return best, bd
+end
+
 function M.bunkers(view, mem, order, above, memory)
     if not S.bunkers or view.epoch < 2 or view.town_x < 0 then
         return
@@ -983,6 +1009,31 @@ function M.bunkers(view, mem, order, above, memory)
             end
         end
     end
+    -- the territory short of its stash (nil: none known), from its own Fortresses' capacity
+    local function territory_fortress(mem, now)
+        if T.count() == 0 then
+            return nil, nil
+        end
+        local caps = {}
+        for _, fid in ipairs(ai.units{type = "b_fortress", limit = 64}) do
+            local f = ai.unit(fid)
+            if f ~= nil then
+                local i = T.terr_at(f.x, f.y)
+                if i ~= nil then
+                    caps[i] = (caps[i] or 0) + SN_RES_CAP
+                end
+            end
+        end
+        mem.bk_ter_no = mem.bk_ter_no or {}
+        local best = pick_territory(T.count(), T.info, caps, function(i)
+            return mem.bk_ter_no[i] ~= nil and now < mem.bk_ter_no[i]
+        end)
+        if best == nil then
+            return nil, nil
+        end
+        return best, T.info(best)
+    end
+
     -- THE FORTRESS WANTED (bk_build, once a minute): citizens hurt or aircraft possible, the reserve near the cap,
     -- the shelf full
     if now - (mem.fort_t or 0) >= 60000 then
@@ -1036,21 +1087,31 @@ function M.bunkers(view, mem, order, above, memory)
                 -- the drop site nearest the base without a fortress within 10 tiles; the town guard's station when one
                 -- of the front stations lacks a fortress
                 local best, bd = nil, nil
+                local ter, tinfo = nil, nil
                 if guard_at == nil then
+                    ter, tinfo = territory_fortress(mem, now)
+                    if ter ~= nil then
+                        mem.bk_ter, mem.bk_ter_at = ter, {x = tinfo.x, y = tinfo.y}
+                    end
                     for _, id in ipairs(ai.units{category = "building", built = true}) do
                         local u = ai.unit(id)
-                        if u ~= nil and (u.type == "b_town_center" or u.type == "b_capitol" or u.type == "b_settlement") then
+                        if u ~= nil and (u.type == "b_town_center" or u.type == "b_capitol" or u.type == "b_settlement")
+                                and (ter == nil or T.terr_at(u.x, u.y) == ter) then
                             local near = false
                             for _, f in ipairs(forts) do
                                 if math.abs(f.x - u.x) <= 10 and math.abs(f.y - u.y) <= 10 then
                                     near = true
                                 end
                             end
-                            local d = d2(u.x, u.y, view.town_x, view.town_y)
+                            local d = d2(u.x, u.y, tinfo ~= nil and tinfo.x or view.town_x,
+                                tinfo ~= nil and tinfo.y or view.town_y)
                             if not near and (bd == nil or d < bd) then
                                 best, bd = u, d
                             end
                         end
+                    end
+                    if best == nil and tinfo ~= nil then
+                        best, bd = {x = tinfo.x, y = tinfo.y}, 0
                     end
                 end
                 local bx, by = nil, nil
@@ -1069,8 +1130,10 @@ function M.bunkers(view, mem, order, above, memory)
                         mem.forts_ordered = (mem.forts_ordered or 0) + 1
                         print(string.format("bunker fortress at=%d,%d why=%s hurt=%d forts=%d citizens=%d", x, y,
                             guard_at ~= nil and "town guard" or mem.shelf.want and "shelf" or air and "aircraft"
-                                or #mem.hurt >= 3 and "hurt" or "reserve",
+                                or #mem.hurt >= 3 and "hurt" or ter ~= nil and ("reserve of territory " .. ter) or "reserve",
                             #mem.hurt, nall, view.citizens))
+                    elseif ter ~= nil then
+                        mem.bk_ter_no[ter] = now + 300000   -- no place there: left out 5 minutes
                     end
                 end
             end
@@ -1404,8 +1467,10 @@ function M.shelter(mem, events, now)
     end
 end
 
--- TEST ONLY: the shelf's partial release over a fake ai (the Lua test the_shelf_lets_a_few_out)
+-- TEST ONLY: the shelf's partial release over a fake ai (the Lua test the_shelf_lets_a_few_out), and the
+-- territory short of its stash (the test the_reserve_picks_the_territory_short_of_its_stash)
 M._let_out_few = let_out_few
+M._pick_territory = pick_territory
 
 -- whether a unit is committed to a counter-fire sortie (the force's orders leave it alone)
 function M.committed(mem, id, now)

@@ -47205,3 +47205,11 @@ they mark their water by zeroing the tile (space!), not by height alone.
   target the dead was; the port credits the killer's side. The minute line now ends `kills W/B/T/C/Bd/O lost=N`.
   Live runs on Tournament/Large Islands in 20 minutes had no dock/fleet, so the counters are covered by the focused
   Lua test, not a live fleet battle.
+
+- **THE RESERVE BY TERRITORY's placement is a shortfall over the territories' shares.** `T.info(i)` gives a land
+  territory's `land`, `state`, guard `want` and `foe`; a Fortress holds 40. The next reserve Fortress goes to the
+  territory with the largest `want + 2*foe - 40*fortresses` (at least 3, no territory being lost), by its nearest town
+  or its middle; a territory with no place is left out 5 minutes (`mem.bk_ter_no`). The IN/OUT distribution (soldiers in
+  and out by territory, the stations' giving) is not ported: the reserve still fills the fullest fortress. A focused Lua
+  test pins the picker (the shortfall, the unsafe/sea/sub-3/refused exclusions); the live placement needs a full
+  population and a paid Fortress (the probe was reverted; 240 s WW1 runs never reached it).

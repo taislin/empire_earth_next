@@ -2395,6 +2395,56 @@ mod tests {
     }
 
     #[test]
+    fn the_reserve_picks_the_territory_short_of_its_stash() {
+        // stations.c THE RESERVE BY TERRITORY: the territory whose Fortresses fall shortest of its share (want + 2 a
+        // foe, each Fortress 40) gets the next one; an unsafe territory, a sea, a share under 3 and a refused one are
+        // out.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 8_000_000,
+            memory_limit: 64 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            ai = {}
+            local T = require("ageofai.tactics")
+            local info = {
+                {land = true, state = 0, want = 8, foe = 0},
+                {land = true, state = 0, want = 4, foe = 0},
+                {land = true, state = 2, want = 9, foe = 0},
+                {land = false, state = 0, want = 9, foe = 0},
+                {land = true, state = 0, want = 2, foe = 0},
+            }
+            local caps = {[1] = 40, [2] = 0}
+            local i1, d1 = T._pick_territory(5, function(i) return info[i] end, caps, function() return false end)
+            caps[2] = 40
+            local i2 = T._pick_territory(5, function(i) return info[i] end, caps, function() return false end)
+            caps[2] = 0
+            local i3 = T._pick_territory(5, function(i) return info[i] end, caps, function(i) return i == 2 end)
+            return string.format("%d,%d|%s|%s", i1, d1, tostring(i2), tostring(i3))
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"territory", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        assert_eq!(r, Value::Str(b"2,4|nil|nil".to_vec()), "the territory picker: {r:?}");
+    }
+
+    #[test]
     fn the_army_view_sums_and_links() {
         // army_view.c's pure parts: the summary of members, its damage a second at a target, and the linking of
         // known enemies into armies (the game records are the caller's; these are plain tables).
