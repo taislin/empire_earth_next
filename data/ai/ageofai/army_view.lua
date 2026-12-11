@@ -280,6 +280,70 @@ function M.fleet_need(view, candidates, mix)
 end
 
 -- ---------------------------------------------------------------------------------------------------------------
+-- THE COUNTERS (army_view.c avx_counters/avx_class_type, step 6's last part): the types the enemy is expected to train
+-- against what it saw of the AI's. The engine's runtime RPS class is not in the open tables; the core classes are read
+-- off the retail counter kinds (a clubman's 6, a bowman's 4, a spearman's 24/20 - 6 the spear, 4 the shock infantry,
+-- 24 the archers, 20 the cavalry) and the families' dbfamily ids. Other families have no class: their counters are
+-- skipped until the retail runtime class table is in the open data.
+local AVX_ANTICIPATE = 0.5
+local RPS_BY_FAMILY = {[40] = 6, [13] = 4, [29] = 24, [14] = 20, [15] = 20, [19] = 20, [41] = 20, [54] = 20}
+M.RPS_BY_FAMILY = RPS_BY_FAMILY
+
+function M.rps_of(family)
+    return RPS_BY_FAMILY[family]
+end
+
+-- the strongest type of RPS class k the enemy may field at `epoch`: hp x attack, attack > 0, not a building
+function M.class_type(pool, k, rps_of, stats_of, epoch)
+    if k == nil or k <= 0 then
+        return nil
+    end
+    local best, bs = nil, nil
+    for _, t in ipairs(pool) do
+        local st = stats_of(t)
+        if st ~= nil and (st.epoch or 0) <= (epoch or 99) and (st.attack or 0) > 0 and not st.building
+                and rps_of(t) == k then
+            local s = (st.hp or 0) * (st.attack or 0)
+            if bs == nil or s > bs then
+                best, bs = t, s
+            end
+        end
+    end
+    return best
+end
+
+-- avx_counters: seen = the AI's own types the enemy saw -> counts; the counter kinds' vote 3/2/1, AVX_ANTICIPATE of
+-- what it fields, each class mapped to the type it would train (nil: no type of that class at its epoch)
+function M.counters(seen, pool, rps_of, stats_of, epoch, amount, counters_of)
+    local w, total = {}, 0
+    for t, s in pairs(seen) do
+        if (s or 0) > 0 then
+            local cs = counters_of(t) or {}
+            for j = 1, 3 do
+                local c = cs[j] or 0
+                if c > 0 then
+                    local wt = (s or 0) * (4 - j)
+                    w[c] = (w[c] or 0) + wt
+                    total = total + wt
+                end
+            end
+        end
+    end
+    local out = {}
+    local all = (amount or 0) * AVX_ANTICIPATE
+    if total <= 0 or all <= 0 then
+        return out
+    end
+    for c, wt in pairs(w) do
+        local t = M.class_type(pool, c, rps_of, stats_of, epoch)
+        if t ~= nil then
+            out[t] = (out[t] or 0) + all * wt / total
+        end
+    end
+    return out
+end
+
+-- ---------------------------------------------------------------------------------------------------------------
 -- The game's records (the only part that calls the ai.* interface)
 
 local class_cache = {}
@@ -291,6 +355,24 @@ local function cls(t)
         class_cache[t] = c
     end
     return c or nil
+end
+
+local function stats_of(t)
+    local c = ai.class(t)
+    if c == nil then
+        return nil
+    end
+    return {hp = c.hp, attack = c.attack, epoch = c.epoch, building = c.building}
+end
+
+local function counters_of(t)
+    local c = ai.class(t)
+    return c ~= nil and c.counters or nil
+end
+
+local function rps_of_type(t)
+    local c = ai.class(t)
+    return c ~= nil and M.rps_of(c.family) or nil
 end
 
 local function field_of(c)
@@ -550,6 +632,42 @@ function M.step(view, memory)
             if a ~= "" or b ~= "" then
                 print(string.format("army view: P%d expects %s; has seen of its own %s", p, a ~= "" and a or "nothing",
                     b ~= "" and b or "nothing"))
+            end
+            -- THE COUNTERS: what it is expected to train against what it saw of the AI's
+            if av.seen[p] ~= nil then
+                local epoch, amount = 0, 0
+                for _, pl in ipairs(ai.players()) do
+                    if pl.id == p then
+                        epoch = pl.epoch or 0
+                    end
+                end
+                local seen = {}
+                for t, v in pairs(av.seen[p]) do
+                    seen[t] = v / 100.0
+                end
+                for _, v in pairs(types) do
+                    amount = amount + v / 100.0
+                end
+                if amount <= 0 then
+                    amount = 1
+                end
+                local pool, have = {}, {}
+                for _, node in ipairs(ai.techs{epoch = math.max(math.min(epoch, 14), 0)}) do
+                    local t = node.makes
+                    if t ~= nil and not have[t] then
+                        have[t] = true
+                        pool[#pool + 1] = t
+                    end
+                end
+                local exp = M.counters(seen, pool, rps_of_type, stats_of, epoch, amount, counters_of)
+                local exp_names = {}
+                for t in pairs(exp) do
+                    exp_names[t] = t
+                end
+                local e = top(exp, exp_names, 3)
+                if e ~= "" then
+                    print(string.format("army view: P%d expects our counters to be %s", p, e))
+                end
             end
         end
     end

@@ -46962,3 +46962,16 @@ they mark their water by zeroing the tile (space!), not by height alone.
 - **Without the enemy's counters.** Upstream's expected fleet includes the ships the enemy is expected to train as
   counters to what it saw of the AI's; the port's class data has no runtime RPS class (`unit_type_get_rps_class`), so
   the counter vote cannot be mapped to a type. The sea armies it knows stand for it; the UPSTREAM line says so.
+
+## The counters: a provisional RPS map from the retail counter kinds
+
+- **The counter classes are readable; their type mapping is not in the open tables.** A unit's `mCounterKind1..3`
+  are RPS classes, not types: cross-checking the retail triangle (a clubman's 6, a bowman's 4, a spearman's 24/20)
+  against `dbfamily` ids gives 6 = the spear, 4 = the shock infantry, 24 = the archers, 20 = the cavalry. The engine's
+  runtime `rps_class` (the ref's `type+0x4CC`) is set by the retail loader and is in no CSV, so only those core
+  families have a class; the rest are skipped, and the UPSTREAM line says so.
+- **The algorithm is upstream's.** `army_view.lua`'s `M.class_type` takes the strongest (hp x attack, attack > 0, not
+  a building) type of a class the enemy may field at its epoch; `M.counters` votes 3/2/1 over the counter kinds of the
+  AI's own types the enemy saw, `AVX_ANTICIPATE` (0.5) of what it fields, and maps each class. The pool is the AI's
+  tech tree at the enemy's epoch (its own civilization's offer, a deviation); the minute line names the expectation.
+  The pure pair takes the classes/stats/counters callbacks, so the Lua host tests them without a game.

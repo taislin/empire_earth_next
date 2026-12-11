@@ -299,9 +299,13 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 use base class stats (the script has only its own upgrades). THE FLEET BY NEED is in (M.fleet_pick:
                 the candidate whose 1000 resources' worth adds most to fleet.lua's fight estimate against the sea
                 armies expected; navy_pick takes it when settings.fleet_by_need is on - off upstream, its own
-                measurements showed no gain - without the enemy's counters, which the port cannot read). NOT PORTED:
-                THE COUNTERS (the game's offer to another player is not exposed, and the port's class data has no
-                runtime RPS class to map the counter kinds to a type).
+                measurements showed no gain). THE COUNTERS are in for the core (avx_class_type/avx_counters:
+                the 3/2/1 vote over the AI's own types the enemy saw, AVX_ANTICIPATE of what it fields, each class
+                mapped to the strongest type the enemy may field at its epoch, its pool from the AI's tech tree -
+                logged in the minute line). DEVIATION: the engine's runtime RPS class is not in the open tables; the
+                core classes are read off the retail counter kinds and dbfamily ids (6 the spear, 4 the shock
+                infantry, 24 the archers, 20 the cavalry). NOT PORTED: the other RPS classes (no runtime class table
+                in the open data).
   crossing.c    PORTED -> crossing.lua (port forward 7a17182; ferry_safety, off until measured). Ported: THE THREATS
                 (the enemy ships/submarines/aircraft seen, the defences and coast guns remembered, the remembered
                 ships with drift, the storms, the places its transports were sunk, a ship in a fight with its fleet
@@ -865,7 +869,8 @@ lines here:
             cover, expand.c's front guards, navy.c's fleet station and harbours, towns.c's party, the ferry and the
             crossings (ferry.c, crossing.c), the plan and the returns (plans.c, returns.c), garrison.c's newer rules,
             news.c - all in, with the push across the water, the party and the squadrons off until measured. Still
-            open: army_view.c's counters, and the modified files' lines brought up to 7a17182.
+            open: army_view.c's non-core RPS classes (the retail runtime class table is not in the open data), and
+            the modified files' lines brought up to 7a17182.
 A decision this engine cannot express (no territory split of the retail game, no stance-claimed orders, no
 personality leanings, no unit-improvement data) is a gap named in the file's line, not a silent omission.
 
