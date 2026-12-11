@@ -47014,3 +47014,10 @@ they mark their water by zeroing the tile (space!), not by height alone.
   capitol/citizens on the same town but never the clubman. The missing step is the engine's map insertion (the tile
   list/sight path a scenario editor's PlaceUnit uses), not the owner link. `--spawn` keeps `AddUnit(false)` plus
   `AddToTile`/`AddToRegion`; the counter line remains the test's.
+
+- **The editor's `CreateUnitAt` is the map insertion.** The scenario create tail and `RTSPlayer::AddUnit` did not put the
+  spawned unit in the map/sight path; `uck_dispatch::game::create_unit_at(class, 0, Some(transform), player, 0)` (the
+  editor's `SEP_CREATE` path) does: in the Middle Ages spawn game the enemy AI now records the spawned unit
+  (`army view: P2 land army 1 hp 140 at ...`, `P2 expects 1 inf01_clubman`), which no earlier spawn did. `--spawn` uses
+  it. The `av.seen` direction/counter line still does not appear: the AI's own spawned unit is moved home/into a fight
+  before the minute look, so the "has seen of its own" list is empty; the counter line remains the test's.

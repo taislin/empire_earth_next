@@ -433,61 +433,15 @@ pub fn spawn_unit(player: u32, unit_type: &str, x: i32, y: i32) -> u32 {
     if class == 0 {
         return 0;
     }
-    // the scenario's full create (WorldCompose::create_unit's tail): CreateUnit at the run's location, the pending
-    // units, the flush and the ground placement - a bare ClassCreateUnit is not on the map and the AI never sees it
-    use ee_sim::scenario::host::ScenarioHostTarget;
-    use ee_sim::scenario::host_native;
-    use ee_sim::scenario::run_state::EeScenarioRun;
-    use ee_sim::scenario::world_compose::{
-        EE_SCENARIO_WC_CREATE, EE_SCENARIO_WC_FLUSH, EE_SCENARIO_WC_ON_NODE, EE_SCENARIO_WC_PENDING,
-        EE_SCENARIO_WC_PLACE_ON_GROUND, EE_SCENARIO_WC_PUSH_CREATED, EE_SCENARIO_WC_SET_BUILT,
-    };
-    let mut run = EeScenarioRun::new(std::ptr::null_mut());
-    run.state.mCreateLocation.x = x as f32;
-    run.state.mCreateLocation.y = y as f32;
-    let run_ptr = &mut run as *mut EeScenarioRun as *mut c_void;
-    let unit_fn = |id: i64| ee_sim::world::game_hooks::world_unit(id as u32);
-    let manager_fn = || crate::gamecpp::records::g_fields().mScenarioManager as *mut c_void;
-    let mut world = |op: u32, args: &[i64]| -> i64 {
-        let mut target = ScenarioHostTarget::Run(&mut run);
-        if let Some(v) = host_native::world(&mut target, op, args, &unit_fn, &manager_fn) {
-            return v;
-        }
-        #[cfg(not(test))]
-        if let Some(v) = crate::gamecpp::scenario_world::answer(run_ptr, op, args) {
-            return v;
-        }
-        #[cfg(test)]
-        let _ = run_ptr;
-        0
-    };
-    let unit = world(EE_SCENARIO_WC_CREATE, &[class as i64, i64::from(player)]);
+    // the editor's place: `CreateUnitAt` with the tile's transformation (the full class body: the map tile and
+    // region chains, the id and the player), as EESEAPlaceUnit::Place's SEP_CREATE does
+    let mut mat = GeTransformation::IDENTITY.m;
+    mat[0][3] = x as f32;
+    mat[1][3] = y as f32;
+    let unit = ee_sim::units::uck_dispatch::game::create_unit_at(class as u64, 0, Some(mat), i64::from(player), 0);
     if unit == 0 {
         return 0;
     }
-    // RTSPlayer::AddUnit: the owner's list, the population and the unit's sight (a bare create leaves it unlinked:
-    // the AI's memory never sees it, and the contact scan found no soldier)
-    #[cfg(not(test))]
-    {
-        let pl = crate::tech_tree::objects::world_player(player as i64);
-        if pl != 0 {
-            crate::rts::units::ffi::player_calls::add_unit(pl as usize, unit as usize, false);
-            // the map's tile and region chains (a create without these is in the player's list but not the map)
-            for what in [
-                ee_sim::units::eu_body::EE_UNITS_EU_ADD_TO_TILE,
-                ee_sim::units::eu_body::EE_UNITS_EU_ADD_TO_REGION,
-            ] {
-                ee_sim::units::eu_body::game::ee_units_eu_body(what, unit as *mut c_void, 0, 0, 0);
-            }
-        }
-    }
-    if world(EE_SCENARIO_WC_ON_NODE, &[unit]) != 0 {
-        world(EE_SCENARIO_WC_SET_BUILT, &[unit]);
-    }
-    world(EE_SCENARIO_WC_PENDING, &[i64::from(player)]);
-    world(EE_SCENARIO_WC_FLUSH, &[]);
-    world(EE_SCENARIO_WC_PLACE_ON_GROUND, &[unit]);
-    world(EE_SCENARIO_WC_PUSH_CREATED, &[unit]);
     unit as u32
 }
 
