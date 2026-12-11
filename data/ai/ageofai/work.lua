@@ -26,6 +26,7 @@
 --   training): not this file.
 local V = require("lib.view")
 local S = require("ageofai.settings")
+local CR = require("ageofai.creep")   -- [creep.c THE MODE] the stalemate's food places (wk_needs)
 -- [claims.c] the units' order claims, when the tree has the module (work.c's hand-outs ask first: CLP_ROUTINE / CLW_WORK)
 local okC, CL = pcall(require, "ageofai.claims")
 if not okC then
@@ -302,10 +303,17 @@ function M.needs(view, memory, ctx)
     if total <= 0 then
         return nil
     end
+    -- IN A STALEMATE (creep.c THE MODE; work.c wk_needs): with no food to gather no food is needed - else the mode
+    -- would hold for good - and with some no more than its places take; the 4% floor passes the food by only with none
+    local stale = false
+    if CR.mode(view, memory) then
+        local fplaces = M.food_places(view, memory, ctx)
+        need.food, total, stale = M.stale_food(need.food, total, fplaces, nd.per_cit.food)
+    end
     for _, r in ipairs(V.resources) do
         -- what it never had it never spent: never under 4% of all that is needed
         local floor_ = total * NEED_FLOOR // 100
-        if need[r] < floor_ then
+        if need[r] < floor_ and not (stale and r == "food") then
             need[r] = floor_
         end
         cits[r] = math.floor(need[r] / nd.per_cit[r])
@@ -322,6 +330,46 @@ function M.weights(view, memory, ctx)
         return nil
     end
     return M.needs(view, memory, ctx)
+end
+
+-- IN A STALEMATE (work.c wk_food_places): the food places the look offers - the fields (one each) and, of the food
+-- resources explored near its town, a bush's six or an animal's three (the hunt list's hunters). `food` is an array of
+-- {type =, amount =} and `class_of(type)` the class data: the test's (the default asks ai.resources/ai.unit/ai.class).
+local function food_resources(view)
+    local out = {}
+    for _, id in ipairs(ai.resources{kind = "food", near = {view.town_x, view.town_y, LOCAL_MINE_FAR}, limit = 64}) do
+        local u = ai.unit(id)
+        if u ~= nil then
+            out[#out + 1] = {type = u.type, amount = u.amount}
+        end
+    end
+    return out
+end
+
+function M.food_places(view, memory, ctx, food, class_of)
+    local n = (ctx ~= nil and ctx.fields) or ((memory.eco or {}).fields or 0)
+    if food == nil then
+        food = food_resources(view)
+    end
+    class_of = class_of or function(t) return ai.class(t) end
+    for _, f in ipairs(food) do
+        if (f.amount or 0) > 0 then
+            local c = class_of(f.type)
+            n = n + (c ~= nil and c.family == 0x11 and 3 or 6)
+        end
+    end
+    return n
+end
+
+-- the mode's cap on the food need (work.c wk_needs): no more than the places take; with none the food need is 0 and the
+-- 4% floor passes it by (stale), else the places turn the mode's stale flag off and the floor applies as in any game
+function M.stale_food(need_food, total, fplaces, per_cit)
+    local cap = fplaces * per_cit
+    if need_food > cap then
+        total = total - (need_food - cap)
+        need_food = cap
+    end
+    return need_food, total, fplaces == 0
 end
 
 -- FEED (citizen_plan food_pays; cz_feed): the food gatherers that pay the producers the citizens still missing need -

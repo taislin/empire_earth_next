@@ -2120,6 +2120,47 @@ mod tests {
     }
 
     #[test]
+    fn the_stalemates_food_places_cap_the_food_need() {
+        // work.c wk_food_places and the mode's cap: fields one each, a bush six, an animal three (none with nothing
+        // left); with no place the food need is 0 and the 4% floor passes it by.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 4_000_000,
+            memory_limit: 32 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            local W = require("ageofai.work")
+            local food = {{type = "bush", amount = 100}, {type = "deer", amount = 50}, {type = "bush", amount = 0}}
+            local classes = {bush = {family = 0x10}, deer = {family = 0x11}}
+            local places = W.food_places({}, {eco = {fields = 2}}, nil, food, function(t) return classes[t] end)
+            local none = W.food_places({}, {eco = {}}, nil, {}, function() return nil end)
+            local f1, t1, s1 = W.stale_food(50, 100, 2, 20)
+            local f2, t2, s2 = W.stale_food(50, 100, 0, 20)
+            return string.format("%d %d %d/%d/%s %d/%d/%s", places, none, f1, t1, tostring(s1), f2, t2, tostring(s2))
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"food_places", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        assert_eq!(r, Value::Str(b"11 0 40/90/false 0/50/true".to_vec()), "the food places: {r:?}");
+    }
+
+    #[test]
     fn module_names_and_paths() {
         assert!(module_name(b"lib.util") && module_name(&[b'a'; 96]) && !module_name(&[b'a'; 97]));
         for bad in [&b""[..], b".a", b"a.", b"a..b", b"a/b", b"a\\b", b"C:", b"a-b"] {

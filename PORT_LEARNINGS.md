@@ -46915,3 +46915,14 @@ they mark their water by zeroing the tile (space!), not by height alone.
 - **The stations' gate was wrong for the wood case.** Upstream blocks a stalemate's pushes only while it has no wood
   (`sn_stale && !creep_wood`); with wood, light pushes go on. `stations.lua` now computes `creep_wood` (stock 100 or a
   wood gatherer) and ends a push in the stale-no-wood case instead of blocking every push in the mode.
+
+## The stalemate's food places: the mode caps the food need
+
+- **Work's need model reads the creep's mode.** `work.lua`'s `M.needs` caps the food need at `food places x per-cit`
+  when `creep.lua` reports the mode. With **no** places the food need is 0 and the 4% floor skips food - otherwise the
+  mode held for good, the player's Prehistoric minute-183 game ("why is the ai not farming the animals it has? instead
+  its stuck in tower creep"). With places, they turn the mode's stale flag off and the floor applies as in any game.
+- **The places are fields + the food resources near the town.** `M.food_places`: the fields (`ctx.fields`), a bush's
+  6, an animal's 3 (the hunt list's hunters), read through `ai.resources{kind = "food", near = town 60}` + `ai.unit` +
+  `ai.class` (an animal is family 0x11). `ai.resources` has no `source` filter, so the class family is the test.
+  `M.stale_food` is the pure cap; the Lua host feeds it fabricated bushes/animals and checks the floor flag.
