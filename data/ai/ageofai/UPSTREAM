@@ -404,7 +404,11 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 shelter and the reserve keep off the shelf's fortresses), THE RESERVE BY TERRITORY's placement
                 (stations.c: the next Fortress goes to the territory whose Fortresses fall shortest of its share -
                 guard want + 2 an enemy soldier there, 40 a Fortress; a territory being lost gets none - its town or
-                its middle; no place, that territory is left out 5 minutes), LET OUT FEW (bk_let_out / bk_let_out_of:
+                its middle; no place, that territory is left out 5 minutes), its CAPACITY (the reserve's whole by the
+                territories' shares, a share under 20 to a neighbour on its land with the most; 40 a Fortress), IN (a
+                territory's own soldiers on its land, none fighting or under SN_RES_HP, into its Fortresses), OUT (a
+                territory with 4+ enemy soldiers in it, its own Fortresses first; else the most over its capacity when
+                the map has room, and the fullest among equals), LET OUT FEW (bk_let_out / bk_let_out_of:
                 `ai.let_out(container, n[, "citizen"])` is the engine's `unit_let_out` one at a time, last in first;
                 the shelf gives back only the citizens over its kept-out count, up to 20, and the soldiers stay),
                 shelf_wanted (econ.lua: no more citizens than there are while the shelf works or holds), TOWN GUARDS
@@ -920,7 +924,7 @@ through ai.offer/ai.offers, not the model).
 
 Still not ported of the files modified since 0ac6495 (their lines above describe the port at 0ac6495 unless they
 name a newer piece): defence.c's land AA units and maker (airguard.lua builds and counts the AA buildings itself),
-bunker.c's territory store-and-give (stations.c's IN/OUT by territory: the port fills the fullest Fortress),
+bunker.c's territory giving (stations.c SN_GIVE_STEPS: soldiers moved to a territory short of its share),
 airstrike.c's bomber harassment,
 expand.c's THE LANDING AS THE PLAYER DOES IT, fleet.c's busy-dock bookkeeping and its kill/loss counters,
 and the newer parts of intel.c,

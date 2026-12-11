@@ -2445,6 +2445,60 @@ mod tests {
     }
 
     #[test]
+    fn the_reserve_capacity_follows_the_territories_shares() {
+        // stations.c sn_res_view: the reserve's whole by the territories' shares (want + 2 a foe), a share under 20
+        // going to a neighbour on its land with the most; a sea or unsafe territory has none. The Fortresses' holds
+        // stay with their territory.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 8_000_000,
+            memory_limit: 64 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            ai = {}
+            local T = require("ageofai.tactics")
+            local info = {
+                {land = true, state = 0, want = 8, foe = 0},
+                {land = true, state = 0, want = 4, foe = 0},
+                {land = true, state = 0, want = 30, foe = 0},
+                {land = false, state = 0, want = 40, foe = 0},
+                {land = true, state = 2, want = 40, foe = 0},
+            }
+            local neigh = function(i)
+                if i == 2 then return {{o = 3, land = true}} end
+                if i == 1 then return {{o = 3, land = true}} end
+                return {{o = 3, land = true}}
+            end
+            local cap, held, walk = T._reserve_capacity(5, function(i) return info[i] end, neigh,
+                {{ter = 1, held = 40, walk = 2}}, 200)
+            local zero = T._reserve_capacity(2, function() return {land = true, state = 0, want = 0, foe = 0} end,
+                function() return {} end, {}, 50)
+            return string.format("%d %d %d %d %d|%d %d|%d %d", cap[1], cap[2], cap[3], cap[4], cap[5], held[1], walk[1],
+                zero[1], zero[2])
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"capacity", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        assert_eq!(r, Value::Str(b"38 0 162 0 0|40 2|0 0".to_vec()), "the capacity split: {r:?}");
+    }
+
+    #[test]
     fn the_army_view_sums_and_links() {
         // army_view.c's pure parts: the summary of members, its damage a second at a target, and the linking of
         // known enemies into armies (the game records are the caller's; these are plain tables).

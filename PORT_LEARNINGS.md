@@ -47213,3 +47213,14 @@ they mark their water by zeroing the tile (space!), not by height alone.
   and out by territory, the stations' giving) is not ported: the reserve still fills the fullest fortress. A focused Lua
   test pins the picker (the shortfall, the unsafe/sea/sub-3/refused exclusions); the live placement needs a full
   population and a paid Fortress (the probe was reverted; 240 s WW1 runs never reached it).
+
+- **The reserve's IN/OUT by territory is a capacity split plus a same-territory filter.** The capacity is the reserve's
+  whole (held + walking + the look's batch) by `want + 2*foe` per land territory; a share worth under 20 goes to a
+  neighbour on its land with the most (so a dozen territories do not each get a half fortress). IN fills the fortress
+  whose territory is shortest of its capacity, with the force's free soldiers of that same territory within 25 (none
+  fighting or hurt in upstream; the port's `free` list is the force at home). OUT takes a territory with 4+ enemy
+  soldiers and more of them than twice its own (its own fortresses first), else the fortress most over its territory's
+  capacity when the map has room; the fullest breaks ties. A Fortress holds 40. Not ported: stations.c's GIVING across
+  territories (soldiers moved to a territory short of its share) and the loads' arrival tracking (`sn_stash_look`).
+  The capacity split and the small-share neighbour merge are pinned by `the_reserve_capacity_follows_the_territories_shares`;
+  the IN/OUT need a full population/front (300 s runs never reached them).

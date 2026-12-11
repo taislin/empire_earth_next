@@ -829,7 +829,11 @@ end
 -- where citizens shelter) and they are the force's again. BY TERRITORY (stations.c THE RESERVE BY TERRITORY): the
 -- next fortress goes to the territory whose Fortresses fall shortest of its share (its guard want + 2 an enemy soldier
 -- there, 40 a fortress; a territory being lost gets none) - its town, else its middle; no place there, that territory
--- is left out 5 minutes. The reserve's IN/OUT by territory is not ported (the port fills the fullest fortress). THE SHELF (shelve_citizens): every 10 s from the Copper
+-- is left out 5 minutes. Its capacity is the reserve's whole by the territories' shares (a share under 20 going to a
+-- neighbour on its land with the most): IN only a territory's own soldiers of its land (none fighting or hurt) into
+-- its Fortresses, OUT for a territory with 4+ enemy soldiers in it (its own Fortresses first) or by the most over its
+-- capacity when the map has room. The stations' giving across territories is not ported (a territory short of its
+-- share gets no soldiers moved to it). THE SHELF (shelve_citizens): every 10 s from the Copper
 -- Age, while the population stands at the cap (5 under at most, units queued) and food, wood, gold and iron each
 -- lie at shelve_stock or more, up to 20 citizens go into a fortress of the shelf - the nearest gatherers of the
 -- resource with the most in stock first, then of any resource at twice shelve_stock, never under max(cap / 8, 40)
@@ -962,7 +966,7 @@ end
 -- THE RESERVE BY TERRITORY (stations.c: a territory's stash capacity is its share of the force, its Fortresses hold
 -- 40 each): the territory whose Fortresses fall shortest of its share gets the next one. A territory with enemy
 -- soldiers in it or being lost gets none; a share under SN_RES_TER_MIN is no reason for a Fortress of its own.
-local SN_RES_TER_MIN = 3
+local SN_FORT_MIN = 3
 local SN_RES_CAP = 40
 
 local function pick_territory(count, info, caps, refused)
@@ -971,7 +975,7 @@ local function pick_territory(count, info, caps, refused)
         local q = info(i)
         if q ~= nil and q.land and (q.state or 0) == 0 and not refused(i) then
             local share = (q.want or 0) + (q.foe or 0) * 2
-            if share >= SN_RES_TER_MIN then
+            if share >= SN_FORT_MIN then
                 local d = share - (caps[i] or 0)
                 if d > bd then
                     best, bd = i, d
@@ -980,6 +984,72 @@ local function pick_territory(count, info, caps, refused)
         end
     end
     return best, bd
+end
+
+-- THE RESERVE'S CAPACITY BY TERRITORY (stations.c sn_res_view): the reserve's whole (what is inside, walking in and
+-- the look's batch) by the territories' shares (their guard want + 2 an enemy soldier there; a sea, unheld or being
+-- lost none). A share worth fewer than SN_RES_TER_MIN tiles of the whole goes to a neighbour on its land with the
+-- most, so a dozen territories do not each get a half-used Fortress.
+local SN_RES_TER_MIN = 20
+
+local function reserve_capacity(count, info, neighbours, forts, total)
+    local w, held, walk = {}, {}, {}
+    local wsum, held_all, walk_all = 0, 0, 0
+    for i = 1, count do
+        local q = info(i)
+        if q ~= nil and q.land and (q.state or 0) == 0 then
+            w[i] = (q.want or 0) + 2 * (q.foe or 0)
+        else
+            w[i] = 0
+        end
+        wsum = wsum + w[i]
+    end
+    for _, f in ipairs(forts) do
+        local r = f.ter
+        if r ~= nil and r >= 1 and r <= count then
+            held[r] = (held[r] or 0) + (f.held or 0)
+            walk[r] = (walk[r] or 0) + (f.walk or 0)
+            held_all = held_all + (f.held or 0)
+            walk_all = walk_all + (f.walk or 0)
+        end
+    end
+    local whole = total or (held_all + walk_all + 10)
+    if wsum <= 0 then
+        local cap = {}
+        for i = 1, count do
+            cap[i] = 0
+        end
+        return cap, held, walk, held_all, walk_all, whole
+    end
+    local done = {}
+    for _ = 1, count do
+        local r = nil
+        for q = 1, count do
+            if not done[q] and w[q] > 0 and whole * w[q] // wsum < SN_RES_TER_MIN and (r == nil or w[q] < w[r]) then
+                r = q
+            end
+        end
+        if r == nil then
+            break
+        end
+        done[r] = true
+        local best = nil
+        for _, nb in ipairs(neighbours(r)) do
+            local o = nb.o
+            if o ~= nil and o ~= r and w[o] > 0 and (best == nil or w[o] > w[best]) then
+                best = o
+            end
+        end
+        if best ~= nil then
+            w[best] = w[best] + w[r]
+            w[r] = 0
+        end
+    end
+    local cap = {}
+    for i = 1, count do
+        cap[i] = wsum > 0 and (whole * w[i] + wsum // 2) // wsum or 0
+    end
+    return cap, held, walk, held_all, walk_all, whole
 end
 
 function M.bunkers(view, mem, order, above, memory)
@@ -1163,15 +1233,58 @@ function M.bunkers(view, mem, order, above, memory)
         end
     end
     hold_records(mem, mem.shelter, now)
-    -- THE RESERVE (bunker_reserve): every 10 s with a finished fortress
+    -- THE RESERVE (bunker_reserve): every 10 s with a finished fortress. BY TERRITORY (stations.c): its capacity is
+    -- the reserve's whole by the territories' shares, its Fortresses hold 40; IN only a territory's own soldiers (its
+    -- land, none fighting or hurt), OUT for a territory with enemy soldiers in it (its own Fortresses first) or by the
+    -- most over its capacity when the map has room.
     if S.bunker_reserve and #forts > 0 and now - (mem.res_t or 0) >= 10000 then
         mem.res_t = now
         local room = view.population_cap - view.population
-        local threat = nil
+        local rv, heldT, walkT = {}, {}, {}
         for _, f in ipairs(forts) do
-            if threat == nil and mem.reserve[f.id] ~= nil and (f.cargo or 0) > 0 and mem.shelter[f.id] == nil
-                    and mem.shelf.forts[f.id] == nil and raiders_near(f.x, f.y, 20) then
-                threat = f
+            if mem.shelf.forts[f.id] == nil and mem.shelter[f.id] == nil then
+                local r = T.terr_at(f.x, f.y)
+                local rec = mem.reserve[f.id]
+                local walking = rec ~= nil and math.max(#rec.units - (f.cargo or 0), 0) or 0
+                rv[#rv + 1] = {f = f, ter = r, held = f.cargo or 0, walk = walking, space = 0}
+                if r ~= nil then
+                    heldT[r] = (heldT[r] or 0) + (f.cargo or 0)
+                    walkT[r] = (walkT[r] or 0) + walking
+                end
+            end
+        end
+        local cap = nil
+        if T.count() > 0 then
+            cap = reserve_capacity(T.count(), T.info, T.neighbours, rv, nil)
+        end
+        local function short_of(e)
+            if e.ter == nil or cap == nil then
+                return 0
+            end
+            return (cap[e.ter] or 0) - (heldT[e.ter] or 0) - (walkT[e.ter] or 0)
+        end
+        local hard_r = nil
+        for i = 1, T.count() do
+            local q = T.info(i)
+            if q ~= nil and q.land and (q.foe or 0) >= 4 and (q.foe or 0) * 2 > (q.sold or 0) then
+                hard_r = i
+                break
+            end
+        end
+        local threat = nil
+        if hard_r ~= nil then
+            for _, e in ipairs(rv) do
+                if e.ter == hard_r and e.held > 0 and (threat == nil or e.held > (threat.cargo or 0)) then
+                    threat = e.f
+                end
+            end
+        end
+        if threat == nil then
+            for _, f in ipairs(forts) do
+                if threat == nil and mem.reserve[f.id] ~= nil and (f.cargo or 0) > 0 and mem.shelter[f.id] == nil
+                        and mem.shelf.forts[f.id] == nil and raiders_near(f.x, f.y, 20) then
+                    threat = f
+                end
             end
         end
         if room <= 1 and threat == nil then
@@ -1187,44 +1300,22 @@ function M.bunkers(view, mem, order, above, memory)
                     end
                 end
             end
-            local best, space, bx, by = nil, 0, view.town_x, view.town_y
-            if S.town_guards and #free > 0 then
-                -- TOWN GUARDS: the fortress with the most free soldiers round it (and room) takes them, not only the
-                -- base's (bunker.c bk_reserve_tick)
-                local most = 0
-                for _, f in ipairs(forts) do
-                    local c = ai.class(f.type)
-                    local rec = mem.reserve[f.id]
-                    local walking = rec ~= nil and math.max(#rec.units - (f.cargo or 0), 0) or 0
-                    local s = (c and c.transport or 0) - (f.cargo or 0) - walking
-                    if s > 0 and mem.shelf.forts[f.id] == nil and mem.shelter[f.id] == nil then
-                        local n = 0
-                        for _, w in ipairs(free) do
-                            if d2(w.x, w.y, f.x, f.y) <= 625 then
-                                n = n + 1
-                            end
-                        end
-                        if n > most then
-                            most, best, space, bx, by = n, f, s, f.x, f.y
-                        end
-                    end
-                end
-            else
-                -- the fortress with the most room (not the shelf's)
-                for _, f in ipairs(forts) do
-                    local c = ai.class(f.type)
-                    local rec = mem.reserve[f.id]
-                    local walking = rec ~= nil and math.max(#rec.units - (f.cargo or 0), 0) or 0
-                    local s = (c and c.transport or 0) - (f.cargo or 0) - walking
-                    if s > space and mem.shelf.forts[f.id] == nil then
-                        best, space = f, s
-                    end
+            local best, space, rbest = nil, 0, nil
+            for _, e in ipairs(rv) do
+                local f = e.f
+                local c = ai.class(f.type)
+                local s = (c and c.transport or 0) - (f.cargo or 0) - e.walk
+                local d = short_of(e)
+                e.space = s
+                if s > 0 and (cap == nil or d > 0) and (best == nil or d > (rbest ~= nil and short_of(rbest) or 0)) then
+                    best, space, rbest = f, s, e
                 end
             end
-            -- the free soldiers within 25 tiles of it
+            -- the free soldiers of that territory, within 25 tiles of its fortress
+            local bx, by = best ~= nil and best.x or view.town_x, best ~= nil and best.y or view.town_y
             local cands = {}
             for _, w in ipairs(free) do
-                if d2(w.x, w.y, bx, by) <= 625 then
+                if d2(w.x, w.y, bx, by) <= 625 and (cap == nil or (rbest ~= nil and T.terr_at(w.x, w.y) == rbest.ter)) then
                     cands[#cands + 1] = w
                 end
             end
@@ -1253,23 +1344,32 @@ function M.bunkers(view, mem, order, above, memory)
                     mem.reserve[best.id] = rec
                     mem.res_load_t = now
                     mem.res_in = (mem.res_in or 0) + n
-                    print(string.format("reserve in room=%d n=%d at=%d,%d holds=%d in=%d out=%d", room, n, fx, fy, best.cargo or 0,
-                        mem.res_in, mem.res_out or 0))
+                    print(string.format("reserve in room=%d n=%d at=%d,%d ter=%s holds=%d in=%d out=%d", room, n, fx, fy,
+                        tostring(rbest ~= nil and rbest.ter), best.cargo or 0, mem.res_in, mem.res_out or 0))
                 end
             end
         elseif threat ~= nil or (room >= 4 and (mem.res_load_t == nil or now - mem.res_load_t >= 60000)) then
             local best, held = threat, threat ~= nil and (threat.cargo or 0) or 0
             if threat == nil then
-                for _, f in ipairs(forts) do
-                    if mem.reserve[f.id] ~= nil and (f.cargo or 0) > held and mem.shelter[f.id] == nil and mem.shelf.forts[f.id] == nil then
-                        best, held = f, f.cargo
+                -- the territory most over its capacity first, the fullest among equals
+                for _, e in ipairs(rv) do
+                    local f = e.f
+                    if (f.cargo or 0) > 0 then
+                        local over = e.ter ~= nil and cap ~= nil and ((heldT[e.ter] or 0) - (cap[e.ter] or 0)) or 0
+                        local bover = best ~= nil and best.ter ~= nil and cap ~= nil
+                            and ((heldT[best.ter] or 0) - (cap[best.ter] or 0)) or 0
+                        if best == nil or over > bover or (over == bover and (f.cargo or 0) > held) then
+                            best, held = e, f.cargo or 0
+                        end
                     end
                 end
+                best = best ~= nil and (best.f or best) or nil
             end
             if best ~= nil and unload_fort(mem, best) then
                 mem.reserve[best.id].unloading = true
                 mem.res_out = (mem.res_out or 0) + held
-                print(string.format("reserve out room=%d%s at=%d,%d n=%d in=%d out=%d", room, threat ~= nil and " enemies_near" or "",
+                print(string.format("reserve out room=%d%s at=%d,%d n=%d in=%d out=%d", room,
+                    threat ~= nil and (hard_r ~= nil and (", enemy soldiers in territory " .. hard_r) or " enemies_near") or "",
                     best.x, best.y, held, mem.res_in or 0, mem.res_out))
             end
         end
@@ -1471,6 +1571,7 @@ end
 -- territory short of its stash (the test the_reserve_picks_the_territory_short_of_its_stash)
 M._let_out_few = let_out_few
 M._pick_territory = pick_territory
+M._reserve_capacity = reserve_capacity
 
 -- whether a unit is committed to a counter-fire sortie (the force's orders leave it alone)
 function M.committed(mem, id, now)
