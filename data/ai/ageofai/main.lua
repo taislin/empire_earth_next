@@ -114,6 +114,33 @@ local function nomad_townless()
     return #ai.units{type = "b_town_center"} == 0 and #ai.units{type = "b_capitol"} == 0
 end
 
+-- whether a shore's land has a tile outside the 2x2 footprint a first town needs beside it (a 2-tile island has
+-- none: its citizens could only stand on the building, which never starts)
+local function nomad_land_room(sx, sy)
+    local t = ai.tile(sx, sy)
+    local cont = t ~= nil and t.continent or 0
+    if cont == 0 then
+        return false
+    end
+    -- any land outside the 2x2 the town will stand on (the anchor is its lower-left: +1 x, +1 y): a builder must
+    -- stand there (it can be diagonally one tile off, e.g. 1,-1)
+    for r = 1, 5 do
+        for dy = -r, r do
+            for dx = -r, r do
+                if math.abs(dx) == r or math.abs(dy) == r then
+                    if not (dx >= 0 and dx <= 1 and dy >= 0 and dy <= 1) then
+                        local t2 = ai.tile(sx + dx, sy + dy)
+                        if t2 ~= nil and t2.continent == cont then
+                            return true
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return false
+end
+
 -- sail each loaded container to the nearest shore and unload it there; whether one was ordered to sail
 local function nomad_sail(view, memory)
     memory.nomad = memory.nomad or {}
@@ -130,6 +157,18 @@ local function nomad_sail(view, memory)
             local ut = ai.tile(u.x, u.y)
             local from_sea = ut ~= nil and ut.sea or nil
             local sx, sy, sea = ai.shore(u.x, u.y, {sea = from_sea, max = 40})
+            if sx ~= nil and not nomad_land_room(sx, sy) then
+                -- a shore whose land is only its own footprint (a tiny island): sail on and look for one with room;
+                -- after 12 looks (a minute) land here anyway
+                memory.nomad.small = (memory.nomad.small or 0) + 1
+                if memory.nomad.small <= 12 then
+                    if ai.explore ~= nil then
+                        ai.explore({id})
+                    end
+                    sailed = true
+                    goto next_ship
+                end
+            end
             if sx ~= nil then
                 -- THE LANDING IS A PLACE, NOT THE FIRST SHORE (founding.c's sea start): the first shore stays the
                 -- landing, and the place is sought 2..16 tiles inland from it - never on it, so the citizens put
@@ -166,6 +205,7 @@ local function nomad_sail(view, memory)
                 ai.explore({id})
                 sailed = true
             end
+            ::next_ship::
         end
     end
     return sailed
@@ -272,11 +312,17 @@ function M.step(view, memory)
     -- gets a builder - `ai.repair` continues a foundation (it was the one order that did not start when the
     -- citizens unloaded onto the site's footprint: a citizen stands on the site, so one is moved off first).
     if view.time < 300000 and view.time >= (memory.town_fix_t or 0) then
-        local tcs = ai.units{type = "b_town_center", limit = 2}
+        -- the first town may be a Town Center or a Settlement (the rules offer the first only from some epoch)
+        local tcs = {}
+        for _, t in ipairs({"b_town_center", "b_settlement"}) do
+            for _, id in ipairs(ai.units{type = t, limit = 1}) do
+                tcs[#tcs + 1] = id
+            end
+        end
         if #tcs > 0 then
             memory.town_fix_t = view.time + 5000
             local u = ai.unit(tcs[1])
-            if u ~= nil and (not u.built or (u.hp or 0) < 4000) then
+            if u ~= nil and not u.built then
                 local b, off = nil, nil
                 for _, id in ipairs(ai.units{category = "citizen", limit = 8}) do
                     local c = ai.unit(id)
@@ -294,8 +340,34 @@ function M.step(view, memory)
                 if b ~= nil then
                     ai.repair({b}, tcs[1])
                 elseif off ~= nil then
-                    -- even a citizen standing on the site can repair it (repair does not need a footprint edge)
-                    ai.repair({off}, tcs[1])
+                    -- a citizen on the footprint cannot repair it: step it off onto the same land (the repair
+                    -- worked from beside it - the site's own 2x2 is not walkable for the build goal)
+                    local tt = ai.tile(u.x, u.y)
+                    local cont = tt ~= nil and tt.continent or 0
+                    local mx, my = nil, nil
+                    for r = 2, 5 do
+                        for dy = -r, r do
+                            for dx = -r, r do
+                                if (math.abs(dx) == r or math.abs(dy) == r) then
+                                    local t2 = ai.tile(u.x + dx, u.y + dy)
+                                    if t2 ~= nil and t2.continent == cont and cont ~= 0 then
+                                        mx, my = u.x + dx, u.y + dy
+                                        break
+                                    end
+                                end
+                            end
+                            if mx ~= nil then
+                                break
+                            end
+                        end
+                        if mx ~= nil then
+                            break
+                        end
+                    end
+                    if mx ~= nil then
+                        ai.stop({off})
+                        ai.move({off}, mx, my, {forced = true})
+                    end
                 end
             end
         end

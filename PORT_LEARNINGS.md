@@ -47068,10 +47068,12 @@ they mark their water by zeroing the tile (space!), not by height alone.
   sees the ship (`category = "transport"`, `cargo = 5`); the first shore stays the landing, a buildable Settlement
   place is sought 2..16 tiles inland from it and remembered (`memory.nomad.site`) for the first town - **never on the
   landing tile**: citizens unloaded onto the site's own 2x2 stand on the footprint, idle, and the engine's build order
-  never starts. The first town is a Town Center when `V.cost(view, "b_town_center")` is there (founding.c THE FIRST
-  TOWN), else a Settlement. `find_site`'s `margin = true` returns nil on a tight landfall shore (drop it and widen the
-  radius); `ai.shore` can return the ship's own tile when that tile is coastal land (the water test must be the painted
-  terrain); a citizen on a foundation *can* `ai.repair` it, and the first Town Center's foundation gets a builder every
-  5 s for the first 5 minutes. Verified: `--map-start 3` seed 43, all three AIs a Town Center by ~1 min, 11 citizens
-  and 12 units by 240 s; `--map-start 2` (nomads) still builds Town Centers. Limit: on a tight shore (seed 44) one
-  foundation can stay unbuilt (the economy's builders, not the landing, are the limit there).
+  never starts. A shore whose land is only that 2x2 is rejected before the unload (`nomad_land_room`: any land tile
+  outside the footprint, diagonal ones included): the transport explores on and lands elsewhere, after 12 looks (a
+  minute) landing anyway. The first town is a Town Center when `V.cost(view, "b_town_center")` is there (founding.c
+  THE FIRST TOWN), else a Settlement. `find_site`'s `margin = true` returns nil on a tight landfall shore (drop it and
+  widen the radius); `ai.shore` can return the ship's own tile when that tile is coastal land (the water test must be
+  the painted terrain); an unfinished Town Center or Settlement gets a builder (`ai.repair` continues a foundation,
+  from a citizen off its footprint - the finisher moves one there) every 5 s for the first 5 minutes. Verified:
+  `--map-start 3` Middle Ages seeds 43 and 44, all three AIs towncenters=1 by 240 s (seed 43 ~1 min), 11-12 citizens
+  and 12-13 units; `--map-start 2` (nomads) still builds Town Centers.
