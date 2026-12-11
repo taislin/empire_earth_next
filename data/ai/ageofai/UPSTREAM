@@ -916,7 +916,7 @@ THE MAPGEN (2026-12-10): the "Age of AI" type's generator is the engine's (ee_si
 far): the two/one continent, old and new world, donut, archipelago, one landmass and land-with-lakes layouts, the
 land amount's five steps, the three climate zones, biomes, rivers, lakes, oases, swamps, fjords, plateau highlands
 and hill lands. The options file Data/Random Map Scripts/AgeOfAI Options.txt carries them. The start kind
-(`start_kind`: capitol, town, nomads, landfall; EE-SIM's `--map-start KIND`) is in: a **landfall** start has no town - a
+(`start_kind`: capitol, town, nomads, landfall, planetfall; EE-SIM's `--map-start KIND`) is in: a **landfall** start has no town - a
 transport of the game's start epoch on the player's own water, as far off the land as every player's water allows
 (mg_start_ships: deep water when the map has it, each player's water nearest its start, 8 tiles apart when a player
 has none), the citizens on its tile and put aboard at the game's safe point (`EEComplexUnit::LoadCargo`, upstream's
@@ -935,7 +935,13 @@ levelling beyond the game's create, and the citizens' work orders are the AI eco
 Capitol's crescent). Its buildings are made at the first safe point, not with the map (a granary's create while the
 map is made sends a message before the players exist). Verified: `--map-start 1` Middle Ages seed 43, every computer
 player a Capitol, granary, farms, houses, production, 2-6 Settlements and 2-10 towers, `cmd gather`/`cp trips` 1-4
-gatherers a player, units 9/22 by 120 s. Not ported: the planetfall start; the planet layouts' TOWN variant. The AI's own landing from a
+gatherers a player, units 9/22 by 120 s. A **planetfall** start (`start_kind planetfall`, `--map-start 4`, a space map -
+the planets layout 7) is in: a Space Transport (sp15_space_transport) as far off the planets and moons as every
+player's space allows, the citizens on its tile and put aboard at the safe point. DEVIATIONS: the Space Transport is
+made at the safe point, not with the map (its space regions are not ready); the space cells are the free cells, the
+farthest from land the open space; the AI's space landing is main.lua's nomad bootstrap, unverified on planets.
+Verified: `--map-start 4` Space Age seed 43, every AI a Space Transport with 5 citizens aboard, outcome time-cap exit
+0; a sea landfall still one ship per AI. Not ported: the planet layouts' TOWN variant. The AI's own landing from a
 landfall is main.lua's nomad
 bootstrap (the nomad start's): the first shore stays the landing, and a buildable Settlement place is sought 2..16
 tiles inland from it - never on it, or the citizens put off on the site's footprint can never start its building

@@ -47090,3 +47090,14 @@ they mark their water by zeroing the tile (space!), not by height alone.
   (a mine within 5 of a laid settlement shares it). Verified: `--map-start 1` Middle Ages seed 43, `TOWN P2/P3/P4`
   list capitol/granary/farms/houses/production, 2-6 settlements and 2-10 towers, `cmd gather` and `cp trips` 1-4
   gatherers a player, units 9/22 by 120 s.
+
+- **The planetfall start's Space Transport is made at the safe point.** A space map (AoI layout 7/8) keeps its free
+  cells as space. Two traps: `paint_tiles` must skip the data's Space terrain index (`s.space_terrain`, e.g. 79), not
+  only the engine's `TERRAIN_SPACE` (12), or it paints over every space cell; and a Space Transport made while the map
+  is made is not made (its space regions are not ready) - the safe point makes it with the class object's handle
+  (`create_unit_at`), as the town's buildings. `board_if_pending` must not spend its tries before the game clock's
+  2 s (the class table is not installed yet), and the ship lookup takes any ship of the class (a sea ship may already
+  have a tile), preferring an off-map one. The space cells for the start are the free cells; the ship gets the farthest
+  distance off the land, which is open space (a planet's sea is nearer). Verified: `--map-start 4 --lobby "183=Space
+  Age"` seed 43 (the lobby takes the epoch's *name*, not its index), every AI one Space Transport with 5 citizens
+  aboard, outcome time-cap exit 0; `--map-start 4` also forces layout 7 in the options when none is set.

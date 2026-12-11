@@ -443,6 +443,11 @@ fn aoi_options_read_layout_and_the_other_keys() {
     let opts = read();
     assert_eq!(opts[0], 54, "the town kind was not packed");
     assert_eq!(crate::rmap::generator::aoi_start_kind(opts), 1);
+    // the PLANETFALL start
+    std::fs::write(&file, "start_kind planetfall\n").unwrap();
+    let opts = read();
+    assert_eq!(opts[0], 54 * 4, "the planetfall kind was not packed");
+    assert_eq!(crate::rmap::generator::aoi_start_kind(opts), 4);
     // start_nomads without start_kind is the nomad start
     std::fs::write(&file, "start_nomads settlement\n").unwrap();
     assert_eq!(crate::rmap::generator::aoi_start_kind(read()), 2);
@@ -467,7 +472,7 @@ fn landfall_finds_each_players_water() {
             h.terrain[i] = if (8..40).contains(&x) { 0 } else { 1 };
         }
     }
-    let ships = f.run(&mut h, |g, h| g.landfall_ships(h));
+    let ships = f.run(&mut h, |g, h| g.landfall_ships(h, false));
     assert_eq!(ships.len(), 2, "a ship per player");
     let (a, b) = (ships[0].expect("player 1's water"), ships[1].expect("player 2's water"));
     assert!(a.0 < 8 && b.0 >= 40, "each ship on its own flank: {a:?} {b:?}");

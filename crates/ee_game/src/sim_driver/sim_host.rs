@@ -371,7 +371,7 @@ pub fn landfall_report() -> Vec<(u32, u32, u32, u32)> {
                 }
                 let Some(cid) = u.unit.mUnitClass else { continue };
                 let Some(c) = w.class(cid) else { continue };
-                if c.fields.mCategory == 0x12 {
+                if c.fields.mCategory == 0x12 || c.fields.mCategory == 0x21 {
                     ships += 1;
                 } else if c.fields.mCategory == 6 {
                     citizens += 1;

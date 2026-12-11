@@ -682,7 +682,7 @@ impl Driver {
                     due
                 };
                 if report {
-                    if options.map_start == 3 {
+                    if options.map_start == 3 || options.map_start == 4 {
                         for (p, ships, citizens, aboard) in self.game.landfall_report() {
                             self.note(&format!(
                                 "MAP-START-aboard P{p} ships {ships} citizens {citizens} aboard {aboard}"
@@ -1343,9 +1343,11 @@ impl Driver {
         }
         if options.map_start >= 0 {
             self.note(&format!("MAP-START kind {}", options.map_start));
-
-            for (p, ships, citizens, aboard) in self.game.landfall_report() {
-                self.note(&format!("MAP-START P{p} ships {ships} citizens {citizens} aboard {aboard}"));
+            // (a sea landfall's ships are made with the map; a planetfall's at the safe point, reported below)
+            if options.map_start == 3 {
+                for (p, ships, citizens, aboard) in self.game.landfall_report() {
+                    self.note(&format!("MAP-START P{p} ships {ships} citizens {citizens} aboard {aboard}"));
+                }
             }
         }
         self.game.lock(EE_SIM_DRIVER_WRITE_LOCK);

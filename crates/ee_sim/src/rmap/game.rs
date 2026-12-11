@@ -805,7 +805,12 @@ impl<'a> Game<'a> {
         for x in 0..size {
             for y in 0..size {
                 let Some(tile) = host.tile(x, y) else { continue };
-                if tile.height < 0.0 || tile.terrain_type == TERRAIN_SPACE {
+                // (the space cells keep the Space terrain `apply_heights` painted: the data's Space index, not the
+                // engine's terrain type 12)
+                if tile.height < 0.0
+                    || tile.terrain_type == TERRAIN_SPACE
+                    || (self.s.space_terrain >= 0 && tile.terrain_type == self.s.space_terrain)
+                {
                     continue;
                 }
                 let mut value = value_at(x, y);
@@ -864,7 +869,8 @@ impl<'a> Game<'a> {
         let Some(text) = crate::rmap::object::read_text(&path) else {
             // (no options file: the defaults, and EE-SIM's start kind still applies)
             if forced >= 0 {
-                opts[0] = 54 * forced;
+                let layout = if forced == 4 { 7 } else { 0 };
+                opts[0] = layout + 54 * forced;
             }
             return opts;
         };
@@ -945,6 +951,10 @@ impl<'a> Game<'a> {
         }
         if forced >= 0 {
             start_kind = forced;
+            // EE-SIM's planetfall (--map-start 4) needs a space map: the planets layout when the file has none
+            if forced == 4 && layout == 0 {
+                layout = 7;
+            }
         }
         opts[0] = layout + 9 * (start_resources + 1) + 54 * start_kind;
         opts[2] = land + 5 * (hills + 3 * erosion);
@@ -1121,6 +1131,24 @@ impl<'a> Game<'a> {
         water
     }
 
+    /// The space cells, 1 each: a free tile painted the game's Space terrain (a planet's or a moon's seas are water
+    /// terrain, not space).
+    fn space_cells(&self, host: &mut impl GameHost) -> Vec<u8> {
+        let n = self.s.grid_size;
+        let mut space = vec![0u8; (n * n) as usize];
+        for x in 0..n {
+            for y in 0..n {
+                if host.tile(x, y).is_none() || !self.is_tile_free(x, y) {
+                    continue;
+                }
+                // (free cells are space and a planet's seas; the ship's distance off the land picks the open space
+                // farthest from every planet - a planet sea is never that far)
+                space[(y * n + x) as usize] = 1;
+            }
+        }
+        space
+    }
+
     /// Tiles off the nearest land over the water, 8 ways (`mg_land_dist`): 0 on land, the distance off it on water
     /// (255 past 254).
     fn land_distances(&self, water: &[u8]) -> Vec<u8> {
@@ -1156,7 +1184,7 @@ impl<'a> Game<'a> {
     /// The starts' ships' water (`mg_start_ships`), per `self.players`' entry: the tile of that player's own water
     /// the common distance off the land nearest its start, from deep water (all corners below the sea) when the map
     /// has it, else any.
-    fn landfall_ships(&self, host: &mut impl GameHost) -> Vec<Option<(i32, i32)>> {
+    fn landfall_ships(&self, host: &mut impl GameHost, space: bool) -> Vec<Option<(i32, i32)>> {
         let n = self.s.grid_size as i32;
         let mut out = vec![None; self.players.len()];
         let seats: Vec<usize> =
@@ -1164,16 +1192,23 @@ impl<'a> Game<'a> {
         if seats.is_empty() {
             return out;
         }
-        // deep water: terrain 1 (the shallows, 10, are next to the coast)
-        let mut deep = vec![0u8; (n * n) as usize];
-        for x in 0..n {
-            for y in 0..n {
-                if host.tile(x as u32, y as u32).is_some_and(|t| t.terrain_type == TERRAIN_DEEP_WATER) {
-                    deep[(y * n + x) as usize] = 1;
+        // (planetfall: the space cells are the water, the planets and moons the land; sea: deep water, terrain 1)
+        let (deep, all) = if space {
+            let space_cells = self.space_cells(host);
+            let all = self.land_distances(&space_cells);
+            (space_cells, all)
+        } else {
+            let mut deep = vec![0u8; (n * n) as usize];
+            for x in 0..n {
+                for y in 0..n {
+                    if host.tile(x as u32, y as u32).is_some_and(|t| t.terrain_type == TERRAIN_DEEP_WATER) {
+                        deep[(y * n + x) as usize] = 1;
+                    }
                 }
             }
-        }
-        let all = self.land_distances(&self.water_cells(host));
+            let all = self.land_distances(&self.water_cells(host));
+            (deep, all)
+        };
         for use_deep in [true, false] {
             let water = if use_deep { &deep } else { &all };
             let usable: Vec<u8> = water
@@ -1332,15 +1367,23 @@ impl<'a> Game<'a> {
 
     /// The landfall start (`mg_start_aboard`): no Capitol; a transport of the player's epoch on its own water (another
     /// beside when one is full), the citizens on its tile, listed for the boarding once the map is made.
-    fn place_landfall(&mut self, host: &mut impl GameHost, ships: &[Option<(i32, i32)>]) {
-        let Some(ship_class) = self.landfall_ship_class() else { return };
+    fn place_landfall(&mut self, host: &mut impl GameHost, ships: &[Option<(i32, i32)>], space: bool) {
+        let ship_class: i32 = if space {
+            crate::ai::names_db::class_by_name(b"sp15_space_transport") as i32
+        } else {
+            self.landfall_ship_class().map_or(-1, |c| c as i32)
+        };
+        if ship_class < 0 {
+            return;
+        }
+        let ship_class = ship_class as u32;
         let citizen = crate::ai::names_db::class_by_name(b"citizen");
         let female = crate::ai::names_db::class_by_name(b"female_citizen");
         if citizen < 0 {
             return;
         }
         let capacity = host.unit_class(ship_class).map_or(0, |c| c.transport_capacity).max(1);
-        let water = self.water_cells(host);
+        let water = if space { self.space_cells(host) } else { self.water_cells(host) };
         for (i, p) in self.players.iter().enumerate() {
             if p.is_neutral != 0 {
                 continue;
@@ -1359,7 +1402,11 @@ impl<'a> Game<'a> {
                         at = next;
                     }
                     let (x, y) = (at.0 as f32 + 0.5, at.1 as f32 + 0.5);
-                    Self::place_at(host, p.index, ship_class, x, y);
+                    // a space transport cannot be made while the map is made (its space regions are not ready):
+                    // the safe point makes it (start_board::place_ships), as upstream's planetfall does
+                    if !space {
+                        Self::place_at(host, p.index, ship_class, x, y);
+                    }
                     crate::units::start_board::enqueue(p.index, ship_class, at.0, at.1);
                     room = capacity;
                 }
@@ -1596,12 +1643,19 @@ impl<'a> Game<'a> {
         let start_kind = if self.aoi { crate::rmap::generator::aoi_start_kind(self.aoi_opts) } else { 0 };
         let crescent = self.aoi && start_kind != 2 && crate::rmap::generator::aoi_citizens_opt(self.aoi_opts) > 0;
         let nomads = self.aoi && start_kind == 2;
-        let ships =
-            if self.aoi && start_kind == 3 && !self.is_space_map() { self.landfall_ships(host) } else { Vec::new() };
-        let landfall = ships.iter().any(|s| s.is_some());
+        let landfall = self.aoi && start_kind == 3 && !self.is_space_map();
+        let planetfall = self.aoi && start_kind == 4 && self.is_space_map();
+        let ships = if landfall {
+            self.landfall_ships(host, false)
+        } else if planetfall {
+            self.landfall_ships(host, true)
+        } else {
+            Vec::new()
+        };
+        let aboard = ships.iter().any(|s| s.is_some());
         let town = self.aoi && start_kind == 1;
-        if landfall {
-            self.place_landfall(host, &ships);
+        if aboard {
+            self.place_landfall(host, &ships, planetfall);
         }
         for p in self.players {
             if p.is_neutral != 0 {
@@ -1620,8 +1674,9 @@ impl<'a> Game<'a> {
                 if f.is_herd != 0 || entry.unit_class as u32 >= class_count {
                     continue;
                 }
-                // a landfall start is its ships and their citizens (upstream mg_start_aboard): no script units
-                if landfall && f.is_herd == 0 {
+                // a landfall/planetfall start is its ships and their citizens (upstream mg_start_aboard): no script
+                // units
+                if aboard && f.is_herd == 0 {
                     continue;
                 }
                 let class_index = entry.unit_class as u32;
@@ -1714,7 +1769,7 @@ impl<'a> Game<'a> {
             }
             // the borrowed script's start walls are placed on a normal "Age of AI" map; on a space map they can
             // be space walls (buildings), so they are skipped there; a landfall start has no town
-            if !town && !landfall && (!self.aoi || !self.is_space_map()) {
+            if !town && !aboard && (!self.aoi || !self.is_space_map()) {
                 for w in self.walls {
                     let Some(entry) = self.unit_name(w.unit_type) else { continue };
                     if entry.unit_class as u32 >= class_count {

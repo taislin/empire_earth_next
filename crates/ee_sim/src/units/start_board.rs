@@ -64,7 +64,7 @@ pub fn board_all_landfall() -> (usize, usize) {
                 let Some(cid) = u.unit.mUnitClass else { continue };
                 let Some(cls) = w.class(cid) else { continue };
                 let handle = w.units().handle_of(id).unwrap_or(0);
-                if cls.fields.mCategory == 0x12 {
+                if cls.fields.mCategory == 0x12 || cls.fields.mCategory == 0x21 {
                     ships.push((u.rts.mTileX, u.rts.mTileY, handle));
                 } else if cls.fields.mCategory == 6 && u.complex.mContainer.is_none() {
                     citizens.push((u.rts.mTileX, u.rts.mTileY, handle));
@@ -118,6 +118,10 @@ pub fn board_if_pending() -> (usize, usize) {
     if left <= 0 {
         return (0, 0);
     }
+    // (before the class table is installed nothing can be made or moved: do not count these ticks as tries)
+    if crate::units::goal_obj::game_time() < 2000 {
+        return (0, 0);
+    }
     place_ships();
     let got = board_all_landfall();
     if got.0 > 0 || left <= 1 {
@@ -135,9 +139,14 @@ fn place_ships() {
     use crate::units::eu_body::game::ee_units_eu_place;
     use crate::world::game_hooks::with_world;
 
+    // (the first ticks run before the class table is installed: wait for the game's clock)
+    if crate::units::goal_obj::game_time() < 2000 {
+        return;
+    }
     let pending = take();
     for e in pending {
-        let handle = with_world(|w| {
+        let mut handle = with_world(|w| {
+            let mut fallback = 0;
             for (id, u) in w.units().iter() {
                 if (u.rts.mUnitID >> 24) != e.player || u.unit.mHitPoints <= 0 {
                     continue;
@@ -145,15 +154,32 @@ fn place_ships() {
                 let Some(cid) = u.unit.mUnitClass else { continue };
                 let Some(cls) = w.class(cid) else { continue };
                 if cls.fields.mUnitType == e.ship_class {
-                    // (the one off the map; a ship already placed is left alone)
+                    let handle = w.units().handle_of(id).unwrap_or(0);
+                    // (the one off the map first; a ship already on its tile is moved to it again harmlessly)
                     if u.rts.mTileX == -10000 {
-                        return w.units().handle_of(id).unwrap_or(0);
+                        return handle;
                     }
-                    break;
+                    if fallback == 0 {
+                        fallback = handle;
+                    }
                 }
             }
-            0
+            fallback
         });
+        if handle == 0 {
+            // a space transport is not made with the map (its space regions are not ready): make it here, then put
+            // it on its tile
+            let class = crate::units::goal_obj::with_world_read(|t| {
+                crate::world::view::ClassView::by_index(t, e.ship_class as usize).map(|c| c.handle())
+            });
+            if let Some(class) = class {
+                let mut m = ee_base::math::types::GeTransformation::IDENTITY.m;
+                m[0][3] = e.x as f32 + 0.5;
+                m[1][3] = e.y as f32 + 0.5;
+                handle =
+                    crate::units::uck_dispatch::game::create_unit_at(class, 0, Some(m), i64::from(e.player), 0) as u64;
+            }
+        }
         if handle != 0 {
             // (no minimap: the game's map minimap is not sized for this map yet)
             ee_units_eu_place(handle as usize as *mut core::ffi::c_void, i64::from(e.x), i64::from(e.y));
