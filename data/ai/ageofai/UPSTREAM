@@ -269,9 +269,10 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 its sight and how much of the time, ITS GROUND (the open land of the territories it holds and beside
                 them that nobody of its side holds with no enemy building known), DARK (out of sight for WT_AGE) and
                 the PATCHES of them (4+ side by side, largest first), the patrols wanted / their targets / a patch
-                given up (M.patrols_wanted, M.patrol_target, M.skip - stations.c sends the soldiers, not ported),
+                given up (M.patrols_wanted, M.patrol_target, M.skip - stations.lua's PATROLS send single soldiers of
+                the main force at them, one after the other, and take them back when none is left),
                 DIM (seen less than a quarter of the time after WT_WARM) and the WATCH TOWER places (M.watch_tower;
-                build.lua lays them). Missing/ENGINE: the stations' patrol consumers and the log lines.
+                build.lua lays them). Missing/ENGINE: the log lines.
   stations.c    PARTLY -> stations.lua (port forward 7a17182; the alternative land force, [ai_base] stations, OFF).
                 Ported: STATIONS (the main force's shares by weight, the siege's among the territories planning an
                 attack, STEADY by SN_BAND/SN_BAND_MIN, SN_MIN to the largest neighbour unless under attack), GIVING

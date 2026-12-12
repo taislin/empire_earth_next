@@ -58,8 +58,9 @@ so every "verified live" claim below is an EE-SIM observation only.
 - [ ] ALLY AID (off upstream) — only if allies are made playable.
 
 ### stations.c / watch.c
-- [ ] The patrol consumers: `stations.lua` sending the soldiers to `watch.lua`'s patrol targets (the module computes
-      `M.patrols_wanted` / `M.patrol_target` / `M.skip`; nothing sends yet).
+- [x] The patrol consumers: `stations.lua`'s PATROLS already take single soldiers of the main force for
+      `watch.lua`'s patches (`M.patrols_wanted` / `M.patrol_target` / `M.skip`), one after the other and back when none
+      is left (the earlier note that nothing sends was stale). It is gated on `settings.stations`, off as shipped.
 - [ ] The remaining push parts: COAST BATTERIES, ANTI-AIR, THE SIEGE'S ESCORT AT A BREACH, SIEGE AT THE GATES,
       RAMS AT THE TOWERS, THE WAY/A BREACH, THE CALL, THE RESERVE/THE LOADS, QUARANTINE, AN ESCORT (holy.c),
       A STANDING FORMATION, THE CLEARED GROUND, SCOUTS ACROSS (explore.lua not wired), THE SQUADRON AHEAD,
