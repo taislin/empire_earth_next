@@ -47195,7 +47195,7 @@ they mark their water by zeroing the tile (space!), not by height alone.
   unloading the whole fortress; the soldiers stay. A live probe on a loaded naval transport returned 0 and kept the
   cargo: the engine rightly refuses to place a citizen on the sea (`find_placement`), which is why the order is for a
   Fortress on land - the seam and the Lua call were exercised, the fortress case is the engine's own
-  `unload_cargo_now` tests. Still unported: bunker.c's stash_by_territory and territory reserve.
+  `unload_cargo_now` tests. stash_by_territory now gates the reserve (default on); the territory reserve is ported.
 
 - **The fleet's kills come from `died` events, attributed by the killer's side.** Each event's `killer` is a unit id:
   its player says whether the kill was ours; the dead's type gives the kind (fishing/transport first, then the
