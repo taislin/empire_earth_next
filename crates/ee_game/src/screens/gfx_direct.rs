@@ -20,11 +20,6 @@ pub fn push_ui_render_object() {
     ro::post_push(ro::USER_INTERFACE);
 }
 
-/// `gU56534C = new EEROUserInterface(gUIManager)`.
-pub fn ui_render_object_new() {
-    ro::new_user_interface(get!(gUIManager));
-}
-
 /// `EEPostGraphicsAll()`: the game's render objects posted, the UI's last.
 pub fn post_graphics_all() {
     crate::gamecpp::render_object::ee_gamecpp_ro_post_render_objects(true);
@@ -64,11 +59,6 @@ pub fn post_set_rasterizer(screen: i32) {
     let (graphics, rasterizer) = (get!(gGraphics), get!(gRasterizer) as usize);
     // SAFETY: as `uim_post_pause`
     unsafe { crate::rts::graphics::post(graphics, 0x407, rasterizer, screen as u32 as usize) };
-}
-
-/// `gGraphics->PostSetFlag54(flag)` (message 0x408).
-pub fn set_flag54(flag: bool) {
-    ro::post(0x408, flag as usize);
 }
 
 /// `gGraphics->PostReleaseScene()` (message 0x504).

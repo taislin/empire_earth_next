@@ -44,6 +44,12 @@ fn with_built<R>(f: impl FnOnce(&mut BuiltModels) -> R) -> R {
     BUILT.with(|b| f(&mut b.borrow_mut()))
 }
 
+/// A built model's view in the test thread's table (the tests' `LogRaster` and draw lists share it).
+#[cfg(test)]
+pub(crate) fn built_view(id: BuiltModelId) -> Option<crate::renderer::built_models::BuiltView> {
+    with_built(|b| b.view(id))
+}
+
 /// `f` on the renderer's animated textures (the textures' frames and stages: R4.5b step 5).
 #[cfg(not(test))]
 fn with_animated<R>(f: impl FnOnce(&mut AnimatedTextures) -> R) -> R {

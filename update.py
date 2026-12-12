@@ -5,8 +5,7 @@
 
 What it does, in order:
   1. pulls the current branch from its upstream (merge, never rebase; --remote/--branch override);
-  2. refreshes the pinned SDL3 sources and Liberation and Noto CJK fonts (tools/fetch_posix.py sdl3 fonts
-     fonts-cjk);
+  2. refreshes the pinned Liberation and Noto CJK fonts (tools/fetch_posix.py fonts fonts-cjk);
   3. if a converted data tree exists (build/open_data/tree), copies the checkout's data/db and data/ai into it;
   4. rebuilds the game (tools/build_game.py on Windows, tools/xbuild.py game elsewhere);
   5. fetches only the media release parts that are newer than the ones already in data/
@@ -34,8 +33,8 @@ def env():
     e = os.environ.copy()
     extra = [str(pathlib.Path.home() / ".cargo" / "bin")]
     if os.name == "nt":
-        extra += [r"C:\Program Files\LLVM\bin", r"C:\Program Files\CMake\bin", r"C:\Program Files\Ninja",
-                  r"C:\Program Files\7-Zip", r"C:\Program Files\Git\cmd", r"C:\Program Files\GitHub CLI"]
+        extra += [r"C:\Program Files\LLVM\bin", r"C:\Program Files\7-Zip",
+                  r"C:\Program Files\Git\cmd", r"C:\Program Files\GitHub CLI"]
     else:
         extra += ["/usr/local/bin", "/opt/homebrew/bin", "/opt/homebrew/opt/python@3.12/bin"]
     e["PATH"] = os.pathsep.join(extra + [e.get("PATH", "")])
@@ -97,7 +96,7 @@ def pull(remote, branch, force):
 
 
 def fetch_toolchain():
-    run([sys.executable, "-I", ROOT / "tools" / "fetch_posix.py", "sdl3", "fonts", "fonts-cjk"])
+    run([sys.executable, "-I", ROOT / "tools" / "fetch_posix.py", "fonts", "fonts-cjk"])
 
 
 def sync_tree():
@@ -140,7 +139,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
     ap.add_argument("--no-pull", action="store_true", help="skip git pull")
-    ap.add_argument("--no-toolchain", action="store_true", help="skip fetching the pinned SDL3 and fonts")
+    ap.add_argument("--no-toolchain", action="store_true", help="skip fetching the pinned fonts")
     ap.add_argument("--no-build", action="store_true", help="skip the build")
     ap.add_argument("--no-data", action="store_true", help="skip the media download")
     ap.add_argument("--4x", dest="textures_4x", action="store_true", help="also fetch the optional 1.3 GB 4x textures")

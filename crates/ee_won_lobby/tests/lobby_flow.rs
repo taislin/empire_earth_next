@@ -1,7 +1,7 @@
-//! Pure-Rust integration tests for `ee_won_lobby` status mapping and event dispatch tables.
+//! Pure-Rust integration tests for `ee_won_lobby` status mapping and the dialog model.
 #![forbid(unsafe_code)]
 
-use ee_won_lobby::evmap::{ctl_event_of, dlg_event_of, popup_event_of};
+use ee_won_lobby::lanview::{self, DialogAnswer, LobbyDialogKind};
 use ee_won_lobby::statusstr::status_text;
 
 #[test]
@@ -21,11 +21,12 @@ fn status_text_maps_known_and_unknown_codes() {
 }
 
 #[test]
-fn event_maps_cover_control_dialog_and_popup_events() {
-    // Ensure mapping never panics across negative, standard, and high event ids.
-    for id in (-10..=2000).chain([0x1000, 0x7fff, i32::MAX]) {
-        let _ = ctl_event_of(id);
-        let _ = dlg_event_of(id);
-        let _ = popup_event_of(id);
+fn stale_dialog_answers_do_not_open_or_advance_the_lobby() {
+    assert_eq!(lanview::active_dialog(), None);
+    for kind in [LobbyDialogKind::LanName, LobbyDialogKind::Password, LobbyDialogKind::DirectConnect] {
+        assert!(!lanview::answer_dialog(kind, DialogAnswer::ok(vec!["test".into()])));
+        assert!(!lanview::answer_dialog(kind, DialogAnswer::cancel()));
     }
+    assert!(!lanview::model_dialog_active());
+    assert_eq!(lanview::dialog_depth(), 0);
 }

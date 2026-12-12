@@ -271,7 +271,6 @@ pub const EE_NETMSG_WACT_OPTIONS_LOCK: i64 = 13;
 /// lobby slot i1's field i2 set to i3 (the ping: f0), the row refreshed
 pub const EE_NETMSG_WACT_PLAYER_INFO: i64 = 14;
 /// the chat line posted (i1: it is our own)
-pub const EE_NETMSG_WACT_POST_CHAT: i64 = 15;
 pub const EE_NETMSG_WACT_TIMER_EXPIRED: i64 = 16;
 pub const EE_NETMSG_WACT_START_GAME: i64 = 17;
 pub const EE_NETMSG_WACT_CLEAR_SEND_TO_SLOTS: i64 = 18;
@@ -1474,13 +1473,9 @@ fn players<H: MsgHost + ?Sized>(b: &mut Body<'_, '_, H>, message_type: u8) {
                 }
             }
         }
-        // EEMChat (0x4bcd63): a non-empty text posted to the chat log, as our own when it came from our slot
-        t::CHAT => {
-            if b.world(EE_NETMSG_WORLD_HAS_COMMUNICATIONS) != 0 && b.world(EE_NETMSG_WORLD_STRING_LENGTH) > 0 {
-                let local = b.world(EE_NETMSG_WORLD_LOCAL_SEND_SLOT);
-                b.wact(EE_NETMSG_WACT_POST_CHAT, &[(local == b.slot as i64) as i64], &[]);
-            }
-        }
+        // EEMChat (0x4bcd63): the multiplayer lobby's chat line, which nothing sends any more (no game opens that
+        // lobby; PORT_LEARNINGS, p3-2c)
+        t::CHAT => {}
         // EEMInGameChat (0x4bfdd2): the chat line shown if the sender's chat target (all, allies, enemies, chosen
         // players) takes the local player and observers reach only observers; the game log and the scenario's last
         // chat line take it

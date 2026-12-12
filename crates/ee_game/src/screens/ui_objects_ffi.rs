@@ -6,9 +6,8 @@
 
 use core::ffi::c_void;
 
+use super::world_stack;
 use ee_base::ts::{EeTsEvent, EeTsThread};
-use ee_ui::direct;
-use ee_ui::managerobj::EeUiManagerCall;
 
 use crate::screens::ui_objects::{self, EeScreensUserInterfaceFields};
 
@@ -114,7 +113,7 @@ pub unsafe fn ee_screens_ui_set_load_progress(rec: *const EeScreensUserInterface
 /// `EEUIManager`'s constructor's stores (`EE_SCREENS_UM_OP_FORMS`), on the registered record.
 pub(crate) fn manager_forms() {
     if let Some(m) = ui_objects::manager() {
-        let main_game = direct::form_by_id(direct::manager_of(core::ptr::null_mut()), 11);
+        let main_game = world_stack::form_by_id(crate::iced_ui::FORM_MAIN_GAME);
         // SAFETY: the live manager's record; no call out while the reference lives
         ui_objects::set_forms(unsafe { &mut *m }, main_game);
     }
@@ -175,21 +174,11 @@ pub(crate) fn ui_game(ui: *mut c_void, op: u32, a: i64, b: i64, c: i64) -> Optio
             }
             0
         }
-        EE_SCREENS_UG_OP_NOT_MAIN => {
-            let m = direct::manager_of(core::ptr::null_mut());
-            (direct::manager_call(m, EeUiManagerCall::CurrentForm, 0, 0, 0) as *mut c_void
-                != ui_objects::main_game_form()) as i64
-        }
+        EE_SCREENS_UG_OP_NOT_MAIN => (world_stack::current_form_ptr() != ui_objects::main_game_form()) as i64,
         EE_SCREENS_UG_OP_SWAP_MAIN | EE_SCREENS_UG_OP_SWAP_EDITOR => {
             let form =
                 if op == EE_SCREENS_UG_OP_SWAP_MAIN { ui_objects::main_game_form() } else { ui_objects::editor_form() };
-            direct::manager_call(
-                direct::manager_of(core::ptr::null_mut()),
-                EeUiManagerCall::SwapForm,
-                form as isize,
-                0,
-                0,
-            );
+            crate::iced_ui::swap_toolkit_form(form);
             0
         }
         _ => return None,
@@ -293,10 +282,8 @@ pub(crate) fn ui_message(ui: *mut c_void, op: u32, a: i64, b: i64, c: i64) -> Op
 /// None for the C++'s.
 pub(crate) fn ui_event(op: u32, a: i64) -> Option<i64> {
     use crate::screens::ui_thread::*;
-    let m = direct::manager_of(core::ptr::null_mut());
     Some(match op {
         EE_SCREENS_UI_EV_HAS if a == EE_SCREENS_UI_GLOBAL_USER_INTERFACE => ui_objects::ui().is_some() as i64,
-        EE_SCREENS_UI_EV_HAS if a == EE_SCREENS_UI_GLOBAL_MANAGER => (!m.is_null()) as i64,
         // SAFETY (the two): the live UI object's record
         EE_SCREENS_UI_EV_QUITTING => ui_objects::ui().is_some_and(|u| unsafe { (*u).mIsQuitting }) as i64,
         EE_SCREENS_UI_EV_POST_QUIT => {
@@ -316,15 +303,6 @@ pub(crate) fn ui_event(op: u32, a: i64) -> Option<i64> {
         }
         EE_SCREENS_UI_EV_SLEEP => {
             ee_base::plat_core::time::PlatSleep(1);
-            0
-        }
-        EE_SCREENS_UI_EV_IME_OPEN | EE_SCREENS_UI_EV_IME_CLOSE => {
-            let call = if op == EE_SCREENS_UI_EV_IME_OPEN {
-                EeUiManagerCall::OpenComposition
-            } else {
-                EeUiManagerCall::CloseComposition
-            };
-            direct::manager_call(m, call, 0, 0, 0);
             0
         }
         _ => return None,
@@ -349,8 +327,7 @@ pub(crate) fn screens(op: u32, a: u32, b: u32) -> Option<u32> {
     use crate::screens::{chat::*, main_game::*, main_game_options::*, menus::*, save_load::*, scenario_screens::*};
     use crate::screens::{settings_form::*, splash::*};
     let null = core::ptr::null_mut();
-    let m = direct::manager_of(null);
-    let by_id = |id: u32| direct::form_by_id(m, id);
+    let by_id = world_stack::form_by_id;
     Some(match op {
         // (a model-backed screen has no form: its request waits on the screen stack's queue, iced_ui::nav)
         EE_SCREENS_OP_SWITCH => {

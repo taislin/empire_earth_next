@@ -9,43 +9,6 @@ type Cpu = iced_tiny_skia::Renderer;
 
 const SIZE: Size = Size::new(1024.0, 768.0);
 
-struct FakeSaveHost {
-    files: Vec<String>,
-    selected: u32,
-    edit_text: String,
-    in_editor: bool,
-}
-
-impl SaveLoadHost for FakeSaveHost {
-    fn call(&mut self, op: u32, _a: u32, _b: u32, _c: u32) -> u32 {
-        match op {
-            EE_SCREENS_OP_FORM_LIST_COUNT => self.files.len() as u32,
-            EE_SCREENS_OP_FORM_LIST_SELECTED => self.selected,
-            EE_SCREENS_GAME_IN_EDITOR => self.in_editor as u32,
-            _ => 0,
-        }
-    }
-
-    fn text(&mut self, which: u32, arg: u32) -> Vec<u8> {
-        match which {
-            EE_SCREENS_TEXT_EDIT => self.edit_text.as_bytes().to_vec(),
-            EE_SCREENS_TEXT_FORM_LIST_DATA => {
-                let idx = (arg & 0xffff) as usize;
-                self.files.get(idx).map_or(Vec::new(), |s| s.as_bytes().to_vec())
-            }
-            _ => Vec::new(),
-        }
-    }
-
-    fn put_text(&mut self, _which: u32, _arg: u32, _text: &[u8]) -> u32 {
-        0
-    }
-
-    fn string(&mut self, id: u32) -> Vec<u8> {
-        format!("S{id}").into_bytes()
-    }
-}
-
 fn sample_snapshot(in_editor: bool) -> Snapshot {
     Snapshot {
         title: "Save".into(),
@@ -69,13 +32,13 @@ fn simulator(s: &SaveGameDialog) -> Simulator<'_, Message, Theme, Cpu> {
 
 #[test]
 fn snapshot_read_populates_labels_files_and_edit_text() {
-    let mut host = FakeSaveHost {
-        files: vec!["Alpha".into(), "Beta".into()],
-        selected: 0,
-        edit_text: "Alpha".into(),
-        in_editor: false,
-    };
-    let snap = Snapshot::read(&mut host);
+    let mut model = crate::iced_ui::nav::Model::default();
+    model.list_append(CONTROL_FILE_LIST, b"Alpha");
+    model.list_append(CONTROL_FILE_LIST, b"Beta");
+    model.list_select(CONTROL_FILE_LIST, 0, false);
+    model.set_edit_text(CONTROL_SAVE_NAME, b"Alpha");
+    let mut snap = Snapshot::localized(false, |id| format!("S{id}"));
+    snap.read_model(&model);
     assert_eq!(snap.title, "S7001");
     assert_eq!(snap.save_as_label, "S7002");
     assert_eq!(snap.delete_label, "S7003");
@@ -107,17 +70,26 @@ fn selecting_file_updates_edit_box_and_second_click_saves() {
     let first = dlg.update(Message::SelectFile(2));
     assert_eq!(dlg.selected(), Some(2));
     assert_eq!(dlg.file_name(), "Roman_Epoch4");
-    assert_eq!(
-        first,
-        vec![
-            Action::SelectLine { form: FORM_SAVE_GAME, control: CONTROL_FILE_LIST, line: 2 },
-            Action::SetEditText { control: CONTROL_SAVE_NAME, text: "Roman_Epoch4".into() },
-            Action::Event(EE_SCREENS_SL_DISPLAY_NEW_FILE),
-        ]
-    );
+    assert_eq!(first, vec![Action::SelectLine { form: FORM_SAVE_GAME, control: CONTROL_FILE_LIST, line: 2 },]);
     // Second click on the same file also dispatches Save.
     let second = dlg.update(Message::SelectFile(2));
     assert_eq!(second.last(), Some(&Action::Event(EE_SCREENS_SL_SAVE_GAME)));
+}
+
+#[test]
+fn save_selection_updates_the_name_immediately_even_on_a_second_click() {
+    let mut model = crate::iced_ui::nav::Model::default();
+    model.set_selection_event(CONTROL_FILE_LIST, list_selection_event());
+    model.list_append(CONTROL_FILE_LIST, b"Alpha");
+    model.list_append(CONTROL_FILE_LIST, b"Beta");
+    select_file(&mut model, 1);
+    assert_eq!(model.list_selection_checked(CONTROL_FILE_LIST), Some(1));
+    assert_eq!(model.edit_text(CONTROL_SAVE_NAME), b"Beta");
+    model.set_edit_text(CONTROL_SAVE_NAME, b"Edited");
+    select_file(&mut model, 2);
+    assert_eq!(model.edit_text(CONTROL_SAVE_NAME), b"Edited");
+    select_file(&mut model, 1);
+    assert_eq!(model.edit_text(CONTROL_SAVE_NAME), b"Beta");
 }
 
 #[test]

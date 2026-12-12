@@ -5,16 +5,9 @@
 
 use crate::screens::game_cpp::{Cpp, EeScreensShimLongOut as OutL, EeScreensShimULongOut as OutUL};
 use crate::screens::main_form::*;
-use crate::screens::main_game::{EE_SCREENS_MG_CANCEL_UI_MODE, EE_SCREENS_MG_PAUSE};
+use crate::screens::main_game::EE_SCREENS_MG_PAUSE;
 use crate::screens::mouse_modes::*;
 use crate::screens::panel_groups::{EE_SCREENS_GROUP_REFRESH, EE_SCREENS_GROUP_SELECT};
-use crate::screens::shells_icon_bar::EE_SCREENS_SKOP_IB_UPDATE;
-use crate::screens::shells_saved::EE_SCREENS_SKOP_SG_REFRESH;
-
-/// `kMainGameUnitIconBar`.
-const ICON_BAR: u32 = 222;
-/// `kDisplayModeShown`.
-const MODE_SHOWN: u32 = 1;
 
 /// The case `op` (its arguments a, b and the io record), `None` for one that is not here.
 pub(crate) fn call<C: Cpp + ?Sized>(
@@ -171,14 +164,12 @@ pub(crate) fn call<C: Cpp + ?Sized>(
             0
         }
         // ---- the form's (main_form.rs)
-        EE_SCREENS_MF_OP_ERROR_LOCK => {
-            if a != 0 {
-                c.mf_error_lock_enter(rec);
-            } else {
-                c.mf_error_lock_leave(rec);
-            }
-            0
-        }
+        // The HUD model owns the sole diagnostic line under the mailbox lock. Preserve the original
+        // construction, open and copy traces without a critical section or an invisible list.
+        EE_SCREENS_MF_OP_ERROR_LOCK
+        | EE_SCREENS_MF_OP_CREATE_ERROR_LOCK
+        | EE_SCREENS_MF_OP_LOG_LINE
+        | EE_SCREENS_MF_OP_LOG_APPEND => 0,
         // the current panel group's call: the main group's object (0; its Select is empty), else a Rust kind's
         // (Refresh and Select; Reset empty, WantsRefresh false)
         EE_SCREENS_MF_OP_GROUP => {
@@ -241,14 +232,13 @@ pub(crate) fn call<C: Cpp + ?Sized>(
         }
         EE_SCREENS_MF_OP_COUNTDOWN => {
             let mut value: u32 = 0;
-            let winner = c.team_wonder_countdown(a as u32, OutUL::of(&mut value));
+            let winner = c.team_wonder_countdown(a as u32, &mut value);
             io.n[0] = value as i64;
             winner as i64
         }
         EE_SCREENS_MF_OP_INFO_SET_TEXT => {
             c.mf_info_set_text(rec);
-            let text = c.mf_control(rec, EE_SCREENS_MF_CTL_DIALOG_MESSAGE as u32);
-            c.control_set_display_mode(text, MODE_SHOWN);
+            crate::iced_ui::hud_model::record_visible(EE_SCREENS_MF_CTL_DIALOG_MESSAGE as u32, true);
             0
         }
         EE_SCREENS_MF_OP_INFO_HAS_BUTTON => {
@@ -257,13 +247,8 @@ pub(crate) fn call<C: Cpp + ?Sized>(
             (kind < c.unit_class_count() && c.unit_class_exists(kind) && c.player_class_has_button(kind)) as i64
         }
         EE_SCREENS_MF_OP_INFO_PORTRAIT => {
-            let portrait = c.mf_control(rec, EE_SCREENS_MF_CTL_DIALOG_PORTRAIT as u32);
-            let bitmap = c.bitmap_new();
-            c.mf_info_set_face(rec, bitmap, portrait);
-            c.ui_bitmap_set_bitmap(portrait, bitmap);
-            c.control_set_display_mode(portrait, MODE_SHOWN);
-            c.control_refresh_opacity(portrait);
-            c.bitmap_dereference(bitmap);
+            let id = c.mf_info_portrait_id(rec);
+            crate::iced_ui::hud_model::record_dialog_portrait(id);
             0
         }
         EE_SCREENS_MF_OP_INFO_SOUND => {
@@ -304,17 +289,6 @@ pub(crate) fn call<C: Cpp + ?Sized>(
                 2 => c.mf_build_new(rec),
                 _ => c.mf_calamity_new(rec),
             }
-            0
-        }
-        EE_SCREENS_MF_OP_WHEEL_ZOOM => {
-            c.mf_wheel_zoom_new(rec, a as u32);
-            c.mf_set_wheel_event(rec);
-            0
-        }
-        EE_SCREENS_MF_OP_GRAB_SCROLL => {
-            c.mf_grab_scroll_new(rec, a as u32);
-            c.mf_set_middle_pressed_event(rec);
-            c.mf_set_middle_unpressed_event(rec);
             0
         }
         EE_SCREENS_MF_OP_ADD_HOT_KEY => {
@@ -402,13 +376,8 @@ pub(crate) fn call<C: Cpp + ?Sized>(
             }
             0
         }
-        EE_SCREENS_MF_OP_CANCEL_EVENT => {
-            let event = c.screen_event_new(EE_SCREENS_MG_CANCEL_UI_MODE);
-            c.mf_cancel_button_up(rec, event);
-            c.mf_cancel_right_button_up(rec, event);
-            c.event_dereference(event);
-            0
-        }
+        // Both releases are bound by the HUD's action_for_control_click.
+        EE_SCREENS_MF_OP_CANCEL_EVENT => 0,
         EE_SCREENS_MF_OP_BLINKING => {
             if a == 0 {
                 c.civ_builder_button_blinking(b != 0);
@@ -439,20 +408,11 @@ pub(crate) fn call<C: Cpp + ?Sized>(
             }
             0
         }
-        EE_SCREENS_MF_OP_SAVED_GROUP_REFRESH | EE_SCREENS_MF_OP_ICON_BAR_UPDATE => {
-            let icon_bar = op == EE_SCREENS_MF_OP_ICON_BAR_UPDATE;
-            let control = c.mf_control(rec, if icon_bar { ICON_BAR } else { a as u32 });
-            if control == 0 {
-                return Some(0);
-            }
-            c.shell_op(control, if icon_bar { EE_SCREENS_SKOP_IB_UPDATE } else { EE_SCREENS_SKOP_SG_REFRESH });
-            1
+        EE_SCREENS_MF_OP_SAVED_GROUP_REFRESH => {
+            crate::screens::shells_saved::refresh(c, a as u32, false, crate::iced_ui::hud_model::record_saved_group)
+                as i64
         }
-        EE_SCREENS_MF_OP_DRAW_BACKGROUND => {
-            let background = c.mf_background(rec, a as u32);
-            c.background_draw(background);
-            0
-        }
+        EE_SCREENS_MF_OP_ICON_BAR_UPDATE => c.hud_icon_bar_update() as i64,
         EE_SCREENS_MF_OP_FPS => {
             io.f[0] = c.mf_fps(rec);
             0
@@ -489,10 +449,6 @@ pub(crate) fn call<C: Cpp + ?Sized>(
                 }
                 _ => 0,
             }
-        }
-        EE_SCREENS_MF_OP_LOG_LINE => {
-            c.mf_log_line(rec, a);
-            0
         }
         EE_SCREENS_MF_OP_POLL => c.mf_poll(rec),
         EE_SCREENS_MF_OP_SCROLL => {
@@ -575,10 +531,6 @@ pub(crate) fn call<C: Cpp + ?Sized>(
             c.mf_hide_messages(rec);
             0
         }
-        EE_SCREENS_MF_OP_CREATE_ERROR_LOCK => {
-            c.mf_create_error_lock(rec);
-            0
-        }
         EE_SCREENS_MF_OP_CREATE_GROUP => {
             c.mf_create_group(rec, a);
             0
@@ -642,10 +594,6 @@ pub(crate) fn call<C: Cpp + ?Sized>(
             c.mf_text_epoch_title(rec);
             0
         }
-        EE_SCREENS_MF_OP_UNIT_INFO_BACKGROUND => {
-            c.mf_unit_info_background(rec);
-            0
-        }
         EE_SCREENS_MF_OP_MEDIA_OLD => {
             c.mf_media_old_load(rec);
             c.mf_has_media_old(rec) as i64
@@ -656,17 +604,12 @@ pub(crate) fn call<C: Cpp + ?Sized>(
             c.mf_media_get(rec, a);
             c.mf_has_media(rec) as i64
         }
-        EE_SCREENS_MF_OP_BG_TEXTURE => {
-            c.mf_bg_texture(rec, a, b);
-            0
-        }
         EE_SCREENS_MF_OP_POST_SHOW_DIALOG => {
             c.sc_mg_show_dialog();
             0
         }
         // the mouse modes' (mouse_modes.rs): the picked unit, the first selected unit and the pointed tile held in
         // the call; io.f[0..2] the mouse location where an op takes one
-        EE_SCREENS_MF_OP_MD_CAPTURED => c.md_captured(rec) as i64,
         EE_SCREENS_MF_OP_MD_POINTER => {
             c.sc_mg_pointer(a as i32);
             0

@@ -1,5 +1,4 @@
 use super::*;
-use crate::gfx::draw_list::drawn_into;
 use crate::gfx::raster::LogRaster;
 use std::sync::Mutex;
 
@@ -116,7 +115,10 @@ impl<'a> Frame<'a> {
 fn the_media_are_loaded_and_released() {
     let _g = LOCK.lock().unwrap();
     let mut x = LogRaster::default();
-    load_media(&mut x, 2);
+    x.drawn(false, |d| {
+        load_media(d, 2);
+        0
+    });
     let made = x.made_names();
     assert_eq!(made, ["area effect", "unit selection", "unit selection", "unit selection"]);
     let textures: Vec<_> = x.calls.iter().filter(|c| c.starts_with("texture ")).cloned().collect();
@@ -126,7 +128,10 @@ fn the_media_are_loaded_and_released() {
     assert_eq!(x.model(get(RING_MODEL)).triangles.len(), 10);
     assert_eq!(x.model(get(SELECTION0 + 2)).opacities, vec![1.0; 20]);
     assert!(!command_texture(1).is_none() && !line_texture().is_none());
-    release_media(&mut x);
+    x.drawn(false, |d| {
+        release_media(d);
+        0
+    });
     assert_eq!(x.calls.iter().filter(|c| c.starts_with("dereference")).count(), 4);
     assert!(command_texture(0).is_none());
 }
@@ -141,13 +146,13 @@ fn air_units_get_the_small_ring_and_ground_units_one_by_size() {
     let s = f.scene();
     let l = s.lists();
     let mut x = LogRaster::default();
-    drawn_into(&mut x, true, |d| {
+    x.drawn(true, |d| {
         draw_selection_rings(d, &l);
         0
     });
     assert_eq!(x.calls.iter().filter(|c| c.starts_with("scale")).cloned().collect::<Vec<_>>(), ["scale 1"]);
     let mut x = LogRaster::default();
-    drawn_into(&mut x, true, |d| {
+    x.drawn(true, |d| {
         draw_selection(d, &l, false);
         0
     });
@@ -160,20 +165,26 @@ fn air_units_get_the_small_ring_and_ground_units_one_by_size() {
 fn the_area_effect_ring_colours_one_segment_per_strength_point() {
     let _g = LOCK.lock().unwrap();
     let mut x = LogRaster::default();
-    load_media(&mut x, 0);
+    x.drawn(false, |d| {
+        load_media(d, 0);
+        0
+    });
     let mut u = unit();
     u.area_effect_strength = 3;
     let mut f = Frame::new(vec![u, unit()]);
     let s = f.scene();
     let l = s.lists();
     x.calls.clear();
-    drawn_into(&mut x, true, |d| {
+    x.drawn(true, |d| {
         draw_rings(d, &l, 0.0);
         0
     });
     assert!(x.calls.contains(&format!("store {} 21 0", crate::gfx::raster::log_id(get(RING_MODEL)))));
     assert_eq!(x.calls.iter().filter(|c| c.starts_with("draw")).count(), 1);
-    release_media(&mut x);
+    x.drawn(false, |d| {
+        release_media(d);
+        0
+    });
 }
 
 #[test]
@@ -192,7 +203,7 @@ fn a_unit_model_takes_its_detail_opacity_and_second_model() {
     let mut s = f.scene();
     s.model_detail = 1;
     let mut x = LogRaster::default();
-    drawn_into(&mut x, true, |d| {
+    x.drawn(true, |d| {
         draw_unit_model(d, &s, &u);
         0
     });
@@ -218,7 +229,7 @@ fn a_unit_model_takes_its_detail_opacity_and_second_model() {
     let mut hidden = unit();
     hidden.drawn = false;
     let mut x = LogRaster::default();
-    drawn_into(&mut x, true, |d| {
+    x.drawn(true, |d| {
         draw_unit_model(d, &s, &hidden);
         0
     });
@@ -234,7 +245,7 @@ fn a_tinted_unit_is_drawn_in_its_fog_band_and_the_fog_put_back() {
     let l = s.lists();
     let mut x = LogRaster { fog: 7, can_modulate: false, ..LogRaster::default() };
     x.fog_attributes.kind = 3;
-    drawn_into(&mut x, true, |d| {
+    x.drawn(true, |d| {
         draw_unit_models(d, &s, &l, l.units0);
         0
     });
@@ -250,7 +261,7 @@ fn the_scene_skips_the_rings_and_bars_in_cinematics() {
     let mut s = f.scene();
     s.cinematic = true;
     let mut x = LogRaster { alpha_ref: 0.75, ..LogRaster::default() };
-    render_scene(&mut x, &s);
+    render_scene(&s, |draws, f| x.drawn(draws, f));
     assert!(!x.calls.iter().any(|c| c.starts_with("depth")));
     assert_eq!(x.calls.last().unwrap(), "alpharef 0.75");
     assert_eq!(f.log, ["effects"]);
@@ -274,7 +285,7 @@ fn labels_are_a_blank_led_command_name_or_the_debug_label() {
     s.debug_unit = 2;
     s.debug_text = debug;
     let mut x = LogRaster::default();
-    draw_labels(&mut x, &s);
+    x.drawn(false, |l| draw_labels(l, &s));
     let labels: Vec<_> = x.calls.iter().map(|c| c.split(' ').nth(1).unwrap_or("").to_string()).collect();
     assert_eq!(labels, ["", "Debug"]);
     assert!(x.calls[1].contains(" 0.25 "));
@@ -295,7 +306,7 @@ fn a_placement_outlines_land_buildings_in_batches() {
     let mut f = Frame::new(vec![]);
     let s = f.scene();
     let mut x = LogRaster::default();
-    drawn_into(&mut x, true, |d| {
+    x.drawn(true, |d| {
         draw_placement(d, &s, &g);
         0
     });
@@ -304,7 +315,7 @@ fn a_placement_outlines_land_buildings_in_batches() {
     g.land_building = false;
     g.unit.scale = 0.0;
     let mut x = LogRaster::default();
-    drawn_into(&mut x, true, |d| {
+    x.drawn(true, |d| {
         draw_placement(d, &s, &g);
         0
     });

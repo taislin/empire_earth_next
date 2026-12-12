@@ -1,26 +1,28 @@
-//! The civilization builder's events' host (`civ_builder.rs`): the builder's ops over `civ_whole.rs`, the rest over
-//! the screens' calls; the builder's forms' push and close (they are model-backed: `civ_builder_model.rs`).
+//! Civilization builder events use the screen stack and the builder model's form ids.
 
 use std::sync::Mutex;
 
 use crate::screens::civ_builder::{CivBuilder, CivBuilderHost};
 use crate::screens::civ_builder_model::is_builder_form;
-use crate::screens::menus_ffi::Form;
+use crate::screens::{civ_whole, civ_whole_ffi::Host};
 
 static CIV_BUILDER: Mutex<CivBuilder> = Mutex::new(CivBuilder::new());
 
-/// One of the builder's events and its result; `None` for another form's.
-pub(crate) fn dispatch(host: &mut Form, event: u32) -> Option<i32> {
-    crate::screens::civ_builder::dispatch(host, &CIV_BUILDER, event)
+struct BuilderEvent {
+    form: usize,
 }
 
-/// The event's form: the builder's form on top of all (by its id: the builder's forms have no form object), else
-/// the toolkit's form the event came from.
-fn event_form(host: &Form) -> usize {
-    crate::iced_ui::nav_top_form()
-        .map(i64::from)
-        .filter(|&f| is_builder_form(f))
-        .map_or(host.0 as usize, |f| f as usize)
+/// The current builder screen is the sender for button and posted events.
+pub(crate) fn dispatch(event: u32) -> Option<i32> {
+    if !crate::screens::civ_builder::is_civ_builder_event(event) {
+        return None;
+    }
+    let form = crate::iced_ui::nav_top_form().filter(|&id| is_builder_form(i64::from(id)))?;
+    dispatch_on(form, event)
+}
+
+fn dispatch_on(form: u32, event: u32) -> Option<i32> {
+    crate::screens::civ_builder::dispatch(&mut BuilderEvent { form: form as usize }, &CIV_BUILDER, event)
 }
 
 /// One of the builder's forms pushed (`CivBuilderPushForm`): its screen on the screen stack, its music, then its
@@ -29,7 +31,7 @@ pub(crate) fn push(form: i64) {
     crate::iced_ui::nav_push(form as u32);
     let open = crate::iced_ui::with_civ_builder(|m| m.events.get(&form).map(|&(open, _)| open));
     if let Some(event) = open.filter(|&e| e != 0) {
-        dispatch(&mut Form(core::ptr::null_mut(), core::ptr::null_mut()), event as u32);
+        dispatch_on(form as u32, event as u32);
     }
 }
 
@@ -37,24 +39,18 @@ pub(crate) fn push(form: i64) {
 pub(crate) fn closed(form: u32) {
     let close = crate::iced_ui::with_civ_builder(|m| m.events.get(&i64::from(form)).map(|&(_, close)| close));
     if let Some(event) = close.filter(|&e| e != 0) {
-        dispatch(&mut Form(core::ptr::null_mut(), core::ptr::null_mut()), event as u32);
+        dispatch_on(form, event as u32);
     }
 }
 
-/// The builder's ops are Rust's (`civ_whole.rs`, over its host); the rest the screens' host's.
-impl CivBuilderHost for Form {
+impl CivBuilderHost for BuilderEvent {
     fn call(&mut self, op: u32, a: u32) -> u32 {
-        let host = &mut crate::screens::civ_whole_ffi::Host;
-        match crate::screens::civ_whole::event_call(host, event_form(self), self.1 as usize, op, a) {
-            Some(value) => value,
-            None => self.op(op, a, 0, 0, 0),
-        }
+        civ_whole::event_call(&mut Host, self.form, op, a).expect("builder event op")
     }
     fn text(&mut self, which: u32) -> Vec<u8> {
-        crate::screens::civ_whole::event_text(which).unwrap_or_else(|| self.get(which, 0))
+        civ_whole::event_text(which).expect("builder event text")
     }
     fn put_text(&mut self, which: u32, text: &[u8]) -> u32 {
-        let host = &mut crate::screens::civ_whole_ffi::Host;
-        crate::screens::civ_whole::event_put_text(host, which, text).unwrap_or_else(|| self.put(which, 0, text))
+        civ_whole::event_put_text(&mut Host, which, text).expect("builder event output")
     }
 }

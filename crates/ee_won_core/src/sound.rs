@@ -1,13 +1,13 @@
 //! The lobby's sounds (R6 WON GUI round 41): WONAPI's Sound, SoundDescriptor and SoundDecoder (Sound.cpp,
 //! SoundDecoder.cpp) and the game's EELobbyMusic, EELobbySound and EELobbySoundDecoder (EELobbySound.cpp) as one
-//! Rust object, [`Sound`]. ee_won_gui's `soundobj` holds one for the window manager's RefCount.
+//! Rust object, [`Sound`]. The lobby's resource table owns these through [`crate::soundobj::SoundSlot`].
 //!
 //! A sound keeps the descriptor's flags ([`MUTED`]) and path and its looping flag; what playing it does is its
 //! hook, the game's music or effect (ee_won_lobby eesound.rs); a sound without one (the window manager's without a
 //! decoder) plays nothing. The decoder (`WindowManager::DecodeSound`'s `mSoundDecoder`, the game's
 //! EELobbySoundDecoder) is the function [`set_decoder`] installs.
 
-use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Mutex;
 
 /// The descriptor's muted flag (`Sound::SetMuted`, `GetMuted`).
@@ -15,7 +15,7 @@ pub const MUTED: i32 = 4;
 
 /// What playing a sound does (the original's PlayHook, StopHook and ResumeHook virtuals; RewindHook was empty in
 /// every class). Dropped with the sound (EELobbySound's destructor unloads its sample).
-pub trait SoundHook {
+pub trait SoundHook: Send + Sync {
     fn play(&self);
     fn stop(&self);
     fn resume(&self) {}
@@ -46,8 +46,8 @@ pub enum SoundCall {
 
 /// One sound.
 pub struct Sound {
-    flags: Cell<i32>,
-    looping: Cell<bool>,
+    flags: AtomicI32,
+    looping: AtomicBool,
     path: Vec<u8>,
     hook: Option<Box<dyn SoundHook>>,
 }
@@ -55,11 +55,11 @@ pub struct Sound {
 impl Sound {
     /// A sound of the flags `flags` and the path `path`, playing through `hook` (`new Sound`).
     pub fn new(flags: i32, path: &[u8], hook: Option<Box<dyn SoundHook>>) -> Self {
-        Sound { flags: Cell::new(flags), looping: Cell::new(false), path: path.to_vec(), hook }
+        Sound { flags: AtomicI32::new(flags), looping: AtomicBool::new(false), path: path.to_vec(), hook }
     }
 
     fn muted(&self) -> bool {
-        self.flags.get() & MUTED != 0
+        self.flags.load(Ordering::Relaxed) & MUTED != 0
     }
 
     fn stop(&self) {
@@ -90,20 +90,17 @@ impl Sound {
                 }
             }
             SoundCall::Rewind => {}
-            SoundCall::SetLooping => self.looping.set(a != 0),
+            SoundCall::SetLooping => self.looping.store(a != 0, Ordering::Relaxed),
             SoundCall::SetMuted => {
-                let muted = a != 0;
-                if muted != self.muted() {
-                    let f = self.flags.get();
-                    self.flags.set(if muted { f | MUTED } else { f & !MUTED });
-                    if muted {
-                        self.stop();
-                    }
+                if a == 0 {
+                    self.flags.fetch_and(!MUTED, Ordering::Relaxed);
+                } else if self.flags.fetch_or(MUTED, Ordering::Relaxed) & MUTED == 0 {
+                    self.stop();
                 }
             }
             SoundCall::GetMuted => return isize::from(self.muted()),
-            SoundCall::Looping => return isize::from(self.looping.get()),
-            SoundCall::Flags => return self.flags.get() as isize,
+            SoundCall::Looping => return isize::from(self.looping.load(Ordering::Relaxed)),
+            SoundCall::Flags => return self.flags.load(Ordering::Relaxed) as isize,
         }
         0
     }
@@ -131,30 +128,30 @@ pub fn decode(flags: i32, path: &[u8]) -> Option<Sound> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
-    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::sync::Mutex;
 
-    struct Log(Rc<RefCell<Vec<&'static str>>>);
+    struct Log(Arc<Mutex<Vec<&'static str>>>);
     impl SoundHook for Log {
         fn play(&self) {
-            self.0.borrow_mut().push("play");
+            self.0.lock().unwrap().push("play");
         }
         fn stop(&self) {
-            self.0.borrow_mut().push("stop");
+            self.0.lock().unwrap().push("stop");
         }
         fn resume(&self) {
-            self.0.borrow_mut().push("resume");
+            self.0.lock().unwrap().push("resume");
         }
     }
     impl Drop for Log {
         fn drop(&mut self) {
-            self.0.borrow_mut().push("drop");
+            self.0.lock().unwrap().push("drop");
         }
     }
 
     #[test]
     fn muting_stops_and_silences() {
-        let log = Rc::new(RefCell::new(Vec::new()));
+        let log = Arc::new(Mutex::new(Vec::new()));
         let s = Sound::new(1, b"a.wav", Some(Box::new(Log(log.clone()))));
         s.call(SoundCall::Play, 0);
         s.call(SoundCall::SetMuted, 1);
@@ -168,7 +165,7 @@ mod tests {
         assert_eq!(s.call(SoundCall::Looping, 0), 1);
         assert_eq!(s.path(), b"a.wav");
         drop(s);
-        assert_eq!(*log.borrow(), ["play", "stop", "resume", "drop"]);
+        assert_eq!(*log.lock().unwrap(), ["play", "stop", "resume", "drop"]);
     }
 
     #[test]

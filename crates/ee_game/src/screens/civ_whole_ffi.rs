@@ -23,6 +23,10 @@ impl CbHost for Host {
                 crate::screens::civ_builder_ffi::push(form);
                 0
             }
+            Some(FormOp::PushChoice) => {
+                crate::screens::civ_choice_ffi::push();
+                0
+            }
             Some(FormOp::Fill(form)) => {
                 fill_file_list(form);
                 0
@@ -35,38 +39,12 @@ impl CbHost for Host {
 
 /// The civilizations' directory (`gStartupDirectory` + `Users\default\Civilizations\`), in the game's form.
 fn civilizations_directory() -> Vec<u8> {
-    let mut out = EeScreensCbOut::default();
-    let op = civ_whole::EE_SCREENS_CBW_STARTUP_DIRECTORY;
-    crate::screens::civ_host::op(&mut crate::screens::game_cpp::Ffi, op, 0, 0, 0, 0, &[], &mut out);
-    let mut directory = out.text;
-    directory.extend_from_slice(b"Users\\default\\Civilizations\\");
-    directory
-}
-
-/// A game-form path on the native file system.
-fn native(path: &[u8]) -> Option<std::path::PathBuf> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStringExt;
-        let bytes = ee_base::plat_core::path::resolve_path(path)?;
-        Some(std::path::PathBuf::from(std::ffi::OsString::from_vec(bytes)))
-    }
-    #[cfg(windows)]
-    {
-        Some(std::path::PathBuf::from(String::from_utf8_lossy(path).into_owned()))
-    }
+    crate::screens::startup_files::directory(b"Users\\default\\Civilizations\\")
 }
 
 /// `UIFileListBox::CreateEntries(1)` on the dialog `form`'s file list: the civilization files listed, sorted.
 fn fill_file_list(form: i64) {
-    let mut names = Vec::new();
-    if let Some(entries) = native(&civilizations_directory()).and_then(|d| std::fs::read_dir(d).ok()) {
-        for entry in entries.flatten() {
-            if entry.file_type().is_ok_and(|t| t.is_file()) {
-                names.push(entry.file_name().to_string_lossy().into_owned().into_bytes());
-            }
-        }
-    }
+    let names = crate::screens::startup_files::file_names(&civilizations_directory());
     let lines = crate::screens::civ_builder_model::civilization_file_lines(names);
     crate::iced_ui::with_civ_builder(|m| {
         let control = if form == civ_whole::FORM_SAVE { civ_whole::CTL_SAVE_LIST } else { civ_whole::CTL_LOAD_LIST };
@@ -91,7 +69,7 @@ fn delete_selected_file(form: i64) -> i64 {
     let mut path = civilizations_directory();
     path.extend_from_slice(&name);
     path.extend_from_slice(b".civ");
-    if !native(&path).is_some_and(|p| std::fs::remove_file(p).is_ok()) {
+    if !crate::screens::startup_files::native(&path).is_some_and(|p| std::fs::remove_file(p).is_ok()) {
         return ERROR_FAILED;
     }
     crate::iced_ui::with_civ_builder(|m| {
@@ -231,17 +209,15 @@ pub fn ee_screens_aes_load(file: *mut c_void) -> i32 {
     crate::screens::area_effect_running::load(&mut crate::screens::game_cpp::Ffi, &mut io)
 }
 
-/// `EEUnitAreaEffectList::ApplyModifiers(kind, value, out, unit)` on the list (`value` and `out` the caller's longs).
-pub fn ee_screens_ael_apply_modifiers(
-    list: *mut c_void,
-    kind: i32,
-    value: *const i32,
-    out: *mut i32,
-    unit: *mut c_void,
-) {
-    let ffi = &mut crate::screens::game_cpp::Ffi;
-    let (l, v, o) = (list as usize, value as usize, out as usize);
-    crate::screens::area_effect_lists::apply_modifiers(ffi, l, kind as i64, v, o, unit as usize)
+/// Apply each matching effect to the supplied value and return the last result.
+pub fn ee_screens_ael_apply_modifiers(list: *mut c_void, kind: i32, value: i32, unit: *mut c_void) -> i32 {
+    crate::screens::area_effect_lists::apply_modifiers(
+        &mut crate::screens::game_cpp::Ffi,
+        list as usize,
+        kind,
+        value,
+        unit as usize,
+    )
 }
 
 /// `EEUnitAreaEffectList::Remove(kind)` on the list -> whether one was removed.

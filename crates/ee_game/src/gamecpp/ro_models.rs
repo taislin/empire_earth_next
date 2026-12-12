@@ -158,18 +158,6 @@ pub fn record_label(
     let _ = (text, x, y, color, font_kind, clips);
 }
 
-/// R3.7 in-world 2D drag selection box (`EEUICSelectUnits`' 8 lines): recorded and flushed when `Pass::World2d` is
-/// on the new path (true).
-pub fn record_selection_box(segments: &[[f32; 4]; 8]) -> bool {
-    #[cfg(not(test))]
-    return live::record_selection_box(segments);
-    #[cfg(test)]
-    {
-        let _ = segments;
-        false
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ModelSlotPlan {
     /// Reuse the model's existing static `ModelStore` entry without rebuilding procedural meshes.
@@ -221,6 +209,15 @@ fn apply_model_slot(
     }
     entries
 }
+
+/// Four shadow edges followed by four foreground edges, each [x0, y0, x1, y1].
+#[cfg(test)]
+pub(crate) fn selection_box_segments(points: &[f32]) -> Option<&[[f32; 4]; 8]> {
+    points.as_chunks::<4>().0.first_chunk()
+}
+
+#[cfg(not(test))]
+pub(crate) use live::record_selection_box;
 
 #[cfg(not(test))]
 mod live {
@@ -615,14 +612,13 @@ mod live {
         });
     }
 
-    pub(super) fn record_selection_box(segments: &[[f32; 4]; 8]) -> bool {
+    pub(crate) fn record_selection_box(segments: &[[f32; 4]; 8]) {
         with_renderer(|r| {
             if let Some(f) = r.frame_mut() {
                 f.world2d.push_selection_box(segments);
             }
         });
         crate::rts::frame::flush_world2d();
-        true
     }
 }
 

@@ -67,16 +67,10 @@ pub fn sim_driver_main(args: &[String]) -> i32 {
     ee_base::plat_core::sim::PlatDebugSetHandler(Some(ee_sim_driver_debug));
     #[cfg(windows)]
     super::fault::install("EE-SIM");
-    // Linux, where a bench machine has no display: SDL's dummy video driver (the hidden window needs none, and
-    // nothing is presented; macOS keeps Cocoa: its windows are Metal windows, which the dummy driver refuses). The
-    // GPU device the renderer still creates is any Vulkan adapter, on a machine without a GPU Mesa's lavapipe, kept
-    // to one rasterizer thread (it starts one per core, and a bench runs one simulation per core). The environment
-    // wins over both.
+    // Each headless benchmark process needs only one software rasterizer thread.
     #[cfg(all(unix, not(target_os = "macos")))]
-    for (name, value) in [("SDL_VIDEO_DRIVER", "dummy"), ("LP_NUM_THREADS", "1")] {
-        if std::env::var_os(name).is_none() {
-            super::stdio::set_env(name, value);
-        }
+    if std::env::var_os("LP_NUM_THREADS").is_none() {
+        super::stdio::set_env("LP_NUM_THREADS", "1");
     }
     EE_SIM_DRIVER_CONTINUE
 }

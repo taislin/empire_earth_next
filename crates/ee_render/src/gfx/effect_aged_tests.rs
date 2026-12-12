@@ -77,7 +77,7 @@ fn run(op: EeGfxEffect3DOp, r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h:
     let mut x = LogRaster { fog: 1, fog_value: 0.5, ..Default::default() };
     x.camera.m[0][0] = 2.0;
     // SAFETY: a live record, not otherwise borrowed during the call
-    let result = unsafe { effect3d(op, r, g, h, &mut x) };
+    let result = unsafe { x.drawn(op.draws(), |l| effect3d(op, r, g, h, l)) };
     (result, x)
 }
 

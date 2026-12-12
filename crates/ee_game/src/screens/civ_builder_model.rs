@@ -105,6 +105,8 @@ pub enum FormOp {
     Answer(i64),
     /// The form pushed: its screen on the screen stack, then its open event.
     Push(i64),
+    /// The timer requested the predefined civilization screen, which owns its own open event.
+    PushChoice,
     /// The form's file list filled from the civilizations' directory.
     Fill(i64),
     /// The form's file list's selected file deleted (its answer the delete's).
@@ -127,6 +129,22 @@ impl CivBuilderForms {
             (FORM_SAVE, CTL_SAVE_LIST) => Some(&mut self.save_files),
             (FORM_LOAD, CTL_LOAD_LIST) => Some(&mut self.load_files),
             _ => None,
+        }
+    }
+
+    /// A scrollable list identified by its form and control.
+    pub fn list(&mut self, form: i64, control: i64) -> Option<&mut CivListBox> {
+        if form == FORM_BUILDER {
+            self.upgrade_list(control as usize)
+        } else {
+            self.file_list(form, control)
+        }
+    }
+
+    /// Edits from iced and from the builder's events target the same two text boxes.
+    pub fn set_edit_text(&mut self, form: i64, control: i64, text: &[u8]) {
+        if EDITS.contains(&(form, control)) {
+            self.edits.insert((form, control), text.to_vec());
         }
     }
 
@@ -164,7 +182,7 @@ pub fn form_op(
     text: &[u8],
     out: &mut EeScreensCbOut,
 ) -> Option<FormOp> {
-    if (EE_SCREENS_CBW_L_COUNT..=EE_SCREENS_CBW_L_DRAW_END).contains(&op) {
+    if (EE_SCREENS_CBW_L_COUNT..=EE_SCREENS_CBW_L_SET_FLAG).contains(&op) {
         return m
             .upgrade_list(p)
             .map(|list| FormOp::Answer(OwnList::<dyn CbHost> { host: None, list }.op(op, p, a, b, c, text, out)));
@@ -188,6 +206,10 @@ pub fn form_op(
             out.values.push(list.selection as i64);
             answer(if list.current().is_some() { 0 } else { ERROR_NOT_ALLOWED })
         }
+        EE_SCREENS_CBW_PUSH if a == FORM_CHOICE => Some(FormOp::PushChoice),
+        EE_SCREENS_CBW_CURRENT_IS if a == FORM_CHOICE => answer((current == Some(a)) as i64),
+        // The choice runs its open event on push and its close event has no effect.
+        EE_SCREENS_CBW_FORM_EVENTS if a == FORM_CHOICE => answer(0),
         _ if !is_builder_form(a) => None,
         EE_SCREENS_CBW_FORM_EXISTS => answer(1),
         EE_SCREENS_CBW_EDIT_TEXT | EE_SCREENS_CBW_SET_EDIT_TEXT | EE_SCREENS_CBW_EDIT_SELECT => {
@@ -197,7 +219,7 @@ pub fn form_op(
             match op {
                 EE_SCREENS_CBW_EDIT_TEXT => out.text = m.edits.get(&(a, b)).cloned().unwrap_or_default(),
                 EE_SCREENS_CBW_SET_EDIT_TEXT => {
-                    m.edits.insert((a, b), text.to_vec());
+                    m.set_edit_text(a, b, text);
                 }
                 _ => m.focus = Some((a, b)),
             }

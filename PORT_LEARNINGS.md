@@ -31074,7 +31074,27 @@ Asked: 2,000 net C++ lines; done: -1,992. The round's commits are listed in docs
   --ours FILE` takes the whole file and drops the other side's clean hunks too (it lost rust's deletions in
   `EEAIContinent.h` and `EEAIContinentManager.h` here, and `--theirs` lost this branch's accessor edits in two .cpp
   files, which the compiler caught). Resolve the hunks only: `git checkout -m FILE` recreates the conflict, then
-  keep one side of each `<<<<<<< ours` hunk. This merge also brings rust-lle-rest2's `tools/eemodel/storegate.py`,
+  keep one side of each `
+## RoutingLogic as continuations; the lobby's events from the game's pump (p3-6h, 2026-12-11)
+
+- One code path for the game and the drivers: each wait primitive (`wait_then`, `ask_then`, `yes_no_then`,
+  `leave_then`) runs the host's old op and calls the continuation at once in a driver's world, and begins or asks in
+  the game. The golden then replays against the continuation form itself, which is the proof the new form runs the
+  same ops: golden_routelogic was not re-recorded. What the proof needed: every local the original held over a wait
+  is dropped by hand, in the original's reverse-declaration order, before the caller's continuation (`Kept`,
+  `JoinRun::end`); a value the original read after a wait is still read after it (Quick Play's event, the friend's
+  user id), or the golden shows the op moved.
+- A continuation needs the logic again. `RouteLogicRef` keeps a `Weak` to itself (`Arc::new_cyclic`), so `&self`
+  methods can hand an owned reference to a closure; no global lookup and no address.
+- A call that must answer its caller (`HostGame`, `JoinGame`) answers with what the flow gave if it ended before the
+  call returned (a driver's world, an early failure), else "pending" (2), and the flow's end tells the caller later.
+  The staging logic's host got the pending path its join already had.
+- The census's integer-dispatch heuristic flagged `which: isize` (a dialog number) and `kind: u32` (an event's
+  header): the fixes were a typed `RouteDialog` and taking the header as `&PlatInputEvent`.
+- The wait filter could go once no lobby loop waits on the platform: the pump reads the event and offers it to the
+  iced screens, then hands what is left to the lobby's window manager as that pass's event. Reading the union's
+  widest member (`mText`, all 72 bytes) where the pump already read it carries any event across without a new
+  unsafe read.
   so the converter hash is the shared tree's again (d8c64c3598c0216f).
 - **Gates on the final merge.** Both builds 0/0 (EE-AOC 630 inputs, EE-SIM 631) and the test profile 0/0; the Rust
   gate PASS (4,569 tests); the oracle seeds 2-7 identical to the new ref; the twelve capture profiles at seeds 2-3
@@ -47063,6 +47083,47 @@ docs/progress/scenario-rts.md "Round 6" has the round. What cost time or would h
 - **A model-backed screen has no toolkit control to `clickevent`.** After p3-0 the game tools has no form 9 controls;
   the editor exercise's `screen_click` iclicks the screen's iced button for model-backed screens.
 
+## The iced editor's parity follow-ups: help label, scroll bars, rotation; a tab that never switched the toolkit's page (p3-5c, 2026-12-11)
+
+- **The toolkit's page must follow the iced page.** The Players tab's iced page buttons checked the tab radio with
+  `EeUiButtonCall::RadioCheck`, the toolkit's non-virtual check: the radio was checked, but `EESETab`'s `Check()`
+  override (which runs `SelectPage`) never ran, so the toolkit stayed on Player Page 1 under every iced page. Nothing
+  showed it until the help label: the form's hit test (`form::hit`, by enabled group) found page 1's edit boxes
+  under the options page's diplomacy pair, so the toolkit's mouse-over and help were another control's. The bridge
+  now calls the shell's own `Check` (`shells_ffi::virt_of_f(.., EE_SCREENS_SV_CHECK, ..)`: the page, then the
+  radio). `ctlslots::slot_of(.., Check)` does not reach a shell (the shell map has no `Check` slot), and calling
+  the slot after a `RadioCheck` left two tab radios checked, which read back as page 1. Debug by logging the form's
+  `MouseOverControl` id and rectangle, not by looking at the iced picture.
+- **The help label is the toolkit form's.** `EEUIFScenarioEditor`'s control 0x10: shown by the form's tool tips
+  after the pointer rests 600 ms on a control with help, or at once by `UpdateHelpString` (the diplomacy button's
+  click). iced draws it from the label's display mode, rectangle and text (`editor_widgets/help.rs`), and forwards
+  its pointer to the form (`UpdateMouseLocation`, a `mouse_area::on_move` layer over the screen), so the form's
+  mouse-over follows the iced pointer. Run B now also shows the tab buttons' help ("Elevation") the run A captures
+  showed.
+- **A diplomacy button is blank until clicked.** `EESEUIBDiplomacy` gets its bitmaps from `EESEDiplomacyShow`, run by
+  its `ButtonUp`; iced keeps the clicked pairs and draws only those.
+- **List scroll bars are the toolkit's.** The list's window (`DisplayLine`, `NumberLinesDisplayed`), the bar's
+  display mode and its slider's `ThumbRectangle` are read each pump; the arrows call the bar's `IncrementBy(±1)`,
+  the thumb drags with `DragTo` / `ButtonUpAt`, the wheel calls `MouseWheelTurned` (`editor_widgets/scroll.rs`). A
+  multi-line edit box's bar is a part of the box, not a form control: `EeUiEditCall::ScrollBar`,
+  `ScrollBarVisible` and `VisibleLineCount` (new) and `direct::edit_lines` expose it; while the lines overflow the
+  box widens over its bar (`CheckScrollBar`). The campaign description draws the box's own wrapped lines from the
+  bar's value.
+- **The rotation button.** `EEUIFSEBRotation` turns on `ButtonUp` in the direction its left or right press set;
+  `SKOP_ROTATION_STEP` sets the direction and runs the button-up, `SKOP_ROTATION_INDEX` reads the step (even: the
+  straight arrow, odd: the diagonal one, turned by `(r >> 1)` quarter turns).
+- **A forwarded pointer moves the reference captures.** Once the iced pointer reaches the toolkit form, a harness
+  iclick moves the toolkit's mouse to the widget's centre, so its mouse-over, help label and the frame's drawn cursor
+  differ from the frozen run A (whose tab changes were scripted, its clicks at other points). The harness puts the
+  toolkit's pointer back where run A's is (`editor_pointer_back`); moving it over the hidden editor's panels shows
+  them again, so the hide-UI box is not touched while hidden. Measure a row's drift against frozen B per 32-pixel
+  cell (closer to or further from A) before calling it iced's: one drawn cursor is 0.04% of the frame.
+- **Toolkit rectangles hold their last pixel.** A label made 22 x 22 draws 23 x 23, and rows placed at the one
+  before's bottom + 5 step by 24, not 25 (`make_game_page`); the iced options page was a pixel off on every row.
+- **The Simulator and `on_move`.** A `CursorMoved` event alone does not move the Simulator's cursor: `point_at` first.
+  A pointer layer over a whole screen makes every simulated click also report the move, so the screens' tests drop
+  `PointerMoved` from their message lists.
+
 ## The lobby's dialogs asked instead of run: begin_dialog and the answer (p3-6c, 2026-12-10)
 
 - Problem: every lobby dialog ran a nested `WindowManager::message_loop` (`DoDialog`) and its caller carried on
@@ -47209,6 +47270,49 @@ docs/progress/scenario-rts.md "Round 6" has the round. What cost time or would h
   and the game actions' golden cases that only it drove (12 cases and the record's chat flag column). The
   in-game chat (`EEMInGameChat`, the chat log) is a separate path and is unchanged.
 
+## The settings form made model-backed (p3-2c, 2026-12-11)
+
+- **A model that starts from the table rows.** The settings form (5) reads controls it never set first: the hidden
+  quality radios and checks, the sliders' start values, the radios checked by their rows, the port's combo boxes
+  whose lines are their string tables. So `settings_model::specs` makes each control as the toolkit's form did:
+  `dbuicontrols`' kind, visibility, start check and slider range (UiDb now reads them, and `dbuicontrolevents`),
+  each control event as the form's event (`event_for_control`), then the port's controls from `ui_manager.rs`'s
+  table (a copy of their template row, their own strings, no events). The model is built the first time the form
+  opens, as the toolkit built the form once; it is not reset per opening (the open event sets every control).
+- **The toolkit's setters fire; copy that.** `UICheckBox::SetChecked` fires its checked or unchecked trigger even
+  from code, `UIRadioButton::Check` unchecks the adjacent checked radio (`RemoveOtherChecks`: the neighbours by form
+  index while they are radio buttons) and fires, a slider's set is clamped and fires its range trigger only on a
+  change, `SetCurrentSelection` fires changed or not, a list's select does not. The events are queued and run after
+  the call with their control as the entity (`entity_id`, `entity_range` read it), as the manager ran them.
+- **A screen's open event before its music.** `UIManager::Push` opened the form (its open event) and then activated
+  it (its row's music); `nav_push` played the music first. The in-game settings' open event silences the form's
+  music, so the order matters: `nav_push` now runs the open event, then the row music.
+- **Host ops that only one form had go to the model only.** `SettingsHost` on the toolkit `Form` stays (the campaign
+  screens use its `combo_select`), but the ops only the settings form used (ranges, list select and append, slider
+  labels, the entity's id, the music file, the mouse release) answer from the model, and their toolkit arms and
+  shims are gone; the shared ones go to the model when the host has no form.
+
+## The multiplayer lobby's chat box gone too; its activation kept for the golden (p3-2c, 2026-12-11)
+
+- **The sending side, by the same proof.** The lobby's chat box (Enter: `LE_CHAT`, the line sent as `EEMChat` by
+  `tp_le_chat`) and its keyboard focus event (`LE_CHAT_FOCUS`) are wired only by the multiplayer activation, which no
+  game runs (the step 1 proof: the session opens form 26 only when the game is not multiplayer; a LAN game's screen
+  stacks never show it; EE-SIM's, the scenario's and the saved game's lobbies are single player). Gone: both events,
+  the chat line's prefix (`LobbyForm::chat_prefix`), the activation's chat trigger, focus event and tab stop,
+  `tp_le_chat`, `TEXT_LE_CHAT`, `EEMChat`'s body (`t::CHAT` now does nothing; the message class stays in the
+  decoder) and `WACT_POST_CHAT`.
+- **A golden that is one session: carry a dropped case's deltas.** The lobby golden is a 2,000-case session whose
+  case headers set only what changed (options, slots, world, checks). Dropping the 56 chat and 27 focus cases
+  outright broke case 4; carrying each dropped case's header lines into the next kept case keeps the session's
+  state, and the replay passes on the 1,917 cases left. The multiplayer activations lost only the three lines the
+  chat drove.
+- **Where it stops: the activation itself.** Dropping the 98 multiplayer activation cases the same way fails the
+  replay at once ("no entry found for key"): the later cases fire triggers that only those activations set (their
+  `lobby_open`, the Start and Cancel buttons), and the server's ping state they set prints in every later case. So
+  `ACTIVATE_SERVER` / `ACTIVATE_CLIENT`, the ping start and the WON room leave stay until the golden is re-recorded
+  without them. The ready column, the ping column and the lag indicator stay as well: the single player lobby runs
+  the same lines (it hides them).
+
 ## R4 step 5, part 4: screen reads and the units' scene on draw lists (r4dl2, 2026-12-11)
 
 - **A read that only projects can be answered from a value.** `GetScreenPoint` read the frame viewport through a raw
@@ -47297,3 +47401,403 @@ docs/progress/scenario-rts.md "Round 6" has the round. What cost time or would h
   keeps both counts flat.
 - **Python on Windows writes CR LF.** A script that rewrites a source with `open(p, 'w')` turns every line ending
   into CR LF (the diff shows the whole file changed); open with `newline=''`.
+
+## R4 step 5, part 5: model building in the draw lists (r4dl3, 2026-12-11)
+
+- **Build at once what is read, defer what only follows.** A model's handle, its vertices and a loaded texture are
+  read right after they are made, so the list makes them at once and keeps a log item; material ranges, bounds and
+  normals return nothing and must come after the mesh they measure, which the list stores in order. Making bounds
+  immediate while the store was a deferred item would have measured an empty mesh in production while every test
+  (whose log does not compute bounds) still passed.
+- **One table for the old and the new test path.** While some kinds still built through `LogRaster` and others
+  through lists, two tables would have handed out different ids; moving `LogRaster`'s models into the test thread's
+  shared table first kept every `create sub … of N` line and every `x.model(..)` read the same.
+- **Read capabilities lazily.** Taking the screen's 32-bit support eagerly for every list hit a test world whose
+  table answers that read with a panic; the list keeps the function and asks when a load needs it.
+
+
+## R4 step 5, part 7: the Raster trait deleted (r4dl5, 2026-12-11)
+
+- **A scene with host calls between its lists takes one closure, not two.** A "make a list" closure and a "replay it"
+  closure both borrow the tests' log (one `&`, one `&mut`) and do not compile together; one
+  `drawn(draws, &mut |list| ...)` closure that makes, records and replays keeps the order and one borrow. The values
+  carried between lists (the alpha reference restored at the end) are captured by the recording closures.
+- **A recorder with a test target, not a trait.** The batch flush reads and writes the live scene state and calls the
+  table; its pins need the same lines. A two-variant target (`Live(&table)`, `#[cfg(test)] Log(&mut Vec<String>)`)
+  over the same scene accessor keeps one code path, as `Resources::Log` and `FogAnswer::Fixed` do for the list.
+- **A test that compared the old path with the new becomes a literal.** `a_replay_logs_what_direct_calls_logged`
+  compared the list's log with the trait's direct calls; with the trait gone its expected lines are written out, the
+  same lines the direct path printed.
+- **cargo fmt rewrites CRLF files to LF here** (half of the effects' test files are CRLF in git): normalise each file
+  back to its committed line ending before committing, or the diff is the whole file.
+
+
+## AccountLogic's flows as continuations; the LAN join's race read from the screen (p3-6g, 2026-12-11)
+
+- The plain LAN join's intermittent gate failure was the harness's: one Join click while the iced Join was still
+  disabled (the lobby listed the host's game, but not yet as joinable). A retry or a longer sleep only hides it; the
+  fix reads the state that decides it. The fixture's `iced_lan selected <0|1> joinable <0|1>` is the LAN screen's
+  own selection and Join after its last frame (the runtime's top screen, published with the frame like `iced_help`),
+  and the harness clicks Join only when both are 1. Any harness click on a widget that can be disabled wants the
+  same: read the screen's enabled state, not the lobby's list (the lobby's own list showed `sel -1` throughout).
+- A flow with a question in its middle splits at the question: what came before runs as it did; what came after
+  becomes a method (`login_accepted`, `create_account_accepted`) called at once by a driver's world and from the
+  continuation in the game. The continuation finds the logic again (`lobbyprv::account`) rather than capturing it.
+- Objects a continuation still reads after the handler has returned must be held: the login and create account
+  events are delivered with a reference only for the delivery, so the flow takes its own (`HeldEvent`); the
+  `...New` ops answer a held reference, adopted by `HeldOp` and given back when the continuation ends, even when
+  the lobby has gone and the continuation does nothing.
+- Trap: a value fetched before the split (the AuthContext) must not be fetched again on a driver's path, or the
+  golden gains an op; in the game it is fetched again after the wait instead of keeping its address.
+- The census: a helper with a parameter named `op: isize` counts as an integer dispatcher even when it is an object.
+  Giving it the typed holder (`HeldOp`) is the fix, not a rename.
+- Removing op variants from an enum whose numbers goldens and hosts know: give the survivors explicit discriminants
+  and pin them in a test (`the_ops_after_the_removed_ones_keep_their_numbers`).
+
+
+## The scenario intro made model-backed (p3-1b, 2026-12-11)
+
+- **A form compared by pointer is a form id now.** The UI thread's 0x407 chose between swapping the splash in and
+  pushing it by comparing the current form with form 19's pointer; the in-game intro (`EEDisplayScenarioIntro`)
+  returned when `GetFormByID(19)` was NULL and opened the form by pointer. With no form 19 the first never matches
+  and the second never opens. Both ask by form id now (`CURRENT_FORM_IS`, the screens' `OPEN_FORM` / `SWITCH`), which
+  the screen stack answers for a model-backed screen.
+- **A golden of the old compare stays.** `golden_ui_thread.txt` recorded 0x407's `CURRENT_FORM` and `FORM_BY_ID`
+  ops. The file is unchanged: the replay rewrites each 0x407 line's compares into the `CURRENT_FORM_IS` answers they
+  made, so the decision (swap or push) is still pinned against the original's recording.
+- **A close event belongs to the pop.** The toolkit ran a form's close event when it was popped or swapped out; the
+  intro's (`SI_CLOSE`: the briefing's sound stopped, the blinking off, the backdrop dropped) runs in `nav_pop`, which
+  every pop and swap of a model-backed screen goes through.
+- **A label's line count without a renderer.** `GetLineCount` counted the label's wrapped lines; the model counts its
+  text's lines. Only the in-game briefing's scroll to its end read it, and the iced screen scrolls its own text.
+- **Python and backslashes.** A Python string's `\\n`, written into a Rust test, became a real line break and
+  `\\\\` a single backslash; build such literals with `chr(92)` or edit the file with the editor.
+
+## The load and save screens made model-backed (p3-1c, 2026-12-11)
+
+- **A form shared by two openers keeps its opener's events in the model.** Form 4 is the in-game load screen and
+  the lobby's play-scenario / saved-game screen. The lobby sets its open event (`SetEvent` on form 4), pushes it, and
+  its open fills the list, hangs its own Load and Cancel on the buttons (`TRIGGER_HERE` on the event's form) and
+  titles it. So the screen stack keeps a form's open event across pushes (`Nav::open_events`, as the form kept its
+  event) and runs it at the push, and the model keeps the triggers an opener hangs (`Model::triggers`, per push).
+  A button's press (the iced press, the fixture's `click`, EE-SIM's) runs the hung event, else the event the form's
+  factory made (`factories::control_event_for` with the game's state now: form 4's Load is a scenario's in the
+  editor, its Cancel the factory's `EEUIECancel`).
+- **"The event's form" without a form is the screen pushed last.** The load and save logic names its list and edit
+  box by the event's form (`FORM_LIST_SELECTED 0`, `TEXT_LIST_DATA`, `TEXT_EDIT`, `TEXT_LABEL`, `TRIGGER_HERE`).
+  With no form object the formless host answers those from the model of the screen pushed last (`nav_event_form`),
+  as `nav_edit_text` did for the single player name. The lobby's load screen open must run with the lobby host's
+  `event_is_lobby` false (`dispatch_on_load_screen`), or its `TRIGGER_HERE` and title land on the lobby's own
+  controls 1, 2 and 6.
+- **A file list is a folder read, not a toolkit object.** `UIFileListBox::CreateEntries(1)` listed the files whose
+  last four bytes are the extension, without it, sorted case-folded; `FindString` and `ChangeSelectionIndex(.., true)`
+  chose the last name (firing the save form's `DISPLAY_NEW_FILE`). The model's `fill_files` does the same over
+  `std::fs::read_dir` of the startup directory's folder (as the civilization builder's file lists), keeps the folder
+  and extension for the delete, and `list_delete` copies `DeletedLine`'s selection rule. The toolkit path (the
+  `FILE_LIST` arm, its six shims, the delete question's `DeleteSelectedFile` callback) went with the forms.
+- **The delete question's callback without an address.** Its data was the list control's pointer. The model's
+  question passes no data: its Yes deletes the selected file of the screen pushed last, which is the one asking
+  (the question's box is not on the screen stack).
+
+## The loading screen made model-backed (p3-1c, 2026-12-11)
+
+- **Find every writer before the form goes.** The loading screen (form 23) is written from four places: its open
+  (`SS_OPEN`: the two lines, the humans' names and bars, the rows' backdrop), the UI thread (0x40a's load bar while it
+  is the current form, 0x442/0x443's player bars while it is visible), `ShowLoadingText` (the load label) and the
+  UI thread's game members (`StartLoadingFromEditor` pushes it, `RestartGame` leaves the map to it); and it is put up
+  by 0x407 and the session's swap. Each one took `GetFormByID(23)` and passed the pointer on. They ask by the form's
+  id now (`EE_SCREENS_UI_OP_SWAP_ID`, `_PUSH_ID`, `_VISIBLE_ID`, `_STATUS_VALUE_ID`, `CURRENT_FORM_IS`;
+  `EE_SCREENS_UG_OP_PUSH_ID`, `_SWAP_ID`), which the screen stack and the screen's model answer.
+- **Goldens of the pointer ops stay, rewritten in the replay.** `golden_ui_thread.txt` and `golden_ui_members.txt`
+  recorded `FORM_BY_ID 23` and the op on the pointer it answered. The replays turn each pair into the op by id
+  (`splash_by_id`, as p3-1b's `current_form_compares`), answered as recorded; `RestartGame`'s `LeaveMap` no longer
+  compares the loading screen with the post-game summary's form (a screen of the screen stack is never it), so the
+  rewrite drops that compare too. The decisions stay pinned against the original's recordings.
+- **A toolkit swap under a model-backed top swaps the wrong form.** The game's form replaces the loading screen with
+  `SwapForm(main game form)`; with the loading screen on the screen stack, the toolkit swapped its own top form under
+  it and the screen stayed (covered, then up again when the game's form went). The swap to a toolkit form uses
+  `nav_pop_swapped` so a screen below it never receives a spurious activation between screens. The host's
+  non-quiet load in `persist_save::mute` and `manager_swap` already know their destination ids. Both go through
+  the by-id swap to avoid looking up a form that is no longer constructed.
+- **Defaults from the rows, pinned by a test.** The model holds only what was set; the bars' range (0..100) and the
+  controls shown before the open (the load bar and its label) are the form's `dbuicontrols` rows, checked against
+  `UiDb::repo()` in `splash_tests`.
+
+## The chat log and the pause menu made model-backed (p3-3a, 2026-12-11)
+
+- **An overlay over a toolkit form is a screen entry like any other.** The chat log (29) and the pause menu (28) sit
+  over the main game form (11), which stays the toolkit's. Their entries carry `under = [11]`; `nav::drawn` draws
+  them over the HUD (neither covers), `merged` reports `[12, 11, 28]` as the toolkit's stack read, and a pop
+  activates the main game form as `UIManager::Pop` did.
+- **A swap must not activate the form below.** `SwapForm` replaced the top form without touching the one under it.
+  `nav_pop` activates the screen below, and the main game form's `Activate` resumes a game paused by leaving it: a
+  pause menu swapped for the chat log, the settings or the save screen would resume the game between the two.
+  `nav_pop_swapped` pops without the activation; `OP_SWAP_FORM` and the UI thread's swap use it.
+- **The formless host maps the toolkit ops to the top screen's model.** An open that runs on `Form(null)` used to
+  reach the toolkit with a null form, where its control ops did nothing. Now `Form::op` / `put` turn
+  `SHOW`, `TRIGGER_HERE`, `GO_STRING_ID`, `GO_HOT_KEY`, `GO_REMOVE_HOT_KEYS` and `TEXT_GO_BUTTON` into typed
+  `ControlCall`s on the top screen's model, and the chat log's label ops on form 29's. A host type per screen
+  (`ModelHost(Form)`) was the first draft; its trait `call(op: u32, ...)` and the op-decoding helper each count as an
+  integer-dispatch fn in the census, so the mapping lives in the existing `Form::op` instead.
+- **The view reads what the open wrote, not the game again.** The iced chat log and pause menu read the game
+  themselves (a copy of the open's formatting and visibility rules). Now the open writes the model (the log's
+  lines, centred or not; the buttons' texts, visibility, help strings, events) and the view reads only that.
+- **A form's hot key fires in its slot.** `GO_HOT_KEY` / `CH_HOT_KEY` put the event in the press slot (0), the
+  settings' `OP_HOT_KEY` in the release slot. The pause menu's Escape fires on the press, so its release reaches the
+  main game form under it, as it did.
+- **The overlays never got their form's mouse events under iced.** iced takes every mouse event while a full-screen
+  screen is up, so the chat log's "press outside closes" (`CL_MOUSE_PRESSED`, form events 19 / 20) has not fired
+  since the screen became iced; model-backed, nothing fires it either. A parity gap to close in the screen's view.
+
+## The chat input made model-backed (p3-3a, 2026-12-11)
+
+- **When the host is the model, the screen's reader stays as it was.** The chat input's `Snapshot::read` asks its
+  host for the edit box's text (`TEXT_EDIT`) and the radios (`OP_RADIO`). With the formless host answering those
+  from the top screen's model, the reader, the chat's events and their golden are unchanged: only the host moved.
+- **A radio's check fires its event; do not fire it twice.** `UIRadioButton::Check` fires the event hung on the
+  radio's check, so the old executor (check, then dispatch the event itself) set the chat type twice. The model's
+  `check_radio` fires the hung event once, and only when the radio was not checked; the executor only checks.
+- **`CloseForm(the main game form)` is a pop to that form.** The chat's close posts 0x419 with the main game form,
+  `PopTo`: with the chat input on the screen stack the toolkit's stack is just the main game form, so `PopTo` did
+  nothing and the screen stayed up. `nav_pop_over_toolkit` closes the screens over the toolkit's top form first.
+- **Hot keys while a text input has the focus.** A model-backed screen owns every key, but the hot keys ran only
+  without a focused input; the chat input's Escape and Tab must work while typing. They are checked first now; a
+  focused input's Enter stays its submit (which sends the typed line with it: a hot key from the UI thread could
+  overtake the last character's update from the graphics thread).
+
+## Diplomacy made model-backed: the tribute ledger leaves the buttons' texts (p3-3a, 2026-12-11)
+
+- **The ledger is typed; the logic need not change.** The original kept each pending tribute in its button's text
+  (`SetText("100")`, read back with `atoi`). The diplomacy logic and its golden still write and read those texts
+  through its host (`TEXT_DS_BUTTON`, `OP_DS_BUTTON_NUMBER`); the formless host turns them into the model's
+  `tributes` (an `i32` per button) and back, so no text holds a number any more and the golden is unchanged.
+- **A trigger has a kind.** Diplomacy hangs two events on one control (a tribute button's left and right release, a
+  check box's check and uncheck), so the model's triggers are keyed by (control, `nav::Trigger`); a click is the
+  `ButtonUp` one, a radio's or check box's set fires its `Checked` / `Unchecked` one.
+- **The event's entity is the model's.** A tribute click's logic asks which button fired it (`OP_ENTITY_INDEX`, the
+  event's entity). With no toolkit control to be the entity, the executor names the clicked button on the model
+  (`set_entity`) before the event runs; the formless host answers from it.
+- **Display-only ops stay with the view.** The status icons' texture coordinates, the rows' colours and the locked
+  teams' disabled boxes (`OP_DS_UV`, `_BG`, `_FG`, `_DISABLE`) are drawn by the iced dialog from the players'
+  records; on the formless host they are no-ops rather than model state nothing reads.
+- **The toolkit's top form under an overlay still gets the mouse.** A toolkit form pushed over the main game form
+  took the manager's mouse pass; a model-backed overlay is not a toolkit form, so the main game form, deactivated
+  but still the toolkit's top, keeps its mouse pass and shows its help strip (label 12) again on a hover: the first
+  reference compare caught "Game Options (F10)" under the pause menu and "Citizen: Food: 50" under the chat log
+  (non-text drift 0.20%). The HUD hides the strip while a model-backed screen covers it. The form's other hover
+  effects (the world's pointer) still run under the overlay; the manager's mouse pass should skip a covered form
+  (an `ee_ui` change, left for the HUD step).
+
+
+## The campaign editor made model-backed (p3-5d, 2026-12-11)
+
+- **The control calls typed, the rest op-coded.** The campaign editor's events (`campaign_editor.rs`) spoke to the
+  toolkit through op codes. Decoding those ops back into typed calls in the model-backed host added three integer
+  dispatchers (the census' `int_dispatch` ratchet failed, and renaming the parameter would only hide it). The host
+  trait got a typed `control(control, ControlOp)` instead: the logic asks for `ListSelect { line, scroll }`,
+  `SetEditText`, `FillBackgrounds { setup }` and so on; the production host `apply`s them to the screen's
+  `nav::Model`, and the golden driver answers them with the same lines it printed for the ops (the golden file is
+  unchanged). The editor's model's ops and the host's other ops stay op-coded. The driver also keeps a model beside
+  its fakes, fed by the same `apply`, and the replay compares the two after each case where every control is of its
+  class (460 of 2,000): the toolkit-only lines checked on the model.
+- **`dynamic_cast` is a table now.** `EE_SCREENS_OP_CE_IS` asked the form's control for its class; with no form the
+  answer is the form row's class (`control_kind`, `ControlOp::IsKind`). The shims that asked the toolkit (`sc_ce_is_*`), the list append
+  scratch (`tp_ce_lines_*`), the background compare (`tp_ce_bg_equals`), the file combo's set-up (the `combo_*`
+  shims and `GAME_CE_OPEN` / `CE_BG_NONE` in `game_calls_more`) and the toolkit's CE list/combo/edit ops are gone.
+- **A file combo box without a toolkit.** `UIFileComboBox::CreateEntries(1)` listed every file of the search path and
+  kept those whose last four bytes are exactly an extension (`.jpg`, `.JPG`: not `.Jpg`), whole, each inserted at the
+  list's `lower_bound` with the case folded, so an equal name goes *before* the ones already there (not a stable
+  sort). `background_lines` does that over `startup_files::file_names` (shared with the civilization builder's
+  dialogs, whose listing it came from).
+- **A multi-line edit box without a toolkit.** The description box wrapped its text in the toolkit's edit model and
+  scrolled with its bar's slider. `ee_ui::text_box` runs the same `edit::Edit::set_text` and `slider` code over pure
+  hosts: the model keeps only the text and the bar's value; the screen lays out the lines, the visible count and the
+  thumb with the control's toolkit font (`ToolkitFont::measure`, `line_height`), and an arrow, drag or track click
+  gives a new value (`Action::DescriptionTop`). Two things the toolkit's box did that the model must do too: `SetText`
+  puts the caret at the start, so the bar goes back to the top on every set; and the box's text area loses the border
+  on its first frame (`CheckScrollBar`), so the steady width is `rect.right - 20 - border`. A single-line box keeps at
+  most `mMaxChars` (50) characters; the multi-line one drops `\r` and turns a tab into four spaces
+  (`edit_box_text`).
+- **Questions on a form with no form.** `ASK_MAIN` / `ASK_EDITOR` were displayed on the form's manager
+  (`form_manager(form)`), which for a null form is null: no question. Form 24's manager was the game's, so every
+  campaign editor question goes to `tp_ui_manager()`; its callbacks get a null form and reach the model-backed host.
+- **The scenario store takes no nested access.** EE-SIM's editor script (`tools/sim_editor.py`) panicked in
+  `sed_digest`: a condition's, effect's, object's or trigger's name was read (`with_condition`, ...) inside the
+  closure that borrowed its fields mutably (`with_condition_mut`). Each name is read before the borrow now.
+- **The fixture.** A model-backed screen's lists are reported from its `nav::Model` (`list` lines); `mselect` on the
+  campaign editor selects as `lselect` did (the list's hung event fires: the campaign list's `CE_SELECTED`) and the new
+  `medit` puts a number into an edit box (the old `editnum`).
+
+## The last nested WON loop: the parse-time box begun (p3-6i, 2026-12-11)
+
+- The config reader's parse-time box (`ShowParseTime`) ran the WON GUI shell's message box modally
+  (`MsgRunDialog` -> the manager's `DoDialog`). It is begun now like every other box
+  (`shell_msgbox::ee_won_msgbox_begin` over `gamewin::begin_dialog`): the window's close and the two references go
+  into the dialog's end. The texts can be given back at once: the box's label and buttons and the window's title
+  copy them (GUIString assignment), so nothing reads them after the call.
+- Deleting a nested-loop primitive that goldens still replay: compile it for the tests only (`#[cfg(test)]` on the
+  method, its call enum variant and its dispatch arm). The game build then proves there is no game caller left: the
+  arms that still named it (gameprv's failure-dialog run and DialogLogic's `RunDialog`, lobbyrun's `MessageLoop`)
+  stopped compiling and were deleted as unreachable. `EeWonWmCall` has no numeric users, so a test-only variant
+  renumbering the later ones in the game build is harmless; check that before gating a variant.
+- `EndDialog`'s "loop path" (result kept, target depth down) is not only `MessageLoop`'s: a driven loop
+  (`begin_loop`) also ends through it. It stays.
+
+## The LAN screen's tab, help page and options as models (p3-6i, P3-6 step 4, 2026-12-11)
+
+- A tab model has to carry the tab control's rules, or the logic's reads diverge from what the control would have
+  done: an id out of range (the root screen's `LastJoinTab` starts at -1), the selected tab, and a disabled tab
+  change nothing; disabling the selected tab selects its neighbour first. `rootscreen::TabModel` has them, with
+  tests; it is filled from the control once at InitComponent (texts for `SetCurTabByName`, enabled flags, the help
+  tab's id).
+- Model first, control as a mirror, without the handler running twice: the model's change mirrors into the control
+  (`SetCurTab`, whose event comes back), then runs the screen's `HandleTabCtrlTabSelected` body itself (a new
+  `TabChanged` call). The control's event only runs it when the control shows a tab the model does not (a click of
+  the control's own while the external UI is off), and that click is taken into the model. Echo check: control's
+  selection == model's.
+- A page that loaded on the control's first paint (GameBrowserCtrl's `mIsReset`) needs a model trigger: the help
+  tab's page is shown when the model selects the help tab (and after a Home), paint still doing it for the toolkit.
+  The page itself (location, text) is the control's model; `EeWonBrowser::page_for` / `show_page` split `Go` so the
+  browser shows the model's text instead of reading the file a second time.
+- An option applied only through a live options control skipped its side effects when no tab was built (the
+  preference alone). The check box arms are a free function over an op closure (`apply_check`), shared by the
+  control's `HandleButton` (so its golden keeps its ops) and the model path (the game's ops directly).
+- Census: a helper taking `screen: *mut c_void` is a raw pointer fn; the screen's own component kept on its Rust
+  object (`GameRoot::screen`, as its other component members) let `game_call` and the new helpers drop the
+  parameter, one cast moving into `game_call` from the layer.
+
+## The staging room's bottom tab and game type as models (p3-6i, P3-6 step 5, 2026-12-11)
+
+- A handler that reads its own control back (`ChangeGameType`: `ComboHasSel`, `ComboGetSel`) splits at the read:
+  the control's path reads as before (its golden unchanged) and calls the rest (`game_type_chosen`) with the value;
+  the external UI's path passes its typed choice (`StagingGameType`) and only mirrors the combo box. Reading a
+  member slot (`option_combo`) is no op, so the rest can find it again instead of taking a third integer parameter
+  (the census counts 3+ integer parameters as untyped).
+
+## The HUD model's first step and the overlays' mouse (p3-3b, 2026-12-11)
+
+- **A press outside an iced dialog needs a layer of its own.** The chat log's "press outside closes" was the form's
+  mouse press events (19, 20) running `CL_MOUSE_PRESSED`; iced takes every mouse event, so it never fired. The view
+  now has a full-screen `mouse_area` under the dialog (left and right press) and an `opaque` layer over the form's
+  rectangle, so presses on the panel stay the panel's (iced's `Stack` stops at the first layer that captures).
+- **A covered form's mouse pass belongs to the manager, not to the HUD.** The manager's `UpdateMouse` ran the
+  toolkit's top form even under a model-backed overlay, since the overlay is no toolkit form. The manager now
+  carries a covered flag (`set_top_covered`, a typed method on the manager object, no global), kept by ee_game's
+  screen stack on each push, pop and pump pass; `UpdateMouse` skips the top form while it is covered. The HUD's
+  help-strip stopgap (p3-3a) is gone.
+- **The HUD model starts with the side channels.** `iced_ui::hud_model::HudModel` (on the mailbox, the UI thread's,
+  dropped when the HUD closes) holds what the status box and the icon bar already sent the HUD rather than a
+  control: the bars' icons and colours, the improvement buttons' icons, the selected units' icon bar.
+- **The label writers are not one funnel, and a control's `mIndex` is not its form index.** A first draft
+  (`p3-3b-hud-model-wip`) hooked every ee_game label write (`hud_direct::label_set_text`, the screens' label ops, the
+  appends and clears) and keyed the model by the control's `mIndex` checked against `GetControl(mIndex)`: in a 30 s
+  tour 116 form-11 label writes came through and only 5 matched (the rest have an `mIndex` that is not their slot
+  in the form's controls). The help strip and the controls' constructor texts are written inside ee_ui, past any
+  ee_game hook. The next attempt needs each writer's own control index (the main form's ops and the status
+  box's calls have one) rather than the control's `mIndex`; a map from a control's address to its index would be
+  an address used as a handle.
+- **Never share a cargo target directory between two checkouts.** A second worktree's build into the same
+  `--target-dir` wrote its workspace crates' rlibs over this one's under the same names (path crates' metadata hash
+  does not include their path) and left `release/ee-aoc.exe` the other checkout's: the next build here linked the
+  other's `ee_ui` and the staged game was the other's. Touch the crates (or build in their own target dir).
+
+## Unit live state lost between load adapters (2026-12-12)
+
+The seed 2 save at 1000 s differed from uninterrupted play on the first tick after loading. Animation frames and
+bounded path tiles are both restored by `dop_load::live_apply`. In `5e77a1a91`, registration of that fixup moved from
+`SaveHost::op` to a typed `register_live_state` method. The reader and the final callback both implemented their parts,
+but the intervening `ViewLoadHost` and `DopSaveHost` inherited a no-op. Both now forward the state. The reader test
+uses the same two adapters as `ee_units_unit_load` and checks that the saved frame and tile reach the callback once.
+## HUD labels by form slot (P3-3, 2026-12-12)
+
+- The main form writes its title through both the status text op and the UI thread's ShowEpochName.
+  Both use the same form slot. The status box has a separate numbering scheme and the editor uses it too.
+  Translate the name and civilization slots only on form 11.
+- Record the first line after the label lays out its text, before locking the mailbox. A resource at zero may
+  skip its first write because the refresh compares numbers. Keep the initial toolkit text until a writer
+  supplies a line, including when that line is empty. The help strip stays with the toolkit.
+## R4 draw list replay and text boundaries (2026-12-12)
+
+The text and label items own their bytes through replay. Passing a borrowed slice to the raster table removes
+the temporary allocation and the unbounded C string read. Preserve the old first-NUL boundary on replay because
+a Rust string or byte vector can contain a zero followed by padding. The table can point directly at the bar
+and placement-line recorders when it keeps the draw list's slot, optional values and line slice intact.
+
+## Post-game epoch and timeline points (P3-4, 2026-12-12)
+
+The summary used to ask the toolkit graph for each coordinate. The stored population series (23) is replaced
+after the other graphs are built, so reading 23 directly from statistics would lose the timeline. Read the raw
+samples of 12 (epochs), 13 (military units) and 14 (citizens) in recording order. Use the same `ee_base` graph
+math as the form. A duplicate time at the tail replaces its previous sample even if the value falls. Pruning
+then keeps the maximum among remaining samples at each time. Combine citizens and military after pruning, with
+an empty series for every missing row so players remain aligned. The form still builds its graphs for the
+legacy event handler. The iced view now gets all four graphs from the history alone.
+## HUD status bars on the main form (P3-3, 2026-12-12)
+
+The status box's third and fourth bars bind to slots 51 and 50, respectively. Use the same slot mapping as
+the icons. Fill sets range and value before showing a bar. Refresh can rewrite either label separately, and
+SetRange resets the current value. Record the resulting value and both lines after each write, even on a
+hidden bar. Clear the records with the status box when the selection changes. A bar that reappears before
+its first write can still be read from its existing control.
+## P3-1 modal answers and delete confirmation (2026-12-12)
+
+A form id can identify multiple stacked boxes or a reopened save screen. Keep the callback routes on each
+box and send only the pressed answer through 0x417. All Display callers passed a null close target, including
+Cancel in slot 3. Posting 0x419 with that target pops one box and leaves the underlying question intact.
+
+Capture the save screen instance, list control, source and filename when asking. On Yes, check that the
+original list still contains the file before touching disk. Release the mailbox for I/O and look up the row
+again by name after success. The selected row and even the top screen can change before the answer runs.
+
+## The iced overlay must drop before graphics-thread exit (2026-12-12)
+
+The Linux debug game could pass the fixture's menu assertions, then panic on SIGTERM. The destructor of the
+thread-local iced runtime dropped a wgpu buffer after wgpu's lock-tracking thread local had already gone away.
+The stack included `LockTrace::enter`, `Buffer::unmap_inner` and the iced overlay. Release the runtime on the
+graphics thread before signalling `mThreadDone`. A menu-only Xvfb run reproduced the panic before this change
+and completed without it afterwards. Inspect game.log after the fixture stops the game, even for a PASS.
+
+## Campaign exit from the post-game summary (P3-4, 2026-12-12)
+
+The campaign selector already opens through the UI thread's `OpenForm` request. For a model-backed target the
+screen stack runs `CS_OPEN` on entry, and `CS_CLOSE` is empty. Installing those handlers on the absent form 33
+before posting the request is redundant. Ask the host whether a toolkit destination exists before attaching
+handlers. The C++ golden driver had that form, so its replay still exercises the original sequence and hashes.
+
+## HUD command buttons (P3-3, 2026-12-12)
+
+The command button gets a form slot from its control table at creation. Retain that slot for CopyData,
+which otherwise receives only the button. CopyData computes the dither, icon and count visibility and can
+publish them together. The main group independently resets and accumulates the counts for research slots
+110 through 205. Mirror changes to an already displayed count between CopyData calls and clear the faces
+when ShowCommands releases the old selection. On the capitol the Citizen click at the second grid position
+affected research slot 111. The grid position alone cannot identify the writer.
+
+The shutdown test also made the graphics runtime's thread-local slot reachable in the Linux test binary.
+The inline runtime reserved space for its screen assets on every thread and the menu replacement test
+overflowed the default test stack, even when run alone. Boxing the runtime once on the graphics thread
+reduced the ELF TLS segment's memory size from 0x23e00 to 0x37e8 bytes. The menu replacement test then
+passed with the default stack size. The debug menu fixture exited with status 0 after explicit teardown.
+
+### Linux fixture runs and post-game exit
+
+A staged tree can carry an earlier match's Logs directory. Copying those files again into the evidence
+folder reset their modification times in directory order. An old one-computer match won the newest-log
+selection even though the live match had two computers. Leave Logs out of staging and preserve timestamps
+when collecting evidence.
+
+On leaving a match, the toolkit can already be at the game form (11) with a model-backed pause menu
+above it. Replacing just that menu left form 11 under the summary (25). Closing the summary then
+reactivated gameplay with no map. The graphics thread crashed in world_render_terrain while queueing
+effects. In leave_map's swap, pop the overlays without activating the form below, then swap out the
+game form. Exercise Pause → Exit → Summary → Exit and check that Single Player or Main Menu is drawn.
+
+### Modal lifetime and loading rows
+
+The manager can call Close on a box when another box covers it. Consuming the first box's request at that
+point loses its callback even though the box reappears. Only finish a request when closing the top box.
+The original message wrapped at a 257-pixel text width before the label grew to fit. Wrapping after resize
+changes the panel height.
+
+The LAN loading hold must check the rows themselves. A count of two and an all() over an empty row list
+can both pass. Check the named host and joiner at 100/100 plus the main bar and its drawn progress widget.

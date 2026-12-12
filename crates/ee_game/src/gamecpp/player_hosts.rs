@@ -380,40 +380,11 @@ pub(crate) mod hosts {
                     ) as usize as i64;
                 }
                 EE_UNITS_PLAYER_BODY_HOT_KEY_REMOVE => {
-                    let form = records::ui_manager().mMainGameForm;
-                    let keys = ee_ui::lle_form::ee_ui_form_pack_keys(
-                        ee_base::lle_enums::ISKeyCode::kKeyD as u32,
-                        ee_base::lle_enums::ISKeyCode::kKeyControl as u32,
-                        ee_base::lle_enums::ISKeyCode::kKeyNone as u32,
-                        ee_base::lle_enums::ISKeyCode::kKeyNone as u32,
-                    );
-                    ee_ui::direct::form_call(form, ee_ui::formobj::EeUiFormCall::RemoveHotKeyKeys, keys, 0);
+                    crate::screens::hud_shortcuts::live::dock(None);
                 }
                 EE_UNITS_PLAYER_BODY_NOT_SPACE => return !space_map() as i64,
                 EE_UNITS_PLAYER_BODY_HOT_KEY_ADD => {
-                    let form = records::ui_manager().mMainGameForm;
-                    let ev_id =
-                        crate::screens::hot_keys::ee_screens_hot_key_unit_selection(b as i32, false, false, false);
-                    let ev = if ev_id == 0 {
-                        core::ptr::null_mut()
-                    } else {
-                        ee_ui::eventobj::event_new(ee_ui::eventobj::EeUiEventKind::Screen, ev_id as usize, 0, 0)
-                    };
-                    if let Some(form_obj) = ee_ui::direct::form(form) {
-                        ee_ui::formobj::ee_ui_form_add_hot_key(
-                            &form_obj,
-                            ee_base::lle_enums::ISKeyCode::kKeyD as u32,
-                            ee_base::lle_enums::ISKeyCode::kKeyControl as u32,
-                            ee_base::lle_enums::ISKeyCode::kKeyNone as u32,
-                            ee_base::lle_enums::ISKeyCode::kKeyNone as u32,
-                            ev,
-                            core::ptr::null_mut(),
-                            core::ptr::null_mut(),
-                            core::ptr::null_mut(),
-                            0,
-                            false,
-                        );
-                    }
+                    crate::screens::hud_shortcuts::live::dock(Some(b as i32));
                 }
                 EE_UNITS_PLAYER_BODY_CAMOUFLAGE_SET => {
                     let Some(power) = ee_sim::tech::civ::ee_tech_civ_power_record(CIV_POWER_CAMOUFLAGE) else {

@@ -134,9 +134,9 @@ pub unsafe fn ee_campaign_vec_op(op: u32, p: usize, text: *const c_char) -> i64 
 
 /// `new EECampaign` in pure Rust (`mDirectory = gStartupDirectory + "data\\"`, `mRequiredCiv = ""`,
 /// `mBackgroundImage = ""`).
-pub(crate) unsafe fn campaign_new() -> usize {
+pub(crate) fn campaign_new() -> usize {
     let mut dir = EeUWideStringObj::new();
-    let mut bytes = (*ee_ustring_startup_path(true)).bytes().to_vec();
+    let mut bytes = ee_base::ustring::startup_path(true).bytes().to_vec();
     bytes.extend_from_slice(b"data\\");
     dir.assign_bytes(&bytes);
     let mut bg = EeUWideStringObj::new();
@@ -155,6 +155,40 @@ pub(crate) unsafe fn campaign_new() -> usize {
         required_civ: civ,
     };
     Box::into_raw(Box::new(obj)) as usize
+}
+
+/// The campaign editor keeps a single campaign for the lifetime of the process.
+/// The UI thread owns its contents, including the scenario list used by load/save.
+pub(crate) fn editor_campaign() -> usize {
+    static EDITOR: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *EDITOR.get_or_init(campaign_new)
+}
+
+pub(crate) enum EditorField {
+    AuthorEmail,
+    AuthorName,
+    Background,
+    Description,
+    Name,
+    Directory,
+    Password,
+    RequiredCiv,
+}
+
+pub(crate) fn editor_string(field: EditorField) -> *mut ee_base::ustring::EeUWideString {
+    // SAFETY: the editor owns this allocation permanently. Copy only the
+    // requested string handle, without borrowing across any screen callback.
+    let campaign = unsafe { &*(editor_campaign() as *const EeCampaignObj) };
+    match field {
+        EditorField::AuthorEmail => campaign.author_email.rec,
+        EditorField::AuthorName => campaign.author_name.rec,
+        EditorField::Background => campaign.background_image.rec,
+        EditorField::Description => campaign.description.rec,
+        EditorField::Name => campaign.campaign_name.rec,
+        EditorField::Directory => campaign.directory.rec,
+        EditorField::Password => campaign.password.rec,
+        EditorField::RequiredCiv => campaign.required_civ.rec,
+    }
 }
 
 /// `delete (EECampaign*)p` in pure Rust.

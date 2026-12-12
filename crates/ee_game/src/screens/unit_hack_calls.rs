@@ -1,16 +1,27 @@
-//! The unit hack's host ([`UnitHackHost`]) on the main game form `form` over the screens' shims (`EEUIFMainGame.cpp`'s
-//! host cases, UI lane rounds 10 and 16): the class list, the object combo box (its first selection without its
-//! change event), the lists' selections, the keys, the place and load messages and the point under the mouse.
+//! The developer unit tool keeps the hidden lists' selections beside the class table.
+//! The game still supplies the class data, key state, map queries and messages.
 
-use crate::screens::game_cpp::{
-    Cpp, EeScreensShimOut as Out, EeScreensShimText as Text, EeScreensShimULongOut as ULongOut,
-};
-use crate::screens::unit_hack::{ClassFlags, HackKey, HackList, UnitHackHost};
+use crate::screens::game_cpp::{Cpp, EeScreensShimOut as Out};
+use crate::screens::unit_hack::{ClassFlags, HackKey, HackList, UnitHack, UnitHackHost};
 
-/// The hack's host: the shims `c` on the main game form `form`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct UnitHackState {
+    pub(crate) units: UnitHack,
+    pub(crate) lists: UnitLists,
+}
+
+/// Rows retain their order in UnitHack::names and class_ids. Only a selection and a count
+/// are needed here, without duplicating every name in an invisible combo box.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct UnitLists {
+    object_count: usize,
+    object: Option<u32>,
+    player: Option<u32>,
+}
+
 pub(crate) struct FormHost<'a, C: Cpp + ?Sized> {
     pub(crate) c: &'a mut C,
-    pub(crate) form: usize,
+    pub(crate) lists: &'a mut UnitLists,
 }
 
 impl<C: Cpp + ?Sized> UnitHackHost for FormHost<'_, C> {
@@ -36,39 +47,30 @@ impl<C: Cpp + ?Sized> UnitHackHost for FormHost<'_, C> {
         name
     }
     fn combo_clear(&mut self) {
-        self.c.uh_combo_clear(self.form);
+        self.lists.object_count = 0;
+        self.lists.object = None;
     }
-    fn combo_append(&mut self, line: &[u8]) {
-        self.c.uh_combo_append(self.form, Text::of(line));
+    fn combo_append(&mut self, _line: &[u8]) {
+        self.lists.object_count += 1;
     }
     fn combo_select_first(&mut self) {
-        // port: the first line is selected without the box's change event (round 7's note in the C++ of old: the
-        // original's event raced the game's start)
-        let (c, form) = (&mut *self.c, self.form);
-        let event = c.uh_combo_trigger(form);
-        if event != 0 {
-            c.event_reference(event);
-            c.uh_combo_set_trigger(form, 0);
-        }
-        c.uh_combo_select_first(form);
-        if event != 0 {
-            c.uh_combo_set_trigger(form, event);
-            c.event_dereference(event);
-        }
+        // Refilling is silent. Only an explicit reload may send a class message.
+        self.lists.object = (self.lists.object_count != 0).then_some(0);
     }
     fn combo_selection(&mut self) -> Option<u32> {
-        let mut selection: u32 = 0;
-        self.c.uh_combo_selection(self.form, ULongOut::of(&mut selection));
-        Some(selection).filter(|&s| s != u32::MAX)
+        self.lists.object
     }
     fn list_selection(&mut self, list: HackList, selection: &mut u32) -> i32 {
-        let mut chosen = *selection;
-        let result = match list {
-            HackList::Objects => self.c.uh_object_list_selection(self.form, ULongOut::of(&mut chosen)),
-            HackList::Players => self.c.uh_player_list_selection(self.form, ULongOut::of(&mut chosen)),
+        let chosen = match list {
+            HackList::Objects => self.lists.object,
+            HackList::Players => self.lists.player,
         };
-        *selection = chosen;
-        result
+        *selection = chosen.unwrap_or_default();
+        if chosen.is_some() {
+            0
+        } else {
+            0xd
+        }
     }
     fn has_tile(&mut self, point: [f32; 2]) -> bool {
         self.c.uh_tile(point[0], point[1])
@@ -113,14 +115,12 @@ mod tests {
     use super::*;
     use crate::screens::game_cpp::Fake;
 
-    const FORM: usize = 0x100;
-
     #[test]
     fn class_flags_and_name() {
         let mut fake = Fake::default();
         fake.answer("uh_class_exists", &[0, 1]).answer("uh_class_placeable", &[1]);
         fake.text("uh_class_name", b"Archer");
-        let mut h = FormHost { c: &mut fake, form: FORM };
+        let mut h = FormHost { c: &mut fake, lists: &mut UnitLists::default() };
         assert_eq!(h.class(3), None);
         assert_eq!(h.class(3), Some(ClassFlags { enabled: false, placeable: true }));
         assert_eq!(h.class_name(3), b"Archer");
@@ -129,38 +129,44 @@ mod tests {
     #[test]
     fn first_selection_goes_without_the_change_event() {
         let mut fake = Fake::default();
-        fake.answer("uh_combo_trigger", &[0x40]);
-        FormHost { c: &mut fake, form: FORM }.combo_select_first();
-        assert_eq!(
-            fake.calls(),
-            "uh_combo_trigger(256)\nevent_reference(64)\nuh_combo_set_trigger(256, 0)\nuh_combo_select_first(256)\n\
-             uh_combo_set_trigger(256, 64)\nevent_dereference(64)"
-        );
-        let mut fake = Fake::default();
-        FormHost { c: &mut fake, form: FORM }.combo_select_first();
-        assert_eq!(fake.calls(), "uh_combo_trigger(256)\nuh_combo_select_first(256)");
+        let mut lists = UnitLists::default();
+        let mut host = FormHost { c: &mut fake, lists: &mut lists };
+        let mut units = UnitHack::default();
+        units.fill_combo_box(&mut host);
+        assert_eq!(host.combo_selection(), None);
+        units.names = vec![b"Arch".to_vec(), b"Market".to_vec()];
+        units.class_ids = vec![9, 11];
+        units.fill_combo_box(&mut host);
+        assert_eq!(host.combo_selection(), Some(0));
+        assert_eq!(host.lists.object_count, 2);
+        assert!(host.c.calls().is_empty());
+        units.load_unit_data(&mut host);
+        assert_eq!(host.c.calls(), "uh_send_load(9)");
+        let mut out = 9;
+        assert_eq!(host.list_selection(HackList::Players, &mut out), 0xd);
+        assert_eq!(out, 0);
     }
 
     #[test]
     fn selections_keys_place_and_point() {
         let mut fake = Fake::default();
-        fake.out("uh_combo_selection", 4).out("uh_player_list_selection", 2).answer("uh_point", &[1]);
+        fake.answer("uh_point", &[1]);
         fake.answer("uh_point_x", &[7]).answer("uh_point_y", &[8]);
-        let mut h = FormHost { c: &mut fake, form: FORM };
+        let mut lists = UnitLists { object_count: 5, object: Some(4), player: Some(2) };
+        let mut h = FormHost { c: &mut fake, lists: &mut lists };
         assert_eq!(h.combo_selection(), Some(4));
         let mut out = 9;
         assert_eq!(h.list_selection(HackList::Players, &mut out), 0);
         assert_eq!(out, 2);
-        h.list_selection(HackList::Objects, &mut out);
+        assert_eq!(h.list_selection(HackList::Objects, &mut out), 0);
+        assert_eq!(out, 4);
         h.key(HackKey::Shift);
         h.key(HackKey::Control);
-        h.combo_append(b"ab");
         h.send_place(12, 3, [1.5, 2.5]);
         assert_eq!(h.point_under([1.5, 2.5]), Some([7.0, 8.0]));
         assert_eq!(
             fake.calls(),
-            "uh_combo_selection(256, out)\nuh_player_list_selection(256, out)\nuh_object_list_selection(256, out)\n\
-             key_shift_value()\nuh_control_value()\nuh_combo_append(256, \"ab\")\nuh_send_place(12, 1.5, 2.5, 3)\n\
+            "key_shift_value()\nuh_control_value()\nuh_send_place(12, 1.5, 2.5, 3)\n\
              uh_point_reset()\nuh_point(1.5, 2.5)\nuh_point_x()\nuh_point_y()"
         );
     }
@@ -168,14 +174,14 @@ mod tests {
     #[test]
     fn no_point_found_is_none() {
         let mut fake = Fake::default();
-        assert_eq!(FormHost { c: &mut fake, form: FORM }.point_under([1.0, 2.0]), None);
+        assert_eq!(FormHost { c: &mut fake, lists: &mut UnitLists::default() }.point_under([1.0, 2.0]), None);
     }
 
     #[test]
     fn the_one_call_ops() {
         let mut fake = Fake::default();
         fake.answer("uh_class_count", &[40]).answer("uh_tile", &[1]).answer("mouse_left_just_unpressed", &[1]);
-        let mut h = FormHost { c: &mut fake, form: FORM };
+        let mut h = FormHost { c: &mut fake, lists: &mut UnitLists::default() };
         assert_eq!(h.class_count(), 40);
         assert!(h.has_tile([3.5, 4.5]));
         h.send_load(7);

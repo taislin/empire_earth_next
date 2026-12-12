@@ -610,7 +610,8 @@ pub(crate) fn aes_file_close(file: usize) {
 }
 
 pub(crate) fn aes_file_read_count(file: usize, count: EeScreensShimULongOut) -> i32 {
-    crate::gamecpp::persistent::Pf(file).read_ulong(count.0) as i32
+    use ee_base::fs::FsFile;
+    ee_base::fs::cppfile::CppFile(file as *mut _).read_u32(count.0)
 }
 
 /// The record zeroed.
@@ -698,16 +699,15 @@ pub(crate) fn aec_mem_save(file: usize) {
 }
 
 pub(crate) fn aec_mem_position(file: usize, out: EeScreensShimLongOut) {
-    // SAFETY: the live memory file (an FSFile) and the shim's out long
-    unsafe {
-        ee_base::fs::cppfile::ee_fs_file_get_position(file as *const ee_base::fs::spec::EeFsSpec, out.0 as *mut _)
-    };
+    ee_base::fs::cppfile::CppFile(file as *mut _).position(out.0);
 }
 
 pub(crate) fn aec_mem_bytes(file: usize, out: EeScreensShimOut, length: usize) {
     let data = h(O::FxMemoryData, file, &[]) as usize as *const u8;
-    // SAFETY: the memory file's bytes (at least `length`) and the shim's out text
-    unsafe { crate::screens::game_cpp::ee_screens_shim_out(out.0, data, length) };
+    if !data.is_null() && length != 0 {
+        // SAFETY: the live memory file holds at least `length` bytes.
+        out.0.extend_from_slice(unsafe { core::slice::from_raw_parts(data, length) });
+    }
 }
 
 pub(crate) fn aec_mem_free(file: usize) {

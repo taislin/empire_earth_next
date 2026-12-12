@@ -1,11 +1,13 @@
 //! The settings form's host over the C++ calls (`settings_form.rs`; `UI Events/EEScreens.cpp`), and its control-event
-//! table.
+//! table. The form (5) is model-backed (`settings_model.rs`): a host without a form object is the settings screen's,
+//! its control ops the model's (the iced runtime's), its game calls the screens' host's.
 #![allow(clippy::missing_safety_doc)]
 // `c_ulong` is `u32` on Windows and `u64` on LP64: the casts between it and the host's `u32` stay
 #![allow(clippy::unnecessary_cast)]
 
 use std::sync::Mutex;
 
+use crate::iced_ui::with_settings;
 use crate::screens::menus::*;
 use crate::screens::menus_ffi::Form;
 use crate::screens::settings::EeScreensVideoMode;
@@ -44,116 +46,170 @@ pub(crate) fn is_in_game() -> bool {
     SETTINGS.lock().unwrap_or_else(|e| e.into_inner()).in_game
 }
 
-/// One of the settings form's events (`EEScreenEvent::ProcessEvent`): its result; none for another form's.
-pub(crate) fn dispatch(host: &mut Form, event: u32) -> Option<i32> {
+/// One of the settings form's events (`EEScreenEvent::ProcessEvent`): its result; none for another form's. The form
+/// is model-backed: the event runs on the formless host (the model's controls), then the trigger events its
+/// controls fired, each with its control as the event's entity.
+pub(crate) fn dispatch(event: u32) -> Option<i32> {
     if !is_settings_event(event) {
         return None;
     }
-    crate::screens::settings_form::dispatch(host, &SETTINGS, event)
+    let mut host = Form(core::ptr::null_mut(), core::ptr::null_mut());
+    let result = crate::screens::settings_form::dispatch(&mut host, &SETTINGS, event);
+    run_fired(&mut host);
+    if event == EE_SCREENS_GS_RESTORE_YES {
+        crate::iced_ui::settings::defaults_restored(&mut host, is_in_game());
+        crate::screens::uit_direct::mm_redraw_all();
+    }
+    result
 }
 
-impl Form {
-    fn selection(&mut self, control: u32, list: bool) -> (i32, u32) {
-        let (result, out) = crate::screens::screens_more_calls::selection(
-            &mut crate::screens::game_cpp::Ffi,
-            self.0 as usize,
-            control,
-            list,
-        );
-        (result as i32, out as u32)
+/// The events the model's controls fired (queued as the manager queued them), each run with its control as the
+/// event's entity; at most [`FIRED_LIMIT`] (an event may fire another).
+fn run_fired(host: &mut Form) {
+    for _ in 0..FIRED_LIMIT {
+        let Some((event, control)) = with_settings(|m| m.fired.pop_front()) else { break };
+        let outer = with_settings(|m| m.entity.replace(control));
+        crate::screens::settings_form::dispatch(host, &SETTINGS, event);
+        with_settings(|m| m.entity = outer);
     }
+}
+
+/// The form's events' runs at most a call.
+const FIRED_LIMIT: usize = 256;
+
+/// The form's open event set (`SetEvent`: from the main menu or from the game).
+pub(crate) fn set_open_event(event: u32) {
+    with_settings(|m| m.open_event = event);
+}
+
+/// The form pushed on the screen stack (`nav_push`): its controls made from their rows the first time (the toolkit
+/// made the form once), then its open event, as the toolkit's push ran it.
+pub(crate) fn opened() {
+    build();
+    let event = with_settings(|m| m.open_event);
+    if event != 0 {
+        dispatch(event);
+    }
+}
+
+/// The controls made from their table rows, once.
+fn build() {
+    if with_settings(|m| m.built) {
+        return;
+    }
+    let db = match crate::iced_ui::ui_db::UiDb::load_game() {
+        Ok(db) => db,
+        Err(e) => {
+            crate::iced_ui::debug_out(&format!("settings: the controls table: {e}\n"));
+            return;
+        }
+    };
+    let mut game = Form(core::ptr::null_mut(), core::ptr::null_mut());
+    let specs = crate::screens::settings_model::specs(&db, GS_FORM, &mut |id| game.get(EE_SCREENS_TEXT_STRING, id));
+    with_settings(|m| m.build(specs));
+}
+
+/// The settings form's id (`kFormGameSettings`).
+const GS_FORM: u32 = 5;
+
+/// A control set as a person sets it (the screen's and the fixture's), then the events it fired.
+pub(crate) fn act(control: u32, act: crate::screens::settings_model::SettingsAct) {
+    with_settings(|m| m.act(control, act));
+    run_fired(&mut Form(core::ptr::null_mut(), core::ptr::null_mut()));
 }
 
 impl SettingsHost for Form {
-    fn group(&mut self, form: Option<u32>, group: u32, enable: bool) {
-        self.op(EE_SCREENS_OP_GROUP, group, enable as u32, form.map_or(0, |f| f + 1), 0);
+    fn group(&mut self, _form: Option<u32>, group: u32, enable: bool) {
+        with_settings(|m| m.groups.insert(group, enable));
     }
-    fn background(&mut self, form: Option<u32>, id: u32, visible: bool) {
-        self.op(EE_SCREENS_OP_BACKGROUND, id, visible as u32, form.map_or(0, |f| f + 1), 0);
+    fn background(&mut self, _form: Option<u32>, id: u32, visible: bool) {
+        with_settings(|m| m.backgrounds.insert(id, visible));
     }
     fn checkbox(&mut self, control: u32) -> bool {
-        self.op(EE_SCREENS_OP_CHECKBOX, control, 0, 0, 0) != 0
+        with_settings(|m| m.control(control).checked)
     }
     fn set_checkbox(&mut self, control: u32, checked: bool) {
-        self.op(EE_SCREENS_OP_SET_CHECKBOX, control, checked as u32, 0, 0);
+        with_settings(|m| m.set_checked(control, checked));
     }
     fn radio(&mut self, control: u32) -> bool {
-        self.op(EE_SCREENS_OP_RADIO, control, 0, 0, 0) != 0
+        self.checkbox(control)
     }
     fn check_radio(&mut self, control: u32) {
-        self.op(EE_SCREENS_OP_CHECK_RADIO, control, 0, 0, 0);
+        with_settings(|m| m.check_radio(control));
     }
     fn range(&mut self, control: u32) -> i32 {
-        self.op(EE_SCREENS_OP_RANGE, control, 0, 0, 0) as i32
+        with_settings(|m| m.control(control).range)
     }
     fn set_range(&mut self, control: u32, value: i32) {
-        self.op(EE_SCREENS_OP_SET_RANGE, control, value as u32, 0, 0);
+        with_settings(|m| m.set_range(control, value));
     }
     fn entity_range(&mut self) -> i32 {
-        self.op(EE_SCREENS_OP_ENTITY_RANGE, 0, 0, 0, 0) as i32
+        with_settings(|m| m.entity_range())
     }
     fn combo_selection(&mut self, control: u32) -> (i32, u32) {
-        self.selection(control, false)
+        with_settings(|m| m.selection(control, false))
     }
     fn list_selection(&mut self, control: u32) -> (i32, u32) {
-        self.selection(control, true)
+        with_settings(|m| m.selection(control, true))
     }
     fn combo_select(&mut self, control: u32, line: u32) {
-        self.op(EE_SCREENS_OP_COMBO_SELECT, control, line as u32, 0, 0);
+        with_settings(|m| m.pick(control, line));
     }
     fn list_select(&mut self, control: u32, line: u32) {
-        self.op(EE_SCREENS_OP_LIST_SELECT, control, line as u32, 0, 0);
+        with_settings(|m| m.list_select(control, line));
     }
     fn combo_clear(&mut self, control: u32) {
-        self.op(EE_SCREENS_OP_COMBO_CLEAR, control, 0, 0, 0);
+        with_settings(|m| m.clear(control));
     }
     fn list_clear(&mut self, control: u32) {
-        self.op(EE_SCREENS_OP_LIST_CLEAR, control, 0, 0, 0);
+        with_settings(|m| m.clear(control));
     }
     fn combo_append(&mut self, control: u32, text: &[u8]) {
-        self.put(EE_SCREENS_TEXT_COMBO_APPEND, control, text);
+        with_settings(|m| m.control(control).append(text));
     }
     fn combo_insert(&mut self, control: u32, line: u32, text: &[u8]) {
-        self.put(EE_SCREENS_TEXT_COMBO_INSERT, control << 16 | line, text);
+        with_settings(|m| m.control(control).insert(line, text));
     }
     fn list_append(&mut self, control: u32, text: &[u8]) {
-        self.put(EE_SCREENS_TEXT_LIST_APPEND, control, text);
+        with_settings(|m| m.control(control).append(text));
+    }
+    fn output_devices(&mut self) -> Vec<Vec<u8>> {
+        // port_show_audio fills the combo once. A later system query can have a different device order.
+        SETTINGS.lock().unwrap_or_else(|e| e.into_inner()).output_devices.clone()
     }
     fn combo_data(&mut self, control: u32, line: u32) -> Vec<u8> {
-        self.get(EE_SCREENS_TEXT_COMBO_DATA, control << 16 | (line as u32 & 0xffff))
+        self.list_data(control, line)
     }
     fn list_data(&mut self, control: u32, line: u32) -> Vec<u8> {
-        self.get(EE_SCREENS_TEXT_LIST_DATA, control << 16 | (line as u32 & 0xffff))
+        with_settings(|m| m.control(control).lines.get(line as usize).cloned().unwrap_or_default())
     }
-    fn release_mouse(&mut self, control: u32) {
-        self.op(EE_SCREENS_OP_RELEASE_MOUSE, control, 0, 0, 0);
-    }
+    // The settings screen never captures the toolkit mouse.
+    fn release_mouse(&mut self, _control: u32) {}
     fn show(&mut self, control: u32, mode: u32) {
-        self.op(EE_SCREENS_OP_SHOW, control, mode, 0, 0);
+        with_settings(|m| m.control(control).visible = mode != 0);
     }
     fn label_number(&mut self, control: u32, value: i32) {
-        self.op(EE_SCREENS_OP_LABEL_NUMBER, control, value as u32, 0, 0);
+        with_settings(|m| m.control(control).text = value.to_string().into_bytes());
     }
     fn entity_id(&mut self) -> Option<u32> {
-        if self.1.is_null() {
-            return None;
-        }
-        Some(self.op(EE_SCREENS_OP_ENTITY_ID, 0, 0, 0, 0) as u32)
+        with_settings(|m| m.entity)
     }
     fn control_id(&mut self, control: u32) -> u32 {
-        self.op(EE_SCREENS_OP_CONTROL_ID, control, 0, 0, 0) as u32
+        control
     }
     fn trigger(&mut self, control: u32, trigger: u32, event: u32) {
-        self.op(EE_SCREENS_OP_TRIGGER_HERE, control, trigger, event, 0);
+        let t = crate::screens::settings_model::Trigger { kind: trigger, event };
+        with_settings(|m| m.set_trigger(control, t));
     }
     fn slider_label(&mut self, slider: u32, label: u32, off: Option<u32>) {
-        self.op(EE_SCREENS_OP_SLIDER_LABEL, slider, label, off.unwrap_or(0), 0);
+        let off = off.map(|id| self.get(EE_SCREENS_TEXT_STRING, id));
+        with_settings(|m| m.set_slider_label(slider, label, off));
     }
     fn music_file(&mut self) -> Vec<u8> {
-        self.get(EE_SCREENS_TEXT_MUSIC_FILE, 0)
+        with_settings(|m| m.music.clone())
     }
     fn set_music_file(&mut self, text: &[u8]) {
-        self.put(EE_SCREENS_TEXT_MUSIC_FILE, 0, text);
+        with_settings(|m| m.music = text.to_vec());
     }
     fn string(&mut self, id: u32) -> Vec<u8> {
         self.get(EE_SCREENS_TEXT_STRING, id)

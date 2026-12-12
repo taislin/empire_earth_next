@@ -489,9 +489,8 @@ fn mute(loading: bool, quiet: bool) -> i64 {
     if quiet || !super::net::present() || !crate::gamecpp::net::global().is_server() || loading != true {
         return 0;
     }
-    super::ui_manager_call(ee_ui::managerobj::EeUiManagerCall::LockForCopy, 0);
+    let _frame = crate::frame::FrameGuard::hold();
     super::msg_direct::ui_swap_to_splash();
-    super::ui_manager_call(ee_ui::managerobj::EeUiManagerCall::LockForCopy, 1);
     0
 }
 

@@ -209,6 +209,7 @@ fn hud_reads_over_the_views() {
         assert_eq!(select_units(EE_SCREENS_SU_HAS_COMPLEX, c), Some(1));
         assert_eq!(select_units(EE_SCREENS_SU_HAS_COMPLEX, p), Some(0));
         assert_eq!(select_units(EE_SCREENS_SU_DRAW_LINES, c), None);
+        assert!(selection_takes_facing());
         assert_eq!(command_units(EE_SCREENS_CU_GROUP_COUNT, 0), Some(2));
         assert_eq!(command_units(EE_SCREENS_CU_CATEGORY, 0), Some(CATEGORY_LAND_CITIZEN as i64));
         assert_eq!(command_units(EE_SCREENS_CU_CATEGORY, 1), Some(CATEGORY_GATE as i64));

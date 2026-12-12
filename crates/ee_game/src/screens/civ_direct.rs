@@ -1,20 +1,11 @@
-//! The civilization builder's host calls Rust answers itself (player/tech lane, round 3): the calls of
-//! [`Cpp`](crate::screens::game_cpp::Cpp) marked `=> path` in game_cpp.rs. Each was a one-statement C++ shim of
-//! `Civilization Builder/*.cpp` over an object whose state is Rust's: the toolkit's forms, edit boxes, labels and
-//! list boxes (the same inward calls their C++ forwarders make: `ee_ui::direct`). The generic logic over `Cpp`
-//! (civ_host.rs and the rest) and its tests on the recording fake are unchanged; only the FFI implementation of
-//! these calls is.
-//!
-//! As the C++ did, a NULL object answers 0 (the toolkit's direct calls answer 0 for an unknown object, where the C++
-//! would have crashed).
+//! Civilization builder actions backed by the world form, player and technology records.
 
 // (`c_ulong` is `u32` on Windows and `u64` on LP64: the casts between it and the calls' `u32` stay)
 #![allow(clippy::unnecessary_cast)]
 
 use core::ffi::c_void;
 
-use ee_ui::direct::{self, Cpp as UiCpp};
-use ee_ui::managerobj::EeUiManagerCall;
+use crate::screens::uit_globals::sound_manager;
 
 use ee_audio::sound::managerobj::{ee_sound_manager_load, ee_sound_manager_play, ee_sound_manager_unload};
 use ee_base::math::types::Ge2DPoint;
@@ -32,46 +23,17 @@ use crate::app::game_options::EeAppOptionsFields;
 use crate::civilization::EeGameCivFields;
 use crate::screens::game_cpp::{Cpp as _, EeScreensShimText, Ffi};
 
-fn ui(p: usize) -> UiCpp {
-    p as UiCpp
-}
-
-/// The game's manager (`gUIManager`).
-fn manager() -> UiCpp {
-    direct::manager_of(core::ptr::null_mut())
-}
-
 /// A text handed in (the bytes of the call).
-fn text(t: EeScreensShimText) -> &'static [u8] {
-    if t.len == 0 || t.ptr.is_null() {
-        return &[];
-    }
-    // SAFETY: a shim's text lives for the call it is handed to (and this one's use ends inside it)
-    unsafe { core::slice::from_raw_parts(t.ptr, t.len) }
+fn text(t: EeScreensShimText<'_>) -> &[u8] {
+    t.bytes()
 }
 
 // ---- EECivilizationBuilder.cpp's builder host (civ_host.rs)
 
-/// `gUIManager->GetFormByID(id)`.
-pub(crate) fn cbh_form(id: u32) -> usize {
-    direct::form_by_id(manager(), id as u32) as usize
-}
-
-/// `gUIManager->GetCurrentForm()`.
-pub(crate) fn cbh_current_form() -> usize {
-    direct::manager_call(manager(), EeUiManagerCall::CurrentForm, 0, 0, 0) as usize
-}
-
-/// `gUIManager->GetCurrentForm() != NULL && gUIManager->GetCurrentForm()->GetKind() == EeUiFormKind::MainGame` (the
-/// physics' options blink).
+/// The physics thread blinks the options button only in the main game.
 pub(crate) fn current_form_is_main_game() -> bool {
-    direct::form(ui(cbh_current_form()))
-        .is_some_and(|form| ee_ui::formobj::ee_ui_form_kind(&form) == ee_ui::formobj::EeUiFormKind::MainGame)
-}
-
-/// `kFormMainGame`.
-pub(crate) fn cbh_main_game_form_id() -> u32 {
-    crate::screens::ui_ids::EEFormID::kFormMainGame as u32
+    super::world_form::get(super::world_stack::current_form_ptr())
+        .is_some_and(|form| form.id() == crate::iced_ui::FORM_MAIN_GAME)
 }
 
 // ---- the builder's list box (EECBUIListBox: a UILBString, its lines and selection the Rust list's; civ_host.rs's
@@ -677,18 +639,13 @@ pub(crate) fn civf_multiplayer() -> bool {
     cbh_multiplayer()
 }
 
-/// `gSoundManager` (the UI manager's).
-fn sound_manager() -> usize {
-    direct::manager_call(manager(), EeUiManagerCall::SoundManager, 0, 0, 0) as usize
-}
-
 /// `gSoundManager->Load(name, 0, 1)`.
 pub(crate) fn cbh_sound_load(name: EeScreensShimText) -> u32 {
     let m = sound_manager();
     if m == 0 {
         return 0;
     }
-    let name = direct::c_text(text(name));
+    let name = ee_base::plat_ui::font::c_terminated(text(name));
     ee_sound_manager_load(m, name.strip_suffix(b"\0").unwrap_or(&name), 0, 1)
 }
 

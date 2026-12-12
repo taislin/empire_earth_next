@@ -111,7 +111,7 @@ pub fn set_game_base() {
     GAME_BASE.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Adds a crate's class hooks (once each): ee_won_gui's component and resource configs, ee_won_lobby's lobby config.
+/// Register the lobby configuration callbacks once.
 pub fn add_game_hooks(f: GameHooks) {
     let mut v = GAME_HOOKS.lock().unwrap_or_else(|e| e.into_inner());
     if !v.iter().any(|g| *g as usize == f as usize) {
@@ -1134,30 +1134,6 @@ pub(crate) unsafe fn free_made_ext(p: *mut c_void) {
         (b.free)(b.extra);
         ee_won_cfgo_free(b.head.obj);
     }
-}
-
-/// A new head for a subclass a higher crate lays out itself (ee_won_gui's component config): the head's values with
-/// the kind `kind`, the group made once the object is in place ([`head_bind`]).
-pub fn head_new(kind: u32) -> EeWonCfgHead {
-    EeWonCfgHead { vtable: std::ptr::null(), refs: 0, kind, parent: std::ptr::null_mut(), obj: std::ptr::null_mut() }
-}
-
-/// The group of the object at `p` (whose first member is a [`head_new`] head), made over it.
-///
-/// # Safety
-/// `p` is a new object starting with an `EeWonCfgHead`, at its final address.
-pub unsafe fn head_bind(p: *mut c_void) {
-    // SAFETY: the contract
-    unsafe { (*(p as *mut EeWonCfgHead)).obj = ee_won_cfgo_new_game(p) };
-}
-
-/// The group of a head's object freed (its destructor's tail).
-///
-/// # Safety
-/// `p` is a [`head_bind`] object being freed.
-pub unsafe fn head_free(p: *mut c_void) {
-    // SAFETY: the contract
-    unsafe { ee_won_cfgo_free((*(p as *mut EeWonCfgHead)).obj) };
 }
 
 /// A Rust-made plain ConfigObject freed at its last reference.

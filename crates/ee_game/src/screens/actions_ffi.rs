@@ -4,7 +4,7 @@
 
 use core::ffi::c_void;
 
-use crate::screens::actions::{Action, ActionHead, ActionHost, Actions, Queue, RustAction};
+use crate::screens::actions::{Action, ActionHead, ActionHost, Actions, MinimapAction, Queue, RustAction};
 
 /// `EEAction::kEEActionRust`, `kEEActionLobbyCall`, `kEEActionSimStep`.
 const CLASS_RUST: u8 = 0;
@@ -51,6 +51,10 @@ static ACTIONS: Actions = Actions::new();
 struct Host;
 
 impl ActionHost for Host {
+    fn minimap(&mut self, action: MinimapAction) {
+        crate::screens::game_actions_ffi::run_minimap(action);
+    }
+
     fn call(&mut self, op: u32, action: Action) -> u32 {
         if let Some(r) = crate::screens::ui_calls::action(&mut crate::screens::game_cpp::Ffi, op) {
             return r;
@@ -79,6 +83,10 @@ impl ActionHost for Host {
 /// `EEUserInterface::PostAction`: queues the action (`EEAction*`) with a reference of its own.
 pub fn ee_screens_actions_post(action: *mut c_void) {
     ACTIONS.post(&mut Host, action as Action);
+}
+
+pub(crate) fn post_minimap(action: MinimapAction) {
+    ACTIONS.post_minimap(action);
 }
 
 /// `EEUserInterface::ProcessActions`: runs the queued actions under the UI copy lock and the world's write lock.

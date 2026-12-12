@@ -33,37 +33,50 @@ fn p(v: isize) -> *mut c_void {
 /// resource strings `title` and `details`, `then` run once the dialog has ended (at once without a lobby: the
 /// operation not run).
 pub(crate) fn begin_with_status_rows(wait_op: WonObj, title: Res, details: Res, then: Box<dyn FnOnce() + Send>) {
-    let shown = crate::lanview::push_dialog_rows(
+    begin_with_status_mode(wait_op, title, details, 1, then);
+}
+
+/// [`begin_with_status_rows`] in the status box's `mode` (0: the box stays up with the operation's result; 1: it
+/// ends on success; 2: it ends when the operation is done).
+pub(crate) fn begin_with_status_mode(
+    wait_op: WonObj,
+    title: Res,
+    details: Res,
+    mode: i32,
+    then: Box<dyn FnOnce() + Send>,
+) {
+    begin_with_status_timed(wait_op, title, details, mode, 0, then);
+}
+
+/// [`begin_with_status_mode`] with the operation's `timeout` (ms; 0: the lobby's).
+pub(crate) fn begin_with_status_timed(
+    wait_op: WonObj,
+    title: Res,
+    details: Res,
+    mode: i32,
+    timeout: u32,
+    then: Box<dyn FnOnce() + Send>,
+) {
+    let Some(d) = crate::lobbyprv::dialog_logic() else { return then() };
+    let dialog = crate::lanview::LobbyDialog::from_rows(
         crate::lanview::LobbyDialogKind::StatusWait { cancelable: true },
         title as usize,
         details as usize,
     );
-    let then: Box<dyn FnOnce() + Send> = Box::new(move || {
-        drop(shown);
-        then();
-    });
-    let Some(d) = crate::lobbyprv::dialog_logic() else { return then() };
-    let (t, s) = (crate::resource::string_slot(title as usize), crate::resource::string_slot(details as usize));
-    d.begin_op_with_status(wait_op, t, s, 1, 0, then);
+    d.begin_op_with_status(wait_op, dialog, mode, timeout, then);
 }
 
 /// A message box (`MessageBox`'s, `MessageBoxRows`') with the resource rows `rows` without the nested loop: `then`
 /// runs once it has ended.
 pub(crate) fn begin_message_box(rows: isize, then: Box<dyn FnOnce() + Send>) {
     let (title_row, details_row) = (rows & 0xffff, (rows >> 16) & 0xffff);
-    let shown = crate::lanview::push_dialog_rows(
+    let Some(logic) = crate::lobbyprv::dialog_logic() else { return then() };
+    let dialog = crate::lanview::LobbyDialog::from_rows(
         crate::lanview::LobbyDialogKind::MessageBox,
         title_row as usize,
         details_row as usize,
     );
-    crate::lobbyprv::begin_error(
-        title_row,
-        details_row,
-        Box::new(move || {
-            drop(shown);
-            then();
-        }),
-    );
+    logic.begin_notice(dialog, true, then);
 }
 
 /// `StJoinOpRun` without its nested loop: the join op run behind the status dialog; once it has ended the op
@@ -83,22 +96,15 @@ pub(crate) fn begin_st_join_op_run(h: crate::lobbyhost::Host, then: impl FnOnce(
 
 /// The `YesNo` op's question (the resource rows `rows`) without the nested loop: `then` gets its result once it
 /// has ended.
-pub(crate) fn begin_yes_no(rows: isize, then: ee_won_gui::wmobj::DialogEnd) {
+pub(crate) fn begin_yes_no(rows: isize, then: Box<dyn FnOnce(bool) + Send>) {
     let (title_row, details_row) = (rows & 0xffff, (rows >> 16) & 0xffff);
-    let shown = crate::lanview::push_dialog_rows(
+    let Some(logic) = crate::lobbyprv::dialog_logic() else { return then(false) };
+    let dialog = crate::lanview::LobbyDialog::from_rows(
         crate::lanview::LobbyDialogKind::YesNo,
         title_row as usize,
         details_row as usize,
     );
-    crate::lobbyprv::begin_ok_cancel(
-        title_row,
-        details_row,
-        false,
-        Box::new(move |result| {
-            drop(shown);
-            then(result);
-        }),
-    );
+    logic.begin_question(dialog, then);
 }
 
 /// A message box of the resource rows `title` and `details` (logicshell's `MessageBoxRes`), shown, not waited for.
@@ -165,12 +171,10 @@ pub(crate) fn game_lobby_op(op: Op, a: *mut c_void, b: *mut c_void, c: isize, d:
     if !ee_won_net::cppnet::bound() {
         return None;
     }
-    use crate::dlglogic::EeWonDlgLogicCall as DC;
     use crate::lobbyconf::{num_of, EeWonLobbyConfNum as N};
-    use crate::lobbyprv::{dlg_call, logic_call, run_with_status, staging_call, Logic as L};
+    use crate::lobbyprv::{logic_call, staging_call, Logic as L};
     use crate::logics::EeWonLogicCall as LC;
     use crate::netdisp::EeWonNetDispCall as NC;
-    use crate::resource::string_slot;
     use crate::stagingobj::EeWonStagingCall as SC;
     if let Some(r) = crate::modelobj::game_lobby_op(op, a as isize, b as isize, c) {
         return Some(r);
@@ -185,7 +189,7 @@ pub(crate) fn game_lobby_op(op: Op, a: *mut c_void, b: *mut c_void, c: isize, d:
         // `LobbyGetChatCommandParser()`
         Op::ChatParser => return crate::lobbyprv::chat_parser(),
         // the network entry points (LobbyStagingSupport.cpp's Lobby* forwards, R6 WON lobby and network round 41)
-        Op::NetHostGame => return crate::netdisp::game_call(NC::HostGame, a as isize, 0).map(|r| (r != 0) as isize),
+        Op::NetHostGame => return crate::netdisp::game_call(NC::HostGame, a as isize, 0),
         // 0, 1, or 2: pending (the staging logic is told the end: `EeWonStaging::net_join_finished`)
         Op::NetJoinGame => return crate::netdisp::game_call(NC::JoinGame, a as isize, 0),
         Op::NetAdvertiseGame => return crate::netdisp::game_call(NC::AdvertiseGame, 0, 0).map(|_| 0),
@@ -208,44 +212,13 @@ pub(crate) fn game_lobby_op(op: Op, a: *mut c_void, b: *mut c_void, c: isize, d:
             begin_message_box(rows, Box::new(|| {}));
             return Some(0);
         }
-        Op::YesNo => {
-            let rows = crate::lobbyhost::lobby_text(c);
-            let (title, details) =
-                (string_slot((rows & 0xffff) as usize), string_slot(((rows >> 16) & 0xffff) as usize));
-            let _dialog = crate::lanview::push_dialog_rows(
-                crate::lanview::LobbyDialogKind::YesNo,
-                (rows & 0xffff) as usize,
-                ((rows >> 16) & 0xffff) as usize,
-            );
-            return dlg_call(DC::ShowOkCancel, title, details, 1).map(|r| r as i32 as isize);
-        }
-        Op::RunOpWithStatusMode => {
-            let (title_row, details_row) = (c & 0xffff, (c >> 16) & 0xffff);
-            let _dialog = crate::lanview::push_dialog_rows(
-                crate::lanview::LobbyDialogKind::StatusWait { cancelable: true },
-                title_row as usize,
-                details_row as usize,
-            );
-            return run_with_status(a as isize, title_row, details_row, d, 500);
-        }
-        Op::RunOpWithStatusRows => {
-            let (title_row, details_row) = (c & 0xffff, (c >> 16) & 0xffff);
-            let _dialog = crate::lanview::push_dialog_rows(
-                crate::lanview::LobbyDialogKind::StatusWait { cancelable: true },
-                title_row as usize,
-                details_row as usize,
-            );
-            return run_with_status(a as isize, title_row, details_row, 1, 0);
-        }
         Op::KillPings => return logic_call(L::Ping, LC::PingKill, 0, 0, 0).map(|_| 0),
-        // `LobbyPingGame(g, false)`, `LobbyPingGame(g, true)`, `LobbyQueryGameDetails(g)`: PingGame(g, details, force)
+        // Request a ping, forcing a new one when observers need an update.
         Op::LanPingGame => return logic_call(L::Ping, LC::PingGame, a as isize, 0, 0).map(|_| 0),
         Op::LanPingGameNotify => return logic_call(L::Ping, LC::PingGame, a as isize, 0, 1).map(|_| 0),
-        Op::QueryGameDetails => return logic_call(L::Ping, LC::PingGame, a as isize, 1, 1).map(|_| 0),
         Op::KillFirewallTest => return logic_call(L::Init, LC::InitKillFirewall, 0, 0, 0).map(|_| 0),
         // the staging logic's: a client's leave, a kick from our game, the connection lost
         Op::ClientLeftGame => return staging_call(SC::HandleClientLeft, 0, a as isize, 0).map(|_| 0),
-        Op::KickClientFromLobby => return staging_call(SC::KickClient, 0, a as isize, 0).map(|_| 0),
         Op::LanGameDisconnected => return staging_call(SC::HandleDisconnect, 0, 0, 1).map(|_| 0),
         // the game's summary appended to the sink `b`, made by the game's model host (LanLogicHost.cpp's
         // GameWriteSummary and WbufSink until R6 WON lobby and network round 42)
@@ -337,17 +310,6 @@ pub(crate) fn lobby_op(op: Op, a: *mut c_void, b: *mut c_void, c: isize, d: isiz
         }
         Op::GamePingAndNotify => {
             on(Op::LanPingGameNotify, a);
-            out(Op::LanGameChanged, a, null_mut(), 2, 0);
-            0
-        }
-        Op::GameShowDetails => {
-            on(Op::QueryGameDetails, a);
-            out(Op::GameSetShowDetails, a, null_mut(), 1, 0);
-            out(Op::LanGameChanged, a, null_mut(), 2, 0);
-            0
-        }
-        Op::GameHideDetails => {
-            out(Op::GameSetShowDetails, a, null_mut(), 0, 0);
             out(Op::LanGameChanged, a, null_mut(), 2, 0);
             0
         }
@@ -688,20 +650,18 @@ pub(crate) fn begin_run_wait_op(
     let wait = WonObj::from_addr(h.op(Op::LanTimerAlloc, null_mut(), null_mut(), 0, 0) as usize);
     let rows = crate::lobbyhost::lobby_text(text as isize);
     let (title_row, details_row) = ((rows & 0xffff) as usize, ((rows >> 16) & 0xffff) as usize);
-    let shown = crate::lanview::push_dialog_rows(
+    let dialog = crate::lanview::LobbyDialog::from_rows(
         crate::lanview::LobbyDialogKind::StatusWait { cancelable: true },
         title_row,
         details_row,
     );
     let end: Box<dyn FnOnce() + Send> = Box::new(move || {
-        drop(shown);
         let killed = h.op(Op::OpIsKilled, wait.ptr(), null_mut(), 0, 0) != 0;
         h.op(Op::RefRelease, wait.ptr(), null_mut(), 0, 0);
         then(killed);
     });
     let Some(d) = crate::lobbyprv::dialog_logic() else { return end() };
-    let (t, s) = (crate::resource::string_slot(title_row), crate::resource::string_slot(details_row));
-    d.begin_op_with_status(wait, t, s, mode, 500, end);
+    d.begin_op_with_status(wait, dialog, mode, 500, end);
 }
 
 /// `LanRefreshCertificate` in the game, its wait begun (the staging logic's step before a direct-connect game's host

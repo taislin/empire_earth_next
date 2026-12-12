@@ -615,7 +615,12 @@ fn world(v: &[i64; 8]) -> i64 {
     match v[0] {
         EE_NETMSG_SESS_WORLD_PLAYER => crate::gamecpp::records::g_player(v[1] as usize) as i64,
         EE_NETMSG_SESS_WORLD_PLAYER_BY_SLOT => super::message::player_by_slot(v[1]) as i64,
-        EE_NETMSG_SESS_WORLD_IS_HUMAN => i64::from(crate::gamecpp::records::player_is_human(pl)),
+        // StartGame checks slotless players after physics starts. Only the kind lookup
+        // enters World here. Keep the send thread's raw RTS field reads nonblocking.
+        EE_NETMSG_SESS_WORLD_IS_HUMAN => {
+            let _world = super::WorldReadGuard::acquire();
+            i64::from(crate::gamecpp::records::player_is_human(pl))
+        }
         EE_NETMSG_SESS_WORLD_SLOT => prts(pl).mSlot as i64,
         EE_NETMSG_SESS_WORLD_HAS_HUMAN => (!pobj(pl).mHumanPlayer.is_null()) as i64,
         EE_NETMSG_SESS_WORLD_ID => prts(pl).mPlayerID as i64,

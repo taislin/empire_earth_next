@@ -180,7 +180,7 @@ mod tests {
     fn call(op: EeGfxEffect3DOp, r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut Host) -> i32 {
         let mut x = LogRaster::default();
         // SAFETY: a live record, only referenced through the pointer during the call
-        unsafe { effect3d(op, r, g, h, &mut x) }
+        unsafe { x.drawn(op.draws(), |l| effect3d(op, r, g, h, l)) }
     }
 
     #[test]

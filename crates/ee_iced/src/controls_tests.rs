@@ -301,3 +301,14 @@ fn panel_clip_to_matches_toolkit_edge_cropping() {
     let bottom_r: Vec<u8> = (73..80).map(|y| px(50, y)[0]).collect();
     assert_eq!(bottom_r, vec![30, 60, 90, 120, 150, 180, 210], "bottom edge uncropped texels");
 }
+
+#[test]
+fn vertical_slider_tracks_y_and_clamps_outside_the_track() {
+    let size = Size::new(20.0, 220.0);
+    let slider = SkinnedSlider::new(slider_skin(), "level", 0..=100, 25, Msg::Slide).vertical();
+    let mut ui: Simulator<'_, Msg, Theme, Cpu> = Simulator::with_size(Settings::default(), size, slider);
+    let center = Point::new(10.0, 110.0);
+    ui.point_at(center);
+    ui.simulate([moved(center), press(), moved(Point::new(4.0, 250.0)), moved(Point::new(17.0, -2.0)), release()]);
+    assert_eq!(ui.into_messages().collect::<Vec<_>>(), vec![Msg::Slide(50), Msg::Slide(100), Msg::Slide(0)]);
+}

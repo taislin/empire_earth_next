@@ -1859,9 +1859,7 @@ pub(crate) unsafe fn cls(
             }
             crate::units::cls_status_host::EE_UNITS_CLS_ST_AREA_CLOAK => {
                 let list = std::ptr::addr_of_mut!((*cx(a)).mAffectingAreaEffects);
-                let v = io.list.cast::<i32>();
-                (crate::host::game().ee_screens_ael_apply_modifiers)(list.cast(), 3, v, v.add(1), p(a));
-                0
+                i64::from((crate::host::game().ee_screens_ael_apply_modifiers)(list.cast(), 3, 0, p(a)))
             }
             crate::units::cls_host::EE_UNITS_CLS_SET_LOCATION => {
                 crate::units::u12a_small::game::cu_set_location(a, io.p[0], io.p[1], io.p[2], false);

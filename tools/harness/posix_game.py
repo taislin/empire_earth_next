@@ -15,11 +15,8 @@ parser are ai_game.py's.
   menu         main menu reached, captured; the game is closed
   settings     main menu -> game settings (video tab) captured; each --settings-select sets a combo box, then OK
                (the settings are saved: summary.json has the config.yaml the game wrote) and the menu is captured
-  ui-captures  the same screens every run, through the real pointer hit test (the fixture's "pointer"/"lclick": the
-               game's pointer moved to window fractions, a left click as the platform delivers it), the pointer parked
-               at the same place for each capture: menu, menu_hover (the settings button under the pointer), settings
-               (opened by clicking that button), then a random map and game (the town centre at the window's centre
-               clicked: its command buttons and status box); summary.json has the hover/click results
+  ui-captures  capture menu, hover the named settings button and open it, return with OK, then start a random game
+               and click the town centre through the game view. summary.json records the hover and clicks.
   random-game  single player -> random map -> Start with the lobby's defaults (session_exercise's random-game);
                gameplay captured, the physics ticks must advance; --play-seconds S plays on
   ai-game      the lobby set up as ai_game.py does (the human idles in slot 0, N computers), Start, the civilization
@@ -45,9 +42,9 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 import config_yaml
 import fixture_driver
-from ai_game import DISMISS, LOBBY, GAME, VISIBLE_SLOTS
-from fixture_driver import (GAME_SPEED, MAIN, PARK, SETTINGS, SETTINGS_BUTTON, SETTINGS_OK, SINGLE, dismiss,
-                            parse_telemetry, pointer, setup_lobby, window_state)
+from ai_game import LOBBY, GAME, VISIBLE_SLOTS
+from fixture_driver import MAIN, PARK, SETTINGS, SINGLE, pointer, setup_lobby, window_state
+from fixture_game import press, widget
 
 
 class Game(fixture_driver.Game):
@@ -93,22 +90,25 @@ def ui_captures(g, a, summary):
     summary['pointer_checks'] = checks
     pointer(g, MAIN, *PARK)
     caps['menu'] = g.capture('menu')
-    hover = pointer(g, MAIN, 0.5, 0.75)   # the main menu's 'Game Settings Button' (form index 3)
-    checks.append(dict(what='hover settings button', expect=SETTINGS_BUTTON, **hover))
+    i, listing = widget(g, MAIN, 'game_settings', 'hover settings button')
+    x, y, w, h = listing[i]['rect']
+    width, height = window_state(g)['window']
+    hover = pointer(g, MAIN, (x + w / 2) / width, (y + h / 2) / height)
+    checks.append(dict(what='hover settings button', expect='game_settings', **hover))
     caps['menu_hover'] = g.capture('menu_hover')
-    click = pointer(g, MAIN, 0.5, 0.75, 'lclick')
-    st = g.wait(lambda s: s['form'] == SETTINGS, 'settings opened by a click', 30)
-    checks.append(dict(what='click settings button', expect_form=SETTINGS, form_after=st['form'], **click))
+    st = press(g, None, MAIN, 'game_settings', (SETTINGS,), 'settings opened by a click', 30)
+    checks.append(dict(what='click settings button', op='iclick', key='game_settings', form=MAIN,
+                       expect_form=SETTINGS, form_after=st['form']))
     time.sleep(1.5)
     pointer(g, SETTINGS, *PARK)
     caps['settings'] = g.capture('settings')
-    click = pointer(g, SETTINGS, 0.131, 0.971, 'lclick')   # 'GS OK Button'
-    st = g.wait(lambda s: s['form'] == MAIN, 'menu again by clicking OK', 30)
-    checks.append(dict(what='click settings OK', expect_form=MAIN, form_after=st['form'], **click))
-    g.click(MAIN, 0, SINGLE, 'single player')
-    g.click(SINGLE, 1, LOBBY, 'random map setup')
+    st = press(g, None, SETTINGS, 'ok', (MAIN,), 'menu again by clicking OK', 30)
+    checks.append(dict(what='click settings OK', op='iclick', key='ok', form=SETTINGS,
+                       expect_form=MAIN, form_after=st['form']))
+    press(g, None, MAIN, 'single_player', (SINGLE,), 'single player')
+    press(g, None, SINGLE, 'random_map', (LOBBY,), 'random map setup')
     time.sleep(5)
-    g.click(LOBBY, 10, GAME, 'start game', timeout=300)
+    press(g, None, LOBBY, 'start_game', (GAME,), 'start game', timeout=300)
     first = g.state()['telemetry']
     g.wait(lambda s: s['telemetry'].get('ticks', 0) > first.get('ticks', 0) and s['telemetry'].get('map'),
            'physics ticks advancing', 120)
@@ -137,33 +137,34 @@ def run(a):
         if a.exercise == 'ui-captures':
             return ui_captures(g, a, summary)
         if a.exercise == 'settings':
-            g.click(MAIN, SETTINGS_BUTTON, SETTINGS, 'game settings')
+            press(g, None, MAIN, 'game_settings', (SETTINGS,), 'game settings')
             time.sleep(2)
             summary['captures']['settings'] = g.capture('settings')
             summary['combos_before'] = g.state()['combos']
             for item in a.settings_select:
                 control, _, index = item.partition('=')
                 control, index = int(control), int(index)
-                seq = g.command(f'select {SETTINGS} {control} {index}')
+                seq = fixture_driver._command(g, f'mselect {SETTINGS} {control} {index}', ('model-queued',),
+                                              f'settings combo {control}')
                 g.wait(lambda s: s['command'] >= seq and s['combos'].get(control, {}).get('sel') == index,
                        f'combo {control} = {index}', 30)
                 g.note(f'SETTINGS combo {control} = {index} {g.state()["combos"][control]["lines"][index]!r}')
             time.sleep(1)
             summary['captures']['settings_selected'] = g.capture('settings_selected')
-            g.click(SETTINGS, SETTINGS_OK, MAIN, 'settings OK')
+            press(g, None, SETTINGS, 'ok', (MAIN,), 'settings OK')
             time.sleep(1)
             summary['config'] = (g.out / 'config.yaml').read_text(encoding='latin-1')
             summary['result'] = 'PASS'
             return summary
-        g.click(MAIN, 0, SINGLE, 'single player')
-        g.click(SINGLE, 1, LOBBY, 'random map setup')
+        press(g, None, MAIN, 'single_player', (SINGLE,), 'single player')
+        press(g, None, SINGLE, 'random_map', (LOBBY,), 'random map setup')
         if a.exercise == 'ai-game':
             summary['lobby'] = setup_lobby(g, a)
         else:
             time.sleep(5)
         g.capture('lobby')
         t0 = time.monotonic()
-        g.click(LOBBY, 10, GAME, 'start game', timeout=300)
+        press(g, None, LOBBY, 'start_game', (GAME,), 'start game', timeout=300)
         g.note(f'GAME form reached in {time.monotonic() - t0:.0f} s')
         if a.exercise == 'ai-game':
             # the civilization timer pre-empt (ai_game.py): open the builder and cancel it, so no timer form pauses

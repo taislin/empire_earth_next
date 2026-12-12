@@ -11,12 +11,23 @@ use iced_core::{mouse, overlay, renderer, Clipboard, Element, Event, Length, Rec
 /// `content` with the hot keys `keys`: each a named key and the message its press publishes.
 pub struct KeyShortcuts<'a, M, R> {
     keys: Vec<(key::Named, M)>,
+    input_only: bool,
     content: Element<'a, M, Theme, R>,
 }
 
 impl<'a, M, R> KeyShortcuts<'a, M, R> {
     pub fn new(content: impl Into<Element<'a, M, Theme, R>>) -> Self {
-        Self { keys: Vec::new(), content: content.into() }
+        Self { keys: Vec::new(), input_only: false, content: content.into() }
+    }
+
+    /// Bind line navigation to just this input. Moving through history puts
+    /// the caret at the end of the replacement value.
+    pub fn for_text_input(input: iced_widget::TextInput<'a, M, Theme, R>) -> Self
+    where
+        M: Clone + 'a,
+        R: crate::UiRenderer + 'a,
+    {
+        Self { keys: Vec::new(), input_only: true, content: input.into() }
     }
 
     /// The key `named` publishes `message` (the first of a key's entries wins).
@@ -72,6 +83,14 @@ impl<M: Clone, R: crate::UiRenderer> Widget<M, Theme, R> for KeyShortcuts<'_, M,
         }
         if let Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(named), .. }) = event {
             if let Some((_, message)) = self.keys.iter().find(|(k, _)| k == named) {
+                if self.input_only {
+                    // The input constructor retains TextInput's tag and widget state.
+                    let state = tree.state.downcast_mut::<iced_widget::text_input::State<R::Paragraph>>();
+                    if !state.is_focused() {
+                        return;
+                    }
+                    state.move_cursor_to_end();
+                }
                 shell.publish(message.clone());
                 shell.capture_event();
             }
@@ -176,5 +195,22 @@ mod tests {
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
         ]);
         assert_eq!(ui.into_messages().collect::<Vec<_>>(), vec![Msg::Clicked]);
+    }
+
+    #[test]
+    fn line_shortcuts_only_reach_the_focused_input() {
+        let field = |msg| {
+            KeyShortcuts::for_text_input(iced_widget::text_input("", "").on_input(|_| Msg::Clicked))
+                .on_key(key::Named::ArrowUp, msg)
+        };
+        let content = iced_widget::column![field(Msg::Ok), field(Msg::Cancel)];
+        let mut ui: Simulator<'_, Msg, Theme, Cpu> =
+            Simulator::with_size(Settings::default(), Size::new(220., 120.), content);
+        ui.simulate([press(key::Named::ArrowUp)]);
+        let at = Point::new(10.0, 10.0);
+        ui.point_at(at);
+        ui.simulate(crate::events::click_at(at));
+        ui.simulate([press(key::Named::ArrowUp)]);
+        assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Msg::Ok]);
     }
 }

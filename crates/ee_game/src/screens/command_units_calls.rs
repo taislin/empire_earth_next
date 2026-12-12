@@ -1,14 +1,12 @@
-//! The right-drag command control's constructor and destructor bodies in Rust over one-statement C++ shims (UI
-//! lane round 8; the shims are `ee_screenscpp_cu_*` in `User Interface Thread/EEUICCommandUnits.cpp`): the facing
-//! arrow's textured quad model and its "Unit Facing Arrow" texture. `cu` is the `EEUICCommandUnits*`.
-
+//! The facing arrow mesh and the original resource lifetime replay.
 use ee_base::math::types::{Ge3DPoint, GeVector};
 use ee_render::gfx::effects::EeGfxTexCoord;
 use ee_render::gfx::mesh::{
     EeGfxMeshTriangle, EeGfxMeshVertex, EE_GFX_MESH_COORD, EE_GFX_MESH_NORMAL, EE_GFX_MESH_POINT,
 };
 
-use crate::screens::game_cpp::Cpp;
+#[cfg(test)]
+use crate::screens::game_cpp::Fake;
 
 /// The arrow's corners and their texture coordinates.
 const CU_POINTS: [[f32; 3]; 4] = [[-0.25, 0.5, 0.0], [0.25, 0.5, 0.0], [0.25, 0.0, 0.0], [-0.25, 0.0, 0.0]];
@@ -33,7 +31,8 @@ pub(crate) fn arrow_mesh() -> (Vec<EeGfxMeshVertex>, Vec<EeGfxMeshTriangle>) {
 }
 
 /// The constructor's body after the record and the display mode (`listener` the `EEAMouseClick*`).
-pub(crate) fn construct(c: &mut impl Cpp, cu: usize, listener: usize) {
+#[cfg(test)]
+fn construct(c: &mut Fake, cu: usize, listener: usize) {
     c.cu_set_listener(cu, listener);
     c.cu_listener_reference(cu);
     c.cu_always_dirty(cu);
@@ -48,24 +47,11 @@ pub(crate) fn construct(c: &mut impl Cpp, cu: usize, listener: usize) {
 }
 
 /// The destructor's body.
-pub(crate) fn destroy(c: &mut impl Cpp, cu: usize) {
+#[cfg(test)]
+fn destroy(c: &mut Fake, cu: usize) {
     c.cu_listener_dereference(cu);
     c.cu_model_dereference(cu);
     c.cu_texture_dereference(cu);
-}
-
-#[cfg(not(test))]
-pub(crate) mod ffi {
-    use crate::screens::game_cpp::Ffi;
-
-    /// `EEUICCommandUnits`' constructor's body after the record and the display mode.
-    pub fn ee_screens_cu_construct(cu: usize, listener: usize) {
-        super::construct(&mut Ffi, cu, listener)
-    }
-    /// `~EEUICCommandUnits`' body.
-    pub fn ee_screens_cu_destroy(cu: usize) {
-        super::destroy(&mut Ffi, cu)
-    }
 }
 
 #[cfg(test)]

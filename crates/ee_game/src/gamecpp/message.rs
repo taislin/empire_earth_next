@@ -845,7 +845,9 @@ pub fn msg_start_loading(m: P) {
     let comms = super::net::global();
     comms.set(EeNetCommsField::NumHumanPlayers, get::<u8>(m, 1) as u32);
     comms.set(EeNetCommsField::IsMultiplayerSession, (get::<u8>(m, 1) > 1) as u32);
-    crate::screens::ui_objects::ui_post_start_loading();
+    if !crate::won_glue::defer_join_loading() {
+        crate::screens::ui_objects::ui_post_start_loading();
+    }
 }
 
 /// The improvement queued for the unit's type if its owner can buy it; otherwise the local owner hears an error
@@ -1034,9 +1036,6 @@ pub fn msg_world_act(m: P, i: &[i64], f: &[f32], a: P, b: P) {
             super::entry_options_write_lock(false);
             md::ui_lobby_update_player(i[1], i[2]);
         }
-        // the lobby's chat line (EEMChat, posted as EEAAddChatMessage): only the multiplayer lobby's chat box sent
-        // it, and no game opens that lobby (WON staging is the players' lobby; PORT_LEARNINGS, p3-2c)
-        EE_NETMSG_WACT_POST_CHAT => {}
         EE_NETMSG_WACT_TIMER_EXPIRED => {
             let event = super::server_direct::new_screen_event(crate::screens::cpp_events::EE_SCREENS_EV_TIMER_EXPIRED);
             md::ui_post_event(event);
@@ -1463,12 +1462,8 @@ pub fn msg_player_act(i: &[i64], pl: P) {
                 0,
             );
         }
-        EE_NETMSG_PACT_UPDATE_HELP => {
-            let index = crate::gamecpp::records::world(world()).mCurrentPlayer as i64;
-            if prts(world_player(index)).mPlayerID == prts(pl).mPlayerID {
-                md::main_form_update_help();
-            }
-        }
+        // Iced refreshes the hovered command's cost with the next HUD snapshot.
+        EE_NETMSG_PACT_UPDATE_HELP => {}
         EE_NETMSG_PACT_PATROL_GROUP => {
             let unit = crate::gamecpp::gameops_direct::un_cast_complex(
                 crate::gamecpp::gameops_direct::world_unit(0, &[i[1]], &[]) as usize,

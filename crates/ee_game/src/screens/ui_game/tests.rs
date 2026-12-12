@@ -108,6 +108,25 @@ fn golden_ui_game() {
     }
 }
 
+/// `StartLoadingFromEditor`'s and `RestartGame`'s recorded ops on the loading screen's form (`FORM 23`, then the push
+/// or the swap of the form it answered, `RestartGame`'s `LeaveMap` comparing it with the post-game summary's form
+/// first) as they ask now: the push or swap by the form's id (`PUSH_ID`, `SWAP_ID`), no compare (the loading screen
+/// is a screen of the screen stack, no form, and never the summary).
+fn splash_by_id(recorded: Vec<Vec<i64>>) -> Vec<Vec<i64>> {
+    const SPLASH: i64 = EE_SCREENS_UG_FORM_SPLASH;
+    let form = |o: &Vec<i64>, id: i64| o[0] == EE_SCREENS_UG_OP_FORM as i64 && o[1] == id;
+    let splash = recorded.iter().find(|o| form(o, SPLASH)).map(|o| o[3]).expect("the loading screen's form");
+    recorded
+        .into_iter()
+        .filter(|o| !form(o, SPLASH) && !form(o, EE_SCREENS_UG_FORM_POST_GAME_SUMMARY))
+        .map(|o| match o[0] as u32 {
+            EE_SCREENS_UG_OP_PUSH if o[1] == splash => vec![EE_SCREENS_UG_OP_PUSH_ID as i64, SPLASH, o[2], o[3], o[4]],
+            EE_SCREENS_UG_OP_SWAP if o[1] == splash => vec![EE_SCREENS_UG_OP_SWAP_ID as i64, SPLASH, o[2], o[3], o[4]],
+            _ => o,
+        })
+        .collect()
+}
+
 const GOLDEN_MEMBERS: &str = include_str!("../golden_ui_members.txt");
 
 /// `build/sc28/ui/driver.cpp 1 700 golden`: per call (M `LeaveMap`, C `CancelGame`, X `CloseScenarioEditor`, E
@@ -120,7 +139,27 @@ fn golden_ui_members() {
         let mut fields = line.split('|');
         let head: Vec<&str> = fields.next().unwrap().split(' ').collect();
         let args: Vec<i64> = head[1..4].iter().map(|x| x.parse().unwrap()).collect();
-        let ops = fields.map(|f| f.split(' ').map(|x| x.parse().unwrap()).collect()).collect();
+        let mut ops: Vec<Vec<i64>> = fields.map(|f| f.split(' ').map(|x| x.parse().unwrap()).collect()).collect();
+        if matches!(head[0], "L" | "R") {
+            ops = splash_by_id(ops);
+        }
+        if head[0] == "C" {
+            // The original CancelGame fetched form 25 and compared it with the same form before the
+            // one-record test. The destination now travels by id, as the splash does.
+            let lookup =
+                |o: &Vec<i64>| o[0] == EE_SCREENS_UG_OP_FORM as i64 && o[1] == EE_SCREENS_UG_FORM_POST_GAME_SUMMARY;
+            if let Some(summary) = ops.iter().find(|o| lookup(o)).map(|o| o[3]) {
+                assert_eq!(ops.iter().filter(|o| lookup(o)).map(|o| o[3]).collect::<Vec<_>>(), [summary, summary]);
+                ops.retain(|o| !lookup(o));
+                for o in &mut ops {
+                    if o[0] == EE_SCREENS_UG_OP_SWAP as i64 {
+                        assert_eq!(o[1], summary);
+                        o[0] = EE_SCREENS_UG_OP_SWAP_ID as i64;
+                        o[1] = EE_SCREENS_UG_FORM_POST_GAME_SUMMARY;
+                    }
+                }
+            }
+        }
         let mut h = Replay { ops, at: 0, line: k + 1 };
         let which = match head[0] {
             "M" => EE_SCREENS_UG_DO_LEAVE_MAP,
@@ -137,6 +176,18 @@ fn golden_ui_members() {
     }
     for kind in ["M", "C", "X", "E", "L", "B", "R"] {
         assert!(kinds.get(kind).copied().unwrap_or(0) >= 50, "{kinds:?}");
+    }
+}
+
+#[test]
+fn cancel_game_swaps_to_the_summary_by_id_unless_only_gaia_was_recorded() {
+    for one in [false, true] {
+        let mut h =
+            Log { ops: Vec::new(), answer: move |op, _, _, _| i64::from(op == EE_SCREENS_UG_OP_ONE_RECORD && one) };
+        cancel_game(&mut h);
+        assert!(!h.ops.iter().any(|o| o.0 == EE_SCREENS_UG_OP_FORM || o.0 == EE_SCREENS_UG_OP_SWAP));
+        assert_eq!(h.ops.contains(&(EE_SCREENS_UG_OP_SWAP_ID, 25, 0)), !one);
+        assert_eq!(h.ops.contains(&(EE_SCREENS_UG_OP_POP, 0, 0)), one);
     }
 }
 
@@ -170,4 +221,35 @@ fn lag_status_by_form() {
     assert_eq!(lag_status(false, true, 0, true), LagStatus::HideButton);
     assert_eq!(lag_status(false, true, 2, false), LagStatus::BlinkButton);
     assert_eq!(lag_status(false, false, 2, true), LagStatus::Nothing);
+}
+
+#[test]
+fn only_active_game_lag_posts_the_localized_waiting_message() {
+    use crate::screens::main_game::{MainGameHost, EE_SCREENS_TEXT_MG_CHAT_LOG};
+    use crate::screens::ui_game::{lag_status, publish_lag_status};
+
+    #[derive(Default)]
+    struct Chat(Vec<Vec<u8>>);
+    impl MainGameHost for Chat {
+        fn call(&mut self, op: u32, _: u32, _: u32) -> u32 {
+            panic!("unexpected control operation {op:#x}")
+        }
+        fn string(&mut self, id: u32) -> Vec<u8> {
+            assert_eq!(id, 30606);
+            b"localized waiting text".to_vec()
+        }
+        fn put_text(&mut self, which: u32, arg: u32, text: &[u8]) {
+            assert_eq!((which, arg), (EE_SCREENS_TEXT_MG_CHAT_LOG, 0));
+            self.0.push(text.to_vec());
+        }
+    }
+    let mut chat = Chat::default();
+    for (game, setup, player, lagging) in
+        [(false, false, 2, true), (false, true, 0, true), (false, true, 2, true), (true, false, 2, false)]
+    {
+        publish_lag_status(&mut chat, lag_status(game, setup, player, lagging));
+    }
+    assert!(chat.0.is_empty());
+    publish_lag_status(&mut chat, lag_status(true, false, 2, true));
+    assert_eq!(chat.0, [b"localized waiting text".to_vec()]);
 }

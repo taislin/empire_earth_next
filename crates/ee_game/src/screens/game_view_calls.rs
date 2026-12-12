@@ -26,8 +26,6 @@ pub(crate) fn view(c: &mut impl Cpp, group: u32, arg: u32) -> EeScreensGameView 
             }
             v.rasterizer_count = c.gv_display_rasterizers();
             v.not_korean = c.gv_not_korean();
-            v.pgs_page = c.gv_pgs_page();
-            v.pgs_screenshots = c.gv_pgs_screenshots();
             v.grab_scroll_speed = c.gv_grab_scroll_speed();
             v.settings_zoom_enabled = c.gv_settings_zoom();
             v.zoom_enabled = c.gv_zoom_enabled();
@@ -125,10 +123,14 @@ pub(crate) fn texts(c: &mut impl Cpp, group: u32, arg: u32) -> Vec<u8> {
                     add(&mut |o| c.gt_player_civilization(player, o));
                 }
             }
-            EE_SCREENS_VIEW_TEXTS_WORLD => add(&mut |o| c.gt_world_campaign_name(o)),
+            EE_SCREENS_VIEW_TEXTS_WORLD => {
+                c.gt_world_campaign_name(&mut out);
+                out.push(0);
+            }
             EE_SCREENS_VIEW_TEXTS_RECORD => {
                 if arg < c.gt_record_count() {
-                    add(&mut |o| c.gt_record_name(arg, o));
+                    c.gt_record_name(arg, &mut out);
+                    out.push(0);
                 }
             }
             EE_SCREENS_VIEW_TEXTS_MAP_TYPE => {
@@ -153,6 +155,7 @@ mod tests {
         f.answer("gv_has_header", &[1]).answer("gv_header_players", &[4]);
         let v = view(&mut f, EE_SCREENS_VIEW_SETTINGS, 0);
         assert_eq!((v.current_rasterizer, v.header_players), (1, 4));
+        assert!(!f.calls().contains("gv_pgs"));
         assert_eq!(f.log.iter().filter(|l| l.starts_with("gv_rasterizer_is_current")).count(), 2);
     }
 

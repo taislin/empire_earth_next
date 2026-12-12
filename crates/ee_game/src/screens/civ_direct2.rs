@@ -9,8 +9,8 @@ use std::ffi::CString;
 use std::sync::{Mutex, OnceLock};
 
 use ee_base::fs::cppfile::{self, CppFile};
-use ee_base::fs::spec::{self, EeFsSpec};
-use ee_base::ustring::{ee_ustring_assign, ee_ustring_assign_text, ee_ustring_startup_path};
+use ee_base::fs::spec::EeFsSpec;
+use ee_base::ustring::startup_path;
 use ee_sim::app::unit_sets::ee_unit_sets_contains;
 use ee_sim::units::player_objects::objects_of;
 use ee_sim::world::{WorldRead, WorldView};
@@ -132,24 +132,23 @@ fn chunk<R>(f: impl FnOnce(&mut Chunk) -> R) -> R {
 
 /// `file->Open(kFileAccessRead)`.
 pub(crate) fn civm_file_open(file: usize) -> i32 {
-    // SAFETY: a live C++ file
-    unsafe { cppfile::file_open(file as *mut c_void, 1) as i32 }
+    CppFile(file as *mut c_void).open(1)
 }
 
 /// `file->Read(chunk, 0x1000, read)`.
 pub(crate) fn civm_read_chunk(file: usize) -> i32 {
     chunk(|c| {
-        // SAFETY: a live C++ file; the chunk's bytes and count
-        unsafe { cppfile::file_read(file as *mut c_void, c.bytes.as_mut_ptr(), 0x1000, &mut c.read) }
+        let (status, read) = CppFile(file as *mut c_void).as_file_mut().read_bytes(&mut c.bytes);
+        if let Some(count) = read {
+            c.read = count;
+        }
+        status
     })
 }
 
 /// The chunk's 0x1000 bytes.
 pub(crate) fn civm_chunk_bytes(o: EeScreensShimOut) {
-    chunk(|c| {
-        // SAFETY: an out text is a live Vec<u8> for the call
-        unsafe { crate::screens::game_cpp::ee_screens_shim_out(o.0, c.bytes.as_ptr(), c.bytes.len()) }
-    })
+    chunk(|c| shim_out(o, &c.bytes))
 }
 
 /// `file->Read(byte)`.
@@ -164,134 +163,89 @@ pub(crate) fn civm_byte() -> u8 {
 
 /// `file->Close()`.
 pub(crate) fn civm_file_close(file: usize) {
-    // SAFETY: a live C++ file
-    unsafe { cppfile::file_close(file as *mut c_void) };
+    CppFile(file as *mut c_void).close();
 }
 
-// ---- the civilization file being saved or loaded (EECBCivilizationFiles.cpp's gU565518 0x565518): a C++
-// `FSFileSpec` made at its first use and kept for the process, its members set and called through its record (the
-// class's layout is ee_base fs spec.rs' `EeFsSpec`; `SetVolume`, `SetDirectory` and `SetFile` are plain member
-// assignments)
-
-static GLOBAL_SPEC: OnceLock<usize> = OnceLock::new();
-
-fn global_spec() -> *mut EeFsSpec {
-    *GLOBAL_SPEC.get_or_init(|| Ffi.spec_new()) as *mut EeFsSpec
+// The civilization save/load spec lives for the process. Keep the mutable
+// borrow of its disk record scoped to a single operation.
+fn with_global_spec<R>(f: impl FnOnce(&mut EeFsSpec) -> R) -> R {
+    static SPEC: OnceLock<Mutex<usize>> = OnceLock::new();
+    let handle = SPEC.get_or_init(|| Mutex::new(Ffi.spec_new())).lock().unwrap_or_else(|e| e.into_inner());
+    f(CppFile(*handle as *mut c_void).as_file_mut().as_spec_mut())
 }
 
-/// A shim's text as a C string (up to a NUL: a file name or a directory).
+/// A shim's text as a C string, stopping at the first NUL.
 fn c_text(t: EeScreensShimText) -> CString {
-    let bytes = if t.len == 0 || t.ptr.is_null() {
-        &[][..]
-    } else {
-        // SAFETY: a shim's text lives for the call it is handed to
-        unsafe { core::slice::from_raw_parts(t.ptr, t.len) }
-    };
-    CString::new(bytes.iter().copied().take_while(|&b| b != 0).collect::<Vec<u8>>()).unwrap_or_default()
+    CString::from_vec_with_nul(crate::screens::str_direct::shim_c_text(t)).expect("single trailing NUL")
 }
 
 fn shim_out(o: EeScreensShimOut, bytes: &[u8]) {
-    // SAFETY: an out text is a live Vec<u8> for the call
-    unsafe { crate::screens::game_cpp::ee_screens_shim_out(o.0, bytes.as_ptr(), bytes.len()) }
-}
-
-/// `spec->SetVolume(gStartupVolume)`.
-fn set_volume_startup(spec: *mut EeFsSpec) {
-    // SAFETY: a live spec; the startup volume is Rust-owned for the process
-    unsafe { ee_ustring_assign((*spec).volume.us(), (*ee_ustring_startup_path(false)).usc()) }
-}
-
-/// `spec->SetDirectory(text)`.
-fn set_directory(spec: *mut EeFsSpec, t: EeScreensShimText) {
-    let s = c_text(t);
-    // SAFETY: a live spec
-    unsafe { ee_ustring_assign_text((*spec).directory.us(), s.as_ptr()) }
-}
-
-/// `spec->SetFile(text)`.
-fn set_file(spec: *mut EeFsSpec, t: EeScreensShimText) {
-    let s = c_text(t);
-    // SAFETY: a live spec
-    unsafe { ee_ustring_assign_text((*spec).file.us(), s.as_ptr()) }
+    o.0.extend_from_slice(bytes);
 }
 
 pub(crate) fn cbh_f_volume() {
-    set_volume_startup(global_spec());
+    with_global_spec(|spec| spec.volume.assign(startup_path(false)));
 }
 
 pub(crate) fn cbh_f_directory(t: EeScreensShimText) {
-    set_directory(global_spec(), t);
+    with_global_spec(|spec| spec.directory.assign_bytes(raw_bytes(&t)));
 }
 
 pub(crate) fn cbh_f_name(t: EeScreensShimText) {
-    set_file(global_spec(), t);
+    with_global_spec(|spec| spec.file.assign_bytes(raw_bytes(&t)));
 }
 
 pub(crate) fn cbh_f_open_read() -> i32 {
-    // SAFETY: the live global spec
-    unsafe { spec::ee_fs_spec_open(global_spec(), 1) as i32 }
+    with_global_spec(|spec| spec.open(1))
 }
 
 pub(crate) fn cbh_f_open_write() -> i32 {
-    // SAFETY: the live global spec
-    unsafe { spec::ee_fs_spec_open(global_spec(), 2) as i32 }
+    with_global_spec(|spec| spec.open(2))
 }
 
 pub(crate) fn cbh_f_close() -> i32 {
-    // SAFETY: the live global spec
-    unsafe { spec::ee_fs_spec_close(global_spec()) as i32 }
+    with_global_spec(EeFsSpec::close)
 }
 
 pub(crate) fn cbh_f_delete() -> i32 {
-    // SAFETY: the live global spec
-    unsafe { spec::ee_fs_basic_delete(global_spec()) as i32 }
+    with_global_spec(|spec| spec.basic_delete())
 }
 
 pub(crate) fn cbh_f_create() -> i32 {
-    // SAFETY: the live global spec
-    unsafe { spec::ee_fs_spec_create(global_spec()) as i32 }
+    with_global_spec(EeFsSpec::create)
 }
 
-/// `gU565518.Write(bytes, length, written)`.
 pub(crate) fn cbh_f_write(t: EeScreensShimText) -> i32 {
-    let mut written: u32 = 0;
-    // SAFETY: the live global spec; the shim's bytes live for the call
-    unsafe { spec::ee_fs_spec_write(global_spec(), t.ptr, t.len as u32, &mut written) as i32 }
+    with_global_spec(|spec| spec.write_bytes(raw_bytes(&t)).0)
 }
 
-/// `gU565518.GetFile()`.
 pub(crate) fn cbh_f_file(o: EeScreensShimOut) {
-    // SAFETY: the live global spec
-    shim_out(o, unsafe { (*global_spec()).file.bytes() });
+    with_global_spec(|spec| shim_out(o, spec.file_name_bytes()));
 }
 
-/// `gStartupDirectory`.
 pub(crate) fn cbh_startup_directory(o: EeScreensShimOut) {
-    // SAFETY: the startup directory is Rust-owned for the process
-    shim_out(o, unsafe { (*ee_ustring_startup_path(true)).bytes() });
+    shim_out(o, startup_path(true).bytes());
 }
 
 pub(crate) fn civl_global_close() {
-    // SAFETY: the live global spec
-    unsafe { spec::ee_fs_spec_close(global_spec()) };
+    cbh_f_close();
 }
 
 pub(crate) fn civl_global_volume() {
-    set_volume_startup(global_spec());
+    cbh_f_volume();
 }
 
 pub(crate) fn civl_global_directory(t: EeScreensShimText) {
-    set_directory(global_spec(), t);
+    cbh_f_directory(t);
 }
 
 pub(crate) fn civl_global_file(t: EeScreensShimText) {
-    set_file(global_spec(), t);
+    cbh_f_name(t);
 }
 
 /// `*spec = gU565518`.
 pub(crate) fn civl_spec_assign_global(s: usize) {
-    // SAFETY: two live specs
-    unsafe { spec::ee_fs_spec_assign(s as *mut EeFsSpec, global_spec()) }
+    with_global_spec(|spec| CppFile(s as *mut c_void).as_file_mut().as_spec_mut().assign(spec));
 }
 
 // ---- EELoadCivilization's file (civ_load.rs): a C++ spec of the data path's or the global's copy
@@ -309,14 +263,12 @@ pub(crate) fn civl_spec_new() -> usize {
 }
 
 pub(crate) fn civl_open(s: usize) -> i32 {
-    // SAFETY: a live C++ file
-    unsafe { cppfile::file_open(s as *mut c_void, 1) as i32 }
+    CppFile(s as *mut c_void).open(1)
 }
 
 /// `spec->GetLength(*out)`.
 pub(crate) fn civl_length(s: usize, out: EeScreensShimULongOut) -> i32 {
-    // SAFETY: a live C++ file; the out number is writable
-    unsafe { cppfile::file_length(s as *mut c_void, out.0) as i32 }
+    CppFile(s as *mut c_void).length(out.0)
 }
 
 pub(crate) fn civl_buffer_resize(size: u64) {
@@ -326,9 +278,8 @@ pub(crate) fn civl_buffer_resize(size: u64) {
 /// `spec->Read(buffer, size, read)`.
 pub(crate) fn civl_read(s: usize, size: u64) -> i32 {
     let mut b = BYTES.lock().unwrap_or_else(|e| e.into_inner());
-    let mut got: u32 = 0;
-    // SAFETY: a live C++ file; the buffer holds `size` bytes (civl_buffer_resize)
-    unsafe { cppfile::file_read(s as *mut c_void, b.as_mut_ptr(), size as u32, &mut got) }
+    let length = size as u32 as usize;
+    CppFile(s as *mut c_void).as_file_mut().read_bytes(&mut b[..length]).0
 }
 
 pub(crate) fn civl_buffer(o: EeScreensShimOut) {
@@ -344,8 +295,7 @@ pub(crate) fn civl_message(t: EeScreensShimText) {
 }
 
 pub(crate) fn civl_close(s: usize) {
-    // SAFETY: a live C++ file
-    unsafe { cppfile::file_close(s as *mut c_void) };
+    CppFile(s as *mut c_void).close();
 }
 
 /// `delete spec` (EEScreens.cpp's spec_delete).
@@ -449,10 +399,10 @@ use crate::screens::civ_load::{load_civilization, upgrades_of};
 /// or the relative one (`"Civilizations\\"`).
 pub(crate) fn civl_directory(user: bool, o: EeScreensShimOut) {
     if user {
-        cbh_startup_directory(o);
-        shim_out(o, b"Users\\default\\");
+        o.0.extend_from_slice(startup_path(true).bytes());
+        o.0.extend_from_slice(b"Users\\default\\");
     }
-    shim_out(o, b"Civilizations\\");
+    o.0.extend_from_slice(b"Civilizations\\");
 }
 
 /// CVLD (TEST ONLY: the capture's record of one load; `out_name` the `UWideString*` as a C string).
@@ -474,23 +424,18 @@ pub(crate) fn civl_capture(
     };
     crate::screens::civ_capture::load(
         &mut Ffi,
-        raw_bytes(name),
+        raw_bytes(&name),
         user,
         result as i32,
         civ_name,
-        &upgrades_of(raw_bytes(upgrades)),
+        &upgrades_of(raw_bytes(&upgrades)),
         &mut ee_sim::app::capture::commit,
     )
 }
 
 /// A shim text's bytes.
-fn raw_bytes<'a>(t: EeScreensShimText) -> &'a [u8] {
-    if t.len == 0 {
-        &[]
-    } else {
-        // SAFETY: a text lives for the call it is handed to
-        unsafe { core::slice::from_raw_parts(t.ptr, t.len) }
-    }
+fn raw_bytes<'a>(t: &EeScreensShimText<'a>) -> &'a [u8] {
+    t.bytes()
 }
 
 /// `new EEMRecord(kind, {player, points, upgrades, name})` (`name` a `UWideString*`): a civilization's upgrades
@@ -512,7 +457,7 @@ pub(crate) fn cbh_request_new(player: u8, name: EeScreensShimText, upgrades: EeS
     let mut text = EeUWideStringObj { rec: ee_uwstring_new() };
     crate::screens::str_direct::assign_shim_text(text.rec, name);
     let kind = ee_sim::message_ids::EEMessageID::kMessageCivUpgradesRequested as u8;
-    let list = upgrades_of(raw_bytes(upgrades));
+    let list = upgrades_of(raw_bytes(&upgrades));
     let message = civ_upgrades_message(kind, player, 0, &list, &text as *const EeUWideStringObj as usize);
     // SAFETY: this call's own string, copied by the record
     unsafe { text.free() };
@@ -534,7 +479,7 @@ pub(crate) fn pdcs_upgrades_clear() {
 pub(crate) fn pdcs_load(file: EeScreensShimText) -> u32 {
     let mut list = std::mem::take(&mut *pdcs_upgrades());
     let name = crate::screens::str_direct::pdcs_name_at();
-    let result = load_civilization(&mut Ffi, raw_bytes(file), false, name, &mut list);
+    let result = load_civilization(&mut Ffi, raw_bytes(&file), false, name, &mut list);
     *pdcs_upgrades() = list;
     result as u32
 }
@@ -579,22 +524,6 @@ mod cb_sys {
 
 static CB_PLAYERS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
-fn shim_bytes(t: EeScreensShimText) -> &'static [u8] {
-    if t.len == 0 || t.ptr.is_null() {
-        b""
-    } else {
-        // SAFETY: a shim text lives for the call
-        unsafe { core::slice::from_raw_parts(t.ptr, t.len) }
-    }
-}
-
-fn shim_cstr(t: EeScreensShimText) -> CString {
-    let b = shim_bytes(t);
-    let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
-    // SAFETY: `end` stops before any NUL byte
-    unsafe { CString::from_vec_unchecked(b[..end].to_vec()) }
-}
-
 pub(crate) fn cbh_close_form() -> i32 {
     crate::gamecpp::msg_direct::ui_close_form();
     0
@@ -619,7 +548,7 @@ pub(crate) fn cbh_print_text(text: EeScreensShimText) {
     use crate::screens::scratch::EeScreensScratch as S;
     let fmt_rec = crate::screens::str_direct::scratch(S::kScratchCBFormat);
     let out_rec = crate::screens::str_direct::scratch(S::kScratchCBString);
-    let c = shim_cstr(text);
+    let c = c_text(text);
     let mut buf = [0u8; 1024];
     // SAFETY: live scratch UWideStrings; snprintf NUL-terminates `buf`
     unsafe {
@@ -632,31 +561,24 @@ pub(crate) fn cbh_print_text(text: EeScreensShimText) {
 }
 
 pub(crate) fn cbh_quote(text: EeScreensShimText, out: EeScreensShimOut) {
-    let b = shim_bytes(text);
-    let q = ee_data::text::quote_text(b);
-    // SAFETY: `q` is readable for `q.len()`
-    unsafe {
-        crate::screens::game_cpp::ee_screens_shim_out(out.0, q.as_ptr(), q.len());
-    }
+    shim_out(out, &ee_data::text::quote_text(raw_bytes(&text)));
 }
 
-unsafe extern "C" fn cb_answer_write(form: *mut c_void) {
+extern "C" fn cb_answer_write(form: *mut c_void) {
     crate::screens::civ_whole_ffi::ee_screens_cb_answer(crate::screens::civ_whole::EE_SCREENS_CBW_ANSWER_WRITE, form);
 }
-unsafe extern "C" fn cb_answer_delete(form: *mut c_void) {
+extern "C" fn cb_answer_delete(form: *mut c_void) {
     crate::screens::civ_whole_ffi::ee_screens_cb_answer(crate::screens::civ_whole::EE_SCREENS_CBW_ANSWER_DELETE, form);
 }
-unsafe extern "C" fn cb_answer_accept(form: *mut c_void) {
+extern "C" fn cb_answer_accept(form: *mut c_void) {
     crate::screens::civ_whole_ffi::ee_screens_cb_answer(crate::screens::civ_whole::EE_SCREENS_CBW_ANSWER_ACCEPT, form);
 }
 
 pub(crate) fn cbh_question(text: EeScreensShimText, form: usize, answer: u32) {
     const ANSWERS: [crate::gamecpp::server_direct::Callback; 3] = [cb_answer_write, cb_answer_delete, cb_answer_accept];
-    let manager = crate::gamecpp::globals::get!(gUIManager).cast();
-    let b = shim_bytes(text);
+    let b = raw_bytes(&text);
     let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
     crate::gamecpp::server_direct::error_display(
-        manager,
         crate::screens::dialog::EE_SCREENS_DIALOG_QUESTION,
         &b[..end],
         form as *mut c_void,
@@ -669,18 +591,6 @@ pub(crate) fn cbh_question(text: EeScreensShimText, form: usize, answer: u32) {
 pub(crate) fn cbh_set_blink_flag(value: bool) {
     if let Some(f) = crate::gamecpp::records::main_form() {
         f.mIsButtonBlinking = value;
-    }
-}
-
-pub(crate) fn cbh_main_builder_button(form: usize) -> usize {
-    let ctl = ee_ui::direct::control(form as *mut c_void, 5); // kMainGameCivSelectorBuilder
-    if ctl.is_null() {
-        return 0;
-    }
-    if ee_ui::direct::control_is(ctl, ee_ui::controlobj::EeUiControlKind::BlinkingButton) {
-        ctl as usize
-    } else {
-        0
     }
 }
 

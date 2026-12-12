@@ -25,8 +25,6 @@ ee_net = { path = "../ee_net" }
 ee_net_tcp = { path = "../ee_net_tcp" }
 ee_render = { path = "../ee_render" }
 ee_sim = { path = "../ee_sim" }
-ee_ui = { path = "../ee_ui" }
-ee_won_gui = { path = "../ee_won_gui" }
 ee_won_lobby = { path = "../ee_won_lobby" }
 ee_won_net = { path = "../ee_won_net" }
 # in-process crash backtrace symbolication (sim_driver fault.rs)
@@ -51,4 +49,3 @@ test_profile = ["ee_won_lobby/test_profile"]
 # the iced screens' tests (docs/progress/iced-migration-plan.md "Testing")
 iced_test = "0.14.0"
 iced_tiny_skia = { version = "0.14.1", features = ["image"] }
-ee_ui = { path = "../ee_ui" }

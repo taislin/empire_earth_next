@@ -1,6 +1,4 @@
-//! TEST ONLY: the scripted editor's steps on the UI thread (were EESimEditor.cpp's EESimEditorStep,
-//! EESimEditorMarker, EESimEditorDone and RunStep; game core lane, round 12, fork D). The C++ keeps one action class
-//! and one event class whose bodies call these (`ee_sim_driver_sed_action`, `ee_sim_driver_sed_done`).
+//! Run scripted editor actions and completion events on the UI thread.
 //!
 //! A step: an action in the UI thread's action queue (under the UI copy lock and the world's write lock, as every
 //! editor action runs), the clock pinned, the step's code, then the marker. The marker posts itself again three
@@ -26,8 +24,6 @@ pub enum Act {
     Step { code: fn(*mut c_void), ctx: *mut c_void, rounds: i64 },
     /// the step's last action: reposts left, then the end with its rounds
     Marker { left: i64, rounds: i64 },
-    /// the step's end (an event on the UI thread's message queue)
-    Done { rounds: i64 },
     /// a call on the UI thread (the UI fixture's marker and sends)
     Call { code: fn(usize), arg: usize },
 }
@@ -38,16 +34,11 @@ static DONE: Condvar = Condvar::new();
 /// The time TMGetTime answers on the UI thread for the next step.
 static CLOCK: AtomicI64 = AtomicI64::new(1000);
 
-/// An action (or, for [`Act::Done`], an event) of the act posted to the UI thread; the act is freed after its last run.
+/// Post an action to the UI thread. Its final run frees the action state.
 fn post(act: Act) {
-    let done = matches!(act, Act::Done { .. });
     let state = Box::into_raw(Box::new(act)) as usize;
-    let item = h(if done { O::C12DoneNew } else { O::C12ActionNew }, state, &[]) as usize;
-    if done {
-        gc::msg_direct::ui_post_event(item);
-    } else {
-        gc::post_action(item);
-    }
+    let item = h(O::C12ActionNew, state, &[]) as usize;
+    gc::post_action(item);
     crate::screens::obj_direct::ref_release(item);
 }
 
@@ -96,14 +87,15 @@ pub unsafe fn ee_sim_driver_sed_action(action: *mut c_void, state: *mut c_void) 
             }
             let rounds = *rounds;
             drop(Box::from_raw(act));
-            post(Act::Done { rounds });
+            let event = crate::screens::game_event::event_new(7, 0, StepDone { rounds }) as usize;
+            gc::msg_direct::ui_post_event(event);
+            crate::screens::obj_direct::ref_release(event);
         }
         Act::Call { code, arg } => {
             let (code, arg) = (*code, *arg);
             drop(Box::from_raw(act));
             code(arg);
         }
-        Act::Done { .. } => {}
     }
 }
 
@@ -112,23 +104,25 @@ pub fn post_call(code: fn(usize), arg: usize) {
     post(Act::Call { code, arg });
 }
 
-/// The end's run (UIEvent::ProcessEvent of the C++ event class): another round, or the clock let run and the driver
-/// woken. Always 0.
-///
-/// # Safety
-/// `state` is the event's act from [`post`].
-pub unsafe fn ee_sim_driver_sed_done(state: *mut c_void) -> i64 {
-    let act = Box::from_raw(state as *mut Act);
-    let Act::Done { rounds } = *act else { return 0 };
-    match done_step(rounds) {
-        Some(next) => post(Act::Marker { left: 3, rounds: next }),
-        None => {
-            pin(-1);
-            *FINISHED.lock().unwrap_or_else(|e| e.into_inner()) = true;
-            DONE.notify_all();
+/// A queued completion owns the round count directly, including if the queue
+/// drops it during shutdown without processing it.
+#[derive(Debug)]
+struct StepDone {
+    rounds: i64,
+}
+
+impl crate::screens::game_event::Event for StepDone {
+    unsafe fn process(&self, _: *mut c_void, _: *mut c_void) -> i32 {
+        match done_step(self.rounds) {
+            Some(next) => post(Act::Marker { left: 3, rounds: next }),
+            None => {
+                pin(-1);
+                *FINISHED.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                DONE.notify_all();
+            }
         }
+        0
     }
-    0
 }
 
 /// RunStep: the code run as a step and its end waited for; false after a minute without it.

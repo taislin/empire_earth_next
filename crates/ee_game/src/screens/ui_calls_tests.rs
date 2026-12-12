@@ -5,6 +5,13 @@ use crate::screens::game_cpp::Fake;
 use crate::screens::ui_thread::EE_SCREENS_UI_EV_MUSIC_VOLUME;
 
 #[test]
+fn graphics_start_requests_redraw_before_resuming() {
+    let mut f = Fake::default();
+    assert_eq!(ui_game(&mut f, 1, EE_SCREENS_UG_OP_GRAPHICS_START, 0, 0), Some(0));
+    assert_eq!(f.calls(), "request_redraw()\ngfx_post_resume()");
+}
+
+#[test]
 fn pause_graphics_waits() {
     let mut f = Fake::default();
     f.answer("gfx_paused", &[0, 0, 1]);
@@ -41,35 +48,9 @@ fn changes_the_rasterizer() {
         "game_window_client_origin()\npointer_post(1026)\npointer_shown()\nrasterizer_screen_count()\n\
          rasterizer_release_screen(0)\nrasterizer_screen_count()\nrasterizer_release_screen(1)\nrasterizer_screen_count()\n\
          delete_effect_batch_buffers()\nrasterizer_deactivate()\nverify_rasterizer_deactivated(0)\nrasterizer_select(1)\n\
-         gfx_post_set_rasterizer(0)\nmanager_change_rasterizer()\nmenu_width()\nmenu_height()\npointer_shown()"
+         gfx_post_set_rasterizer(0)\nmenu_width()\nmenu_height()\npointer_shown()"
     ));
     assert!(calls.ends_with("change_game_screen(1024, 768, false)\nmanager_relayout_all()\nmini_map()"));
-}
-
-#[test]
-fn the_motd_and_select_server() {
-    let mut f = Fake::default();
-    f.answer("manager_form_visible", &[1]).answer("manager_form_control", &[9]);
-    show_message_of_the_day(&mut f, 100, 200);
-    assert_eq!(
-        f.calls(),
-        "manager_lock_for_copy()\nmanager_form_visible(30)\nmanager_form_control(30, 29)\ncontrol_set_display_mode(9, 1)\n\
-         label_delete_array(9)\nlabel_append_wide(9, 100)\nlabel_append_wide(9, 200)\nmanager_unlock_for_copy()"
-    );
-    let mut f = Fake::default();
-    show_message_of_the_day(&mut f, 100, 200);
-    assert_eq!(f.calls(), "manager_lock_for_copy()\nmanager_form_visible(30)\nmanager_unlock_for_copy()");
-    let mut f = Fake::default();
-    f.answer("manager_form_visible", &[1]).answer("select_server_event_new", &[4]);
-    f.answer("manager_form_control", &[10, 11]).answer("check_box_checked", &[1]);
-    open_select_server(&mut f);
-    assert_eq!(
-        f.calls(),
-        "manager_lock_for_copy()\nmanager_form_visible(30)\nselect_server_event_new()\nmanager_form_set_open_event(38, 4)\n\
-         event_dereference(4)\nmanager_form_control(30, 28)\nmanager_form_control(30, 22)\ncheck_box_checked(10)\n\
-         won_password_from_edit(11)\npreferences_save()\nmultiplayer_string_from_edit(11)\nmanager_pop_to(30)\n\
-         manager_push(38)\nmanager_unlock_for_copy()"
-    );
 }
 
 #[test]
@@ -151,7 +132,7 @@ fn the_builder_music_and_choice() {
     ui_game(&mut f, 1, EE_SCREENS_UG_OP_CB_MUSIC, 2, 0);
     assert_eq!(
         f.calls(),
-        "manager_form(7)\nform_music(7, out)\nmanager_form(7)\nform_set_music(7, \"\")\nmanager_form(7)\n\
+        "form_music(7, out)\nform_set_music(7, \"\")\n\
          form_set_music(7, \"menu.mp3\")"
     );
     let mut f = Fake::default();
@@ -180,13 +161,11 @@ fn the_messages_events_and_actions() {
         "chat_entry_new()\nchat_entry_text_from_dialog(3, 8)\nchat_entry_set_type(3, 1)\nchat_log_add(3)\nchat_entry_delete(3)"
     );
     let mut f = Fake::default();
-    assert_eq!(ui_event(&mut f, EE_SCREENS_UI_EV_MUSIC_VOLUME, 0, 0, 0), Some(0));
+    assert_eq!(ui_event(&mut f, EE_SCREENS_UI_EV_MUSIC_VOLUME, 0), Some(0));
     assert_eq!(f.calls(), "conductor()");
     let mut f = Fake::default();
     f.answer("conductor", &[1]).answer("conductor_volume", &[1]);
-    assert_eq!(ui_event(&mut f, EE_SCREENS_UI_EV_MUSIC_VOLUME, 0, 0, 0), Some(1.0f32.to_bits() as i64));
-    assert_eq!(ime_attributes(5, 1, 2), [2, 1, 1, 2, 2]);
-    assert_eq!(ime_attributes(3, -1, 0), [2, 2, 2]);
+    assert_eq!(ui_event(&mut f, EE_SCREENS_UI_EV_MUSIC_VOLUME, 0), Some(1.0f32.to_bits() as i64));
     let mut f = Fake::default();
     action(&mut f, EE_SCREENS_ACTION_LOCK);
     action(&mut f, EE_SCREENS_ACTION_UNLOCK);
@@ -205,9 +184,9 @@ fn window_events_one_call_ops() {
     };
     let mut f = Fake::default();
     f.answer("conductor", &[5]).answer("ui_has_window", &[1]);
-    assert_eq!(ui_event(&mut f, EE_SCREENS_UI_EV_HAS, EE_SCREENS_UI_GLOBAL_CONDUCTOR, 0, 0), Some(1));
-    assert_eq!(ui_event(&mut f, EE_SCREENS_UI_EV_HAS, EE_SCREENS_UI_GLOBAL_WINDOW, 0, 0), Some(1));
+    assert_eq!(ui_event(&mut f, EE_SCREENS_UI_EV_HAS, EE_SCREENS_UI_GLOBAL_CONDUCTOR), Some(1));
+    assert_eq!(ui_event(&mut f, EE_SCREENS_UI_EV_HAS, EE_SCREENS_UI_GLOBAL_WINDOW), Some(1));
     let bits = 0.5f32.to_bits() as i64;
-    assert_eq!(ui_event(&mut f, EE_SCREENS_UI_EV_SET_MASTER_VOLUME, bits, 0, 0), Some(0));
+    assert_eq!(ui_event(&mut f, EE_SCREENS_UI_EV_SET_MASTER_VOLUME, bits), Some(0));
     assert_eq!(f.calls(), "conductor()\nui_has_window()\nui_set_master_volume(0.5)");
 }

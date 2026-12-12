@@ -134,7 +134,7 @@ fn facts() -> EeGfxGraphicFacts {
 
 fn run(op: EeGfxEffect3DOp, r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut Host, x: &mut LogRaster) -> i32 {
     // SAFETY: the record is live and only reached through this pointer during the call
-    effect2d(op, r, g, h, x)
+    x.drawn(op.draws(), |l| effect2d(op, r, g, h, l))
 }
 
 #[test]

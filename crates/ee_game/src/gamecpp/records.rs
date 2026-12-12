@@ -262,9 +262,11 @@ pub fn cp_fields_mut<'a>(c: P) -> &'a mut ee_sim::cp::fields::EeCpFields {
     &mut at_head_mut::<Player>(c, 0).computer.as_deref_mut().expect("cp_fields: player is not a computer player").fields
 }
 
-/// The record of a live `UIEvent*` (`ee_ui::eventobj::EeUiEventFields`).
-pub fn ui_event<'a>(event: P) -> &'a mut ee_ui::eventobj::EeUiEventFields {
-    at_head_mut(ee_ui::eventobj::fields_of(event as *mut core::ffi::c_void) as P, 0)
+/// The shared handler for a live game event.
+#[cfg(not(test))]
+pub(crate) fn ui_event<'a>(event: P) -> &'a crate::screens::game_event::Record {
+    // SAFETY: the caller holds a reference to a live event for the borrow.
+    unsafe { &*at_head(event, 0) }
 }
 
 /// Player `index`'s computer player (`gWorld.mPlayers[index]->mComputerPlayer`; 0 for none).

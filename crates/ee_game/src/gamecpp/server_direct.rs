@@ -15,6 +15,7 @@ use super::globals::get;
 use super::wstr;
 use super::{records, P};
 use crate::screens::editor_selt::{c_format, EeScreensSeltArg as Arg};
+use crate::screens::world_stack;
 
 /// `gGameVersion`'s text.
 pub(crate) fn game_version() -> Vec<u8> {
@@ -27,10 +28,14 @@ enum SdCmd<'a> {
     MbsCmp(&'a [u8], &'a [u8], bool),
     EeGlue(ee_won_lobby::eeglue::EeWonEeGlueCall, isize, isize),
     #[cfg(not(test))]
-    DialogShow(*mut c_void, u32, *const c_void, *mut c_void, Option<Callback>, Option<Callback>, bool),
+    DialogShow(u32, *const c_void, *mut c_void, Option<Callback>, Option<Callback>, bool),
     LoadSound(&'a mut EeUStringObj),
     #[cfg(not(test))]
-    OpenSaveGame(crate::screens::game_cpp::EeScreensShimText, crate::screens::game_cpp::EeScreensShimText, *mut P),
+    OpenSaveGame(
+        crate::screens::game_cpp::EeScreensShimText<'a>,
+        crate::screens::game_cpp::EeScreensShimText<'a>,
+        *mut P,
+    ),
 }
 
 fn exec_sd(cmd: SdCmd<'_>) -> isize {
@@ -47,18 +52,9 @@ fn exec_sd(cmd: SdCmd<'_>) -> isize {
             }
             SdCmd::EeGlue(call, a, b) => ee_won_lobby::eeglue::ee_won_eeglue_call(call, a, b, 0),
             #[cfg(not(test))]
-            SdCmd::DialogShow(manager, kind, text, data, first, second, flag) => {
-                crate::screens::dialog_inputs_ffi::ee_screens_dialog_show(
-                    manager,
-                    kind,
-                    text,
-                    1,
-                    data,
-                    first.map_or(core::ptr::null(), |f| f as *const c_void),
-                    second.map_or(core::ptr::null(), |f| f as *const c_void),
-                    core::ptr::null_mut(),
-                    flag,
-                );
+            SdCmd::DialogShow(kind, text, data, first, second, flag) => {
+                let bytes = crate::screens::hud_direct::wide_bytes(text.cast());
+                error_display(kind, &bytes, data, first, second, flag);
                 0
             }
             SdCmd::LoadSound(s) => {
@@ -273,9 +269,7 @@ extern "C" fn cancel_game_callback(_form: *mut c_void) {
 /// `gUIManager->DisplayMessage(text, true, NULL, cancel ? the cancel-game callback : NULL, flag)`.
 pub(crate) fn display_message(text: P, cancel: bool, flag: bool) {
     let callback: Option<Callback> = if cancel { Some(cancel_game_callback) } else { None };
-    let manager = get!(gUIManager);
     error_display_at(
-        manager,
         crate::screens::dialog::EE_SCREENS_DIALOG_MESSAGE,
         text as *const c_void,
         core::ptr::null_mut(),
@@ -292,7 +286,6 @@ pub(crate) type Callback = unsafe extern "C" fn(*mut c_void);
 /// centred, no close form) over the text's bytes: `gUIManager->DisplayMessage(text, true, data, first, flag)`,
 /// `DisplayQuestion(text, true, data, first, second)`.
 pub(crate) fn error_display(
-    manager: *mut c_void,
     kind: u32,
     text: &[u8],
     data: *mut c_void,
@@ -300,14 +293,18 @@ pub(crate) fn error_display(
     second: Option<Callback>,
     flag: bool,
 ) {
-    let mut w = ee_base::ustring::EeUWideStringObj::from_bytes(text);
-    error_display_at(manager, kind, core::ptr::from_ref(&w).cast::<c_void>(), data, first, second, flag);
-    super::wstr::free_wide(&mut w);
+    #[cfg(not(test))]
+    {
+        use crate::screens::dialog::request::{Answer, Request};
+        let answers = [first, second].map(|cb| cb.map(|f| Answer::Call(f, core::sync::atomic::AtomicPtr::new(data))));
+        crate::screens::dialog_inputs_ffi::show(kind, Request::new(text.to_vec(), answers), flag);
+    }
+    #[cfg(test)]
+    let _ = (kind, text, data, first, second, flag);
 }
 
 /// As [`error_display`], over a `UWideString*`.
 pub(crate) fn error_display_at(
-    manager: *mut c_void,
     kind: u32,
     text: *const c_void,
     data: *mut c_void,
@@ -316,23 +313,19 @@ pub(crate) fn error_display_at(
     flag: bool,
 ) {
     #[cfg(not(test))]
-    exec_sd(SdCmd::DialogShow(manager, kind, text, data, first, second, flag));
+    exec_sd(SdCmd::DialogShow(kind, text, data, first, second, flag));
     #[cfg(test)]
-    let _ = (manager, kind, text, data, first, second, flag);
-}
-
-fn manager(call: ee_ui::managerobj::EeUiManagerCall, a: isize) -> isize {
-    ee_ui::direct::manager_call(get!(gUIManager), call, a, 0, 0)
+    let _ = (kind, text, data, first, second, flag);
 }
 
 /// `gUIManager->GetFormByID(id)`.
 pub(crate) fn form_by_id(id: i64) -> P {
-    manager(ee_ui::managerobj::EeUiManagerCall::FormById, id as isize) as P
+    world_stack::form_by_id(id as u32) as P
 }
 
 /// `gUIManager->GetCurrentForm()`.
 pub fn current_form() -> P {
-    manager(ee_ui::managerobj::EeUiManagerCall::CurrentForm, 0) as P
+    world_stack::current_form_ptr() as P
 }
 
 /// Whether form `id` is the current form; a model-backed form (`iced_ui::nav`) is current when its screen tops
@@ -346,7 +339,7 @@ pub(crate) fn form_is_current(id: i64) -> bool {
 
 /// `gUIManager->IsFormVisible(gUIManager->GetFormByID(id))`.
 pub(crate) fn form_visible(id: i64) -> bool {
-    manager(ee_ui::managerobj::EeUiManagerCall::IsFormVisible, form_by_id(id) as isize) != 0
+    world_stack::is_visible(world_stack::form_by_id(id as u32))
 }
 
 /// `gUIManager->Push(gUIManager->GetFormByID(id))`.
@@ -357,7 +350,10 @@ pub(crate) fn push_form(id: i64) {
         crate::screens::lobby_form_ffi::push();
         return;
     }
-    manager(ee_ui::managerobj::EeUiManagerCall::Push, form_by_id(id) as isize);
+    let form = world_stack::form_by_id(id as u32);
+    if !form.is_null() {
+        world_stack::push(form);
+    }
 }
 
 /// `EELobbyPostConnectStatus(connected)`.
@@ -561,7 +557,7 @@ pub(crate) fn open_lobby_game_file(saved: bool, out: &mut P) -> bool {
         use crate::screens::game_cpp::EeScreensShimText;
         let name = wstr::bytes(records::lobby_options_ptr() + super::global_objects::OPT_MAP_TYPE);
         let directory: &[u8] = if saved { b"Saved Games\\" } else { b"Scenarios\\" };
-        let text = |t: &[u8]| EeScreensShimText { ptr: t.as_ptr(), len: t.len() };
+        let text = EeScreensShimText::of;
         // SAFETY: the texts for the call; `out` the caller's
         exec_sd(SdCmd::OpenSaveGame(text(&name), text(directory), out as *mut P)) != 0
     }

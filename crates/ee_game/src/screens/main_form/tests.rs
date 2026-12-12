@@ -251,7 +251,16 @@ fn golden_main_form_members() {
         let mut fields = line.split('|');
         let head: Vec<&str> = fields.next().unwrap().split(' ').collect();
         let (kind, a) = (head[0], head[1].parse::<i64>().unwrap());
-        let ops = fields.map(parse).collect();
+        // The old media loader mirrored each epoch texture onto 23 toolkit bitmaps.
+        // Check the retired writes against the original recording separately.
+        let (retired, ops): (Vec<_>, Vec<_>) = fields.map(parse).partition(|op| matches!(op.head[0], 130 | 141));
+        // Opening the panel used to cache a toolkit background pointer.
+        let retired: Vec<_> = retired.into_iter().filter(|op| op.head != [130, 0, 0, 0]).collect();
+        if !retired.is_empty() {
+            let expected =
+                (103..=106).chain([100]).map(|id| [141, id, 8, 0]).chain((107..=124).map(|id| [141, id, 4, 0]));
+            assert!(retired.into_iter().map(|op| op.head).eq(expected), "line {}", k + 1);
+        }
         let mut h = Replay { ops, at: 0, line: k + 1 };
         let which = match kind {
             "a" => EE_SCREENS_MF_DO_ACTIVATE,

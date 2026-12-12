@@ -3,13 +3,6 @@
 //! shim (EEUIFMGMainGroup.cpp, EEUserInterface.cpp, EECivilizationBuilder.cpp) reading or writing a plain member of
 //! a player, whose records are Rust's (ee_sim world player_fields.rs): read and written here in place.
 
-/// `gWorld.GetCurrentPlayer()` (0: none).
-fn current_player() -> u64 {
-    // SAFETY: the interface's calls come from the game's thread inside a C++ host, which holds the world
-    let t = crate::gamecpp::records::world_read();
-    ee_sim::world::WorldView::global(&t).and_then(|w| w.current_player()).map_or(0, |p| p.handle())
-}
-
 /// `ctx->mPlayer->mCivilization.SetName(ctx->mName)`: `mName = the name`, `mUnchanged = false` (`ctx` the
 /// civilization file host's context, civ_file_calls.rs).
 pub(crate) fn civf_civ_set_name(ctx: usize) {
@@ -98,10 +91,12 @@ pub(crate) fn civf_civ_buy(ctx: usize, upgrade: u32) {
 pub(crate) fn picked_owner_hostile(rec: usize) -> bool {
     // SAFETY: the host's live call record
     let (picked, _) = unsafe { crate::screens::hud_direct::picked_and_first(rec as *const _) };
-    let current = current_player();
-    // SAFETY: as current_player
-    let t = crate::gamecpp::records::world_read();
-    // SAFETY: the world's live current player
-    let me = { ee_sim::world::PlayerView::of(&t, current) }.map_or(0, |p| p.id() as usize);
-    crate::gamecpp::records::arena_unit_view(&t, picked).and_then(|u| u.player()).is_some_and(|p| p.enemy(me) != 0)
+    // Resolve both players using the same world read held by the UI host.
+    let token = crate::gamecpp::records::world_read();
+    let me = ee_sim::world::WorldView::global(&token)
+        .and_then(|world| world.current_player())
+        .map_or(0, |player| player.id() as usize);
+    crate::gamecpp::records::arena_unit_view(&token, picked)
+        .and_then(|unit| unit.player())
+        .is_some_and(|owner| owner.enemy(me) != 0)
 }

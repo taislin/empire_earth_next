@@ -14,11 +14,7 @@ use crate::screens::editor_actions::{
     EE_SCREENS_SEA_STOP_FOLLOW, EE_SCREENS_SEA_TERRAIN, EE_SCREENS_SEU_KILL_PART, EE_SCREENS_SEU_LEAVE_AIR_TRAFFIC,
     EE_SCREENS_SEU_REMOVE_SIMPLE, EE_SCREENS_SEU_ROTATE, EE_SCREENS_SEU_UNLOAD,
 };
-use crate::screens::editor_ids::{
-    EE_SCREENS_SE_ELEVATION_LOWER_BUTTON, EE_SCREENS_SE_ELEVATION_RAISE_BUTTON, EE_SCREENS_SE_MAP_LAND_CUTOFF,
-    EE_SCREENS_SE_MAP_LAND_HEIGHT, EE_SCREENS_SE_MAP_WATER_CUTOFF, EE_SCREENS_SE_MAP_WATER_DEPTH,
-    EE_SCREENS_SE_RB_UNIT_TYPES_OTHER_TECH_LIST, EE_SCREENS_SE_RB_UNIT_TYPES_TECH_LIST,
-};
+use crate::screens::editor_ids::{EE_SCREENS_SE_RB_UNIT_TYPES_OTHER_TECH_LIST, EE_SCREENS_SE_RB_UNIT_TYPES_TECH_LIST};
 use crate::screens::editor_place::{
     EE_SCREENS_SEP_AIRPORT, EE_SCREENS_SEP_BOARD, EE_SCREENS_SEP_CREATE, EE_SCREENS_SEP_F_AIRPORT,
     EE_SCREENS_SEP_F_CLASS, EE_SCREENS_SEP_F_FLIES, EE_SCREENS_SEP_F_GRANARY, EE_SCREENS_SEP_F_SMALL,
@@ -56,8 +52,6 @@ pub const EE_SCREENS_SEAX_TERRAIN_CHANCE: u32 = 3009;
 /// -> whether the world player may place the class i0 on the tile (i1, i2); the unit made there.
 pub const EE_SCREENS_SEAX_PLANT_CAN_PLACE: u32 = 3010;
 pub const EE_SCREENS_SEAX_PLANT_CREATE: u32 = 3011;
-/// -> whether the editor's radio button of id i0 is checked.
-pub const EE_SCREENS_SEAX_RADIO_CHECKED: u32 = 3012;
 /// The statics' longs (`sSeaxLong[i0] = i1`, -> `sSeaxLong[i0]`) and `EEMap::Raise` over them (f0..f3, i0 != 0).
 pub const EE_SCREENS_SEAX_LONG_SET: u32 = 3013;
 pub const EE_SCREENS_SEAX_LONG_GET: u32 = 3014;
@@ -163,20 +157,14 @@ pub const EE_SCREENS_SEAX_BUILD_GATE: u32 = 3092;
 /// -> the world's unit of id i0 (an `RTSUnit*`); -> p's player's id.
 pub const EE_SCREENS_SEAX_UNIT_BY_ID: u32 = 3093;
 pub const EE_SCREENS_SEAX_RTS_UNIT_PLAYER_ID: u32 = 3094;
-/// The elevation file pair: the map tab's list selection read; -> it; -> a new file spec; its directory; its file
-/// (the selection's name, i0 ".txt" else ".dat"); -> its `Open` result; i0 bytes read into q; -> the count read;
-/// closed; deleted; -> the edit box i0's number.
-pub const EE_SCREENS_SEAX_ELEVATION_SELECTION: u32 = 3095;
-pub const EE_SCREENS_SEAX_SELECTION_GET: u32 = 3096;
+/// The elevation file pair: a new file spec, its directory, open, read, byte count, close and delete.
 pub const EE_SCREENS_SEAX_SPEC_NEW: u32 = 3097;
 pub const EE_SCREENS_SEAX_SPEC_DIRECTORY: u32 = 3098;
-pub const EE_SCREENS_SEAX_SPEC_FILE: u32 = 3099;
 pub const EE_SCREENS_SEAX_SPEC_OPEN: u32 = 3100;
 pub const EE_SCREENS_SEAX_SPEC_READ: u32 = 3101;
 pub const EE_SCREENS_SEAX_READ_COUNT: u32 = 3102;
 pub const EE_SCREENS_SEAX_SPEC_CLOSE: u32 = 3103;
 pub const EE_SCREENS_SEAX_SPEC_DELETE: u32 = 3104;
-pub const EE_SCREENS_SEAX_EDIT_INT: u32 = 3105;
 /// The ghost p: -> its class's type; -> the class of type i0 (`EEUnitClass*`); the class p: -> small; -> flies over;
 /// its cruise altitude -> f0; the ghost p's tile, class tile size, animation, transformation (-> t), can place.
 pub const EE_SCREENS_SEAX_GHOST_TYPE: u32 = 3111;
@@ -317,6 +305,9 @@ impl SeaxArgs {
 
 /// The statements' host (`ee_screenscpp_seax`).
 pub trait SeaxHost {
+    fn elevation_tool(&self) -> crate::screens::editor_elevation::ElevationTool;
+    /// Assign the complete file name to one live elevation file spec.
+    fn set_file(&mut self, spec: usize, file: &[u8]);
     fn x(&mut self, op: u32, a: &mut SeaxArgs) -> isize;
 }
 
@@ -398,13 +389,12 @@ pub fn sea<H: SeaxHost + ?Sized>(h: &mut H, op: u32, i: &mut [i32; 6], f: &mut [
             Some(0)
         }
         EE_SCREENS_SEA_ELEVATION_MODE => {
-            if c(h, EE_SCREENS_SEAX_RADIO_CHECKED, 0, 0, &[EE_SCREENS_SE_ELEVATION_RAISE_BUTTON]) != 0 {
-                return Some(0);
-            }
-            if c(h, EE_SCREENS_SEAX_RADIO_CHECKED, 0, 0, &[EE_SCREENS_SE_ELEVATION_LOWER_BUTTON]) != 0 {
-                return Some(1);
-            }
-            Some(2)
+            use crate::screens::editor_elevation::ElevationTool;
+            Some(match h.elevation_tool() {
+                ElevationTool::Hills => 0,
+                ElevationTool::Cliffs => 1,
+                ElevationTool::CliffPaths => 2,
+            })
         }
         EE_SCREENS_SEA_RAISE => {
             for (k, v) in i.iter().take(4).enumerate() {
@@ -660,17 +650,21 @@ fn scan_two(line: &[u8]) -> (u32, u32) {
 /// The map tab's picked elevation file pair (`data\Scenarios\Elevation Maps\NAME.dat` and `.txt`: "WIDTH HEIGHT",
 /// then the shorts) read whole, with the tab's water cutoff and depth, land height and cutoff (the original
 /// `ee_screenscpp_sew_elevation`); `None` when none is picked or the files do not read whole.
-pub fn elevation<H: SeaxHost + ?Sized>(h: &mut H) -> Option<SewElevation> {
-    c(h, EE_SCREENS_SEAX_ELEVATION_SELECTION, 0, 0, &[]);
-    if c(h, EE_SCREENS_SEAX_SELECTION_GET, 0, 0, &[]) == 0 {
-        return None;
-    }
+pub(crate) fn elevation<H: SeaxHost + ?Sized>(
+    h: &mut H,
+    input: Option<crate::screens::editor_map::MapElevation>,
+) -> Option<SewElevation> {
+    let mut input = input?;
     let map = c(h, EE_SCREENS_SEAX_SPEC_NEW, 0, 0, &[]) as usize;
     let info = c(h, EE_SCREENS_SEAX_SPEC_NEW, 0, 0, &[]) as usize;
     c(h, EE_SCREENS_SEAX_SPEC_DIRECTORY, map, 0, &[]);
-    c(h, EE_SCREENS_SEAX_SPEC_FILE, map, 0, &[0]);
+    let base = input.file.len();
+    input.file.extend_from_slice(b".dat");
+    h.set_file(map, &input.file);
     c(h, EE_SCREENS_SEAX_SPEC_DIRECTORY, info, 0, &[]);
-    c(h, EE_SCREENS_SEAX_SPEC_FILE, info, 0, &[1]);
+    input.file.truncate(base);
+    input.file.extend_from_slice(b".txt");
+    h.set_file(info, &input.file);
     let mut result = None;
     if c(h, EE_SCREENS_SEAX_SPEC_OPEN, map, 0, &[]) == 0 {
         if c(h, EE_SCREENS_SEAX_SPEC_OPEN, info, 0, &[]) == 0 {
@@ -685,24 +679,14 @@ pub fn elevation<H: SeaxHost + ?Sized>(h: &mut H) -> Option<SewElevation> {
                 c(h, EE_SCREENS_SEAX_SPEC_READ, map, data.as_mut_ptr() as usize, &[bytes as i32]);
                 let read = c(h, EE_SCREENS_SEAX_READ_COUNT, 0, 0, &[]) as u32;
                 if read == bytes {
-                    let mut boxes = [0i32; 4];
-                    let ids = [
-                        EE_SCREENS_SE_MAP_WATER_CUTOFF,
-                        EE_SCREENS_SE_MAP_WATER_DEPTH,
-                        EE_SCREENS_SE_MAP_LAND_HEIGHT,
-                        EE_SCREENS_SE_MAP_LAND_CUTOFF,
-                    ];
-                    for (value, id) in boxes.iter_mut().zip(ids) {
-                        *value = c(h, EE_SCREENS_SEAX_EDIT_INT, 0, 0, &[id]) as i32;
-                    }
                     result = Some(SewElevation {
                         width,
                         height,
                         data,
-                        water_cutoff: boxes[0],
-                        water_depth: boxes[1],
-                        land_height: boxes[2],
-                        land_cutoff: boxes[3],
+                        water_cutoff: input.water_cutoff,
+                        water_depth: input.water_depth,
+                        land_height: input.land_height,
+                        land_cutoff: input.land_cutoff,
                     });
                 }
             }

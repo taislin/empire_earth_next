@@ -1000,22 +1000,6 @@ pub unsafe fn ee_dx7r_new(
     EeDx7Rasterizer::create(host, owner as usize, base, tnl)
 }
 
-/// `GERasterizer(name, tnl)`'s DX7 half: the DX7 rasterizer on `base`, which the 2D draw list then draws on for
-/// `owner` (the C++ rasterizer).
-///
-/// # Safety
-/// As [`ee_dx7r_new`].
-pub unsafe fn ee_dx7r_new_direct(
-    host: EeDx7RastHostFn,
-    owner: *mut c_void,
-    base: *mut EeGeRasterizer,
-    tnl: bool,
-) -> *mut EeDx7Rasterizer {
-    let p = ee_dx7r_new(host, owner, base, tnl);
-    crate::ge::list2d::ee_ge_draw2d_direct(owner, p.cast());
-    p
-}
-
 /// `ActivateScreen`: `width`, `height` are the window's.
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn ee_dx7r_activate_screen(

@@ -556,22 +556,19 @@ pub(crate) mod ffi {
         load(&mut Ffi, mouse, screen, &mut one, &mut verify)
     }
 
+    use ee_base::input::bindings::EntityHandle;
+
     /// The Rust mouse device.
     pub(super) struct Input;
     impl MouseInput for Input {
         fn entity(&mut self, index: u32) -> usize {
-            let mut e: *const ee_base::input::ffi::EeInputEntity = core::ptr::null();
-            // SAFETY: the game's mouse
-            unsafe {
-                ee_base::input::ffi::ee_input_mouse_entity(ee_base::input::system::system_mouse(), index, &mut e)
-            };
-            e as usize
+            EntityHandle::mouse(index).0
         }
         fn normalized(&mut self, entity: usize) -> i32 {
-            ee_base::input::ffi::ee_input_entity_normalized_value(entity as *const _)
+            EntityHandle(entity).normalized_value()
         }
         fn value(&mut self, entity: usize) -> i32 {
-            ee_base::input::ffi::ee_input_entity_value(entity as *const _)
+            EntityHandle(entity).value()
         }
     }
 }

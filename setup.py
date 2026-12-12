@@ -4,10 +4,9 @@
                      [--play-dir DIR] [--force-play-dir]
 
 Run this once after cloning. It:
-  1. checks Python 3.12+ and the build tools (LLVM, the VS C++ tools, CMake, Ninja, 7-Zip, Rust, gh);
+  1. checks Python 3.12+ and the build tools (LLVM, the VS C++ tools, 7-Zip, Rust, gh);
   2. installs what is missing with the platform's package manager (skip with --no-install);
-  3. fetches the pinned SDL3 sources and the Liberation and Noto CJK fonts (tools/fetch_posix.py sdl3 fonts
-     fonts-cjk);
+  3. fetches the pinned Liberation and Noto CJK fonts (tools/fetch_posix.py fonts fonts-cjk);
   4. builds the game (tools/build_game.py on Windows, tools/xbuild.py game elsewhere);
   5. fetches the media releases into data/ (tools/fetch_data.py; --4x also takes the 1.3 GB textures);
   6. with --play-dir, makes a stand-alone play folder (tools/make_play_dir.py).
@@ -20,6 +19,7 @@ To update later, use `python -I update.py`.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import os
 import pathlib
 import platform
@@ -38,11 +38,9 @@ VSWHERE = pathlib.Path(r"C:\Program Files (x86)\Microsoft Visual Studio\Installe
 
 # Debian/Ubuntu packages the Linux build needs (tools/setup_linux_bench.sh has the bench-only additions)
 LINUX_PACKAGES = [
-    "git", "python3", "clang", "lld", "llvm", "cmake", "ninja-build", "pkg-config",
-    "libasound2-dev", "libx11-dev", "libxext-dev", "libxrandr-dev", "libxcursor-dev", "libxi-dev",
-    "libxss-dev", "libxfixes-dev", "libxtst-dev", "libxkbcommon-dev", "libwayland-dev",
-    "wayland-protocols", "libegl1-mesa-dev", "libgl1-mesa-dev", "libdbus-1-dev",
-    "mesa-vulkan-drivers", "libvulkan1", "gh",
+    "git", "python3", "clang", "lld", "llvm", "pkg-config", "libasound2-dev",
+    "libx11-6", "libx11-xcb1", "libxcursor1", "libxi6", "libxkbcommon-x11-0",
+    "libwayland-client0", "libxkbcommon0", "mesa-vulkan-drivers", "libvulkan1", "gh",
 ]
 
 
@@ -52,7 +50,7 @@ def env():
     e = os.environ.copy()
     extra = [str(pathlib.Path.home() / ".cargo" / "bin")]
     if os.name == "nt":
-        extra += [r"C:\Program Files\LLVM\bin", r"C:\Program Files\CMake\bin", r"C:\Program Files\Ninja", r"C:\Program Files\7-Zip",
+        extra += [r"C:\Program Files\LLVM\bin", r"C:\Program Files\7-Zip",
                   r"C:\Program Files\Git\cmd", r"C:\Program Files\GitHub CLI"]
     else:
         extra += ["/usr/local/bin", "/opt/homebrew/bin", "/opt/homebrew/opt/python@3.12/bin"]
@@ -90,9 +88,24 @@ def vs_tools_ok():
     return r.returncode == 0 and bool(r.stdout.strip())
 
 
-def sdl_dev_ok():
-    return all(pathlib.Path(p).exists() for p in (
-        "/usr/include/X11/Xlib.h", "/usr/include/alsa/asoundlib.h", "/usr/include/wayland-client.h"))
+def linux_libs_ok(*libraries):
+    """Check the versioned libraries loaded at runtime, including their dependencies."""
+    try:
+        for name in libraries:
+            ctypes.CDLL(name)
+    except OSError:
+        return False
+    return True
+
+
+def winit_ok():
+    """Check the active display backend, or either backend when setting up without a display."""
+    wayland = linux_libs_ok("libwayland-client.so.0", "libxkbcommon.so.0")
+    if os.environ.get("WAYLAND_DISPLAY") or os.environ.get("WAYLAND_SOCKET"):
+        return wayland
+    x11 = linux_libs_ok("libX11.so.6", "libX11-xcb.so.1", "libXcursor.so.1", "libXi.so.6",
+                        "libxkbcommon-x11.so.0")
+    return x11 if os.environ.get("DISPLAY") else x11 or wayland
 
 
 def vulkan_ok():
@@ -107,8 +120,6 @@ def prerequisites(system):
             ("LLVM (clang-cl, lld-link, llvm-lib)",
              all(which(n) for n in ("clang-cl", "lld-link", "llvm-lib")), "LLVM"),
             ("Visual Studio 2022 Build Tools (C++ workload)", vs_tools_ok(), "VS"),
-            ("CMake", which("cmake") is not None, "CMake"),
-            ("Ninja", which("ninja") is not None, "Ninja"),
             ("7-Zip", sevenzip() is not None, "7zip"),
             ("Rust (rustup, cargo)", which("rustup") is not None and which("cargo") is not None, "Rust"),
             ("GitHub CLI (gh)", which("gh") is not None, "gh"),
@@ -117,9 +128,10 @@ def prerequisites(system):
         checks = [
             ("clang", which("clang") is not None, "apt"),
             ("lld", (which("ld.lld") or which("lld")) is not None, "apt"),
-            ("CMake", which("cmake") is not None, "apt"),
-            ("Ninja", which("ninja") is not None, "apt"),
-            ("SDL3 development files (X11, Wayland, ALSA)", sdl_dev_ok(), "apt"),
+            ("pkg-config and ALSA development files for cpal",
+             which("pkg-config") is not None and
+             subprocess.run(["pkg-config", "--exists", "alsa"], env=env()).returncode == 0, "apt"),
+            ("winit display libraries (Wayland or X11)", winit_ok(), "apt"),
             ("Vulkan loader (Mesa lavapipe on a machine without a GPU)", vulkan_ok(), "apt"),
             ("Rust (rustup, cargo)", which("rustup") is not None and which("cargo") is not None, "rustup"),
             ("GitHub CLI (gh)", which("gh") is not None, "apt"),
@@ -128,8 +140,6 @@ def prerequisites(system):
         checks = [
             ("Xcode command line tools", which("xcrun") is not None or pathlib.Path("/usr/bin/xcrun").exists(),
              "xcode"),
-            ("CMake", which("cmake") is not None, "brew"),
-            ("Ninja", which("ninja") is not None, "brew"),
             ("Rust (rustup, cargo)", which("rustup") is not None and which("cargo") is not None, "rustup"),
             ("GitHub CLI (gh)", which("gh") is not None, "brew"),
         ]
@@ -145,8 +155,7 @@ def install(system, missing):
             sys.exit("winget is missing: install App Installer from the Microsoft Store, then run this again")
         winget = ["winget", "install", "-e", "--accept-source-agreements", "--accept-package-agreements",
                   "--silent"]
-        ids = {"LLVM": "LLVM.LLVM", "CMake": "Kitware.CMake", "Ninja": "Ninja-build.Ninja",
-               "7zip": "7zip.7zip", "Rust": "Rustlang.Rustup", "gh": "GitHub.cli"}
+        ids = {"LLVM": "LLVM.LLVM", "7zip": "7zip.7zip", "Rust": "Rustlang.Rustup", "gh": "GitHub.cli"}
         for key, package in ids.items():
             if key in missing:
                 run([*winget, "--id", package])
@@ -171,7 +180,7 @@ def install(system, missing):
                 sys.exit("Homebrew is missing: install it from https://brew.sh, then run this again")
         packages = []
         if "brew" in missing:
-            packages += ["cmake", "ninja", "gh"]
+            packages.append("gh")
         if "rustup" in missing:
             packages += ["rustup"]
         if packages:
@@ -198,7 +207,7 @@ def install_rustup():
 
 
 def fetch_toolchain():
-    run([sys.executable, "-I", ROOT / "tools" / "fetch_posix.py", "sdl3", "fonts", "fonts-cjk"])
+    run([sys.executable, "-I", ROOT / "tools" / "fetch_posix.py", "fonts", "fonts-cjk"])
 
 
 def build(jobs, system):

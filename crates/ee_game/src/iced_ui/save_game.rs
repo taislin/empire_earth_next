@@ -8,17 +8,43 @@ use iced_core::{alignment, Border, Color, Length, Rectangle, Size};
 use iced_widget::{button, column, container, scrollable, text, text_input, Stack};
 
 use super::theme::{self, DESIGN};
-use crate::screens::custom_campaign::{EE_SCREENS_OP_FORM_LIST_COUNT, EE_SCREENS_TEXT_FORM_LIST_DATA};
-use crate::screens::menus::EE_SCREENS_TEXT_EDIT;
 use crate::screens::save_load::{
-    SaveLoadHost, EE_SCREENS_GAME_IN_EDITOR, EE_SCREENS_OP_FORM_LIST_SELECTED, EE_SCREENS_SL_CANCEL_SAVE,
-    EE_SCREENS_SL_DELETE, EE_SCREENS_SL_DISPLAY_NEW_FILE, EE_SCREENS_SL_SAVE_GAME, EE_SCREENS_SL_SAVE_SCENARIO,
+    EE_SCREENS_SL_CANCEL_SAVE, EE_SCREENS_SL_DELETE, EE_SCREENS_SL_SAVE_GAME, EE_SCREENS_SL_SAVE_SCENARIO,
 };
 
 /// Form and control IDs (`dbuiforms.csv` / `dbuicontrols.csv`).
 pub const FORM_SAVE_GAME: u32 = 3;
 pub const CONTROL_FILE_LIST: u32 = 4;
 pub const CONTROL_SAVE_NAME: u32 = 5;
+/// The Delete, Save and Cancel buttons' controls and their control events (`dbuicontrolevents`).
+const BUTTONS: [(u32, u32); 3] = [(7, 12), (8, 14), (9, 16)];
+/// The file list's selection-changed event (`save_game_change_focused_file`).
+#[cfg_attr(test, allow(dead_code))]
+const LIST_SELECTION_EVENT: u32 = 20;
+
+/// The screen event of button `control` of form 3 as its factory made it (`EECreateGameEvent`): Save saves a scenario
+/// in the editor (the fixture's `click`, EE-SIM's; the form is model-backed).
+pub(crate) fn control_event(control: u32, game: super::nav::GameState) -> Option<u32> {
+    let &(_, id) = BUTTONS.iter().find(|(c, _)| *c == control)?;
+    let event = crate::screens::save_load::save_load_event_for(id, game.screen_active, game.in_editor);
+    (event != 0).then_some(event)
+}
+
+/// The event the form's factory hung on its file list's selection change (the selected file's name into the name
+/// box: `EE_SCREENS_SL_DISPLAY_NEW_FILE`).
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn list_selection_event() -> u32 {
+    crate::screens::save_load::save_load_event_for(LIST_SELECTION_EVENT, false, false)
+}
+
+/// Apply a save row click before a possible Save in the same batch. A queued name change
+/// would overwrite any edit made before the UI manager next drained its trigger queue.
+pub(super) fn select_file(model: &mut super::nav::Model, line: u32) {
+    if line < model.list_count(CONTROL_FILE_LIST) {
+        model.list_select(CONTROL_FILE_LIST, line, false);
+        model.set_edit_text(CONTROL_SAVE_NAME, &model.list_line(CONTROL_FILE_LIST, line));
+    }
+}
 
 /// String IDs (`dbuicontrols.csv`).
 const STR_TITLE_SAVE: u32 = 7001;
@@ -57,9 +83,9 @@ pub enum Message {
 /// Actions sent from the graphics thread back to the UI thread.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Sync the typed file name to the toolkit edit box (`control 5`).
+    /// Set the file name on the save model.
     SetEditText { control: u32, text: String },
-    /// Sync the selected file index to the toolkit list control (`EE_SCREENS_OP_FORM_LIST_SELECT`).
+    /// Select a row on the save model.
     SelectLine { form: u32, control: u32, line: u32 },
     /// Dispatch a `screens::save_load` event (`EE_SCREENS_SL_*`).
     Event(u32),
@@ -81,41 +107,23 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    pub fn read(host: &mut impl SaveLoadHost) -> Snapshot {
-        let mut string = |id: u32| String::from_utf8_lossy(&host.string(id)).into_owned();
+    pub(super) fn localized(in_editor: bool, mut string: impl FnMut(u32) -> String) -> Self {
         let title = string(STR_TITLE_SAVE);
-        let save_as_label = string(STR_SAVE_AS);
-        let list_label = string(STR_FILE_LIST_LABEL);
-        let delete_label = string(STR_DELETE);
-        let save_label = string(STR_TITLE_SAVE);
-        let cancel_label = string(STR_CANCEL);
-
-        let file_name = String::from_utf8_lossy(&host.text(EE_SCREENS_TEXT_EDIT, CONTROL_SAVE_NAME)).into_owned();
-        let count = host.call(EE_SCREENS_OP_FORM_LIST_COUNT, FORM_SAVE_GAME, CONTROL_FILE_LIST, 0) as usize;
-        let mut files = Vec::with_capacity(count);
-        for i in 0..count {
-            let raw = host.text(
-                EE_SCREENS_TEXT_FORM_LIST_DATA,
-                (FORM_SAVE_GAME << 24) | (CONTROL_FILE_LIST << 16) | ((i as u32) & 0xffff),
-            );
-            files.push(String::from_utf8_lossy(&raw).into_owned());
-        }
-        let sel_raw = host.call(EE_SCREENS_OP_FORM_LIST_SELECTED, FORM_SAVE_GAME + 1, CONTROL_FILE_LIST, 0);
-        let selected = (sel_raw != u32::MAX && (sel_raw as usize) < files.len()).then_some(sel_raw as usize);
-        let in_editor = host.call(EE_SCREENS_GAME_IN_EDITOR, 0, 0, 0) != 0;
-
-        Snapshot {
+        Self {
+            save_label: title.clone(),
             title,
-            save_as_label,
-            list_label,
-            delete_label,
-            save_label,
-            cancel_label,
-            file_name,
-            files,
-            selected,
+            save_as_label: string(STR_SAVE_AS),
+            list_label: string(STR_FILE_LIST_LABEL),
+            delete_label: string(STR_DELETE),
+            cancel_label: string(STR_CANCEL),
             in_editor,
+            ..Self::default()
         }
+    }
+
+    pub(super) fn read_model(&mut self, model: &super::nav::Model) {
+        self.file_name = String::from_utf8_lossy(&model.edit_text(CONTROL_SAVE_NAME)).into_owned();
+        (self.files, self.selected) = model.file_list(CONTROL_FILE_LIST);
     }
 }
 
@@ -216,12 +224,9 @@ impl SaveGameDialog {
                 };
                 let already_selected = self.snapshot.selected == Some(idx);
                 self.snapshot.selected = Some(idx);
-                self.snapshot.file_name = name.clone();
-                let mut actions = vec![
-                    Action::SelectLine { form: FORM_SAVE_GAME, control: CONTROL_FILE_LIST, line: idx as u32 },
-                    Action::SetEditText { control: CONTROL_SAVE_NAME, text: name },
-                    Action::Event(EE_SCREENS_SL_DISPLAY_NEW_FILE),
-                ];
+                self.snapshot.file_name = name;
+                let mut actions =
+                    vec![Action::SelectLine { form: FORM_SAVE_GAME, control: CONTROL_FILE_LIST, line: idx as u32 }];
                 if already_selected {
                     actions.push(Action::Event(self.save_event()));
                 }

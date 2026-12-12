@@ -44,7 +44,6 @@ mod stubs {
     pub(crate) fn screen_current_mode(_: u32, _: *mut c_void) {}
     pub(crate) fn screen_mode(_: u32, _: u32, _: *mut c_void) {}
     pub(crate) fn screen_desktop_rect(_: *mut f32) {}
-    pub(crate) fn ui_set_border_colors(_: [f32; 3], _: [f32; 3]) {}
     pub(crate) fn window_client_origin(_: *mut c_void) {}
     pub(crate) fn new_music_manager() {}
     pub(crate) fn music_manager_delete() {}
@@ -102,7 +101,7 @@ mod imp {
     use ee_base::fs::path_obj::EeFsPath;
     use ee_base::fs::spec::{EeFsSpec, EeFsString, TempSpec};
     use ee_base::ustring::{ee_ustring_startup_path, EeUStringObj, EeUWideStringObj};
-    use ee_render::dx7::scrobj::{ee_dx7sc_current_mode_index, ee_dx7sc_flag, ee_dx7sc_mode_count, ee_dx7sc_set_mode};
+    use ee_render::dx7::scrobj::{ee_dx7sc_current_mode_index, ee_dx7sc_mode_count, ee_dx7sc_set_mode};
     use ee_render::ge::cppobj;
     use ee_render::ge::smallobj::{ee_ge_win_resize, ee_ge_win_size};
 
@@ -122,15 +121,14 @@ mod imp {
         pub(crate) use crate::screens::ui_objects_ffi::ee_screens_ui_destroy;
 
         pub(crate) use ee_base::plat_core::message::PlatMessageShow;
-        pub(crate) use ee_base::plat_sdl::exports::PlatWindowGetDisplayLogicalSize;
         pub(crate) use ee_base::plat_sys::file::imp::PlatPathGetAttributes;
+        pub(crate) use ee_base::plat_winit::exports::PlatWindowGetDisplayLogicalSize;
         pub(crate) use ee_render::gfx::geffect_table::ee_gfx_geffect_sort_media;
         pub(crate) use ee_render::gx::ffi::gx_game_size;
         pub(crate) use ee_sim::scenario::entry::game::ee_scenario_en_manager;
         pub(crate) use ee_sim::scenario::entry::game::ee_scenario_en_round;
         pub(crate) use ee_sim::units::player_econ::game::ee_units_player_virtual;
         pub(crate) use ee_sim::units::player_rest::game::ee_units_player_rest;
-        pub(crate) use ee_ui::lle_hosts::ee_ui_font_table_host;
     }
 
     #[inline]
@@ -181,7 +179,6 @@ mod imp {
         StPlayerIsLocalName(P, bool),
         MessageShowError(P, P),
         WindowResize(u32, u32),
-        DisplayLogicalSize(&'a mut i32, &'a mut i32),
         GameSizeFromPreferences,
         ScreenModeCount(u32),
         ScreenSetMode(u32, u32),
@@ -195,7 +192,6 @@ mod imp {
         ScreenCurrentMode(u32, *mut c_void),
         ScreenMode(u32, u32, *mut c_void),
         ScreenDesktopRect(*mut f32),
-        UiSetBorderColors([f32; 3], [f32; 3]),
         WindowClientOrigin(*mut c_void),
         NewMusicManager,
         MusicManagerDelete,
@@ -265,9 +261,6 @@ mod imp {
                 AppCmd::WindowResize(w, h) => {
                     ee_ge_win_resize(game_window_rust(), w, h);
                     0
-                }
-                AppCmd::DisplayLogicalSize(w, h) => {
-                    sys::PlatWindowGetDisplayLogicalSize(core::ptr::null_mut(), w, h) as i64
                 }
                 AppCmd::GameSizeFromPreferences => {
                     let pr = gobj::settings();
@@ -339,12 +332,6 @@ mod imp {
                     let scr = super::super::rast::screen_dx7(super::super::rast::rast_on(sid).screen_object());
                     let rect = ee_render::dx7::scrobj::ee_dx7sc_desktop_rectangle(scr);
                     core::ptr::copy_nonoverlapping(rect, out, 4);
-                    0
-                }
-                AppCmd::UiSetBorderColors(d, l) => {
-                    let dark = [d[0], d[1], d[2], 1.0f32];
-                    let light = [l[0], l[1], l[2], 1.0f32];
-                    ee_ui::lle_control::ee_ui_set_border_colors(dark.as_ptr(), light.as_ptr());
                     0
                 }
                 AppCmd::WindowClientOrigin(out) => {
@@ -596,7 +583,7 @@ mod imp {
                         y,
                         w,
                         h,
-                        c"Empire Earth: The Art of Conquest".as_ptr(),
+                        "Empire Earth: The Art of Conquest",
                         flags,
                         &mut win,
                     ) as i64;
@@ -608,14 +595,11 @@ mod imp {
                     ee_render::ge::game_hosts::ge_win_delete(win);
                     0
                 }
-                AppCmd::FontCreate(name_h, bold, size) => ee_ui::fonttableobj::ee_ui_font_tables(
-                    ee_ui::fonttableobj::EeUiFontsCall::FindOrCreateFont,
-                    name_h as isize,
-                    bold as isize,
-                    2,
-                    size as isize,
-                    Some(sys::ee_ui_font_table_host),
-                ) as i64,
+                AppCmd::FontCreate(name_h, bold, size) => {
+                    // GEFont copies this UString. Its initial reference belongs to the game
+                    // global until graphics shutdown, independent of the UI table's cache.
+                    ee_render::ge::cppobj::made::font_make(cptr(name_h), size as u32, u32::from(bold), 2) as i64
+                }
                 AppCmd::StDeleteMap(p) => {
                     super::super::map_more::map_delete(ptr(p));
                     0
@@ -628,8 +612,6 @@ mod imp {
                         g::get!(gRasterizer) as usize,
                         sid,
                         g::get!(gMouse) as usize,
-                        g::get!(gUIManager) as usize,
-                        ee_dx7sc_flag(screen_dx7_at(sid), 1),
                         0,
                     );
                     g::set!(gGraphics, obj.cast());
@@ -652,7 +634,9 @@ mod imp {
         exec(AppCmd::WindowResize(w, h));
     }
     pub(crate) fn display_logical_size(w: &mut i32, h: &mut i32) -> i32 {
-        exec(AppCmd::DisplayLogicalSize(w, h)) as i32
+        let Some(size) = sys::PlatWindowGetDisplayLogicalSize(core::ptr::null_mut()) else { return 0 };
+        (*w, *h) = size;
+        1
     }
     pub(crate) fn game_size_from_preferences() {
         exec(AppCmd::GameSizeFromPreferences);
@@ -692,9 +676,6 @@ mod imp {
     }
     pub(crate) fn screen_desktop_rect(out: *mut f32) {
         exec(AppCmd::ScreenDesktopRect(out));
-    }
-    pub(crate) fn ui_set_border_colors(dark: [f32; 3], light: [f32; 3]) {
-        exec(AppCmd::UiSetBorderColors(dark, light));
     }
     pub(crate) fn window_client_origin(out: *mut c_void) {
         exec(AppCmd::WindowClientOrigin(out));

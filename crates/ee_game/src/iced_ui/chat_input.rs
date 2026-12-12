@@ -111,10 +111,10 @@ pub enum Message {
 /// Actions sent from the graphics thread back to the UI thread.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Sync the typed text into toolkit edit control 1.
+    /// The typed text into the edit box (control 1) of the screen's model.
     SetEditText(String),
-    /// Check radio `control` and dispatch `EE_SCREENS_CH_SEND_TYPE_*`.
-    SelectRecipient { control: u32, event: u32 },
+    /// Radio `control` checked on the screen's model (its check fires `EE_SCREENS_CH_SEND_TYPE_*`).
+    SelectRecipient(u32),
     /// Dispatch a `screens::chat` event (`EE_SCREENS_CH_SEND` / `EE_SCREENS_CH_ESCAPE`).
     Event(u32),
 }
@@ -250,7 +250,7 @@ impl ChatInputDialog {
             Message::Cancel => vec![Action::Event(EE_SCREENS_CH_ESCAPE)],
             Message::SelectRecipient(r) => {
                 self.snapshot.recipient = r;
-                vec![Action::SelectRecipient { control: r.control(), event: r.event() }]
+                vec![Action::SelectRecipient(r.control())]
             }
         }
     }

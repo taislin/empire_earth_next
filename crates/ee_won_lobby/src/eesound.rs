@@ -4,14 +4,14 @@
 //! volume, centred, its playing instance remembered; stopping stops that instance; freeing unloads the sample) and
 //! EELobbySoundDecoder's load (a sample of the path, or none without a sound manager).
 //!
-//! Since R6 WON GUI round 41 the C++ classes are gone: a lobby sound is ee_won_gui soundobj.rs's object with one of
+//! Since R6 WON GUI round 41 the C++ classes are gone: a lobby sound is ee_won_core's Sound with one of
 //! these as its hook (the music made by `ee_won_eesound_music`, the effects by the decoder `install_decoder`
-//! installs). Every call on the game's UI manager or sound manager is one op of the host
+//! installs). Every call on the game's sound manager is one op of the host
 //! (`WONLobby/EELobbyGlueHost.cpp` registers it with `ee_won_eesound_register`; the drivers pass theirs to
 //! `ee_won_eesound_new`).
 
-use std::cell::Cell;
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// The two kinds.
 #[repr(u32)]
@@ -25,11 +25,9 @@ pub enum EeWonEeSoundKind {
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeWonEeSoundOp {
-    /// `gUIManager != NULL` (0 or 1).
-    HasUiManager = 1,
-    /// `gUIManager->SetMusicVolume(gGamePreferences.mSettings.GetMusicVolume())`.
-    MusicVolumeOn,
-    /// `gUIManager->SetMusicVolume(0.0f)`.
+    /// Restore the configured music volume.
+    MusicVolumeOn = 2,
+    /// Silence menu music.
     MusicVolumeOff,
     /// `gSoundManager != NULL` (0 or 1).
     HasSoundManager,
@@ -65,11 +63,11 @@ const NONE: u32 = u32::MAX;
 
 /// One lobby sound.
 pub struct EeWonEeSound {
-    obj: *mut c_void,
+    obj: ee_won_net::rc::WonObj,
     kind: EeWonEeSoundKind,
     host: EeWonEeSoundHostFn,
     sample: u32,
-    instance: Cell<u32>,
+    instance: AtomicU32,
 }
 
 fn call_host(host: EeWonEeSoundHostFn, obj: *mut c_void, op: EeWonEeSoundOp, a: isize) -> isize {
@@ -82,24 +80,24 @@ fn call_host(host: EeWonEeSoundHostFn, obj: *mut c_void, op: EeWonEeSoundOp, a: 
 
 impl EeWonEeSound {
     pub fn new(obj: *mut c_void, kind: EeWonEeSoundKind, host: EeWonEeSoundHostFn, sample: u32) -> Self {
-        EeWonEeSound { obj, kind, host, sample, instance: Cell::new(NONE) }
+        EeWonEeSound { obj: ee_won_net::rc::WonObj::of(obj), kind, host, sample, instance: AtomicU32::new(NONE) }
     }
 
     fn op(&self, op: EeWonEeSoundOp, a: isize) -> isize {
-        call_host(self.host, self.obj, op, a)
+        call_host(self.host, self.obj.ptr(), op, a)
     }
 
     fn play(&self) {
         match self.kind {
             EeWonEeSoundKind::Music => {
-                if self.op(EeWonEeSoundOp::HasUiManager, 0) != 0 {
+                if self.op(EeWonEeSoundOp::HasSoundManager, 0) != 0 {
                     self.op(EeWonEeSoundOp::MusicVolumeOn, 0);
                 }
             }
             EeWonEeSoundKind::Effect => {
                 if self.op(EeWonEeSoundOp::HasSoundManager, 0) != 0 {
                     let i = self.op(EeWonEeSoundOp::Play, self.sample as isize);
-                    self.instance.set(i as u32);
+                    self.instance.store(i as u32, Ordering::Relaxed);
                 }
             }
         }
@@ -108,15 +106,15 @@ impl EeWonEeSound {
     fn stop(&self) {
         match self.kind {
             EeWonEeSoundKind::Music => {
-                if self.op(EeWonEeSoundOp::HasUiManager, 0) != 0 {
+                if self.op(EeWonEeSoundOp::HasSoundManager, 0) != 0 {
                     self.op(EeWonEeSoundOp::MusicVolumeOff, 0);
                 }
             }
             EeWonEeSoundKind::Effect => {
-                if self.op(EeWonEeSoundOp::HasSoundManager, 0) != 0 && self.instance.get() != NONE {
-                    self.op(EeWonEeSoundOp::Stop, self.instance.get() as isize);
+                let instance = self.instance.swap(NONE, Ordering::Relaxed);
+                if self.op(EeWonEeSoundOp::HasSoundManager, 0) != 0 && instance != NONE {
+                    self.op(EeWonEeSoundOp::Stop, instance as isize);
                 }
-                self.instance.set(NONE);
             }
         }
     }
@@ -133,7 +131,7 @@ impl EeWonEeSound {
             EeWonEeSoundCall::Field => {
                 return match a {
                     0 => self.sample as isize,
-                    1 => self.instance.get() as isize,
+                    1 => self.instance.load(Ordering::Relaxed) as isize,
                     _ => 0,
                 }
             }
@@ -232,10 +230,10 @@ impl Drop for Hook {
     }
 }
 
-/// `new EELobbyMusic(SoundDescriptor("", 2))`: the lobby music, with no reference yet.
-pub(crate) fn ee_won_eesound_music() -> *mut c_void {
+/// `new EELobbyMusic(SoundDescriptor("", 2))`: the lobby music.
+pub(crate) fn ee_won_eesound_music() -> ee_won_core::sound::Sound {
     let hook = Hook(EeWonEeSound::new(std::ptr::null_mut(), EeWonEeSoundKind::Music, game_host(), 0));
-    ee_won_gui::soundobj::new_sound(2, b"", Some(Box::new(hook))) as *mut c_void
+    ee_won_core::sound::Sound::new(2, b"", Some(Box::new(hook)))
 }
 
 /// EELobbySoundDecoder::Decode: an effect of the path's sample, none without a sound manager.
@@ -252,9 +250,7 @@ fn decode_effect(path: &[u8]) -> Option<Box<dyn ee_won_core::sound::SoundHook>> 
 
 /// `LOBBY_SOUND(row)->call(a)`: a call on one of the lobby's resource sounds (nothing when it has none).
 pub(crate) fn res_sound(row: crate::resource::EeWonLobbyRes, call: ee_won_core::sound::SoundCall, a: isize) -> isize {
-    let s = crate::resource::sound(row as usize) as *const ee_won_gui::soundobj::EeWonSound;
-    // SAFETY: the slot's live sound (or null)
-    unsafe { ee_won_gui::soundobj::ee_won_sound_call(s, call, a) }
+    crate::resource::sound_call(row as usize, call, a)
 }
 
 /// `gEELobbyRootWindow->SetSoundDecoder(new EELobbySoundDecoder)`.

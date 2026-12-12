@@ -320,8 +320,6 @@ enum HostCmd<'a> {
     EffectQueuesDraw(u32),
     UstringLoadFile(*mut ee_base::ustring::EeUString, P),
     #[cfg(not(test))]
-    NewUiManager(u32, u32),
-    #[cfg(not(test))]
     DeleteUiManager(*mut std::ffi::c_void),
     #[cfg(not(test))]
     UiEditorClearSelection,
@@ -446,10 +444,10 @@ fn exec_host(cmd: HostCmd<'_>) -> isize {
             HostCmd::WindowOsOp(win, op) => {
                 let os = ee_render::ge::smallobj::ee_ge_win_os(ee_render::ge::cppobj::plain(win)).cast();
                 match op {
-                    0 => ee_base::plat_sdl::exports::PlatWindowShow(os, 0),
-                    1 => ee_base::plat_sdl::exports::PlatWindowRaise(os),
-                    2 => ee_base::plat_sdl::exports::PlatWindowSetFixedSize(os, 1),
-                    3 => ee_base::plat_sdl::exports::PlatTextInputStart(os, 0, 0, 0, 0),
+                    0 => ee_base::plat_winit::exports::PlatWindowShow(os, 0),
+                    1 => ee_base::plat_winit::exports::PlatWindowRaise(os),
+                    2 => ee_base::plat_winit::exports::PlatWindowSetFixedSize(os, 1),
+                    3 => ee_base::plat_winit::exports::PlatTextInputStart(os, 0, 0, 0, 0),
                     _ => {}
                 }
                 0
@@ -470,25 +468,17 @@ fn exec_host(cmd: HostCmd<'_>) -> isize {
                 ee_base::ustring::ee_ustring_load_file(us, core::ptr::with_exposed_provenance_mut(file)) as isize
             }
             #[cfg(not(test))]
-            HostCmd::NewUiManager(mode, sid) => {
-                let mgr = crate::screens::ui_make::ui_manager_new(globals::get!(gRasterizer), mode, sid);
-                globals::set!(gUIManager, mgr);
-                0
-            }
-            #[cfg(not(test))]
             HostCmd::DeleteUiManager(mgr) => {
                 crate::screens::ui_make::ui_manager_delete(mgr);
                 0
             }
             #[cfg(not(test))]
             HostCmd::UiEditorClearSelection => {
-                let se = crate::screens::editor_form_ffi::editor_rust();
-                crate::screens::editor_form_ffi::ee_screens_sefm_call(
-                    se,
+                crate::screens::editor_form_ffi::sefm_call(
                     crate::screens::editor_form::EE_SCREENS_SEFM_CLEAR_SELECTION,
                     0,
-                    core::ptr::null_mut(),
-                    core::ptr::null(),
+                    0,
+                    None,
                 );
                 0
             }
@@ -746,42 +736,11 @@ pub(crate) fn new_bitmap() -> P {
     ee_render::ge::cppobj::made::ee_ge_bitmap_make() as P
 }
 
-/// Returns the scenario editor's select-units control handle (0 when absent or under tests).
-pub(crate) fn editor_select_units() -> P {
-    #[cfg(not(test))]
-    {
-        crate::screens::ui_objects::editor_select_units() as P
-    }
-    #[cfg(test)]
-    0
-}
-
-/// Whether a selection control is currently drawn (`mD1`).
-pub(crate) fn selection_is_drawn(p: P) -> bool {
-    #[cfg(not(test))]
-    {
-        records::at_head_mut::<crate::screens::select_units::EeScreensSelectUnitsFields>(
-            crate::screens::ui_objects::select_units_fields(p) as P,
-            0,
-        )
-        .mD1
-    }
-    #[cfg(test)]
-    {
-        let _ = p;
-        false
-    }
-}
-
 /// Whether the scenario editor brush highlight is shown.
 pub(crate) fn brush_highlight_shown() -> bool {
     #[cfg(not(test))]
     {
-        records::at_head_mut::<crate::screens::editor_seplx::EeScreensSeBrushGroup>(
-            crate::screens::ui_objects::editor_brush_group() as P,
-            0,
-        )
-        .highlight_shown
+        crate::screens::editor_form_ffi::editor_snapshot().brush.shown
     }
     #[cfg(test)]
     false
@@ -1601,11 +1560,6 @@ pub(crate) fn ghost_lock(enter: bool) {
     }
 }
 
-/// Calls `gUIManager`'s Rust manager.
-pub(crate) fn ui_manager_call(call: ee_ui::managerobj::EeUiManagerCall, a: isize) -> isize {
-    ee_ui::direct::manager_call(globals::get!(gUIManager) as ee_ui::direct::Cpp, call, a, 0, 0)
-}
-
 /// `gOrthographicView`.
 pub(crate) fn orthographic() -> bool {
     *records::at_head_mut::<bool>(global_objects::gOrthographicView.0 as P, 0)
@@ -1810,8 +1764,8 @@ pub(crate) fn mouse_delete() {
 pub(crate) fn new_ui_manager() {
     #[cfg(not(test))]
     {
-        let (mode, sid) = global_objects::with_pref(|p| ((p.mScreenMode + 1) as u32, p.mScreenID as u32));
-        exec_host(HostCmd::NewUiManager(mode, sid));
+        let mgr = crate::screens::ui_make::ui_manager_new();
+        globals::set!(gUIManager, mgr);
     }
 }
 

@@ -379,6 +379,14 @@ fn a_player_asks_the_host_and_the_host_tells_everyone() {
     let l = log();
     assert_eq!(appended(&l), [0x66, 1, 4]);
     assert!(l.contains(&(Op::SendToCaptain, 0xD0, 0)));
+    // Observe is slot option 4. A guest requests it only for their own seat.
+    let observe = crate::lanview::SlotOption::Observe as isize;
+    g.call(C::ChangePlayerOption, 1, observe, 1, 0);
+    let l = log();
+    assert_eq!(appended(&l), [0x66, 4, 1]);
+    assert!(l.contains(&(Op::SendToCaptain, 0xD0, 0)));
+    g.call(C::ChangePlayerOption, 3, observe, 1, 0);
+    assert!(log().contains(&(Op::SyncPlayer, 3, 0)));
     // another slot's team, not the host's: refused and resynced
     g.call(C::ChangePlayerOption, 3, 1, 4, 0);
     assert!(log().contains(&(Op::SyncPlayer, 3, 0)));

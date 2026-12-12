@@ -157,49 +157,14 @@ unsafe fn noop_rast_host(
     0
 }
 
-#[cfg(not(test))]
-unsafe fn draw2d_game(rasterizer: *mut c_void, screen: u32, cmd: *const crate::ge::list2d::EeGeDraw2D) -> i32 {
-    use crate::ge::cppobj;
-    use crate::ge::list2d::EeGeDraw2DKind;
-    let cmd = &*cmd;
-    match cmd.kind {
-        EeGeDraw2DKind::TextClipped => {
-            let text = cmd.object;
-            let font = crate::ge::smallobj::ee_ge_text_font(cppobj::plain(text as usize));
-            let fb = crate::ge::smallobj::ee_ge_font_bitmap(cppobj::counted(font as usize));
-            if !fb.is_null() {
-                crate::ge::fbobj::ee_ge_fb_draw(cppobj::counted(fb as usize), text, &cmd.clip, rasterizer, 0)
-            } else {
-                let surf = if !cmd.surface.is_null() {
-                    cmd.surface
-                } else {
-                    (*crate::ge::rastobj::ee_ge_rast_screen(cppobj::plain(rasterizer as usize), screen))
-                        .secondary_surface
-                };
-                let gx = crate::dx7::surfobj::ee_dx7sf_gx(cppobj::counted(surf as usize));
-                crate::dx7::draw_ffi::ee_dx7r_draw_text_clipped(
-                    text,
-                    (&cmd.clip as *const ee_base::math::types::GeRectangle).cast(),
-                    gx,
-                )
-            }
-        }
-        EeGeDraw2DKind::Text => {
-            let gx = crate::dx7::surfobj::ee_dx7sf_gx(cppobj::counted(cmd.surface as usize));
-            crate::dx7::draw_ffi::ee_dx7r_draw_text(cmd.object, core::ptr::null(), gx)
-        }
-        _ => 0,
-    }
-}
-
-/// `GERasterizer(name)` over the game's Rust hosts and 2D draw callback.
+/// Create the game rasterizer.
 ///
 /// # Safety
 /// `owner` is the live C++ `GERasterizer`, `name` a live `const UString*`.
 pub unsafe fn ee_ge_game_rast_new(owner: *mut c_void, name: *const c_void) -> *mut crate::ge::rastobj::EeGeRasterizer {
     #[cfg(not(test))]
     {
-        crate::ge::rastobj::ee_ge_rast_new_drawing(noop_rast_host, owner, name, Some(draw2d_game), Some(GEVertexHost))
+        crate::ge::rastobj::ee_ge_rast_new(noop_rast_host, owner, name)
     }
     #[cfg(test)]
     {
@@ -246,7 +211,7 @@ unsafe fn dx7_game_obj_host(op: crate::dx7::surfobj::EeDx7ObjOp, obj: *mut c_voi
             0.0,
             16,
             16,
-            c"".as_ptr(),
+            "",
             2,
             a as *mut *mut c_void,
             probe_new_window,
@@ -267,14 +232,14 @@ unsafe fn dx7_game_obj_host(op: crate::dx7::surfobj::EeDx7ObjOp, obj: *mut c_voi
 /// `GEWindow` allocation).
 ///
 /// # Safety
-/// `title` is a NUL-terminated C string; `out_window` is a valid pointer.
+/// `out_window` is a valid pointer.
 #[cfg(not(test))]
 pub unsafe fn ee_dx7sc_game_create_window(
     x: f32,
     y: f32,
     width: u32,
     height: u32,
-    title: *const std::ffi::c_char,
+    title: &str,
     style: u32,
     out_window: *mut *mut c_void,
 ) -> i32 {
@@ -315,7 +280,7 @@ pub unsafe fn ee_ge_game_dx7r_new(
     tnl: bool,
 ) -> *mut crate::dx7::rastobj::EeDx7Rasterizer {
     crate::dx7::surfobj::set_game_obj_host(dx7_game_obj_host);
-    crate::dx7::rastobj::ee_dx7r_new_direct(noop_dx7r_host, owner, base, tnl)
+    crate::dx7::rastobj::ee_dx7r_new(noop_dx7r_host, owner, base, tnl)
 }
 
 #[cfg(test)]

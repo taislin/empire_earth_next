@@ -4,8 +4,9 @@
 //! sprites, ground quads and strips into a [`DrawList`], in the order it made them. What it reads while drawing (the
 //! camera, the scene's states as its own changes left them, the fog factor at a point) the list answers from a
 //! [`SceneReads`] taken before the draw, so recording touches nothing outside the list. The list is then consumed in
-//! one go, in its order: [`DrawList::replay`] hands each item to the renderer's recorders (the raster table) or, in the
-//! tests, to `LogRaster`, whose lines (the kinds' pins) are therefore unchanged by the move.
+//! one go, in its order: [`DrawList::replay`] hands each item to the renderer's recorders (the scene's draw state, the
+//! models', the effect batches' and the raster table's) or, in the tests, `DrawList::log_lines` prints each as the
+//! kinds' pins read it.
 //!
 //! The scene's states the list answers are the renderer's `SceneState` as the draw found it, changed by every state
 //! change the list holds (a lighting set-up's too: `lighting::lighting`'s ops), as the rasterizer's record was when the
@@ -16,13 +17,17 @@
 use ee_base::math::types::{Ge3DPoint, GeRectangle, GeTransformation};
 
 use crate::geval::viewport::GeViewport;
+use crate::gfx::effect_batch::BatchRecorder;
 use crate::gfx::effects::EeGfxColor;
 use crate::gfx::lighting::{lighting, EeGfxLighting, EeGfxLightingInputs, EeGfxRasterOpKind};
 use crate::gfx::mesh::{EeGfxMeshTriangle, EeGfxMeshVertex};
 use crate::gfx::raster::{
-    EeGfxFogAttributes, EeGfxModel, EeGfxObject, EeGfxScreenLine, EeGfxTexture, Raster, EE_GFX_SPRITE_BLENDED,
-    EE_GFX_SPRITE_GLOW, EE_GFX_SPRITE_GROUND,
+    EeGfxFogAttributes, EeGfxModel, EeGfxObject, EeGfxRaster, EeGfxScreenLine, EeGfxTexture, EeGfxTextureLoad,
+    EE_GFX_SPRITE_BLENDED, EE_GFX_SPRITE_GLOW, EE_GFX_SPRITE_GROUND,
 };
+use crate::gfx::raster_direct;
+use crate::gfx::raster_direct::scene;
+use crate::renderer::built_models::ModelCounts;
 use crate::renderer::scene_state::{FogAttributes, SceneState};
 use crate::renderer::world2d::BarSlot;
 
@@ -64,18 +69,102 @@ pub struct SceneReads {
     pub screen: ScreenAnswer,
     /// the card's `GetCanModulateTextureAlpha`
     pub can_modulate_alpha: bool,
-    /// how a loaded model's sub-model offset is read
-    pub models: ModelAnswer,
 }
 
-/// How a list answers `sub_model_offset` (a loaded model's geometry).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ModelAnswer {
-    /// Read from the model cache (`raster_direct::sub_model_offset`).
-    Cache,
-    /// The tests' rasterizer's answer: the identity.
+/// How a list builds models and loads textures, and reads models' geometry.
+#[derive(Clone, Debug)]
+pub enum Resources {
+    /// The renderer's: the built models in its table (`raster_direct`), textures loaded by `load_texture`, the
+    /// screen's 32-bit texture support.
+    Live { load_texture: fn(&str, &EeGfxTextureLoad) -> EeGfxTexture, texture_32bit: fn() -> bool },
+    /// The tests' rasterizer's: models built in the test thread's table, but neither referenced nor bounded (only
+    /// logged); a loaded texture is test texture 0x7700, a bounding radius 2, a sub-model offset the identity.
+    /// A loaded model's vertices are the log's `vertices`.
     #[cfg(test)]
-    Identity,
+    Log { texture_32bit: bool, vertices: Vec<Ge3DPoint> },
+}
+
+/// A model-building or texture call the list made at once (its answer was needed), kept for the log.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BuildOp {
+    /// a model made (`model`, the made one)
+    Create {
+        model: EeGfxModel,
+        name: String,
+        polygons: u32,
+        vertices: u32,
+        sub_models: u32,
+        flags: u32,
+    },
+    CreateSub {
+        model: EeGfxModel,
+        polygons: u32,
+        vertices: u32,
+        parent: EeGfxModel,
+    },
+    Reference(EeGfxModel),
+    Dereference(EeGfxModel),
+    Radius(EeGfxModel),
+    Copy {
+        from: EeGfxModel,
+        to: EeGfxModel,
+        normals: bool,
+    },
+    Point {
+        model: EeGfxModel,
+        index: u32,
+        point: Ge3DPoint,
+    },
+    Store {
+        model: EeGfxModel,
+        vertices: usize,
+        triangles: usize,
+    },
+    Ranges {
+        model: EeGfxModel,
+        polygons: u32,
+        vertices: u32,
+    },
+    Bounds,
+    Normals,
+    LoadTexture {
+        name: String,
+        load: EeGfxTextureLoad,
+    },
+}
+
+#[cfg(test)]
+impl std::fmt::Display for BuildOp {
+    /// The tests' log line (`LogRaster`'s).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::gfx::raster::log_id;
+        match self {
+            BuildOp::Create { name, polygons, vertices, sub_models, flags, .. } => {
+                write!(f, "create {name} {polygons} {vertices} {sub_models} {flags}")
+            }
+            BuildOp::CreateSub { polygons, vertices, parent, .. } => {
+                write!(f, "create sub {polygons} {vertices} of {}", log_id(*parent))
+            }
+            BuildOp::Reference(m) => write!(f, "reference {}", log_id(*m)),
+            BuildOp::Dereference(m) => write!(f, "dereference {}", log_id(*m)),
+            BuildOp::Store { model, vertices, triangles } => {
+                write!(f, "store {} {vertices} {triangles}", log_id(*model))
+            }
+            BuildOp::Ranges { model, polygons, vertices } => {
+                write!(f, "ranges {} {polygons} {vertices}", log_id(*model))
+            }
+            BuildOp::Bounds => write!(f, "bounds"),
+            BuildOp::Normals => write!(f, "normals"),
+            BuildOp::Radius(m) => write!(f, "radius {}", log_id(*m)),
+            BuildOp::Copy { from, to, normals } => write!(f, "copy {} {} {normals}", log_id(*from), log_id(*to)),
+            BuildOp::Point { index, point: p, .. } => write!(f, "point {index} {} {} {}", p.x, p.y, p.z),
+            BuildOp::LoadTexture { name, load } => write!(
+                f,
+                "texture {name} {} {} {} {} {}",
+                load.pixel_depth, load.has_alpha, load.min_filter, load.mip_filter, load.addressing
+            ),
+        }
+    }
 }
 
 /// One model operation (`GEModel`'s setters and its draw, by the raster table's names).
@@ -257,6 +346,8 @@ pub enum DrawItem {
         vertices: Vec<EeGfxMeshVertex>,
         triangles: Vec<EeGfxMeshTriangle>,
     },
+    /// a model built or a texture loaded at once (done when recorded; replayed to the log only)
+    Built(BuildOp),
     /// a centred transparent text at a screen point (the 3D goal's)
     Text {
         x: f32,
@@ -269,19 +360,142 @@ pub enum DrawItem {
 /// An effect's draw: its items in order and the reads it answers.
 #[derive(Debug)]
 pub struct DrawList {
+    resources: Resources,
     reads: Option<SceneReads>,
     items: Vec<DrawItem>,
 }
 
 impl DrawList {
     /// A list answering from `reads`.
-    pub fn new(reads: SceneReads) -> DrawList {
-        DrawList { reads: Some(reads), items: Vec::new() }
+    pub fn new(resources: Resources, reads: SceneReads) -> DrawList {
+        DrawList { resources, reads: Some(reads), items: Vec::new() }
     }
 
     /// A list for an operation that draws nothing (a step, a load) or that only changes states: it answers no read.
-    pub fn unread() -> DrawList {
-        DrawList { reads: None, items: Vec::new() }
+    pub fn unread(resources: Resources) -> DrawList {
+        DrawList { resources, reads: None, items: Vec::new() }
+    }
+
+    /// Whether the list's models are the renderer's (not the tests' log).
+    fn live(&self) -> bool {
+        matches!(self.resources, Resources::Live { .. })
+    }
+
+    fn build(&mut self, op: BuildOp) {
+        self.push(DrawItem::Built(op));
+    }
+
+    // ---- model building and texture loads (done at once: their answers are read)
+
+    /// `CreateModel(polygons, vertices, 1, 0, 1, sub_models, name, flags)` as a model built in Rust.
+    pub fn create_model(&mut self, counts: ModelCounts, name: &str, flags: u32) -> EeGfxModel {
+        let ModelCounts { polygons, vertices, sub_models } = counts;
+        let model = raster_direct::create_model(counts, name, flags);
+        self.build(BuildOp::Create { model, name: name.to_owned(), polygons, vertices, sub_models, flags });
+        model
+    }
+    pub fn create_sub_model(&mut self, polygons: u32, vertices: u32, parent: EeGfxModel) -> EeGfxModel {
+        let model = raster_direct::create_sub_model(polygons, vertices, parent);
+        self.build(BuildOp::CreateSub { model, polygons, vertices, parent });
+        model
+    }
+    pub fn sub_model(&mut self, model: EeGfxModel, index: u32) -> EeGfxModel {
+        raster_direct::sub_model(model, index)
+    }
+    pub fn model_reference(&mut self, model: EeGfxModel) {
+        if self.live() {
+            raster_direct::reference(model);
+        }
+        self.build(BuildOp::Reference(model));
+    }
+    pub fn model_dereference(&mut self, model: EeGfxModel) {
+        if self.live() {
+            raster_direct::dereference(model);
+        }
+        self.build(BuildOp::Dereference(model));
+    }
+    /// A built model's mesh stored (`EEEffectMesh::Store`), at once: its bounds and readers follow.
+    pub fn store_mesh(&mut self, model: EeGfxModel, vertices: &[EeGfxMeshVertex], triangles: &[EeGfxMeshTriangle]) {
+        raster_direct::store_mesh(model, vertices, triangles);
+        self.build(BuildOp::Store { model, vertices: vertices.len(), triangles: triangles.len() });
+    }
+    /// Material 0 over `polygons` and `vertices`.
+    pub fn material_ranges(&mut self, model: EeGfxModel, polygons: u32, vertices: u32) {
+        if self.live() {
+            raster_direct::material_ranges(model, polygons, vertices);
+        }
+        self.build(BuildOp::Ranges { model, polygons, vertices });
+    }
+    /// The bounding volumes computed over the mesh as stored and moved.
+    pub fn model_bounds(&mut self, model: EeGfxModel) {
+        if self.live() {
+            raster_direct::bounds(model);
+        }
+        self.build(BuildOp::Bounds);
+    }
+    /// The normals computed.
+    pub fn model_normals(&mut self, model: EeGfxModel) {
+        if self.live() {
+            raster_direct::normals(model);
+        }
+        self.build(BuildOp::Normals);
+    }
+    pub fn bounding_radius(&mut self, model: EeGfxModel) -> f32 {
+        self.build(BuildOp::Radius(model));
+        match self.resources {
+            Resources::Live { .. } => raster_direct::bounding_radius(model),
+            #[cfg(test)]
+            Resources::Log { .. } => 2.0,
+        }
+    }
+    pub fn bounding_volumes(&mut self, model: EeGfxModel) -> Option<crate::gfx::raster::ModelVolumes> {
+        raster_direct::bounding_volumes(model)
+    }
+    pub fn copy_vertices(&mut self, from: EeGfxModel, to: EeGfxModel, normals: bool) {
+        raster_direct::copy_vertices(from, to, normals);
+        self.build(BuildOp::Copy { from, to, normals });
+    }
+    /// A built model's vertex count (0 for any other).
+    pub fn vertex_count(&mut self, model: EeGfxModel) -> u32 {
+        match (&self.resources, model) {
+            #[cfg(test)]
+            (Resources::Log { vertices, .. }, EeGfxModel::None | EeGfxModel::Loaded(_)) => vertices.len() as u32,
+            _ => raster_direct::vertex_count(model),
+        }
+    }
+    pub fn vertex_point(&mut self, model: EeGfxModel, index: u32) -> Ge3DPoint {
+        match (&self.resources, model) {
+            #[cfg(test)]
+            (Resources::Log { vertices, .. }, EeGfxModel::None | EeGfxModel::Loaded(_)) => vertices[index as usize],
+            _ => raster_direct::vertex_point(model, index),
+        }
+    }
+    pub fn set_vertex_point(&mut self, model: EeGfxModel, index: u32, point: &Ge3DPoint) {
+        match (&mut self.resources, model) {
+            #[cfg(test)]
+            (Resources::Log { vertices, .. }, EeGfxModel::None | EeGfxModel::Loaded(_)) => {
+                vertices[index as usize] = *point
+            }
+            _ => raster_direct::set_vertex_point(model, index, point),
+        }
+        self.build(BuildOp::Point { model, index, point: *point });
+    }
+    /// The screen's 32-bit texture support.
+    pub fn texture_32bit(&mut self) -> bool {
+        match self.resources {
+            Resources::Live { texture_32bit, .. } => texture_32bit(),
+            #[cfg(test)]
+            Resources::Log { texture_32bit, .. } => texture_32bit,
+        }
+    }
+    /// The renderer's texture `name` loaded as `load` asks (none when its file is not found).
+    pub fn load_texture(&mut self, name: &str, load: &EeGfxTextureLoad) -> EeGfxTexture {
+        self.build(BuildOp::LoadTexture { name: name.to_owned(), load: *load });
+        match self.resources {
+            Resources::Live { load_texture, .. } => load_texture(name, load),
+            #[cfg(test)]
+            Resources::Log { .. } => EeGfxTexture::for_test(0x7700),
+        }
     }
 
     /// The items pushed, in order.
@@ -304,10 +518,11 @@ impl DrawList {
         self.items.push(item);
     }
 
-    /// The list's items handed to `x` in order: the renderer's recorders (the raster table) or the tests' log.
-    pub fn replay<R: Raster + ?Sized>(self, x: &mut R) {
+    /// The list's items handed in order to the renderer's recorders: the 3D scene's draw state, the models' and
+    /// textures' (`raster_direct`), the effect batches' ([`BatchRecorder`]) and the raster table's.
+    pub fn replay(self, table: &EeGfxRaster) {
         for item in self.items {
-            replay_item(x, item);
+            replay_item(table, item);
         }
     }
 
@@ -468,10 +683,10 @@ impl DrawList {
     /// A loaded model's sub-model offset at `scale` (its geometry, read now).
     pub fn sub_model_offset(&mut self, model: EeGfxModel, scale: f32) -> GeTransformation {
         self.push(DrawItem::SubModelOffset { model, scale });
-        match self.reads().models {
-            ModelAnswer::Cache => crate::gfx::raster_direct::sub_model_offset(model, scale),
+        match self.resources {
+            Resources::Live { .. } => raster_direct::sub_model_offset(model, scale),
             #[cfg(test)]
-            ModelAnswer::Identity => GeTransformation::IDENTITY,
+            Resources::Log { .. } => GeTransformation::IDENTITY,
         }
     }
     pub fn bar_set(&mut self, slot: BarSlot, rect: Option<&GeRectangle>, colors: Option<&[EeGfxColor; 4]>) {
@@ -613,8 +828,9 @@ impl DrawList {
     pub fn frame_textures(&mut self, model: EeGfxModel, texture: EeGfxTexture) {
         self.model(model, ModelOp::FrameTextures(texture));
     }
-    /// A built model's mesh stored, in the list's order (a draw after it shows it).
-    pub fn store_mesh(&mut self, model: EeGfxModel, vertices: &[EeGfxMeshVertex], triangles: &[EeGfxMeshTriangle]) {
+    /// A built mesh refilled between its draws (the units' area rings): stored when replayed, in order with the
+    /// draws, so each draw shows the mesh stored before it.
+    pub fn refill_mesh(&mut self, model: EeGfxModel, vertices: &[EeGfxMeshVertex], triangles: &[EeGfxMeshTriangle]) {
         self.push(DrawItem::StoreMesh { model, vertices: vertices.to_vec(), triangles: triangles.to_vec() });
     }
     pub fn model_unstretch(&mut self, model: EeGfxModel) {
@@ -721,106 +937,239 @@ fn fog_fade(fog: &FogAttributes, camera_inverse: &GeTransformation, location: &G
     }
 }
 
-/// One item handed to the rasterizer.
-fn replay_item<R: Raster + ?Sized>(x: &mut R, item: DrawItem) {
-    match item {
-        DrawItem::AlphaRef(v) => x.set_alpha_ref(v),
-        DrawItem::Fog(v) => x.set_fog(v),
-        DrawItem::Ambient(c) => x.set_ambient(c),
-        DrawItem::ZBuffer(v) => x.set_zbuffer(v),
-        DrawItem::ZCompare(v) => x.set_zcompare(v),
-        DrawItem::Blending(s, d) => x.set_blending(s, d),
-        DrawItem::ShadingSource(v) => x.set_shading_source(v),
-        DrawItem::AlphaTesting(v) => x.set_alpha_testing(v),
-        DrawItem::Culling(v) => x.set_culling(v),
-        DrawItem::Lighting(kind) => x.lighting(kind),
-        DrawItem::FogFactor { at, fog } => {
-            // the answer was the list's; the rasterizer's fog turned off as the call does
-            x.fog_factor(&at, fog);
-        }
-        DrawItem::DepthRange { near, far } => x.depth_range(near, far),
-        DrawItem::Model(m, op) => match op {
-            ModelOp::Opacity(v) => x.model_opacity(m, v),
-            ModelOp::Transform(t) => x.model_transform(m, &t),
-            ModelOp::TransformScaled(t, [sx, sy, sz]) => x.model_transform_scaled(m, &t, sx, sy, sz),
-            ModelOp::PreTransform(t) => x.model_pre_transform(m, &t),
-            ModelOp::Scale(v) => x.model_scale(m, v),
-            ModelOp::Texture(t) => x.model_texture(m, t),
-            ModelOp::OwnTexture(t) => x.model_own_texture(m, t),
-            ModelOp::Color(c) => x.model_color(m, c),
-            ModelOp::MaterialOpacity(v) => x.model_material_opacity(m, v),
-            ModelOp::Frame(f) => x.model_frame(m, f),
-            ModelOp::Tween { next, fraction } => x.model_tween(m, next, fraction),
-            ModelOp::ScrollU(d) => x.model_scroll_u(m, d),
-            ModelOp::RestoreU => x.model_restore_u(m),
-            ModelOp::ScrollV(d) => x.model_scroll_v(m, d),
-            ModelOp::RestoreV => x.model_restore_v(m),
-            ModelOp::ShiftV(d) => x.model_shift_v(m, d),
-            ModelOp::Stretch { length, width, scroll } => x.model_stretch(m, length, width, scroll),
-            ModelOp::Unstretch => x.model_unstretch(m),
-            ModelOp::FrameTextures(t) => x.frame_textures(m, t),
-            ModelOp::Draw { opacity } => {
-                x.model_draw(m, opacity);
-            }
-        },
-        DrawItem::TextureFrame(t, f) => x.texture_frame(t, f),
-        DrawItem::TextureWrap(t) => x.texture_wrap(t),
-        DrawItem::ScreenPoint(at) => {
-            // the answer was the list's: the call only reads
-            x.screen_point(&at);
-        }
-        DrawItem::ScreenLine { from, to, opacity } => {
-            x.screen_line(from, to, opacity.0, opacity.1);
-        }
-        DrawItem::Text { x: tx, y: ty, text, color } => x.draw_text(tx, ty, &text, color),
-        DrawItem::StoreMesh { model, vertices, triangles } => x.store_mesh(model, &vertices, &triangles),
-        DrawItem::FogType(v) => x.set_fog_type(v),
-        DrawItem::FogColor(c) => x.set_fog_color(c),
-        DrawItem::FogRange(start, end) => x.set_fog_range(start, end),
-        DrawItem::AmbientIntensity(v) => x.set_ambient_intensity(v),
-        DrawItem::GroupColor { object, color, part } => x.group_color(object, color, part),
-        DrawItem::SubModelOffset { model, scale } => {
-            // the answer was the list's: the call only reads
-            x.sub_model_offset(model, scale);
-        }
-        DrawItem::BarSet { slot, rect, colors } => x.bar_set(slot.index() as u32, rect.as_ref(), colors.as_ref()),
-        DrawItem::BarDraw(slot) => {
-            x.bar_draw(slot.index() as u32);
-        }
-        DrawItem::ScreenLines { lines, start_u, end_u } => {
-            x.screen_lines(&lines, start_u, end_u);
-        }
-        DrawItem::Label { text, x: lx, y: ly, color, font, view, strip, bottom } => {
-            x.label(&text, lx, ly, color, font, &view, &strip, bottom)
-        }
-        DrawItem::Sprite(s) => {
-            x.sprite(s.kind.raster_kind(), &s.position, s.color, s.rotation, s.size, s.alpha, s.brightness, s.alpha_ref)
-        }
-        DrawItem::GroundQuad(q) => {
-            x.ground_quad(&q.center, q.color, q.yaw, q.size, &q.heights, q.brightness, q.alpha_ref)
-        }
-        DrawItem::GroundStrip(s) => {
-            x.ground_strip(&s.from, &s.to, s.width, s.color, s.offset, s.size, s.alpha, s.brightness, s.alpha_ref)
-        }
-    }
+/// Preserve the old C string boundary for embedded NULs without allocating a terminated copy.
+fn visible_text(text: &[u8]) -> &[u8] {
+    text.split(|&byte| byte == 0).next().unwrap_or_default()
 }
 
-/// `f`'s draw list made on `x`'s reads (none for an operation that does not draw: `draws` false), then replayed into
-/// `x`; `f`'s result. The bridge while the kinds move to draw lists: their dispatchers still hold a rasterizer.
-pub fn drawn_into<R: Raster + ?Sized>(x: &mut R, draws: bool, f: impl FnOnce(&mut DrawList) -> i32) -> i32 {
-    let mut list = if draws { DrawList::new(x.scene_reads()) } else { DrawList::unread() };
-    let result = f(&mut list);
-    list.replay(x);
-    result
+/// One item handed to the renderer's recorders.
+fn replay_item(table: &EeGfxRaster, item: DrawItem) {
+    match item {
+        DrawItem::AlphaRef(v) => scene(|s| s.alpha_ref = v),
+        DrawItem::Fog(v) => scene(|s| s.fog_state = v),
+        DrawItem::Ambient(c) => scene(|s| s.set_ambient_color([c.red, c.green, c.blue])),
+        DrawItem::ZBuffer(v) => scene(|s| s.z_buffer = v),
+        DrawItem::ZCompare(v) => scene(|s| s.z_compare = v),
+        DrawItem::Blending(source, destination) => scene(|s| s.blending = (source, destination)),
+        DrawItem::ShadingSource(v) => scene(|s| s.shading_color_source = v),
+        DrawItem::AlphaTesting(v) => scene(|s| s.alpha_testing = v),
+        DrawItem::Culling(v) => scene(|s| s.culling = v),
+        DrawItem::Lighting(kind) => (table.lighting)(kind),
+        DrawItem::FogFactor { fog, .. } => {
+            // the answer was the list's; the scene's fog turned off as the call does (linear fog only)
+            if fog == 1 {
+                scene(|s| s.fog_state = 0);
+            }
+        }
+        DrawItem::DepthRange { near, far } => (table.depth_range)(near, far),
+        DrawItem::Model(m, op) => match op {
+            ModelOp::Opacity(v) => raster_direct::opacity(m, v),
+            ModelOp::Transform(t) => raster_direct::transform(m, &t),
+            ModelOp::TransformScaled(t, [sx, sy, sz]) => raster_direct::transform_scaled(m, &t, sx, sy, sz),
+            ModelOp::PreTransform(t) => raster_direct::pre_transform(m, &t),
+            ModelOp::Scale(v) => raster_direct::scale(m, v),
+            ModelOp::Texture(t) => raster_direct::material_texture(m, t),
+            ModelOp::OwnTexture(t) => raster_direct::own_texture(m, t),
+            ModelOp::Color(c) => raster_direct::color(m, c),
+            ModelOp::MaterialOpacity(v) => raster_direct::material_opacity(m, v),
+            ModelOp::Frame(f) => raster_direct::frame(m, f),
+            ModelOp::Tween { next, fraction } => raster_direct::tween(m, next, fraction),
+            ModelOp::ScrollU(d) => raster_direct::scroll_u(m, d),
+            ModelOp::RestoreU => raster_direct::restore_u(m),
+            ModelOp::ScrollV(d) => raster_direct::scroll_v(m, d),
+            ModelOp::RestoreV => raster_direct::restore_v(m),
+            ModelOp::ShiftV(d) => raster_direct::shift_v(m, d),
+            ModelOp::Stretch { length, width, scroll } => raster_direct::stretch(m, length, width, scroll),
+            ModelOp::Unstretch => raster_direct::unstretch(m),
+            ModelOp::FrameTextures(t) => raster_direct::frame_textures(m, t),
+            ModelOp::Draw { opacity } => {
+                (table.model_draw)(m, opacity);
+            }
+        },
+        DrawItem::TextureFrame(t, f) => raster_direct::texture_frame(t, f),
+        DrawItem::TextureWrap(t) => raster_direct::texture_wrap(t),
+        // answered by the list, done when recorded: nothing left to hand on
+        DrawItem::ScreenPoint(_) | DrawItem::SubModelOffset { .. } | DrawItem::Built(_) => {}
+        DrawItem::ScreenLine { from, to, opacity } => {
+            (table.screen_line)(from.0, from.1, to.0, to.1, opacity.0, opacity.1);
+        }
+        DrawItem::Text { x, y, text, color } => (table.draw_text)(x, y, visible_text(text.as_bytes()), color),
+        DrawItem::StoreMesh { model, vertices, triangles } => raster_direct::store_mesh(model, &vertices, &triangles),
+        DrawItem::FogType(v) => scene(|s| s.fog.kind = v),
+        DrawItem::FogColor(c) => scene(|s| s.set_fog_color([c.red, c.green, c.blue])),
+        DrawItem::FogRange(start, end) => scene(|s| s.set_fog_range(start, end)),
+        DrawItem::AmbientIntensity(v) => scene(|s| s.set_ambient_intensity(v)),
+        DrawItem::GroupColor { object, color, part } => raster_direct::group_color(object, color, part),
+        DrawItem::BarSet { slot, rect, colors } => (table.bar_set)(slot, rect, colors),
+        DrawItem::BarDraw(slot) => (table.bar_draw)(slot),
+        DrawItem::ScreenLines { lines, start_u, end_u } => (table.screen_lines)(&lines, start_u, end_u),
+        DrawItem::Label { text, x, y, color, font, view, strip, bottom } => {
+            (table.label)(visible_text(&text), x, y, color, font, &view, &strip, bottom)
+        }
+        DrawItem::Sprite(s) => BatchRecorder::new(table).sprite(&s),
+        DrawItem::GroundQuad(q) => BatchRecorder::new(table).ground_quad(&q),
+        DrawItem::GroundStrip(s) => BatchRecorder::new(table).ground_strip(&s),
+    }
 }
 
 #[cfg(test)]
 impl DrawList {
-    /// The list's lines as the tests' rasterizer logs them (`LogRaster`'s), replayed into `x` (its fixed answers kept).
+    /// The list's lines as the tests' log prints them, appended to `x.calls` too; what the log keeps of the list's
+    /// builds (the models made, a loaded model's vertices) and a refilled mesh (stored in the shared table) kept.
     pub fn log_lines(self, x: &mut crate::gfx::raster::LogRaster) -> Vec<String> {
-        let start = x.calls.len();
-        self.replay(x);
-        x.calls[start..].to_vec()
+        let mut lines = Vec::new();
+        for item in self.items {
+            match &item {
+                DrawItem::Built(op) => {
+                    // a loaded model's vertex is the log's own (a built one's is in the shared table already)
+                    if let BuildOp::Point { model: EeGfxModel::None | EeGfxModel::Loaded(_), index, point } = op {
+                        x.vertices[*index as usize] = *point;
+                    }
+                    // the models made (only the ones made, as a sub-model of a built one)
+                    match op {
+                        BuildOp::Create { model, .. } => x.made.push(*model),
+                        BuildOp::CreateSub { model, parent: EeGfxModel::Built(_), .. } => x.made.push(*model),
+                        _ => {}
+                    }
+                }
+                DrawItem::StoreMesh { model, vertices, triangles } => {
+                    raster_direct::store_mesh(*model, vertices, triangles)
+                }
+                _ => {}
+            }
+            item.log(&mut lines);
+        }
+        x.calls.extend(lines.iter().cloned());
+        lines
+    }
+}
+
+#[cfg(test)]
+impl DrawItem {
+    /// The item's log lines (a bar's set: one for its rectangle, one for its colours, each when given).
+    fn log(&self, out: &mut Vec<String>) {
+        use crate::gfx::raster::log_id;
+        let line = match self {
+            DrawItem::AlphaRef(v) => format!("alpharef {v}"),
+            DrawItem::Fog(v) => format!("fog {v}"),
+            DrawItem::Ambient(c) => format!("ambient {} {} {}", c.red, c.green, c.blue),
+            DrawItem::ZBuffer(v) => format!("zbuffer {v}"),
+            DrawItem::ZCompare(v) => format!("zcompare {v}"),
+            DrawItem::Blending(source, destination) => format!("blend {source} {destination}"),
+            DrawItem::ShadingSource(v) => format!("shading {v}"),
+            DrawItem::AlphaTesting(v) => format!("alphatest {v}"),
+            DrawItem::Culling(v) => format!("culling {v}"),
+            DrawItem::Lighting(kind) => format!("lighting {kind:?}"),
+            DrawItem::FogFactor { at: l, fog } => format!("fogfactor {} {} {} {fog}", l.x, l.y, l.z),
+            DrawItem::DepthRange { near, far } => format!("depth {near} {far}"),
+            DrawItem::Model(m, op) => match op {
+                ModelOp::Opacity(v) => format!("opacity {v}"),
+                ModelOp::Transform(t) => format!("transform {} {} {}", t.m[0][3], t.m[1][3], t.m[2][3]),
+                ModelOp::TransformScaled(t, [x, y, z]) => {
+                    format!("transform {} {} {} scaled {x} {y} {z}", t.m[0][3], t.m[1][3], t.m[2][3])
+                }
+                ModelOp::PreTransform(t) => format!("pre {}", t.m[0][0]),
+                ModelOp::Scale(v) => format!("scale {v}"),
+                ModelOp::Texture(_) => "texture".into(),
+                ModelOp::OwnTexture(_) => "own texture".into(),
+                ModelOp::Color(c) => format!("color {} {} {}", c.red, c.green, c.blue),
+                ModelOp::MaterialOpacity(v) => format!("material opacity {v}"),
+                ModelOp::Frame(f) => format!("frame {f}"),
+                ModelOp::Tween { next, fraction } => format!("tween {next} {fraction}"),
+                ModelOp::ScrollU(d) => format!("scroll u {d}"),
+                ModelOp::RestoreU => "restore u".into(),
+                ModelOp::ScrollV(d) => format!("scroll {d}"),
+                ModelOp::RestoreV => "restore".into(),
+                ModelOp::ShiftV(d) => format!("shift v {d}"),
+                ModelOp::Stretch { length, width, scroll } => format!("stretch {length} {width} {scroll}"),
+                ModelOp::Unstretch => "unstretch".into(),
+                ModelOp::FrameTextures(t) => format!("frame textures {} {}", log_id(*m), t.log_value()),
+                ModelOp::Draw { opacity } => format!("draw {opacity}"),
+            },
+            DrawItem::TextureFrame(_, f) => format!("frame {f}"),
+            DrawItem::TextureWrap(_) => "wrap".into(),
+            DrawItem::ScreenPoint(p) => format!("screen {} {} {}", p.x, p.y, p.z),
+            DrawItem::ScreenLine { from, to, opacity } => {
+                format!("line {} {} {} {} {} {}", from.0, from.1, to.0, to.1, opacity.0, opacity.1)
+            }
+            DrawItem::Text { x, y, text, color: k } => {
+                format!("text {x} {y} {text} color {} {} {}", k.red, k.green, k.blue)
+            }
+            DrawItem::StoreMesh { model, vertices, triangles } => {
+                format!("store {} {} {}", log_id(*model), vertices.len(), triangles.len())
+            }
+            DrawItem::Built(op) => op.to_string(),
+            DrawItem::FogType(v) => format!("fog type {v}"),
+            DrawItem::FogColor(c) => format!("fog color {} {} {}", c.red, c.green, c.blue),
+            DrawItem::FogRange(start, end) => format!("fog range {start} {end}"),
+            DrawItem::AmbientIntensity(v) => format!("ambient intensity {v}"),
+            DrawItem::GroupColor { object, color: c, part } => {
+                format!("group {} {} {} {} {part}", *object as usize, c.red, c.green, c.blue)
+            }
+            DrawItem::SubModelOffset { model, scale } => format!("offset {} {scale}", log_id(*model)),
+            DrawItem::BarSet { slot, rect, colors } => {
+                let which = slot.index();
+                if let Some(r) = rect {
+                    out.push(format!("bar {which} rect {} {} {} {}", r.left, r.top, r.right, r.bottom));
+                }
+                if let Some(c) = colors {
+                    out.push(format!("bar {which} colors {} {} {}", c[0].green, c[1].green, c[2].green));
+                }
+                return;
+            }
+            DrawItem::BarDraw(slot) => format!("bar {} draw", slot.index()),
+            DrawItem::ScreenLines { lines, start_u, end_u } => format!("lines {} {start_u} {end_u}", lines.len()),
+            DrawItem::Label { text, x, y, color, font, bottom, .. } => {
+                format!("label {} {x} {y} {} {font} {bottom}", String::from_utf8_lossy(text), color.red)
+            }
+            DrawItem::Sprite(s) => {
+                let (p, k) = (s.position, s.color);
+                format!(
+                    "sprite {} {} {} {} color {} {} {} rotation {} size {} {} {} {}",
+                    s.kind.raster_kind(),
+                    p.x,
+                    p.y,
+                    p.z,
+                    k.red,
+                    k.green,
+                    k.blue,
+                    s.rotation,
+                    s.size,
+                    s.alpha,
+                    s.brightness,
+                    s.alpha_ref
+                )
+            }
+            DrawItem::GroundQuad(q) => {
+                let (c, k) = (q.center, q.color);
+                format!(
+                    "quad {} {} {} color {} {} {} yaw {} size {} heights {:?} {} {}",
+                    c.x, c.y, c.z, k.red, k.green, k.blue, q.yaw, q.size, q.heights, q.brightness, q.alpha_ref
+                )
+            }
+            DrawItem::GroundStrip(s) => {
+                let (a, b, k) = (s.from, s.to, s.color);
+                format!(
+                    "strip {} {} {} to {} {} {} width {} color {} {} {} offset {:?} size {:?} {} {} {}",
+                    a.x,
+                    a.y,
+                    a.z,
+                    b.x,
+                    b.y,
+                    b.z,
+                    s.width,
+                    k.red,
+                    k.green,
+                    k.blue,
+                    s.offset,
+                    s.size,
+                    s.alpha,
+                    s.brightness,
+                    s.alpha_ref
+                )
+            }
+        };
+        out.push(line);
     }
 }
 

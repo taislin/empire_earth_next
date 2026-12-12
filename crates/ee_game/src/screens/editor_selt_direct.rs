@@ -49,16 +49,34 @@ pub(crate) fn new(editor: usize) -> usize {
 /// The editor's load thread's `mThread->Post(message, p1, p2, true)`.
 pub(crate) fn post_editor(message: u32, p1: usize, p2: usize) {
     use crate::screens::editor_form::EE_SCREENS_SEFM_LOAD_THREAD;
-    let editor = crate::screens::editor_form_ffi::editor_rust() as usize;
-    post(crate::screens::editor_calls::sefm_get(editor, EE_SCREENS_SEFM_LOAD_THREAD), message, p1, p2);
+    post(super::editor_form_ffi::active_handle(EE_SCREENS_SEFM_LOAD_THREAD), message, p1, p2);
 }
 
-/// The load thread `thread`'s `mThread->Post(message, p1, p2, true)`.
+/// Flush pending work before the scripted editor reads loaded names and tech trees.
+pub(crate) fn drain_editor_queue() {
+    use crate::screens::editor_form::EE_SCREENS_SEFM_LOAD_THREAD;
+    let thread = crate::screens::editor_form_ffi::editor_handle(EE_SCREENS_SEFM_LOAD_THREAD);
+    if thread != 0 {
+        send(thread, None);
+    }
+}
+
 pub(crate) fn post(thread: usize, message: u32, p1: usize, p2: usize) {
-    // SAFETY: the live load thread and its thread
+    send(thread, Some((message, p1, p2)));
+}
+
+/// A normal message is asynchronous. A queue barrier waits for all earlier messages.
+fn send(thread: usize, message: Option<(u32, usize, usize)>) {
+    use crate::screens::editor_ids::EE_SCREENS_SE_LOAD_THREAD_MESSAGE_QUEUE_DONE;
+    let (id, p1, p2) = message.unwrap_or((EE_SCREENS_SE_LOAD_THREAD_MESSAGE_QUEUE_DONE as u32, 0, 0));
+    // SAFETY: the UI step holds the editor and its load thread alive through the barrier.
     unsafe {
         let t = &*(thread as *const EeScreensSeLoadThread);
-        ts::ee_ts_thread_post(t.mThread, message, p1 as *mut c_void, p2 as *mut c_void, true);
+        let status = ts::ee_ts_thread_post(t.mThread, id, p1 as *mut c_void, p2 as *mut c_void, true);
+        if message.is_none() && status == 0 {
+            ts::ee_ts_event_wait(t.mMessageQueueDone, u32::MAX);
+            ts::ee_ts_event_clear(t.mMessageQueueDone);
+        }
     }
 }
 

@@ -243,14 +243,6 @@ pub enum EeScreensScratch {
     kScratchMFPoint,
     /// EEUIFMainGame `bool` (sMFInRange): MD_CAN_CONVERT's in-range flag
     kScratchMFInRange,
-    /// EEUIManager `ISEntity*` (sUMKey): the key um_key_load found
-    kScratchUMKey,
-    /// EEUIManager `GERectangle` (sUMParent): CreateUserDefinedControl's window and control rectangles
-    kScratchUMParent,
-    /// EEUIManager `GERectangle` (sUMRect): CreateUserDefinedControl's window and control rectangles
-    kScratchUMRect,
-    /// EEUIManager `std::vector<UWideString>` (sUMStrings): and its strings
-    kScratchUMStrings,
     /// EEUIMiniMap `GEBitmap*` (sMapBitmap): 0x565328 the terrain texture
     kScratchMapBitmap,
     /// EEUIMiniMap `GEBitmap*` (sWorldBitmap): 0x56532c the units' texture (twice the scale)

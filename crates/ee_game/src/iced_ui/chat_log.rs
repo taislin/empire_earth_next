@@ -4,15 +4,12 @@
 
 use ee_iced::{Element, FlatButton, PanelSkin, SkinnedPanel, UiRenderer};
 use iced_core::{Border, Color, Length, Rectangle, Size};
-use iced_widget::{container, scrollable, Space, Stack};
+use iced_widget::{container, mouse_area, opaque, scrollable, Space, Stack};
 
 use super::theme::{self, DESIGN};
 use super::toolkit_text::{self, Align, FontCache, TextLayout};
 use super::ui_db::{ScreenFonts, UiDb};
-use crate::screens::chat::{
-    ChatHost, EE_SCREENS_CL_CLOSE, EE_SCREENS_GAME_CL_COUNT, EE_SCREENS_TEXT_CL_NAME, EE_SCREENS_TEXT_CL_PLAYER,
-    EE_SCREENS_TEXT_CL_TEXT,
-};
+use crate::screens::chat::{ChatHost, EE_SCREENS_CL_CLOSE};
 
 /// Panel rectangle (`dbuiback.csv` `chat_log_bg`: fractional `[left, top, right, bottom]`).
 const PANEL_RECT: [f32; 4] = [0.10012516, 0.08347245, 0.9011264, 0.6761269];
@@ -33,9 +30,12 @@ const IDS_NO_CHAT_MESSAGES: u32 = 31707;
 pub enum Message {
     /// Close button pressed (dispatches `EE_SCREENS_CL_CLOSE`).
     Close,
+    /// A mouse button pressed outside the dialog (form 29's rectangle): the form's mouse press events (19, 20) ran
+    /// `EE_SCREENS_CL_MOUSE_PRESSED`, which closes the log when the mouse is not inside the form.
+    PressedOutside,
 }
 
-/// Snapshot of localized strings and formatted chat lines read when form 29 opens.
+/// Snapshot of localized strings and the log's lines when form 29 opens.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Texts {
     pub title: String,
@@ -45,32 +45,29 @@ pub struct Texts {
 }
 
 impl Texts {
-    /// Reads localized strings and current chat log entries from `host` (`ChatHost`) on the UI thread.
-    pub fn read(host: &mut impl ChatHost) -> Texts {
+    /// The strings from `host` (`ChatHost`) and the log's lines from its label in the screen's model (`log`, as the
+    /// open event `screens::chat::open_log` wrote it: a line per entry; `centered`: the empty log's centred
+    /// "no chat messages", which the view draws from `empty_message`).
+    pub fn read(host: &mut impl ChatHost, log: &[u8], centered: bool) -> Texts {
         let mut string = |id: u32| String::from_utf8_lossy(&host.string(id)).into_owned();
         let title = string(IDS_TITLE);
         let close_label = string(IDS_CLOSE);
         let empty_message = string(IDS_NO_CHAT_MESSAGES);
-
-        let count = host.call(EE_SCREENS_GAME_CL_COUNT, 0, 0, 0);
-        let player = if count > 0 { host.text(EE_SCREENS_TEXT_CL_PLAYER, 0) } else { Vec::new() };
-        let mut lines = Vec::with_capacity(count as usize);
-        for i in 0..count {
-            let name = host.text(EE_SCREENS_TEXT_CL_NAME, i);
-            let body = host.text(EE_SCREENS_TEXT_CL_TEXT, i);
-            let body_str = String::from_utf8_lossy(&body);
-            let formatted = if name.is_empty() {
-                format!("  - {body_str}")
-            } else if name == player {
-                format!("  <{}> {body_str}", String::from_utf8_lossy(&name))
-            } else {
-                format!("  [{}] {body_str}", String::from_utf8_lossy(&name))
-            };
-            lines.push(formatted);
-        }
-
+        let lines = if centered {
+            Vec::new()
+        } else {
+            log.split(|&b| b == b'\n')
+                .filter(|line| !line.is_empty())
+                .map(|line| String::from_utf8_lossy(line).into_owned())
+                .collect()
+        };
         Texts { title, close_label, empty_message, lines }
     }
+}
+
+/// The screen event of the dialog's control `control` (its form's control index: the fixture's `click`): Close.
+pub(crate) fn control_event(control: u32) -> Option<u32> {
+    (control == CTL_CLOSE).then_some(EE_SCREENS_CL_CLOSE)
 }
 
 /// Graphics assets for the chat log dialog (`EEGenericBack.png`).
@@ -109,7 +106,7 @@ pub const FORM_CHAT_LOG: u32 = 29;
 
 /// The dialog's text controls (`dbuicontrols` form 29): the title, the log and the close button.
 const CTL_TITLE: u32 = 0;
-const CTL_LOG: u32 = 1;
+pub(crate) const CTL_LOG: u32 = 1;
 const CTL_CLOSE: u32 = 2;
 
 /// The fonts of the dialog's text controls, from their `dbuicontrols` records.
@@ -146,10 +143,11 @@ impl ChatLogDialog {
         self.texts = texts;
     }
 
-    /// Processes a widget message; returns `Some(EE_SCREENS_CL_CLOSE)` when Close is clicked.
+    /// Processes a widget message; returns `Some(EE_SCREENS_CL_CLOSE)` when Close is clicked or a mouse button is
+    /// pressed outside the dialog.
     pub fn update(&mut self, message: Message) -> Option<u32> {
         match message {
-            Message::Close => Some(EE_SCREENS_CL_CLOSE),
+            Message::Close | Message::PressedOutside => Some(EE_SCREENS_CL_CLOSE),
         }
     }
 
@@ -160,8 +158,17 @@ impl ChatLogDialog {
         let (psx, psy) = (size.width / 800.0, size.height / 600.0);
         let mut layers: Vec<Element<'_, Message, R>> = Vec::new();
 
-        // Olive-brown translucent panel fill (`dbuiback.csv` row 146: rgb(75,75,35), op 0.75) + ornate silver frame
+        // A press outside the form closes the log (`EE_SCREENS_CL_MOUSE_PRESSED`): the whole screen under the dialog
+        // takes the presses, and the form's rectangle (the panel's) keeps its own
+        let outside = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+            .on_press(Message::PressedOutside)
+            .on_right_press(Message::PressedOutside);
+        layers.push(outside.into());
         let pr = theme::scale_frac_rect(PANEL_RECT, size);
+        let inside = opaque(Space::new().width(Length::Fill).height(Length::Fill));
+        layers.push(theme::place(inside, pr.x, pr.y, Length::Fixed(pr.width), Length::Fixed(pr.height)));
+
+        // Olive-brown translucent panel fill (`dbuiback.csv` row 146: rgb(75,75,35), op 0.75) + ornate silver frame
         let fill = container(Space::new().width(Length::Fill).height(Length::Fill))
             .width(Length::Fill)
             .height(Length::Fill)

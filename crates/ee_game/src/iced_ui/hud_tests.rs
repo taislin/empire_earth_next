@@ -19,10 +19,11 @@ struct FakeHudHost {
     labels: BTreeMap<u32, String>,
     visible_bgs: BTreeSet<u32>,
     visible_ctls: BTreeSet<u32>,
-    pressed_ctls: BTreeSet<u32>,
     status_bars: BTreeMap<u32, (i32, i32)>,
     help_ids: BTreeMap<u32, u32>,
+    improvement_help: BTreeMap<u32, String>,
     queue_counts: BTreeMap<u32, i32>,
+    portrait: PortraitFace,
     minimap: MinimapSnapshot,
 }
 
@@ -65,7 +66,6 @@ impl FakeHudHost {
             CTL_POPULATION,
             CTL_TITLE,
             CTL_MINIMAP,
-            CTL_HELP_INFO,
             CTL_IDLE_CITIZEN,
             CTL_HIDDEN_UNITS,
             CTL_MINIMAP_FLARE,
@@ -114,6 +114,7 @@ impl FakeHudHost {
                 [0.60, 0.85, 0.55, 0.55],
             ],
             show_camera_lines: true,
+            flare: None,
         };
 
         FakeHudHost {
@@ -122,10 +123,11 @@ impl FakeHudHost {
             labels,
             visible_bgs,
             visible_ctls,
-            pressed_ctls: BTreeSet::new(),
             status_bars: BTreeMap::new(),
             help_ids,
+            improvement_help: BTreeMap::new(),
             queue_counts: BTreeMap::new(),
+            portrait: PortraitFace::default(),
             minimap,
         }
     }
@@ -179,12 +181,10 @@ impl HudHost for FakeHudHost {
         self.form_size
     }
 
-    fn background_state(&mut self, bg_id: u32) -> Option<(bool, [f32; 4])> {
-        let db = Form11Db::builtin();
-        let def = db.backgrounds.iter().find(|b| b.id == bg_id)?;
+    fn background_state(&mut self, def: &BgDef) -> Option<(bool, [f32; 4])> {
         let (w, h) = self.form_size;
         let r = [def.rect_frac[0] * w, def.rect_frac[1] * h, def.rect_frac[2] * w, def.rect_frac[3] * h];
-        Some((self.visible_bgs.contains(&bg_id), r))
+        Some((self.visible_bgs.contains(&def.id), r))
     }
 
     fn string(&mut self, id: u32) -> String {
@@ -192,22 +192,21 @@ impl HudHost for FakeHudHost {
     }
 
     fn label_text(&mut self, control: u32) -> String {
+        assert_ne!(control, CTL_PORTRAIT, "the portrait has no label");
         self.labels.get(&control).cloned().unwrap_or_default()
     }
 
-    fn is_visible(&mut self, control: u32) -> bool {
-        self.visible_ctls.contains(&control)
+    fn player_color(&self, control: u32) -> Option<[f32; 3]> {
+        (control == 14).then_some([0.2, 0.3, 0.4])
     }
 
-    fn control_rect(&mut self, control: u32) -> Option<[f32; 4]> {
-        let db = Form11Db::builtin();
-        let def = db.controls.iter().find(|c| c.index == control)?;
+    fn is_visible(&mut self, control: &ControlDef) -> bool {
+        self.visible_ctls.contains(&control.index)
+    }
+
+    fn control_rect(&mut self, def: &ControlDef) -> Option<[f32; 4]> {
         let (w, h) = self.form_size;
         Some([def.rect_frac[0] * w, def.rect_frac[1] * h, def.rect_frac[2] * w, def.rect_frac[3] * h])
-    }
-
-    fn is_pressed(&mut self, control: u32) -> bool {
-        self.pressed_ctls.contains(&control)
     }
 
     fn status_bar(&mut self, control: u32) -> Option<(i32, i32)> {
@@ -215,6 +214,10 @@ impl HudHost for FakeHudHost {
             return None;
         }
         self.status_bars.get(&control).copied()
+    }
+
+    fn improvement_help(&mut self, ctl: &ControlDef) -> Option<String> {
+        self.improvement_help.get(&ctl.index).cloned()
     }
 
     fn control_help_id(&mut self, control: u32) -> u32 {
@@ -225,8 +228,12 @@ impl HudHost for FakeHudHost {
         self.minimap.clone()
     }
 
-    fn button_queue_count(&mut self, control: u32) -> i32 {
-        self.queue_counts.get(&control).copied().unwrap_or(0)
+    fn portrait(&mut self, _width: f32) -> PortraitFace {
+        self.portrait
+    }
+
+    fn command_face(&mut self, control: u32) -> CommandFace {
+        CommandFace { queue_count: self.queue_counts.get(&control).copied().unwrap_or(0), ..Default::default() }
     }
 }
 
@@ -347,20 +354,11 @@ fn update_dispatches_all_controls_and_matches_toolkit_event_table() {
         (CTL_HIDDEN_UNITS, Action::MainGameEvent(EE_SCREENS_MG_TOGGLE_HIDDEN)),
         (CTL_MINIMAP_FLARE, Action::MainGameEvent(EE_SCREENS_MG_FLARE)),
         (CTL_CANCEL_UI_MODE, Action::MainGameEvent(EE_SCREENS_MG_CANCEL_UI_MODE)),
-        (CTL_IDLE_CITIZEN, Action::TriggerControl { control: CTL_IDLE_CITIZEN, right_button: false, shift: false }),
-        (CTL_ACTION_FIRST, Action::TriggerControl { control: CTL_ACTION_FIRST, right_button: false, shift: false }),
-        (
-            CTL_ACTION_FIRST + 8,
-            Action::TriggerControl { control: CTL_ACTION_FIRST + 8, right_button: false, shift: false },
-        ),
-        (
-            CTL_CONTROL_GROUP_FIRST,
-            Action::TriggerControl { control: CTL_CONTROL_GROUP_FIRST, right_button: false, shift: false },
-        ),
-        (
-            CTL_CONTROL_GROUP_FIRST + 9,
-            Action::TriggerControl { control: CTL_CONTROL_GROUP_FIRST + 9, right_button: false, shift: false },
-        ),
+        (CTL_IDLE_CITIZEN, Action::SelectIdle { unit: IdleUnit::Citizen, shift: false }),
+        (CTL_ACTION_FIRST, Action::Command { control: CTL_ACTION_FIRST, right_button: false, shift: false }),
+        (CTL_ACTION_FIRST + 8, Action::Command { control: CTL_ACTION_FIRST + 8, right_button: false, shift: false }),
+        (CTL_CONTROL_GROUP_FIRST, Action::SavedGroup { group: 0, click: ButtonClick::default() }),
+        (CTL_CONTROL_GROUP_FIRST + 9, Action::SavedGroup { group: 9, click: ButtonClick::default() }),
     ];
     for &(ctl, ref expected) in expected_events {
         assert_eq!(
@@ -369,10 +367,6 @@ fn update_dispatches_all_controls_and_matches_toolkit_event_table() {
             "control {ctl}"
         );
     }
-    assert_eq!(screen.update(Message::HoverHelp(Some("Diplomacy".to_owned()))), None);
-    assert_eq!(screen.hover_help(), "Diplomacy");
-    assert_eq!(screen.update(Message::HoverHelp(None)), None);
-    assert_eq!(screen.hover_help(), "");
 }
 
 #[test]
@@ -488,23 +482,26 @@ fn simulator_clicks_command_card_cancel_and_control_groups() {
 }
 
 #[test]
-fn simulator_hover_emits_help_tooltip() {
+fn simulator_hover_renders_and_clears_the_help_strip() {
+    theme::load_test_fonts();
     let mut host = FakeHudHost::idle();
     let mut screen = HudScreen::new(Assets::synthetic(), Snapshot::read(&mut host));
-    let size = DESIGN;
-
-    let probed = collect_probes(&screen, size);
-    let dipl = probed.iter().find(|p| p.key == "hud_diplomacy").unwrap();
-    let p = dipl.bounds.center();
-    let mut sim = sim_of(&screen, size);
+    let p = collect_probes(&screen, DESIGN).into_iter().find(|p| p.key == "hud_diplomacy").unwrap().bounds.center();
+    let initial = render_screen_rgba(&screen);
+    let mut sim = sim_of(&screen, DESIGN);
     sim.point_at(p);
-    sim.simulate([iced_core::Event::Mouse(iced_core::mouse::Event::CursorMoved { position: p })]);
-    let msgs: Vec<_> = sim.into_messages().collect();
-    assert!(msgs.contains(&Message::HoverHelp(Some("Diplomacy".to_owned()))), "got {msgs:?}");
-    for m in msgs {
-        let _ = screen.update(m);
-    }
-    assert_eq!(screen.hover_help(), "Diplomacy");
+    sim.simulate([Event::Mouse(mouse::Event::CursorMoved { position: p })]);
+    assert!(sim.into_messages().next().is_none(), "hover should not dispatch a command");
+    screen.set_pointer(p, true, DESIGN, 10);
+    assert!(render_screen_rgba(&screen) == initial);
+    screen.set_pointer(p, true, DESIGN, 11);
+    assert_eq!(screen.button_help.as_ref().unwrap().text, "Diplomacy");
+    let hovered = render_screen_rgba(&screen);
+    let bottom = initial.len() - DESIGN.width as usize * 4 * 16;
+    assert!(hovered[bottom..] != initial[bottom..]);
+    screen.set_pointer(Point::new(400.0, 300.0), true, DESIGN, 12);
+    assert!(screen.button_help.is_none());
+    assert!(render_screen_rgba(&screen) == initial);
 }
 
 // =====================================================================================================================
@@ -525,6 +522,18 @@ fn pixels_idle_selected_and_topbar_states() {
     let mut sel_host = FakeHudHost::with_unit_selected();
     let sel_screen = HudScreen::new(assets.clone(), Snapshot::read(&mut sel_host));
     let mut sel_sim = sim_of(&sel_screen, size);
+    golden::check(&mut sel_sim, "hud_selected");
+
+    // The widget owns the press between frames, without a second snapshot from the host.
+    let probes = collect_probes(&sel_screen, size);
+    let p = probes.iter().find(|p| p.key == "hud_grp_1").unwrap().bounds.center();
+    sel_sim.point_at(p);
+    sel_sim.simulate([Event::Mouse(mouse::Event::CursorMoved { position: p })]);
+    golden::check(&mut sel_sim, "hud_selected");
+    sel_sim.simulate([Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))]);
+    let pressed = sel_sim.snapshot(&iced_core::Theme::Dark).unwrap();
+    assert!(!pressed.matches_hash(concat!(env!("CARGO_MANIFEST_DIR"), "/snapshots/hud_selected")).unwrap());
+    sel_sim.simulate([Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))]);
     golden::check(&mut sel_sim, "hud_selected");
 
     let mut top_host = FakeHudHost::idle();
@@ -606,7 +615,7 @@ fn unit_selected_detail_status_bar_and_icon_bar_render() {
 }
 
 #[test]
-fn simulator_minimap_left_click_drag_and_right_click_reach_toolkit_action() {
+fn simulator_minimap_left_click_drag_and_right_click_capture_the_view_layout() {
     let mut host = FakeHudHost::idle();
     let mut screen = HudScreen::new(Assets::synthetic(), Snapshot::read(&mut host));
     let size = DESIGN;
@@ -629,7 +638,7 @@ fn simulator_minimap_left_click_drag_and_right_click_reach_toolkit_action() {
     assert!(
         actions.iter().any(|a| matches!(
             a,
-            Action::Minimap(MinimapEvent { button: MinimapButton::Left, drag: false, u, v, .. })
+            Action::Minimap { event: MinimapEvent { button: MinimapButton::Left, drag: false, u, v, .. }, .. }
                 if (*u - 0.25).abs() < 0.05 && (*v - 0.75).abs() < 0.05
         )),
         "expected left-click Action::Minimap, got {actions:?}"
@@ -637,7 +646,7 @@ fn simulator_minimap_left_click_drag_and_right_click_reach_toolkit_action() {
     assert!(
         actions.iter().any(|a| matches!(
             a,
-            Action::Minimap(MinimapEvent { button: MinimapButton::Left, drag: true, u, v, .. })
+            Action::Minimap { event: MinimapEvent { button: MinimapButton::Left, drag: true, u, v, .. }, .. }
                 if (*u - 0.75).abs() < 0.05 && (*v - 0.50).abs() < 0.05
         )),
         "expected left-drag Action::Minimap, got {actions:?}"
@@ -658,7 +667,7 @@ fn simulator_minimap_left_click_drag_and_right_click_reach_toolkit_action() {
     assert!(
         actions.iter().any(|a| matches!(
             a,
-            Action::Minimap(MinimapEvent { button: MinimapButton::Right, drag: false, shift: true, u, v, .. })
+            Action::Minimap { event: MinimapEvent { button: MinimapButton::Right, drag: false, shift: true, u, v, .. }, .. }
                 if (*u - 0.5).abs() < 0.05 && (*v - 0.5).abs() < 0.05
         )),
         "expected right-click Action::Minimap, got {actions:?}"
@@ -681,6 +690,10 @@ fn simulator_unit_icon_bar_clicks_reach_toolkit_action() {
         font: None,
         text_color: [255, 255, 255, 255],
         align: TextAlign::Left,
+        group: 0,
+        default_visible: false,
+        help_id: 0,
+        fit_text: false,
         blocks_world_clicks: true,
     });
     let mut assets = Assets::synthetic();
@@ -714,6 +727,25 @@ fn simulator_unit_icon_bar_clicks_reach_toolkit_action() {
     assert_eq!(
         actions,
         vec![Action::UnitIconClick(UnitIconClick { slot: 1, right_button: false, shift: false, ctrl: false })]
+    );
+
+    // Releasing Shift without moving the pointer finalizes the collection exactly once.
+    let mut sim = sim_of(&screen, size);
+    sim.point_at(p_slot1);
+    sim.simulate([
+        Event::Keyboard(keyboard::Event::ModifiersChanged(keyboard::Modifiers::SHIFT)),
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        Event::Keyboard(keyboard::Event::ModifiersChanged(keyboard::Modifiers::empty())),
+        Event::Keyboard(keyboard::Event::ModifiersChanged(keyboard::Modifiers::CTRL)),
+    ]);
+    let actions: Vec<_> = sim.into_messages().filter_map(|m| screen.update(m)).collect();
+    assert_eq!(
+        actions,
+        vec![
+            Action::UnitIconClick(UnitIconClick { slot: 1, right_button: false, shift: true, ctrl: false }),
+            Action::FinishIconSelection
+        ]
     );
 
     // Right-click slot 2 with Ctrl held.
@@ -751,7 +783,7 @@ fn simulator_sprite_button_right_click_and_shift_click_reach_toolkit_action() {
         Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Right)),
     ]);
     let actions: Vec<_> = sim.into_messages().filter_map(|m| screen.update(m)).collect();
-    assert_eq!(actions, vec![Action::TriggerControl { control: CTL_ACTION_FIRST, right_button: true, shift: false }]);
+    assert_eq!(actions, vec![Action::Command { control: CTL_ACTION_FIRST, right_button: true, shift: false }]);
 
     // Shift+left-click on train/command button -> +5 queue (`shift: true`).
     let mut sim = sim_of(&screen, size);
@@ -763,7 +795,7 @@ fn simulator_sprite_button_right_click_and_shift_click_reach_toolkit_action() {
         Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
     ]);
     let actions: Vec<_> = sim.into_messages().filter_map(|m| screen.update(m)).collect();
-    assert_eq!(actions, vec![Action::TriggerControl { control: CTL_ACTION_FIRST, right_button: false, shift: true }]);
+    assert_eq!(actions, vec![Action::Command { control: CTL_ACTION_FIRST, right_button: false, shift: true }]);
 
     // Shift+right-click -> dequeue 5 (`right_button: true, shift: true`).
     let mut sim = sim_of(&screen, size);
@@ -775,7 +807,7 @@ fn simulator_sprite_button_right_click_and_shift_click_reach_toolkit_action() {
         Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Right)),
     ]);
     let actions: Vec<_> = sim.into_messages().filter_map(|m| screen.update(m)).collect();
-    assert_eq!(actions, vec![Action::TriggerControl { control: CTL_ACTION_FIRST, right_button: true, shift: true }]);
+    assert_eq!(actions, vec![Action::Command { control: CTL_ACTION_FIRST, right_button: true, shift: true }]);
 }
 
 #[test]
@@ -797,6 +829,45 @@ fn form11_db_fails_loudly_on_missing_or_corrupt_csv_tables() {
 }
 
 #[test]
+fn hovered_improvements_replace_static_help_and_restore_it_after_the_pointer_moves() {
+    let db = Form11Db::parse_bytes(
+        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/db/dbuiback.csv")),
+        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/db/dbuicontrols.csv")),
+    )
+    .unwrap();
+    let mut host = FakeHudHost::with_unit_selected();
+    for index in [CTL_HP_BAR, CTL_UPGRADE_FIRST] {
+        assert!(!crate::iced_ui::creates_toolkit_control(FORM_MAIN_GAME, index));
+        host.visible_ctls.insert(index);
+        host.help_ids.insert(index, IDS_HELP_CHAT);
+        host.improvement_help.insert(index, "+ 25".into());
+        let help = |host: &mut FakeHudHost| {
+            Snapshot::read_with_db(host, &db).controls.into_iter().find(|ctl| ctl.index == index).unwrap().help
+        };
+        assert_eq!(help(&mut host), "+ 25");
+        host.improvement_help.remove(&index);
+        assert_eq!(help(&mut host), "Chat (Enter)");
+    }
+}
+
+#[test]
+fn help_uses_the_database_string_unless_a_writer_overrides_it() {
+    let db = Form11Db::parse_bytes(
+        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/db/dbuiback.csv")),
+        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/db/dbuicontrols.csv")),
+    )
+    .unwrap();
+    let mut host = FakeHudHost::idle();
+    let help = |host: &mut FakeHudHost| {
+        Snapshot::read_with_db(host, &db).controls.into_iter().find(|c| c.index == CTL_DIPLOMACY).unwrap().help
+    };
+    host.help_ids.clear();
+    assert_eq!(help(&mut host), "Diplomacy");
+    host.help_ids.insert(CTL_DIPLOMACY, IDS_HELP_CHAT);
+    assert_eq!(help(&mut host), "Chat (Enter)");
+}
+
+#[test]
 fn top_bar_events_match_toolkit_event_for_control() {
     use crate::screens::factories::control_event_for;
     use crate::screens::main_game::is_main_game_event;
@@ -815,13 +886,12 @@ fn top_bar_events_match_toolkit_event_for_control() {
 }
 
 #[test]
-fn trigger_control_forwards_shift_modifier_to_status_button_handlers() {
-    use crate::iced_ui::bridge::hud::run_trigger_control;
+fn command_click_uses_captured_shift_and_hit_test() {
     use crate::screens::status_button::{
         self, ButtonHost, EE_SCREENS_SB_OP_CAN_PRODUCE, EE_SCREENS_SB_OP_CLASS_LAND_BUILDING,
         EE_SCREENS_SB_OP_CLASS_PRESENT, EE_SCREENS_SB_OP_IS_COMMAND, EE_SCREENS_SB_OP_MOUSE_INSIDE,
-        EE_SCREENS_SB_OP_NODE_CLASS, EE_SCREENS_SB_OP_NODE_KIND, EE_SCREENS_SB_OP_SEND, EE_SCREENS_SB_OP_SHIFT,
-        EE_SCREENS_SB_SEND_REMOVE, EE_SCREENS_SB_SEND_RESEARCH,
+        EE_SCREENS_SB_OP_NODE_CLASS, EE_SCREENS_SB_OP_NODE_KIND, EE_SCREENS_SB_OP_RELEASE_MOUSE, EE_SCREENS_SB_OP_SEND,
+        EE_SCREENS_SB_OP_SHIFT, EE_SCREENS_SB_SEND_REMOVE, EE_SCREENS_SB_SEND_RESEARCH,
     };
 
     struct MockUnitTrainHost {
@@ -844,7 +914,7 @@ fn trigger_control_forwards_shift_modifier_to_status_button_handlers() {
                 EE_SCREENS_SB_OP_NODE_CLASS => 7,
                 EE_SCREENS_SB_OP_CLASS_PRESENT => 1,
                 EE_SCREENS_SB_OP_CLASS_LAND_BUILDING => 0,
-                EE_SCREENS_SB_OP_MOUSE_INSIDE => 1,
+                EE_SCREENS_SB_OP_MOUSE_INSIDE | EE_SCREENS_SB_OP_RELEASE_MOUSE => panic!("iced owns the pointer"),
                 EE_SCREENS_SB_OP_SHIFT => self.live_shift as i64,
                 EE_SCREENS_SB_OP_CAN_PRODUCE => {
                     self.can_produce_counts.push(a);
@@ -859,46 +929,31 @@ fn trigger_control_forwards_shift_modifier_to_status_button_handlers() {
         }
     }
 
-    fn dispatch_to_status_button(action: Action, host: &mut MockUnitTrainHost) {
-        let Action::TriggerControl { right_button, shift, .. } = action else {
-            panic!("expected TriggerControl");
+    fn dispatch_to_status_button(click: ButtonClick, host: &mut MockUnitTrainHost) {
+        let Some(Action::Command { right_button, shift, .. }) = action_for_control_click(110, click) else {
+            panic!("expected a research command");
         };
-        run_trigger_control(right_button, shift, |is_right, modifiers| {
-            if is_right {
-                status_button::right_button_up_with_modifiers(host, modifiers);
-            } else {
-                status_button::button_up_with_modifiers(host, modifiers);
-            }
-        });
+        status_button::dispatch_hud_click(host, right_button, shift);
     }
 
     // Shift+left-click queues 5 units even when live key state reports Shift is not held.
     let mut host = MockUnitTrainHost::new(false);
-    dispatch_to_status_button(
-        Action::TriggerControl { control: CTL_ACTION_FIRST, right_button: false, shift: true },
-        &mut host,
-    );
+    dispatch_to_status_button(ButtonClick { right_button: false, shift: true, ..Default::default() }, &mut host);
     assert_eq!(host.can_produce_counts, vec![5]);
     assert_eq!(host.sends, vec![(EE_SCREENS_SB_SEND_RESEARCH, 1)]);
 
     // Unshifted left-click queues 1 unit even when live key state reports Shift is held.
     let mut host = MockUnitTrainHost::new(true);
-    dispatch_to_status_button(
-        Action::TriggerControl { control: CTL_ACTION_FIRST, right_button: false, shift: false },
-        &mut host,
-    );
+    dispatch_to_status_button(ButtonClick { right_button: false, shift: false, ..Default::default() }, &mut host);
     assert_eq!(host.can_produce_counts, vec![1]);
     assert_eq!(host.sends, vec![(EE_SCREENS_SB_SEND_RESEARCH, 0)]);
 
     // Shift+right-click cancels 5 queued units even when live key state reports Shift is not held.
     let mut host = MockUnitTrainHost::new(false);
-    dispatch_to_status_button(
-        Action::TriggerControl { control: CTL_ACTION_FIRST, right_button: true, shift: true },
-        &mut host,
-    );
+    dispatch_to_status_button(ButtonClick { right_button: true, shift: true, ..Default::default() }, &mut host);
     assert_eq!(host.sends, vec![(EE_SCREENS_SB_SEND_REMOVE, 1)]);
 
-    // After dispatch exits, override is cleared and direct toolkit calls fall back to live key state.
+    // Direct toolkit calls still use live key state.
     let mut host = MockUnitTrainHost::new(true);
     status_button::button_up(&mut host);
     assert_eq!(host.can_produce_counts, vec![5]);
@@ -1000,6 +1055,148 @@ fn pixels_one_unit_several_units_building_and_training_queue() {
 }
 
 #[test]
+fn a_portrait_swaps_the_icon_and_both_bars_together_and_hides_them_on_deselection() {
+    let mut host = FakeHudHost::with_building_selected();
+    let icon =
+        |snapshot: &Snapshot| snapshot.controls.iter().find(|c| c.index == CTL_PORTRAIT).and_then(|c| c.button_icon_id);
+    host.portrait = PortraitFace {
+        icon_id: Some(42),
+        progress: PortraitProgress { training: Some(0.75), improvement: Some(0.25) },
+    };
+    let building = Snapshot::read(&mut host);
+    assert_eq!(icon(&building), Some(42));
+    assert_eq!(building.portrait_progress, host.portrait.progress);
+
+    host.visible_ctls.remove(&CTL_PORTRAIT);
+    let hidden = Snapshot::read(&mut host);
+    assert_eq!(icon(&hidden), None);
+    assert_eq!(hidden.portrait_progress, PortraitProgress::default());
+
+    host.visible_ctls.insert(CTL_PORTRAIT);
+    host.portrait = PortraitFace { icon_id: Some(7), ..Default::default() };
+    let next = Snapshot::read(&mut host);
+    assert_eq!(icon(&next), Some(7));
+    assert_eq!(next.portrait_progress, PortraitProgress::default());
+}
+
+#[test]
+fn portrait_halves_dispatch_and_update_help_independently() {
+    assert!(!crate::iced_ui::creates_toolkit_control(FORM_MAIN_GAME, CTL_PORTRAIT));
+    let mut snapshot = Snapshot::read(&mut FakeHudHost::with_building_selected());
+    snapshot.portrait_progress = PortraitProgress { training: Some(0.7), improvement: Some(0.3) };
+    snapshot.portrait_help = ["Cancel training".into(), "Cancel improvement".into()];
+    let mut screen = HudScreen::new(Assets::synthetic(), snapshot);
+    for (key, top, expected) in
+        [("hud_portrait_top", true, "Cancel training"), ("hud_portrait_bottom", false, "Cancel improvement")]
+    {
+        let point = collect_probes(&screen, DESIGN).into_iter().find(|p| p.key == key).unwrap().bounds.center();
+        screen.set_pointer(point, true, DESIGN, 1);
+        screen.set_pointer(point, true, DESIGN, 2);
+        assert_eq!(screen.button_help.as_ref().map(|label| label.text.as_str()), Some(expected));
+        let event = Message::PortraitClicked { top };
+        assert!(click_key(&screen, DESIGN, key).contains(&event));
+        assert_eq!(screen.update(event), Some(Action::CancelPortrait { top }));
+    }
+}
+
+fn render_hud_rgba(assets: Assets, snap: Snapshot) -> Vec<u8> {
+    render_screen_rgba(&HudScreen::new(assets, snap))
+}
+
+fn render_screen_rgba(screen: &HudScreen) -> Vec<u8> {
+    use iced_core::renderer::Headless;
+    let mut renderer = iced_tiny_skia::Renderer::new(iced_core::Font::DEFAULT, iced_core::Pixels(16.0));
+    let mut elem = screen.view::<iced_tiny_skia::Renderer>(DESIGN);
+    let mut tree = iced_core::widget::Tree::new(&elem);
+    let node = elem.as_widget_mut().layout(&mut tree, &renderer, &iced_core::layout::Limits::new(Size::ZERO, DESIGN));
+    let viewport = Rectangle::with_size(DESIGN);
+    elem.as_widget().draw(
+        &tree,
+        &mut renderer,
+        &iced_core::Theme::Dark,
+        &iced_core::renderer::Style { text_color: Color::WHITE },
+        iced_core::Layout::new(&node),
+        iced_core::mouse::Cursor::Unavailable,
+        &viewport,
+    );
+    renderer.screenshot(iced_core::Size::new(DESIGN.width as u32, DESIGN.height as u32), 1.0, Color::BLACK)
+}
+
+#[test]
+fn only_panel_frame_sprites_composite_their_edge_shadows_twice() {
+    theme::load_test_fonts();
+    let mut assets = Assets::synthetic();
+    let mut snapshot = Snapshot::default();
+    let frames = [
+        BG_UNIT_INFO_TOP_EDGE,
+        BG_UNIT_INFO_TOP_RIGHT,
+        BG_UNIT_INFO_BOTTOM_RIGHT,
+        BG_MINIMAP_BOTTOM_LEFT,
+        BG_MINIMAP_TOP_LEFT,
+        BG_MINIMAP_TOP_EDGE,
+    ];
+    // Draw one half-opaque white sample of each sprite over black. The epoch
+    // bookend is also a bitmap but belongs to a single-pass part of the HUD.
+    // The opaque resource bar covers the first pass of the bottom frame corners.
+    let bar = assets.db.backgrounds.iter().find(|b| b.id == BG_RESOURCE_BAR).unwrap();
+    let BgFillSpec::Tiled { cut, .. } = &bar.fill else { panic!("expected a tiled resource bar") };
+    assets.sprites.insert(cut.clone(), Rgba { width: 8, height: 8, pixels: [0, 0, 0, 255].repeat(64) }.handle());
+    snapshot.backgrounds.push(LiveBackground { id: BG_RESOURCE_BAR, rect_frac: [0.25, 0.55, 0.5, 0.65] });
+    let white = Rgba { width: 8, height: 8, pixels: [255, 255, 255, 128].repeat(64) }.handle();
+    for (i, id) in frames.into_iter().chain([BG_EPOCH_LEFT_BOOKEND]).enumerate() {
+        let bg = assets.db.backgrounds.iter().find(|b| b.id == id).unwrap();
+        let BgFillSpec::Bitmap(cut) = &bg.fill else { panic!("expected a frame sprite") };
+        assets.sprites.insert(cut.clone(), white.clone());
+        let x = i as f32 / 8.0;
+        snapshot.backgrounds.push(LiveBackground { id, rect_frac: [x, 0.35, x + 0.1, 0.65] });
+    }
+    let pixels = render_hud_rgba(assets, snapshot);
+    for i in 0..=frames.len() {
+        let x = (DESIGN.width * (i as f32 / 8.0 + 0.05)) as usize;
+        let offset = 4 * (DESIGN.height as usize / 2 * DESIGN.width as usize + x);
+        let expected = if i == frames.len() { 128 } else { 192 };
+        assert_eq!(pixels[offset], expected, "sprite {i}");
+        if i == 2 || i == 3 {
+            let y = (DESIGN.height * 0.6) as usize;
+            let over_bar = 4 * (y * DESIGN.width as usize + x);
+            assert_eq!(pixels[over_bar], 128, "sprite {i} over resource bar");
+        }
+    }
+}
+
+#[test]
+fn scenario_lines_scroll_inside_the_retail_panel_and_clip_under_a_dialog() {
+    theme::load_test_fonts();
+    let mut assets = Assets::synthetic();
+    let mut db = Form11Db::parse_bytes(
+        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/db/dbuiback.csv")),
+        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/db/dbuicontrols.csv")),
+    )
+    .unwrap();
+    db.resolve_fonts(&UiDb::repo());
+    db.controls.retain(|c| c.index == CTL_DIALOG_MESSAGE);
+    db.backgrounds.clear();
+    assets.db = db;
+    let mut host = FakeHudHost::idle();
+    host.visible_ctls.insert(CTL_DIALOG_MESSAGE);
+    let mut snap = Snapshot::read_with_db(&mut host, &assets.db);
+    assert_eq!(snap.controls.len(), 1);
+    snap.dialog = DialogFrame {
+        lines: vec!["First line".into(), "A different second line".into()].into(),
+        line_height: 18,
+        offset: 0,
+    };
+    let render = |snap: &Snapshot| render_hud_rgba(assets.clone(), snap.clone());
+    let first = render(&snap);
+    snap.dialog.offset = 18;
+    assert!(first != render(&snap));
+    snap.text_clip_rects.push([0.0, 0.0, 1.0, 1.0]);
+    let covered = render(&snap);
+    snap.dialog.offset = 0;
+    assert!(covered == render(&snap));
+}
+
+#[test]
 fn portrait_training_progress_overlay_renders_only_when_active() {
     theme::load_test_fonts();
     let idle_snap = Snapshot::read(&mut FakeHudHost::with_unit_selected());
@@ -1008,29 +1205,8 @@ fn portrait_training_progress_overlay_renders_only_when_active() {
     let mut active_snap = idle_snap.clone();
     active_snap.portrait_progress = PortraitProgress { training: Some(0.5), improvement: None };
 
-    let render_rgba = |snap: Snapshot| -> Vec<u8> {
-        use iced_core::renderer::Headless;
-        let screen = HudScreen::new(Assets::synthetic(), snap);
-        let mut renderer = iced_tiny_skia::Renderer::new(iced_core::Font::DEFAULT, iced_core::Pixels(16.0));
-        let mut elem = screen.view::<iced_tiny_skia::Renderer>(DESIGN);
-        let mut tree = iced_core::widget::Tree::new(&elem);
-        let node =
-            elem.as_widget_mut().layout(&mut tree, &renderer, &iced_core::layout::Limits::new(Size::ZERO, DESIGN));
-        let viewport = Rectangle::with_size(DESIGN);
-        elem.as_widget().draw(
-            &tree,
-            &mut renderer,
-            &iced_core::Theme::Dark,
-            &iced_core::renderer::Style { text_color: Color::WHITE },
-            iced_core::Layout::new(&node),
-            iced_core::mouse::Cursor::Unavailable,
-            &viewport,
-        );
-        renderer.screenshot(iced_core::Size::new(DESIGN.width as u32, DESIGN.height as u32), 1.0, Color::BLACK)
-    };
-
-    let idle_rgba = render_rgba(idle_snap);
-    let active_rgba = render_rgba(active_snap);
+    let idle_rgba = render_hud_rgba(Assets::synthetic(), idle_snap);
+    let active_rgba = render_hud_rgba(Assets::synthetic(), active_snap);
     assert_ne!(idle_rgba, active_rgba, "active training progress must paint over the unit portrait");
 
     // Sample the portrait region (`CTL_PORTRAIT` = 42) in the active render: left side greener, right side redder.
@@ -1050,4 +1226,315 @@ fn portrait_training_progress_overlay_renders_only_when_active() {
     let (rr, rg) = (active_rgba[right_off], active_rgba[right_off + 1]);
     assert!(lg > lr, "left half of training portrait must be green-tinted (r={lr}, g={lg})");
     assert!(rr > rg, "right half of training portrait must be red-tinted (r={rr}, g={rg})");
+}
+
+#[test]
+fn right_click_on_a_market_command_preserves_shift_without_toolkit_redispatch() {
+    use crate::screens::status_button::*;
+
+    #[derive(Default)]
+    struct Market(Vec<(i64, i64, i64)>);
+    impl ButtonHost for Market {
+        fn op(&mut self, op: u32, a: i64, b: i64, c: i64) -> i64 {
+            match op {
+                EE_SCREENS_SB_OP_IS_COMMAND | EE_SCREENS_SB_OP_CAN_AFFORD_TRADE => 1,
+                EE_SCREENS_SB_OP_BUTTON => 0x5dc,
+                EE_SCREENS_SB_OP_DECODE_TRADE => 3,
+                EE_SCREENS_SB_OP_BUTTON_UP | EE_SCREENS_SB_OP_SHIFT | EE_SCREENS_SB_OP_RELEASE_MOUSE => {
+                    panic!("iced owns the pointer and modifiers")
+                }
+                EE_SCREENS_SB_OP_SEND => {
+                    self.0.push((a, b, c));
+                    0
+                }
+                _ => 0,
+            }
+        }
+    }
+
+    let mut market = Market::default();
+    dispatch_hud_click(&mut market, true, true);
+    dispatch_hud_click(&mut market, true, false);
+    assert_eq!(market.0, vec![(EE_SCREENS_SB_SEND_EXCHANGE, 3, 1), (EE_SCREENS_SB_SEND_EXCHANGE, 3, 0)]);
+}
+
+#[test]
+fn saved_groups_and_idle_citizens_use_dedicated_hud_actions() {
+    let click = ButtonClick { shift: true, right_button: true, ..Default::default() };
+    for group in 0..CTL_CONTROL_GROUP_COUNT as u32 {
+        assert_eq!(
+            action_for_control_click(CTL_CONTROL_GROUP_FIRST + group, click),
+            Some(Action::SavedGroup { group, click })
+        );
+    }
+    assert_eq!(
+        action_for_control(CTL_IDLE_CITIZEN),
+        Some(Action::SelectIdle { unit: IdleUnit::Citizen, shift: false })
+    );
+    assert_eq!(IdleUnit::Citizen.event(), crate::screens::factories::control_event_for(138, true, false));
+    assert_eq!(action_for_control_click(CTL_IDLE_CITIZEN, click), None);
+}
+
+#[test]
+fn every_visible_form_11_button_up_binding_dispatches_its_database_event() {
+    let (controls, rows) = parse_eedata_csv(
+        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/db/dbuicontrols.csv")),
+        "dbuicontrols.csv",
+    )
+    .unwrap();
+    let mut by_id = HashMap::new();
+    for row in &rows {
+        let get = |name| csv_col(&controls, row, name);
+        if get("mFormID") == "scott_main_game_form" {
+            let index = get("mFormIndex").parse::<u32>().unwrap();
+            if control_role_for_type(index, get("mControlType").parse().unwrap()) == Some(ControlRole::Button) {
+                assert!(action_for_control(index).is_some(), "slot {index} is missing a HUD action");
+                by_id.insert(get("id"), index);
+            }
+        }
+    }
+
+    let (events, bindings) = parse_eedata_csv(
+        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/db/dbuicontrolevents.csv")),
+        "dbuicontrolevents.csv",
+    )
+    .unwrap();
+    let mut checked = 0;
+    for row in &bindings {
+        let get = |name| csv_col(&events, row, name);
+        let Some(&index) = by_id.get(get("mOwnerID")) else { continue };
+        if get("mEventType") != "1008" {
+            continue;
+        }
+        let expected = crate::screens::factories::control_event_for(get("mEventID").parse().unwrap(), true, false);
+        let action = action_for_control_click(index, ButtonClick { shift: true, ..Default::default() });
+        let event = match action.expect("bound button") {
+            Action::MainGameEvent(e) | Action::OptionsEvent(e) => e,
+            Action::SelectIdle { unit, shift: true } => unit.event(),
+            other => panic!("slot {index} did not route its button-up event: {other:?}"),
+        };
+        assert_eq!(event, expected, "slot {index}");
+        checked += 1;
+    }
+    assert_eq!(checked, 27);
+}
+
+#[test]
+fn only_enabled_bars_offer_an_upgrade_action() {
+    for enabled in [false, true] {
+        let mut snapshot = Snapshot::read(&mut FakeHudHost::with_unit_selected());
+        let hp = snapshot.controls.iter_mut().find(|ctl| ctl.index == CTL_HP_BAR).unwrap();
+        hp.status_detail = Some(StatusBarDetail { enabled, ..Default::default() });
+        let screen = HudScreen::new(Assets::synthetic(), snapshot);
+        assert_eq!(collect_probes(&screen, DESIGN).iter().any(|p| p.key == "hud_hp_bar"), enabled);
+        if enabled {
+            assert!(click_key(&screen, DESIGN, "hud_hp_bar")
+                .contains(&Message::ControlClicked(CTL_HP_BAR, ButtonClick::default())));
+        }
+    }
+}
+
+#[test]
+fn upgrade_slots_accept_both_buttons_and_unbound_clicks_are_inert() {
+    for right_button in [false, true] {
+        let click = ButtonClick { right_button, ..Default::default() };
+        for control in (CTL_UPGRADE_FIRST..CTL_UPGRADE_FIRST + CTL_UPGRADE_COUNT as u32).chain([
+            CTL_HP_BAR,
+            CTL_MIDDLE_STATUS,
+            CTL_SMALL_STATUS_BAR,
+            CTL_SECONDARY_BAR,
+        ]) {
+            assert_eq!(action_for_control_click(control, click), Some(Action::Upgrade { control, right_button }));
+        }
+        assert_eq!(action_for_control_click(CTL_UPGRADE_FIRST - 1, click), None);
+        assert_eq!(action_for_control_click(u32::MAX, click), None);
+    }
+}
+
+#[test]
+fn unaffordable_production_allows_shift_right_cancel_only_when_queued() {
+    let mut host = FakeHudHost::with_unit_selected();
+    for count in [0, 3] {
+        let mut snapshot = Snapshot::read(&mut host);
+        let button = snapshot.controls.iter_mut().find(|c| c.index == CTL_ACTION_FIRST).unwrap();
+        button.disabled = true;
+        button.queue_count = count;
+        let mut screen = HudScreen::new(Assets::synthetic(), snapshot);
+        let probes = collect_probes(&screen, DESIGN);
+        let p = probes.iter().find(|p| p.key == "hud_cmd_1").unwrap().bounds.center();
+        let mut sim = sim_of(&screen, DESIGN);
+        sim.point_at(p);
+        sim.simulate([
+            Event::Keyboard(keyboard::Event::ModifiersChanged(keyboard::Modifiers::SHIFT)),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Right)),
+        ]);
+        let actions: Vec<_> = sim.into_messages().filter_map(|m| screen.update(m)).collect();
+        if count == 0 {
+            assert!(actions.is_empty());
+        } else {
+            assert_eq!(actions, [Action::Command { control: CTL_ACTION_FIRST, right_button: true, shift: true }]);
+        }
+    }
+}
+
+#[test]
+fn fitted_hud_labels_match_the_game_at_1024_by_640() {
+    theme::load_test_fonts();
+    let mut db = Form11Db::parse_bytes(
+        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/db/dbuiback.csv")),
+        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/db/dbuicontrols.csv")),
+    )
+    .unwrap();
+    db.resolve_fonts(&UiDb::repo());
+    let help = db.controls.iter().find(|c| c.index == CTL_HELP_INFO).unwrap();
+    let fonts = FontCache::default();
+    let clock = db.controls.iter().find(|c| c.index == CTL_GAME_CLOCK).unwrap();
+    assert!(help.fit_text && clock.fit_text);
+    assert_eq!(fitted_label(&fonts, clock, "0", (1023.0, 639.0), 1200.0), Some([830.0, 1.0, 843.0, 15.0]));
+    let mut host = FakeHudHost::idle();
+    host.visible_ctls.extend([14, 15]);
+    let snapshot = Snapshot::read_with_db(&mut host, &db);
+    let color = |i| snapshot.controls.iter().find(|c| c.index == i).unwrap().player_color;
+    assert_eq!(color(14), Some([0.2, 0.3, 0.4]));
+    assert_eq!(color(15), None);
+    // The original form's final label bounds for an idle citizen, a command and cancel.
+    for (text, right) in [("Idle Citizen (Tab)", 105.0), ("Populate (G)", 79.0), ("Cancel Action", 87.0)] {
+        assert_eq!(fitted_label(&fonts, help, text, (1023.0, 639.0), 1200.0), Some([0.0, 624.0, right, 639.0]));
+    }
+}
+
+#[test]
+fn cancel_mode_binds_both_button_releases_in_iced() {
+    let mut host = FakeHudHost::with_unit_selected();
+    let mut screen = HudScreen::new(Assets::synthetic(), Snapshot::read(&mut host));
+    let probes = collect_probes(&screen, DESIGN);
+    let pos = probes.iter().find(|p| p.key == "hud_cancel_mode").unwrap().bounds.center();
+    for button in [mouse::Button::Left, mouse::Button::Right] {
+        let mut sim = sim_of(&screen, DESIGN);
+        sim.point_at(pos);
+        sim.simulate([
+            Event::Mouse(mouse::Event::CursorMoved { position: pos }),
+            Event::Mouse(mouse::Event::ButtonPressed(button)),
+            Event::Mouse(mouse::Event::ButtonReleased(button)),
+        ]);
+        let actions: Vec<_> = sim.into_messages().filter_map(|m| screen.update(m)).collect();
+        assert_eq!(actions, [Action::MainGameEvent(EE_SCREENS_MG_CANCEL_UI_MODE)]);
+    }
+}
+
+#[test]
+fn lag_indicators_take_each_players_colour_and_reuse_their_texture() {
+    let assets = Assets::synthetic();
+    let source = image::Handle::from_rgba(1, 1, vec![255, 192, 128, 177]);
+    let make = |slot, rgb| assets.network_icon(slot, source.clone(), rgb);
+    let blue = make(252, [0.0, 0.5, 1.0]);
+    let image::Handle::Rgba { pixels, .. } = &blue else { panic!("missing lag sprite") };
+    assert_eq!(pixels.as_ref(), &[0u8, 96, 128, 177]);
+    assert_eq!(make(252, [0.0, 0.5, 1.0]).id(), blue.id());
+    assert_ne!(make(245, [1.0, 0.0, 0.0]).id(), blue.id());
+    assert_ne!(make(252, [1.0, 0.0, 0.0]).id(), blue.id());
+    assert_eq!(assets.button_cache.lock().unwrap().network.len(), 2);
+    for i in 245..=252 {
+        assert!(is_lag_icon(i));
+        assert!(!crate::iced_ui::creates_toolkit_control(FORM_MAIN_GAME, i));
+    }
+    assert!(!is_lag_icon(244));
+    assert!(!is_lag_icon(253));
+}
+
+#[test]
+fn model_buttons_show_fitted_help_only_after_rest_and_drop_it_on_cover_or_removal() {
+    for slot in [0, 1, 2, 206, 207, 208, 209, 210, 225, 227, 244, 253] {
+        assert!(!crate::iced_ui::creates_toolkit_control(FORM_MAIN_GAME, slot));
+    }
+    let mut host = FakeHudHost::idle();
+    let mut screen = HudScreen::new(Assets::synthetic(), Snapshot::read(&mut host));
+    let point = collect_probes(&screen, DESIGN).into_iter().find(|p| p.key == "hud_diplomacy").unwrap().bounds.center();
+    let help = |s: &HudScreen| s.controls().find(|ctl| ctl.index == CTL_HELP_INFO).map(|ctl| ctl.text.clone());
+    screen.set_pointer(point, true, DESIGN, 1);
+    assert_eq!(help(&screen), None);
+    screen.set_pointer(point, true, DESIGN, 2);
+    assert_eq!(help(&screen).as_deref(), Some("Diplomacy"));
+    // Hover changes restart the delay. Snapshot changes refresh text in place.
+    host.improvement_help.insert(CTL_DIPLOMACY, "changed price".into());
+    screen.set_snapshot(Snapshot::read(&mut host));
+    screen.set_pointer(point, true, DESIGN, 2);
+    assert_eq!(help(&screen).as_deref(), Some("changed price"));
+    host.improvement_help.remove(&CTL_DIPLOMACY);
+    screen.set_snapshot(Snapshot::read(&mut host));
+    screen.set_pointer(point, false, DESIGN, 3);
+    assert!(screen.button_help.is_none());
+    screen.set_pointer(point, true, DESIGN, 4);
+    assert_eq!(help(&screen), None);
+    screen.set_pointer(point, true, DESIGN, 5);
+    assert!(screen.button_help.is_none());
+    let point = Point::new(point.x + 1.0, point.y);
+    screen.set_pointer(point, true, DESIGN, 6);
+    screen.set_pointer(point, true, DESIGN, 7);
+    assert_eq!(help(&screen).as_deref(), Some("Diplomacy"));
+    screen.snapshot.controls.retain(|ctl| ctl.index != CTL_DIPLOMACY);
+    screen.set_pointer(point, true, DESIGN, 8);
+    assert!(screen.button_help.is_none());
+}
+
+#[test]
+fn action_buttons_can_use_both_sprites_of_a_hidden_menu_item() {
+    let mut assets = Assets::synthetic();
+    assets.db = Form11Db::parse_bytes(
+        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/db/dbuiback.csv")),
+        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/db/dbuicontrols.csv")),
+    )
+    .unwrap();
+    let screen = HudScreen::new(assets, Snapshot::default());
+    let action = &screen.assets.db.controls[screen.ctl_by_index[&CTL_ACTION_FIRST]];
+    for slot in [228, 229, 232, 233].into_iter().chain(236..=243) {
+        assert!(!crate::iced_ui::creates_toolkit_control(FORM_MAIN_GAME, slot));
+        let live = LiveControl { index: CTL_ACTION_FIRST, sprite_source: Some(slot), ..Default::default() };
+        let faces = screen.button_sprites(&live, action);
+        assert_eq!(faces.index, slot);
+        assert!(faces.normal.is_some() && faces.pressed.is_some());
+        assert_ne!(faces.normal, action.normal);
+        assert_ne!(faces.pressed, action.pressed);
+    }
+}
+
+#[test]
+fn blink_rates_and_face_opacity_follow_the_hud_table() {
+    let mut assets = Assets::synthetic();
+    assets.db = Form11Db::parse_bytes(
+        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/db/dbuiback.csv")),
+        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/db/dbuicontrols.csv")),
+    )
+    .unwrap();
+    let mut screen = HudScreen::new(assets, Snapshot::default());
+    for (index, rate) in [(3, 250), (5, 500), (109, 500), (234, 500), (235, 500)] {
+        assert!(!crate::iced_ui::creates_toolkit_control(FORM_MAIN_GAME, index));
+        assert_eq!(screen.assets.db.blink_rates.get(&index), Some(&rate));
+        let mut ctl = LiveControl { index, blink_start: Some(100), ..Default::default() };
+        for (offset, expected) in [(0, 0.0), (rate / 2, std::f32::consts::FRAC_1_SQRT_2), (rate, 1.0), (rate * 2, 0.0)]
+        {
+            screen.now_ms = 100 + offset;
+            assert!((screen.button_opacity(&ctl) - expected).abs() < 1e-5);
+        }
+        ctl.blink_start = None;
+        assert_eq!(screen.button_opacity(&ctl), 1.0);
+    }
+}
+
+#[test]
+fn editor_refresh_updates_and_clears_ping_while_keeping_last_image_and_camera() {
+    let mut mm = MinimapSnapshot::from_gpu_readback(1, 1, vec![128; 4], [[0.5; 4]; 4], false);
+    let original = mm.clone();
+    let ping = ee_iced::hud_widgets::MinimapFlare {
+        image: image::Handle::from_rgba(1, 1, vec![255; 4]),
+        bounds: [0.4, 0.4, 0.1, 0.1],
+    };
+    mm.refresh(MinimapSnapshot { flare: Some(ping.clone()), ..Default::default() });
+    assert_eq!(mm.flare, Some(ping));
+    assert_eq!(mm.source, original.source);
+    mm.refresh(MinimapSnapshot::default());
+    assert_eq!(mm, original);
 }

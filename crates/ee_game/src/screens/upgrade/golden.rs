@@ -115,3 +115,69 @@ fn the_tint_follows_the_greyed_out_state() {
     assert!(h.0.contains(&(EE_SCREENS_UP_OP_BORDER_OPACITY, (0.15f32 * 3.0).to_bits() as i64)));
     assert!(h.0.contains(&(EE_SCREENS_UP_OP_BORDER_THICKNESS, 1)));
 }
+
+#[test]
+fn hud_improvements_buy_and_sell_without_a_second_pointer_hit_test() {
+    let op = |op, a, b, ret| Op { op, a, b, c: 0, ret, bytes: String::new() };
+    let run = |right, expected: Vec<Op>| {
+        let mut h = Replay { ops: expected.iter(), case: format!("HUD right button {right}") };
+        hud_click(&mut h, right);
+        assert!(h.ops.next().is_none());
+    };
+    let game = || op(EE_SCREENS_UP_OP_FIELD, EE_SCREENS_UP_FIELD_EDITOR, 0, 0);
+    let group = || op(EE_SCREENS_UP_OP_HAS_GROUP, 0, 0, 1);
+    let unit = || op(EE_SCREENS_UP_OP_FIRST_UNIT, 0, 0, 11);
+    let help = || op(EE_SCREENS_UP_OP_UPDATE_HELP, 0, 0, 0);
+    run(
+        false,
+        vec![
+            game(),
+            group(),
+            unit(),
+            op(EE_SCREENS_UP_OP_ALLOWED, 0, 0, 1),
+            op(EE_SCREENS_UP_OP_CAN_BUY, 11, 0, 1),
+            op(EE_SCREENS_UP_OP_SOUND, SOUND_PRESS, 0, 0),
+            op(EE_SCREENS_UP_OP_UPGRADE, 11, 1, 0),
+            help(),
+        ],
+    );
+    run(true, vec![game(), group(), unit(), op(EE_SCREENS_UP_OP_UPGRADE, 11, 0, 0), help()]);
+    run(true, vec![game(), op(EE_SCREENS_UP_OP_HAS_GROUP, 0, 0, 0), help()]);
+}
+
+#[test]
+fn hud_refusal_posts_the_reason_only_after_the_interval() {
+    let op = |op, a, b, ret| Op { op, a, b, c: 0, ret, bytes: String::new() };
+    for now in [110, 111] {
+        let mut ops = Vec::new();
+        for check in [EE_SCREENS_UP_OP_CAN_BUY, EE_SCREENS_UP_OP_MAXED] {
+            ops.extend([
+                op(EE_SCREENS_UP_OP_FIELD, EE_SCREENS_UP_FIELD_EDITOR, 0, 0),
+                op(EE_SCREENS_UP_OP_HAS_GROUP, 0, 0, 1),
+                op(EE_SCREENS_UP_OP_FIRST_UNIT, 0, 0, 22),
+                op(EE_SCREENS_UP_OP_ALLOWED, 0, 0, 1),
+                op(check, 22, 0, 0),
+            ]);
+        }
+        ops.extend([
+            op(EE_SCREENS_UP_OP_FIELD, EE_SCREENS_UP_FIELD_ATTRIBUTE, 0, 3),
+            op(EE_SCREENS_UP_OP_STEP, 22, 0, 1.0f32.to_bits() as i64),
+            op(EE_SCREENS_UP_OP_SOUND, SOUND_REFUSAL, 0, 0),
+            op(EE_SCREENS_UP_OP_OUT_LENGTH, 0, 0, 12),
+            op(EE_SCREENS_UP_OP_REFUSAL_INTERVAL, 0, 0, 10),
+            op(EE_SCREENS_UP_OP_FIELD, EE_SCREENS_UP_FIELD_LAST_MESSAGE, 0, 100),
+            op(EE_SCREENS_UP_OP_TIME, 0, 0, now),
+        ]);
+        if now == 111 {
+            ops.extend([
+                op(EE_SCREENS_UP_OP_CHAT, 0, 0, 0),
+                op(EE_SCREENS_UP_OP_TIME, 0, 0, 112),
+                op(EE_SCREENS_UP_OP_SET_FIELD, EE_SCREENS_UP_FIELD_LAST_MESSAGE, 112, 0),
+            ]);
+        }
+        ops.push(op(EE_SCREENS_UP_OP_UPDATE_HELP, 0, 0, 0));
+        let mut h = Replay { ops: ops.iter(), case: format!("refusal at {now}") };
+        hud_click(&mut h, false);
+        assert!(h.ops.next().is_none());
+    }
+}

@@ -22,9 +22,6 @@ use crate::lanown::LanOwned;
 use crate::lobbyhost::{EeWonLobbyHostFn, EeWonLobbyOp as Op, EeWonLobbyText, Host, Msg};
 
 const DIALOG_OK: isize = 0x186a1;
-const EVENT_CLIENT_ACTION: isize = 100005;
-const EVENT_CHANGE_DIRECT_CONNECT: isize = 100008;
-const EVENT_CHAT_COMMAND: isize = 0x186ac;
 
 /// The inward calls (LanLogic's virtual slots and its completions). `a`, `b` pointers, `c`, `d` integers; a
 /// message is `a` its `ByteBuffer*`, `c` its bytes, `d` their length.
@@ -34,9 +31,7 @@ const EVENT_CHAT_COMMAND: isize = 0x186ac;
 pub enum EeWonLanCall {
     /// The LAN name (1), LAN port (2), refresh (3) and LAN screen (4) buttons (`c`).
     Control = 1,
-    /// A component event: `c` its type, `a` the event.
-    ComponentEvent,
-    HostGame,
+    HostGame = 3,
     JoinGame,
     SendToCaptain,
     BroadcastToGame,
@@ -130,7 +125,9 @@ pub struct EeWonLan {
 pub struct LanChatLine {
     pub sender: String,
     pub text: String,
-    pub whisper: bool,
+    pub whisper: Option<crate::lanview::GameWhisper>,
+    pub system: bool,
+    pub emote: bool,
     pub team: bool,
 }
 
@@ -577,7 +574,7 @@ impl EeWonLan {
                 self.on(Op::LanWhisperReceived, sender);
             }
         }
-        self.record_chat(sender as isize, text, flags);
+        self.record_chat(sender as isize, target as isize, text, flags);
         let d = ((line_flags as isize) << 32) | text.len() as isize;
         self.op(Op::LanRecvChat, sender, target, text.as_ptr() as isize, d);
     }
@@ -617,22 +614,9 @@ impl EeWonLan {
         }
     }
 
-    /// Handles client actions, direct-connect list changes and chat commands.
-    fn component_event(&self, kind: isize, event: *mut c_void) {
-        match kind {
-            EVENT_CLIENT_ACTION => self.handle_client_action(event),
-            EVENT_CHANGE_DIRECT_CONNECT => self.handle_change_direct_connect(event),
-            EVENT_CHAT_COMMAND => {
-                let component = self.on_ptr(Op::EventComponent, event);
-                self.handle_chat_command(component);
-            }
-            _ => {}
-        }
-    }
-
     /// Asks for a new LAN player name; [`EeWonLan::lan_name_answered`] saves it.
     fn change_lan_name(&self) {
-        crate::logicshell::ask_lan_name(self.host.logic, |answer| {
+        crate::lanview::ask_input(crate::lanview::LobbyDialogKind::LanName, |answer| {
             if let Some(lan) = crate::gameprv::lan_logic() {
                 lan.lan_name_answered(&answer);
             }
@@ -652,7 +636,7 @@ impl EeWonLan {
     /// Asks for a new LAN broadcast port; [`EeWonLan::lan_port_answered`] takes it.
     fn change_lan_port(&self) {
         let port = self.get(Op::LanBroadcastPort);
-        crate::logicshell::ask_lan_port(self.host.logic, port as i32 as u16, move |answer| {
+        crate::lanview::ask_input(crate::lanview::LobbyDialogKind::LanPort, move |answer| {
             if let Some(lan) = crate::gameprv::lan_logic() {
                 lan.lan_port_answered(port, &answer);
             }
@@ -673,18 +657,6 @@ impl EeWonLan {
         self.start_discovery();
     }
 
-    /// Removes a saved direct-connect game, or asks for an address and adds or renames one.
-    fn handle_change_direct_connect(&self, event: *mut c_void) {
-        if self.on_bool(Op::EventDirectIsDelete, event) {
-            let game = self.on_ptr(Op::EventDirectGame, event);
-            if !game.is_null() {
-                self.on(Op::LanDirectRemove, game);
-            }
-        } else if self.on_bool(Op::EventDirectIsAdd, event) {
-            self.get(Op::LanDirectAdd);
-        }
-    }
-
     /// Prompts for a direct-connect address and adds or renames the game (`Add` button).
     pub(crate) fn add_direct_connect(&self) {
         self.get(Op::LanDirectAdd);
@@ -697,44 +669,8 @@ impl EeWonLan {
         }
     }
 
-    /// Opens the options popup for a player.
-    fn show_client_options(&self, client: *mut c_void, room_spec: isize) {
-        if self.my_client().is_null() || client.is_null() {
-            return;
-        }
-        self.op(Op::LanShowClientOptions, client, null_mut(), room_spec, 0);
-    }
-
-    /// Handles a player action in the LAN room: options popup, ignore, unignore, whisper or kick.
-    fn handle_client_action(&self, event: *mut c_void) {
-        let client = self.on_ptr(Op::EventClientActionClient, event);
-        let connected = self.is_connected();
-        let room_spec = self.on(Op::EventClientActionRoomSpec, event) as i32;
-        let action = self.on(Op::EventClientActionAction, event) as i32;
-        match lanlogic::client_action(connected, room_spec, !client.is_null(), action) {
-            18 => {
-                let room_spec = self.on(Op::EventClientActionRoomSpec, event);
-                self.show_client_options(client, room_spec);
-            }
-            5 => {
-                self.op(Op::SetClientIgnored, client, null_mut(), 1, 8);
-            }
-            12 => {
-                self.op(Op::SetClientIgnored, client, null_mut(), 0, 8);
-            }
-            16 => {
-                let room_spec = self.on(Op::EventClientActionRoomSpec, event);
-                self.op(Op::LanSetChatInput, client, null_mut(), room_spec, 0);
-            }
-            7 => {
-                self.on(Op::KickClientFromLobby, client);
-            }
-            _ => {}
-        }
-    }
-
     /// Keeps a delivered line for an outside UI (`chat_lines`): the sender's name from its client.
-    fn record_chat(&self, sender: isize, text: &[u16], flags: u16) {
+    fn record_chat(&self, sender: isize, target: isize, text: &[u16], flags: u16) {
         // the game's object only (a scripted host's clients are not the model's)
         if self.owned.is_none() || crate::modelobj::of(sender).is_none() {
             return;
@@ -743,14 +679,41 @@ impl EeWonLan {
         let line = LanChatLine {
             sender: name.units().iter().copied().filter_map(char::from_u32).collect(),
             text: String::from_utf16_lossy(text),
-            whisper: lan::chat_route(flags) == lan::ChatRoute::Whisper,
+            whisper: if target == 0 {
+                None
+            } else {
+                use crate::lanview::{ClientId, GameWhisper, WhisperTarget};
+                use crate::modelobj::{self, EeWonModelField as MF, ModelText};
+                let me = self.my_client() as isize;
+                if sender == me {
+                    Some(GameWhisper::Outgoing(modelobj::text(target, ModelText::ClientName).to_string()))
+                } else if target == me {
+                    Some(GameWhisper::Incoming(WhisperTarget {
+                        id: ClientId(modelobj::get(sender, MF::ClientId) as u16),
+                        user_id: modelobj::get(sender, MF::ClientWonUserId) as u32,
+                        name: name.to_string(),
+                    }))
+                } else {
+                    return;
+                }
+            },
             team: flags & lan::CHAT_TEAM != 0,
+            system: false,
+            emote: flags & 2 != 0,
         };
+        self.push_game_line(line);
+    }
+
+    pub(crate) fn push_game_line(&self, line: LanChatLine) {
         let mut chat = self.chat.lock().unwrap_or_else(|e| e.into_inner());
         if chat.len() >= CHAT_KEPT {
             chat.remove(0);
         }
         chat.push(line);
+    }
+
+    pub(crate) fn clear_game_chat(&self, team: bool) {
+        self.chat.lock().unwrap_or_else(|e| e.into_inner()).retain(|line| line.team != team);
     }
 
     /// The chat lines delivered since the last game was entered, oldest first.
@@ -790,13 +753,19 @@ impl EeWonLan {
         true
     }
 
+    pub(crate) fn send_whisper(&self, text: &[u16], target: crate::lanview::ClientId) {
+        if self.is_connected() && !text.is_empty() {
+            self.send_chat(text, lan::CHAT_WHISPER, target.0);
+        }
+    }
+
     /// Sends a chat request (text, flags, whisper target) to the host.
     fn send_chat(&self, text: &[u16], flags: u16, target: u16) {
         self.send_message_to_captain(Msg::built(&lan::chat_request(flags, text, target)));
     }
 
     /// Sends a typed LAN chat line, emote or whisper, or toggles ignore; else reports an error.
-    fn handle_chat_command(&self, component: *mut c_void) {
+    pub(crate) fn handle_chat_command(&self, component: *mut c_void) {
         if !self.is_connected() {
             return;
         }
@@ -1136,7 +1105,7 @@ impl EeWonLan {
         };
         let h = self.host;
         match wait {
-            JoinWait::Password => crate::logicshell::ask_lan_password(h.logic, move |answer| {
+            JoinWait::Password => crate::lanview::ask_input(crate::lanview::LobbyDialogKind::Password, move |answer| {
                 resume(JoinEnd::Password(answer.accepted.then_some(answer)))
             }),
             JoinWait::Connect => {
@@ -1210,7 +1179,6 @@ impl EeWonLan {
         let m = Msg { buffer: a, data: c as *const u8, length: d.max(0) as usize };
         match call {
             EeWonLanCall::Control => self.control(c),
-            EeWonLanCall::ComponentEvent => self.component_event(c, a),
             EeWonLanCall::HostGame => return self.host_game(a) as isize,
             EeWonLanCall::JoinGame => return self.join_game(a) as isize,
             EeWonLanCall::SendToCaptain => self.send_message_to_captain(Msg::built(&Self::staging(m))),

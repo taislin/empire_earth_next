@@ -22,7 +22,6 @@ pub const TAB_INSTRUCTIONS: u32 = 6;
 pub fn overrides(tab: u32, slot: i32) -> bool {
     const UPDATE: u16 = 1 << EE_SCREENS_SEFM_GROUP_UPDATE;
     const LEAVE: u16 = 1 << EE_SCREENS_SEFM_GROUP_LEAVE;
-    const DRAW: u16 = 1 << EE_SCREENS_SEFM_GROUP_DRAW;
     const DISABLE: u16 = 1 << EE_SCREENS_SEFM_GROUP_DISABLE;
     const LOAD: u16 = 1 << EE_SCREENS_SEFM_GROUP_LOAD;
     const ENTER: u16 = 1 << EE_SCREENS_SEFM_GROUP_ENTER;
@@ -33,10 +32,10 @@ pub fn overrides(tab: u32, slot: i32) -> bool {
     let mask = match tab {
         // (the map's and the player tab's MouseMove were empty overrides of the pure slot)
         TAB_MAP => ENTER,
-        TAB_ELEVATION => UPDATE | MOUSE_MOVE,
+        TAB_ELEVATION => UPDATE | LEAVE | MOUSE_MOVE,
         TAB_TERRAIN => UPDATE | LEAVE | ENTER | MOUSE_MOVE,
-        TAB_UNITS => UPDATE | LEAVE | DRAW | ENTER | MOUSE_MOVE | UPDATE_KEYS,
-        TAB_TRIGGERS => UPDATE | LEAVE | DRAW | DISABLE | LOAD | ENTER | STORE | ENABLE | MOUSE_MOVE | UPDATE_KEYS,
+        TAB_UNITS => UPDATE | LEAVE | ENTER | MOUSE_MOVE | UPDATE_KEYS,
+        TAB_TRIGGERS => UPDATE | LEAVE | DISABLE | LOAD | ENTER | STORE | ENABLE | MOUSE_MOVE | UPDATE_KEYS,
         TAB_PLAYERS => LEAVE | LOAD | ENTER | STORE,
         // (Leave was `this->Store()`)
         TAB_INSTRUCTIONS => LEAVE | LOAD | ENTER | STORE,
@@ -56,11 +55,9 @@ mod tests {
         assert!(overrides(TAB_ELEVATION, EE_SCREENS_SEFM_GROUP_MOUSE_MOVE));
         assert!(!overrides(TAB_ELEVATION, EE_SCREENS_SEFM_GROUP_ENTER));
         assert!(overrides(TAB_TERRAIN, EE_SCREENS_SEFM_GROUP_LEAVE));
-        assert!(!overrides(TAB_TERRAIN, EE_SCREENS_SEFM_GROUP_DRAW));
-        assert!(overrides(TAB_UNITS, EE_SCREENS_SEFM_GROUP_DRAW));
         assert!(!overrides(TAB_UNITS, EE_SCREENS_SEFM_GROUP_STORE));
         for slot in 0..10 {
-            assert!(overrides(TAB_TRIGGERS, slot), "the trigger tab overrides every slot ({slot})");
+            assert_eq!(overrides(TAB_TRIGGERS, slot), slot != 2, "slot {slot} (2 was panel drawing)");
         }
         assert!(overrides(TAB_PLAYERS, EE_SCREENS_SEFM_GROUP_STORE));
         assert!(!overrides(TAB_PLAYERS, EE_SCREENS_SEFM_GROUP_UPDATE));

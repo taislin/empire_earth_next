@@ -27,11 +27,23 @@ fn the_forms_start_as_their_table_rows() {
 fn other_forms_and_other_ops_are_not_the_models() {
     let mut m = CivBuilderForms::default();
     assert_eq!(op(&mut m, EE_SCREENS_CBW_FORM_EXISTS, 0, 11, 0, 0, b"").0, None);
-    assert_eq!(op(&mut m, EE_SCREENS_CBW_PUSH, 0, FORM_CHOICE, 0, 0, b"").0, None);
+    assert_eq!(op(&mut m, EE_SCREENS_CBW_PUSH, 0, 11, 0, 0, b"").0, None);
     assert_eq!(op(&mut m, EE_SCREENS_CBW_STRING, 0, 7, 0, 0, b"").0, None);
     assert_eq!(op(&mut m, EE_SCREENS_CBW_CLOSE_FORM, 0, 0, 0, 0, b"").0, None);
     // a list op on another list (a toolkit list's address)
     assert_eq!(op(&mut m, EE_SCREENS_CBW_L_COUNT, 0x1000_0000, 0, 0, 0, b"").0, None);
+}
+
+#[test]
+fn choice_timer_checks_and_pushes_the_choice_without_registering_builder_events() {
+    let mut m = CivBuilderForms::default();
+    assert_eq!(answer(op(&mut m, EE_SCREENS_CBW_CURRENT_IS, 0, FORM_CHOICE, 0, 0, b"")), 0);
+    assert_eq!(answer(op(&mut m, EE_SCREENS_CBW_FORM_EVENTS, 0, FORM_CHOICE, 0x2301, 0x2302, b"")), 0);
+    assert!(m.events.is_empty());
+    assert_eq!(op(&mut m, EE_SCREENS_CBW_PUSH, 0, FORM_CHOICE, 0, 0, b"").0, Some(FormOp::PushChoice));
+    let mut out = EeScreensCbOut::default();
+    let current = form_op(&mut m, Some(FORM_CHOICE), EE_SCREENS_CBW_CURRENT_IS, 0, FORM_CHOICE, 0, 0, b"", &mut out);
+    assert_eq!(current, Some(FormOp::Answer(1)));
 }
 
 #[test]

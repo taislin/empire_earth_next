@@ -43,9 +43,6 @@ mod stubs {
     pub(crate) fn window_size(_: bool) -> u32 {
         0
     }
-    pub(crate) fn target_size(_: bool) -> u32 {
-        0
-    }
     pub(crate) fn surface_lock(_: P, _: bool) {}
     pub(crate) fn visible_rect(_: bool) -> (u32, u32) {
         (0, 0)
@@ -54,9 +51,6 @@ mod stubs {
         0
     }
     pub(crate) fn show_all_backgrounds(_: bool) {}
-    pub(crate) fn selection_rectangle(_: P) -> *const GeRectangle {
-        core::ptr::null()
-    }
     pub(crate) fn brush_rectangle() -> GeRectangle {
         GeRectangle { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }
     }
@@ -121,7 +115,7 @@ mod imp {
     use ee_base::math::types::{GeColor, GeRectangle, GeVector};
     use ee_render::dx7::draw_ffi::ee_dx7r_draw_lines;
     use ee_render::dx7::surfobj::{ee_dx7sf_lock, ee_dx7sf_unlock};
-    use ee_render::ge::cppobj::{self, plain};
+    use ee_render::ge::cppobj::plain;
     use ee_render::ge::game_hosts::ee_ge_game_prim_new;
     use ee_render::ge::light::{
         ee_ge_light_set_color, ee_ge_light_set_direction, ee_ge_light_set_intensity, EeGeLight,
@@ -263,30 +257,15 @@ mod imp {
         pref::<u32>(&gobj::gScreenIndex)
     }
 
-    fn render_target(screen: u32) -> usize {
-        ge::rs(rasterizer(), screen).render_target as usize
-    }
-
     pub(crate) fn show_all_backgrounds(show: bool) {
         use crate::screens::main_form as mf;
         let which = if show { mf::EE_SCREENS_MF_DO_SHOW_BACKGROUNDS } else { mf::EE_SCREENS_MF_DO_HIDE_BACKGROUNDS };
         crate::screens::main_form_ffi::member_of(crate::screens::ui_objects::main_game_form(), which, 0);
     }
 
-    pub(crate) fn selection_rectangle(p: P) -> *const GeRectangle {
-        let fields = rec::at_head_mut::<crate::screens::select_units::EeScreensSelectUnitsFields>(
-            crate::screens::ui_objects::select_units_fields(p) as P,
-            0,
-        );
-        core::ptr::addr_of!(fields.mRA0).cast()
-    }
-
     pub(crate) fn brush_rectangle() -> GeRectangle {
-        let g = rec::at_head_mut::<crate::screens::editor_seplx::EeScreensSeBrushGroup>(
-            crate::screens::ui_objects::editor_brush_group() as P,
-            0,
-        );
-        GeRectangle { bottom: g.bottom, left: g.left, right: g.right, top: g.top }
+        let [left, top, right, bottom] = crate::screens::editor_form_ffi::editor_snapshot().brush.rect;
+        GeRectangle { left, top, right, bottom }
     }
 
     pub(crate) fn set_viewport_ortho_rect(rect: &GeRectangle) {
@@ -322,7 +301,6 @@ mod imp {
     enum GfxCmd<'a> {
         ScreenLine(f32, f32, f32, f32, f32, f32),
         WindowSize(bool),
-        TargetSize(bool),
         SurfaceLock(P, bool),
         SurfaceLoadPng(P, P),
         GobjFrameCount(P, usize),
@@ -367,9 +345,6 @@ mod imp {
                     r as i64
                 }
                 GfxCmd::WindowSize(height) => ee_ge_win_size(plain(game_window()), height) as i64,
-                GfxCmd::TargetSize(height) => {
-                    cppobj::surface_logical_size(render_target(screen_index()), height) as i64
-                }
                 GfxCmd::SurfaceLock(p, lock) => {
                     if lock {
                         ee_dx7sf_lock(ge::sf(p));
@@ -433,7 +408,7 @@ mod imp {
         }
     }
 
-    /// A screen line of the effects' scene (`Raster::screen_line`: the marching order lines), drawn by the old
+    /// A screen line of the effects' scene (a draw list's `ScreenLine`: the marching order lines), drawn by the old
     /// UI's 2D lines in the 3D scene's render states.
     pub(crate) fn draw_screen_line(x0: f32, y0: f32, x1: f32, y1: f32, op0: f32, op1: f32) -> i32 {
         crate::gamecpp::rast::rast().set_scene_states();
@@ -441,9 +416,6 @@ mod imp {
     }
     pub(crate) fn window_size(height: bool) -> u32 {
         exec(GfxCmd::WindowSize(height)) as u32
-    }
-    pub(crate) fn target_size(height: bool) -> u32 {
-        exec(GfxCmd::TargetSize(height)) as u32
     }
     pub(crate) fn surface_lock(p: P, lock: bool) {
         exec(GfxCmd::SurfaceLock(p, lock));

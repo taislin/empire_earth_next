@@ -61,10 +61,7 @@ fn update_handles_edit_send_cancel_and_recipient() {
     assert_eq!(s.update(Message::EditText("Attack now!".into())), vec![Action::SetEditText("Attack now!".into())]);
     assert_eq!(s.text(), "Attack now!");
 
-    assert_eq!(
-        s.update(Message::SelectRecipient(Recipient::Allies)),
-        vec![Action::SelectRecipient { control: CTL_ALLY, event: EE_SCREENS_CH_SEND_TYPE_ALLIES }]
-    );
+    assert_eq!(s.update(Message::SelectRecipient(Recipient::Allies)), vec![Action::SelectRecipient(CTL_ALLY)]);
     assert_eq!(s.recipient(), Recipient::Allies);
 
     assert_eq!(
@@ -156,10 +153,9 @@ fn emitted_events_are_valid_toolkit_chat_events() {
     assert!(s.update(Message::Send).iter().any(|a| matches!(a, Action::Event(ev) if is_chat_event(*ev))));
     assert!(s.update(Message::Cancel).iter().any(|a| matches!(a, Action::Event(ev) if is_chat_event(*ev))));
     for r in [Recipient::Allies, Recipient::All, Recipient::Enemies, Recipient::Custom] {
-        assert!(s
-            .update(Message::SelectRecipient(r))
-            .iter()
-            .any(|a| matches!(a, Action::SelectRecipient { event, .. } if is_chat_event(*event))));
+        assert!(s.update(Message::SelectRecipient(r)).iter().any(
+            |a| matches!(a, Action::SelectRecipient(control) if *control == r.control() && is_chat_event(r.event()))
+        ));
     }
 }
 
@@ -167,4 +163,108 @@ fn emitted_events_are_valid_toolkit_chat_events() {
 fn layout_fits_viewport_at_800x600_and_1920x1080() {
     let s = ChatInputDialog::new(Assets::synthetic(), sample_snapshot("hello", Recipient::All, false));
     crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080("chat_input", |size| s.view::<Cpu>(size));
+}
+
+/// The game as the chat's events ask it, and the screen's model its toolkit ops write, as the formless host
+/// (`screens::menus_ffi::Form::op`) writes the top screen's: the events a radio's check fires are collected.
+#[derive(Default)]
+struct ModelChatHost {
+    observer: bool,
+    player_type: u32,
+    model: crate::iced_ui::nav::Model,
+    fired: Vec<u32>,
+    chat_types: Vec<u32>,
+}
+
+impl ChatHost for ModelChatHost {
+    fn call(&mut self, op: u32, a: u32, b: u32, c: u32) -> u32 {
+        use crate::iced_ui::nav::HotKey;
+        use crate::screens::chat::*;
+        let m = &mut self.model;
+        match op {
+            crate::screens::main_game::EE_SCREENS_GAME_MG_HAS_PLAYER => 1,
+            EE_SCREENS_GAME_CH_OBSERVER => u32::from(self.observer),
+            EE_SCREENS_GAME_CH_PLAYER_TYPE => self.player_type,
+            EE_SCREENS_GAME_CH_CHAT_TYPE => {
+                self.chat_types.push(a);
+                0
+            }
+            EE_SCREENS_OP_CH_SEND_KEYS => {
+                m.add_hot_key(HotKey { key: HotKey::KEY_RETURN, modifier: HotKey::NO_MODIFIER, event: a });
+                0
+            }
+            EE_SCREENS_OP_CH_HOT_KEY => {
+                m.add_hot_key(HotKey { key: a, modifier: b, event: c });
+                0
+            }
+            crate::screens::settings_form::EE_SCREENS_OP_CHECK_RADIO => {
+                self.fired.extend(m.check_radio(a));
+                0
+            }
+            EE_SCREENS_OP_RADIO => u32::from(m.radio_checked(a)),
+            crate::screens::menus::EE_SCREENS_OP_SHOW => {
+                m.set_display_mode(a, b);
+                0
+            }
+            crate::screens::settings_form::EE_SCREENS_OP_TRIGGER_HERE => {
+                m.set_trigger(a, crate::iced_ui::nav::Trigger::of(b).expect("a trigger"), c);
+                0
+            }
+            _ => 0,
+        }
+    }
+
+    fn text(&mut self, which: u32, arg: u32) -> Vec<u8> {
+        if which == EE_SCREENS_TEXT_EDIT {
+            self.model.edit_text(arg)
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn put_text(&mut self, _which: u32, _arg: u32, _text: &[u8]) {}
+
+    fn string(&mut self, id: u32) -> Vec<u8> {
+        format!("S{id}").into_bytes()
+    }
+}
+
+#[test]
+fn the_open_writes_the_model_and_tab_cycles_its_radios() {
+    use crate::iced_ui::nav::HotKey;
+    use crate::screens::chat::*;
+    let mut host = ModelChatHost { player_type: 1, ..Default::default() };
+    assert_eq!(dispatch(&mut host, EE_SCREENS_CH_OPEN), Some(0));
+    // the player's chat type (allies) checked before the radios' events were hung: nothing fired
+    assert!(host.model.radio_checked(CTL_ALLY) && host.fired.is_empty());
+    assert_eq!(host.model.hot_key(HotKey::KEY_RETURN, HotKey::NO_MODIFIER), Some(EE_SCREENS_CH_SEND));
+    assert_eq!(host.model.hot_key(HotKey::KEY_ESCAPE, HotKey::NO_MODIFIER), Some(EE_SCREENS_CH_ESCAPE));
+    assert_eq!(host.model.hot_key(HotKey::KEY_TAB, HotKey::NO_MODIFIER), Some(EE_SCREENS_CH_NEXT_TYPE));
+    assert_eq!(host.model.hot_key(HotKey::KEY_TAB, HotKey::KEY_SHIFT), Some(EE_SCREENS_CH_PREVIOUS_TYPE));
+    // the snapshot reads the model
+    host.model.set_edit_text(CTL_EDIT, b"gg");
+    let snap = Snapshot::read(&mut host);
+    assert_eq!((snap.text.as_str(), snap.recipient, snap.is_observer), ("gg", Recipient::Allies, false));
+    // Tab: allies -> all, its check's event fired (the chat type), once
+    dispatch(&mut host, EE_SCREENS_CH_NEXT_TYPE);
+    assert!(host.model.radio_checked(CTL_ALL));
+    assert_eq!(host.fired, vec![EE_SCREENS_CH_SEND_TYPE_ALL]);
+    // Shift+Tab: back to allies
+    dispatch(&mut host, EE_SCREENS_CH_PREVIOUS_TYPE);
+    assert!(host.model.radio_checked(CTL_ALLY));
+    assert_eq!(host.fired, vec![EE_SCREENS_CH_SEND_TYPE_ALL, EE_SCREENS_CH_SEND_TYPE_ALLIES]);
+    // a radio checked again fires nothing
+    host.call(crate::screens::settings_form::EE_SCREENS_OP_CHECK_RADIO, CTL_ALLY, 0, 0);
+    assert_eq!(host.fired.len(), 2);
+}
+
+#[test]
+fn an_observers_open_hides_the_radios_on_the_model() {
+    let mut host = ModelChatHost { observer: true, ..Default::default() };
+    crate::screens::chat::dispatch(&mut host, crate::screens::chat::EE_SCREENS_CH_OPEN);
+    for radio in [CTL_ALLY, CTL_ALL, CTL_ENEMY, CTL_CUSTOM] {
+        assert_eq!(host.model.shown(radio), Some(false), "{radio}");
+    }
+    assert!(host.model.radio_checked(CTL_ALL));
+    assert!(Snapshot::read(&mut host).is_observer);
 }

@@ -1,14 +1,6 @@
-//! `GERasterizer`'s base state as a whole Rust object (R4.3, twelfth part): the ambient colours, the per-screen
-//! render state records, the debug font and text, the drawing lock, the culling, the flags, the
-//! name and the screen id, with every method of GERasterizer.cpp (the constructor's debug text, the destructor,
-//! `Activate`, `AddValidScreen`, `CreateFontBitmap`, `Deactivate`, the two `GetPixelSize`s, the two model visibility
-//! tests and the state setters) and the statics (the rasterizer list and the active rasterizer).
-//!
-//! As `bmpobj.rs`: the C++ `GERasterizer` stays the abstract base DX7Rasterizer derives from (its vtable, its pure
-//! virtuals); its methods are one-line forwarders and its only member is this object. Every call the original made on
-//! another object (the scheduler, the font, the text, the font bitmap, the surfaces, the textures, the models, the
-//! placed models, its own `ActivateRasterizer`) is one host operation (`EeGeRastOp`, `GERasterizer::Host`), in the
-//! original's order. Floats cross the host as their bits.
+//! Rasterizer base state, drawing lock, per-screen state, visibility tests and activation.
+//! Each rasterizer owns a name, a drawing lock and its per-screen records.
+//! Tests record host operations to check resource lifetime and activation order.
 //!
 //! A screen's record (`EeGeRastScreen`) is `GERScreenState`'s layout: the plug-in reads and writes its device-side
 //! fields through `GERasterizer::GetScreenState`, a pointer into the record, as it read the C++ struct (GERasterizer.cpp
@@ -154,28 +146,8 @@ pub enum EeGeRastOp {
     LockDestroy,
     /// `ESVERIFY_AT(a != 0, b)`.
     Verify,
-    /// `new GEFont("Arial Bold", 9, 0, kFontQualityAntialiased)`.
-    FontNew,
-    /// `obj->Dereference()` (a font).
-    FontDereference,
-    /// `new GEText((GEFont*)a)`.
-    TextNew,
-    /// `delete (GEText*)obj`.
-    TextDelete,
-    /// `obj->SetAlignment(a)`.
-    TextSetAlignment,
-    /// `obj->SetFgColor(*(const GEColor*)a)`.
-    TextSetFgColor,
-    /// `obj->SetBgColor(*(const GEColor*)a)`.
-    TextSetBgColor,
-    /// `obj->SetFont((GEFont*)a)`.
-    TextSetFont,
-    /// `obj->SetIsTransparent(a != 0)`.
-    TextSetIsTransparent,
-    /// `obj->SetLocation(a's bits, b's bits)`.
-    TextSetLocation,
     /// The owner's `ActivateRasterizer()`.
-    ActivateRasterizer,
+    ActivateRasterizer = 16,
     /// `obj->Dereference()` (a surface).
     SurfaceDereference,
     /// `obj->Dereference()` (a texture: GETexture's own).
@@ -205,10 +177,6 @@ pub enum EeGeRastVal {
     ScreenId,
     /// `mDrawingAccess` (read only).
     DrawingAccess,
-    /// `mDebugFont` (read only).
-    DebugFont,
-    /// `mDebugText` (read only).
-    DebugText,
 }
 
 /// A render state of one screen (`ee_ge_rast_screen_set`): the base's setters.
@@ -240,8 +208,6 @@ pub enum EeGeRastState {
     ZCompare,
 }
 
-/// `kTextAlignLeft`.
-const TEXT_ALIGN_LEFT: isize = 0;
 /// `kCullCCW`.
 const CULL_CCW: u32 = 2;
 /// `kErrorOK`.
@@ -256,8 +222,6 @@ pub struct EeGeRasterizer {
     computed_ambient_color: EeGeRastColor,
     /// `mScreenStates`: each record boxed, its address handed to the plug-in.
     screens: Vec<*mut EeGeRastScreen>,
-    debug_font: usize,
-    debug_text: usize,
     drawing_access: usize,
     ambient_intensity: f32,
     culling: u32,
@@ -356,9 +320,7 @@ fn pixel_width(v: &GeViewport, mut camera: Ge3DPoint, radius: f32, orthographic:
     width
 }
 
-/// The rasterizer's calls on the debug text, each of which is one call or read of its Rust object (a `GEText` holds
-/// it: `cppobj.rs`): made here rather than through the C++ host (a test's fake host answers them instead). Floats are
-/// their bits, as the host's.
+/// Handle rasterizer operations directly in production. Tests supply a recording host.
 ///
 /// # Safety
 /// The operation's objects and arguments are as `EeGeRastOp` describes.
@@ -368,11 +330,6 @@ unsafe fn direct_op(owner: usize, op: EeGeRastOp, obj: usize, a: isize, b: isize
         return None;
     }
     use crate::ge::cppobj;
-    use crate::ge::smallobj::{
-        ee_ge_text_color, ee_ge_text_location, ee_ge_text_set_alignment, ee_ge_text_set_font,
-        ee_ge_text_set_transparent, EeGeText,
-    };
-    let text = || cppobj::plain::<EeGeText>(obj);
     Some(match op {
         EeGeRastOp::NameNew => cppobj::owned::str_new_copy(a as usize) as isize,
         EeGeRastOp::NameDelete => {
@@ -385,28 +342,12 @@ unsafe fn direct_op(owner: usize, op: EeGeRastOp, obj: usize, a: isize, b: isize
             }
             0
         }
-        EeGeRastOp::FontNew => {
-            let mut name = cppobj::CppUString::from_str_bytes("Arial Bold");
-            let f = cppobj::made::font_make(
-                std::ptr::from_ref(&name).cast(),
-                9,
-                0,
-                crate::gestate::GEFontQuality::kFontQualityAntialiased as u32,
-            );
-            name.free();
-            f as isize
-        }
-        EeGeRastOp::FontDereference | EeGeRastOp::SurfaceDereference => {
+        EeGeRastOp::SurfaceDereference => {
             cppobj::release(obj);
             0
         }
         EeGeRastOp::TextureDereference => {
             crate::ge::texobj_tex::ee_ge_tex_dereference(cppobj::counted(obj));
-            0
-        }
-        EeGeRastOp::TextNew => cppobj::made::ee_ge_text_make(a as *mut c_void) as isize,
-        EeGeRastOp::TextDelete => {
-            cppobj::made::ee_ge_text_free(obj as *mut c_void);
             0
         }
         EeGeRastOp::ActivateRasterizer => {
@@ -423,29 +364,6 @@ unsafe fn direct_op(owner: usize, op: EeGeRastOp, obj: usize, a: isize, b: isize
             {
                 0
             }
-        }
-        EeGeRastOp::TextSetAlignment => {
-            ee_ge_text_set_alignment(text(), a as u32);
-            0
-        }
-        EeGeRastOp::TextSetFgColor | EeGeRastOp::TextSetBgColor => {
-            let color = ee_ge_text_color(text(), op == EeGeRastOp::TextSetFgColor);
-            std::ptr::copy_nonoverlapping(a as *const f32, color, 3);
-            0
-        }
-        EeGeRastOp::TextSetFont => {
-            ee_ge_text_set_font(text(), a as *mut c_void);
-            0
-        }
-        EeGeRastOp::TextSetIsTransparent => {
-            ee_ge_text_set_transparent(text(), a != 0);
-            0
-        }
-        EeGeRastOp::TextSetLocation => {
-            let location = &mut *ee_ge_text_location(text());
-            location.x = f32::from_bits(a as u32);
-            location.y = f32::from_bits(b as u32);
-            0
         }
         _ => return None,
     })
@@ -479,7 +397,7 @@ impl EeGeRasterizer {
         (self.host)(self.owner as *mut c_void, op, obj as *mut c_void, a, b)
     }
 
-    /// `GERasterizer(inName)`: the name, the drawing lock, the white-on-black Arial 9 debug text; not activated,
+    /// `GERasterizer(inName)`: the name and drawing lock, initially inactive,
     /// culling counter-clockwise, screen 1.
     ///
     /// # Safety
@@ -491,8 +409,6 @@ impl EeGeRasterizer {
             ambient_color: WHITE,
             computed_ambient_color: WHITE,
             screens: Vec::new(),
-            debug_font: 0,
-            debug_text: 0,
             drawing_access: 0,
             ambient_intensity: 0.0,
             culling: 0,
@@ -506,18 +422,6 @@ impl EeGeRasterizer {
         let result = r.op(EeGeRastOp::LockCreate, 0, std::ptr::from_mut(&mut lock) as isize, 0);
         r.drawing_access = lock;
         r.op(EeGeRastOp::Verify, 0, (result == ERROR_OK) as isize, 41);
-        let font = r.op(EeGeRastOp::FontNew, 0, 0, 0) as usize;
-        r.debug_font = font;
-        let text = r.op(EeGeRastOp::TextNew, 0, font as isize, 0) as usize;
-        r.debug_text = text;
-        r.op(EeGeRastOp::TextSetAlignment, text, TEXT_ALIGN_LEFT, 0);
-        let white = WHITE;
-        r.op(EeGeRastOp::TextSetFgColor, text, std::ptr::from_ref(&white) as isize, 0);
-        let black = EeGeRastColor { red: 0.0, green: 0.0, blue: 0.0 };
-        r.op(EeGeRastOp::TextSetBgColor, text, std::ptr::from_ref(&black) as isize, 0);
-        r.op(EeGeRastOp::TextSetFont, text, font as isize, 0);
-        r.op(EeGeRastOp::TextSetIsTransparent, text, 0, 0);
-        r.op(EeGeRastOp::TextSetLocation, text, 0.0f32.to_bits() as isize, 0.0f32.to_bits() as isize);
         r.is_activated = false;
         r.is_poly_area_profiling = false;
         r.culling = CULL_CCW;
@@ -525,17 +429,13 @@ impl EeGeRasterizer {
         Box::into_raw(r)
     }
 
-    /// `~GERasterizer()`: the debug font and text and the drawing lock released, then the name. The screen records
+    /// `~GERasterizer()`: the drawing lock released, then the name. The screen records
     /// are freed without releasing their surfaces (the original's vector freed only its array).
     ///
     /// # Safety
     /// `p` is live; it is freed.
     pub unsafe fn destroy(p: *mut Self) {
         let b = Box::from_raw(p);
-        b.op(EeGeRastOp::FontDereference, b.debug_font, 0, 0);
-        if b.debug_text != 0 {
-            b.op(EeGeRastOp::TextDelete, b.debug_text, 0, 0);
-        }
         b.op(EeGeRastOp::LockDestroy, b.drawing_access, 0, 0);
         b.op(EeGeRastOp::NameDelete, b.name, 0, 0);
         for &s in &b.screens {
@@ -598,25 +498,6 @@ pub unsafe fn ee_ge_rast_new(host: EeGeRastHostFn, owner: *mut c_void, name: *co
     EeGeRasterizer::create(host, owner as usize, name as usize)
 }
 
-/// `GERasterizer(name)` whole: the rasterizer, then the 2D draw list's executor and vertex host set (the game's;
-/// `None` leaves the list as it is, as a rasterizer made in a test does).
-///
-/// # Safety
-/// As [`ee_ge_rast_new`].
-pub unsafe fn ee_ge_rast_new_drawing(
-    host: EeGeRastHostFn,
-    owner: *mut c_void,
-    name: *const c_void,
-    exec: crate::ge::list2d::EeGeDraw2DExecFn,
-    vertex_host: crate::ge::list2d::EeGeDraw2DVertexHost,
-) -> *mut EeGeRasterizer {
-    let p = ee_ge_rast_new(host, owner, name);
-    if exec.is_some() || vertex_host.is_some() {
-        crate::ge::list2d::ee_ge_draw2d_init(exec, vertex_host);
-    }
-    p
-}
-
 /// `AddValidScreen(inScreen)` (the base's): a record for another screen.
 ///
 /// # Safety
@@ -649,8 +530,6 @@ pub unsafe fn ee_ge_rast_get(p: *mut EeGeRasterizer, field: EeGeRastVal) -> isiz
         EeGeRastVal::ScreenCount => r.screens.len() as isize,
         EeGeRastVal::ScreenId => r.screen_id as isize,
         EeGeRastVal::DrawingAccess => r.drawing_access as isize,
-        EeGeRastVal::DebugFont => r.debug_font as isize,
-        EeGeRastVal::DebugText => r.debug_text as isize,
     }
 }
 

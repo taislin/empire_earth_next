@@ -217,3 +217,12 @@ fn ok_requests_the_selected_civilization_or_says_why_not() {
         ]
     );
 }
+
+#[test]
+fn cancel_pops_immediately_without_a_load_or_request() {
+    let (mut game, mut tables, mut state) = world();
+    run(&mut game, &mut tables, &mut state, EE_SCREENS_PDCS_OPEN);
+    game.calls.clear();
+    run(&mut game, &mut tables, &mut state, EE_SCREENS_PDCS_CANCEL);
+    assert_eq!(game.calls, [format!("call {EE_SCREENS_OP_POP:#x} 0")]);
+}

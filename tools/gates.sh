@@ -41,13 +41,23 @@ fi
 if [ "$(uname -s)" = "Linux" ] && [ -z "${DISPLAY:-}" ] && command -v xvfb-run >/dev/null 2>&1; then
   XVFB_RES="1280x1024x24"
   if [ "$1" = "--iced" ]; then XVFB_RES="1280x960x24"; fi
+  # winit prefers Wayland if the parent shell advertises both display servers.
+  unset WAYLAND_DISPLAY WAYLAND_SOCKET
   exec xvfb-run -a -s "-screen 0 $XVFB_RES" bash tools/gates.sh "$@"
 fi
 if [ -z "$EE_HARNESS_SLOT" ]; then
   exec "$P" -I tools/harness/slot.py run --owner "gates:$(git rev-parse --abbrev-ref HEAD 2>/dev/null)" -- bash tools/gates.sh "$@"
 fi
 echo "== harness slot $EE_HARNESS_SLOT"
-mkdir -p build/gates
+# Pin the binary across the Xvfb and slot re-execs, including paths with spaces.
+# Parallel verification runs can select a private log directory.
+LOG_DIR="${EE_GATES_LOG_DIR:-build/gates}"
+mkdir -p "$LOG_DIR"
+EXE=()
+if [ -n "${EE_GATES_EXE:-}" ]; then
+  EXE=(--exe "$EE_GATES_EXE")
+  echo "== executable $EE_GATES_EXE"
+fi
 TREE="${EE_GATES_TREE:-$EE_GATES_TREE_OPEN}"
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*) ;;
@@ -63,28 +73,30 @@ if [ -n "$TREE" ]; then DATA="--data $TREE"; fi
 if [ "$1" = "--iced" ]; then
   FAILED=0
   iced_gate() {   # exercise, data option
-    mkdir -p "build/gates/iced_compare/$1"
-    "$P" -I tools/iced_compare.py --reference --exercise "$1" --out "build/gates/iced_compare/$1" $2 \
-        > "build/gates/iced_$1.log" 2>&1
+    mkdir -p "$LOG_DIR/iced_compare/$1"
+    local override=()
+    if [ "${#EXE[@]}" -gt 0 ]; then override=(-- "${EXE[@]}"); fi
+    "$P" -I tools/iced_compare.py --reference --exercise "$1" --out "$LOG_DIR/iced_compare/$1" $2 "${override[@]}" \
+        > "$LOG_DIR/iced_$1.log" 2>&1
     RC=$?
-    grep -E "^run |^   RESULT |^COMPARE " "build/gates/iced_$1.log"
+    grep -E "^run |^   RESULT |^COMPARE " "$LOG_DIR/iced_$1.log"
     if [ "$RC" != 0 ]; then FAILED=1; fi
   }
   echo "== iced reference ratchet and hashes"
-  if "$P" -I tools/iced_compare_tests.py IcedReferenceRatchetTests > build/gates/iced_ratchet.log 2>&1; then
+  if "$P" -I tools/iced_compare_tests.py IcedReferenceRatchetTests > "$LOG_DIR/iced_ratchet.log" 2>&1; then
     echo "   RESULT PASS reference ratchet"
   else
-    echo "   RESULT FAIL reference ratchet (build/gates/iced_ratchet.log)"; FAILED=1
+    echo "   RESULT FAIL reference ratchet ($LOG_DIR/iced_ratchet.log)"; FAILED=1
   fi
   echo "== iced parity gate: tour"; iced_gate tour "$DATA"
   echo "== iced parity gate: iced"; iced_gate iced "$DATA"
   # the region limits against this run's real captures: each wrong view (another screen or tab) must fail them
   echo "== iced region limits: real wrong views"
-  if EE_ICED_CAPTURES=build/gates/iced_compare/iced EE_ICED_REQUIRE_CAPTURES=1 "$P" -I tools/iced_compare_tests.py \
-      IcedCompareGateTests.test_wrong_view_fails_every_region_limit > build/gates/iced_regions.log 2>&1; then
+  if EE_ICED_CAPTURES="$LOG_DIR/iced_compare/iced" EE_ICED_REQUIRE_CAPTURES=1 "$P" -I tools/iced_compare_tests.py \
+      IcedCompareGateTests.test_wrong_view_fails_every_region_limit > "$LOG_DIR/iced_regions.log" 2>&1; then
     echo "   RESULT PASS region limits"
   else
-    echo "   RESULT FAIL region limits (build/gates/iced_regions.log)"; FAILED=1
+    echo "   RESULT FAIL region limits ($LOG_DIR/iced_regions.log)"; FAILED=1
   fi
   echo "== iced parity gate: won"; iced_gate won "${DATA:---data build/open_data/tree}"
   if [ "$FAILED" = 0 ]; then echo "ICED GATES PASS"; else echo "ICED GATES FAIL"; exit 1; fi
@@ -105,31 +117,31 @@ if [ "$1" = "--legacy" ]; then
     grep -E "^data:|STOP|FAILED|Error" "$1"
   }
   if [ -n "$TREE" ]; then export EE_HARNESS_OPEN_DATA="$TREE"; fi
-  echo "== tour, open tree (legacy)"; tour build/gates/tour_open.log
-  echo "== ai game, open tree (legacy)"; ai build/gates/ai_open.log "ai open"
+  echo "== tour, open tree (legacy)"; tour "$LOG_DIR/tour_open.log"
+  echo "== ai game, open tree (legacy)"; ai "$LOG_DIR/ai_open.log" "ai open"
   exit 0
 fi
 
 FAILED=0
 tour() {   # log, data option
-  "$P" -I tools/harness/fixture_game.py --exercise tour --input-check --play-seconds 120 $2 --timeout 900 \
+  "$P" -I tools/harness/fixture_game.py "${EXE[@]}" --exercise tour --input-check --play-seconds 120 $2 --timeout 900 \
       > "$1" 2>&1
   grep -E "^data:|INPUT CHECK|RENDER CHECK|^RESULT" "$1"
   grep -q "^RESULT PASS tour" "$1" || FAILED=1
 }
 ai() {   # log, data option
-  "$P" -I tools/harness/fixture_game.py --exercise ai-game --ai-players 2 --map-size Small --difficulty Hard \
+  "$P" -I tools/harness/fixture_game.py "${EXE[@]}" --exercise ai-game --ai-players 2 --map-size Small --difficulty Hard \
       --max-game-seconds 600 --time-factor 32 --no-render --seed 2 --pt-rate 40 --engine-check classic_lua $2 \
       --timeout 2400 > "$1" 2>&1
   grep -E "^data:|^RESULT" "$1"
   grep -qE "^RESULT PASS ai-game outcome time-cap .*alive_computers \[2, 3\]" "$1" || FAILED=1
 }
 lan() {   # log, data option: two instances, a LAN game through the WON lobby (tools/harness/lan_game.py)
-  "$P" -I tools/harness/lan_game.py $2 > "$1" 2>&1
+  "$P" -I tools/harness/lan_game.py "${EXE[@]}" $2 > "$1" 2>&1
   grep -E "^RESULT" "$1"
   grep -q "^RESULT PASS lan-game" "$1" || FAILED=1
 }
-echo "== tour, open tree"; tour build/gates/tour_open.log "$DATA"
-echo "== ai game, open tree"; ai build/gates/ai_open.log "$DATA"
-echo "== lan game through the lobby, open tree"; lan build/gates/lan_open.log "${DATA:---data build/open_data/tree}"
+echo "== tour, open tree"; tour "$LOG_DIR/tour_open.log" "$DATA"
+echo "== ai game, open tree"; ai "$LOG_DIR/ai_open.log" "$DATA"
+echo "== lan game through the lobby, open tree"; lan "$LOG_DIR/lan_open.log" "${DATA:---data build/open_data/tree}"
 if [ "$FAILED" = 0 ]; then echo "GATES PASS"; else echo "GATES FAIL"; exit 1; fi

@@ -165,7 +165,7 @@ fn facts() -> EeGfxGraphicFacts {
 
 fn call(op: EeGfxEffect3DOp, r: &mut EeGfxEffectRecord, h: &mut Host, x: &mut LogRaster) -> i32 {
     // SAFETY: a live record, only referenced through the pointer during the call
-    unsafe { effect3d(op, r, &facts(), h, x) }
+    unsafe { x.drawn(op.draws(), |l| effect3d(op, r, &facts(), h, l)) }
 }
 
 /// A farm made on its unit and set up.
@@ -238,7 +238,7 @@ fn a_built_farm_grows_and_sways_its_crops() {
     // the tops (the first row of each pair) move, the feet stay
     assert_ne!(moved[0], after[0]);
     assert_eq!(moved[3], after[3]);
-    let volumes = x.bounding_volumes(r.farm.ground);
+    let volumes = x.list(false).bounding_volumes(r.farm.ground);
     assert!(volumes.is_some());
     assert_eq!(h.calls.last().unwrap(), &format!("scaled {:?}", volumes.map(|v| v.radius)));
 }
@@ -248,7 +248,10 @@ fn a_dead_farm_ends_without_a_doppelganger() {
     let (mut r, mut h, mut x) = made();
     let g = EeGfxGraphicFacts { unit_hit_points: 0, ..facts() };
     // SAFETY: a live record
-    assert_eq!(unsafe { effect3d(EeGfxEffect3DOp::Step, &mut r, &g, &mut h, &mut x) }, 7);
+    assert_eq!(
+        unsafe { x.drawn(EeGfxEffect3DOp::Step.draws(), |l| effect3d(EeGfxEffect3DOp::Step, &mut r, &g, &mut h, l)) },
+        7
+    );
 }
 
 #[test]

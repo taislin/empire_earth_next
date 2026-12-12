@@ -1,4 +1,4 @@
-//! The platform's input events (`ee_base::plat_ui::event`'s `PLAT_EVENT_*`, SDL's underneath) as iced events.
+//! The platform's input events (`ee_base::plat_ui::event`'s `PLAT_EVENT_*`, from winit) as iced events.
 //!
 //! Positions are not taken from the platform: the cursor is the game's own pointer, which the frame passes to
 //! [`crate::Overlay::frame`] in the game's pixels (so it is exactly where the pointer is drawn, and the fixture's
@@ -28,7 +28,7 @@ pub const PLAT_MOD_CONTROL: u32 = 0x2;
 pub const PLAT_MOD_ALT: u32 = 0x4;
 pub const PLAT_MOD_GUI: u32 = 0x8;
 
-/// The platform's mouse button (SDL's: 1 left, 2 middle, 3 right, 4 and 5 the side buttons).
+/// The platform's mouse button (1 left, 2 middle, 3 right, 4 and 5 the side buttons).
 fn button(platform: u32) -> mouse::Button {
     match platform {
         1 => mouse::Button::Left,
@@ -127,7 +127,7 @@ pub struct TextInput<'a> {
 
 /// A platform key event (`PLAT_EVENT_KEY_DOWN` / `_UP`) as iced's; `None` for other events or unmapped keys.
 ///
-/// `text` is left `None` on `KeyPressed` because SDL delivers typed characters separately via [`PLAT_EVENT_TEXT`]
+/// `text` is left `None` on `KeyPressed` because the platform delivers typed characters separately via [`PLAT_EVENT_TEXT`]
 /// (converted by [`text_event`]).
 pub fn key_event(input: KeyInput) -> Option<Event> {
     let key = virtual_key(input.virtual_key)?;

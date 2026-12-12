@@ -145,7 +145,7 @@ const FILE_LIST_BG: Color = Color::from_rgba8(0, 0, 0, 0.5);
 const FILE_SELECTED_BG: Color = Color::from_rgba8(50, 90, 150, 0.85);
 const FILE_HOVER_BG: Color = Color::from_rgba8(40, 60, 95, 0.65);
 
-/// Toolkit `UIScrollBar` metrics (`ee_ui::list::SCROLL_BAR_WIDTH`, `ee_ui::scrollbar::BUTTON`, `hud_bodies.rs`).
+/// Scrollbar width and button size in the original list layout.
 pub(crate) const SCROLL_BAR_WIDTH: f32 = 20.0;
 const SCROLL_BUTTON_SIZE: f32 = 20.0;
 const UPGRADE_SCROLL_BG: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.2);
@@ -218,10 +218,10 @@ impl ScrollOffsets {
 
 /// Pure geometry and step calculations for a toolkit vertical `UIScrollBar` / `UISlider`.
 ///
-/// Matches `ee_ui::slider` (`UISlider::init` / `loc_from_range` / `range_from_loc`): the thumb is a square
+/// Matches `ee_base::plat_ui::slider` (`UISlider::init` / `loc_from_range` / `range_from_loc`): the thumb is a square
 /// `SCROLL_BUTTON_SIZE x SCROLL_BUTTON_SIZE` (`20 x 20` `DragBar` orb) clamped to the track height, positioned
 /// along `0..=(track_height - thumb_height)` proportionally to `scroll_offset / max_scroll`.
-/// Page step matches `ee_ui::list::check_scroll_bar`: `visible_rows.saturating_sub(1).max(1)`.
+/// Page steps keep one row visible and advance by at least one row.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ScrollGeometry {
     pub total_rows: usize,
@@ -310,8 +310,7 @@ impl ScrollGeometry {
     }
 }
 
-/// Toolkit wheel step per event (`ee_ui::manager::wheel_scroll_amount` -> `listobj.rs:1193` `BarIncrementBy`):
-/// exact +/-1 row per wheel event regardless of delta magnitude.
+/// Each wheel event scrolls exactly one row regardless of delta magnitude.
 pub(crate) const WHEEL_STEP_ROWS: i32 = 1;
 
 pub(crate) fn wheel_delta_rows(delta: mouse::ScrollDelta, row_height: f32) -> i32 {
@@ -1265,7 +1264,7 @@ impl Assets {
             accept_skin: icon_button_skin(&buttons_02, 0),
             exit_skin: icon_button_skin(&buttons_02, 128),
             panel,
-            // `ee_ui::managerobj::CUTS`: SbUpNormal, SbDownNormal, DragBar
+            // Atlas cells for SbUpNormal, SbDownNormal and DragBar.
             scroll_up: cell(40, 60, 20, 40),
             scroll_down: cell(100, 120, 20, 40),
             scroll_thumb: cell(80, 100, 40, 60),
@@ -1389,7 +1388,7 @@ impl CivBuilderScreen {
     }
 
     /// Rectangle of the covering modal form (Form 15 uses `RECT_NAME_BG`, Forms 16/17 use `RECT_DIALOG_BG`),
-    /// matching toolkit `ResetClippedForms` (`ee_ui/manager.rs:226-235`).
+    /// matching the original `ResetClippedForms` bounds.
     pub(crate) fn modal_covering_rect(&self, size: Size) -> Option<Rectangle> {
         match self.snap.dialog {
             DialogSnapshot::None => None,
@@ -1571,7 +1570,7 @@ impl CivBuilderScreen {
         // `EECBUIListBox` uses 1px inter-row leading over `tahoma_12` scaled to 13px (`line_height + 1 = 16px`
         // at 1024x768) and draws 1px inside the control's top edge (`border = 0` -> `inset = 1.0`).
         let row_h = norm_font.as_deref().map(|f| (f.line_height() + 1) as f32).unwrap_or(UPGRADE_ROW_HEIGHT * sy);
-        // `ee_ui::list::List::set_rectangle` computes `floor(rect.h - 2 * border) / line_height` (border >= 1).
+        // Subtract the one-pixel border on each side before counting complete rows.
         let visible_rows = visible_row_count((list_height - 2.0).max(0.0), row_h).max(1);
         let needs_sb = list_needs_scrollbar(rows.len(), list_height, row_h);
         let max_scroll = rows.len().saturating_sub(visible_rows);
@@ -1831,9 +1830,8 @@ impl CivBuilderScreen {
             Length::Fixed(r.height),
         ));
 
-        // When a modal sub-dialog (Form 15/16/17) is open above Form 7, toolkit `ResetClippedForms`
-        // (`ee_ui/manager.rs:226-235`) + `DrawClippedText` (`ee_ui/draw.rs:106`) clips underlying
-        // `EECBUIListBox` text out of each covering form's own rectangle (leaving highlight quads unclipped).
+        // Dialogs 15–17 clip the list text underneath them on Form 7.
+        // The selection highlights retain their original bounds.
         let covering_rect = self.modal_covering_rect(size);
 
         // Control 7 (203): Available Bonuses List Box (right column)

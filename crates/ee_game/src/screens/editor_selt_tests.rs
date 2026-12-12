@@ -320,6 +320,7 @@ fn the_events_build_the_spec() {
     r.answer(EE_SCREENS_SELTX_FOPEN_R, &[5]);
     r.answer(EE_SCREENS_SELTX_SPEC_COPY, &[61]);
     r.run(|x| assert_eq!(export_event(x, 9), 5));
+    assert_eq!(r.ops[1], (EE_SCREENS_SELTX_R_EDIT_TEXT, [9, 0], [EE_SCREENS_SELTX_LOCALIZATION_EDIT, 0]));
     assert_eq!(
         r.names(),
         [

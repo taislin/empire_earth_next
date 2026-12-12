@@ -157,8 +157,8 @@ impl Disp<'_> {
         }
     }
 
-    /// `LobbyNetHostGame` / `LobbyNetJoinGame`: the game's type the current one, then its logic's call (a join's
-    /// result as the logic gave it: 0, 1, or 2 when it goes on after a dialog's answer; a host's 0 or 1).
+    /// `LobbyNetHostGame` / `LobbyNetJoinGame`: the game's type the current one, then its logic's call (its result
+    /// as the logic gave it: 0, 1, or 2 when it goes on after its waits).
     fn enter_game(&self, o: Op, game: isize) -> isize {
         if self.on(Op::HasData, 0) == 0 {
             return 0;
@@ -167,7 +167,8 @@ impl Disp<'_> {
         let logic = self.cur();
         if logic != 0 {
             let r = (self.op)(o, logic, game, 0);
-            return if o == Op::JoinGame { r } else { (r != 0) as isize };
+            // a host's 0 or 1, or 2 while the logic's waits run (the routing logic's, in the game)
+            return if o == Op::JoinGame || r == 2 { r } else { (r != 0) as isize };
         }
         0
     }

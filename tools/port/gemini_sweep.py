@@ -13,7 +13,7 @@ blanked first), not a type checker: a clean run is not a proof.
 
 Options: --crates a,b (default: all), --tests (also *_tests.rs / tests/).
 
-handles: the element types of the handle tables (ee_ui `HandleTable<T>`, ee_won_gui `impl Handled for T`, ee_game's
+handles: the element types of the handle tables (ee_ui `HandleTable<T>`, ee_won_core `impl Handled for T`, ee_game's
 screens tables, ee_won_net SharedTable) are the handle types; their `*mut T` / `*const T` values are table slot
 numbers ((slot << 8) | tag, or 1-based), never addresses. Flagged: a deref (`(*x)`, `&*x`, `&mut *x`, `x.as_ref()`,
 `x.as_mut()`, `ptr::read(x)`, `*x.`) of a name declared with such a type (a parameter, a `let`, a struct field: any

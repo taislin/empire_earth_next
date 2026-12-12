@@ -213,7 +213,14 @@ def struct_spec(sname):
         for n, t, c, cls in overlay.VIRTUAL_STRUCTS[sname]:
             fields.append(_field('label' if cls == 'label' else n, off, t, c, cls, 'layout decoded from the data', n))
             off += SIZES[t] * c
-        return dict(name=sname, size=off, source=None, size_check=None, fields=fields, defaults={})
+        # A field-by-field reader can still declare and check the size of its wire buffer.
+        source = overlay.STRUCT_SOURCES.get(sname)
+        check = list(static_assert_size(sname)) if source else None
+        if sname in overlay.UI_RECORD_SIZES:
+            check = [overlay.UI_RECORD_SIZES[sname], 'retail record']
+            if off != check[0]:
+                raise SystemExit(f'{sname}: UI record has {off} bytes, expected {check[0]}')
+        return dict(name=sname, size=off, source=source, size_check=check, fields=fields, defaults={})
     raw, size = source_fields(sname)
     fields = []
     for off, code, n, cnt, cmt in raw:

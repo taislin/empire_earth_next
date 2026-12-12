@@ -82,17 +82,17 @@ pub fn ee_gfx_effect_batches_begin(texture: EeGfxTexture) {
 }
 
 /// `FlushEffectBatches`: what the ground batch and then the camera batch still hold, drawn.
-pub fn ee_gfx_effect_batches_flush(mut raster: &EeGfxRaster) {
-    effect_batch::flush_all(&mut raster)
+pub fn ee_gfx_effect_batches_flush(raster: &EeGfxRaster) {
+    effect_batch::BatchRecorder::new(raster).flush_all()
 }
 
 /// `CreatePlaneModels`, `ReleasePlaneModels` (the shared plane models).
-pub fn ee_gfx_effect_planes_create(mut raster: &EeGfxRaster) {
-    effect_batch::create_planes(&mut raster)
+pub fn ee_gfx_effect_planes_create(raster: &EeGfxRaster) {
+    raster.drawn(false, effect_batch::create_planes)
 }
 
-pub fn ee_gfx_effect_planes_release(mut raster: &EeGfxRaster) {
-    effect_batch::release_planes(&mut raster)
+pub fn ee_gfx_effect_planes_release(raster: &EeGfxRaster) {
+    raster.drawn(false, effect_batch::release_planes)
 }
 
 // ---- the box selection (select.rs, EEUICSelectUnits.cpp)

@@ -2,7 +2,7 @@
 //! does) with its key, label and bounds, gathered by an iced operation after each frame's layout.
 
 use iced_core::widget::Operation;
-use iced_core::Rectangle;
+use iced_core::{Rectangle, Vector};
 
 /// A probed widget's report, handed to the probe through `Operation::custom`.
 pub struct ProbeTag {
@@ -22,15 +22,44 @@ pub struct Probed {
 #[derive(Default)]
 pub struct Probe {
     pub found: Vec<Probed>,
+    scroll: Option<(Rectangle, Vector)>,
+    pending_scroll: Option<(Rectangle, Vector)>,
 }
 
 impl Operation for Probe {
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        let previous = self.scroll;
+        if let Some(child) = self.pending_scroll.take() {
+            self.scroll = Some(child);
+        }
         operate(self);
+        self.scroll = previous;
+    }
+
+    // Iced reports a scrollable immediately before traversing its contents. Keep its translation
+    // and clip local to those descendants so neighboring controls retain screen coordinates.
+    fn scrollable(
+        &mut self,
+        _id: Option<&iced_core::widget::Id>,
+        bounds: Rectangle,
+        _content_bounds: Rectangle,
+        translation: Vector,
+        _state: &mut dyn iced_core::widget::operation::Scrollable,
+    ) {
+        let (viewport, offset) = self.scroll.unwrap_or((Rectangle::INFINITE, Vector::ZERO));
+        let visible = viewport.intersection(&(bounds + offset)).unwrap_or_default();
+        self.pending_scroll = Some((visible, offset - translation));
     }
 
     fn custom(&mut self, _id: Option<&iced_core::widget::Id>, bounds: Rectangle, state: &mut dyn std::any::Any) {
         if let Some(tag) = state.downcast_ref::<ProbeTag>() {
+            let bounds = match self.scroll {
+                Some((viewport, offset)) => {
+                    let Some(visible) = viewport.intersection(&(bounds + offset)) else { return };
+                    visible
+                }
+                None => bounds,
+            };
             self.found.push(Probed { key: tag.key, label: tag.label.clone(), bounds });
         }
     }
@@ -189,3 +218,7 @@ pub fn probe<M, R: crate::UiRenderer>(
     ui.operate(renderer, &mut probe);
     probe.found
 }
+
+#[cfg(test)]
+#[path = "probe_tests.rs"]
+mod tests;

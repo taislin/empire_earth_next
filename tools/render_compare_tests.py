@@ -116,27 +116,15 @@ class GlowCheck(unittest.TestCase):
         self.assertFalse(report['shots']['stone-volcano-later']['regions']['crater']['passed'])
 
 
-class IcedPinsTest(unittest.TestCase):
-    def switches(self, pins):
-        """The ui_iced switches a run's pins leave on, read as fixture_game.py reads them."""
-        import fixture_game
+class SessionConfigsTest(unittest.TestCase):
+    def test_renderer_uses_game_defaults(self):
+        self.assertEqual(render_compare.session_configs({}, []), [])
 
-        class Args:
-            config = pins
-        return fixture_game.iced_switches(Args)
-
-    def test_renderer_runs_pin_the_hud_and_editors_off(self):
-        on = self.switches(render_compare.session_configs({}, []))
-        for key in ('hud', 'scenario_editor', 'editor_subscreens', 'editor_triggers', 'campaign_editor'):
-            self.assertNotIn(key, on)
-
-    def test_iced_keeps_the_defaults(self):
-        self.assertEqual(render_compare.session_configs({}, [], iced=True), [])
-
-    def test_session_and_run_pins_come_later_and_win(self):
-        pins = render_compare.session_configs({'config': ['graphics.trilinear_filter=true']}, ['ui_iced.hud=true'])
-        self.assertEqual(pins[-2:], ['graphics.trilinear_filter=true', 'ui_iced.hud=true'])
-        self.assertIn('hud', self.switches(pins))
+    def test_run_settings_override_session_settings_without_mutating_them(self):
+        session = {'config': ['graphics.texture_filtering=1']}
+        pins = render_compare.session_configs(session, ['graphics.texture_filtering=2'])
+        self.assertEqual(pins, ['graphics.texture_filtering=1', 'graphics.texture_filtering=2'])
+        self.assertEqual(session['config'], ['graphics.texture_filtering=1'])
 
 
 if __name__ == '__main__':

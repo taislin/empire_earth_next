@@ -27,9 +27,6 @@ const DIALOG_OK: isize = 0x186a1;
 const LOBBY_EVENT_ENTERED_STAGING: isize = 0x186bd;
 const LOBBY_EVENT_LEFT_STAGING: isize = 0x186c0;
 const LOBBY_EVENT_STAGING_CHANGED: isize = 0x186dd;
-/// The component event types it handles (LobbyEvent_JoinGame, LobbyEvent_GameAction).
-const EVENT_JOIN_GAME: isize = 100027;
-const EVENT_GAME_ACTION: isize = 100017;
 
 /// A read buffer's `ReadBufferException` (the original's `HandleMessage` caught it and did nothing more).
 struct Threw;
@@ -49,10 +46,8 @@ fn threw(r: isize) -> Result<isize, Threw> {
 pub enum EeWonStagingCall {
     /// The host (1), leave (2), logout (3) and start/ready (4) buttons (`c`).
     Control = 1,
-    /// A component event: `c` its type, `a` the event.
-    ComponentEvent,
     /// `HandleMessage(*a, b)`: `c` the bytes from the buffer's position, `d` their length.
-    HandleMessage,
+    HandleMessage = 3,
     SendToCaptain,
     BroadcastToGame,
     /// `SendToClient(b, message)`.
@@ -81,11 +76,17 @@ pub struct EeWonStaging {
     host: Host,
     join_status: AtomicI16,
     in_staging: AtomicBool,
+    /// The room, including a LAN room with no toolkit controls, owns the selected page.
+    pub(crate) browser: ee_won_core::handles::SyncCell<Option<crate::lanview::StagingBrowser>>,
+    pub(crate) bottom_tab: ee_won_core::handles::SyncCell<crate::lanview::StagingBottomTab>,
     last_ready: AtomicBool,
     last_all_ready: AtomicBool,
     last_ready_time: AtomicI64,
     /// the list's game a join is pending for (the network logic asked a dialog: `net_join_finished` ends it), held
     pending_join: Mutex<Option<isize>>,
+    /// the network logic's host of the game is pending over its waits (the routing logic's, in the game): ended by
+    /// [`EeWonStaging::net_host_finished`]
+    host_pending: AtomicBool,
 }
 
 /// A join's two games: the list's (`list`, its status shown on a refusal) and its copy, the room's (`room`).
@@ -184,10 +185,13 @@ impl EeWonStaging {
             host: Host { logic: logic as usize, call, model: false },
             join_status: AtomicI16::new(0),
             in_staging: AtomicBool::new(false),
+            browser: ee_won_core::handles::SyncCell::new(None),
+            bottom_tab: ee_won_core::handles::SyncCell::new(Default::default()),
             last_ready: AtomicBool::new(false),
             last_all_ready: AtomicBool::new(false),
             last_ready_time: AtomicI64::new(0),
             pending_join: Mutex::new(None),
+            host_pending: AtomicBool::new(false),
         }
     }
 
@@ -483,47 +487,6 @@ impl EeWonStaging {
         }
     }
 
-    /// Handles join-game and game-action events from the game lists.
-    pub fn component_event(&self, kind: isize, event: *mut c_void) {
-        match kind {
-            EVENT_JOIN_GAME => {
-                let g = self.h().on_ptr(Op::EventJoinGame, event);
-                self.join_game(g);
-            }
-            EVENT_GAME_ACTION => self.handle_game_action(event),
-            _ => {}
-        }
-    }
-
-    /// Runs a game list action: options, join, ping, show or hide details, direct connect.
-    fn handle_game_action(&self, event: *mut c_void) {
-        let g = self.h().on_ptr(Op::EventActionGame, event);
-        if g.is_null() {
-            return;
-        }
-        let action = self.h().on(Op::EventAction, event) as i32;
-        let kind = self.h().on(Op::GameType, g) as i32;
-        match flow::game_action(action, kind) {
-            7 => {
-                self.h().on(Op::GameShowOptions, g);
-            }
-            1 => self.join_game(g),
-            2 => {
-                self.h().on(Op::GamePingAndNotify, g);
-            }
-            3 => {
-                self.h().on(Op::GameShowDetails, g);
-            }
-            5 => {
-                self.h().on(Op::GameHideDetails, g);
-            }
-            6 => {
-                self.h().on(Op::GameDirectConnect, g);
-            }
-            _ => {}
-        }
-    }
-
     /// Leaves the game (confirming if asked: a nested question), logs out, saves the settings and returns to the
     /// login screen (the logout button's asks its question: `control`).
     pub fn logout(&self, confirm: bool) -> bool {
@@ -645,37 +608,30 @@ impl EeWonStaging {
         match request.preset {
             Some((name, password)) => self.host_with(self.preset_game(game_type, &name, &password)),
             // the create game dialog asked; its OK hosts the game it describes
-            None => crate::logicshell::ask_create_game(self.h().logic, game_type as i32, move |answer| {
-                if let Some(staging) = crate::lobbyprv::staging() {
-                    staging.create_game_answered(game_type, &answer);
-                }
-            }),
+            None => {
+                crate::lanview::create::ask(request.game_type == crate::staging::LobbyGameType::Internet, move |form| {
+                    if let Some(staging) = crate::lobbyprv::staging() {
+                        staging.host_with(staging.answered_game(game_type, &form));
+                    }
+                })
+            }
         }
     }
 
-    /// The create game dialog's answer for the game type `game_type`: on its OK the game it describes hosted.
-    fn create_game_answered(&self, game_type: isize, answer: &crate::lanview::DialogAnswer) {
-        if answer.result() != DIALOG_OK as i32 {
-            return;
-        }
-        self.host_with(self.answered_game(game_type, answer));
-    }
-
-    /// The create game dialog's game (`GetGame`) from its answer: its name, its password (when one was given), ask
-    /// to join, invite only and skill; this machine's address, then made the staging game (as `StTakeDialogGame`).
-    fn answered_game(&self, game_type: isize, answer: &crate::lanview::DialogAnswer) -> HeldGame {
+    /// The model prompt supplies one access mode and a checked skill selection.
+    fn answered_game(&self, game_type: isize, form: &crate::lanview::CreateGame) -> HeldGame {
+        use crate::lanview::GameAccess;
         use crate::modelobj::{EeWonModelField as F, ModelText as T};
         use ee_won_core::text::WonText;
         let g = crate::modelobj::made_new_game(game_type);
         crate::hostops::rc(true, g as isize);
-        crate::modelobj::set_text(g as isize, T::GameName, WonText::from_units(&answer.units(0)));
-        if !answer.text(1).is_empty() {
-            crate::modelobj::set_text(g as isize, T::GamePassword, WonText::from_units(&answer.units(1)));
+        crate::modelobj::set_text(g as isize, T::GameName, WonText::from(form.name.as_str()));
+        if form.access == GameAccess::Password {
+            crate::modelobj::set_text(g as isize, T::GamePassword, WonText::from(form.password.as_str()));
         }
-        crate::modelobj::set(g as isize, F::GameAskToJoin, isize::from(answer.text(2) == "1"));
-        crate::modelobj::set(g as isize, F::GameInviteOnly, isize::from(answer.text(3) == "1"));
-        let skill = crate::dialogs::skill_level(answer.text(4).parse().unwrap_or(0));
-        crate::modelobj::set(g as isize, F::GameSkill, skill as isize);
+        crate::modelobj::set(g as isize, F::GameAskToJoin, isize::from(form.access == GameAccess::AskToJoin));
+        crate::modelobj::set(g as isize, F::GameInviteOnly, isize::from(form.access == GameAccess::InviteOnly));
+        crate::modelobj::set(g as isize, F::GameSkill, isize::from(form.skill));
         self.h().op(Op::GameSetMyAddress, g, null_mut(), game_type, 0);
         self.h().on(Op::StSetGame, g);
         HeldGame::new(*self.h(), g)
@@ -687,26 +643,58 @@ impl EeWonStaging {
         let g = game.game;
         self.join_status.store(0, Ordering::Relaxed);
         let mut cleanup = LeaveOnError { staging: self, leave: true };
-        if !self.h().on_bool(Op::GamePreNetCreate, g) || !self.h().on_bool(Op::NetHostGame, g) {
+        if !self.h().on_bool(Op::GamePreNetCreate, g) {
             return;
         }
+        match self.h().on(Op::NetHostGame, g) {
+            0 => return,
+            // in the game the routing logic's host waits (asked): the room's game stays (the staging slot holds it)
+            // until `net_host_finished`
+            JOIN_PENDING => {
+                cleanup.leave = false;
+                self.host_pending.store(true, Ordering::Relaxed);
+                return;
+            }
+            _ => {}
+        }
+        cleanup.leave = !self.hosted_net(g);
+    }
+
+    /// A pending host's network part over (`hosted` its result): the rest of the host as `host_with` runs it, the
+    /// game left when it failed. Nothing without a pending host.
+    pub(crate) fn net_host_finished(&self, hosted: bool) {
+        if !self.host_pending.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        let g = self.game();
+        if g.is_null() {
+            return;
+        }
+        if !(hosted && self.hosted_net(g)) {
+            self.leave_game(false);
+        }
+    }
+
+    /// The host after the network logic's (`NetHostGame`): this player the game's host and in its room; false
+    /// when a step failed (the caller leaves the game).
+    fn hosted_net(&self, g: *mut c_void) -> bool {
         let me = self.h().get(Op::StSetMyClientFromNet) as *mut c_void;
         if me.is_null() {
-            return;
+            return false;
         }
         self.h().op(Op::GameBecomeHost, g, me, 0, 0);
         if !self.h().on_bool(Op::GamePostNetCreate, g) {
-            return;
+            return false;
         }
         let me = self.my_client();
         self.h().op(Op::GameAddHostClient, g, me, 0, 0);
-        cleanup.leave = false;
         self.in_staging.store(true, Ordering::Relaxed);
         self.last_ready_time.store(0, Ordering::Relaxed);
         self.last_all_ready.store(self.h().on_bool(Op::GameAreAllReady, g), Ordering::Relaxed);
         self.last_ready.store(self.i_am_ready(), Ordering::Relaxed);
         self.h().get(Op::NetAdvertiseGame);
         self.lobby_event(LOBBY_EVENT_ENTERED_STAGING);
+        true
     }
 
     /// For an Internet game not yet pinged, waits for a ping reply or asks to join anyway; `then` runs when the join
@@ -999,6 +987,24 @@ impl EeWonStaging {
         });
     }
 
+    /// `leave_game(confirm)` for a caller that goes on after it (the routing logic's connect and Quick Play, in the
+    /// game): its question asked, `then` gets whether the game was left (false on a No).
+    pub(crate) fn leave_game_asked(&self, confirm: bool, then: impl FnOnce(bool) + Send + 'static) {
+        if self.game().is_null() {
+            return then(true);
+        }
+        let Some(text) = self.leave_question(confirm) else { return then(self.leave_now()) };
+        crate::lobbyops::begin_yes_no(
+            crate::lobbyhost::lobby_text(text as isize),
+            Box::new(move |yes| {
+                if !yes {
+                    return then(false);
+                }
+                then(crate::lobbyprv::staging().is_none_or(|s| s.leave_now()));
+            }),
+        );
+    }
+
     /// The lobby's Yes/No question `text` asked (P3-6 step 2): `then` runs on its Yes, in the game once the question
     /// has ended (the staging logic found again: none, no `then`); a driver's world answers `YesNo` at once.
     fn yes_then(&self, text: EeWonLobbyText, then: impl FnOnce(&EeWonStaging) + Send + 'static) {
@@ -1010,8 +1016,8 @@ impl EeWonStaging {
         }
         crate::lobbyops::begin_yes_no(
             crate::lobbyhost::lobby_text(text as isize),
-            Box::new(move |result| {
-                if result as isize != DIALOG_OK {
+            Box::new(move |yes| {
+                if !yes {
                     return;
                 }
                 if let Some(staging) = crate::lobbyprv::staging() {
@@ -1047,6 +1053,8 @@ impl EeWonStaging {
         if self.in_staging.load(Ordering::Relaxed) {
             self.lobby_event(LOBBY_EVENT_LEFT_STAGING);
             self.in_staging.store(false, Ordering::Relaxed);
+            self.browser.set(None);
+            self.bottom_tab.set(Default::default());
         }
         drop(game);
         true
@@ -1168,7 +1176,6 @@ impl EeWonStaging {
         let m = Msg { buffer: a, data: c as *const u8, length: d.max(0) as usize };
         match call {
             EeWonStagingCall::Control => self.control(c),
-            EeWonStagingCall::ComponentEvent => self.component_event(c, a),
             // SAFETY: HandleMessage's caller passes valid bytes for the call
             EeWonStagingCall::HandleMessage => unsafe { self.handle_message(a, b, m.data, m.length) },
             EeWonStagingCall::SendToCaptain => self.send_to_captain(m),
@@ -1297,31 +1304,68 @@ mod tests {
         result.parse().unwrap_or(0)
     }
 
+    // Decode the archived list input without adding a widget entry point to staging.
+    fn replay_room_action(staging: &EeWonStaging, kind: isize, event: *mut c_void) {
+        match kind {
+            100001 => {}
+            100027 => {
+                staging.join_game(staging.h().on_ptr(Op::EventJoinGame, event));
+            }
+            100017 => {
+                let g = staging.h().on_ptr(Op::EventActionGame, event);
+                if g.is_null() {
+                    return;
+                }
+                let action = staging.h().on(Op::EventAction, event) as i32;
+                let kind = staging.h().on(Op::GameType, g) as i32;
+                match flow::game_action(action, kind) {
+                    7 => {
+                        staging.h().on(Op::GameShowOptions, g);
+                    }
+                    1 => staging.join_game(g),
+                    2 => {
+                        staging.h().on(Op::GamePingAndNotify, g);
+                    }
+                    3 => {
+                        staging.h().on(Op::GameShowDetails, g);
+                    }
+                    5 => {
+                        staging.h().on(Op::GameHideDetails, g);
+                    }
+                    6 => {
+                        staging.h().on(Op::GameDirectConnect, g);
+                    }
+                    _ => {}
+                }
+            }
+            _ => panic!("unknown archived staging action {kind}"),
+        }
+    }
+
     fn call_of(n: u32) -> EeWonStagingCall {
         use EeWonStagingCall::*;
-        const ALL: [EeWonStagingCall; 20] = [
-            Control,
-            ComponentEvent,
-            HandleMessage,
-            SendToCaptain,
-            BroadcastToGame,
-            SendToClient,
-            IAmCaptain,
-            IAmReady,
-            JoinGame,
-            HostGame,
-            Logout,
-            KickClient,
-            HandleDisconnect,
-            HandleClientLeft,
-            HandleKicked,
-            ResetReadyFlags,
-            SetGameInProgress,
-            LeaveGame,
-            NotifyStagingChange,
-            NotifyPingChange,
-        ];
-        ALL[(n - 1) as usize]
+        match n {
+            1 => Control,
+            3 => HandleMessage,
+            4 => SendToCaptain,
+            5 => BroadcastToGame,
+            6 => SendToClient,
+            7 => IAmCaptain,
+            8 => IAmReady,
+            9 => JoinGame,
+            10 => HostGame,
+            11 => Logout,
+            12 => KickClient,
+            13 => HandleDisconnect,
+            14 => HandleClientLeft,
+            15 => HandleKicked,
+            16 => ResetReadyFlags,
+            17 => SetGameInProgress,
+            18 => LeaveGame,
+            19 => NotifyStagingChange,
+            20 => NotifyPingChange,
+            _ => panic!("unknown recorded call {n}"),
+        }
     }
 
     fn unhex(s: &str) -> Vec<u8> {
@@ -1342,7 +1386,7 @@ mod tests {
                 let rest = line.strip_prefix("== ").expect("a call line");
                 let (head, message) = rest.split_once(" m:").unwrap();
                 let f: Vec<&str> = head.split(' ').collect();
-                let call = call_of(f[0].parse().unwrap());
+                let code: u32 = f[0].parse().unwrap();
                 let a = usize::from_str_radix(f[1], 16).unwrap() as *mut c_void;
                 let b = usize::from_str_radix(f[2], 16).unwrap() as *mut c_void;
                 let mut c: isize = f[3].parse().unwrap();
@@ -1364,7 +1408,12 @@ mod tests {
                 }
                 ops += expect.len();
                 EXPECT.with(|e| *e.borrow_mut() = expect);
-                let got = staging.call(call, a, b, c, d);
+                let got = if code == 2 {
+                    replay_room_action(&staging, c, a);
+                    0
+                } else {
+                    staging.call(call_of(code), a, b, c, d)
+                };
                 let left = EXPECT.with(|e| e.borrow().len());
                 let mismatch = MISMATCH.with(|m| m.borrow_mut().take());
                 assert_eq!(mismatch, None, "sequence {name}: {line}");
@@ -1374,7 +1423,7 @@ mod tests {
             }
             sequences += 1;
         }
-        assert!(sequences >= 100 && calls >= 600 && ops >= 3000, "{sequences} {calls} {ops}");
+        assert_eq!((sequences, calls, ops), (107, 642, 3515));
     }
 
     fn none(_: *mut c_void, _: Op, _: *mut c_void, _: *mut c_void, _: isize, _: isize) -> isize {

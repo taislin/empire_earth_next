@@ -52,40 +52,13 @@ pub fn ee_screens_ui_member(ui: *mut c_void, which: u32, a: i64, b: i64, c: i64)
     ui_game::member(&mut GameHost(ui), which, a, b, c);
 }
 
-/// `EEUserInterface::ShowLagStatus(player, lagging)` (`ui_game::lag_status`) on the toolkit's Rust objects: under the
-/// manager's copy lock, the current form compared with the main game form (11) and the lobby (26); the waiting
-/// message through the host's string and chat log texts; the lobby's lag button (control 0x111) by index.
+/// Refresh the active game's waiting status under the UI frame lock.
 pub fn ee_screens_ui_show_lag_status(player: u32, lagging: bool) {
-    use ee_ui::buttonobj::EeUiButtonCall;
-    use ee_ui::direct;
-    use ee_ui::managerobj::EeUiManagerCall;
-    use ee_ui::obj::EeUiOp;
-    use ui_game::LagStatus;
-    const FORM_MAIN_GAME: u32 = 11;
-    const FORM_LOBBY: u32 = 26;
-    const LAG_BUTTON: u32 = 0x111;
-    const IDS_WAITING_FOR_PLAYERS: u32 = 30606;
-    let m = direct::manager_of(core::ptr::null_mut());
-    direct::manager_call(m, EeUiManagerCall::LockForCopy, 0, 0, 0);
-    let current = direct::manager_call(m, EeUiManagerCall::CurrentForm, 0, 0, 0) as *mut c_void;
-    let main_game = current == direct::form_by_id(m, FORM_MAIN_GAME);
-    // (the lobby's form is model-backed: the screen stack's top)
-    let lobby = !main_game && crate::iced_ui::nav_top_form() == Some(FORM_LOBBY);
-    match ui_game::lag_status(main_game, lobby, player, lagging) {
-        LagStatus::Nothing => {}
-        LagStatus::WaitingMessage => {
-            let mut host = crate::screens::menus_ffi::Form(core::ptr::null_mut(), core::ptr::null_mut());
-            let text = host.get(crate::screens::menus::EE_SCREENS_TEXT_STRING, IDS_WAITING_FOR_PLAYERS);
-            host.put(crate::screens::main_game::EE_SCREENS_TEXT_MG_CHAT_LOG, 0, &text);
-        }
-        plan @ (LagStatus::HideButton | LagStatus::BlinkButton) => {
-            let button = direct::control(current, LAG_BUTTON);
-            let shown = plan == LagStatus::BlinkButton;
-            direct::control_virtual(button, EeUiOp::SetDisplayMode, shown as isize, 0, &mut [0.0; 4]);
-            if shown {
-                direct::button_call(button, EeUiButtonCall::BlinkSetIsBlinking, 1, 0);
-            }
-        }
-    }
-    direct::manager_call(m, EeUiManagerCall::LockForCopy, 1, 0, 0);
+    let _frame = crate::frame::FrameGuard::hold();
+    let current = super::world_stack::current_form_ptr();
+    let main_game = !current.is_null() && current == super::world_stack::form_by_id(crate::iced_ui::FORM_MAIN_GAME);
+    let lobby = !main_game && crate::iced_ui::nav_top_form() == Some(crate::iced_ui::FORM_RANDOM_MAP);
+    let status = ui_game::lag_status(main_game, lobby, player, lagging);
+    let mut host = crate::screens::menus_ffi::Form(core::ptr::null_mut(), core::ptr::null_mut());
+    ui_game::publish_lag_status(&mut host, status);
 }

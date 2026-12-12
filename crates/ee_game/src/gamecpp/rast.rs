@@ -24,6 +24,7 @@ use ee_render::renderer::terrain_state::TerrainRender;
 use ee_sim::terrain::TerrainField;
 
 /// `kZBufferDisabled`.
+#[cfg(test)]
 pub(crate) const Z_BUFFER_DISABLED: u32 = GEZBufferMode::kZBufferDisabled as u32;
 /// `kZBufferTestOnly`.
 pub(crate) const Z_BUFFER_TEST_ONLY: u32 = GEZBufferMode::kZBufferTestOnly as u32;
@@ -100,7 +101,6 @@ enum RastCmd<'a> {
     Deactivate(Rast),
     VideoMemory(Rast, &'a mut u32),
     SetScreenId(Rast, u32),
-    DrawBitmap(Rast, usize),
     TexStage(usize, TexStage, u32),
     TexMipBias(usize, f32),
 }
@@ -125,9 +125,6 @@ fn exec(cmd: RastCmd<'_>) -> isize {
             RastCmd::SetScreenId(r, id) => {
                 ee_ge_rast_set(r.ge, EeGeRastVal::ScreenId, id as isize);
                 0
-            }
-            RastCmd::DrawBitmap(r, bitmap) => {
-                ee_render::dx7::draw_ffi::ee_dx7r_draw_bitmap(r.dx7, r.screen, cppobj::counted(bitmap)) as isize
             }
             RastCmd::TexStage(tex, field, mode) => {
                 ee_ge_tex_set_stage(cppobj::counted::<EeGeTexture>(tex), field, mode);
@@ -172,10 +169,6 @@ impl Rast {
     pub(crate) fn set_fog(self, state: u32) {
         self.dx7_mut().set_fog(state, self.screen);
     }
-    /// `GetFog`.
-    pub(crate) fn fog(self) -> u32 {
-        self.screen_state().fog_state as u32
-    }
     /// `SetFogColor(GEColor(rgb))`.
     pub(crate) fn set_fog_color(self, rgb: &[f32]) {
         let color = EeGeRastColor { red: rgb[0], green: rgb[1], blue: rgb[2] };
@@ -201,10 +194,6 @@ impl Rast {
     /// `SetAlphaTestingRefValue`.
     pub(crate) fn set_alpha_ref(self, value: f32) {
         self.dx7_mut().set_alpha_testing_ref_value(value, self.screen);
-    }
-    /// `GetAlphaTestingRefValue`.
-    pub(crate) fn alpha_ref(self) -> f32 {
-        self.screen_state().alpha_testing_ref_value
     }
     /// `SetLighting`.
     pub(crate) fn set_lighting(self, state: u32) {
@@ -274,11 +263,6 @@ impl Rast {
     pub(crate) fn render_target(self) -> *mut c_void {
         self.screen_state().render_target
     }
-    /// `GetIsScreenActivated(screen)`.
-    #[cfg_attr(test, allow(dead_code))] // (the editor form, screens editor_sefmx_direct.rs, not built for the tests)
-    pub(crate) fn is_screen_activated(self) -> bool {
-        self.screen_state().is_screen_activated
-    }
     /// `GetTotalVideoMemory(screen, out)` -> (the result, the bytes).
     pub(crate) fn total_video_memory(self) -> (i32, u32) {
         let mut bytes: u32 = 0;
@@ -288,10 +272,6 @@ impl Rast {
     /// `SetScreenID`.
     pub(crate) fn set_screen_id(self, id: u32) {
         exec(RastCmd::SetScreenId(self, id));
-    }
-    /// `SetShadingColorSource`.
-    pub(crate) fn set_shading_color_source(self, source: u32) {
-        self.dx7_mut().set_shading_color_source(source, self.screen);
     }
     /// `SetZBuffer`.
     pub(crate) fn set_z_buffer(self, mode: u32) {
@@ -336,18 +316,9 @@ impl Rast {
     pub(crate) fn can_modulate_alpha(self) -> bool {
         self.dx7_mut().card_flags(self.screen).0
     }
-    /// `GetDirtyRectangleSupport` (the card flags' second).
-    pub(crate) fn dirty_rectangle_support(self) -> bool {
-        self.dx7_mut().card_flags(self.screen).1
-    }
     /// `SetViewport(viewport)`.
     pub(crate) fn set_viewport(self, viewport: *const GeViewport) {
         self.dx7_mut().set_viewport(viewport_ref(viewport), self.screen);
-    }
-    /// `Draw(bitmap, screen)` of a `GEBitmap*` (its Rust bitmap's, read in place).
-    #[cfg_attr(test, allow(dead_code))]
-    pub(crate) fn draw_bitmap(self, bitmap: usize) -> i32 {
-        exec(RastCmd::DrawBitmap(self, bitmap)) as i32
     }
     /// `&GetViewport()`: the screen's viewport (the old UI's: the minimap, the pointer's view test).
     #[cfg_attr(test, allow(dead_code))]

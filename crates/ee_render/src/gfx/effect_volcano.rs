@@ -15,10 +15,11 @@ use std::sync::Mutex;
 use ee_base::math::types::Ge3DPoint;
 use ee_base::random::{float_to_long, URandom};
 
+use crate::gfx::draw_list::DrawList;
 use crate::gfx::effect_rising::{EeGfxEffect3DOp, EeGfxGraphicFacts, Effect3DHost};
 use crate::gfx::effect_state::{load_point, save_point, EeGfxEffectRecord, EffectFile};
 use crate::gfx::lighting::EeGfxLighting;
-use crate::gfx::raster::{Raster, BLEND_INV_SRC_ALPHA, BLEND_SRC_ALPHA, ZBUFFER_TEST_AND_WRITE};
+use crate::gfx::raster::{BLEND_INV_SRC_ALPHA, BLEND_SRC_ALPHA, ZBUFFER_TEST_AND_WRITE};
 use crate::gfx::volcano::{sizes, EeGfxVolcanoArea};
 
 /// `kEffect3DVolcano`
@@ -103,12 +104,12 @@ unsafe fn build<H: Effect3DHost>(r: *mut EeGfxEffectRecord, h: &mut H) -> i32 {
 ///
 /// # Safety
 /// As `effect_rising::effect3d`.
-pub unsafe fn volcano<H: Effect3DHost, R: Raster>(
+pub unsafe fn volcano<H: Effect3DHost>(
     op: EeGfxEffect3DOp,
     r: *mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    x: &mut DrawList,
 ) -> i32 {
     // SAFETY (every access below): the function's contract; no reference to the record is kept across a host call
     unsafe {

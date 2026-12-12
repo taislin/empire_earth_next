@@ -28,13 +28,16 @@ impl LobbyStrings {
         let mut lines = source.lines();
         while let Some(raw_line) = lines.next() {
             let line = raw_line.trim();
-            if let Some(rest) = line.strip_prefix("Resource ") {
-                resource = rest.split_whitespace().next().unwrap_or("").to_owned();
+            if let Some((tag, rest)) = line.split_once(char::is_whitespace) {
+                if tag.eq_ignore_ascii_case("Resource") {
+                    resource = rest.split_whitespace().next().unwrap_or("").to_owned();
+                    continue;
+                }
+            }
+            let Some((tag, entry)) = line.split_once(':') else { continue };
+            if !tag.eq_ignore_ascii_case("CodeString") && !tag.eq_ignore_ascii_case("String") {
                 continue;
             }
-            let Some(entry) = line.strip_prefix("CodeString:").or_else(|| line.strip_prefix("String:")) else {
-                continue;
-            };
             let entry = entry.trim_start();
             let Some(name_end) = entry.find(char::is_whitespace) else { continue };
             let (name, value) = entry.split_at(name_end);
@@ -76,7 +79,7 @@ impl LobbyStrings {
 
 /// The text of a quoted value (`"..."`, `\"` and `\\` escaped) and the slice after its closing quote;
 /// None without one.
-fn quoted_rest(value: &str) -> Option<(String, &str)> {
+pub(crate) fn quoted_rest(value: &str) -> Option<(String, &str)> {
     let rest = value.strip_prefix('"')?;
     let mut chars = rest.char_indices();
     let mut out = String::new();
@@ -129,6 +132,37 @@ pub fn strings() -> &'static LobbyStrings {
 /// The text of `name` in `resource`, from the installed language; the id (`resource.name`) when it has none.
 pub fn text(resource: &str, name: &str) -> String {
     strings().get(resource, name).map_or_else(|| format!("{resource}.{name}"), str::to_owned)
+}
+
+/// Expand only marks in the installed text. User names and comments are literal,
+/// even when they contain strings that look like links or color codes.
+pub fn chat_line(template: &str, [l1, l2, l3]: [&str; 3], [s1, s2]: [&str; 2]) -> String {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        if let Some(stripped) = after.strip_prefix('<') {
+            out.push('<');
+            rest = stripped;
+            continue;
+        }
+        let Some(end) = after.find('>') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        match &after[..end] {
+            "l1" => out.push_str(l1),
+            "l2" => out.push_str(l2),
+            "l3" => out.push_str(l3),
+            "s1" => out.push_str(s1),
+            "s2" => out.push_str(s2),
+            _ => {}
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// A text with its `<s1>`, `<s2>` ... markers replaced by `args` in order.

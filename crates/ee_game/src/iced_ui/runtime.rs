@@ -10,8 +10,8 @@ use super::mailbox::{mailbox, OpenedTexts, ScreenAction, ScreenMessage};
 use super::ui_db::UiDb;
 use super::{
     campaign, campaign_editor, campaign_scenario, chat_input, chat_log, civ_builder, civ_choice, custom_campaign,
-    debug_out, diplomacy, editor_subscreens, editor_triggers, file_picker, game_tools, hud, lan_lobby, main_menu,
-    modal_dialog, pause_menu, post_game, random_map, save_game, scenario_editor, scenario_intro, settings,
+    debug_out, debug_sound, diplomacy, editor_subscreens, editor_triggers, file_picker, game_tools, hud, lan_lobby,
+    main_menu, modal_dialog, pause_menu, post_game, random_map, save_game, scenario_editor, scenario_intro, settings,
     single_player, splash, theme, won_dialogs, won_internet, won_staging, ScreenId,
 };
 
@@ -37,6 +37,7 @@ pub(super) enum Screen {
     CampaignScenario(Box<campaign_scenario::CampaignScenarioScreen>),
     CivChoice(Box<civ_choice::CivChoiceScreen>),
     ChatInput(Box<chat_input::ChatInputDialog>),
+    DebugSound(Box<debug_sound::Panel>),
     Splash(Box<splash::SplashScreen>),
     EditorSubscreens(Box<editor_subscreens::EditorSubscreensScreen>),
     CampaignEditor(Box<campaign_editor::CampaignEditorScreen>),
@@ -44,6 +45,7 @@ pub(super) enum Screen {
     LanLobby(Box<lan_lobby::LanLobbyScreen>),
     WonInternet(Box<won_internet::WonRootScreen>),
     WonDialogs(Box<won_dialogs::WonDialogsScreen>),
+    WonStartupError(won_dialogs::StartupError),
     WonStaging(Box<won_staging::WonStagingScreen>),
     ModalDialog(Box<modal_dialog::ModalDialogScreen>),
 }
@@ -75,13 +77,14 @@ impl Screen {
             Screen::CampaignScenario(_) => ScreenId::CampaignScenario,
             Screen::CivChoice(_) => ScreenId::CivChoice,
             Screen::ChatInput(_) => ScreenId::ChatInput,
+            Screen::DebugSound(_) => ScreenId::DebugSound,
             Screen::Splash(_) => ScreenId::Splash,
             Screen::EditorSubscreens(_) => ScreenId::EditorSubscreens,
             Screen::CampaignEditor(_) => ScreenId::CampaignEditor,
             Screen::EditorTriggers(_) => ScreenId::EditorTriggers,
             Screen::LanLobby(_) => ScreenId::LanLobby,
             Screen::WonInternet(_) => ScreenId::WonInternet,
-            Screen::WonDialogs(_) => ScreenId::WonDialogs,
+            Screen::WonDialogs(_) | Screen::WonStartupError(_) => ScreenId::WonDialogs,
             Screen::WonStaging(_) => ScreenId::WonStaging,
             Screen::ModalDialog(_) => ScreenId::ModalDialog,
         }
@@ -115,10 +118,12 @@ impl Screen {
             | Screen::ScenarioEditor(_)
             | Screen::CustomCampaign(_)
             | Screen::CivChoice(_)
+            | Screen::DebugSound(_)
             | Screen::ChatInput(_)
             | Screen::EditorSubscreens(_)
             | Screen::CampaignEditor(_)
             | Screen::EditorTriggers(_)
+            | Screen::WonStartupError(_)
             | Screen::WonDialogs(_)
             | Screen::ModalDialog(_) => Vec::new(),
         }
@@ -145,6 +150,7 @@ impl Screen {
             Screen::CustomCampaign(c) => c.view::<ee_iced::Renderer>(size).map(ScreenMessage::CustomCampaign),
             Screen::CampaignScenario(c) => c.view::<ee_iced::Renderer>(size).map(ScreenMessage::CampaignScenario),
             Screen::CivChoice(c) => c.view::<ee_iced::Renderer>(size).map(ScreenMessage::CivChoice),
+            Screen::DebugSound(c) => c.view::<ee_iced::Renderer>(size).map(ScreenMessage::DebugSound),
             Screen::ChatInput(c) => c.view::<ee_iced::Renderer>(size).map(ScreenMessage::ChatInput),
             Screen::Splash(s) => s.view::<ee_iced::Renderer>(size).map(ScreenMessage::Splash),
             Screen::EditorSubscreens(e) => e.view::<ee_iced::Renderer>(size).map(ScreenMessage::EditorSubscreens),
@@ -152,6 +158,7 @@ impl Screen {
             Screen::EditorTriggers(et) => et.view::<ee_iced::Renderer>(size).map(ScreenMessage::EditorTriggers),
             Screen::LanLobby(l) => l.view::<ee_iced::Renderer>(size).map(ScreenMessage::LanLobby),
             Screen::WonInternet(w) => w.view::<ee_iced::Renderer>(size).map(ScreenMessage::WonInternet),
+            Screen::WonStartupError(w) => w.view::<ee_iced::Renderer>(size).map(ScreenMessage::WonDialogs),
             Screen::WonDialogs(w) => w.view::<ee_iced::Renderer>(size).map(ScreenMessage::WonDialogs),
             Screen::WonStaging(w) => w.view::<ee_iced::Renderer>(size).map(ScreenMessage::WonStaging),
             Screen::ModalDialog(m) => m.view::<ee_iced::Renderer>(size).map(ScreenMessage::ModalDialog),
@@ -166,6 +173,7 @@ impl Screen {
             Screen::ModalDialog(s) => s.set_render_scale(scale),
             Screen::CampaignScenario(s) => s.set_render_scale(scale),
             Screen::ChatInput(s) => s.set_render_scale(scale),
+            Screen::DebugSound(s) => s.set_render_scale(scale),
             Screen::ChatLog(s) => s.set_render_scale(scale),
             Screen::CivBuilder(s) => s.set_render_scale(scale),
             Screen::CivChoice(s) => s.set_render_scale(scale),
@@ -252,6 +260,7 @@ impl Screen {
             (Screen::ChatLog(s), ScreenMessage::ChatLog(m)) => in_game::chat_log(s, m),
             (Screen::Hud(s), ScreenMessage::Hud(m)) => in_game::hud(s, m),
             (Screen::Diplomacy(s), ScreenMessage::Diplomacy(m)) => in_game::diplomacy(s, m),
+            (Screen::DebugSound(s), ScreenMessage::DebugSound(m)) => in_game::debug_sound(s, m),
             (Screen::ChatInput(s), ScreenMessage::ChatInput(m)) => in_game::chat_input(s, m),
             (Screen::PostGame(s), ScreenMessage::PostGame(m)) => post_game::post_game(s, m),
             (Screen::ScenarioEditor(s), ScreenMessage::ScenarioEditor(m)) => editor::scenario_editor(s, m),
@@ -260,6 +269,9 @@ impl Screen {
             (Screen::CampaignEditor(s), ScreenMessage::CampaignEditor(m)) => editor::campaign_editor(s, m),
             (Screen::LanLobby(s), ScreenMessage::LanLobby(m)) => lobby::lan_lobby(s, m),
             (Screen::WonInternet(s), ScreenMessage::WonInternet(m)) => lobby::won_internet(s, m),
+            (Screen::WonStartupError(_), ScreenMessage::WonDialogs(won_dialogs::Message::ErrorBack)) => {
+                vec![lobby::LobbyAction::WonDialogs(won_dialogs::Action::DismissDialog).into()]
+            }
             (Screen::WonDialogs(s), ScreenMessage::WonDialogs(m)) => lobby::won_dialogs(s, m),
             (Screen::WonStaging(s), ScreenMessage::WonStaging(m)) => lobby::won_staging(s, m),
             _ => Vec::new(),
@@ -816,6 +828,12 @@ impl Runtime {
                 self.install(Screen::CivChoice(Box::new(civ_choice::CivChoiceScreen::new(assets, snap))));
                 Ok(())
             }
+            OpenedTexts::DebugSound(texts) => {
+                let db = self.ui_db().map_err(|e| (ScreenId::DebugSound, e))?;
+                let panel = debug_sound::Panel::load(&db, *texts).map_err(|e| (ScreenId::DebugSound, e))?;
+                self.install(Screen::DebugSound(Box::new(panel)));
+                Ok(())
+            }
             OpenedTexts::ChatInput(snap) => {
                 if let Some(Screen::ChatInput(c)) = self.layer_mut(ScreenId::ChatInput) {
                     c.set_snapshot(snap);
@@ -938,6 +956,10 @@ impl Runtime {
                 Ok(())
             }
             OpenedTexts::WonDialogs(snap) => {
+                if let won_dialogs::WonDialog::StartupError(error) = snap.dialog {
+                    self.install(Screen::WonStartupError(error));
+                    return Ok(());
+                }
                 if let Some(Screen::WonDialogs(w)) = self.layer_mut(ScreenId::WonDialogs) {
                     w.set_snapshot(*snap);
                     return Ok(());
@@ -999,7 +1021,14 @@ impl Drop for Runtime {
 }
 
 thread_local! {
-    static RUNTIME: RefCell<Option<Runtime>> = const { RefCell::new(None) };
+    // Keep the screen assets off the static TLS block charged to every thread.
+    static RUNTIME: RefCell<Option<Box<Runtime>>> = const { RefCell::new(None) };
+}
+
+/// Drop the overlay while the graphics thread can still use wgpu's thread-local lock tracking.
+/// Waiting for TLS destruction lets wgpu's own state disappear before the overlay's buffers.
+pub(crate) fn release_graphics_runtime() {
+    drop(RUNTIME.take());
 }
 
 /// The top screen's clipboard on the graphics thread: what the UI thread read for a paste, and what the screen
@@ -1050,6 +1079,7 @@ pub fn draw_frame() {
         updated_won_dialogs,
         updated_won_staging,
         updated_modal_dialog,
+        sound_values,
     ) = mailbox(|m| {
         (
             m.stack.clone(),
@@ -1075,6 +1105,7 @@ pub fn draw_frame() {
             m.updated_won_dialogs.take(),
             m.updated_won_staging.take(),
             m.updated_modal_dialog.take(),
+            m.nav.model_of(super::FORM_DEBUG_SOUND).map(|model| model.sound_values),
         )
     });
     if stack.is_empty() {
@@ -1087,14 +1118,10 @@ pub fn draw_frame() {
         return;
     }
     RUNTIME.with_borrow_mut(|slot| {
-        let rt = slot.get_or_insert_with(Runtime::new);
+        let rt = slot.get_or_insert_with(|| Box::new(Runtime::new()));
         for texts in opened {
             if let Err((id, problem)) = rt.open(texts) {
-                debug_out(&format!(
-                    "iced: the {}'s pictures did not load ({problem}); the toolkit draws it\n",
-                    id.name()
-                ));
-                mailbox(|m| m.failed.insert(id));
+                debug_out(&format!("iced: failed to load pictures for {} ({problem}).\n", id.name()));
             }
         }
         if let Some(snap) = updated_rmap {
@@ -1241,6 +1268,11 @@ pub fn draw_frame() {
                 w.refresh_snapshot(*snap);
             }
         }
+        if let Some(values) = sound_values {
+            if let Some(Screen::DebugSound(panel)) = rt.layer_mut(ScreenId::DebugSound) {
+                panel.show_values(values);
+            }
+        }
         if let Some(snap) = updated_modal_dialog {
             if let Some(m) = rt.find_layer(|s| match s {
                 Screen::ModalDialog(x) => Some(x),
@@ -1272,10 +1304,25 @@ pub fn draw_frame() {
             ee_base::plat_core::time::PlatTimeMilliseconds64(),
         );
         for screen in rt.layers.iter_mut() {
+            if let Screen::EditorSubscreens(editor) = screen {
+                if stack.last() != Some(&ScreenId::EditorSubscreens) {
+                    editor.cancel_tech_repeat();
+                }
+            }
             screen.set_pointer_rest(rested);
         }
         let help_shown = rt.layers.last().is_some_and(|s| s.help_shown(rested));
+        let mut cancel_tech_repeat = false;
         for (event, at) in events {
+            // Captured or off-widget releases need not reach the transfer button's mouse area.
+            match &event {
+                Event::Mouse(iced_core::mouse::Event::ButtonReleased(iced_core::mouse::Button::Left))
+                | Event::Window(iced_core::window::Event::Unfocused) => cancel_tech_repeat = true,
+                Event::Mouse(iced_core::mouse::Event::ButtonPressed(iced_core::mouse::Button::Left)) => {
+                    cancel_tech_repeat = false
+                }
+                _ => {}
+            }
             match at {
                 Some(point) => rt.overlay.push_at([event], point),
                 None => rt.overlay.push(event),
@@ -1339,6 +1386,28 @@ pub fn draw_frame() {
                 _ => {}
             }
         }
+        // Draw the captured lasso above the world and below the panels and pointer.
+        #[cfg(not(test))]
+        {
+            let rect = if rt.layers.iter().any(|layer| matches!(layer, Screen::Hud(_))) {
+                super::hud_model::command_drag().draw();
+                super::hud_model::world_selection().outline()
+            } else if rt
+                .layers
+                .iter()
+                .any(|layer| matches!(layer, Screen::EditorTriggers(_) | Screen::ScenarioEditor(_)))
+            {
+                crate::screens::editor_form_ffi::draw_unit_command();
+                crate::screens::editor_form_ffi::editor_selection_box()
+            } else {
+                None
+            };
+            if let Some(rect) = rect {
+                let lines = ee_render::gfx::select::box_lines(&rect);
+                let segments = lines.points.map(|[a, b]| [a.x, a.y, b.x, b.y]);
+                crate::gamecpp::ro_models::record_selection_box(&segments);
+            }
+        }
         let (layers, overlay) = (&mut rt.layers, &mut rt.overlay);
         crate::rts::frame::overlay(&mut |t| {
             let target = ee_iced::Target {
@@ -1352,10 +1421,19 @@ pub fn draw_frame() {
             };
             // the frame's scale, handed to the screens before they lay out (no ambient state)
             let scale = target.scale();
-            for screen in layers.iter_mut() {
-                screen.set_render_scale(scale);
-            }
             logical_size = Size::new(t.logical.0 as f32, t.logical.1 as f32);
+            let top = layers.len().saturating_sub(1);
+            for (i, screen) in layers.iter_mut().enumerate() {
+                screen.set_render_scale(scale);
+                if let Screen::Hud(hud) = screen {
+                    hud.set_pointer(
+                        Point::new(pointer.x, pointer.y),
+                        i == top,
+                        logical_size,
+                        ee_base::plat_core::time::PlatTimeMilliseconds64(),
+                    );
+                }
+            }
             messages =
                 overlay.frame(&target, Point::new(pointer.x, pointer.y), bottom.backdrop(), &mut clipboard, |size| {
                     layers
@@ -1368,7 +1446,14 @@ pub fn draw_frame() {
         let text_focused = rt.overlay.text_focused();
         let focusable_bounds = rt.overlay.focusable_bounds().to_vec();
         let Some(screen) = rt.layers.last_mut() else { return };
-        let sent: Vec<ScreenAction> = messages.into_iter().flat_map(|m| screen.update(m)).collect();
+        let mut sent: Vec<ScreenAction> = messages.into_iter().flat_map(|m| screen.update(m)).collect();
+        if let Screen::EditorSubscreens(editor) = screen {
+            if cancel_tech_repeat {
+                editor.cancel_tech_repeat();
+            } else if let Some(step) = editor.repeat_tech_move(ee_base::plat_core::time::PlatTimeMilliseconds64()) {
+                sent.extend(screen.update(ScreenMessage::EditorSubscreens(step)));
+            }
+        }
         let hud_hit_rects = match screen {
             Screen::Hud(h) => h.hit_rects(logical_size),
             Screen::ScenarioEditor(se) => se.hit_rects(logical_size),
@@ -1408,4 +1493,29 @@ pub fn draw_frame() {
             }
         });
     });
+}
+
+#[test]
+fn graphics_shutdown_clears_the_runtime_even_if_called_twice() {
+    RUNTIME.set(Some(Box::new(Runtime::new())));
+    release_graphics_runtime();
+    RUNTIME.with_borrow(|slot| assert!(slot.is_none()));
+    release_graphics_runtime();
+    RUNTIME.with_borrow(|slot| assert!(slot.is_none()));
+}
+
+#[test]
+fn won_dialogs_startup_error_needs_no_skin_and_dismisses_through_the_lobby() {
+    use super::actions::LobbyAction;
+    let mut rt = Runtime::new();
+    let error =
+        won_dialogs::StartupError { title: "Lobby Error".into(), details: "Invalid resources".into(), ok: "Ok".into() };
+    let snap = won_dialogs::Snapshot { dialog: won_dialogs::WonDialog::StartupError(error), ..Default::default() };
+    rt.open_screen(OpenedTexts::WonDialogs(Box::new(snap))).unwrap();
+    assert!(rt.won_dialogs_assets.is_none());
+    let screen = rt.layer_mut(ScreenId::WonDialogs).unwrap();
+    assert_eq!(
+        screen.update(ScreenMessage::WonDialogs(won_dialogs::Message::ErrorBack)),
+        vec![ScreenAction::Lobby(LobbyAction::WonDialogs(won_dialogs::Action::DismissDialog))]
+    );
 }

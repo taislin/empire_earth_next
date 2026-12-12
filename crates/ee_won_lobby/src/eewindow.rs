@@ -1,9 +1,6 @@
-//! The EE lobby's window in the game (R6 WONLobby round 29): EELobbyGlueHost.cpp's EELobbyOpen, EELobbyShow,
-//! EELobbyHide, EELobbyClose and EELobbyShowGameScreen, their decisions and arithmetic here, each C++ statement one
-//! of the glue host's ops (`EeWonEeGlueOp` from `SetOpen` on). The lobby's open and shown flags stay the C++
-//! globals the renderer reads under the lobby lock; the back buffer's size at the last show (`sEELobbyWidth`,
-//! `sEELobbyHeight`) is this module's. won_eewindow_test runs the deleted functions against these over one stand-in
-//! world.
+//! Lobby session lifecycle and transfer of input between the game and iced.
+//! Showing the lobby captures the back buffer dimensions needed to translate
+//! cursor positions between game pixels and client coordinates on return.
 
 use super::{EeWonEeGlue, EeWonEeGlueOp as Op};
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -19,50 +16,26 @@ pub(crate) fn reset() {
 }
 
 impl EeWonEeGlue {
-    /// EELobbyOpen: WONAPI core, window manager, the lobby window and the lobby screen in it; then shown and run
-    /// until it is left.
+    /// Start the network core and resources, then show and run the lobby.
     pub(crate) fn window_open(&self) {
         if self.op1(Op::IsLobbyOpen, 0) != 0 {
             return;
         }
-        for op in [
-            Op::SetOpenTrue,
-            Op::CoreNew,
-            Op::CoreSetPumpThread,
-            Op::CoreStartup,
-            Op::RootNew,
-            Op::RootNoPopupWindows,
-            Op::RootAddJpg,
-            Op::RootAddPng,
-            Op::RootSoundDecoder,
-        ] {
+        if self.game.load(Ordering::Relaxed) {
+            crate::lobbyqueue::open();
+        }
+        for op in [Op::SetOpenTrue, Op::CoreNew, Op::CoreSetPumpThread, Op::CoreStartup, Op::RootSoundDecoder] {
             self.op1(op, 0);
         }
-        if self.op1(Op::SecondarySurface, 0) != 0 {
-            self.op1(Op::RootSetSurfaceSize, 0);
-        }
-        self.op1(Op::RootSetEventForward, 0);
-        self.op1(Op::WindowNew, 0);
-        self.op1(Op::WindowForwardKeys, 0);
-        let style = if self.op1(Op::FullScreen, 0) != 0 { 0x22 } else { 2 };
-        self.op1(Op::WindowSetStyle, style);
-        self.op1(Op::WindowCreate, 0);
         self.op1(Op::GlueInit, 0);
-        let screen = self.op1(Op::ScreenHold, 0);
-        self.op1(Op::RootLayoutScreen, screen);
-        self.op1(Op::RootAddScreen, screen);
         self.op1(Op::Show, 0);
         self.op1(Op::LobbyStart, 0);
-        // (the screen's reference is the original's SmartPtr, given back when EELobbyOpen returned: when the run that
-        // it began is over)
-        self.run_loop_then(Box::new(move || {
-            super::GLUE.op1(Op::Release, screen);
-        }));
+        self.run_loop_then(Box::new(|| {}));
     }
 
     /// EELobbyShow: the lobby in the game's place, the cursor where it was, the game's input suspended.
     pub(crate) fn window_show(&self) {
-        if self.op1(Op::IsShown, 0) != 0 || self.op1(Op::WindowExists, 0) == 0 {
+        if self.op1(Op::IsShown, 0) != 0 || !crate::lobbyqueue::is_open() {
             return;
         }
         let window = self.op1(Op::GameOsWindow, 0);
@@ -76,9 +49,7 @@ impl EeWonEeGlue {
         if secondary != 0 {
             WIDTH.store(self.op1(Op::SurfaceWidth, secondary), Ordering::Relaxed);
             HEIGHT.store(self.op1(Op::SurfaceHeight, secondary), Ordering::Relaxed);
-            self.op1(Op::RootSetSurfaceSize, 0);
         }
-        self.op1(Op::WindowShow, 1);
         self.op1(Op::LobbyLock, 0);
         self.op1(Op::SetShown, 1);
         if self.op1(Op::KeyboardExists, 0) != 0 {
@@ -100,12 +71,11 @@ impl EeWonEeGlue {
             let y = (cursor[1] * size[1] as f32 / h as f32) as i32;
             self.op(Op::MouseWarp, window, x as isize, y as isize, 0, 0, 0);
         }
-        self.op1(Op::WindowInvalidateRoot, 0);
     }
 
     /// EELobbyHide: the game's window back, its input resumed and its pointer where the system pointer is.
     pub(crate) fn window_hide(&self) {
-        if self.op1(Op::IsShown, 0) == 0 || self.op1(Op::WindowExists, 0) == 0 {
+        if self.op1(Op::IsShown, 0) == 0 || !crate::lobbyqueue::is_open() {
             return;
         }
         let window = self.op1(Op::GameOsWindow, 0);
@@ -137,43 +107,27 @@ impl EeWonEeGlue {
             self.op1(Op::MouseSetPosition, at.as_ptr() as isize);
             self.op1(Op::MouseSetPointer, 0);
         }
-        self.op1(Op::WindowShow, 0);
     }
 
-    /// EELobbyClose: the lobby's windows and WONAPI core gone, the game's music volume back.
+    /// EELobbyClose: the lobby session and WONAPI core gone, the game's music volume back.
     pub(crate) fn window_close(&self) {
         if self.op1(Op::IsLobbyOpen, 0) == 0 {
             return;
         }
         self.op1(Op::SetOpenFalse, 0);
         self.op1(Op::Hide, 0);
-        for op in [
-            Op::RootCloseAll,
-            Op::GlueLobbyShutdown,
-            Op::CoreShutdown,
-            Op::CoreDelete,
-            Op::CoreClear,
-            Op::WindowClear,
-            Op::RootClear,
-        ] {
+        for op in [Op::GlueLobbyShutdown, Op::CoreShutdown, Op::CoreDelete, Op::CoreClear] {
             self.op1(op, 0);
         }
-        // port: closing the lobby's windows shows the system pointer; the game draws its own
+        if self.game.load(Ordering::Relaxed) {
+            crate::lobbyrun::exit();
+            crate::lobbyqueue::close();
+        }
+        // port: The game draws its own cursor once the lobby closes.
         self.op1(Op::CursorShow, 0);
-        if self.op1(Op::HasUiManager, 0) != 0 {
+        if self.op1(Op::HasSoundManager, 0) != 0 {
             self.op1(Op::MusicVolumeRestore, 0);
         }
-    }
-
-    /// EELobbyShowGameScreen: the game form (30) pushed, hooked to return to the lobby once the game is done.
-    pub(crate) fn window_show_game_screen(&self) {
-        if self.op1(Op::HasUiManager, 0) == 0 {
-            return;
-        }
-        let event = self.op1(Op::GameDoneEventNew, 0);
-        self.op1(Op::GameFormSetOpenEvent, event);
-        self.op1(Op::EventDereference, event);
-        self.op1(Op::PushGameForm, 0);
     }
 }
 
@@ -198,7 +152,7 @@ mod tests {
                 SHOWN.with(|s| *s.borrow_mut() = a != 0);
                 0
             }
-            Op::WindowExists | Op::MouseExists | Op::KeyboardExists | Op::MouseInputExists => 1,
+            Op::MouseExists | Op::KeyboardExists | Op::MouseInputExists => 1,
             Op::GameOsWindow => 0x77,
             Op::SecondarySurface => 0x55,
             Op::SurfaceWidth => 800,
@@ -237,18 +191,23 @@ mod tests {
         let g = EeWonEeGlue::new();
         let f: unsafe extern "C" fn(Op, isize, isize, isize, isize, isize, isize) -> isize = host;
         g.host.store(f as usize, Ordering::Relaxed);
+        assert!(!crate::lobbyqueue::is_open());
+        g.window_show();
+        assert_eq!(LOG.with(|l| std::mem::take(&mut *l.borrow_mut())), ["IsShown 0 0 0"]);
+        crate::lobbyqueue::open();
         g.window_show();
         let log = LOG.with(|l| std::mem::take(&mut *l.borrow_mut()));
         assert!(log.contains(&"MouseSetPointer 6 0 0".to_string()));
         assert!(log.contains(&"MouseWarp 119 200 100".to_string()), "{log:?}");
-        assert_eq!(log.last().unwrap(), "WindowInvalidateRoot 0 0 0");
+        assert!(log.contains(&"KeyboardSuspend 0 0 0".to_string()));
         // shown: a second show does nothing
         g.window_show();
         assert_eq!(LOG.with(|l| std::mem::take(&mut *l.borrow_mut())).len(), 1);
         g.window_hide();
         let log = LOG.with(|l| std::mem::take(&mut *l.borrow_mut()));
         assert!(log.contains(&"at 150 75".to_string()), "{log:?}");
-        assert_eq!(log.last().unwrap(), "WindowShow 0 0 0");
+        assert!(log.contains(&"KeyboardResume 0 0 0".to_string()));
+        crate::lobbyqueue::close();
         super::reset();
     }
 }

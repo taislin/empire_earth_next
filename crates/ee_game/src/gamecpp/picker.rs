@@ -5,7 +5,7 @@
 
 use std::ffi::c_void;
 
-use ee_base::math::types::{Ge2DPoint, Ge3DPlane, Ge3DPoint, GeRectangle, GeTransformation};
+use ee_base::math::types::{Ge2DPoint, Ge3DPlane, GeRectangle, GeTransformation};
 use ee_base::ts::{ee_ts_section_new, EeTsSection};
 use ee_render::ge::viewport::GeViewport;
 use ee_render::geval::viewport_ffi::{ee_ge_viewport_default, ee_ge_viewport_frustum_planes};
@@ -233,27 +233,6 @@ pub fn ee_gamecpp_picker_add_unit(picker: *mut c_void, unit: *mut c_void, loc: &
     *count(picker) += 1;
 }
 
-/// GetFogFactor: a point's fog visibility (linear fog only, which it also turns off; else 1).
-pub fn fog_factor(location: Ge3DPoint, fog: u32) -> f32 {
-    if fog != 1 {
-        return 1.0;
-    }
-    // the 3D scene's fog, turned off
-    let attributes = super::rast::scene(|s| {
-        s.fog_state = 0;
-        s.fog
-    });
-    let ci = super::records::at_head_mut::<GeViewport>(super::rast::frame_viewport() as P, 0).camera_inverse;
-    let distance = location.y * ci.m[1][1] + location.z * ci.m[1][2] + location.x * ci.m[1][0] + ci.m[1][3];
-    if distance <= attributes.start {
-        1.0
-    } else if distance <= attributes.end {
-        1.0 - (distance - attributes.start) * attributes.scale
-    } else {
-        0.0
-    }
-}
-
 // ---- the walks' host (ee_gfx pick_walk.rs EeGfxPickHost; the context: the picker)
 
 fn pick_unit(picker: *mut c_void, index: u32) -> *mut c_void {
@@ -463,15 +442,4 @@ pub unsafe fn pick_ids(picker: P, rectangle: *const c_void, all: bool, player: *
     ee_gfx_pick_box(&models, &host, e, n, p, all, player, kind as u32, out);
     picker_lock(picker, false);
     ids
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn no_fog_is_full_visibility() {
-        assert_eq!(fog_factor(Ge3DPoint::new(1.0, 2.0, 3.0), 0), 1.0);
-        assert_eq!(fog_factor(Ge3DPoint::new(1.0, 2.0, 3.0), 2), 1.0);
-    }
 }

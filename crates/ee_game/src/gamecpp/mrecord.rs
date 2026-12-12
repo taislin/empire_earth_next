@@ -485,14 +485,11 @@ pub fn ga_value(v: &EeScreensGaValue) -> EeGamecppMrValue {
     }
 }
 
-/// A game action's record message (`new EEMRecord(kind, {values})`, seven values at most; was EEARust.cpp's).
-///
-/// # Safety
-/// `values` points at `count` values.
-pub unsafe fn ee_screenscpp_ga_record(kind: u32, values: *const EeScreensGaValue, count: u32) -> *mut c_void {
-    let values = if count == 0 { &[][..] } else { std::slice::from_raw_parts(values, count.min(7) as usize) };
-    let values: Vec<EeGamecppMrValue> = values.iter().map(ga_value).collect();
-    new_record(kind as u8, &values) as *mut c_void
+/// Game action messages carry at most seven fields, in wire order.
+#[cfg(not(test))]
+pub(crate) fn action_record(kind: u32, values: &[EeScreensGaValue]) -> P {
+    let fields: Vec<_> = values.iter().take(7).map(ga_value).collect();
+    new_record(kind as u8, &fields)
 }
 
 /// GetSendToAllAndWaitMessageID: the type's wait member (false when it has none).

@@ -1,120 +1,17 @@
-//! TEST ONLY: what the scripted scenario editor ([`super::sed_steps`], [`super::sed_digest`]) asks of the game's C++
-//! objects: one host operation per C++ call or member. Those whose C++ forwarded to Rust or read a Rust record are
-//! answered here ([`direct`]: the toolkit's Rust objects by their C++ pointers, the records, the Rust bodies); the
-//! rest are the C++ host's (EETestFixture.cpp `ee_simcpp_sed`, `ee_simcpp_sed_text`: a one-statement case each; was
-//! EESimEditor.cpp). Also the step's run on the UI thread ([`super::sed_run`]) and the editor's Rust objects
-//! (ee_screens) called directly.
+//! Scripted scenario editor operations. Read editor and tab state through the same
+//! live models as the UI. The numbered operations below access world objects and actions.
 
 use crate::gamecpp as gc;
 use std::ffi::{c_void, CStr, CString};
 
-/// The host operations (`p` the object, `a` and `f` the integer and float arguments, `s` a text). A pointer is
-/// answered as an integer (a control as its `UIControl*`, an action as its `EEAction*`).
+/// The host operations (`p` the object, `a` and `f` the integer and float arguments, `s` a text).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeSimDriverSed {
-    // the editor form
-    /// `mRust`
-    FormRust = 1,
-    ControlById,
-    FormControl,
-    FormControlCount,
-    FormGroupCount,
-    FormGroup,
-    SelectedUnit,
-    SelectedUnitId,
-    FormSetLoadText,
-    TriggerStoring,
-    GroupIsEnabled,
-    GroupEntityCount,
-    GroupEntity,
-    // the controls
-    ShellOp,
-    ShellOf,
-    DisplayMode,
-    ControlId,
-    ControlIndex,
-    ControlType,
-    ControlRect,
-    ControlBgColor,
-    ControlBgOpacity,
-    ControlBorder,
-    ControlStringTableId,
-    ProcessEvent,
-    IsRadio,
-    IsCheck,
-    IsButton,
-    IsCombo,
-    IsList,
-    IsEdit,
-    IsSlider,
-    IsTextLabel,
-    RadioIsChecked,
-    RadioTextLabel,
-    RadioCheck,
-    CheckIsChecked,
-    CheckTextLabel,
-    CheckSetChecked,
-    TriStateCheckState,
-    ButtonGeText,
-    ButtonUp,
-    ComboList,
-    ComboSelection,
-    ComboSetSelection,
-    ComboTextBoxType,
-    ComboTextLabel,
-    ComboChange,
-    FileComboSelect,
-    ListLineCount,
-    ListData,
-    ListSelection,
-    ListChangeSelection,
-    ListCopyData,
-    ListGeText,
-    EditGeText,
-    EditLineCount,
-    EditText,
-    EditSetText,
-    EditSetNumber,
-    EditEnter,
-    SliderValue,
-    SliderMax,
-    SliderSetValue,
-    LabelGeText,
-    LabelLineCount,
-    LabelText,
-    TextFgColor,
-    TextIsTransparent,
-    TextFont,
-    TextText,
-    FontHeight,
-    BitmapGeBitmap,
-    GeBitmapCorners,
-    GeBitmapTexture,
-    TerrainTypeCount,
-    TerrainTypeSelection,
-    TerrainTypeName,
-    TerrainTypeTexture,
-    TerrainTypeColorSet,
-    TerrainTypePick,
-    TerrainColorCount,
-    TerrainColorSelection,
-    TerrainColorSetSize,
-    TerrainColorSetFirst,
-    TerrainColorPick,
-    AlignmentHas,
-    AlignmentGet,
-    BrushRect,
-    BrushHighlight,
-    BrushCentered,
-    BrushSize,
-    BrushSetHighlight,
-    EdgeScrollEdges,
-    LoadThreadPostDone,
-    LoadThreadWaitDone,
-    LoadThreadClearDone,
+    // Preserve fixture operation numbers after retiring form, selection and load thread queries.
+    TriggerStoring = 10,
     /// `&mBuildWall`, `&mBuildGate` (an EESEUnit)
-    UnitBuildWall,
+    UnitBuildWall = 98,
     UnitBuildGate,
     // the actions and messages
     SeaNew,
@@ -133,11 +30,9 @@ pub enum EeSimDriverSed {
     // the world
     /// the world's map (0 without one): its terrain for the digest and the ghosts
     WorldMap,
-    MapTile,
-    MapGetTile,
+    MapGetTile = Self::WorldMap as u32 + 2,
     TerrainColorType,
-    ViewportRect,
-    OptionsPlayerColor,
+    OptionsPlayerColor = Self::TerrainColorType as u32 + 2,
     OptionsPlayerB36,
     PlayerName,
     PlayerCivilizationFile,
@@ -160,8 +55,7 @@ pub enum EeSimDriverSed {
     SmTimedCount,
     SmTimedEffect,
     SmTimedTime,
-    SmGetNames,
-    SmFindCondition,
+    SmFindCondition = Self::SmTimedTime as u32 + 2,
     SmFindEffect,
     SmFindObject,
     SmObjectIndex,
@@ -221,8 +115,7 @@ pub enum EeSimDriverSed {
     AreaText,
     AreaSelectMode,
     AreaHasRectangle,
-    AreaRect,
-    AreaHasAnchor,
+    AreaHasAnchor = Self::AreaHasRectangle as u32 + 2,
     AreaAnchorX,
     AreaAnchorY,
     AreaSetRectangle,
@@ -249,45 +142,14 @@ pub enum EeSimDriverSed {
     ChunkSavePersistent,
     ChunkSaveToFile,
     ChunkLoadFromFile,
-    // the civilization builder (sed_civ.rs)
-    UiFormById,
-    UiFormControlById,
-    UiFormShellOf,
-    UiFormTypeName,
-    UiFormCount,
-    UiFormStacked,
-    UiPop,
-    IsCivList,
-    CivListReset,
-    CivListTabbedTo,
-    CivListCopyData,
-    ControlTabable,
-    ListAutoSelect,
-    ListHasSelection,
-    ListSelectionIndex,
-    ListCopiedHasSelection,
-    ListDrawCount,
-    ListDataEquals,
-    ProcessEventOn,
-    CivEdit,
-    CivTimer,
-    CivBlink,
-    EditorCivilization,
-    CivSave,
-    WideNew,
-    WideText,
-    // the steps' action and end (sed_run.rs)
-    C12ActionNew,
-    C12DoneNew,
-    C12Dereference,
+    // The civilization builder uses its own model. Keep the step operation IDs stable.
+    C12ActionNew = Self::ChunkLoadFromFile as u32 + 27,
 }
 
 use EeSimDriverSed as O;
 
-/// `kControlTriggerRangeChanged`, `kControlTriggerSelectionChanged`, `kControlTriggerButtonUp` (lle/UIControl.h).
-pub(crate) const TRIGGER_RANGE_CHANGED: u32 = 0x3e8;
-pub(crate) const TRIGGER_SELECTION_CHANGED: u32 = 0x3eb;
-pub(crate) const TRIGGER_BUTTON_UP: u32 = 0x3f0;
+/// The condition form reserves this index for the model-owned hour slider.
+pub(crate) const CONDITION_HOUR_INDEX: u32 = 173;
 
 /// cbindgen:ignore
 mod sys {
@@ -300,6 +162,8 @@ pub use screens_sys::*;
 /// Direct Rust wrappers into `crate::screens::*` and `crate::rts::world` (replaces the old `extern "C"` block).
 #[allow(clippy::too_many_arguments, clippy::missing_safety_doc)]
 mod screens_sys {
+    #[cfg(not(test))]
+    use crate::screens::hud_ctl::Rec;
     #[cfg(not(test))]
     use core::ffi::c_void;
 
@@ -324,94 +188,76 @@ mod screens_sys {
 
     pub fn ee_screens_segr_tab(g: usize) -> usize {
         let _ = g;
-        fwd!(crate::screens::editor_groups_ffi::ee_screens_segr_tab(g as *const _) as usize)
+        fwd!(crate::screens::editor_groups_ffi::initialized(g))
     }
     pub fn ee_screens_segr_parts(g: usize) -> usize {
         let _ = g;
-        fwd!(crate::screens::editor_groups_ffi::ee_screens_segr_parts(g as *const _) as usize)
+        fwd!(crate::screens::editor_groups_ffi::unit_parts(g))
     }
-    pub fn ee_screens_segr_call(g: usize, slot: i32, x: f32, y: f32, p: usize) {
-        let _ = (g, slot, x, y, p);
-        fwd!(crate::screens::editor_groups_ffi::ee_screens_segr_call(g as *const _, slot, x, y, p as *mut c_void))
+    pub fn ee_screens_segr_call(g: usize, slot: i32, x: f32, y: f32) {
+        let _ = (g, slot, x, y);
+        fwd!(crate::screens::editor_groups_ffi::dispatch(g, slot, x, y))
     }
     pub fn ee_screens_sets_call(tab: usize, what: u32, a: u32, x: f32, y: f32, p: usize) {
         let _ = (tab, what, a, x, y, p);
-        fwd_unsafe!(crate::screens::editor_tscreen_ffi::ee_screens_sets_call(
-            tab as *const _,
-            what,
-            a,
-            x,
-            y,
-            p as *mut c_void
-        ))
-    }
-    pub fn ee_screens_sets_control(tab: usize, what: u32, a: u32) -> usize {
-        let _ = (tab, what, a);
-        fwd_unsafe!(crate::screens::editor_tscreen_ffi::ee_screens_sets_control(tab as *const _, what, a) as usize)
+        fwd!({
+            if let Some(tab) = crate::screens::editor_groups_ffi::trigger_tab(tab) {
+                tab.call(what, a, x, y);
+            }
+        })
     }
     pub fn ee_screens_sets_sub(tab: usize, k: u32, selection: Option<&mut i32>, has: Option<&mut bool>) -> usize {
         let _ = (tab, k, &selection, &has);
-        fwd_unsafe!({
-            let sel_p = selection.map_or(std::ptr::null_mut(), core::ptr::from_mut);
-            let has_p = has.map_or(std::ptr::null_mut(), core::ptr::from_mut);
-            crate::screens::editor_tscreen_ffi::ee_screens_sets_sub(tab as *const _, k, sel_p, has_p) as usize
+        fwd!({
+            let Some(tab) = crate::screens::editor_groups_ffi::trigger_tab(tab) else { return 0 };
+            let Some((object, index, selected)) = tab.sub(k) else { return 0 };
+            if let Some(out) = selection {
+                *out = index;
+            }
+            if let Some(out) = has {
+                *out = selected;
+            }
+            object
         })
     }
     pub fn ee_screens_sets_sub_op(tab: usize, k: u32, what: u32, a: u32, b: u32) -> u32 {
         let _ = (tab, k, what, a, b);
-        fwd_unsafe!(crate::screens::editor_tscreen_ffi::ee_screens_sets_sub_op(tab as *const _, k, what, a, b))
+        fwd!(crate::screens::editor_groups_ffi::trigger_tab(tab).map_or(0, |tab| tab.sub_op(k, what, a, b)))
     }
     pub fn ee_screens_sets_sub_call(tab: usize, k: u32, slot: i32, x: f32, y: f32) {
         let _ = (tab, k, slot, x, y);
-        fwd_unsafe!(crate::screens::editor_tscreen_ffi::ee_screens_sets_sub_call(tab as *const _, k, slot, x, y))
+        fwd!({
+            if let Some(tab) = crate::screens::editor_groups_ffi::trigger_tab(tab) {
+                tab.sub_call(k, slot, x, y);
+            }
+        })
     }
     pub fn ee_screens_seun_call(tab: usize, what: u32, a: i32, x: f32, y: f32, p: usize) {
         let _ = (tab, what, a, x, y, p);
-        fwd_unsafe!(crate::screens::editor_unit_ffi::ee_screens_seun_call(
-            tab as *const _,
-            what,
-            a,
-            x,
-            y,
-            p as *mut c_void
-        ))
+        fwd!({
+            use crate::screens::editor_unit_ffi::{send_unit_event, UnitEvent};
+            if let Some(event) = UnitEvent::decode(what, a != 0, [x, y], p) {
+                send_unit_event(tab, event);
+            }
+        })
     }
     pub fn ee_screens_seun_get(tab: usize, what: u32) -> i32 {
         let _ = (tab, what);
-        fwd_unsafe!(crate::screens::editor_unit_ffi::ee_screens_seun_get(tab as *const _, what))
+        fwd!(crate::screens::editor_unit_ffi::ee_screens_seun_get(tab, what))
     }
     pub fn ee_screens_seun_angle(tab: usize) -> f32 {
         let _ = tab;
-        fwd_unsafe!(crate::screens::editor_unit_ffi::ee_screens_seun_angle(tab as *const _))
+        fwd!(crate::screens::editor_unit_ffi::ee_screens_seun_angle(tab))
     }
     pub fn ee_screens_seun_set_under_mouse(tab: usize, unit: i32) {
         let _ = (tab, unit);
-        fwd_unsafe!(crate::screens::editor_unit_ffi::ee_screens_seun_set_under_mouse(tab as *const _, unit))
+        fwd!(crate::screens::editor_unit_ffi::ee_screens_seun_set_under_mouse(tab, unit))
     }
-    pub fn ee_screens_sepl_control(screen: usize, row: u32, which: u32) -> usize {
-        let _ = (screen, row, which);
-        fwd_unsafe!(crate::screens::editor_players_ffi::ee_screens_sepl_control(screen as *const _, row, which) as usize)
+    pub fn terrain_paint() -> crate::screens::editor_terrain::PaintAction {
+        fwd!(crate::screens::editor_terrain_ffi::active_tab()
+            .map_or(crate::screens::editor_terrain::PaintAction::None, |t| t.begin_paint()))
     }
-    pub fn ee_screens_secd_handle(screen: usize, which: u32) -> usize {
-        let _ = (screen, which);
-        fwd_unsafe!(crate::screens::editor_subscreens_ffi::ee_screens_secd_handle(screen as *const _, which) as usize)
-    }
-    pub fn ee_screens_sefx_handle(screen: usize, which: u32) -> usize {
-        let _ = (screen, which);
-        fwd_unsafe!(crate::screens::editor_subscreens_ffi::ee_screens_sefx_handle(screen as *const _, which) as usize)
-    }
-    pub fn ee_screens_sear_state(screen: usize, rect: &mut [f32; 4], point: &mut [f32; 2]) -> u32 {
-        let _ = (screen, &rect, &point);
-        fwd_unsafe!(crate::screens::editor_area_ffi::ee_screens_sear_state(
-            screen as *const _,
-            rect.as_mut_ptr(),
-            point.as_mut_ptr(),
-        ))
-    }
-    pub fn ee_screens_sear_center(screen: usize, out: &mut [f32; 2]) -> bool {
-        let _ = (screen, &out);
-        fwd_unsafe!(crate::screens::editor_area_ffi::ee_screens_sear_center(screen as *const _, out.as_mut_ptr()))
-    }
+
     pub fn ee_screens_setn_get(tab: usize, what: u32, k: u32) -> i32 {
         let _ = (tab, what, k);
         fwd!(crate::screens::editor_groups_ffi::terrain_tab(tab)
@@ -502,39 +348,162 @@ mod screens_sys {
             crate::screens::civ_whole_ffi::ee_screens_cb_last_file(ptr, out.len())
         })
     }
-    pub fn ee_screens_sefm_get(form: usize, slot: u32) -> usize {
-        let _ = (form, slot);
-        fwd_unsafe!(crate::screens::editor_form_ffi::ee_screens_sefm_get(form as *const _, slot))
+    pub(crate) fn terrain_tab() -> Option<std::sync::Arc<crate::screens::editor_terrain::TerrainTab>> {
+        fwd!(crate::screens::editor_terrain_ffi::active_tab())
     }
-    pub fn ee_screens_sefm_selected(form: usize, index: isize) -> u32 {
-        let _ = (form, index);
-        fwd_unsafe!(crate::screens::editor_form_ffi::ee_screens_sefm_selected(form as *const _, index))
+    pub(crate) fn pick_terrain(row: u32, colour: bool) {
+        let _ = (row, colour);
+        fwd!(crate::screens::editor_terrain_ffi::pick_terrain(row, colour))
     }
-    pub fn ee_screens_sefm_call(form: usize, args: (u32, i32, usize), r: Option<&[f32; 4]>) -> i32 {
-        let _ = (form, args, r);
-        fwd_unsafe!(crate::screens::editor_form_ffi::ee_screens_sefm_call(
-            form as *const _,
-            args.0,
-            args.1,
-            args.2 as *mut c_void,
-            r.map_or(std::ptr::null(), |r| r.as_ptr()),
-        ))
+    pub(crate) fn terrain_mode(mode: crate::screens::editor_terrain::TerrainPaintMode) {
+        let _ = mode;
+        fwd!(crate::screens::editor_form_ffi::update_model(super::editor(), |m| m.terrain.mode = mode))
+    }
+    pub(crate) fn edit_map(id: u32, value: String) {
+        let _ = &(id, &value);
+        fwd!(crate::screens::editor_form_ffi::update_model(super::editor(), |m| m.map_mut().edit(id, value)))
+    }
+    pub(crate) fn pick_map(id: u32, row: usize) {
+        let _ = (id, row);
+        fwd!(crate::screens::editor_form_ffi::update_model(super::editor(), |m| m.map_mut().pick(id, row)))
+    }
+    pub(crate) fn select_map_mode(mode: crate::screens::editor_map::MapMode) {
+        let _ = mode;
+        fwd!(crate::screens::editor_form_ffi::select_map_mode(super::editor(), mode))
+    }
+    pub(crate) fn select_elevation_file(name: &str) -> bool {
+        let _ = name;
+        fwd!(crate::screens::editor_map_ffi::select_elevation_file(name))
+    }
+    pub(crate) fn create_map() {
+        fwd!(crate::screens::editor_map_ffi::create_from_model())
+    }
+    pub(crate) fn select_elevation_tool(tool: crate::screens::editor_elevation::ElevationTool) {
+        let _ = tool;
+        fwd!(crate::screens::editor_form_ffi::update_model(super::editor(), |m| m.elevation.select(tool)))
+    }
+    pub(crate) fn set_elevation(tool: crate::screens::editor_elevation::ElevationTool, value: i32) {
+        let _ = (tool, value);
+        fwd!(crate::screens::editor_form_ffi::update_model(super::editor(), |m| m.elevation.set_position(tool, value)))
+    }
+    pub(crate) fn select_object_mode(mode: crate::screens::editor_object::ObjectMode) {
+        let _ = mode;
+        fwd!(crate::screens::scenario_editor_ffi::select_object_mode(super::editor(), mode))
+    }
+    pub(crate) fn select_tech_filter(filter: crate::screens::editor_players::TechFilter) {
+        let _ = filter;
+        fwd!(crate::screens::editor_form_ffi::select_tech_filter(super::editor(), filter))
+    }
+    pub(crate) fn copy_first_player_to_all() {
+        fwd!(crate::screens::ui15a_direct::copy_first_player_to_all())
+    }
+    pub(crate) fn move_technology(arrow: crate::screens::editor_players::TechArrow) {
+        let _ = arrow;
+        fwd!(crate::screens::ui15a_direct::move_technology(super::editor(), arrow))
+    }
+    pub(crate) fn pick_civ(row: usize, index: u32) {
+        let _ = (row, index);
+        fwd!(crate::screens::editor_form_ffi::update_model(super::editor(), |m| m.player_civs[row].select(index)))
+    }
+    pub(crate) fn pick_engine(row: usize, index: u32) {
+        let _ = (row, index);
+        fwd!(crate::screens::editor_form_ffi::update_model(super::editor(), |m| m.player_engines[row].select(index)))
+    }
+    pub(crate) fn pick_epoch(field: crate::screens::editor_players::epochs::EpochField, index: u32) {
+        let _ = (field, index);
+        fwd!(crate::screens::editor_form_ffi::update_model(super::editor(), |m| field
+            .select(&mut m.player_epochs, index)))
+    }
+
+    pub(crate) fn choose_player(line: usize) {
+        let _ = line;
+        fwd!(crate::screens::editor_form_ffi::choose_player(line))
+    }
+
+    pub(crate) fn toggle_diplomacy(control: u32) {
+        let _ = control;
+        fwd!(crate::screens::editor_form_ffi::toggle_diplomacy(super::editor(), control))
+    }
+
+    pub(crate) fn choose_player_count(line: usize) {
+        let _ = line;
+        fwd!(crate::screens::ui15a_direct::choose_player_count(line))
+    }
+    pub(crate) fn select_player_page(page: crate::screens::editor_players::PlayerPage) {
+        let _ = page;
+        fwd!(crate::screens::ui15a_direct::select_player_page(page))
+    }
+    pub(crate) fn select_unit_filter(filter: crate::screens::editor_unit::UnitFilter) {
+        let _ = filter;
+        fwd!(crate::screens::editor_form_ffi::select_unit_filter(super::editor(), filter))
+    }
+    // The script can check a palette radio and fire its refresh event in separate steps.
+    pub(crate) fn check_palette(palette: crate::screens::editor_unit::UnitPalette) {
+        let _ = palette;
+        fwd!(crate::screens::editor_form_ffi::update_model(super::editor(), |m| m.unit_palette = palette))
+    }
+    pub(crate) fn fire_palette() {
+        fwd!(crate::screens::editor_form_ffi::select_unit_palette(super::editor(), editor_snapshot().unit_palette))
+    }
+
+    pub(crate) fn select_brush(size: u32) {
+        let _ = size;
+        fwd!(crate::screens::editor_form_ffi::update_brush(|brush| brush.size = size))
+    }
+    pub(crate) fn brush_highlight(at: [f32; 2], centered: bool) {
+        let _ = (at, centered);
+        fwd!(crate::screens::editor_form_ffi::update_brush(|brush| brush.highlight(at[0], at[1], centered)))
+    }
+    pub(crate) fn editor_snapshot() -> crate::screens::editor_form::EditorModel {
+        fwd!(crate::screens::editor_form_ffi::editor_snapshot())
+    }
+
+    pub fn tab_group(group: u32) -> usize {
+        let _ = group;
+        fwd!(crate::screens::editor_form_ffi::editor_handle(crate::screens::editor_form::EE_SCREENS_SEFM_GROUP + group))
+    }
+
+    pub fn view_rect() -> [f32; 4] {
+        fwd!(super::rect(crate::screens::obj_direct::view_rect()))
+    }
+
+    pub fn selected_units() -> impl Iterator<Item = usize> {
+        #[cfg(not(test))]
+        {
+            use crate::screens::ui15a_direct::{sh_editor_selected, sh_editor_selected_count};
+            (0..sh_editor_selected_count()).map(sh_editor_selected)
+        }
+        #[cfg(test)]
+        std::iter::empty()
+    }
+
+    pub fn scroll_edges() -> [f32; 4] {
+        fwd!(crate::screens::ui15a_direct::editor_scroll_edges())
+    }
+
+    pub fn sync_load_thread() {
+        fwd!(crate::screens::editor_selt_direct::drain_editor_queue())
+    }
+
+    pub fn form_call(what: u32, a: i32, p: usize, r: Option<&[f32; 4]>) -> i32 {
+        let _ = (what, a, p, r);
+        fwd!(crate::screens::editor_form_ffi::sefm_call(what, a, p, r))
     }
     pub fn ee_screens_wall_build(wall: usize) {
         let _ = wall;
-        fwd_unsafe!(crate::screens::placement_ffi::ee_screens_wall_build(wall as *mut _))
+        fwd_unsafe!(crate::screens::placement_ffi::ee_screens_wall_build(&Rec::new(wall as *mut _)))
     }
     pub fn ee_screens_wall_cancel(wall: usize) {
         let _ = wall;
-        fwd_unsafe!(crate::screens::placement_ffi::ee_screens_wall_cancel(wall as *mut _))
+        fwd_unsafe!(crate::screens::placement_ffi::ee_screens_wall_cancel(&Rec::new(wall as *mut _)))
     }
     pub fn ee_screens_gate_build(gate: usize, x: f32, y: f32, direction: i32) {
         let _ = (gate, x, y, direction);
-        fwd_unsafe!(crate::screens::placement_ffi::ee_screens_gate_build(gate as *mut _, x, y, direction))
+        fwd_unsafe!(crate::screens::placement_ffi::ee_screens_gate_build(&Rec::new(gate as *mut _), x, y, direction))
     }
     pub fn ee_screens_gate_cancel(gate: usize) {
         let _ = gate;
-        fwd_unsafe!(crate::screens::placement_ffi::ee_screens_gate_cancel(gate as *mut _))
+        fwd_unsafe!(crate::screens::placement_ffi::ee_screens_gate_cancel(&Rec::new(gate as *mut _)))
     }
     pub fn ee_rts_world_flush_queued_placements(world: usize) {
         let _ = world;
@@ -562,109 +531,10 @@ fn call(op: O, p: usize, a: &[i64], f: &[f32], s: Option<&[u8]>) -> i64 {
 /// same call the C++ made (`None`: the C++ host's, EETestFixture.cpp). The pattern of sim_ops.rs' `direct`.
 fn direct(op: O, p: usize, a: &[i64; 6], f: &[f32; 4], s: Option<&[u8]>) -> Option<i64> {
     use ee_sim::scenario::entry as en;
-    use ee_ui::buttonobj::EeUiButtonCall as B;
-    use ee_ui::direct as ui;
-    use ee_ui::formobj::EeUiFormCall as F;
-    use ee_ui::groupobj::EeUiEntityGroupCall as G;
-    use ee_ui::managerobj::EeUiManagerCall as M;
     let _ = f;
     let cpp = p as *mut c_void;
     let null = std::ptr::null_mut::<c_void>();
-    let field = |read: fn(&ee_ui::controlobj::EeUiControlFields) -> i64| ui::with_fields(cpp, |r| read(r)).unwrap_or(0);
-    let button = |call: B, x: isize| ui::button_call(cpp, call, x, 0).unwrap_or(0) as i64;
     let r = match op {
-        // the editor form and its groups (ee_ui formobj.rs, groupobj.rs: the form is its UIForm base)
-        O::ControlById | O::UiFormControlById => ui::form_call(cpp, F::ControlById, a[0] as u32 as isize, 0) as i64,
-        O::FormControl => ui::control(cpp, a[0] as u32) as i64,
-        O::FormControlCount => ui::form_call(cpp, F::ControlCount, 0, 0) as u32 as i64,
-        O::FormGroupCount => ui::form_call(cpp, F::ControlGroupCount, 0, 0) as u32 as i64,
-        O::FormGroup => ui::form_call(cpp, F::EntityGroup, a[0] as u32 as isize, 0) as i64,
-        O::GroupIsEnabled => i64::from(ui::group_call(cpp, G::IsEnabled, 0) != 0),
-        O::GroupEntityCount => ui::group_call(cpp, G::Count, 0) as u32 as i64,
-        O::GroupEntity => ui::group_call(cpp, G::Entity, a[0] as u32 as isize) as i64,
-        // the controls' records (UIControl's inline getters)
-        O::DisplayMode => field(|r| r.mDisplayMode as i64),
-        O::ControlId => field(|r| r.mId as i64),
-        O::ControlIndex => field(|r| r.mIndex as i64),
-        O::ControlBorder => field(|r| r.mBorderThickness as i64),
-        O::ControlStringTableId => field(|r| r.mStringTableID as i64),
-        O::ControlRect => field(|r| std::ptr::addr_of!(r.mRectangle) as i64),
-        // the kind tests (dynamic_cast, by the control's Rust object)
-        O::IsRadio => i64::from(ui::is_radio(cpp)),
-        O::IsButton => i64::from(ui::is(ui::Kind::Button, cpp)),
-        O::IsCheck => i64::from(ui::control_is(cpp, ee_ui::controlobj::EeUiControlKind::CheckBox)),
-        O::IsList => i64::from(ui::control_is(cpp, ee_ui::controlobj::EeUiControlKind::LBString)),
-        O::IsCivList => i64::from(ui::control_is(cpp, ee_ui::controlobj::EeUiControlKind::CivList)),
-        O::IsCombo => i64::from(ui::is(ui::Kind::Combo, cpp)),
-        O::IsEdit => i64::from(ui::is(ui::Kind::Edit, cpp)),
-        O::IsSlider => i64::from(ui::is(ui::Kind::Slider, cpp)),
-        O::IsTextLabel => i64::from(ui::is(ui::Kind::Label, cpp)),
-        // the buttons, check boxes and radio buttons (ee_ui buttonobj.rs)
-        O::RadioIsChecked => i64::from(button(B::RadioIsChecked, 0) != 0),
-        O::RadioTextLabel | O::CheckTextLabel => button(B::TextLabel, 0),
-        O::CheckIsChecked => i64::from(button(B::CheckIsChecked, 0) != 0),
-        O::CheckSetChecked => {
-            button(B::CheckSetChecked, (a[0] != 0) as isize);
-            0
-        }
-        O::TriStateCheckState => button(B::TriCheckState, 0) as u32 as i64,
-        O::ButtonGeText => button(B::Text, 0),
-        // the combo boxes, lists, edit boxes, sliders and labels
-        O::ComboList => ui::combo_list(cpp) as i64,
-        O::ComboSelection | O::ListSelection => {
-            // SAFETY: live combo/list box and caller's out number
-            unsafe {
-                if op == O::ComboSelection {
-                    ui::combo_current_selection(cpp, a[0] as *mut u32) as i64
-                } else if let Some(l) = ui::list(cpp) {
-                    ee_ui::listobj::ee_ui_list_current_selection(&l, a[0] as *mut u32) as i64
-                } else {
-                    0xd
-                }
-            }
-        }
-        O::ComboSetSelection => {
-            ui::combo_call(cpp, ee_ui::comboobj::EeUiComboCall::SetCurrentSelection, a[0] as u32 as isize, 0);
-            0
-        }
-        O::ComboTextBoxType => {
-            ui::combo_call(cpp, ee_ui::comboobj::EeUiComboCall::TextBoxType, 0, 0).unwrap_or(0) as u32 as i64
-        }
-        O::ListLineCount => ui::list_op(cpp, ee_ui::obj::EeUiOp::ListLineCount, 0, 0, 0).map_or(0, |r| r.0) as i64,
-        O::ListChangeSelection => {
-            let (i, fire, scroll) = (a[0] as u32 as isize, (a[1] != 0) as isize, (a[2] != 0) as isize);
-            ui::list_op(cpp, ee_ui::obj::EeUiOp::ListChangeSelection, i, fire, scroll);
-            0
-        }
-        O::ListHasSelection => {
-            i64::from(ui::list_call(cpp, ee_ui::listobj::EeUiListCall::HasSelection, 0, 0).unwrap_or(0) != 0)
-        }
-        O::EditGeText => ui::edit_call(cpp, ee_ui::editobj::EeUiEditCall::Text, 0, 0).unwrap_or(0) as i64,
-        O::EditLineCount => {
-            ui::edit_call(cpp, ee_ui::editobj::EeUiEditCall::LineCount, 0, 0).unwrap_or(0) as u32 as i64
-        }
-        O::SliderValue | O::SliderMax => {
-            use ee_ui::sliderobj::EeUiSliderCall as S;
-            let call = if op == O::SliderValue { S::CurrentRangeValue } else { S::MaxRange };
-            ui::slider_call(cpp, call, 0, 0).unwrap_or(0) as i32 as i64
-        }
-        O::SliderSetValue => {
-            let v = a[0] as i32 as isize;
-            ui::slider_call(cpp, ee_ui::sliderobj::EeUiSliderCall::SetCurrentRangeValue, v, 0);
-            0
-        }
-        O::LabelGeText => ui::label_call(cpp, ee_ui::labelobj::EeUiLabelCall::Text, 0, 0).unwrap_or(0) as i64,
-        O::LabelLineCount => {
-            ui::label_call(cpp, ee_ui::labelobj::EeUiLabelCall::LineCount, 0, 0).unwrap_or(0) as u32 as i64
-        }
-        // the UI manager (the game's: gUIManager)
-        O::UiFormById => ui::form_by_id(ui::manager_of(null), a[0] as u32) as i64,
-        O::UiFormCount => ui::manager_call(ui::manager_of(null), M::FormCount, 0, 0, 0) as u32 as i64,
-        O::UiFormStacked => ui::manager_call(ui::manager_of(null), M::StackedForm, a[0] as u32 as isize, 0, 0) as i64,
-        O::UiPop => {
-            ui::manager_call(ui::manager_of(null), M::Pop, 0, 0, 0);
-            0
-        }
         // the world, the ghosts, the brush (the Rust bodies the C++ forwarded to)
         O::WorldMap => gc::map::world_map() as i64,
         O::NodeUnitPlayer => gc::records::unit_player(p) as i64,
@@ -675,14 +545,7 @@ fn direct(op: O, p: usize, a: &[i64; 6], f: &[f32; 4], s: Option<&[u8]>) -> Opti
             sys::ee_units_ghost_body(GHOST_DO_FILL_SQUARE, (cpp as usize as u64, 0), None);
             0
         }
-        #[cfg(not(test))]
-        O::BrushSetHighlight => {
-            // SAFETY: the editor's live brush group (its Rust record)
-            unsafe { crate::screens::editor_seplx::ee_screens_sebr_group_highlight(cpp.cast(), f[0], f[1], a[0] != 0) };
-            0
-        }
         // the scenario manager's lists and texts (ee_sim scenario entry.rs)
-        O::SmGetNames => 0,
         O::SmObjectIndex => {
             let objects = ee_sim::scenario::lists::EE_SCENARIO_LIST_OBJECTS;
             en::ee_scenario_en_list(cpp, en::EE_SCENARIO_LS_INDEX_OF, objects, 0, 0, a[0] as *mut c_void) as i32 as i64
@@ -702,16 +565,7 @@ fn direct(op: O, p: usize, a: &[i64; 6], f: &[f32; 4], s: Option<&[u8]>) -> Opti
             en::ee_scenario_en_list(cpp, en::EE_SCENARIO_LS_MOVE, list, from, up, null);
             0
         }
-        // the civilization builder (screens civ_whole_ffi.rs)
-        #[cfg(not(test))]
-        O::CivEdit => crate::screens::civ_whole_ffi::ee_screens_cb_edit_civilization() as i64,
-        #[cfg(not(test))]
-        O::CivBlink => crate::screens::civ_whole_ffi::ee_screens_cb_set_blinking(a[0] != 0) as i64,
         O::C12ActionNew => crate::won_glue::new_rust_simple_action(2, p) as i64,
-        #[cfg(not(test))]
-        O::AlignmentHas => i64::from(crate::screens::editor_hosts::seet_alignment_has(p)),
-        #[cfg(not(test))]
-        O::AlignmentGet => i64::from(crate::screens::editor_hosts::seet_alignment_get(p)),
         _ => return crate::test_fixture::sed_direct(op, p, a, f, s),
     };
     Some(r)
@@ -844,7 +698,6 @@ fn scenario(op: O, p: usize, a: &[i64; 6], f: &[f32; 4], s: Option<&CStr>) -> Op
         O::ObjectUnitAt => store::with_object(elem_id(), |ob| ob.mUnits.items[index] as i64).unwrap_or(0),
         O::AreaSelectMode => store::with_area(elem_id(), |ar| ar.mFields.mSelectMode as i64).unwrap_or(0),
         O::AreaHasRectangle => store::with_area(elem_id(), |ar| ar.mFields.mHasRectangle as i64).unwrap_or(0),
-        O::AreaRect => p as i64,
         O::AreaHasAnchor => store::with_area(elem_id(), |ar| ar.mFields.mHasAnchor as i64).unwrap_or(0),
         O::AreaAnchorX => store::with_area(elem_id(), |ar| ar.mFields.mAnchor.mX as i64).unwrap_or(0),
         O::AreaAnchorY => store::with_area(elem_id(), |ar| ar.mFields.mAnchor.mY as i64).unwrap_or(0),
@@ -943,52 +796,13 @@ pub fn hts(op: O, p: usize, a: i64, s: &str) -> String {
     String::from_utf8_lossy(&htb_s(op, p, a, Some(s))).into_owned()
 }
 
-/// A float (a C++ float or double, widened).
-pub fn hd(op: O, p: usize, a: i64) -> f64 {
-    hdf(op, p, &[a], &[])
-}
-
-/// A float with float arguments.
-pub fn hdf(op: O, p: usize, a: &[i64], f: &[f32]) -> f64 {
-    let _ = (a, f);
-    if op != O::ControlBgOpacity {
-        return 0.0;
-    }
-    // UIControl::GetBgOpacity (the control's Rust record)
-    let mut out = [0f32; 4];
-    ee_ui::direct::control_call_f(p as *mut c_void, ee_ui::controlobj::EeUiControlCall::BgOpacity, 0, 0, &mut out);
-    f64::from(out[0])
-}
-
 /// The C++'s `Num`: an unsigned long printed as a long.
 pub fn num(v: u32) -> String {
     (v as i32).to_string()
 }
 
-/// A `GetCurrentSelection(out) == kErrorOK` query: the selection, or None.
-pub fn sel(op: O, p: usize) -> Option<u32> {
-    let mut v: u32 = 0;
-    (h(op, p, &[&mut v as *mut u32 as i64]) == 0).then_some(v)
-}
-
-/// A GERectangle's sides at `addr` (left, top, right, bottom; its layout is bottom, left, right, top).
-pub fn rect(addr: usize) -> [f32; 4] {
-    // SAFETY: a live GERectangle (four floats)
-    let r = *gc::records::at_head_mut::<[f32; 4]>(addr, 0);
-    [r[1], r[3], r[2], r[0]]
-}
-
-/// The editor brush group's paint rectangle (left, top, right, bottom).
-pub fn brush_rect(brush_group: usize) -> [f32; 4] {
-    let mut out = [0.0f32; 4];
-    h(O::BrushRect, brush_group, &[&mut out as *mut [f32; 4] as i64]);
-    out
-}
-
-/// A GEColor at `addr` (red, green, blue).
-pub fn color(addr: usize) -> [f32; 3] {
-    // SAFETY: a live GEColor (three floats)
-    *gc::records::at_head_mut::<[f32; 3]>(addr, 0)
+fn rect(r: ee_base::math::types::GeRectangle) -> [f32; 4] {
+    [r.left, r.top, r.right, r.bottom]
 }
 
 // ------------------------------------------------------------------------------------------------ the editor
@@ -996,32 +810,6 @@ pub fn color(addr: usize) -> [f32; 3] {
 /// The editor form (`gUIManager->GetScenarioEditorForm()`).
 pub fn editor() -> usize {
     gc::editor_form()
-}
-
-/// The editor form `e`'s Rust record (`mRust`).
-fn form(e: usize) -> *const c_void {
-    h(O::FormRust, e, &[]) as usize as *const c_void
-}
-
-/// One of the form's slots (`GetSlot`; editor_form.rs EE_SCREENS_SEFM_*).
-pub fn slot(s: u32) -> usize {
-    ee_screens_sefm_get(form(editor()) as usize, s)
-}
-
-/// The form `e`'s selected unit count (`GetSelectedUnitCount`).
-pub fn selected_count(e: usize) -> i64 {
-    i64::from(ee_screens_sefm_selected(form(e) as usize, -1))
-}
-
-/// The form `e`'s call `what` (`EEUIFScenarioEditor::Call`: editor_form.rs EE_SCREENS_SEFM_*) with `a`, the object
-/// `p` and the rectangle `r` (left, top, right, bottom).
-pub fn form_call(e: usize, what: u32, a: i32, p: usize, r: Option<&[f32; 4]>) -> i32 {
-    ee_screens_sefm_call(form(e) as usize, (what, a, p), r)
-}
-
-/// A tab group (`GetTabGroup`: kSlotGroup + the group).
-pub fn tab_group(g: u32) -> usize {
-    slot(12 + g)
 }
 
 /// A tab's Rust object (`GetTab`).
@@ -1037,26 +825,194 @@ pub fn trigger_tab() -> usize {
 pub fn unit_tab() -> usize {
     tab(3)
 }
-pub fn player_tab() -> usize {
-    tab(5)
-}
-
-/// The brush group (kSlotBrushGroup).
-pub fn brush_group() -> usize {
-    slot(9)
-}
-
-/// An editor control by its id.
-pub fn control_by_id(id: i64) -> usize {
-    h(O::ControlById, editor(), &[id]) as usize
-}
-
-/// An editor control by its id (decimal or 0x), or "%N": the form's control N (ids repeat on the trigger screens).
-pub fn editor_control(word: &str) -> usize {
+pub(crate) fn tech_filter(word: &str) -> Option<crate::screens::editor_players::TechFilter> {
+    use crate::screens::editor_players::TechFilter;
     use ee_render::gx::cformat::strtoul_0;
     match word.strip_prefix('%') {
-        Some(n) => h(O::FormControl, editor(), &[strtoul_0(n) as i64]) as usize,
-        None => control_by_id(strtoul_0(word) as i64),
+        Some(n) => editor_snapshot().player_headings.tech_filter_at(strtoul_0(n)),
+        None => TechFilter::from_id(strtoul_0(word)),
+    }
+}
+
+pub(crate) fn tech_side(word: &str) -> Option<crate::screens::editor_players::tech::Side> {
+    use ee_render::gx::cformat::strtoul_0;
+    match word.strip_prefix('%') {
+        Some(n) => editor_snapshot().player_headings.tech_side_at(strtoul_0(n)),
+        None => crate::screens::editor_players::tech::Side::from_id(strtoul_0(word)),
+    }
+}
+
+pub(crate) fn game_option(word: &str) -> Option<u32> {
+    use ee_render::gx::cformat::strtoul_0;
+    match word.strip_prefix('%') {
+        Some(n) => editor_snapshot().game_options.control_at(strtoul_0(n)),
+        None => {
+            let id = strtoul_0(word);
+            (0x15f..=0x17c).contains(&id).then_some(id).filter(|&id| editor_snapshot().game_options.has_control(id))
+        }
+    }
+}
+
+pub(crate) fn diplomacy_control(word: &str) -> Option<u32> {
+    use ee_render::gx::cformat::strtoul_0;
+    match word.strip_prefix('%') {
+        Some(n) => editor_snapshot().diplomacy.control_at(strtoul_0(n)),
+        None => {
+            let id = strtoul_0(word);
+            crate::screens::editor_players::DiplomacyGrid::position(id).map(|_| id)
+        }
+    }
+}
+
+pub(crate) fn display_epochs(word: &str) -> bool {
+    use ee_render::gx::cformat::strtoul_0;
+    match word.strip_prefix('%') {
+        Some(n) => editor_snapshot().player_headings.is_display_epochs(strtoul_0(n)),
+        None => strtoul_0(word) == 0x15e,
+    }
+}
+
+pub(crate) fn player_selector(word: &str) -> bool {
+    use crate::screens::editor_form::{PLAYER_ID, PLAYER_INDEX};
+    use ee_render::gx::cformat::strtoul_0;
+    match word.strip_prefix('%') {
+        Some(n) => strtoul_0(n) == PLAYER_INDEX,
+        None => strtoul_0(word) == PLAYER_ID,
+    }
+}
+
+pub(crate) fn player_row_id(word: &str) -> Option<u32> {
+    use ee_render::gx::cformat::strtoul_0;
+    match word.strip_prefix('%') {
+        Some(n) => editor_snapshot().player_headings.player_row_id(strtoul_0(n)),
+        None => Some(strtoul_0(word)),
+    }
+}
+
+pub(crate) fn player_check(word: &str) -> Option<crate::screens::editor_players::PlayerCheck> {
+    crate::screens::editor_players::PlayerCheck::by_id(player_row_id(word)?)
+}
+
+pub(crate) fn max_players(word: &str) -> bool {
+    use ee_render::gx::cformat::strtoul_0;
+    match word.strip_prefix('%') {
+        Some(n) => editor_snapshot().player_headings.is_max_players(strtoul_0(n)),
+        None => strtoul_0(word) == 0x15c,
+    }
+}
+
+pub(crate) fn set_all_players(word: &str) -> bool {
+    use ee_render::gx::cformat::strtoul_0;
+    match word.strip_prefix('%') {
+        Some(n) => editor_snapshot().player_headings.is_set_all(strtoul_0(n)),
+        None => strtoul_0(word) == 0x144,
+    }
+}
+
+pub(crate) fn tech_arrow(word: &str) -> Option<crate::screens::editor_players::TechArrow> {
+    use crate::screens::editor_players::TechArrow;
+    use ee_render::gx::cformat::strtoul_0;
+    match word.strip_prefix('%') {
+        Some(n) => editor_snapshot().player_headings.tech_arrow_at(strtoul_0(n)),
+        None => TechArrow::from_id(strtoul_0(word)),
+    }
+}
+
+pub(crate) fn player_page(word: &str) -> Option<crate::screens::editor_players::PlayerPage> {
+    use crate::screens::editor_players::PlayerPage;
+    use ee_render::gx::cformat::strtoul_0;
+    match word.strip_prefix('%') {
+        Some(n) => editor_snapshot().player_headings.tab_at(strtoul_0(n)),
+        None => PlayerPage::from_id(strtoul_0(word)),
+    }
+}
+
+pub(crate) fn toolbar_row(word: &str) -> Option<crate::screens::editor_form::ToolbarRow> {
+    use crate::screens::editor_form::{ToolbarRow, TOOLBAR_ROWS};
+    use ee_render::gx::cformat::strtoul_0;
+    let first = editor_snapshot().toolbar_start?;
+    match word.strip_prefix('%') {
+        Some(n) => ToolbarRow::at(first, strtoul_0(n)),
+        None => {
+            let id = strtoul_0(word);
+            (0..TOOLBAR_ROWS).filter_map(|i| ToolbarRow::at(0, i)).find(|row| row.id() == id)
+        }
+    }
+}
+
+pub(crate) fn unit_list_control(word: &str) -> Option<u32> {
+    use ee_render::gx::cformat::strtoul_0;
+    if let Some(slot) = word.strip_prefix('%') {
+        let first = editor_snapshot().unit_start?;
+        return match strtoul_0(slot).checked_sub(first)? {
+            0 => Some(0x3f3),
+            10 => Some(0x3f1),
+            14 => Some(0x3f2),
+            15 => Some(0x3f4),
+            _ => None,
+        };
+    }
+    let id = strtoul_0(word);
+    (0x3f1..=0x3f4).contains(&id).then_some(id)
+}
+
+pub(crate) fn unit_filter(word: &str) -> Option<crate::screens::editor_unit::UnitFilter> {
+    use crate::screens::editor_unit::UnitFilter;
+    use ee_render::gx::cformat::strtoul_0;
+    let first = editor_snapshot().unit_start?;
+    match word.strip_prefix('%') {
+        Some(n) => UnitFilter::at(first, strtoul_0(n)),
+        None => UnitFilter::from_id(strtoul_0(word)),
+    }
+}
+
+pub(crate) fn unit_palette(word: &str) -> Option<crate::screens::editor_unit::UnitPalette> {
+    use crate::screens::editor_unit::UnitPalette;
+    use ee_render::gx::cformat::strtoul_0;
+    let first = editor_snapshot().unit_start?;
+    match word.strip_prefix('%') {
+        Some(n) => UnitPalette::at(first, strtoul_0(n)),
+        None => UnitPalette::from_id(strtoul_0(word)),
+    }
+}
+
+pub(crate) fn terrain_row(word: &str) -> Option<crate::screens::editor_terrain::TerrainRow> {
+    use crate::screens::editor_terrain::TerrainRow;
+    use ee_render::gx::cformat::strtoul_0;
+    let first = editor_snapshot().terrain_start?;
+    match word.strip_prefix('%') {
+        Some(n) => TerrainRow::at(first, strtoul_0(n)),
+        None => TerrainRow::from_id(strtoul_0(word)),
+    }
+}
+pub(crate) fn map_row(word: &str) -> Option<crate::screens::editor_map::MapRow> {
+    use crate::screens::editor_map::MapRow;
+    use ee_render::gx::cformat::strtoul_0;
+    let first = editor_snapshot().map_start?;
+    match word.strip_prefix('%') {
+        Some(n) => MapRow::at(first, strtoul_0(n)),
+        None => MapRow::from_id(strtoul_0(word)),
+    }
+}
+
+pub(crate) fn elevation_row(word: &str) -> Option<crate::screens::editor_elevation::ElevationRow> {
+    use crate::screens::editor_elevation::ElevationRow;
+    use ee_render::gx::cformat::strtoul_0;
+    let first = editor_snapshot().elevation_start?;
+    match word.strip_prefix('%') {
+        Some(n) => ElevationRow::at(first, strtoul_0(n)),
+        None => ElevationRow::from_id(strtoul_0(word)),
+    }
+}
+
+/// Resolve script references to the logical brush rows without a toolkit handle.
+pub(crate) fn brush_row(word: &str) -> Option<crate::screens::editor_brush::BrushRow> {
+    use crate::screens::editor_brush::BrushRow;
+    use ee_render::gx::cformat::strtoul_0;
+    let first = editor_snapshot().brush_start?;
+    match word.strip_prefix('%') {
+        Some(n) => BrushRow::at(first, strtoul_0(n)),
+        None => BrushRow::from_id(strtoul_0(word)),
     }
 }
 
@@ -1083,75 +1039,6 @@ pub fn trigger_sub_slot(k: u32, slot: i32) {
 /// `UnitCall`.
 pub fn unit_call(what: u32) {
     ee_screens_seun_call(unit_tab(), what, 0, 0.0, 0.0, 0)
-}
-
-/// `EEUIShell::Op(control, op, a, b)`.
-pub fn shell_op(control: usize, op: u32, a: i64, b: i64) -> i64 {
-    h(O::ShellOp, control, &[op as i64, a, b])
-}
-
-/// A control's display mode.
-pub fn display_mode(control: usize) -> u32 {
-    h(O::DisplayMode, control, &[]) as u32
-}
-
-/// A string list's line count.
-pub fn line_count(list: usize) -> u32 {
-    h(O::ListLineCount, list, &[]) as u32
-}
-
-/// A control's trigger event (0: none).
-pub fn trigger_event(control: usize, trigger: u32) -> usize {
-    super::sim_ops::h(super::sim_ops::EeSimDriverSim::ControlTriggerEvent, control, &[trigger as i64]) as usize
-}
-
-/// An event processed by the editor form for `control`.
-pub fn process_event(event: usize, control: usize) {
-    h(O::ProcessEvent, event, &[control as i64]);
-}
-
-/// The trigger tab's condition screen's controls (EESETSConditionControls: 23 pointers).
-#[repr(C)]
-pub struct CondControls {
-    pub labels: [usize; 5],
-    pub edits: [usize; 2],
-    pub text_edit: usize,
-    pub combos: [usize; 3],
-    pub scenario: [usize; 4],
-    pub checks: [usize; 3],
-    pub players: [usize; 2],
-    pub radios: [usize; 2],
-    pub slider: usize,
-}
-
-/// The effect screen's controls (EESETSEffectControls: 46 pointers).
-#[repr(C)]
-pub struct EffControls {
-    pub labels: [usize; 13],
-    pub edits: [usize; 2],
-    pub edits2: [usize; 2],
-    pub text_edit: usize,
-    pub edit48: usize,
-    pub combos: [usize; 4],
-    pub effect_combos: [usize; 2],
-    pub scenario: [usize; 4],
-    pub players: [usize; 3],
-    pub radios: [usize; 6],
-    pub sliders: [usize; 4],
-    pub checks: [usize; 2],
-    pub lists: [usize; 2],
-}
-
-/// The condition screen's controls.
-pub fn condition_controls() -> &'static CondControls {
-    // SAFETY: the screen's shared controls (EESETSConditionControls, pointers only), alive while the editor is
-    gc::records::at_head_mut::<CondControls>(ee_screens_secd_handle(trigger_sub(1), 0), 0)
-}
-
-/// The effect screen's controls.
-pub fn effect_controls() -> &'static EffControls {
-    // SAFETY: as condition_controls
-    gc::records::at_head_mut::<EffControls>(ee_screens_sefx_handle(trigger_sub(2), 0), 0)
 }
 
 // ------------------------------------------------------------------------------------------------ the actions
@@ -1303,10 +1190,8 @@ mod tests {
 
     #[test]
     fn layouts() {
-        assert_eq!(std::mem::size_of::<CondControls>(), 23 * std::mem::size_of::<usize>());
-        assert_eq!(std::mem::size_of::<EffControls>(), 46 * std::mem::size_of::<usize>());
-        let r = [4.0f32, 1.0, 3.0, 2.0]; // bottom, left, right, top
-        assert_eq!(rect(r.as_ptr() as usize), [1.0, 2.0, 3.0, 4.0]);
+        let r = ee_base::math::types::GeRectangle { bottom: 4.0, left: 1.0, right: 3.0, top: 2.0 };
+        assert_eq!(rect(r), [1.0, 2.0, 3.0, 4.0]);
         assert_eq!(num(u32::MAX), "-1");
         assert_eq!(c_text(b"a\0b").as_bytes(), b"ab");
     }

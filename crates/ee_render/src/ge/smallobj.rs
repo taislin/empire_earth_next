@@ -48,7 +48,8 @@ pub enum EeGeObjOp {
     PlatWindowDestroy,
     /// `PlatWindowSetSize(obj, a, b)`.
     PlatWindowSetSize,
-    /// `PlatWindowGetPosition(obj, a, b)` (`int32_t*` outputs).
+    /// Fake host position (`int32_t*` outputs).
+    #[cfg(test)]
     PlatWindowPosition,
 }
 
@@ -75,25 +76,16 @@ impl Host {
 }
 
 /// The platform font, text and window calls (`PlatFontCreate`, `PlatFontDestroy`, `PlatFontGetMetrics`' height, the
-/// text functions' table, `PlatWindowDestroy`, `PlatWindowSetSize`, `PlatWindowGetPosition`: ee_base, Rust since the
+/// text functions' table, `PlatWindowDestroy`, `PlatWindowSetSize`: ee_base, Rust since the
 /// platform layer moved) and the objects' strings' news and deletes (cppobj.rs `owned`) made here rather than
 /// through the C++ host; a test's fake host answers them instead.
 ///
 /// # Safety
 /// The operation's arguments are as `EeGeObjOp` describes.
-// platform/PlatWindow.h (ee_base plat_sdl)
-/// cbindgen:ignore
-#[cfg(not(test))]
-mod plat_window {
-
-    pub(crate) use ee_base::plat_sdl::exports::PlatWindowDestroy;
-    pub(crate) use ee_base::plat_sdl::exports::PlatWindowGetPosition;
-    pub(crate) use ee_base::plat_sdl::exports::PlatWindowSetSize;
-}
-
 #[cfg(not(test))]
 unsafe fn platform_op(op: EeGeObjOp, obj: usize, a: isize, b: isize) -> Option<isize> {
     use ee_base::plat_ui::font::{PlatFont, PlatFontCreate, PlatFontDestroy, PlatFontGetMetrics, PlatFontMetrics};
+    use ee_base::plat_winit::exports as plat_window;
     Some(match op {
         EeGeObjOp::PlatFontCreate => {
             let flag = |bit: isize| ((b >> bit) & 1) as std::ffi::c_int;
@@ -116,10 +108,6 @@ unsafe fn platform_op(op: EeGeObjOp, obj: usize, a: isize, b: isize) -> Option<i
         }
         EeGeObjOp::PlatWindowSetSize => {
             plat_window::PlatWindowSetSize(obj as *mut _, a as i32, b as i32);
-            0
-        }
-        EeGeObjOp::PlatWindowPosition => {
-            plat_window::PlatWindowGetPosition(obj as *mut _, a as *mut i32, b as *mut i32);
             0
         }
         // the objects' own strings (cppobj.rs `owned`; were the C++ host's news and deletes)
@@ -164,6 +152,7 @@ pub struct EeGeFont {
     quality: u32,
     style: u32,
     /// `mFontBitmap` (referenced).
+    #[cfg(test)]
     bitmap: usize,
     size: u32,
     height: i32,
@@ -192,16 +181,27 @@ pub unsafe fn ee_ge_font_new(
     if font != 0 {
         cell = host.op(EeGeObjOp::PlatFontHeight, font, 0, 0) as i32;
     }
-    Box::into_raw(Box::new(EeGeFont { host, name, font, quality, style, bitmap: 0, size, height: cell }))
+    Box::into_raw(Box::new(EeGeFont {
+        host,
+        name,
+        font,
+        quality,
+        style,
+        #[cfg(test)]
+        bitmap: 0,
+        size,
+        height: cell,
+    }))
 }
 
-/// `~GEFont`: the platform font destroyed, the font bitmap released, then the name.
+/// `~GEFont`: the platform font destroyed, then the name.
 ///
 /// # Safety
 /// `p` is from `ee_ge_font_new`; it is not used again.
 pub unsafe fn ee_ge_font_destroy(p: *mut EeGeFont) {
     let f = Box::from_raw(p);
     f.host.op(EeGeObjOp::PlatFontDestroy, f.font, 0, 0);
+    #[cfg(test)]
     if f.bitmap != 0 {
         f.host.op(EeGeObjOp::RefDereference, f.bitmap, 0, 0);
     }
@@ -221,6 +221,7 @@ pub unsafe fn ee_ge_font_compare(p: *const EeGeFont, name: *const c_void, style:
 ///
 /// # Safety
 /// `p` is live; `bitmap` is a font bitmap.
+#[cfg(test)]
 pub unsafe fn ee_ge_font_set_bitmap(p: *mut EeGeFont, bitmap: *mut c_void) {
     (*p).bitmap = bitmap as usize;
     cppobj::reference(bitmap as usize);
@@ -230,6 +231,7 @@ pub unsafe fn ee_ge_font_set_bitmap(p: *mut EeGeFont, bitmap: *mut c_void) {
 ///
 /// # Safety
 /// `p` is live.
+#[cfg(test)]
 pub unsafe fn ee_ge_font_bitmap(p: *const EeGeFont) -> *mut c_void {
     (*p).bitmap as *mut c_void
 }
@@ -386,21 +388,6 @@ pub unsafe fn ee_ge_text_set_text(p: *mut EeGeText, text: *const c_void) {
     compute_extent(t);
 }
 
-/// `SetText(UWideString(utf8))`: a temporary wide string of the UTF-8 text assigned, the extent measured again (the
-/// font bitmap's cells, `fbobj.rs`).
-///
-/// # Safety
-/// `p` is live; `utf8` is NUL-terminated.
-pub(crate) unsafe fn text_set_utf8(p: *mut EeGeText, utf8: *const std::ffi::c_char) {
-    let t = &mut *p;
-    let bytes = std::ffi::CStr::from_ptr(utf8).to_bytes();
-    let mut temp = ee_base::ustring::EeUWideString::new();
-    temp.assign_bytes(bytes);
-    cppobj::wstr(t.text).assign_from(&temp);
-    temp.free_buffer();
-    compute_extent(t);
-}
-
 /// `SetText(UWideString(text))` of a C string (the `UWideString(const char*)` constructor's temporary assigned,
 /// then freed; the extent measured again): the game's Rust callers' `text->SetText(EEShimText(...))`.
 ///
@@ -547,14 +534,19 @@ pub unsafe fn ee_ge_win_destroy(p: *mut EeGeWin) {
 /// # Safety
 /// `p` is live.
 pub unsafe fn ee_ge_win_origin(p: *mut EeGeWin) -> *const Ge2DPoint {
-    let (host, window) = ((*p).host, (*p).window);
-    let (mut x, mut y) = (0i32, 0i32);
-    host.op(
-        EeGeObjOp::PlatWindowPosition,
-        window,
-        std::ptr::from_mut(&mut x) as isize,
-        std::ptr::from_mut(&mut y) as isize,
-    );
+    #[cfg(not(test))]
+    let (x, y) = ee_base::plat_winit::exports::PlatWindowGetPosition((*p).window as *mut _);
+    #[cfg(test)]
+    let (x, y) = {
+        let (mut x, mut y) = (0i32, 0i32);
+        (*p).host.op(
+            EeGeObjOp::PlatWindowPosition,
+            (*p).window,
+            std::ptr::from_mut(&mut x) as isize,
+            std::ptr::from_mut(&mut y) as isize,
+        );
+        (x, y)
+    };
     (*p).origin = Ge2DPoint { x: x as f32, y: y as f32 };
     &(*p).origin
 }

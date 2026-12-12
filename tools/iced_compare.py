@@ -1,22 +1,14 @@
-"""Side by side: the toolkit's screens against their iced versions (docs/progress/iced-migration-plan.md, "Playbook").
+"""Check live iced screens against the frozen references, or compare two archived captures.
 
-  python -I tools/iced_compare.py --switch ui_iced.main_menu [--switch ...] [--exercise tour] [--data TREE]
-  python -I tools/iced_compare.py --a EVIDENCE_DIR --b EVIDENCE_DIR        # two runs already made
+  python -I tools/iced_compare.py --reference --exercise iced [--data TREE]
+  python -I tools/iced_compare.py --a EVIDENCE_DIR --b EVIDENCE_DIR
 
-Runs the fixture driver's exercise twice through a harness slot (tools/harness/slot.py): A with the switches off
-(the toolkit draws), B with them on (iced draws), extra fixture_game.py options after `--`. Then, for every
-milestone capture (`<name>.bmp`) the two runs share, writes `<name>.png` into the output folder: A | B | the
-difference (black where equal, brighter where they differ), and `report.md` / `report.json`: each milestone's
-share of differing pixels (any channel off by more than --tolerance), its limit (--max-diff or per-milestone
-override with a reason), gameplay state match (PT and selection), PASS/FAIL verdict, and the box around differing
-pixels.
+The reference gate runs the exercise normally and with blank glyphs. Supply --b and --b-blank to
+reuse existing evidence. The manifest fixes the reference images, text masks and allowed differences.
 
-With --text-mask it also runs both sides with EE_TEST_BLANK_GLYPHS=1 (every glyph empty, the layout unchanged):
-the pixels where a capture differs from its blank one are text, and the report splits each milestone's difference
-into the part inside that text mask and the part outside it (non-text), plus the blank captures' own difference.
-
-Exits non-zero when any milestone exceeds its allowed threshold or any gameplay milestone has mismatched state
-(PT or selection) between A and B. Pure Python: no image library.
+The offline comparison requires both evidence folders. Use --a-blank and --b-blank for text masks.
+It checks milestone coverage, screen and gameplay state, and the pixel difference per milestone.
+Both modes write side-by-side images and reports in Markdown and JSON. Any failure exits nonzero.
 """
 
 import argparse
@@ -73,6 +65,7 @@ EXPECTED_EDITOR_STATE = {
     'editor-tech-tab': dict(editor_tab=5, editor_players_page=3),
     'editor-players-options': dict(editor_tab=5, editor_players_page=4),
     'editor-players-options-edited': dict(editor_tab=5, editor_players_page=4),
+    'editor-players-options-pair': dict(editor_tab=5, editor_players_page=4),
     'editor-instructions-tab': dict(editor_tab=6),
 }
 
@@ -259,40 +252,6 @@ WRONG_VIEW_PEERS = {
     'civ-builder': ('civ-save', 'civ-choice', 'main-menu'),
 }
 
-# All 30 ui_iced config switches (crates/ee_game/src/app/settings.rs).
-ALL_ICED_SWITCHES = (
-    'ui_iced.main_menu',
-    'ui_iced.single_player',
-    'ui_iced.settings',
-    'ui_iced.random_map',
-    'ui_iced.campaign',
-    'ui_iced.load_save',
-    'ui_iced.scenario_picker',
-    'ui_iced.pause_menu',
-    'ui_iced.chat_log',
-    'ui_iced.post_game',
-    'ui_iced.civ_builder',
-    'ui_iced.hud',
-    'ui_iced.save_game',
-    'ui_iced.game_tools',
-    'ui_iced.scenario_intro',
-    'ui_iced.diplomacy',
-    'ui_iced.scenario_editor',
-    'ui_iced.custom_campaign',
-    'ui_iced.campaign_scenario',
-    'ui_iced.civ_choice',
-    'ui_iced.chat_input',
-    'ui_iced.splash',
-    'ui_iced.editor_subscreens',
-    'ui_iced.campaign_editor',
-    'ui_iced.editor_triggers',
-    'ui_iced.lan_lobby',
-    'ui_iced.won_internet',
-    'ui_iced.won_dialogs',
-    'ui_iced.won_staging',
-    'ui_iced.modal_dialog',
-)
-
 # Built-in per-milestone overrides: {milestone_name: {"max_diff": float_percent, "reason": str}}.
 # Empty by default so --max-diff (2.0%) is enforced on every milestone unless explicitly overridden with a reason.
 DEFAULT_OVERRIDES = {}
@@ -333,6 +292,7 @@ EXPECTED_MILESTONES = {
         'editor-players-ai-edited',
         'editor-players-options',
         'editor-players-options-edited',
+        'editor-players-options-pair',
         'editor-players-epoch-list',
         'editor-players-page2',
         'editor-players-tab',
@@ -793,7 +753,17 @@ def check_gameplay_state(state_a, state_b):
     return True, None
 
 
-def check_milestone_state(name, state_a, state_b, gameplay, exercise=None):
+# Form 30 was the deleted toolkit lobby underneath gameplay. Only these frozen
+# WON captures crossed launch with it still on the stack. Archived pair checks
+# and new freezes must keep using exact equality.
+_WON_LAUNCH_STACKS = {
+    'host-pause-menu-mp': ([12, 30, 11, 28], [12, 11, 28]),
+    'host-splash-mp': ([12, 30, 23], [12, 23]),
+    'joiner-splash-mp': ([12, 30, 23], [12, 23]),
+}
+
+
+def check_milestone_state(name, state_a, state_b, gameplay, exercise=None, *, frozen_reference=False):
     """Verify UI state for every milestone: form/stack match, editor tab/sub-tab expectations, and gameplay PT/sel."""
     issues = []
     require_form = exercise in ('tour', 'iced') or state_a.get('form') is not None or state_b.get('form') is not None
@@ -805,9 +775,15 @@ def check_milestone_state(name, state_a, state_b, gameplay, exercise=None):
             issues.append(f'form mismatch (A={form_a}, B={form_b})')
 
     stack_a, stack_b = state_a.get('stack'), state_b.get('stack')
-    if stack_a is not None or stack_b is not None:
-        if stack_a != stack_b:
-            issues.append(f'stack mismatch (A={stack_a}, B={stack_b})')
+    launch = _WON_LAUNCH_STACKS.get(name) if frozen_reference and exercise == 'won' else None
+    if launch:
+        original, live = launch
+        if stack_a != original or stack_b != live:
+            issues.append(f'stack mismatch (expected frozen {original} and live {live}, A={stack_a}, B={stack_b})')
+        if form_a != original[-1] or form_b != live[-1]:
+            issues.append(f'expected form {live[-1]} for {name} (A={form_a}, B={form_b})')
+    elif stack_a != stack_b:
+        issues.append(f'stack mismatch (A={stack_a}, B={stack_b})')
 
     exp_form = EXPECTED_TOUR_FORM.get(name)
     if exp_form is not None and require_form:
@@ -1068,7 +1044,7 @@ def parse_size(spec):
     return (w, h)
 
 
-def run(exercise, switches, on, data, extra, owner, size=DEFAULT_SIZE, blank=False):
+def run(exercise, data, extra, owner, size=DEFAULT_SIZE, blank=False):
     if exercise == 'won':
         driver_cmd = [sys.executable, '-I', 'tools/harness/lan_game.py', '--lobby-only', '--password-join',
                       '--launch-holds', '--timeout', '1200']
@@ -1083,17 +1059,18 @@ def run(exercise, switches, on, data, extra, owner, size=DEFAULT_SIZE, blank=Fal
         driver_cmd += ['--config', f'display.window_width={w}', '--config', f'display.window_height={h}']
     if not any('display.resolution.' in x for x in extra):
         driver_cmd += ['--config', f'display.resolution.width={w}', '--config', f'display.resolution.height={h}']
-    for s in switches:
-        driver_cmd += ['--config', f'{s}={"true" if on else "false"}']
     driver_cmd += extra
     if os.environ.get('EE_HARNESS_SLOT'):
         cmd = driver_cmd
     else:
         cmd = [sys.executable, '-I', 'tools/harness/slot.py', 'run', '--owner', owner, '--'] + driver_cmd
-    if sys.platform.startswith('linux') and not os.environ.get('DISPLAY') and shutil.which('xvfb-run'):
-        cmd = ['xvfb-run', '-a', '-s', '-screen 0 1280x960x24'] + cmd
-    label = ('B (iced)' if on else 'A (toolkit)') + (' blank glyphs' if blank else '')
     env = dict(os.environ)
+    if sys.platform.startswith('linux') and not env.get('DISPLAY') and shutil.which('xvfb-run'):
+        # winit would otherwise prefer the parent shell's Wayland session over our Xvfb display.
+        env.pop('WAYLAND_DISPLAY', None)
+        env.pop('WAYLAND_SOCKET', None)
+        cmd = ['xvfb-run', '-a', '-s', '-screen 0 1280x960x24'] + cmd
+    label = 'B (iced)' + (' blank glyphs' if blank else '')
     if blank:
         env[BLANK_GLYPHS_ENV] = '1'
     else:
@@ -1110,7 +1087,7 @@ def run(exercise, switches, on, data, extra, owner, size=DEFAULT_SIZE, blank=Fal
     return pathlib.Path(evidence[-1].strip())
 
 
-def compare_runs(ev_a, ev_b, out, switches=(), tolerance=8, max_diff=2.0, overrides=None, exercise=None,
+def compare_runs(ev_a, ev_b, out, tolerance=8, max_diff=2.0, overrides=None, exercise=None,
                  expected_size=DEFAULT_SIZE, ev_a_blank=None, ev_b_blank=None, mask_pad=1,
                  expected_milestones=None):
     """Compare all BMP milestones in ev_a and ev_b, writing PNGs, report.json, and report.md -> report dict."""
@@ -1142,7 +1119,6 @@ def compare_runs(ev_a, ev_b, out, switches=(), tolerance=8, max_diff=2.0, overri
         exercise=exercise,
         a=str(ev_a),
         b=str(ev_b),
-        switches=list(switches),
         tolerance=tolerance,
         max_diff=max_diff,
         expected_size=list(expected_size) if expected_size is not None else None,
@@ -1158,7 +1134,7 @@ def compare_runs(ev_a, ev_b, out, switches=(), tolerance=8, max_diff=2.0, overri
         f'# iced compare{f" ({exercise})" if exercise else ""}',
         '',
         f'- A (toolkit): `{ev_a}`',
-        f'- B (iced, {", ".join(switches) or "?"}): `{ev_b}`',
+        f'- B (iced): `{ev_b}`',
         f'- tolerance {tolerance}; max diff {max_diff:.2f}%; expected size {size_label}; images: A | B | difference',
         '',
         '| milestone | differing | limit | status | reason / notes | box (x0, y0, x1, y1) | image |',
@@ -1627,7 +1603,7 @@ def reference_gate(exercise, ev_b, ev_b_blank, out, root=None, manifest_path=Non
             issues.append(f'drift from frozen B: text {drift["text_pct"]:.2f}% > {limits["drift_text_pct"]:.2f}%')
         state_b = milestone_state(pathlib.Path(ev_b), name, sum_b, bmp_path=bmps_b[name])
         ok, why = check_milestone_state(name, entry['state_a'], state_b, bool(entry.get('gameplay')),
-                                        exercise=exercise)
+                                        exercise=exercise, frozen_reference=True)
         if not ok:
             issues.append(why)
         rows, w, h, _ = compare(a, b, limits['tolerance'])
@@ -1682,34 +1658,32 @@ def reference_main(ap, a):
     if a.exercise not in EXPECTED_MILESTONES:
         ap.error(f'--exercise is required ({", ".join(sorted(EXPECTED_MILESTONES))})')
     defaults = dict(tolerance=8, max_diff=2.0, size='1024x768', mask_pad=1)
-    given = [k for k, v in defaults.items() if getattr(a, k) != v] + (['overrides'] if a.overrides else []) +         (['override'] if a.override else [])
+    given = [k for k, v in defaults.items() if getattr(a, k) != v]
+    given.extend(k for k in ('overrides', 'override') if getattr(a, k))
     if given:
         ap.error('the frozen references carry their own limits: ' + ', '.join(f'--{k.replace("_", "-")}' for k in given)
                  + ' cannot be given')
-    switches = list(ALL_ICED_SWITCHES)
-    out = a.out or ROOT / 'build' / 'iced_compare' / (time.strftime('%Y%m%d-%H%M%S') + f'-{a.exercise}')
+    if a.reference and (a.a or a.a_blank):
+        ap.error('--reference uses the frozen A captures')
+    if a.freeze and not a.rebaseline_b and not (a.a and a.a_blank):
+        ap.error('--freeze needs archived --a and --a-blank evidence')
+    if a.rebaseline_b and (a.a or a.a_blank):
+        ap.error('--rebaseline-b only replaces B captures')
+    ev_b = a.b or run(a.exercise, a.data, a.extra, a.owner)
+    ev_bb = a.b_blank or run(a.exercise, a.data, a.extra, a.owner, blank=True)
     if a.reference:
-        if a.a or a.a_blank:
-            ap.error('--reference has no run A: the frozen references stand for it')
-        ev_b = a.b or run(a.exercise, switches, True, a.data, a.extra, a.owner)
-        ev_bb = a.b_blank or run(a.exercise, switches, True, a.data, a.extra, a.owner, blank=True)
+        out = a.out or ROOT / 'build' / 'iced_compare' / (time.strftime('%Y%m%d-%H%M%S') + f'-{a.exercise}')
         report = reference_gate(a.exercise, ev_b, ev_bb, out)
         print(f'COMPARE {out} {"PASS" if report["passed"] else "FAIL"}')
         return 0 if report['passed'] else 1
     if a.rebaseline_b:
-        ev_b = a.b or run(a.exercise, switches, True, a.data, a.extra, a.owner)
-        ev_bb = a.b_blank or run(a.exercise, switches, True, a.data, a.extra, a.owner, blank=True)
         try:
             rebaseline_b(a.exercise, a.rebaseline_b, ev_b, ev_bb)
         except ValueError as e:
             sys.exit(str(e))
         return 0
-    ev_a = a.a or run(a.exercise, switches, False, a.data, a.extra, a.owner)
-    ev_b = a.b or run(a.exercise, switches, True, a.data, a.extra, a.owner)
-    ev_ab = a.a_blank or run(a.exercise, switches, False, a.data, a.extra, a.owner, blank=True)
-    ev_bb = a.b_blank or run(a.exercise, switches, True, a.data, a.extra, a.owner, blank=True)
     try:
-        freeze(a.exercise, ev_a, [ev_b, *a.b_also], ev_ab, [ev_bb, *a.b_blank_also], source=a.source,
+        freeze(a.exercise, a.a, [ev_b, *a.b_also], a.a_blank, [ev_bb, *a.b_blank_also], source=a.source,
                add=a.add_milestone or None)
     except ValueError as e:
         sys.exit(str(e))
@@ -1719,13 +1693,10 @@ def reference_main(ap, a):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--switch', action='append', default=[], help='a ui_iced config key (block.key), e.g. ui_iced.main_menu')
-    ap.add_argument('--all-switches', action='store_true',
-                    help='enable/disable all 29 ui_iced switches (instead of listing each --switch)')
     ap.add_argument('--exercise', default=None,
-                    help='fixture_game exercise (tour, iced, ...) or won (lan_game); defaults to tour when running')
+                    help='exercise to run or compare (tour, iced or won)')
     ap.add_argument('--data', help='the data tree (fixture_game.py --data)')
-    ap.add_argument('--a', type=pathlib.Path, help='evidence folder of a toolkit run (skips running A)')
+    ap.add_argument('--a', type=pathlib.Path, help='archived toolkit evidence folder')
     ap.add_argument('--b', type=pathlib.Path, help='evidence folder of an iced run (skips running B)')
     ap.add_argument('--out', type=pathlib.Path, help='default build/iced_compare/<time>')
     ap.add_argument('--tolerance', type=int, default=8, help='a channel difference counted as equal (default 8)')
@@ -1733,9 +1704,7 @@ def main(argv=None):
                     help='maximum allowed percentage of differing pixels per milestone (default 2.0)')
     ap.add_argument('--size', default='1024x768', metavar='WxH',
                     help='required capture size WxH for both runs (default 1024x768)')
-    ap.add_argument('--text-mask', action='store_true',
-                    help=f'also run both sides with {BLANK_GLYPHS_ENV}=1 and report the difference outside the text '
-                         'pixels (does not alter PASS/FAIL)')
+    ap.add_argument('--text-mask', action='store_true', help='require both blank-glyph folders in offline mode')
     ap.add_argument('--a-blank', type=pathlib.Path, help='evidence folder of a blank-glyph toolkit run (--text-mask)')
     ap.add_argument('--b-blank', type=pathlib.Path, help='evidence folder of a blank-glyph iced run (--text-mask)')
     ap.add_argument('--mask-pad', type=int, default=1, help='pixels the text mask grows by (default 1)')
@@ -1748,8 +1717,7 @@ def main(argv=None):
                     help='the gate after the toolkit: live iced (B and its blank-glyph run) against the frozen '
                          'references (tests/iced_references); the limits are in the manifest, none can be given')
     ap.add_argument('--freeze', action='store_true',
-                    help='freeze the references of the exercise from a --text-mask run (--a, --b, --a-blank, --b-blank, '
-                         'or run here); refuses an exercise already frozen')
+                    help='freeze from archived --a and --a-blank evidence paired with iced captures')
     ap.add_argument('--source', default='', help='--freeze: what the references were frozen from (a commit)')
     ap.add_argument('--rebaseline-b', action='append', default=[], metavar='MILESTONE',
                     help='with --freeze: re-freeze only frozen B of these milestones from a live iced run (--b and '
@@ -1762,17 +1730,14 @@ def main(argv=None):
                     help='--freeze: another blank-glyph iced run of the same build (repeatable)')
     ap.add_argument('extra', nargs='*', help='after --: more fixture_game.py / lan_game.py options')
     a = ap.parse_args(argv)
+    if not a.freeze and (a.rebaseline_b or a.add_milestone or a.b_also or a.b_blank_also or a.source):
+        ap.error('reference maintenance options require --freeze')
     if a.reference or a.freeze:
         return reference_main(ap, a)
-    switches = list(ALL_ICED_SWITCHES) if a.all_switches else list(a.switch)
-    if a.all_switches and a.switch:
-        for s in a.switch:
-            if s not in switches:
-                switches.append(s)
-    if (a.a is None or a.b is None) and not switches:
-        ap.error('--switch or --all-switches is needed to run A or B')
-    if (a.text_mask or a.a_blank or a.b_blank) and (a.a_blank is None or a.b_blank is None) and not switches:
-        ap.error('--switch or --all-switches is needed to run the blank-glyph captures')
+    if not (a.a and a.b):
+        ap.error('pass --reference --exercise NAME for a live run, or both --a and --b for archived evidence')
+    if (a.text_mask or a.a_blank or a.b_blank) and not (a.a_blank and a.b_blank):
+        ap.error('offline text masks require both --a-blank and --b-blank')
     if not math.isfinite(a.max_diff) or a.max_diff < 0.0:
         ap.error('--max-diff must be a non-negative finite number')
     try:
@@ -1783,14 +1748,10 @@ def main(argv=None):
         overrides = load_overrides(a.overrides, a.override)
     except (OSError, ValueError) as e:
         ap.error(str(e))
-    need_run = (a.a is None or a.b is None
-                or ((a.text_mask or a.a_blank or a.b_blank) and (a.a_blank is None or a.b_blank is None)))
     if a.exercise is not None:
         if a.exercise not in EXPECTED_MILESTONES:
             ap.error(f'unknown --exercise {a.exercise!r}; expected one of: {", ".join(sorted(EXPECTED_MILESTONES))}')
         exercise = a.exercise
-    elif need_run:
-        exercise = 'tour'
     else:
         try:
             exercise = infer_exercise(a.a, a.b)
@@ -1802,25 +1763,14 @@ def main(argv=None):
                 f'from summary.json or captured milestones ({", ".join(sorted(EXPECTED_MILESTONES))})'
             )
     out = a.out or ROOT / 'build' / 'iced_compare' / time.strftime('%Y%m%d-%H%M%S')
-    ev_a = a.a or run(exercise, switches, False, a.data, a.extra, a.owner, size=expected_size)
-    ev_b = a.b or run(exercise, switches, True, a.data, a.extra, a.owner, size=expected_size)
-    ev_a_blank = ev_b_blank = None
-    if a.text_mask or a.a_blank or a.b_blank:
-        ev_a_blank = a.a_blank or run(exercise, switches, False, a.data, a.extra, a.owner, size=expected_size,
-                                      blank=True)
-        ev_b_blank = a.b_blank or run(exercise, switches, True, a.data, a.extra, a.owner, size=expected_size,
-                                      blank=True)
-    _tools_dir = str(pathlib.Path(__file__).resolve().parent)
-    if _tools_dir not in sys.path:
-        sys.path.insert(0, _tools_dir)
     import iced_view_coverage
     cov_errors = iced_view_coverage.check_coverage(expected_milestones=EXPECTED_MILESTONES)
     if cov_errors:
         sys.exit('iced view coverage check failed:\n  ' + '\n  '.join(cov_errors))
     try:
-        report = compare_runs(ev_a, ev_b, out, switches=switches, tolerance=a.tolerance,
+        report = compare_runs(a.a, a.b, out, tolerance=a.tolerance,
                               max_diff=a.max_diff, overrides=overrides, exercise=exercise,
-                              expected_size=expected_size, ev_a_blank=ev_a_blank, ev_b_blank=ev_b_blank,
+                              expected_size=expected_size, ev_a_blank=a.a_blank, ev_b_blank=a.b_blank,
                               mask_pad=a.mask_pad)
     except RuntimeError as e:
         sys.exit(str(e))

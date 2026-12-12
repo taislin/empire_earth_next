@@ -454,8 +454,6 @@ pub const EE_SCREENS_GA_N_OPTIONS: i64 = 20;
 pub const EE_SCREENS_GA_N_CONNECT_ADDRESS: i64 = 21;
 /// The connection request (i1 the firewall flag) made, started (i2 set) and given as local input.
 pub const EE_SCREENS_GA_N_REQUEST: i64 = 22;
-/// The lobby's open event: the client's (i1 set) or the server's.
-pub const EE_SCREENS_GA_N_LOBBY_EVENT: i64 = 23;
 /// `gPlayerName` = `mPlayerName` (i1 0) or the Sierra user id setting.
 pub const EE_SCREENS_GA_N_SET_NAME: i64 = 24;
 pub const EE_SCREENS_GA_N_DETECTED_COUNT: i64 = 25;
@@ -595,7 +593,7 @@ const ANIMAL_ID_HUNTED: i64 = 1000;
 const SHIFT: u32 = 1;
 const CONTROL: u32 = 2;
 
-/// The host (`ee_screenscpp_ga`, `ee_screenscpp_ga_record`).
+/// The host (`ee_screenscpp_ga`, `action_record`).
 pub trait GaHost {
     /// One op on the action `r` (`EE_SCREENS_GA_OP_*`): `p` an object, `i` and `f` its arguments and answers.
     fn op(&mut self, op: u32, r: *mut EeScreensGaFields, p: usize, i: &mut [i64; 8], f: &mut [f32; 8]) -> i64;
@@ -863,8 +861,8 @@ impl<'a, H: GaHost> Ga<'a, H> {
             EE_SCREENS_GA_CENTER_CAMERA => self.center_camera(),
             EE_SCREENS_GA_JOIN => self.join(),
             EE_SCREENS_GA_MINI_MAP => match self.get().mMode {
-                0 => self.mini_map_center(),
-                1 => self.mini_map_send(),
+                0 => self.mini_map_center(None),
+                1 => self.mini_map_send(None),
                 _ => {}
             },
             EE_SCREENS_GA_PLAYER_EVENT => self.player_event(),
@@ -1666,13 +1664,35 @@ impl<'a, H: GaHost> Ga<'a, H> {
 
     // ---- the mini map (EEAMiniMap) ----
 
+    /// Execute a HUD click under the same locks as other queued game actions. The point comes
+    /// from the event itself, so these paths never query an EEAMiniMap object's point.
+    pub(crate) fn hud_minimap(h: &'a mut H, action: crate::screens::actions::MinimapAction, matrix: [f32; 6]) {
+        use crate::screens::actions::MinimapAction;
+        let mut fields = EeScreensGaFields::zeroed(EE_SCREENS_GA_MINI_MAP);
+        let (point, order) = match action {
+            MinimapAction::Camera(point) => (point, false),
+            MinimapAction::Order { point, modifiers } => {
+                fields.mModifiers = modifiers;
+                fields.mMode = 1;
+                (point, true)
+            }
+        };
+        let [x, y] = crate::screens::mini_map::apply(&matrix, [point.x, point.y]);
+        let mut ga = Ga { r: &mut fields, h };
+        if order {
+            ga.mini_map_send(Some((x, y)));
+        } else {
+            ga.mini_map_center(Some((x, y)));
+        }
+    }
+
     /// `SendGroup`: the selected group sent (or its buildings' rally point set) to the clicked mini map point.
-    fn mini_map_send(&mut self) {
+    fn mini_map_send(&mut self, point: Option<(f32, f32)>) {
         let modifiers = self.get().mModifiers;
         let queue = modifiers & SHIFT != 0;
         let run = (modifiers >> 1) & 1 != 0;
         let (_, _, c) = self.call(EE_SCREENS_GA_OP_GROUP, 0, &[EE_SCREENS_GA_G_CENTER], &[]);
-        let (lx, ly) = self.mini_map_point();
+        let (lx, ly) = point.unwrap_or_else(|| self.mini_map_point());
         let mut x = trunc_long(lx) as i64;
         let mut y = trunc_long(ly) as i64;
         if self.map_tile(x, y).is_none() {
@@ -1694,8 +1714,8 @@ impl<'a, H: GaHost> Ga<'a, H> {
 
     /// `CenterCamera`: the camera on the clicked mini map point, a point off the map clamped to the nearest tile and
     /// into the mesh's side planes.
-    fn mini_map_center(&mut self) {
-        let (mut lx, mut ly) = self.mini_map_point();
+    fn mini_map_center(&mut self, point: Option<(f32, f32)>) {
+        let (mut lx, mut ly) = point.unwrap_or_else(|| self.mini_map_point());
         let y = floor(ly) as i64;
         let x = floor(lx) as i64;
         if self.map_tile(x, y).is_none() {
@@ -1949,7 +1969,6 @@ impl<'a, H: GaHost> Ga<'a, H> {
             2 | 3 => {
                 if self.net(EE_SCREENS_GA_N_CONNECT_ADDRESS, &[]) == 0 {
                     self.client_request(firewall);
-                    self.net(EE_SCREENS_GA_N_LOBBY_EVENT, &[1]);
                     self.net(EE_SCREENS_GA_N_SET_NAME, &[(mode == 3) as i64]);
                 }
             }
@@ -1963,14 +1982,12 @@ impl<'a, H: GaHost> Ga<'a, H> {
                         if self.net(EE_SCREENS_GA_N_CONNECT_DETECTED, &[]) == 0 {
                             self.client_request(firewall);
                             self.net(EE_SCREENS_GA_N_SET_NAME, &[0]);
-                            self.net(EE_SCREENS_GA_N_LOBBY_EVENT, &[1]);
                         }
                         break;
                     }
                 }
             }
             0 | 4 => {
-                self.net(EE_SCREENS_GA_N_LOBBY_EVENT, &[0]);
                 self.net(EE_SCREENS_GA_N_REQUEST, &[firewall, 0]);
             }
             _ => {}

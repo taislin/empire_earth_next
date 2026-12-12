@@ -19,7 +19,6 @@ pub struct CivListBox {
     pub upgrades_only: bool,
     pub show_points: bool,
     pub sort: bool,
-    pub copied_points: bool,
     pub tabable: bool,
     /// The first line shown (the scroll bar's value; the screen scrolls it).
     pub scroll: usize,
@@ -137,7 +136,7 @@ impl<H: CbHost + ?Sized> CbHost for OwnList<'_, H> {
                     EE_SCREENS_CBW_FLAG_UPGRADES_ONLY => list.upgrades_only,
                     EE_SCREENS_CBW_FLAG_SHOW_POINTS => list.show_points,
                     EE_SCREENS_CBW_FLAG_SORT => list.sort,
-                    _ => list.copied_points,
+                    _ => false,
                 }) as i64
             }
             EE_SCREENS_CBW_L_SET_FLAG => {
@@ -146,12 +145,12 @@ impl<H: CbHost + ?Sized> CbHost for OwnList<'_, H> {
                     EE_SCREENS_CBW_FLAG_UPGRADES_ONLY => list.upgrades_only = value,
                     EE_SCREENS_CBW_FLAG_SHOW_POINTS => list.show_points = value,
                     EE_SCREENS_CBW_FLAG_SORT => list.sort = value,
-                    _ => list.copied_points = value,
+                    _ => {}
                 }
                 0
             }
             // redrawing is the screen's (it draws the lines every frame)
-            _ if (EE_SCREENS_CBW_L_COUNT..=EE_SCREENS_CBW_L_DRAW_END).contains(&op) => 0,
+            EE_SCREENS_CBW_L_DIRTY => 0,
             _ => self.host.as_deref_mut().map_or(0, |h| h.op(op, p, a, b, c, text, out)),
         }
     }
@@ -186,7 +185,7 @@ mod tests {
         l.delete_all();
         assert_eq!(op(&mut l, EE_SCREENS_CBW_L_CURRENT, 0, 0), 0xd);
         // no redrawing (the screen draws), no host for the other ops
-        assert_eq!(op(&mut l, EE_SCREENS_CBW_L_DRAW_BEGIN, 0, 0), 0);
+        assert_eq!(op(&mut l, EE_SCREENS_CBW_L_DIRTY, 0, 0), 0);
         assert_eq!(op(&mut l, EE_SCREENS_CBW_STRING, 7, 0), 0);
     }
 }

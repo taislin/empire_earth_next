@@ -358,7 +358,7 @@ impl CivChoiceScreen {
         let bold_font = self.fonts.control(font(CTL_CIV_LIST), cl, LIST_BORDER, size.height, designed_height);
         let plain = ControlFont { bold: false, ..font(CTL_STATS_LIST) };
         let plain_font = self.fonts.control(plain, sl, LIST_BORDER, size.height, designed_height);
-        // `UILBString` / `EECBUIListBox` sets `mLineHeight = font.height() + 1` (`ee_ui/src/lle_make.rs`).
+        // `UILBString` / `EECBUIListBox` sets `mLineHeight = font.height() + 1`.
         let row_h = bold_font.as_deref().map(|f| (f.line_height() + 1) as f32).unwrap_or(16.0 * sy);
 
         // Civilization list (`predefined_list_box`, control 3)

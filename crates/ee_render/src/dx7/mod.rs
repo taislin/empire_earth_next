@@ -5,7 +5,6 @@
 //! (each module's tests say how).
 
 pub mod api;
-pub mod draw;
 pub mod draw2d;
 pub mod filter;
 pub mod raster;

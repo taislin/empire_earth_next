@@ -1,8 +1,4 @@
-//! The forms' managers (`UIFormManager`'s kinds, lle/UIFormManager.h; LLE/UI round 13): the scenario intro's
-//! (`EEUISCIFormManager`, [`EeScreensSciForm`]) and the campaign selection's ([`EeScreensCampaignForm`]) are Rust-made
-//! whole, the game room's is ee_won_lobby wonfront.rs's,
-//! the post-game summary's ee_ui's (its kind word alone). A form deletes its manager by the kind word in the
-//! original's vtable slot ([`ee_screens_form_manager_delete`], ee_ui lle_chains.rs `form_manager_delete`).
+//! Campaign and scenario introduction managers owned by the screens runtime.
 #![cfg_attr(test, allow(dead_code))]
 
 use core::ffi::c_void;
@@ -106,7 +102,7 @@ fn campaign_delete(m: usize) {
 /// The manager `m`.
 ///
 /// # Safety
-/// `m` is a live manager [`sci_new`] made.
+/// `m` is a live manager [`SciManager::new`] made.
 unsafe fn sci<'a>(m: usize) -> &'a mut EeScreensSciForm {
     // SAFETY: the contract
     unsafe { &mut *(m as *mut EeScreensSciForm) }
@@ -118,36 +114,50 @@ pub(crate) fn sci_fields<'a>(m: usize) -> &'a mut EeScreensSciFormFields {
     unsafe { &mut sci(m).mFields }
 }
 
-/// `new EEUISCIFormManager`: empty strings, no files, every flag cleared (its constructor's `Clear`).
-pub(crate) fn sci_new() -> usize {
-    let m = EeScreensSciForm {
-        mKind: FORM_MANAGER_SCENARIO_INTRO,
-        mFields: EeScreensSciFormFields {
-            mBA0: false,
-            mIsInGame: false,
-            mIsLoadingFromGame: false,
-            mIsCampaign: false,
-            mScrollBriefingToEnd: false,
-            mMap: core::ptr::null_mut(),
-            mFile: core::ptr::null_mut(),
-            mSound: core::ptr::null_mut(),
-        },
-        mMediaStrings: core::array::from_fn(|_| EeUWideStringObj { rec: ee_base::ustring::ee_uwstring_new() }),
-    };
-    Box::into_raw(Box::new(m)) as usize
+/// `EEUISCIFormManager`, owned: no form holds it (the scenario intro screen is model-backed), so the screens' runtime
+/// does, from its first use until the UI manager goes (`iced_ui::sci_form_manager`), as the form that held it did. It
+/// is the crate's owner of a game object ([`crate::gamecpp::OwnedPtr`]): dropping it is `~EEUISCIFormManager`
+/// (`DeleteObjects`, then the strings).
+#[cfg(not(test))]
+pub(crate) struct SciManager(crate::gamecpp::OwnedPtr);
+
+#[cfg(not(test))]
+impl SciManager {
+    /// `new EEUISCIFormManager`: empty strings, no files, every flag cleared (its constructor's `Clear`).
+    pub(crate) fn new() -> Self {
+        let m = Box::new(EeScreensSciForm {
+            mKind: FORM_MANAGER_SCENARIO_INTRO,
+            mFields: EeScreensSciFormFields {
+                mBA0: false,
+                mIsInGame: false,
+                mIsLoadingFromGame: false,
+                mIsCampaign: false,
+                mScrollBriefingToEnd: false,
+                mMap: core::ptr::null_mut(),
+                mFile: core::ptr::null_mut(),
+                mSound: core::ptr::null_mut(),
+            },
+            mMediaStrings: core::array::from_fn(|_| EeUWideStringObj { rec: ee_base::ustring::ee_uwstring_new() }),
+        });
+        SciManager(crate::gamecpp::OwnedPtr::new(Box::into_raw(m) as usize, sci_delete))
+    }
+
+    /// The manager as the shims take it (`EEUISCIFormManager*`, the `m` of `sci_calls`; it stays where it is while it
+    /// lives).
+    pub(crate) fn handle(&self) -> usize {
+        self.0 .0
+    }
 }
 
-/// `delete m` (`~EEUISCIFormManager`: `DeleteObjects`, then the strings).
-///
-/// # Safety
-/// `m` is a manager [`sci_new`] made, not used again.
+/// `delete m` (`~EEUISCIFormManager`: `DeleteObjects`, then the strings): [`SciManager`]'s drop, of the manager its
+/// `new` made.
 #[cfg(not(test))]
-unsafe fn sci_free(m: usize) {
+fn sci_delete(m: usize) {
     crate::screens::sci_calls::ffi::ee_screens_sci_delete_objects(m);
-    // SAFETY: the contract
+    // SAFETY: `m` is the box `SciManager::new` made, dropped once with its owner
     let mut m = unsafe { Box::from_raw(m as *mut EeScreensSciForm) };
     for s in &mut m.mMediaStrings {
-        // SAFETY: the manager's own strings
+        // SAFETY: the manager's own strings, not used again
         unsafe { s.free() };
     }
 }
@@ -269,22 +279,4 @@ pub(crate) fn sci_delete_file(m: usize) {
 #[cfg(not(test))]
 pub(crate) fn sci_delete_sound(m: usize) {
     crate::screens::fs_direct::spec_delete(sci_fields(m).mSound as usize)
-}
-
-/// The form's manager `m` deleted by its kind (ee_ui lle_chains.rs `form_manager_delete`'s, for every kind but the
-/// post-game summary's; the campaign scenario selection's is no form's: [`CampaignManager`]).
-///
-/// # Safety
-/// `m` is a live form manager the form owned, not used again.
-#[cfg(not(test))]
-pub unsafe fn ee_screens_form_manager_delete(m: usize) {
-    // SAFETY: the kind word at 0 (every manager's)
-    match unsafe { *(m as *const usize) } {
-        // SAFETY: the contract (the kind names the maker)
-        FORM_MANAGER_SCENARIO_INTRO => unsafe { sci_free(m) },
-        ee_won_lobby::wonfront::GAMES_MANAGER_KIND => unsafe {
-            ee_won_lobby::wonfront::ee_won_front_games_manager_free(m as *mut c_void)
-        },
-        _ => {}
-    }
 }

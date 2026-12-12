@@ -24,18 +24,17 @@ pub fn ee_screens_cursor_kind(ctx: *mut c_void) -> i32 {
 }
 
 /// `EEUIFMainGame::UpdateCursorKind` (0x266f8b): picks the mouse cursor for the unit under it from what the local
-/// player's selection can do to it (`cursor_kind` over one read state of `form`).
+/// player's selection can do to it (`cursor_kind` over a single snapshot).
 ///
 /// # Safety
-/// `form` is the live main game form; the world has its local player.
-pub unsafe fn ee_screens_update_cursor_kind(form: *mut c_void) {
+/// The world has its local player.
+pub unsafe fn ee_screens_update_cursor_kind() {
     // SAFETY: the contract
     unsafe {
         let player = crate::screens::es_direct::current_player() as *mut c_void;
         // `player->mSelectedGroup`
         let group = (*ee_sim::world::player_fields::objects_of(player as u64)).mSelectedGroup.cast::<c_void>();
         let mut read = crate::screens::hud_direct::EeScreensCursorRead::new(
-            form,
             player,
             group,
             crate::screens::uit_world::group_first_unit(crate::screens::uit_direct::rec::<u8>(

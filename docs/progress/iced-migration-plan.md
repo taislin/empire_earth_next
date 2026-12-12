@@ -205,3 +205,12 @@ Unit tests (the section above) are part of step 3, not a later step.
 - The entry check passed on rust b5111357e (iced-followup.md 5h). Lane `p3a`: every `ui_iced.*` switch defaults
   on (the off path kept for `iced_compare.py`'s run A); the Phase 3 census, the screen-model pattern, the
   frozen-reference parity gate and the lane plan are in [iced-phase3-plan.md](iced-phase3-plan.md).
+
+## Status (2026-12-12, toolkit removed)
+
+The game uses model-backed iced screens throughout. The per-screen switches,
+`ee_ui`, `ee_won_gui` and the lobby's legacy GUI are gone. The
+[Phase 3 log](iced-phase3-plan.md#post-deletion-checkpoint-and-e1-handoff)
+records the remaining visual differences on Linux. Window ownership has
+moved to winit. The game still builds and draws iced's user interface on
+its own wgpu device. See the [E1 and E2 implementation](winit-loop-audit.md#desktop-implementation).

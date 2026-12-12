@@ -134,12 +134,8 @@ pub fn ee_gamecpp_report_load_failure(message: *const c_char, lock: bool, checks
         #[cfg(not(test))]
         {
             let end = text.iter().position(|&b| b == 0).unwrap_or(text.len());
-            let ws = ee_base::ustring::EeUWideStringObj::from_bytes(&text[..end]);
-            crate::screens::hud_more_ffi::ee_screens_mff_set_error(
-                crate::screens::ui_objects::main_game_form() as usize,
-                0x1c,
-                core::ptr::addr_of!(ws) as usize,
-            );
+            // The diagnostic list is hidden. Only the load-failure line (0x1c) ever receives text.
+            crate::iced_ui::hud_model::record_label(crate::iced_ui::hud::CTL_ERROR_LOG, &text[..end]);
         }
     }
 }

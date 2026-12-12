@@ -30,7 +30,8 @@
 pub mod bitmap;
 pub mod bmpobj;
 pub mod cppobj;
-pub mod fbobj;
+#[cfg(test)]
+mod fbobj;
 pub mod font;
 pub mod font_ffi;
 pub mod game_hosts;
@@ -43,7 +44,6 @@ mod golden_model_geom;
 #[cfg(test)]
 mod golden_visible;
 pub mod light;
-pub mod list2d;
 pub mod manager_ffi;
 /// cbindgen:ignore
 pub mod managers;

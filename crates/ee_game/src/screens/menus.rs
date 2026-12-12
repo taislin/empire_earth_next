@@ -236,23 +236,27 @@ fn leave_editor<H: MenuHost>(host: &mut H, multi: bool) {
 /// human's, an invalid one shows a message and changes nothing but the lobby's options (the last game's) and the
 /// player name.
 fn random_map<H: MenuHost>(host: &mut H) {
-    host.call(EE_SCREENS_GAME_LOBBY_BEGIN);
-    let typed = host.edit_text(SP_NAME_BOX);
+    let guard = crate::screens::game_calls::LobbyOptionsGuard::acquire(
+        host,
+        |h| h.call(EE_SCREENS_GAME_LOBBY_BEGIN),
+        |h| h.call(EE_SCREENS_GAME_LOBBY_END),
+    );
+    let typed = guard.host.edit_text(SP_NAME_BOX);
     let name = if typed.is_empty() {
-        host.string(IDS_SE_HUMAN)
+        guard.host.string(IDS_SE_HUMAN)
     } else {
-        host.set_player_name(&typed);
+        guard.host.set_player_name(&typed);
         typed
     };
     if single_player::valid_name(&first_bytes(&name)) {
-        let computer = host.string(IDS_COMPUTER);
-        host.lobby_fill(&single_player::random_map_slots(), &name, &computer);
+        let computer = guard.host.string(IDS_COMPUTER);
+        guard.host.lobby_fill(&single_player::random_map_slots(), &name, &computer);
+        guard.hand_off(); // lobby_fill released the lock before returning
         host.set_open_event(FORM_LOBBY, crate::screens::lobby_form::EE_SCREENS_LE_ACTIVATE_SINGLE);
         host.start_local_server(&name);
     } else {
-        let text = host.string(IDS_PLAYER_NAME_IS_INVALID);
-        host.message(&text, true);
-        host.call(EE_SCREENS_GAME_LOBBY_END);
+        let text = guard.host.string(IDS_PLAYER_NAME_IS_INVALID);
+        guard.host.message(&text, true);
     }
 }
 

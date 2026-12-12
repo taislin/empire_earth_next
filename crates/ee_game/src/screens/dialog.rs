@@ -1,10 +1,17 @@
-//! The game's message box (`EEUIFError`, the form `EEUIManager::Display*` news for every message, question and
-//! password prompt): what each kind shows (its buttons' strings and callbacks, the hidden controls, the message, the
-//! edit box) and, when it opens, where its controls go for that kind, scaled from a 1024x768 design. Over a host
-//! ([`DialogHost`]) whose calls are each one toolkit call on the box's controls (`ee_screenscpp_dialog`,
-//! `User Interface Thread/EEUIFError.cpp`), and the box's construction ([`construct`]: its controls' order, sizes,
-//! colours and layout); the C++ keeps the form, the `new` of each control, the buttons' drawing and the posted
-//! callback on close.
+//! The original `EEUIFError` Display plans supply the captions, visible buttons and callbacks
+//! of each [`model::Model`]. The navigation stack owns the model until the box closes. Its
+//! layout is drawn by iced. The old construction and layout plans remain for the golden tests.
+
+pub(crate) mod model;
+pub(crate) mod request;
+
+/// Display arguments. The flag selects
+/// OK visibility for a message and masking for a text prompt.
+#[derive(Clone, Copy)]
+pub struct Display {
+    pub mode: u32,
+    pub flag: bool,
+}
 
 /// The kinds (and the modes `Open` lays out): OK (shown or not), Yes/No, Yes/No/Cancel, a text or password with
 /// OK, Cancel only.
@@ -18,8 +25,7 @@ pub const EE_SCREENS_DIALOG_CANCEL: u32 = 4;
 // 4 the edit box.
 
 /// (button, string id << 2 | callback) the button's text (the string, Tahoma 12), its callback (0 none, 1 the first
-/// with the data, 2 the second with the data, 3 the first with the edit box's text; Cancel's also takes the form it
-/// closes), shown, black and transparent.
+/// with the data, 2 the second with the data, 3 the first with the edit box's text), shown, black and transparent.
 pub const EE_SCREENS_DLG_BUTTON: u32 = 0;
 /// (control, mode) `SetDisplayMode`.
 pub const EE_SCREENS_DLG_SHOW: u32 = 1;

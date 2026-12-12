@@ -1,5 +1,5 @@
 //! `ee_screenscpp_ui_message`'s cases whole in Rust over one-statement shims (UI lane round 11; the C++ host,
-//! `User Interface Thread/EEUserInterface.cpp`, is gone): the graphics' pause and resume, the status bar, the
+//! `User Interface Thread/EEUserInterface.cpp`, is gone): the graphics' pause and resume, the
 //! resizes, the screen capture's wait, the error box's callbacks, the chat entries, the information, the icon bar's
 //! update, the rasterizer change, the posted events, the editor's tab, the saved groups, the server choice and the
 //! message of the day. `ui_thread_ffi.rs`' host answers the other ops before these.
@@ -24,12 +24,11 @@ fn main_form<C: Cpp + ?Sized>(c: &mut C) -> usize {
 }
 
 /// The message host's op `op` on the UI object `ui` (an `EEUserInterface*`); 0 for an op that is none of these.
-pub(crate) fn ui_message<C: Cpp + ?Sized>(c: &mut C, ui: usize, op: u32, a: i64, b: i64, cc: i64) -> i64 {
+pub(crate) fn ui_message<C: Cpp + ?Sized>(c: &mut C, ui: usize, op: u32, a: i64, b: i64, _cc: i64) -> i64 {
     let p = a as usize;
     match op {
         EE_SCREENS_UI_OP_PAUSE => c.uim_pause(ui),
         EE_SCREENS_UI_OP_RESUME => c.uim_resume(ui),
-        EE_SCREENS_UI_OP_STATUS_VALUE => c.uim_status_value(p, b as u64, cc),
         EE_SCREENS_UI_OP_RESIZE_GAME => c.uim_resize_game(ui),
         EE_SCREENS_UI_OP_RESIZE_MENU => c.uim_resize_menu(ui),
         EE_SCREENS_UI_OP_SCREEN_ACTIVE => c.uim_screen_active(),
@@ -89,10 +88,10 @@ pub(crate) fn ui_message<C: Cpp + ?Sized>(c: &mut C, ui: usize, op: u32, a: i64,
         }
         EE_SCREENS_UI_OP_SELECT_TAB => c.uim_select_tab(a as u8, b),
         EE_SCREENS_UI_OP_SAVED_GROUP => {
-            let main = main_form(c);
-            c.uim_saved_group(main, a as u64);
+            crate::screens::shells_saved::refresh(c, a as u32, false, crate::iced_ui::hud_model::record_saved_group);
         }
-        EE_SCREENS_UI_OP_SELECT_SERVER => c.uim_select_server(ui),
+        // The original server picker (form 38) has no sender in the current lobby.
+        EE_SCREENS_UI_OP_SELECT_SERVER => {}
         EE_SCREENS_UI_OP_MOTD => c.uim_motd(ui, p, b as usize),
         EE_SCREENS_UI_OP_DELETE_WSTRING => c.uim_delete_wstring(p),
         _ => {}
@@ -133,6 +132,20 @@ mod tests {
                  uim_icon_bar_posted_clear(1)"
             )
         );
+    }
+
+    #[test]
+    fn lobby_announcement_forwards_game_then_system() {
+        let mut fake = Fake::default();
+        ui_message(&mut fake, 1, EE_SCREENS_UI_OP_MOTD, 100, 200, 0);
+        assert_eq!(fake.calls(), "uim_motd(1, 100, 200)");
+    }
+
+    #[test]
+    fn retired_server_picker_message_does_not_touch_the_lobby() {
+        let mut fake = Fake::default();
+        assert_eq!(ui_message(&mut fake, 1, EE_SCREENS_UI_OP_SELECT_SERVER, 0, 0, 0), 0);
+        assert!(fake.log.is_empty());
     }
 
     #[test]

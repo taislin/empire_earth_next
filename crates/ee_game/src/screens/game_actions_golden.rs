@@ -313,3 +313,35 @@ pub(crate) fn replay(golden: &str) -> usize {
     }
     calls
 }
+
+/// The driver's map scales x by 1/4, y by 1/2 and translates by (-3,1). The HUD applies
+/// this matrix directly. Compare all subsequent camera and order effects with the original log.
+#[test]
+fn hud_minimap_actions_replay_the_camera_and_order_effects() {
+    use crate::screens::actions::MinimapAction;
+    use ee_base::math::types::Ge2DPoint;
+    let mut checked = 0;
+    let mut lines = GOLDEN.lines();
+    while let Some(line) = lines.next() {
+        if !line.starts_with("w 8 ") {
+            continue;
+        }
+        let event = lines.next().unwrap();
+        let args: Vec<_> = event.split_whitespace().collect();
+        let point = Ge2DPoint { x: hex(args[3]), y: hex(args[4]) };
+        let action = match args[2] {
+            "0" => MinimapAction::Camera(point),
+            "1" => MinimapAction::Order { point, modifiers: args[5].parse().unwrap() },
+            _ => continue,
+        };
+        let mut effects: Vec<_> = lines.by_ref().take_while(|l| !l.starts_with("r ")).collect();
+        let apply = effects.iter().position(|l| l.starts_with("o 28 0 ||")).unwrap();
+        effects.remove(apply);
+        let mut handles = Handles::default();
+        let mut host = Replay { lines: effects, next: 0, handles: &mut handles, case: event.into() };
+        Ga::hud_minimap(&mut host, action, [0.25, 0.0, -3.0, 0.0, 0.5, 1.0]);
+        assert_eq!(host.next, host.lines.len(), "{event}");
+        checked += 1;
+    }
+    assert_eq!(checked, 149);
+}

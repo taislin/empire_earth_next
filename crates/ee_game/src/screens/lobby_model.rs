@@ -1,12 +1,11 @@
 //! The game lobby's form (form 26, the random map setup) as a model (docs/progress/iced-phase3-plan.md, "The
 //! pattern"): the form is model-backed, so the toolkit creates none of its controls. What they held is
 //! [`LobbyControls`]: per control (by its index, as the lobby's code names them) its display mode, its check, its
-//! text (a label's, the chat edit box's) and a combo box's lines and selection, its trigger events; the form's open
+//! label text, combo box lines and selection, trigger events and the form's open
 //! event; the trigger events fired and not yet run.
 //!
 //! The lobby's host (`lobby_form_ffi.rs`, [`LobbyHost`]) decodes the form's control ops ([`ControlOp`]) and texts
-//! into the model; everything else (the game's calls, the load screen's form 4) goes to the screens' host. The
-//! lobby's logic (`lobby_form.rs`) and its golden are unchanged.
+//! into the model; everything else (the game's calls, the load screen's form 4) goes to the screens' host. Drawing belongs to iced.
 //!
 //! The model lives in the iced runtime's mailbox (`iced_ui::with_lobby`), each op a short leaf call on it, so the
 //! fixture's poll may read it too.
@@ -16,8 +15,8 @@ use std::collections::{BTreeMap, VecDeque};
 use crate::screens::lobby_form::*;
 use crate::screens::menus::{EE_SCREENS_OP_SHOW, EE_SCREENS_OP_TRIGGER};
 use crate::screens::settings_form::{
-    EE_SCREENS_OP_BACKGROUND, EE_SCREENS_OP_CHECKBOX, EE_SCREENS_OP_COMBO_CLEAR, EE_SCREENS_OP_COMBO_SELECT,
-    EE_SCREENS_OP_GROUP, EE_SCREENS_OP_SET_CHECKBOX, EE_SCREENS_OP_TRIGGER_HERE,
+    EE_SCREENS_OP_CHECKBOX, EE_SCREENS_OP_COMBO_CLEAR, EE_SCREENS_OP_COMBO_SELECT, EE_SCREENS_OP_SET_CHECKBOX,
+    EE_SCREENS_OP_TRIGGER_HERE,
 };
 
 /// The toolkit's trigger kinds a control fires (lle/UIControl.h).
@@ -37,7 +36,7 @@ pub struct LobbyControl {
     /// Its display mode as last set (`None`: as its table row has it).
     pub shown: Option<bool>,
     pub checked: bool,
-    /// A label's or the edit box's text.
+    /// A label's text.
     pub text: Vec<u8>,
     /// A combo box's lines, its list's selection and whether it has one (`UIListBox`'s `mCurrentSelection`,
     /// `mHasSelection`).
@@ -152,11 +151,7 @@ pub enum ControlOp {
     Lines(u32),
     /// `DeleteLine`.
     DeleteLine { control: u32, line: u32 },
-    /// The edit box emptied.
-    EditDelete(u32),
-    /// An op with nothing for the model to do: the keyboard's capture (no control of the screen captures it; its
-    /// chat box is the screen's) and the drawing (colours, opacity, bitmaps, pings, blinking, the backgrounds, the
-    /// groups (the controls enabled), the tab stop, the keyboard's event, a redraw), which is the screen's.
+    /// A type menu with no line to select.
     None,
 }
 
@@ -179,20 +174,7 @@ impl TryFrom<(u32, [u32; 4])> for ControlOp {
             EE_SCREENS_OP_LE_TYPE_SELECT if b != 0 => ControlOp::Select { control: a, line: c },
             EE_SCREENS_OP_LE_COMBO_LINES => ControlOp::Lines(a),
             EE_SCREENS_OP_LE_COMBO_DELETE_LINE => ControlOp::DeleteLine { control: a, line: b },
-            EE_SCREENS_OP_LE_EDIT_DELETE => ControlOp::EditDelete(a),
-            EE_SCREENS_OP_LE_TYPE_SELECT
-            | EE_SCREENS_OP_LE_KEYBOARD_CAPTURED
-            | EE_SCREENS_OP_LE_PLAYER_COLOUR
-            | EE_SCREENS_OP_LE_OPACITY
-            | EE_SCREENS_OP_LE_BITMAP
-            | EE_SCREENS_OP_LE_NAME_COLOUR
-            | EE_SCREENS_OP_LE_DIRTY
-            | EE_SCREENS_OP_LE_PING
-            | EE_SCREENS_OP_LE_BLINKING
-            | EE_SCREENS_OP_LE_KEYBOARD_EVENT
-            | EE_SCREENS_OP_BACKGROUND
-            | EE_SCREENS_OP_GROUP
-            | crate::screens::scenario_screens::EE_SCREENS_OP_TAB_STOP => ControlOp::None,
+            EE_SCREENS_OP_LE_TYPE_SELECT => ControlOp::None,
             _ => return Err(()),
         })
     }
@@ -289,7 +271,6 @@ impl LobbyControls {
             }
             ControlOp::Lines(control) => return self.control(control).lines.len() as u32,
             ControlOp::DeleteLine { control, line } => self.control(control).delete(line),
-            ControlOp::EditDelete(control) => self.control(control).text.clear(),
             ControlOp::None => {}
         }
         0
@@ -314,10 +295,29 @@ pub fn check_label(control: u32) -> Option<u32> {
     CHECK_LABELS.iter().find(|&&(c, _)| c == control).map(|&(_, id)| id)
 }
 
-/// Whether a host call on `form` is the model's: the lobby's form, or the event's when the event is the lobby's
-/// (else the load screen's form 4, a toolkit form).
-pub fn on_lobby(form: u32, event_is_lobby: bool) -> bool {
-    form == LE_FORM_LOBBY || form == LE_FORM_EVENT && event_is_lobby
+/// The lobby owns two screens. A load event addresses the file picker even when dispatched
+/// without a form handle. Calls naming form 26 still address the lobby explicitly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LobbyPage {
+    Setup,
+    Load,
+}
+
+impl LobbyPage {
+    pub fn for_event(event: u32) -> Self {
+        match event {
+            EE_SCREENS_LE_CANCEL_LOAD
+            | EE_SCREENS_LE_LOAD_SAVED_GAME
+            | EE_SCREENS_LE_OPEN_LOAD_SAVED_GAME
+            | EE_SCREENS_LE_LOAD_SCENARIO
+            | EE_SCREENS_LE_OPEN_LOAD_SCENARIO => Self::Load,
+            _ => Self::Setup,
+        }
+    }
+
+    pub fn on_lobby(self, form: u32) -> bool {
+        form == LE_FORM_LOBBY || form == LE_FORM_EVENT && self == Self::Setup
+    }
 }
 
 #[cfg(test)]

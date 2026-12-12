@@ -57,6 +57,7 @@ CODE_VIEW_ENUMS = (
     ('lan_view', 'lan_lobby.rs', 'ViewMode'),
     ('won_root_tab', 'won_internet.rs', 'RootTab'),
     ('won_sub_view', 'won_internet.rs', 'WonSubView'),
+    ('won_browser_page', 'won_internet/documents.rs', 'Page'),
     ('won_dialog', 'won_dialogs.rs', 'WonDialog'),
     ('staging_tab', 'won_staging.rs', 'StagingTab'),
     ('file_picker', 'file_picker.rs', 'FilePickerKind'),

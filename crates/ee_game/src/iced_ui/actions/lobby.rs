@@ -27,11 +27,13 @@ impl LobbyAction {
                     | won_internet::Action::DeclineTou
                     | won_internet::Action::CreateRoom { .. }
                     | won_internet::Action::JoinGame { .. }
+                    | won_internet::Action::QuickPlay(_)
                     | won_internet::Action::HostGame
                     | won_internet::Action::RefreshGames
                     | won_internet::Action::Logout
             ) | LobbyAction::WonDialogs(
-                won_dialogs::Action::DirectConnect { .. }
+                won_dialogs::Action::CreateGame(_)
+                    | won_dialogs::Action::DirectConnect { .. }
                     | won_dialogs::Action::SetLanName(_)
                     | won_dialogs::Action::SetLanPort(_)
                     | won_dialogs::Action::SubmitPassword(_)

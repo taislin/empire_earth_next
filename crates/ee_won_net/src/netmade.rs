@@ -404,7 +404,9 @@ mod tests {
         assert!(is_made(EeWonRcKind::NetHostOp.raw()));
         assert!(is_made(EeWonRcKind::NetUdpManager.raw()));
         assert!(!is_made(EeWonRcKind::ServerContext.raw()));
-        assert!(!is_made(EeWonRcKind::InputBox.raw()));
+        assert!(!is_made(EeWonRcKind::Boxed.raw()));
+        assert!(!EeWonRcKind::is_net(EeWonRcKind::Text.raw()));
+        assert!(!EeWonRcKind::is_net(48));
         assert!((EeWonRcKind::NetHostOp as u32) < EeWonRcKind::NetSocket as u32);
     }
 }

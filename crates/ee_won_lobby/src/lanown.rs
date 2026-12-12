@@ -305,8 +305,8 @@ impl LanOwned {
 
     /// `HandleChangeDirectConnect`'s add: the direct connect dialog asked; [`LanOwned::direct_answered`] adds the
     /// game.
-    fn direct_add(&self, h: &Host) {
-        crate::logicshell::ask_direct_connect(h.logic, |answer| {
+    fn direct_add(&self) {
+        crate::lanview::ask_input(crate::lanview::LobbyDialogKind::DirectConnect, |answer| {
             if let Some(lan) = crate::gameprv::lan_logic() {
                 lan.direct_connect_answered(&answer);
             }
@@ -542,10 +542,9 @@ impl LanOwned {
                 0
             }
             Op::LanDirectAdd => {
-                self.direct_add(h);
+                self.direct_add();
                 0
             }
-            Op::LanShowClientOptions => h.op(Op::LanClientOptions, a, self.my_client.get() as *mut c_void, c, 0),
             _ => return None,
         })
     }

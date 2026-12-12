@@ -620,12 +620,10 @@ pub unsafe fn ga(op: u32, r: *mut c_void, p: *mut c_void, i: *mut i64, f: *mut f
                 } else {
                     None
                 };
-                let mgr = ee_ui::direct::manager_of(null_mut());
                 GA_SCRATCH.with(|sc| {
                     let b = sc.borrow();
                     let text = b.msg.strip_suffix(&[0]).unwrap_or(&b.msg);
                     crate::gamecpp::server_direct::error_display(
-                        mgr,
                         crate::screens::dialog::EE_SCREENS_DIALOG_MESSAGE,
                         text,
                         null_mut(),
@@ -777,12 +775,6 @@ pub unsafe fn ga(op: u32, r: *mut c_void, p: *mut c_void, i: *mut i64, f: *mut f
             ee_net::net::ffi_client::ee_net_cl_send_start_connect_message((*c).client, p as usize);
             0
         }
-        // the lobby's form (kFormLobby) is model-backed: its open event's code into its model
-        EE_SCREENS_GAH_N_OPEN_EVENT => {
-            #[cfg(not(test))]
-            crate::screens::lobby_form_ffi::set_open_event(p as u32);
-            0
-        }
         x if x == ga_k(EE_SCREENS_GA_OP_NET, EE_SCREENS_GA_N_DETECTED_COUNT) => {
             let c = ga_comms();
             ee_net::net::ffi_client::ee_net_cl_detected_game_count((*c).client) as i64
@@ -843,28 +835,13 @@ pub unsafe fn ga(op: u32, r: *mut c_void, p: *mut c_void, i: *mut i64, f: *mut f
         EE_SCREENS_GAH_E_SHOW_UNIT => {
             #[cfg(not(test))]
             {
-                let se = crate::screens::editor_form_ffi::editor_rust();
-                let grp = crate::screens::editor_form_ffi::ee_screens_sefm_get(
-                    se,
+                let group = crate::screens::editor_form_ffi::active_handle(
                     crate::screens::editor_form::EE_SCREENS_SEFM_GROUP
                         + crate::screens::editor_ids::EE_SCREENS_SE_EDITOR_TAB_UNITS as u32,
-                ) as *const crate::screens::editor_groups_ffi::EeScreensSeGroup;
-                let tab = crate::screens::editor_groups_ffi::ee_screens_segr_tab(grp)
-                    as *const crate::screens::editor_unit_ffi::EeScreensSeUnit;
-                crate::screens::editor_unit_ffi::ee_screens_seun_call(
-                    tab,
-                    crate::screens::editor_unit_ffi::EE_SCREENS_SEUN_SHOW_UNIT,
-                    0,
-                    0.0,
-                    0.0,
-                    p,
                 );
+                use crate::screens::editor_unit_ffi::{send_unit_event, UnitEvent};
+                send_unit_event(group, UnitEvent::ShowUnit(p as usize));
             }
-            0
-        }
-        EE_SCREENS_GAH_E_HELP => {
-            let form = rec::ui_manager().mScenarioEditorForm;
-            ee_ui::direct::form_call(form, ee_ui::formobj::EeUiFormCall::UpdateHelpString, 0, 0);
             0
         }
         EE_SCREENS_GAH_E_POST406 => {
@@ -878,9 +855,7 @@ pub unsafe fn ga(op: u32, r: *mut c_void, p: *mut c_void, i: *mut i64, f: *mut f
                     crate::tech_tree::objects::with_tree(ee_sim::tech::tree_objects::tree_raw(tech), |t| {
                         t.mStartEpoch as usize
                     });
-                let se = crate::screens::editor_form_ffi::editor_rust();
-                let lt = crate::screens::editor_form_ffi::ee_screens_sefm_get(
-                    se,
+                let lt = crate::screens::editor_form_ffi::active_handle(
                     crate::screens::editor_form::EE_SCREENS_SEFM_LOAD_THREAD,
                 ) as *const crate::screens::editor_selt_direct::EeScreensSeLoadThread;
                 ee_base::ts::ee_ts_thread_post(
@@ -898,9 +873,7 @@ pub unsafe fn ga(op: u32, r: *mut c_void, p: *mut c_void, i: *mut i64, f: *mut f
             {
                 let a = ga_obj(r);
                 let pl_idx = (&*a).players[iv(1) as usize] as usize;
-                let se = crate::screens::editor_form_ffi::editor_rust();
-                let lt = crate::screens::editor_form_ffi::ee_screens_sefm_get(
-                    se,
+                let lt = crate::screens::editor_form_ffi::active_handle(
                     crate::screens::editor_form::EE_SCREENS_SEFM_LOAD_THREAD,
                 ) as *const crate::screens::editor_selt_direct::EeScreensSeLoadThread;
                 ee_base::ts::ee_ts_thread_post((*lt).mThread.cast(), 0x403, pl_idx as *mut c_void, null_mut(), true);
@@ -918,9 +891,7 @@ pub unsafe fn ga(op: u32, r: *mut c_void, p: *mut c_void, i: *mut i64, f: *mut f
                     crate::tech_tree::objects::with_tree(ee_sim::tech::tree_objects::tree_raw(tech), |t| {
                         t.mStartEpoch as usize
                     });
-                let se = crate::screens::editor_form_ffi::editor_rust();
-                let lt = crate::screens::editor_form_ffi::ee_screens_sefm_get(
-                    se,
+                let lt = crate::screens::editor_form_ffi::active_handle(
                     crate::screens::editor_form::EE_SCREENS_SEFM_LOAD_THREAD,
                 ) as *const crate::screens::editor_selt_direct::EeScreensSeLoadThread;
                 ee_base::ts::ee_ts_thread_post(
@@ -936,13 +907,11 @@ pub unsafe fn ga(op: u32, r: *mut c_void, p: *mut c_void, i: *mut i64, f: *mut f
         x if x == ga_k(EE_SCREENS_GA_OP_EDITOR, EE_SCREENS_GA_E_RESUME_GROUP) => {
             #[cfg(not(test))]
             {
-                let se = crate::screens::editor_form_ffi::editor_rust();
-                crate::screens::editor_form_ffi::ee_screens_sefm_call(
-                    se,
+                crate::screens::editor_form_ffi::sefm_call(
                     crate::screens::editor_form::EE_SCREENS_SEFM_RESUME_GROUP,
                     0,
-                    null_mut(),
-                    core::ptr::null(),
+                    0,
+                    None,
                 );
             }
             0
@@ -950,37 +919,25 @@ pub unsafe fn ga(op: u32, r: *mut c_void, p: *mut c_void, i: *mut i64, f: *mut f
         x if x == ga_k(EE_SCREENS_GA_OP_EDITOR, EE_SCREENS_GA_E_OBJECT_SELECTION) => {
             #[cfg(not(test))]
             {
-                let se = crate::screens::editor_form_ffi::editor_rust();
-                let grp = crate::screens::editor_form_ffi::ee_screens_sefm_get(
-                    se,
+                let grp = crate::screens::editor_form_ffi::active_handle(
                     crate::screens::editor_form::EE_SCREENS_SEFM_GROUP
                         + crate::screens::editor_ids::EE_SCREENS_SE_EDITOR_TAB_TRIGGERS as u32,
-                ) as *const crate::screens::editor_groups_ffi::EeScreensSeGroup;
-                let tab = crate::screens::editor_groups_ffi::ee_screens_segr_tab(grp)
-                    as *const crate::screens::editor_tscreen_ffi::EeScreensSeTriggerTab;
-                crate::screens::editor_tscreen_ffi::ee_screens_sets_sub_op(
-                    tab,
-                    crate::screens::editor_ids::EE_SCREENS_SE_TRIGGER_SCREEN_OBJECT as u32,
-                    crate::screens::editor_object::EE_SCREENS_SEOB_UPDATE_SELECTION,
-                    0,
-                    0,
                 );
+                if let Some(tab) = crate::screens::editor_groups_ffi::trigger_tab(grp) {
+                    tab.sub_op(
+                        crate::screens::editor_ids::EE_SCREENS_SE_TRIGGER_SCREEN_OBJECT as u32,
+                        crate::screens::editor_object::EE_SCREENS_SEOB_UPDATE_SELECTION,
+                        0,
+                        0,
+                    );
+                }
             }
             0
         }
         x if x == ga_k(EE_SCREENS_GA_OP_EDITOR, EE_SCREENS_GA_E_LOAD_TEXT) => {
             #[cfg(not(test))]
             {
-                let a = ga_obj(r);
-                let se = crate::screens::editor_form_ffi::editor_rust();
-                let has = i32::from((*a).text.length() > 0);
-                crate::screens::editor_form_ffi::ee_screens_sefm_call(
-                    se,
-                    crate::screens::editor_form::EE_SCREENS_SEFM_SET_LOAD_TEXT,
-                    has,
-                    addr_of_mut!((*a).text).cast(),
-                    core::ptr::null(),
-                );
+                crate::screens::editor_form_ffi::set_load_text((*ga_obj(r)).text.bytes());
             }
             0
         }
@@ -992,14 +949,6 @@ pub unsafe fn ga(op: u32, r: *mut c_void, p: *mut c_void, i: *mut i64, f: *mut f
                 crate::gamecpp::session_objs::server_new(name, adapter, 0, 0, false, iv(1) != 0)
             );
             0
-        }
-        EE_SCREENS_GAH_N_EVENT => {
-            let ev = iv(1) as usize;
-            if ev == 0 {
-                0
-            } else {
-                ee_ui::eventobj::event_new(ee_ui::eventobj::EeUiEventKind::Screen, ev, 0, 0) as usize as i64
-            }
         }
         EE_SCREENS_GAH_N_NEW_MIGRATED => {
             let adapter = gobj::with_pref(|p| p.mNetworkAdapter as u32);

@@ -1,7 +1,7 @@
 //! The in-game screens' actions (lane P3-3): the HUD, the pause menu, the chat log and input, diplomacy.
 
 use super::ScreenAction;
-use crate::iced_ui::{chat_input, chat_log, diplomacy, hud, pause_menu};
+use crate::iced_ui::{chat_input, chat_log, debug_sound, diplomacy, hud, pause_menu};
 
 /// An in-game screen's action, run by `bridge::hud::run_in_game_action` on the sender's form.
 #[derive(Debug, PartialEq)]
@@ -13,6 +13,7 @@ pub(crate) enum InGameAction {
     Hud(hud::Action),
     Diplomacy(diplomacy::Action),
     ChatInput(chat_input::Action),
+    DebugSound(debug_sound::Message),
 }
 
 impl InGameAction {
@@ -20,9 +21,14 @@ impl InGameAction {
         matches!(
             self,
             InGameAction::Hud(
-                hud::Action::MainGameEvent(_) | hud::Action::OptionsEvent(_) | hud::Action::TriggerControl { .. },
+                hud::Action::MainGameEvent(_)
+                    | hud::Action::OptionsEvent(_)
+                    | hud::Action::SelectIdle { .. }
+                    | hud::Action::Command { .. }
+                    | hud::Action::Upgrade { .. },
             ) | InGameAction::PauseMenuEvent(_)
                 | InGameAction::ChatEvent(_)
+                | InGameAction::DebugSound(debug_sound::Message::Close)
                 | InGameAction::Diplomacy(diplomacy::Action::Event(_) | diplomacy::Action::TributeClick { .. })
                 | InGameAction::ChatInput(chat_input::Action::Event(_))
         )
@@ -47,4 +53,8 @@ pub(crate) fn diplomacy(screen: &mut diplomacy::DiplomacyDialog, message: diplom
 
 pub(crate) fn chat_input(screen: &mut chat_input::ChatInputDialog, message: chat_input::Message) -> Vec<ScreenAction> {
     super::sent(screen.update(message).into_iter().map(InGameAction::ChatInput))
+}
+
+pub(crate) fn debug_sound(screen: &mut debug_sound::Panel, message: debug_sound::Message) -> Vec<ScreenAction> {
+    super::sent(screen.update(message).map(InGameAction::DebugSound))
 }

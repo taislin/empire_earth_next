@@ -1,4 +1,4 @@
-# ee_base: ee_codec, ee_error, ee_fs, ee_ge, ee_input, ee_openformats, ee_panic, ee_plat_core, ee_plat_sdl, ee_plat_sys, ee_plat_ui, ee_random, ee_time, ee_ts, ee_ustring, ee_util (docs/progress/crate-restructure.md)
+# ee_base: ee_codec, ee_error, ee_fs, ee_ge, ee_input, ee_openformats, ee_panic, ee_plat_core, ee_plat_winit, ee_plat_sys, ee_plat_ui, ee_random, ee_time, ee_ts, ee_ustring, ee_util (docs/progress/crate-restructure.md)
 [package]
 name = "ee_base"
 version.workspace = true
@@ -20,13 +20,15 @@ serde = "1.0.229"
 serde-saphyr = { version = "2.2.0", default-features = false, features = ["serialize", "deserialize"] }
 # net_info.rs: local host name
 gethostname = "1.1.0"
+winit = "0.30"
+raw-window-handle = "0.6"
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+rfd = "0.15"
+open = "5"
 
 [build-dependencies]
 # build.rs: the UM lookup tables from a pure-Rust libm, the same bits on every platform (MODERNIZATION_PLAN G1)
 libm = "0.2.15"
-# build.rs: build SDL3 statically from source until the winit migration
-sdl3-src = "3.4.22"
-cmake = "0.1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Media", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Diagnostics_Debug", "Win32_System_Environment", "Win32_System_IO", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Time", "Win32_UI_WindowsAndMessaging"] }

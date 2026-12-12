@@ -49,10 +49,6 @@ use ee_audio as _;
 use ee_base as _;
 #[cfg(not(test))] // its protocol imports the TCP plug-in's C ABI (ee_net_tcp, absent from a test binary)
 use ee_net as _;
-// the UI toolkit's algorithms behind the C++ UI* classes (ee_ui); its FFI imports C++ host functions, absent from a
-// test binary
-#[cfg(not(test))]
-use ee_ui as _;
 // the random map generator's `extern "C"` API (ee_rmap/src/ffi.rs) reaches the staticlib through this dependency
 use ee_sim as _;
 // formations (ee_formations/src/ffi.rs): the geometry the formation classes call
@@ -74,12 +70,11 @@ use ee_data as _;
 // glTF -> .cem and PNG -> .sst (ee_openformats/src/ffi.rs): the open-format readers GEOpenFormatsFile.cpp calls
 use ee_render as _;
 
-// The platform layer (PlatFile, PlatThread, PlatSocket, PlatWindow on SDL3, PlatFont).
+// The platform layer (PlatFile, PlatThread, PlatSocket, PlatWindow on winit, PlatFont).
 use ee_base as _;
 
 // the WON library's leaves (ee_won/src/ffi.rs): the buffers' and text helpers, CRC-16, MD5, Blowfish, ElGamal, the auth
 // blocks and the CD keys behind the C++ forwarders of src/Empire Earth/WONAPI
-use ee_won_gui as _;
 use ee_won_lobby as _;
 use ee_won_net as _;
 
@@ -334,27 +329,6 @@ pub fn ee_rust_init(log: fn(line: &str)) {
         },
         sound_sample_id: |sound| preload_media::sound_sample_id(sound as usize),
     });
-    // the game's list box classes' overrides (ee_ui listobj.rs EeUiListKind: screens list_kinds.rs)
-    #[cfg(not(test))]
-    ee_ui::listobj::register_list_kinds(screens::list_kinds::virt);
-    // the game's background classes' overrides (ee_ui bgobj.rs EeUiBgKind: screens list_kinds.rs)
-    #[cfg(not(test))]
-    ee_ui::bgobj::register_bg_kinds(screens::list_kinds::bg_virt);
-    // the game's form classes' overrides (ee_ui formobj.rs EeUiFormKind: screens list_kinds.rs)
-    #[cfg(not(test))]
-    ee_ui::formobj::register_form_kinds(screens::list_kinds::form_virt);
-    #[cfg(not(test))]
-    ee_ui::formobj::register_form_drop(screens::ui_make::drop_form);
-    // the game's control kinds' overrides (ee_ui controlobj.rs EeUiControlKind: the shells', screens list_kinds.rs)
-    #[cfg(not(test))]
-    ee_ui::controlobj::register_control_kinds(screens::list_kinds::control_virt);
-    #[cfg(not(test))]
-    ee_ui::ctlslots::register(screens::ctl_slots::slot);
-    #[cfg(not(test))]
-    ee_ui::ctlslots::register_drop(screens::ctl_slots::drop);
-    // the game's UIEvent kinds (ee_ui eventobj.rs EeUiEventKind: screens cpp_events.rs)
-    #[cfg(not(test))]
-    ee_ui::eventobj::register_event_kinds(screens::cpp_events::event_kind);
     // Rust-owned global objects (was Empire Earth.cpp's EE_CONSTRUCT_GLOBAL; constructed in original link order)
     #[cfg(not(test))]
     // SAFETY: called once at startup before any game thread reads global objects
@@ -545,6 +519,7 @@ mod goal_op_tables {
 
 /// The crate ee_app before the restructure.
 pub mod app;
+mod frame;
 /// The crate ee_screens before the restructure.
 pub mod screens;
 // EE-SIM's driver (TEST ONLY): the headless simulation's options, menus, run, samples and report
@@ -595,13 +570,20 @@ pub mod continent_host;
 pub mod ai_host;
 // the EE lobby glue's field ops on the game options' records (R6 WON lobby and network round 41)
 pub mod won_glue;
-// the WON front-end screens host (R6 WON round 58; was include/ee/EEWonFrontHost.inl)
-pub mod won_front;
 // direct Rust host ops for the UI test fixture and EE-SIM drivers (TEST ONLY)
 pub mod test_fixture;
 
 /// Run `ee-aoc` with process arguments (`argv`, including `argv[0]`).
 pub fn run_aoc(args: &[String]) -> i32 {
+    #[cfg(unix)]
+    if gamecpp::posix_main::sim_skip(&args.iter().map(String::as_bytes).collect::<Vec<_>>()) >= 0 {
+        return gamecpp::posix_main::run(args);
+    }
+    let args = args.to_owned();
+    ee_base::plat_winit::run(move || run_windowed(&args), rts::graphics::redraw_requested)
+}
+
+fn run_windowed(args: &[String]) -> i32 {
     #[cfg(windows)]
     {
         let cmd = if args.len() > 1 { args[1..].join(" ") } else { String::new() };

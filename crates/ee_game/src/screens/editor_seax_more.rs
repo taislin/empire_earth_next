@@ -5,8 +5,6 @@
 
 use core::ffi::c_void;
 
-use ee_ui::direct::{self, Cpp};
-
 use crate::gamecpp::db_media::EeGameTerrain;
 use crate::screens::editor_actions as a;
 use crate::screens::editor_calls as calls;
@@ -21,27 +19,12 @@ fn terrain<'a>(index: i32) -> &'a EeGameTerrain {
     unsafe { &*(ee_data::db_tables::terrains().at(index as u32 as usize) as *const EeGameTerrain) }
 }
 
-/// `gUIManager->GetScenarioEditorForm()`'s Rust object.
-fn editor() -> usize {
-    crate::screens::editor_form_ffi::editor_rust() as usize
-}
-
 /// The editor's unit tab (`GetUnitTab()`).
 fn unit_tab() -> usize {
     use crate::screens::editor_ids::EE_SCREENS_SE_EDITOR_TAB_UNITS;
-    calls::segr_tab(calls::sefm_get(editor(), EE_SCREENS_SEFM_GROUP + EE_SCREENS_SE_EDITOR_TAB_UNITS as u32))
-}
-
-/// The editor form's control `id` (`GetControlById`).
-fn control(id: i32) -> Cpp {
-    let form = crate::screens::ui_objects::editor_form();
-    direct::form_call(form, ee_ui::formobj::EeUiFormCall::ControlById, id as u32 as isize, 0) as Cpp
-}
-
-/// `gUIManager->LockUIForCopyData()` (`unlock` false) or `UnlockUIForCopyData()`.
-fn ui_copy_lock(unlock: bool) {
-    let manager = crate::gamecpp::globals::get!(gUIManager);
-    direct::manager_call(manager, ee_ui::managerobj::EeUiManagerCall::LockForCopy, unlock as isize, 0, 0);
+    calls::segr_tab(super::editor_form_ffi::active_handle(
+        EE_SCREENS_SEFM_GROUP + EE_SCREENS_SE_EDITOR_TAB_UNITS as u32,
+    ))
 }
 
 /// The statements answered here; None for the C++ host's.
@@ -78,11 +61,12 @@ pub(crate) unsafe fn more(op: u32, p: usize, q: usize, i: *mut i32) -> Option<is
     // SAFETY: the statement's integers
     let n = |k: usize| unsafe { *i.add(k) };
     let form = |what: u32, a: i32, p: usize| {
-        calls::sefm_call(editor(), what, a, p, core::ptr::null());
+        calls::sefm_call(what, a, p, None);
     };
     // the selection's unit `index` (`GetSelectedUnit`: the registry's unit of its id)
-    let selected =
-        |index: isize| crate::rts::units::ee_rts_unit_resolve(calls::sefm_selected(editor(), index)) as usize as isize;
+    let selected = |index: u32| {
+        crate::rts::units::ee_rts_unit_resolve(super::editor_form_ffi::selected_unit_id(index)) as usize as isize
+    };
     Some(match op {
         // ---- the actions posted (`gUserInterface->PostAction`)
         SEW_POST | SEP_POST | SEU_POST | EE_SCREENS_SEAX_POST_ACTION => {
@@ -112,18 +96,12 @@ pub(crate) unsafe fn more(op: u32, p: usize, q: usize, i: *mut i32) -> Option<is
             0
         }
         UNDER_MOUSE => {
-            // SAFETY: the live unit tab
-            unsafe {
-                crate::screens::editor_unit_ffi::ee_screens_seun_get(
-                    unit_tab() as *const _,
-                    EE_SCREENS_SEUN_GET_UNDER_MOUSE,
-                ) as i32 as i32 as isize
-            }
+            crate::screens::editor_unit_ffi::ee_screens_seun_get(unit_tab(), EE_SCREENS_SEUN_GET_UNDER_MOUSE) as isize
         }
-        SELECTED_COUNT => calls::sefm_selected(editor(), -1) as u32 as isize,
-        SELECTED => selected(q as u32 as isize),
+        SELECTED_COUNT => calls::sefm_selected_count() as isize,
+        SELECTED => selected(q as u32),
         FIRST_SELECTED => {
-            if calls::sefm_selected(editor(), -1) as u32 == 0 {
+            if calls::sefm_selected_count() == 0 {
                 0
             } else {
                 selected(0)
@@ -150,40 +128,21 @@ pub(crate) unsafe fn more(op: u32, p: usize, q: usize, i: *mut i32) -> Option<is
             0
         }
         STORE_MOUSE_TILE => {
-            use crate::screens::editor_ids::EE_SCREENS_SE_ELEVATION_PAINT;
-            use crate::screens::shells_paint::EE_SCREENS_SKOP_PAINT_STORE_TILE;
-            // SAFETY: the editor form's paint control; no floats
-            unsafe {
-                crate::screens::shells_ffi::ee_screens_shell_op_at(
-                    control(EE_SCREENS_SE_ELEVATION_PAINT),
-                    EE_SCREENS_SKOP_PAINT_STORE_TILE,
-                    0,
-                    0,
-                    core::ptr::null_mut(),
-                )
-            };
+            super::editor_groups_ffi::store_mouse_tile();
             0
         }
         EE_SCREENS_SEAX_TECH_FILL => {
-            // SAFETY: the editor form's tech list; no floats
-            unsafe {
-                crate::screens::shells_ffi::ee_screens_shell_op_at(
-                    control(n(0)),
-                    crate::screens::shells_tech::EE_SCREENS_SKOP_TECH_FILL,
-                    n(1) as i64,
-                    n(2) as i64,
-                    core::ptr::null_mut(),
-                )
-            };
+            use crate::screens::editor_players::tech::{live, Side};
+            if let Some(side) = Side::from_id(n(0) as u32) {
+                live::transfer(crate::screens::ui_objects::editor_form() as usize, side, n(1) as usize..=n(2) as usize);
+            }
             0
         }
         EE_SCREENS_SEAX_PAINT_AREA => {
             // `SetPaintArea(GERectangle(i0, i1, i2, i3))`: the brush group's highlight (left, top, right, bottom)
-            let g = calls::sefm_get(editor(), EE_SCREENS_SEFM_BRUSH_GROUP)
-                as *mut crate::screens::editor_seplx::EeScreensSeBrushGroup;
             let v = |k: usize| n(k) as i32 as f32;
-            // SAFETY: the editor's live brush group
-            unsafe { ((*g).left, (*g).top, (*g).right, (*g).bottom) = (v(0), v(1), v(2), v(3)) };
+            let rect = [v(0), v(1), v(2), v(3)];
+            crate::screens::editor_form_ffi::update_brush(|brush| brush.rect = rect);
             0
         }
         // ---- the locks
@@ -196,11 +155,11 @@ pub(crate) unsafe fn more(op: u32, p: usize, q: usize, i: *mut i32) -> Option<is
             0
         }
         EE_SCREENS_SEAX_UI_UNLOCK => {
-            ui_copy_lock(true);
+            crate::frame::leave();
             0
         }
         EE_SCREENS_SEAX_UI_LOCK => {
-            ui_copy_lock(false);
+            crate::frame::enter();
             0
         }
         // ---- the elevation file's spec

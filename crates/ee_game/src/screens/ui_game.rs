@@ -100,7 +100,7 @@ pub const EE_SCREENS_UG_OP_LOCALE: u32 = 42;
 pub const EE_SCREENS_UG_OP_CREATE_RENDER_OBJECT: u32 = 43;
 /// `gMousePointer->mThread->Post(a, the primary surface (0x405) or NULL, NULL, true)`.
 pub const EE_SCREENS_UG_OP_POINTER_POST: u32 = 44;
-/// `gGraphics->PostSetFlag54(false)`, `PostResume()`.
+/// Invalidate the first frame before resuming graphics.
 pub const EE_SCREENS_UG_OP_GRAPHICS_START: u32 = 45;
 /// The FPU: a 0 `UMSetFloatingPointPrecision(kFPPrecision53)`; a 1 the precision and rounding put back when they
 /// changed.
@@ -252,11 +252,20 @@ pub fn load_saved_game(h: &mut impl UiHost, file: i64) {
         op(h, EE_SCREENS_UG_OP_STOP_SOUNDS, 0);
         op(h, EE_SCREENS_UG_OP_SWAP_SPLASH, 0);
         op(h, EE_SCREENS_UG_OP_SERVER_LOAD, 0);
-        op(h, EE_SCREENS_UG_OP_OPTIONS_LOCK, 1);
-        op(h, EE_SCREENS_UG_OP_OPTIONS_DEFAULTS, 0);
-        let load_type = if op(h, EE_SCREENS_UG_OP_FILE_IS_SCENARIO, file) != 0 { 1 } else { 2 };
-        h.op(EE_SCREENS_UG_OP_LOAD_OPTIONS, file, load_type, 0);
-        op(h, EE_SCREENS_UG_OP_OPTIONS_LOCK, 0);
+        crate::screens::game_calls::with_lobby_options(
+            h,
+            |h| {
+                op(h, EE_SCREENS_UG_OP_OPTIONS_LOCK, 1);
+            },
+            |h| {
+                op(h, EE_SCREENS_UG_OP_OPTIONS_LOCK, 0);
+            },
+            |h| {
+                op(h, EE_SCREENS_UG_OP_OPTIONS_DEFAULTS, 0);
+                let load_type = if op(h, EE_SCREENS_UG_OP_FILE_IS_SCENARIO, file) != 0 { 1 } else { 2 };
+                h.op(EE_SCREENS_UG_OP_LOAD_OPTIONS, file, load_type, 0);
+            },
+        );
         h.op(EE_SCREENS_UG_OP_POST_LOAD, 1, 1, 0);
         op(h, EE_SCREENS_UG_OP_GRAPHICS, 0);
     } else {
@@ -399,6 +408,9 @@ pub const EE_SCREENS_UG_OP_CIV_EDIT: u32 = 89;
 pub const EE_SCREENS_UG_OP_CIV_CREATE: u32 = 90;
 /// The computer players' AI from the world's game options' engine choices (a scenario's or the editor's seats).
 pub const EE_SCREENS_UG_OP_APPLY_ENGINES: u32 = 91;
+/// The screens' `Push` / `SwapForm` of form a by its id (the loading screen: a model-backed screen, no form).
+pub const EE_SCREENS_UG_OP_PUSH_ID: u32 = 92;
+pub const EE_SCREENS_UG_OP_SWAP_ID: u32 = 93;
 
 /// The forms (`kFormSplash`, `kFormPostGameSummary`).
 pub const EE_SCREENS_UG_FORM_SPLASH: i64 = 23;
@@ -440,6 +452,18 @@ fn stop_physics(h: &mut impl UiHost) {
 /// asked; then back to the main game form and the form swapped in (the post-game summary of a one-record game only
 /// popped), or one form popped.
 pub fn leave_map(h: &mut impl UiHost, form: i64, resize: bool) {
+    leave_map_to(h, (form != 0).then_some(Back::Form(form)), resize);
+}
+
+/// Where [`leave_map_to`] goes back to: a form or a model-backed loading or post-game screen by id.
+enum Back {
+    Form(i64),
+    PostGame,
+    Splash,
+}
+
+/// [`leave_map`] back to `back` (`None`: one form popped).
+fn leave_map_to(h: &mut impl UiHost, back: Option<Back>, resize: bool) {
     op(h, EE_SCREENS_UG_OP_RELEASE_SCENE, 0);
     for queue in 0..3 {
         op(h, EE_SCREENS_UG_OP_ACTIONS_CLEAR, queue);
@@ -454,16 +478,30 @@ pub fn leave_map(h: &mut impl UiHost, form: i64, resize: bool) {
     if resize {
         h.op(EE_SCREENS_UG_OP_RESIZE_MENU, 1, 0, 0);
     }
-    if form != 0 {
+    if let Some(back) = back {
         while op(h, EE_SCREENS_UG_OP_NOT_MAIN, 0) != 0 {
             op(h, EE_SCREENS_UG_OP_POP, 0);
         }
-        if form == op(h, EE_SCREENS_UG_OP_FORM, EE_SCREENS_UG_FORM_POST_GAME_SUMMARY)
-            && op(h, EE_SCREENS_UG_OP_ONE_RECORD, 0) != 0
-        {
-            op(h, EE_SCREENS_UG_OP_POP, 0);
-        } else {
-            op(h, EE_SCREENS_UG_OP_SWAP, form);
+        match back {
+            Back::PostGame => {
+                if op(h, EE_SCREENS_UG_OP_ONE_RECORD, 0) != 0 {
+                    op(h, EE_SCREENS_UG_OP_POP, 0);
+                } else {
+                    op(h, EE_SCREENS_UG_OP_SWAP_ID, EE_SCREENS_UG_FORM_POST_GAME_SUMMARY);
+                }
+            }
+            Back::Splash => {
+                op(h, EE_SCREENS_UG_OP_SWAP_ID, EE_SCREENS_UG_FORM_SPLASH);
+            }
+            Back::Form(form) => {
+                if form == op(h, EE_SCREENS_UG_OP_FORM, EE_SCREENS_UG_FORM_POST_GAME_SUMMARY)
+                    && op(h, EE_SCREENS_UG_OP_ONE_RECORD, 0) != 0
+                {
+                    op(h, EE_SCREENS_UG_OP_POP, 0);
+                } else {
+                    op(h, EE_SCREENS_UG_OP_SWAP, form);
+                }
+            }
         }
     } else {
         op(h, EE_SCREENS_UG_OP_POP, 0);
@@ -488,8 +526,7 @@ pub fn cancel_game(h: &mut impl UiHost) {
         leave_map(h, 0, true);
         op(h, EE_SCREENS_UG_OP_BOOT_CLIENT, if lobby { 0 } else { EE_SCREENS_UG_IDS_HOST_GONE });
     } else {
-        let summary = op(h, EE_SCREENS_UG_OP_FORM, EE_SCREENS_UG_FORM_POST_GAME_SUMMARY);
-        leave_map(h, summary, true);
+        leave_map_to(h, Some(Back::PostGame), true);
     }
     op(h, EE_SCREENS_UG_OP_GRAPHICS, 0);
 }
@@ -544,8 +581,7 @@ pub fn enter_scenario_editor(h: &mut impl UiHost, load: bool) {
 pub fn start_loading_from_editor(h: &mut impl UiHost) {
     op(h, EE_SCREENS_UG_OP_GRAPHICS, 1);
     h.op(EE_SCREENS_UG_OP_RESIZE_MENU, 1, 1, 0);
-    let splash = op(h, EE_SCREENS_UG_OP_FORM, EE_SCREENS_UG_FORM_SPLASH);
-    op(h, EE_SCREENS_UG_OP_PUSH, splash);
+    op(h, EE_SCREENS_UG_OP_PUSH_ID, EE_SCREENS_UG_FORM_SPLASH);
     op(h, EE_SCREENS_UG_OP_WORLD_LOCK, 1);
     op(h, EE_SCREENS_UG_OP_SCREEN_INACTIVE, 0);
     op(h, EE_SCREENS_UG_OP_WORLD_LOCK, 0);
@@ -559,8 +595,7 @@ pub fn restart_game(h: &mut impl UiHost) {
     op(h, EE_SCREENS_UG_OP_GRAPHICS, 1);
     stop_physics(h);
     op(h, EE_SCREENS_UG_OP_NEW_SERVER, 0);
-    let splash = op(h, EE_SCREENS_UG_OP_FORM, EE_SCREENS_UG_FORM_SPLASH);
-    leave_map(h, splash, false);
+    leave_map_to(h, Some(Back::Splash), false);
     op(h, EE_SCREENS_UG_OP_SCREEN_ACTIVE, 0);
     op(h, EE_SCREENS_UG_OP_SERVER_LOAD, 0);
     h.op(EE_SCREENS_UG_OP_POST_LOAD, 1, 0, 0);
@@ -627,6 +662,17 @@ pub fn lag_status(on_main_game: bool, on_lobby: bool, player: u32, lagging: bool
         }
     } else {
         LagStatus::Nothing
+    }
+}
+
+/// Form 26 now hosts single-player setup only. The historical lobby button
+/// (index 0x111) has no counterpart in LAN or Internet staging, which use
+/// separate forms. Never apply the old button index to the current game form.
+pub(crate) fn publish_lag_status(host: &mut impl crate::screens::main_game::MainGameHost, status: LagStatus) {
+    const IDS_WAITING_FOR_PLAYERS: u32 = 30606;
+    if status == LagStatus::WaitingMessage {
+        let text = host.string(IDS_WAITING_FOR_PLAYERS);
+        host.put_text(crate::screens::main_game::EE_SCREENS_TEXT_MG_CHAT_LOG, 0, &text);
     }
 }
 

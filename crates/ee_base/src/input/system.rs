@@ -17,7 +17,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
 #[cfg(not(test))]
-use crate::plat_sdl::exports::PlatMouseSetRelative;
+use crate::plat_winit::exports::PlatMouseSetRelative;
 
 /// The test build's window layer: records the calls.
 #[cfg(test)]
@@ -48,15 +48,7 @@ pub fn system_mouse() -> *const EeInputMouse {
 fn set_relative(relative: c_int) {
     let window = MOUSE_WINDOW.load(Ordering::Acquire);
     if !window.is_null() {
-        #[cfg(not(test))]
-        // SAFETY: the window outlives the Input System (ISShutdown runs before the window goes)
-        unsafe {
-            PlatMouseSetRelative(window.cast(), relative);
-        }
-        #[cfg(test)]
-        {
-            PlatMouseSetRelative(window.cast(), relative);
-        }
+        PlatMouseSetRelative(window.cast(), relative);
     }
 }
 

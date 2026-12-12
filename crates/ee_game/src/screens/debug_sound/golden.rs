@@ -29,44 +29,31 @@ struct World {
 }
 
 impl DebugSoundHost for World {
-    fn call(&mut self, op: u32, a: u32) -> u32 {
-        match op {
-            EE_SCREENS_GAME_DSU_SOUND => {
-                self.out.push(format!("  firstselected -> {}", self.selection as u32));
-                self.kept = None;
-                if !self.selection || !self.complex {
-                    return 0;
-                }
-                let sound = self.sounds[KIND_FIELD[a as usize]];
-                if sound < 0 {
-                    return 1;
-                }
-                self.kept = Some(sound);
-                2
-            }
-            EE_SCREENS_OP_DSU_SLIDER => (self.entity == 1) as u32,
-            EE_SCREENS_OP_ENTITY_RANGE => {
-                assert_eq!(self.entity, 1);
-                self.range as u32
-            }
-            EE_SCREENS_GAME_DSU_VOLUME => {
-                self.out.push(format!("  volume {} {a:08x}", self.kept.unwrap()));
-                0
-            }
-            EE_SCREENS_OP_POP => {
-                self.out.push("  pop".into());
-                0
-            }
-            other => panic!("unexpected op {other:#x}"),
+    fn select_sound(&mut self, kind: u32) -> bool {
+        self.out.push(format!("  firstselected -> {}", self.selection as u32));
+        self.kept = None;
+        if !self.selection || !self.complex {
+            return false;
+        }
+        let sound = self.sounds[KIND_FIELD[kind as usize]];
+        self.kept = (sound >= 0).then_some(sound);
+        self.kept.is_some()
+    }
+    fn slider_value(&mut self) -> Option<i32> {
+        (self.entity == 1).then_some(self.range)
+    }
+    fn set_volume(&mut self, volume: f32) {
+        self.out.push(format!("  volume {} {:08x}", self.kept.unwrap(), volume.to_bits()));
+    }
+    fn show_value(&mut self, id: u32, value: i32) {
+        let kind = self.ids[&id];
+        self.out.push(format!("  controlbyid 22 {id} -> {kind}"));
+        if kind == 1 {
+            self.out.push(format!("  text 1 '{value}' 1"));
         }
     }
-    fn put_text(&mut self, which: u32, arg: u32, text: &[u8]) {
-        assert_eq!(which, EE_SCREENS_TEXT_DSU_LABEL);
-        let kind = self.ids[&arg];
-        self.out.push(format!("  controlbyid 22 {arg} -> {kind}"));
-        if kind == 1 {
-            self.out.push(format!("  text 1 '{}' 1", String::from_utf8(text.to_vec()).unwrap()));
-        }
+    fn close(&mut self) {
+        self.out.push("  pop".into());
     }
 }
 

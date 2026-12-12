@@ -22,7 +22,10 @@ struct FakeSubscreensHost {
     active_tab: usize,
     diplomacy: BTreeMap<(usize, usize), DiplomaticStance>,
     player_colors: BTreeMap<usize, [u8; 3]>,
-    area_state: ([f32; 4], [f32; 2], u32),
+    draft: crate::screens::editor_tscreen::TriggerDraft,
+    entries: crate::screens::editor_tscreen::TriggerEntries,
+    area_state: TriggerArea,
+    options: Option<crate::screens::editor_players::options::GameOptions>,
     thumbs: BTreeMap<u32, [i32; 4]>,
 }
 
@@ -114,15 +117,14 @@ impl FakeSubscreensHost {
             h.lists.insert(base + 6, vec!["Space Age".into()]);
             h.lists.insert(base + 7, vec!["Prehistoric Age".into()]);
         }
-        h.lists.insert(CTL_AREA_ENTRY_LIST, vec!["Start Camp".into(), "River Crossing".into()]);
-        h.selections.insert(CTL_AREA_ENTRY_LIST, 0);
-        h.labels.insert(CTL_AREA_NAME_EDIT, "Start Camp".into());
+        h.entries.names = vec!["Start Camp".into(), "River Crossing".into()].into();
+        h.entries.selected = Some(0);
+        h.draft.set(false, b"Start Camp");
         h.lists.insert(CTL_UNIT_LIST, vec!["Clubman".into(), "Slinger".into()]);
         h.selections.insert(CTL_UNIT_LIST, 0);
         h.lists.insert(CTL_TECH_ENABLED_LIST, vec!["Clubman".into(), "Granary".into()]);
         h.selections.insert(CTL_TECH_ENABLED_LIST, 0);
         h.lists.insert(CTL_TECH_DISABLED_LIST, vec!["Catapult".into()]);
-        h.checked.insert(CTL_TECH_UNIT_TYPE_BASE);
         h.player_colors.insert(0, [0, 0, 255]);
         h.player_colors.insert(1, [255, 0, 0]);
         h
@@ -166,7 +168,13 @@ impl EditorSubscreensHost for FakeSubscreensHost {
         self.player_colors.get(&player_idx).copied().unwrap_or([0, 0, 0])
     }
 
-    fn area_state(&mut self) -> ([f32; 4], [f32; 2], u32) {
+    fn trigger_draft(&mut self) -> crate::screens::editor_tscreen::TriggerDraft {
+        self.draft.clone()
+    }
+    fn trigger_entries(&mut self) -> crate::screens::editor_tscreen::TriggerEntries {
+        self.entries.clone()
+    }
+    fn area_state(&mut self) -> TriggerArea {
         self.area_state
     }
 
@@ -245,7 +253,7 @@ fn snapshot_reads_live_diplomacy_colors_area_epochs_and_tech_selection() {
     h.diplomacy.insert((0, 2), DiplomaticStance::Ally);
     h.player_colors.insert(0, [12, 34, 56]);
     h.player_colors.insert(1, [200, 100, 50]);
-    h.area_state = ([10.0, 20.0, 80.0, 90.0], [0.0, 0.0], 1 | 2);
+    h.area_state = TriggerArea { rectangle: [10.0, 20.0, 80.0, 90.0], has_rectangle: true, ..Default::default() };
     // Live map sizes from combo
     h.lists.insert(CTL_MAP_WIDTH, vec!["50".into(), "100".into()]);
     h.selections.insert(CTL_MAP_WIDTH, 1);
@@ -326,11 +334,14 @@ fn players_areas_instructions_groups_tech_dispatch_correctly() {
     // Areas subscreen
     assert_eq!(
         screen.update(Message::SelectSubscreen(SubscreenKind::Areas)),
-        vec![Action::TriggerControl(CTL_TAB_BASE + TAB_TRIGGERS), Action::ScenarioEvent(EE_SCREENS_SE_SHOW_TAB)]
+        vec![
+            Action::TriggerControl(CTL_TAB_BASE + TAB_TRIGGERS),
+            Action::ShowTriggerTab(crate::iced_ui::editor_triggers::TriggerSubScreen::Areas)
+        ]
     );
     assert_eq!(
         screen.update(Message::SelectAreaMode(AreaMode::TownTile)),
-        vec![Action::ScenarioEvent(EE_SCREENS_SE_AREA_CHECK)]
+        vec![Action::SetAreaMode(AreaMode::TownTile)]
     );
     assert_eq!(screen.update(Message::CenterOnArea), vec![Action::ScenarioEvent(EE_SCREENS_SE_CENTER_CAMERA_ON_AREA)]);
     assert_eq!(
@@ -347,7 +358,6 @@ fn players_areas_instructions_groups_tech_dispatch_correctly() {
     );
     assert_eq!(screen.update(Message::ImportText), vec![Action::TriggerControl(CTL_INSTR_IMPORT)]);
     assert_eq!(screen.update(Message::ExportText), vec![Action::TriggerControl(CTL_INSTR_EXPORT)]);
-    assert_eq!(screen.update(Message::FindText), vec![Action::ScenarioEvent(EE_SCREENS_SE_FIND_TEXT)]);
 
     // Groups (unit list) subscreen
     screen.update(Message::SelectSubscreen(SubscreenKind::Groups));
@@ -359,7 +369,7 @@ fn players_areas_instructions_groups_tech_dispatch_correctly() {
 
     // Tech subscreen (`screens/editor_players.rs:691-733`)
     screen.update(Message::SelectSubscreen(SubscreenKind::Tech));
-    assert_eq!(screen.update(Message::SelectTechType(2)), vec![Action::TriggerControl(CTL_TECH_UNIT_TYPE_BASE + 2)]);
+    assert_eq!(screen.update(Message::SelectTechType(2)), vec![Action::SelectTechFilter(TechFilter::Heroes)]);
     assert_eq!(screen.snapshot().tech_active_type, 2);
     assert_eq!(
         screen.update(Message::SelectEnabledTech(1)),
@@ -369,10 +379,26 @@ fn players_areas_instructions_groups_tech_dispatch_correctly() {
         screen.update(Message::SelectDisabledTech(0)),
         vec![Action::SelectListLine { control: CTL_TECH_DISABLED_LIST, line: 0 }]
     );
-    assert_eq!(screen.update(Message::TechMoveArrow(0)), vec![Action::TriggerControl(CTL_TECH_SELECT_BASE)]);
-    assert_eq!(screen.update(Message::TechMoveArrow(3)), vec![Action::TriggerControl(CTL_TECH_SELECT_BASE + 3)]);
-    assert_eq!(screen.update(Message::ToggleDisplayEpochs), vec![Action::TriggerControl(CTL_TECH_DISPLAY_EPOCH)]);
+    assert_eq!(
+        screen.update(Message::HoldTechnology(TechArrow::Right)),
+        vec![Action::MoveTechnology(TechArrow::Right)]
+    );
+    assert_eq!(screen.repeat_tech_move(100), None);
+    assert_eq!(screen.repeat_tech_move(599), None);
+    assert_eq!(screen.repeat_tech_move(600), Some(Message::MoveTechnology(TechArrow::Right)));
+    assert_eq!(screen.repeat_tech_move(799), None);
+    assert_eq!(screen.repeat_tech_move(800), Some(Message::MoveTechnology(TechArrow::Right)));
+    screen.update(Message::ReleaseTechnology(TechArrow::Right));
+    assert_eq!(screen.repeat_tech_move(1200), None);
+    assert_eq!(
+        screen.update(Message::MoveTechnology(TechArrow::AllLeft)),
+        vec![Action::MoveTechnology(TechArrow::AllLeft)]
+    );
+    assert_eq!(screen.repeat_tech_move(2000), None);
+    assert_eq!(screen.update(Message::ToggleDisplayEpochs), vec![Action::SetDisplayEpochs(true)]);
     assert!(screen.snapshot().tech_display_epochs);
+    assert_eq!(screen.update(Message::ToggleDisplayEpochs), vec![Action::SetDisplayEpochs(false)]);
+    assert!(!screen.snapshot().tech_display_epochs);
     assert_eq!(screen.update(Message::OpenCivBuilder), vec![Action::ScenarioEvent(EE_SCREENS_SE_OPEN_CIV_BUILDER)]);
 
     // Close dialog
@@ -400,7 +426,7 @@ fn simulator_probes_and_clicks_subscreens() {
     let mut ui: Simulator<'_, Message, Theme, Cpu> =
         Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
     ui.click("AI Settings").expect("click AI Settings");
-    let msgs: Vec<Message> = ui.into_messages().collect();
+    let msgs: Vec<Message> = ui.into_messages().filter(|m| !matches!(m, Message::PointerMoved { .. })).collect();
     assert!(msgs.contains(&Message::SelectPlayersPage(PlayersPage::Ai)));
 
     // Switch to Areas and click Center Camera On Area
@@ -408,7 +434,7 @@ fn simulator_probes_and_clicks_subscreens() {
     let mut ui: Simulator<'_, Message, Theme, Cpu> =
         Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
     ui.click("Center Camera On Area").expect("click Center Camera On Area");
-    let msgs: Vec<Message> = ui.into_messages().collect();
+    let msgs: Vec<Message> = ui.into_messages().filter(|m| !matches!(m, Message::PointerMoved { .. })).collect();
     assert!(msgs.contains(&Message::CenterOnArea));
 
     // Switch to Tech and verify toolkit exact positions (`screens/editor_players.rs:691-733`)
@@ -492,9 +518,9 @@ fn emitted_subscreen_events_are_valid_scenario_editor_events() {
     let mut host = FakeSubscreensHost::sample(0);
     let mut screen = EditorSubscreensScreen::new(synthetic_assets(), Snapshot::read(&mut host));
     let actions = screen.update(Message::SelectSubscreen(SubscreenKind::Areas));
-    assert!(actions.iter().any(
-        |a| matches!(a, Action::ScenarioEvent(ev) if *ev == crate::screens::scenario_editor::EE_SCREENS_SE_SHOW_TAB)
-    ));
+    assert!(actions
+        .iter()
+        .any(|a| matches!(a, Action::ShowTriggerTab(crate::iced_ui::editor_triggers::TriggerSubScreen::Areas))));
     let actions = screen.update(Message::CenterOnArea);
     assert!(actions.iter().any(|a| matches!(a, Action::ScenarioEvent(ev) if *ev == crate::screens::scenario_editor::EE_SCREENS_SE_CENTER_CAMERA_ON_AREA)));
 }
@@ -530,7 +556,7 @@ const EPOCHS: [&str; 15] = [
 ];
 
 /// The sample's Players tab with the editor's real combo lines: every epoch, the civilizations, the AI engines.
-fn players_host(page2: bool) -> FakeSubscreensHost {
+fn players_host() -> FakeSubscreensHost {
     let mut h = FakeSubscreensHost::sample(TAB_PLAYERS as usize);
     let epochs: Vec<String> = EPOCHS.iter().map(|s| s.to_string()).collect();
     let civs: Vec<String> = ["None", "Babylonians", "Greeks", "Romans"].iter().map(|s| s.to_string()).collect();
@@ -555,15 +581,38 @@ fn players_host(page2: bool) -> FakeSubscreensHost {
     h.visible.insert(engine);
     h.lists.insert(engine, vec!["Classic".into(), "Classic Lua".into()]);
     h.selections.insert(engine, 1);
-    if page2 {
-        h.checked.insert(CTL_PLAYERS_TABS[1]);
-    }
     h
+}
+
+#[test]
+fn player_pages_dispatch_typed_selections_including_the_tech_tree() {
+    let mut screen = EditorSubscreensScreen::new(synthetic_assets(), Snapshot::read(&mut players_host()));
+    for (shown, target) in [
+        (PlayersPage::General, PlayerPage::Resources),
+        (PlayersPage::Diplomacy, PlayerPage::Players),
+        (PlayersPage::Ai, PlayerPage::Ai),
+        (PlayersPage::GameOptions, PlayerPage::Options),
+    ] {
+        assert_eq!(screen.update(Message::SelectPlayersPage(shown)), vec![Action::SelectPlayerPage(target)]);
+    }
+    assert_eq!(
+        screen.update(Message::SelectSubscreen(SubscreenKind::Tech)),
+        vec![Action::SelectPlayerPage(PlayerPage::Tech)]
+    );
 }
 
 struct PlayersPageHost(FakeSubscreensHost, usize);
 
 impl EditorSubscreensHost for PlayersPageHost {
+    fn diplomacy_grid(&mut self) -> Option<(crate::screens::editor_players::DiplomacyGrid, usize)> {
+        if !self.0.visible.contains(&CTL_PLAYERS_DIPLOMACY_BASE) {
+            return None;
+        }
+        let mut grid = crate::screens::editor_players::DiplomacyGrid::default();
+        grid.toggle(CTL_PLAYERS_DIPLOMACY_BASE);
+        grid.hide_sprites_for_test();
+        Some((grid, 3))
+    }
     fn string(&mut self, id: u32) -> String {
         self.0.string(id)
     }
@@ -591,13 +640,16 @@ impl EditorSubscreensHost for PlayersPageHost {
     fn diplomacy_stance(&mut self, a: usize, b: usize) -> Option<DiplomaticStance> {
         self.0.diplomacy_stance(a, b)
     }
+    fn game_options(&mut self) -> Option<crate::screens::editor_players::options::GameOptions> {
+        self.0.options
+    }
     fn slider_thumb(&mut self, control: u32) -> Option<[i32; 4]> {
         self.0.slider_thumb(control)
     }
 }
 
 fn players_screen(page: usize) -> EditorSubscreensScreen {
-    let mut host = PlayersPageHost(players_host(page == 1), page);
+    let mut host = PlayersPageHost(players_host(), page);
     EditorSubscreensScreen::new(synthetic_assets(), Snapshot::read(&mut host))
 }
 
@@ -738,7 +790,7 @@ fn simulator_opens_the_epoch_list_and_picks_a_line() {
         Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
     // the exercise's point: the Human row's End Epoch box
     click_at(&mut ui, iced_core::Point::new(707.0, 139.0));
-    let msgs: Vec<Message> = ui.into_messages().collect();
+    let msgs: Vec<Message> = ui.into_messages().filter(|m| !matches!(m, Message::PointerMoved { .. })).collect();
     assert_eq!(msgs, vec![Message::ToggleCombo(HUMAN_END_EPOCH)]);
     for m in msgs {
         screen.update(m);
@@ -754,14 +806,14 @@ fn simulator_opens_the_epoch_list_and_picks_a_line() {
     let mut ui: Simulator<'_, Message, Theme, Cpu> =
         Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
     click_at(&mut ui, iced_core::Point::new(680.0, 149.0 + 2.0 + 3.0 * 17.0 + 8.0));
-    let msgs: Vec<Message> = ui.into_messages().collect();
+    let msgs: Vec<Message> = ui.into_messages().filter(|m| !matches!(m, Message::PointerMoved { .. })).collect();
     assert_eq!(msgs, vec![Message::SelectComboLine { control: HUMAN_END_EPOCH, line: 3 }]);
 
     // a click outside the list only closes it (the Player Page 2 tab under it is not pressed)
     let mut ui: Simulator<'_, Message, Theme, Cpu> =
         Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
     click_at(&mut ui, iced_core::Point::new(225.0, 12.0));
-    let msgs: Vec<Message> = ui.into_messages().collect();
+    let msgs: Vec<Message> = ui.into_messages().filter(|m| !matches!(m, Message::PointerMoved { .. })).collect();
     assert_eq!(msgs, vec![Message::CloseCombo]);
 }
 
@@ -774,7 +826,7 @@ fn simulator_types_into_a_resource_cell() {
     // the Human row's Food cell (145, 130, 55 x 24), clicked past its text (the caret at the end)
     click_at(&mut ui, iced_core::Point::new(196.0, 142.0));
     ui.typewrite("7");
-    let msgs: Vec<Message> = ui.into_messages().collect();
+    let msgs: Vec<Message> = ui.into_messages().filter(|m| !matches!(m, Message::PointerMoved { .. })).collect();
     assert!(
         msgs.contains(&Message::EditCell { control: CTL_PLAYERS_ROW_BASE + ROW_RESOURCES, text: "150007".into() }),
         "{msgs:?}"
@@ -790,7 +842,7 @@ fn simulator_opens_page2_and_instructions_combo_boxes() {
         Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
     // Player 2's AI engine (605, 156)
     click_at(&mut ui, iced_core::Point::new(690.0, 165.0));
-    let msgs: Vec<Message> = ui.into_messages().collect();
+    let msgs: Vec<Message> = ui.into_messages().filter(|m| !matches!(m, Message::PointerMoved { .. })).collect();
     let engine = CTL_PLAYERS_ROW_BASE + CTL_PLAYERS_ROW_STRIDE + ROW_ENGINE;
     assert_eq!(msgs, vec![Message::ToggleCombo(engine)]);
 
@@ -802,7 +854,7 @@ fn simulator_opens_page2_and_instructions_combo_boxes() {
     let mut ui: Simulator<'_, Message, Theme, Cpu> =
         Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
     click_at(&mut ui, iced_core::Point::new(60.0, 31.0));
-    let msgs: Vec<Message> = ui.into_messages().collect();
+    let msgs: Vec<Message> = ui.into_messages().filter(|m| !matches!(m, Message::PointerMoved { .. })).collect();
     assert_eq!(msgs, vec![Message::ToggleCombo(CTL_INSTR_MAP_FILES)]);
     screen.update(Message::ToggleCombo(CTL_INSTR_MAP_FILES));
     assert_eq!(
@@ -853,7 +905,7 @@ fn wide_window_keeps_the_toolkit_places() {
         Simulator::with_size(Settings::default(), wide, screen.view::<Cpu>(wide));
     // the exercise's clicks: the tabs 44 pixels apart from x 15
     click_at(&mut ui, iced_core::Point::new(44.0 * 6.0 + 15.0, 750.0));
-    let msgs: Vec<Message> = ui.into_messages().collect();
+    let msgs: Vec<Message> = ui.into_messages().filter(|m| !matches!(m, Message::PointerMoved { .. })).collect();
     assert_eq!(msgs, vec![Message::SwitchFormTab(6)]);
 }
 
@@ -865,7 +917,7 @@ const PLAYER2: u32 = CTL_PLAYERS_ROW_BASE + CTL_PLAYERS_ROW_STRIDE;
 
 /// The Players tab on `page` with the AI rows shown (player 2 a computer), sliders and the options page's grid.
 fn live_players_host(page: usize) -> PlayersPageHost {
-    let mut h = players_host(page == 1);
+    let mut h = players_host();
     for k in 0..8 {
         h.visible.insert(PLAYER2 + ROW_AI_FIRST + k);
     }
@@ -879,17 +931,16 @@ fn live_players_host(page: usize) -> PlayersPageHost {
     h.visible.insert(PLAYER2 + ROW_SHARED_LOS);
     h.checked.insert(PLAYER2 + ROW_SHARED_LOS);
     // the options page: three players, their pairs (1-2 allies, 1-3 and 2-3 enemies), the unit limit's thumb
-    for c in 0..2 {
-        h.visible.insert(1200 + c);
-    }
     for (control, _, _) in diplomacy_pairs().filter(|&(_, r, c)| r <= 3 && c <= 3) {
         h.visible.insert(control);
     }
     h.diplomacy.insert((0, 1), DiplomaticStance::Ally);
     h.diplomacy.insert((0, 2), DiplomaticStance::Enemy);
     h.diplomacy.insert((1, 2), DiplomaticStance::Enemy);
-    h.checked.insert(CTL_OPT_CHECKS[1]);
-    h.thumbs.insert(CTL_OPT_UNIT_LIMIT, [640, 113, 659, 132]);
+    // These rules place the 500 limit at x=640 in the original fixture.
+    let mut options = crate::screens::editor_players::options::GameOptions::new(0, [100, 1160, 500, 0]);
+    options.checks[1] = true;
+    h.options = Some(options);
     PlayersPageHost(h, page)
 }
 
@@ -911,7 +962,7 @@ fn snapshot_reads_the_checks_thumbs_grid_and_history() {
     assert_eq!((grid[1].control, grid[1].col, grid[1].allies), (CTL_PLAYERS_DIPLOMACY_BASE + 1, 3, false));
     assert_eq!((grid[2].control, grid[2].row, grid[2].col), (CTL_PLAYERS_DIPLOMACY_BASE + 15, 2, 3));
     assert_eq!(grid[2].rect(), [324.0, 150.0, 23.0, 23.0]);
-    assert_eq!(s.game_options_page.unit_limit_thumb, Some([640, 113, 659, 132]));
+    assert_eq!(s.game_options_page.unit_limit_thumb, Some([640, 114, 659, 133]));
     assert!(s.game_options_page.check_values[1]);
     // the history box is the second box of the hints box's id
     let mut host = FakeSubscreensHost::sample(TAB_INSTRUCTIONS as usize);
@@ -958,7 +1009,7 @@ fn checks_sliders_and_buttons_reach_the_toolkit_controls() {
         screen.update(Message::SliderRelease { control: slider, x: 680, y: 160 }),
         vec![Action::SliderReleaseAt { control: slider, x: 680, y: 160 }]
     );
-    assert_eq!(screen.update(Message::SetAllPlayers), vec![Action::TriggerControl(CTL_PLAYERS_SET_ALL)]);
+    assert_eq!(screen.update(Message::SetAllPlayers), vec![Action::SetAllPlayers]);
     let color = HUMAN + ROW_COLOR;
     assert_eq!(
         screen.update(Message::CycleColor { control: color, back: true }),
@@ -966,7 +1017,7 @@ fn checks_sliders_and_buttons_reach_the_toolkit_controls() {
     );
     // the grid: a shown pair toggles, an unknown one does nothing
     let pair = CTL_PLAYERS_DIPLOMACY_BASE + 1;
-    assert_eq!(screen.update(Message::ToggleDiplomacy(pair)), vec![Action::TriggerControl(pair)]);
+    assert_eq!(screen.update(Message::ToggleDiplomacy(pair)), vec![Action::ToggleDiplomacy(pair)]);
     assert!(screen.snapshot().game_options_page.diplomacy_cells[1].allies);
     assert_eq!(screen.update(Message::ToggleDiplomacy(CTL_PLAYERS_DIPLOMACY_BASE + 100)), vec![]);
     // the toolbar is the editor form's
@@ -977,7 +1028,7 @@ fn checks_sliders_and_buttons_reach_the_toolkit_controls() {
 }
 
 #[test]
-fn instructions_boxes_type_into_the_toolkit_and_enter_runs_its_enter() {
+fn instructions_edit_the_complete_draft_and_forward_lookup_requests() {
     let mut screen = EditorSubscreensScreen::new(
         synthetic_assets(),
         Snapshot::read(&mut FakeSubscreensHost::sample(TAB_INSTRUCTIONS as usize)),
@@ -990,7 +1041,7 @@ fn instructions_boxes_type_into_the_toolkit_and_enter_runs_its_enter() {
     let long = "x".repeat(300);
     let actions = screen.update(Message::EditCell { control: CTL_INSTR_LOCALIZATION, text: long });
     assert_eq!(actions, vec![Action::SetEditText { control: CTL_INSTR_LOCALIZATION, text: "x".repeat(256) }]);
-    assert_eq!(screen.update(Message::SubmitText(CTL_INSTR_TEXT)), vec![Action::EnterKey(CTL_INSTR_TEXT)]);
+    assert_eq!(screen.update(Message::SubmitText(CTL_INSTR_TEXT)), vec![Action::ResolveInstruction(CTL_INSTR_TEXT)]);
     assert_eq!(screen.update(Message::SubmitText(HUMAN + ROW_NAME)), vec![]);
 }
 
@@ -1017,7 +1068,7 @@ fn simulator_clicks_checks_the_slider_set_all_and_the_colour() {
         iced_core::Event::Mouse(iced_core::mouse::Event::ButtonPressed(iced_core::mouse::Button::Right)),
         iced_core::Event::Mouse(iced_core::mouse::Event::ButtonReleased(iced_core::mouse::Button::Right)),
     ]);
-    let msgs: Vec<Message> = ui.into_messages().collect();
+    let msgs: Vec<Message> = ui.into_messages().filter(|m| !matches!(m, Message::PointerMoved { .. })).collect();
     assert_eq!(
         msgs,
         vec![
@@ -1031,6 +1082,26 @@ fn simulator_clicks_checks_the_slider_set_all_and_the_colour() {
 }
 
 #[test]
+fn simulator_transfers_one_or_all_in_both_directions() {
+    theme::load_test_fonts();
+    let mut screen = live_players_screen(3);
+    assert_eq!(screen.snapshot().active_subscreen, SubscreenKind::Tech);
+    for (k, arrow) in TechArrow::ALL.into_iter().enumerate() {
+        let mut ui: Simulator<'_, Message, Theme, Cpu> =
+            Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+        click_at(&mut ui, iced_core::Point::new(520.0, 252.0 + k as f32 * 31.0));
+        let messages: Vec<_> = ui.into_messages().collect();
+        let actions: Vec<_> = messages
+            .into_iter()
+            .flat_map(|message| screen.update(message))
+            .filter(|a| matches!(a, Action::MoveTechnology(_)))
+            .collect();
+        assert_eq!(actions, vec![Action::MoveTechnology(arrow)]);
+        assert_eq!(screen.held_arrow, None);
+    }
+}
+
+#[test]
 fn simulator_toggles_a_pair_and_an_option_and_types_the_history() {
     theme::load_test_fonts();
     let screen = live_players_screen(4);
@@ -1038,7 +1109,7 @@ fn simulator_toggles_a_pair_and_an_option_and_types_the_history() {
         Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
     click_at(&mut ui, iced_core::Point::new(335.0, 160.0));
     click_at(&mut ui, iced_core::Point::new(700.0, 249.0));
-    let msgs: Vec<Message> = ui.into_messages().collect();
+    let msgs: Vec<Message> = ui.into_messages().filter(|m| !matches!(m, Message::PointerMoved { .. })).collect();
     assert_eq!(
         msgs,
         vec![Message::ToggleDiplomacy(CTL_PLAYERS_DIPLOMACY_BASE + 15), Message::ToggleCheck(CTL_OPT_CHECKS[2])]
@@ -1054,9 +1125,10 @@ fn simulator_toggles_a_pair_and_an_option_and_types_the_history() {
     click_at(&mut ui, iced_core::Point::new(400.0, 365.0));
     ui.typewrite("A");
     ui.tap_key(iced_core::keyboard::key::Named::Enter);
-    let msgs: Vec<Message> = ui.into_messages().collect();
+    let msgs: Vec<Message> = ui.into_messages().filter(|m| !matches!(m, Message::PointerMoved { .. })).collect();
     assert!(msgs.contains(&Message::EditCell { control: CTL_INSTR_HISTORY, text: "A".into() }), "{msgs:?}");
-    assert!(msgs.contains(&Message::SubmitText(CTL_INSTR_HISTORY)), "{msgs:?}");
+    assert!(msgs.contains(&Message::EditCell { control: CTL_INSTR_HISTORY, text: "A\n".into() }), "{msgs:?}");
+    assert!(!msgs.contains(&Message::SubmitText(CTL_INSTR_HISTORY)), "{msgs:?}");
 }
 
 #[test]
@@ -1079,4 +1151,190 @@ fn golden_snapshots_for_checked_boxes_moved_sliders_and_the_grid() {
     let instr = check_snapshot(&mut ui, "editor_subscreens_instructions_texts");
     assert_ne!(ai, grid);
     assert_ne!(grid, instr);
+}
+
+// ---- P3-5c: the diplomacy buttons blank until clicked, the help label, the tech lists' scroll bars
+
+#[test]
+fn a_diplomacy_button_draws_its_sprite_once_clicked() {
+    theme::load_test_fonts();
+    let mut screen = live_players_screen(4);
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    let blank = check_snapshot(&mut ui, "editor_subscreens_players_options_grid");
+    drop(ui);
+    // the toggle shows the pair's new state; the others stay blank
+    screen.update(Message::ToggleDiplomacy(CTL_PLAYERS_DIPLOMACY_BASE + 1));
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    let shown = check_snapshot(&mut ui, "editor_subscreens_players_options_pair_shown");
+    assert_ne!(blank, shown, "the clicked pair's sprite draws");
+    drop(ui);
+    // the pointer resting on it: the form's help label under it (the toolkit's rectangle and text)
+    let mut snapshot = screen.snapshot().clone();
+    snapshot.help_popup =
+        HelpPopup::new([310, 168, 604, 183], "Players currently Allies.  Click to make them Enemies.");
+    screen.set_snapshot(snapshot);
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    let help = check_snapshot(&mut ui, "editor_subscreens_players_options_pair_help");
+    assert_ne!(shown, help, "the help label draws");
+}
+
+#[test]
+fn the_help_label_and_the_tech_lists_scroll_come_from_the_toolkit() {
+    struct Host(PlayersPageHost, Option<HelpPopup>);
+    impl EditorSubscreensHost for Host {
+        fn string(&mut self, id: u32) -> String {
+            self.0.string(id)
+        }
+        fn label_text(&mut self, control: u32) -> String {
+            self.0.label_text(control)
+        }
+        fn list_lines(&mut self, control: u32) -> Vec<String> {
+            self.0.list_lines(control)
+        }
+        fn active_tab_index(&mut self) -> usize {
+            self.0.active_tab_index()
+        }
+        fn players_page(&mut self) -> usize {
+            3
+        }
+        fn help_popup(&mut self) -> Option<HelpPopup> {
+            self.1.clone()
+        }
+        fn list_scroll(&mut self, control: u32) -> Option<scroll::ListScroll> {
+            (control == CTL_TECH_ENABLED_LIST).then_some(scroll::ListScroll {
+                top: 1,
+                shown: 2,
+                thumb: None,
+                track_top: None,
+            })
+        }
+    }
+    let help = HelpPopup::new([310, 168, 560, 183], "Players currently Allies.");
+    let mut host = Host(live_players_host(3), help.clone());
+    let mut screen = EditorSubscreensScreen::new(synthetic_assets(), Snapshot::read(&mut host));
+    let s = screen.snapshot();
+    assert_eq!(s.active_subscreen, SubscreenKind::Tech);
+    assert_eq!(s.help_popup, help);
+    assert_eq!(s.list_scroll.len(), 1);
+    let call = scroll::ListScrollCall::Step { control: CTL_TECH_DISABLED_LIST, by: -1 };
+    assert_eq!(screen.update(Message::ListScroll(call.clone())), vec![Action::ListScroll(call)]);
+}
+
+#[test]
+fn instructions_scroll_independently_without_truncating_the_edits() {
+    use iced_core::{mouse, Event, Point};
+    theme::load_test_fonts();
+    let mut host = FakeSubscreensHost::sample(TAB_INSTRUCTIONS as usize);
+    let document = (0..30).map(|i| format!("Line {i}")).collect::<Vec<_>>().join("\n");
+    for control in INSTR_TEXT_BOXES {
+        host.labels.insert(control, document.clone());
+    }
+    // Snapshot::read includes the text even while another tab is showing.
+    let mut snapshot = Snapshot::read(&mut host);
+    snapshot.active_subscreen = SubscreenKind::Players;
+    let mut screen = EditorSubscreensScreen::new(synthetic_assets(), snapshot);
+    screen.update(Message::SelectSubscreen(SubscreenKind::Instructions));
+    let mut renderer = Cpu::new(Font::DEFAULT, Pixels(16.0));
+    let probed = ee_iced::probe::probe(screen.view::<Cpu>(SIZE), SIZE, &mut renderer);
+    for key in ["esub_instr_text", "esub_instr_hints", "esub_instr_history", "esub_instr_localization"] {
+        assert!(probed.iter().any(|p| p.key == key), "{key}");
+    }
+    assert_eq!(probed.iter().filter(|p| p.key == "list_scroll_down").count(), 3);
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    click_at(&mut ui, Point::new(995.0, 188.0));
+    ui.point_at(Point::new(50.0, 260.0));
+    ui.simulate([Event::Mouse(mouse::Event::WheelScrolled { delta: mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 } })]);
+    let messages: Vec<_> = ui.into_messages().collect();
+    for msg in messages {
+        if matches!(msg, Message::InstructionScroll(_)) {
+            assert!(screen.update(msg).is_empty());
+        }
+    }
+    screen.set_snapshot(Snapshot::read(&mut host));
+    let tops = screen.instruction_windows.each_ref().map(|window| window.as_ref().unwrap().scroll.top);
+    assert_eq!(tops, [1, 1, 0]);
+    assert!(screen.instruction_windows[0].as_ref().unwrap().text.starts_with("Line 1\n"));
+    let control = CTL_INSTR_HISTORY;
+    let text = format!("{document}\nLast line");
+    let actions = screen.update(Message::EditCell { control, text: text.clone() });
+    assert_eq!(actions, vec![Action::SetEditText { control, text }]);
+    assert!(screen.instruction_windows[2].as_ref().unwrap().text.ends_with("Last line"));
+    host.labels.insert(control, "short".to_owned());
+    screen.set_snapshot(Snapshot::read(&mut host));
+    assert!(screen.instruction_windows[2].is_none());
+    assert_eq!(screen.instruction_windows[1].as_ref().unwrap().scroll.top, 1);
+}
+
+#[test]
+fn instructions_publish_only_the_commit_at_the_composition_caret() {
+    use iced_core::{
+        input_method::Event::{Commit, Preedit},
+        Event, Point,
+    };
+    theme::load_test_fonts();
+    let mut host = FakeSubscreensHost::sample(TAB_INSTRUCTIONS as usize);
+    host.labels.insert(CTL_INSTR_HINTS, "First\nSecond".into());
+    let screen = EditorSubscreensScreen::new(synthetic_assets(), Snapshot::read(&mut host));
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    click_at(&mut ui, Point::new(23.0, 244.0));
+    ui.simulate([
+        Event::InputMethod(Preedit("ka".into(), Some(0..2))),
+        Event::Window(iced_core::window::Event::RedrawRequested(iced_core::time::Instant::now())),
+        Event::InputMethod(Commit("か".into())),
+    ]);
+    let edits = ui.into_messages().filter(|m| matches!(m, Message::EditCell { .. })).collect::<Vec<_>>();
+    assert_eq!(edits, vec![Message::EditCell { control: CTL_INSTR_HINTS, text: "First\nかSecond".into() }]);
+}
+
+#[test]
+fn instructions_place_the_caret_at_a_clicked_line_and_resolve_lookup_on_enter() {
+    use iced_core::{keyboard::key::Named, Point};
+    theme::load_test_fonts();
+    let mut host = FakeSubscreensHost::sample(TAB_INSTRUCTIONS as usize);
+    host.labels.insert(CTL_INSTR_HINTS, "First\nSecond\nThird".into());
+    let screen = EditorSubscreensScreen::new(synthetic_assets(), Snapshot::read(&mut host));
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    click_at(&mut ui, Point::new(23.0, 244.0));
+    ui.typewrite("é");
+    ui.tap_key(Named::Home);
+    ui.tap_key(Named::ArrowDown);
+    ui.tap_key(Named::End);
+    ui.tap_key(Named::Enter);
+    ui.typewrite("Fourth");
+    ui.tap_key(Named::ArrowUp);
+    ui.tap_key(Named::Home);
+    ui.tap_key(Named::Backspace);
+    click_at(&mut ui, Point::new(35.0, 365.0));
+    ui.typewrite("///20549");
+    ui.tap_key(Named::Enter);
+    let msgs = ui.into_messages().collect::<Vec<_>>();
+    for text in ["First\néSecond\nThird", "First\néSecond\nThird\nFourth", "First\néSecondThird\nFourth"] {
+        assert!(msgs.contains(&Message::EditCell { control: CTL_INSTR_HINTS, text: text.into() }), "{msgs:?}");
+    }
+    assert!(msgs.contains(&Message::SubmitText(CTL_INSTR_HISTORY)), "{msgs:?}");
+    assert_eq!(msgs.iter().filter(|msg| matches!(msg, Message::SubmitText(_))).count(), 1);
+}
+
+#[test]
+fn instructions_end_and_home_stay_on_the_same_soft_wrapped_row() {
+    use iced_core::{keyboard::key::Named, Point};
+    theme::load_test_fonts();
+    let mut host = FakeSubscreensHost::sample(TAB_INSTRUCTIONS as usize);
+    let document = "wide words ".repeat(30);
+    host.labels.insert(CTL_INSTR_TEXT, document.clone());
+    let screen = EditorSubscreensScreen::new(synthetic_assets(), Snapshot::read(&mut host));
+    let mut ui: Simulator<'_, Message, Theme, Cpu> =
+        Simulator::with_size(Settings::default(), SIZE, screen.view::<Cpu>(SIZE));
+    click_at(&mut ui, Point::new(33.0, 85.0));
+    ui.tap_key(Named::End);
+    ui.tap_key(Named::Home);
+    ui.typewrite("X");
+    let msgs = ui.into_messages().collect::<Vec<_>>();
+    assert!(msgs.contains(&Message::EditCell { control: CTL_INSTR_TEXT, text: format!("X{document}") }), "{msgs:?}");
 }

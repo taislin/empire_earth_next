@@ -147,6 +147,35 @@ fn page_switching_and_in_game_hides_start_button() {
 // ---- Level 2: Interaction
 
 #[test]
+fn leaving_a_button_removes_the_help_panel_after_a_redraw() {
+    theme::load_test_fonts();
+    let mut dialog = ScenarioIntroDialog::new(Assets::synthetic(), sample_snapshot(false));
+    let mut renderer = Cpu::new(iced_core::Font::DEFAULT, iced_core::Pixels(16.0));
+    let mut session = ee_iced::overlay::Session::default();
+    let mut frame = |dialog: &mut ScenarioIntroDialog, cursor| {
+        let messages = session.run(
+            &mut renderer,
+            SIZE,
+            cursor,
+            vec![ee_iced::Layer { key: 19u32, element: dialog.view::<Cpu>(SIZE) }],
+            &mut iced_core::clipboard::Null,
+            |_, _| {},
+        );
+        for message in messages {
+            dialog.update(message);
+        }
+    };
+    for index in [3, 2, 0] {
+        let button = button_rect(index, SIZE).center();
+        frame(&mut dialog, button);
+        assert_eq!(dialog.hovered, Some(index));
+        frame(&mut dialog, button);
+        frame(&mut dialog, iced_core::Point::new(512.0, 384.0));
+        assert_eq!(dialog.hovered, None);
+    }
+}
+
+#[test]
 fn buttons_click_and_probe_respects_visibility() {
     theme::load_test_fonts();
     let dlg = ScenarioIntroDialog::new(Assets::synthetic(), sample_snapshot(false));

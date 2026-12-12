@@ -65,9 +65,6 @@ const EE_FIXTURE_TYPES: [u64; 6] = [0x51, 0x57, 0x57, 0x73, 0x9f, 0x4d];
 /// dbbuttons.csv row 18 "patrol" (EEUIFMGStatusButton::Command 0x12), row 6 "attack_ground"
 const EE_FIXTURE_BUTTON_PATROL: i64 = 18;
 const EE_FIXTURE_BUTTON_ATTACK_GROUND: i64 = 6;
-/// kMainGameSelectUnits (ee/EEUIManager.h): the game view's control
-const EE_FIXTURE_MAIN_GAME_SELECT_UNITS: i64 = 28;
-
 // ee/EEUnitClassIDs.h
 const EE_FIXTURE_CATEGORY_AIRPLANE: u64 = 3;
 const EE_FIXTURE_CATEGORY_LAND_CITIZEN: u64 = 6;
@@ -597,10 +594,9 @@ pub fn click_order(points: &[Point]) -> Vec<Point> {
     order.iter().map(|&(_, i)| points[i]).collect()
 }
 
-/// The visible status button of the game form for button object `button` -> its centre.
+/// Find the current command in the selection model and click the rendered widget.
 fn find_button(button: i64) -> Option<Point> {
-    let a = Call::new(Op::StatusButton).i(&[button]).run();
-    (a.result != 0).then(|| (a.f(0), a.f(1)))
+    crate::iced_ui::fixture_command_center(u32::try_from(button).ok()?)
 }
 
 /// The local player's selected group (the UI's) equals `ids` (as sets).
@@ -1049,8 +1045,8 @@ fn ui_round_trip() -> bool {
 }
 
 /// The index of the game form's control under the pointer (-1: none, the game view).
-fn pointer_over_view() -> i64 {
-    host::with_ui_lock(|| Call::new(Op::TopForm).run().i(2))
+fn pointer_over_view() -> Option<i64> {
+    host::with_ui_lock(crate::iced_ui::fixture_mouseover)
 }
 
 fn picked(t: &WorldRead, at: Point, prefer: i64) -> i64 {
@@ -1088,10 +1084,10 @@ fn verify_click(kind: i32, plan: &mut OrderPlan) -> bool {
                 (good, pick)
             })
             .unwrap_or((false, -1));
-            if (over != -1 && over != EE_FIXTURE_MAIN_GAME_SELECT_UNITS) || !good {
+            if over != Some(-1) || !good {
                 if i == 0 {
                     diag(&format!(
-                        "click kind {kind}: {:.0},{:.0} refused: UI round trip {}, control {over} under the pointer, picks {pick}",
+                        "click kind {kind}: {:.0},{:.0} refused: UI round trip {}, control {over:?} under the pointer, picks {pick}",
                         at.0,
                         at.1,
                         i32::from(trip)

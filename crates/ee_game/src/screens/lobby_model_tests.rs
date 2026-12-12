@@ -58,9 +58,6 @@ fn checks_triggers_labels_and_the_drawing() {
     op(&mut m, EE_SCREENS_OP_SHOW, 195, 0, 0, 0);
     let label = m.control(195).clone();
     assert_eq!((label.text.as_slice(), label.shown), (&b"Large"[..], Some(false)));
-    for code in [EE_SCREENS_OP_LE_PLAYER_COLOUR, EE_SCREENS_OP_LE_PING, EE_SCREENS_OP_BACKGROUND, EE_SCREENS_OP_GROUP] {
-        assert_eq!(op(&mut m, code, 1, 2, 3, 4), Some(0), "{code:#x}");
-    }
     // not a control's op, not a control's text
     assert_eq!(op(&mut m, EE_SCREENS_GAME_IS_SERVER, 0, 0, 0, 0), None);
     assert_eq!(op(&mut m, EE_SCREENS_OP_ENTITY_INDEX, 0, 0, 0, 0), None);
@@ -91,9 +88,20 @@ fn the_fixture_sees_combo_boxes_and_the_option_checks() {
 
 #[test]
 fn the_lobbys_form_and_its_events_are_the_models() {
-    assert!(on_lobby(LE_FORM_LOBBY, false) && on_lobby(LE_FORM_EVENT, true));
-    // the load screen's form 4 (a toolkit form), its events, another form: the game's
-    assert!(!on_lobby(LE_FORM_EVENT, false) && !on_lobby(LE_FORM_LOAD, true) && !on_lobby(12, true));
+    for event in [
+        EE_SCREENS_LE_CANCEL_LOAD,
+        EE_SCREENS_LE_LOAD_SAVED_GAME,
+        EE_SCREENS_LE_OPEN_LOAD_SAVED_GAME,
+        EE_SCREENS_LE_LOAD_SCENARIO,
+        EE_SCREENS_LE_OPEN_LOAD_SCENARIO,
+    ] {
+        let page = LobbyPage::for_event(event);
+        assert!(!page.on_lobby(LE_FORM_EVENT));
+        assert!(page.on_lobby(LE_FORM_LOBBY));
+    }
+    let setup = LobbyPage::for_event(EE_SCREENS_LE_ACTIVATE_SINGLE);
+    assert!(setup.on_lobby(LE_FORM_EVENT));
+    assert!(!setup.on_lobby(LE_FORM_LOAD) && !setup.on_lobby(12));
     assert_eq!((check_label(217), check_label(30)), (Some(30282), None));
     assert_eq!(Fire::ButtonUp.trigger(), TRIGGER_BUTTON_UP);
 }

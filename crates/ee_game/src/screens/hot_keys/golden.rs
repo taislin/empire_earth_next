@@ -248,3 +248,21 @@ fn golden_hot_keys() {
     }
     assert_eq!(kinds.len(), 6);
 }
+
+#[test]
+fn hud_idle_citizen_uses_captured_shift() {
+    let unit = Unit {
+        id: 17,
+        hp: 1,
+        tile: true,
+        category: CATEGORY_LAND_CITIZEN,
+        command: ACTION_IDLE.into(),
+        ..Unit::default()
+    };
+    for (shift, expected) in [(true, "  local 118 255 17"), (false, "  local 72 255 17")] {
+        let mut h = World { shift: i64::from(!shift), units: vec![unit.clone()], ..World::default() };
+        IdleUnit::Citizen.select(&mut h, shift);
+        assert!(h.out.iter().any(|s| s == expected));
+        assert!(!h.out.iter().any(|s| s == "  keyentity 225"));
+    }
+}

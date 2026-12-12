@@ -13,13 +13,13 @@ pub(crate) struct FakeList {
     pub selection: u32,
     pub has: bool,
     pub auto: bool,
-    pub flags: [bool; 4],
+    pub flags: [bool; 3],
     pub dirty: bool,
 }
 
 impl FakeList {
     pub(crate) fn new() -> Self {
-        Self { flags: [true, true, true, false], ..Self::default() }
+        Self { flags: [true; 3], ..Self::default() }
     }
 }
 
@@ -251,7 +251,7 @@ impl CbHost for Fake {
             EE_SCREENS_CBW_FORM_ID => p as i64,
             EE_SCREENS_CBW_LIST => self.list_at.get(&(a, b)).copied().unwrap_or(0) as i64,
             EE_SCREENS_CBW_FORM_EVENTS | EE_SCREENS_CBW_DISPLAY | EE_SCREENS_CBW_DISPLAY_INDEX => 0,
-            EE_SCREENS_CBW_L_COUNT..=EE_SCREENS_CBW_L_DRAW_END => self.list_op(op, p, a, b, c, text, out),
+            EE_SCREENS_CBW_L_COUNT..=EE_SCREENS_CBW_L_SET_FLAG => self.list_op(op, p, a, b, text, out),
             EE_SCREENS_CBW_STRING => match self.strings.get(&a) {
                 Some(t) => {
                     out.text = t.clone();
@@ -411,8 +411,7 @@ impl CbHost for Fake {
 }
 
 impl Fake {
-    #[allow(clippy::too_many_arguments)]
-    fn list_op(&mut self, op: u32, p: usize, a: i64, b: i64, c: i64, text: &[u8], out: &mut EeScreensCbOut) -> i64 {
+    fn list_op(&mut self, op: u32, p: usize, a: i64, b: i64, text: &[u8], out: &mut EeScreensCbOut) -> i64 {
         let l = self.lists.get_mut(&p).expect("a list");
         match op {
             EE_SCREENS_CBW_L_COUNT => l.lines.len() as i64,
@@ -459,15 +458,6 @@ impl Fake {
             EE_SCREENS_CBW_L_FLAG => l.flags[a as usize] as i64,
             EE_SCREENS_CBW_L_SET_FLAG => {
                 l.flags[a as usize] = b != 0;
-                0
-            }
-            EE_SCREENS_CBW_L_DRAW_BEGIN => l.lines.len() as i64,
-            EE_SCREENS_CBW_L_COPY_LINE => {
-                out.text = l.lines[a as usize].clone();
-                0
-            }
-            EE_SCREENS_CBW_L_DRAW => {
-                let _ = (b, c);
                 0
             }
             _ => 0,
@@ -679,4 +669,19 @@ fn edit_rules() {
     e.points.set(-5);
     assert_eq!(e.points_left(), (-5i32) as u32);
     assert!(e.add_upgrade(&mut h, 2), "an unsigned compare: a negative left is plenty");
+}
+
+#[test]
+fn builder_events_use_the_model_form_id_and_the_game_session() {
+    use crate::screens::{civ_builder::EE_SCREENS_GAME_CB_FORM_ID, save_load::EE_SCREENS_GAME_MULTIPLAYER_SESSION};
+
+    let mut h = Fake::new();
+    assert_eq!(event_call(&mut h, FORM_SAVE as usize, EE_SCREENS_GAME_CB_FORM_ID, 0), Some(FORM_SAVE as u32));
+    for multiplayer in [false, true] {
+        h.multiplayer = multiplayer;
+        assert_eq!(
+            event_call(&mut h, FORM_BUILDER as usize, EE_SCREENS_GAME_MULTIPLAYER_SESSION, 0),
+            Some(multiplayer as u32)
+        );
+    }
 }

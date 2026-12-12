@@ -96,9 +96,9 @@ fn an_empty_file_gets_every_default_in_the_rows_order() {
     read(&mut f, &mut t, s.records(), d.records(), false);
     read(&mut f, &mut t, s.records(), d.records(), true);
     assert_eq!(s.settings, EeAppSettingsFields::default());
-    assert_eq!(f.writes.len(), 91 + 17);
+    assert_eq!(f.writes.len(), 61 + 17);
     assert_eq!(&f.writes[..3], &["player.name", "player.computer_difficulty", "display.screen"]);
-    assert_eq!(f.writes[91], "game_options.map.size");
+    assert_eq!(f.writes[61], "game_options.map.size");
     assert_eq!(f.get("display", "window_width").unwrap(), "0");
     assert_eq!(f.get("display", "window_height").unwrap(), "0");
     assert_eq!(f.get("player", "name").unwrap(), "Unknown");
@@ -106,39 +106,42 @@ fn an_empty_file_gets_every_default_in_the_rows_order() {
     assert_eq!(f.get("audio.music", "volume").unwrap(), "65");
     assert_eq!(f.get("input", "mouse_sensitivity").unwrap(), "31");
     assert_eq!(f.get("debug", "game_log").unwrap(), "true");
-    assert_eq!(f.get("ui_iced", "main_menu").unwrap(), "true");
-    assert_eq!(f.get("ui_iced", "single_player").unwrap(), "true");
-    assert_eq!(f.get("ui_iced", "settings").unwrap(), "true");
-    assert_eq!(f.get("ui_iced", "random_map").unwrap(), "true");
+    // Model-backed screens have no toolkit control path to enable.
+    assert!(f.get("ui_iced", "main_menu").is_none());
+    assert!(f.get("ui_iced", "modal_dialog").is_none());
     assert!(f.get("render", "engine").is_none());
-    assert_eq!(f.get("ui_iced", "campaign").unwrap(), "true");
-    assert_eq!(f.get("ui_iced", "load_save").unwrap(), "true");
-    assert_eq!(f.get("ui_iced", "scenario_picker").unwrap(), "true");
-    assert_eq!(f.get("ui_iced", "pause_menu").unwrap(), "true");
-    assert_eq!(f.get("ui_iced", "chat_log").unwrap(), "true");
-    assert_eq!(f.get("ui_iced", "post_game").unwrap(), "true");
-    assert_eq!(f.get("ui_iced", "civ_builder").unwrap(), "true");
-    assert_eq!(f.get("ui_iced", "hud").unwrap(), "true");
-    assert_eq!(f.get("ui_iced", "save_game").unwrap(), "true");
-    assert_eq!(f.get("ui_iced", "game_tools").unwrap(), "true");
-    assert_eq!(f.get("ui_iced", "scenario_intro").unwrap(), "true");
-    assert_eq!(f.get("ui_iced", "diplomacy").unwrap(), "true");
-    assert_eq!(f.get("ui_iced", "scenario_editor").unwrap(), "true");
-    assert_eq!(f.get("ui_iced", "custom_campaign").unwrap(), "true");
-    assert_eq!(f.get("ui_iced", "campaign_scenario").unwrap(), "true");
-    assert_eq!(f.get("ui_iced", "civ_choice").unwrap(), "true");
-    assert_eq!(f.get("ui_iced", "chat_input").unwrap(), "true");
-    assert_eq!(f.get("ui_iced", "splash").unwrap(), "true");
-    assert_eq!(f.get("ui_iced", "editor_subscreens").unwrap(), "true");
-    assert_eq!(f.get("ui_iced", "campaign_editor").unwrap(), "true");
-    assert_eq!(f.get("ui_iced", "editor_triggers").unwrap(), "true");
-    assert_eq!(f.get("ui_iced", "lan_lobby").unwrap(), "true");
-    assert_eq!(f.get("ui_iced", "won_internet").unwrap(), "true");
-    assert_eq!(f.get("ui_iced", "won_dialogs").unwrap(), "true");
-    assert_eq!(f.get("ui_iced", "won_staging").unwrap(), "true");
-    assert_eq!(f.get("ui_iced", "modal_dialog").unwrap(), "true");
+    assert!(f.get("ui_iced", "hud").is_none());
+
     assert_eq!(f.get("game_options", "unit_limit").unwrap(), "500");
     assert_eq!(f.get("game_options.epochs", "end").unwrap(), "14");
+}
+
+#[test]
+fn stale_screen_flags_are_ignored_and_omitted_on_save() {
+    let mut t = Text::default();
+    let mut d = Pair::new();
+    let mut s = Pair::new();
+    let mut f = File::default();
+    let retired = [
+        "hud",
+        "settings",
+        "scenario_editor",
+        "lan_lobby",
+        "won_internet",
+        "won_dialogs",
+        "won_staging",
+        "editor_subscreens",
+        "editor_triggers",
+    ];
+    for key in retired {
+        f.put("ui_iced", key, "false");
+    }
+    read(&mut f, &mut t, s.records(), d.records(), false);
+    let mut saved = File::default();
+    assert_eq!(write(&mut saved, &mut t, s.records(), false), 0);
+    for key in retired {
+        assert!(saved.get("ui_iced", key).is_none());
+    }
 }
 
 #[test]
@@ -213,7 +216,7 @@ fn writes_take_whole_percents_and_flags() {
     // the clamp applies to writes too
     assert_eq!(f.get("audio", "sound_volume").unwrap(), "100");
     assert_eq!(f.get("recent", "game_file").unwrap(), "x.ees");
-    assert_eq!(f.writes.len(), 91);
+    assert_eq!(f.writes.len(), 61);
 }
 
 #[test]
@@ -227,7 +230,9 @@ fn after_load_fixes_the_texture_resolution_and_the_switches() {
     assert!(!s.mShowBlood && !s.mFullScreen && !s.mWaitForVSync);
     let mut s = EeAppSettingsFields { mTextureResolution: 4, ..d };
     assert!(!after_load(&mut s, &d, false));
-    assert!(s.mShowBlood && s.mFullScreen && s.mWaitForVSync);
+    assert!(s.mShowBlood && s.mWaitForVSync);
+    // The presentation harness keeps mode zero windowed for concurrent game clients.
+    assert_eq!(s.mFullScreen, !cfg!(feature = "test_profile"));
 }
 
 #[test]

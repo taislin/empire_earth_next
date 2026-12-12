@@ -28,8 +28,6 @@ impl DiplomacyHost for FakeDiplomacyHost {
             EE_SCREENS_GAME_DS_PLAYERS => self.players.len() as u32,
             EE_SCREENS_GAME_DS_TEAMS_LOCKED => self.teams_locked as u32,
             EE_SCREENS_OP_CHECKBOX => self.checkboxes.get(&a).copied().unwrap_or(false) as u32,
-            EE_SCREENS_OP_DS_BUTTON_NUMBER => self.tribute_buttons.get(&a).copied().unwrap_or(0),
-            EE_SCREENS_OP_DS_LABEL_NUMBER => self.label_numbers.get(&a).copied().unwrap_or(0) as u32,
             _ => 0,
         }
     }
@@ -48,7 +46,16 @@ impl DiplomacyHost for FakeDiplomacyHost {
         }
     }
 
-    fn put_text(&mut self, _which: u32, _arg: u32, _text: &[u8]) {}
+    fn set_label(&mut self, _control: u32, _text: &[u8]) {}
+    fn label_number(&mut self, a: u32) -> i32 {
+        self.label_numbers.get(&a).copied().unwrap_or_default()
+    }
+    fn tribute(&mut self, a: u32) -> i32 {
+        self.tribute_buttons.get(&a).copied().unwrap_or_default() as i32
+    }
+    fn set_tribute(&mut self, a: u32, amount: i32) {
+        self.tribute_buttons.insert(a, amount as u32);
+    }
 
     fn string(&mut self, id: u32) -> Vec<u8> {
         format!("S{id}").into_bytes()
@@ -156,11 +163,11 @@ fn update_actions_dispatch_valid_diplomacy_events() {
     let mut d = DiplomacyDialog::new(Assets::synthetic(), sample_snapshot(false));
 
     let chat_act = d.update(Message::ToggleChat(1, true)).unwrap();
-    assert_eq!(chat_act, Action::ToggleCheckbox { control: 31, checked: true, event: EE_SCREENS_DS_CUSTOM_CHAT });
-    assert!(is_diplomacy_event(EE_SCREENS_DS_CUSTOM_CHAT));
+    assert_eq!(chat_act, Action::ToggleCheckbox { control: 31, checked: true });
+    assert!(is_diplomacy_event(crate::screens::diplomacy::EE_SCREENS_DS_CUSTOM_CHAT));
 
     let ally_act = d.update(Message::ToggleAlly(1, true)).unwrap();
-    assert_eq!(ally_act, Action::ToggleCheckbox { control: 35, checked: true, event: EE_SCREENS_DS_ALLIED });
+    assert_eq!(ally_act, Action::ToggleCheckbox { control: 35, checked: true });
 
     let raise_act = d.update(Message::RaiseTribute { row: 0, resource: 3 }).unwrap();
     assert_eq!(raise_act, Action::TributeClick { control: 28, event: EE_SCREENS_DS_TRIBUTE_RAISE });
@@ -264,4 +271,110 @@ fn pixels_active_and_cleared_tributes() {
 fn layout_fits_viewport_at_800x600_and_1920x1080() {
     let d = DiplomacyDialog::new(Assets::synthetic(), sample_snapshot(false));
     crate::iced_ui::golden::assert_layout_at_800x600_and_1920x1080("diplomacy", |size| d.view::<Cpu>(size));
+}
+
+#[test]
+fn covered_diplomacy_keeps_its_own_ledger_and_checks() {
+    use crate::iced_ui::{nav::Nav, ScreenId};
+    let mut nav = Nav::default();
+    nav.push(ScreenId::Diplomacy, &[]);
+    let dialog = nav.model_mut().unwrap();
+    dialog.set_tribute(25, 100);
+    dialog.set_checked(20, true);
+    nav.push(ScreenId::PauseMenu, &[]);
+    nav.model_mut().unwrap().set_tribute(25, 300);
+    let dialog = model(&mut nav).unwrap();
+    assert_eq!(dialog.tribute(25), 100);
+    assert!(dialog.checked(20));
+    dialog.set_tribute(25, 0);
+    assert_eq!(nav.model_mut().unwrap().tribute(25), 300);
+}
+
+/// The game's players and diplomacy model, including its typed tribute ledger.
+struct ModelDiplomacyHost {
+    players: Vec<Option<EeScreensDiplomacyPlayer>>,
+    model: crate::iced_ui::nav::Model,
+    fired: Vec<u32>,
+    resources_posted: Vec<(u32, u32, u32, u32)>,
+}
+
+impl DiplomacyHost for ModelDiplomacyHost {
+    fn call(&mut self, op: u32, a: u32, b: u32, c: u32, d: u32) -> u32 {
+        use crate::iced_ui::nav::Trigger;
+        use crate::screens::diplomacy::*;
+        use crate::screens::settings_form::*;
+        let m = &mut self.model;
+        match op {
+            EE_SCREENS_GAME_DS_CURRENT | crate::screens::main_game::EE_SCREENS_GAME_MG_HAS_PLAYER => return 1,
+            EE_SCREENS_GAME_DS_PLAYERS => return self.players.len() as u32,
+            EE_SCREENS_OP_SET_CHECKBOX => self.fired.extend(m.set_checked(a, b != 0)),
+            EE_SCREENS_OP_CHECKBOX => return m.checked(a) as u32,
+            crate::screens::menus::EE_SCREENS_OP_ENTITY_INDEX => return m.entity(),
+            EE_SCREENS_OP_TRIGGER_HERE => m.set_trigger(a, Trigger::of(b).expect("a trigger"), c),
+            EE_SCREENS_GAME_DS_RESOURCES => self.resources_posted.push((a, b, c, d)),
+            _ => {}
+        }
+        0
+    }
+
+    fn player(&mut self, index: u32) -> Option<EeScreensDiplomacyPlayer> {
+        self.players.get(index as usize).copied().flatten()
+    }
+
+    fn text(&mut self, _which: u32, arg: u32) -> Vec<u8> {
+        format!("P{arg}").into_bytes()
+    }
+
+    fn set_label(&mut self, control: u32, text: &[u8]) {
+        self.model.set_label(control, text);
+    }
+    fn label_number(&mut self, control: u32) -> i32 {
+        crate::campaign::atoi(&self.model.label(control))
+    }
+    fn tribute(&mut self, control: u32) -> i32 {
+        self.model.tribute(control)
+    }
+    fn set_tribute(&mut self, control: u32, amount: i32) {
+        self.model.set_tribute(control, amount);
+    }
+    fn string(&mut self, id: u32) -> Vec<u8> {
+        format!("S{id}").into_bytes()
+    }
+
+    fn pay_tribute(&mut self, _to: u32, _amounts: [u32; 5]) {}
+}
+
+#[test]
+fn the_pending_tributes_are_the_models_numbers() {
+    use crate::screens::diplomacy::*;
+    let mut local = EeScreensDiplomacyPlayer { player_id: 1, human: true, slot: 0, ..Default::default() };
+    local.resources = [1000, 1000, 1000, 1000, 1000];
+    local.enemies[2] = 1;
+    let other = EeScreensDiplomacyPlayer { player_id: 2, human: false, slot: 1, ..Default::default() };
+    let mut host = ModelDiplomacyHost {
+        players: vec![None, Some(local), Some(other)],
+        model: Default::default(),
+        fired: Vec::new(),
+        resources_posted: Vec::new(),
+    };
+    assert_eq!(dispatch(&mut host, EE_SCREENS_DS_OPEN), Some(0));
+    // the row's tribute buttons at 0, its events hung; the player's food on label 14
+    assert_eq!(host.model.tribute(25), 0);
+    assert_eq!(host.model.label(14), b"1000");
+    assert_eq!(host.model.trigger(25, crate::iced_ui::nav::Trigger::ButtonUp), Some(EE_SCREENS_DS_TRIBUTE_RAISE));
+    // a raise of the row's food: the button the event's entity, its tribute 100 on the model, the food shown less
+    host.model.set_entity(25);
+    dispatch(&mut host, EE_SCREENS_DS_TRIBUTE_RAISE);
+    assert_eq!(host.model.tribute(25), 100);
+    assert!(crate::campaign::atoi(&host.model.label(14)) < 1000);
+    let snap = Snapshot::read(&mut host);
+    assert_eq!(snap.rows[0].tributes, [100, 0, 0, 0, 0]);
+    // Clear: the tributes given back, every button at 0
+    dispatch(&mut host, EE_SCREENS_DS_CLEAR);
+    assert_eq!(host.model.tribute(25), 0);
+    assert_eq!(Snapshot::read(&mut host).rows[0].tributes, [0; 5]);
+    // the allied box set by a click fires the event its open hung on the check
+    host.call(crate::screens::settings_form::EE_SCREENS_OP_SET_CHECKBOX, 24, 1, 0, 0);
+    assert!(host.model.checked(24));
+    assert_eq!(host.fired, vec![EE_SCREENS_DS_ALLIED]);
 }

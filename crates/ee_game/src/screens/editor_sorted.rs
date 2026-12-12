@@ -53,7 +53,7 @@ mod live {
             }
             EE_SCREENS_SEOBX_TYPES_COUNT => with(&TYPES, |v| v.len() as i32),
             EE_SCREENS_SEOBX_TYPES_AT => with(&TYPES, |v| v[i[0] as u32 as usize] as i32),
-            _ => return crate::screens::editor_more_direct::seobx(op, i),
+            _ => return None,
         })
     }
 

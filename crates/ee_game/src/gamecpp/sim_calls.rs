@@ -9,7 +9,6 @@ use super::P;
 /// cbindgen:ignore
 mod sys {
     pub(crate) use ee_sim::units::u12a_small::game::ee_units_cu_tiny;
-    pub(crate) use ee_ui::bgtableobj::ee_ui_initialize;
 
     pub(crate) use ee_sim::units::uc_class::game::ee_units_uc_class;
     pub(crate) use ee_sim::units::uc_rest::game::call as uc_rest_call;
@@ -115,11 +114,6 @@ pub fn unit_link(unit: P, after: P) {
     crate::rts::units::ffi::ee_rts_unit_link(unit as *mut c_void, after as *mut c_void);
     #[cfg(test)]
     panic!("no units in the tests ({unit}, {after})")
-}
-
-/// `UIInitialize()` (ee_ui's).
-pub fn ui_initialize() -> i64 {
-    sys::ee_ui_initialize() as i64
 }
 
 /// `ee_gamecpp_state_clear(&gGameState)`

@@ -9,8 +9,6 @@ type Cpu = iced_tiny_skia::Renderer;
 const SIZE: Size = Size::new(1024.0, 768.0);
 
 struct FakeScenarioHost {
-    scenarios: Vec<String>,
-    selected: u32,
     description: String,
     difficulty: u32,
 }
@@ -18,20 +16,14 @@ struct FakeScenarioHost {
 impl ScenarioHost for FakeScenarioHost {
     fn call(&mut self, _form: u32, op: u32, _a: u32, _b: u32, _c: u32, _d: u32) -> u32 {
         match op {
-            EE_SCREENS_OP_FORM_LIST_COUNT => self.scenarios.len() as u32,
-            EE_SCREENS_OP_FORM_LIST_SELECTION => self.selected,
             EE_SCREENS_GAME_DIFFICULTY => self.difficulty,
             _ => 0,
         }
     }
 
-    fn text(&mut self, _form: u32, which: u32, arg: u32) -> Vec<u8> {
+    fn text(&mut self, _form: u32, which: u32, _arg: u32) -> Vec<u8> {
         match which {
             EE_SCREENS_TEXT_CS_DESCRIPTION => self.description.as_bytes().to_vec(),
-            EE_SCREENS_TEXT_FORM_LIST_DATA => {
-                let line = (arg & 0xffff) as usize;
-                self.scenarios.get(line).map_or(Vec::new(), |s| s.as_bytes().to_vec())
-            }
             _ => Vec::new(),
         }
     }
@@ -75,6 +67,34 @@ fn simulator(s: &CampaignScenarioScreen) -> Simulator<'_, Message, Theme, Cpu> {
 // ---- Level 1: Logic
 
 #[test]
+fn selection_fires_once_before_confirmation() {
+    let mut model = super::super::nav::Model::default();
+    let list = CTL_SCENARIO_LIST;
+    model.list_append(list, b"First");
+    model.list_append(list, b"Second");
+    model.set_selection_event(list, EVENT_SELECT_SCENARIO);
+    model.list_select(list, 0, false);
+    let actions = [Action::SelectScenario(1), Action::SelectScenario(1), Action::Event(EE_SCREENS_CS_START)];
+    let events: Vec<_> = actions.into_iter().filter_map(|action| action.apply(&mut model)).collect();
+    assert_eq!(events, [EVENT_SELECT_SCENARIO, EE_SCREENS_CS_START]);
+    assert_eq!(model.list_selection(list), 1);
+}
+
+#[test]
+fn difficulty_uses_the_combo_trigger_only_for_valid_choices() {
+    let mut model = super::super::nav::Model::default();
+    let combo = CTL_DIFFICULTY_COMBO;
+    model.combo_append(combo, b"Easy");
+    model.combo_append(combo, b"Medium");
+    model.set_selection_event(combo, EVENT_DIFFICULTY);
+    assert_eq!(Action::SelectDifficulty(1).apply(&mut model), Some(EVENT_DIFFICULTY));
+    // Unlike a list, the combo fires on a repeated choice.
+    assert_eq!(Action::SelectDifficulty(1).apply(&mut model), Some(EVENT_DIFFICULTY));
+    assert_eq!(Action::SelectDifficulty(2).apply(&mut model), None);
+    assert_eq!(model.combo_selection(combo), 1);
+}
+
+#[test]
 fn update_handles_scenario_difficulty_start_and_back() {
     theme::load_test_fonts();
     let mut s = CampaignScenarioScreen::new(Assets::synthetic(), sample_snapshot(Some(0), 1));
@@ -91,13 +111,15 @@ fn update_handles_scenario_difficulty_start_and_back() {
 
 #[test]
 fn snapshot_read_populates_scenarios_and_difficulty() {
-    let mut host = FakeScenarioHost {
-        scenarios: vec!["Mission 1".into(), "Mission 2".into()],
-        selected: 1,
-        description: "Hold the channel.".into(),
-        difficulty: 2,
-    };
-    let snap = Snapshot::read(&mut host);
+    let mut host = FakeScenarioHost { description: "Hold the channel.".into(), difficulty: 2 };
+    let mut model = crate::iced_ui::nav::Model::default();
+    model.list_append(CTL_SCENARIO_LIST, b"Mission 1");
+    model.list_append(CTL_SCENARIO_LIST, b"Mission 2");
+    let mut snap = Snapshot::read(&mut host);
+    snap.read_model(&model);
+    assert_eq!(snap.selected_scenario, Some(0));
+    model.list_select(CTL_SCENARIO_LIST, 1, false);
+    snap.read_model(&model);
     assert_eq!(snap.title, "S7056");
     assert_eq!(snap.select_label, "S7090");
     assert_eq!(snap.intro_label, "S7098");
@@ -113,7 +135,7 @@ fn snapshot_read_populates_scenarios_and_difficulty() {
 
 #[test]
 fn snapshot_read_uses_title_fallback_when_campaign_name_empty() {
-    let mut host = FakeScenarioHost { scenarios: Vec::new(), selected: 0, description: String::new(), difficulty: 0 };
+    let mut host = FakeScenarioHost { description: String::new(), difficulty: 0 };
     let snap = Snapshot::read(&mut host);
     assert_eq!(snap.title, "S7056");
     assert_eq!(snap.selected_scenario, None);

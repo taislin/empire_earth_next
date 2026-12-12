@@ -15,6 +15,7 @@
 //! Pure safe Rust, generic over [`ee_iced::UiRenderer`] for both `iced_wgpu` and `iced_tiny_skia`,
 //! dispatching strictly through `screens::scenario_editor_ffi` and safe toolkit control triggers (never `with_world_mut`).
 
+use crate::screens::editor_area::{AreaMode, TriggerArea};
 use std::collections::BTreeMap;
 
 use ee_iced::{
@@ -30,18 +31,20 @@ use super::toolkit_text::{Align, ControlFont, FontCache, TextLayout};
 use crate::gamecpp::startup::{FONT_ARIAL18, FONT_U531930, FONT_U531934, FONT_U531938};
 use crate::screens::editor_groups::{TAB_INSTRUCTIONS, TAB_MAP, TAB_PLAYERS, TAB_TRIGGERS, TAB_UNITS};
 use crate::screens::editor_players::{
-    EE_SCREENS_SEPL_IDS_ALL_PLAYERS, EE_SCREENS_SEPL_IDS_DISABLE_TECHNOLOGIES, EE_SCREENS_SEPL_IDS_DISPLAY_EPOCHS,
-    EE_SCREENS_SEPL_IDS_ENABLE_TECHNOLOGIES, EE_SCREENS_SEPL_IDS_END_EPOCH, EE_SCREENS_SEPL_IDS_LOBBY_RESOURCES,
-    EE_SCREENS_SEPL_IDS_MAX_PLAYERS, EE_SCREENS_SEPL_IDS_RESOURCE_NAME_FIRST, EE_SCREENS_SEPL_IDS_SE_HUMAN,
-    EE_SCREENS_SEPL_IDS_SE_PLAYER, EE_SCREENS_SEPL_IDS_SE_UNIT_GROUP_FIRST, EE_SCREENS_SEPL_IDS_START_EPOCH,
-    EE_SCREENS_SEPL_IDS_UNIT_TYPES,
+    PlayerPage, TechArrow, TechFilter, EE_SCREENS_SEPL_IDS_ALL_PLAYERS, EE_SCREENS_SEPL_IDS_DISABLE_TECHNOLOGIES,
+    EE_SCREENS_SEPL_IDS_DISPLAY_EPOCHS, EE_SCREENS_SEPL_IDS_ENABLE_TECHNOLOGIES, EE_SCREENS_SEPL_IDS_END_EPOCH,
+    EE_SCREENS_SEPL_IDS_LOBBY_RESOURCES, EE_SCREENS_SEPL_IDS_MAX_PLAYERS, EE_SCREENS_SEPL_IDS_RESOURCE_NAME_FIRST,
+    EE_SCREENS_SEPL_IDS_SE_ACTIVE, EE_SCREENS_SEPL_IDS_SE_CIVILIZATION, EE_SCREENS_SEPL_IDS_SE_HUMAN,
+    EE_SCREENS_SEPL_IDS_SE_PLAYER, EE_SCREENS_SEPL_IDS_START_EPOCH, EE_SCREENS_SEPL_IDS_UNIT_TYPES,
 };
 use crate::screens::scenario_editor::{
-    EE_SCREENS_SE_ALPHA_SORT, EE_SCREENS_SE_AREA_CHECK, EE_SCREENS_SE_CENTER_CAMERA_ON_AREA,
-    EE_SCREENS_SE_DEC_PRIORITY, EE_SCREENS_SE_DELETE_ENTRY, EE_SCREENS_SE_DUPLICATE_ENTRY, EE_SCREENS_SE_FIND_TEXT,
-    EE_SCREENS_SE_INC_PRIORITY, EE_SCREENS_SE_NEW_ENTRY, EE_SCREENS_SE_NEW_PLAYER, EE_SCREENS_SE_OPEN_CIV_BUILDER,
-    EE_SCREENS_SE_SHOW_TAB,
+    EE_SCREENS_SE_ALPHA_SORT, EE_SCREENS_SE_CENTER_CAMERA_ON_AREA, EE_SCREENS_SE_DEC_PRIORITY,
+    EE_SCREENS_SE_DELETE_ENTRY, EE_SCREENS_SE_DUPLICATE_ENTRY, EE_SCREENS_SE_INC_PRIORITY, EE_SCREENS_SE_NEW_ENTRY,
+    EE_SCREENS_SE_NEW_PLAYER, EE_SCREENS_SE_OPEN_CIV_BUILDER,
 };
+use help::HelpPopup;
+
+mod instructions;
 
 // Toolkit control IDs on `EEUIFScenarioEditor` (`editor_map.rs`, `editor_players.rs`, `editor_area.rs`,
 // `editor_instructions.rs`, `editor_form.rs`).
@@ -63,14 +66,7 @@ pub const CTL_MAP_LAND_HEIGHT_LABEL: u32 = 0x77;
 pub const CTL_MAP_LAND_HEIGHT: u32 = 0x79;
 pub const CTL_MAP_WATER_DEPTH_LABEL: u32 = 0x7b;
 pub const CTL_MAP_WATER_DEPTH: u32 = 0x7c;
-pub const CTL_PLAYERS_TABS: [u32; 5] = [0x12c, 0x15d, 0x170, 0x12d, 0x15a];
-pub const CTL_PLAYERS_RES_TITLE: u32 = 0x12e;
-pub const CTL_PLAYERS_RES_COL_BASE: u32 = 0x12f;
-pub const CTL_PLAYERS_START_EPOCH_LABEL: u32 = 0x13b;
-pub const CTL_PLAYERS_ALL_LABEL: u32 = 0x143;
-pub const CTL_PLAYERS_MAX_LABEL: u32 = 0x15b;
 pub const CTL_PLAYERS_MAX_COMBO: u32 = 0x15c;
-pub const CTL_PLAYERS_END_EPOCH_LABEL: u32 = 0x16b;
 pub const CTL_PLAYERS_ALL_RES_BASE: u32 = 400;
 pub const CTL_PLAYERS_ALL_END_EPOCH: u32 = 405;
 pub const CTL_PLAYERS_ALL_START_EPOCH: u32 = 406;
@@ -96,29 +92,15 @@ pub const ROW_SLIDER_LABEL: u32 = 23;
 pub const CTL_PLAYERS_ALL_AI_FIRST: u32 = 408;
 pub const CTL_PLAYERS_ALL_SLIDER: u32 = 416;
 pub const CTL_PLAYERS_ALL_SLIDER_LABEL: u32 = 417;
-/// Set All Players (`EESEPSSetPlayers`, made with the id 0x144): the first row copied to every player.
-pub const CTL_PLAYERS_SET_ALL: u32 = 0x144;
 /// The options page's sliders (the game's unit limit, the wonders for victory) and its five check boxes.
-pub const CTL_OPT_UNIT_LIMIT: u32 = 0x160;
-pub const CTL_OPT_WONDERS: u32 = 0x164;
-pub const CTL_OPT_CHECKS: [u32; 5] = [0x166, 0x167, 0x168, 0x169, 0x17c];
+pub use crate::screens::editor_players::options::{
+    CHECKS as CTL_OPT_CHECKS, UNIT_LIMIT as CTL_OPT_UNIT_LIMIT, WONDERS as CTL_OPT_WONDERS,
+};
 /// The diplomacy grid's first button: the upper triangle's pairs from here in `pair_index` order.
-pub const CTL_PLAYERS_DIPLOMACY_BASE: u32 = 1245;
-pub const CTL_TECH_PLAYER_LABEL: u32 = 0x145;
-pub const CTL_TECH_UNIT_TYPES_LABEL: u32 = 0x146;
-pub const CTL_TECH_ENABLE_LABEL: u32 = 0x147;
-pub const CTL_TECH_DISABLE_LABEL: u32 = 0x148;
-pub const CTL_TECH_UNIT_TYPE_BASE: u32 = 0x14a;
+pub const CTL_PLAYERS_DIPLOMACY_BASE: u32 = crate::screens::editor_players::DIPLOMACY_FIRST;
 pub const CTL_TECH_ENABLED_LIST: u32 = 0x154;
 pub const CTL_TECH_DISABLED_LIST: u32 = 0x155;
-pub const CTL_TECH_SELECT_BASE: u32 = 0x156;
-pub const CTL_TECH_DISPLAY_EPOCH: u32 = 0x15e;
 pub const CTL_UNIT_LIST: u32 = 0x3f1;
-pub const CTL_AREA_ENTRY_LIST: u32 = 0x7da;
-pub const CTL_AREA_NAME_EDIT: u32 = 0x7db;
-pub const CTL_AREA_NAME_LABEL: u32 = 0x7dc;
-pub const CTL_AREA_MODE_COMBO: u32 = 0x898;
-pub const CTL_AREA_CENTER_BTN: u32 = 0x89a;
 pub const CTL_INSTR_MAP_LABEL: u32 = 0x44c;
 pub const CTL_INSTR_MAP_FILES: u32 = 0x44d;
 pub const CTL_INSTR_MOVIE_LABEL: u32 = 0x44e;
@@ -129,19 +111,15 @@ pub const CTL_INSTR_TEXT_LABEL: u32 = 0x452;
 /// The Instructions tab's three file combo boxes (map image, movie, sound over).
 pub const INSTR_FILE_COMBOS: [u32; 3] = [CTL_INSTR_MAP_FILES, CTL_INSTR_MOVIE_FILES, CTL_INSTR_SOUND_FILES];
 pub const CTL_INSTR_TEXT: u32 = 0x453;
-pub const CTL_INSTR_AFTERMATH_LABEL: u32 = 0x454;
-pub const CTL_INSTR_AFTERMATH: u32 = 0x455;
-pub const CTL_INSTR_HINTS_LABEL: u32 = 0x456;
 pub const CTL_INSTR_HINTS: u32 = 0x457;
-/// The History box: it reuses the hints box's id (as the original), so it is named here as the second control of
-/// that id (the bridge resolves it); the hints box is the first.
-pub const CTL_INSTR_HISTORY: u32 = 0x1_0000 | CTL_INSTR_HINTS;
+/// History has its own model key despite sharing the original Hints control id.
+pub const CTL_INSTR_HISTORY: u32 = crate::screens::editor_instructions::HISTORY;
 /// The Instructions tab's text boxes: Enter runs the box's own Enter (the `///` text lookup's screen event).
 pub const INSTR_TEXT_BOXES: [u32; 3] = [CTL_INSTR_TEXT, CTL_INSTR_HINTS, CTL_INSTR_HISTORY];
 pub const CTL_INSTR_IMPORT: u32 = 0x458;
 pub const CTL_INSTR_EXPORT: u32 = 0x459;
 pub const CTL_INSTR_LOCALIZATION_LABEL: u32 = 0x45a;
-pub const CTL_INSTR_LOCALIZATION: u32 = 0x45b;
+pub const CTL_INSTR_LOCALIZATION: u32 = crate::screens::editor_instructions::LOCALIZATION;
 pub const CTL_LOAD_TEXT: u32 = 9;
 pub const CTL_HELP_LABEL: u32 = 0x10;
 pub const CTL_PLAYER_COMBO: u32 = 0x149;
@@ -155,7 +133,6 @@ const IDS_SEED: u32 = 20007;
 const IDS_DEFAULT_TERRAIN: u32 = 20008;
 const IDS_CREATE_MAP: u32 = 20012;
 const IDS_MAP_WIDTH: u32 = 20013;
-const IDS_PLAYERS_TABS: [u32; 5] = [20519, 20520, 20565, 20521, 20546];
 const IDS_SET_ALL_PLAYERS: u32 = 20522;
 const IDS_WATER_DEPTH: u32 = 30484;
 const IDS_LAND_HEIGHT: u32 = 30485;
@@ -163,7 +140,6 @@ const IDS_INSTR_MAP: u32 = 20543;
 const IDS_INSTR_MOVIE: u32 = 20544;
 const IDS_INSTR_SOUND: u32 = 20545;
 const IDS_INSTR_TEXT: u32 = 20549;
-const IDS_INSTR_AFTERMATH: u32 = 20550;
 const IDS_INSTR_HINTS: u32 = 20551;
 const IDS_INSTR_IMPORT: u32 = 30471;
 const IDS_INSTR_EXPORT: u32 = 30472;
@@ -245,22 +221,14 @@ impl SubscreenKind {
     }
 }
 
-/// Map creation mode (`editor_map.rs`: Blank, Random, Elevation File).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MapMode {
-    Blank,
-    Random,
-    ElevationFile,
-}
+pub use crate::screens::editor_map::MapMode;
 
 impl MapMode {
-    pub const ALL: [MapMode; 3] = [MapMode::Blank, MapMode::Random, MapMode::ElevationFile];
-
     pub const fn string_id(self) -> u32 {
         match self {
             MapMode::Blank => IDS_BLANK,
             MapMode::Random => IDS_RANDOM,
-            MapMode::ElevationFile => IDS_SEED,
+            MapMode::Seeded => IDS_SEED,
         }
     }
 
@@ -268,15 +236,7 @@ impl MapMode {
         match self {
             MapMode::Blank => "esub_map_mode_blank",
             MapMode::Random => "esub_map_mode_random",
-            MapMode::ElevationFile => "esub_map_mode_elev",
-        }
-    }
-
-    pub const fn radio_control(self) -> u32 {
-        match self {
-            MapMode::Blank => CTL_MAP_BLANK_RADIO,
-            MapMode::Random => CTL_MAP_RANDOM_RADIO,
-            MapMode::ElevationFile => CTL_MAP_SEED_RADIO,
+            MapMode::Seeded => "esub_map_mode_elev",
         }
     }
 }
@@ -322,22 +282,6 @@ impl DiplomaticStance {
     }
 }
 
-/// Area selection mode (`editor_area.rs`: rectangular area vs town tile anchor).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AreaMode {
-    Rectangle,
-    TownTile,
-}
-
-impl AreaMode {
-    pub const fn string_id(self) -> u32 {
-        match self {
-            AreaMode::Rectangle => IDS_SELECT_RECT_AREA,
-            AreaMode::TownTile => IDS_SELECT_TOWN_TILE,
-        }
-    }
-}
-
 /// Read-only host interface for populating an [`EditorSubscreensScreen`] [`Snapshot`].
 pub trait EditorSubscreensHost {
     fn string(&mut self, id: u32) -> String;
@@ -349,6 +293,9 @@ pub trait EditorSubscreensHost {
     fn is_checked(&mut self, _control: u32) -> bool {
         false
     }
+    fn map_mode(&mut self) -> MapMode {
+        MapMode::from_checked(|control| self.is_checked(control))
+    }
     fn is_visible(&mut self, _control: u32) -> bool {
         false
     }
@@ -359,18 +306,47 @@ pub trait EditorSubscreensHost {
     fn slider_thumb(&mut self, _control: u32) -> Option<[i32; 4]> {
         None
     }
+    fn display_epochs(&mut self) -> bool {
+        false
+    }
+    fn tech_filter(&mut self) -> TechFilter {
+        TechFilter::default()
+    }
     fn players_page(&mut self) -> usize {
         0
     }
     fn active_tab_index(&mut self) -> usize;
+    fn game_options(&mut self) -> Option<crate::screens::editor_players::options::GameOptions> {
+        None
+    }
+    fn diplomacy_grid(&mut self) -> Option<(crate::screens::editor_players::DiplomacyGrid, usize)> {
+        None
+    }
     fn diplomacy_stance(&mut self, _a: usize, _b: usize) -> Option<DiplomaticStance> {
         None
     }
     fn player_color_rgb(&mut self, _player_idx: usize) -> [u8; 3] {
         [0, 0, 0]
     }
-    fn area_state(&mut self) -> ([f32; 4], [f32; 2], u32) {
-        ([0.0; 4], [0.0; 2], 0)
+    fn trigger_draft(&mut self) -> crate::screens::editor_tscreen::TriggerDraft {
+        Default::default()
+    }
+    fn trigger_entries(&mut self) -> crate::screens::editor_tscreen::TriggerEntries {
+        crate::screens::editor_tscreen::TriggerEntries::default()
+    }
+    fn area_state(&mut self) -> TriggerArea {
+        TriggerArea::default()
+    }
+    /// The editor form's help label as the toolkit shows it (none while hidden).
+    fn help_popup(&mut self) -> Option<HelpPopup> {
+        None
+    }
+    /// List `control`'s window and its scroll bar's thumb, as the toolkit holds them.
+    fn tech_marks(&mut self, _control: u32) -> Vec<usize> {
+        Vec::new()
+    }
+    fn list_scroll(&mut self, _control: u32) -> Option<scroll::ListScroll> {
+        None
     }
 }
 
@@ -411,6 +387,8 @@ pub struct DiplomacyCell {
     pub row: u32,
     pub col: u32,
     pub allies: bool,
+    /// A click or a scenario load makes the pair visible.
+    pub drawn: bool,
 }
 
 impl DiplomacyCell {
@@ -534,8 +512,6 @@ pub struct Snapshot {
     pub instr_import_label: String,
     pub instr_export_label: String,
     pub instr_full: InstructionsFullSnapshot,
-    pub instruction_media_props: Vec<PropertyRow>,
-    pub instruction_text_props: Vec<PropertyRow>,
     // Groups (unit list `CTL_UNIT_LIST`)
     pub groups_tree: Vec<TreeNode>,
     pub selected_group: Option<u32>,
@@ -546,15 +522,19 @@ pub struct Snapshot {
     pub tech_disable_label: String,
     pub tech_type_labels: [String; 4],
     pub tech_active_type: usize,
+    pub tech_marks: [Vec<usize>; 2],
     pub tech_enabled_items: Vec<String>,
     pub tech_enabled_selection: Option<usize>,
     pub tech_disabled_items: Vec<String>,
     pub tech_disabled_selection: Option<usize>,
-    pub tech_arrow_labels: [String; 4],
     pub tech_display_epochs_label: String,
     pub tech_display_epochs: bool,
     // Status
     pub status_text: String,
+    /// The editor form's help label, while it shows.
+    pub help_popup: Option<HelpPopup>,
+    /// The tech page's lists' windows and scroll bars, by control id.
+    pub list_scroll: BTreeMap<u32, scroll::ListScroll>,
     pub help_text: String,
 }
 
@@ -617,15 +597,18 @@ impl Snapshot {
             PlayersPage::General
         };
         let status_text = host.label_text(CTL_LOAD_TEXT);
+        let help_popup = host.help_popup();
+        let list_scroll = if active_subscreen == SubscreenKind::Tech {
+            [CTL_TECH_ENABLED_LIST, CTL_TECH_DISABLED_LIST]
+                .into_iter()
+                .filter_map(|c| host.list_scroll(c).map(|l| (c, l)))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
         let help_text = host.label_text(CTL_HELP_LABEL);
 
-        let map_mode = if host.is_checked(CTL_MAP_RANDOM_RADIO) {
-            MapMode::Random
-        } else if host.is_checked(CTL_MAP_SEED_RADIO) {
-            MapMode::ElevationFile
-        } else {
-            MapMode::Blank
-        };
+        let map_mode = host.map_mode();
         let map_mode_labels = core::array::from_fn(|i| {
             let mode = MapMode::ALL[i];
             ctl_or_str(host, mode.radio_control(), mode.string_id())
@@ -668,27 +651,22 @@ impl Snapshot {
             },
         ];
 
-        let players_tab_labels = core::array::from_fn(|i| ctl_or_str(host, CTL_PLAYERS_TABS[i], IDS_PLAYERS_TABS[i]));
-        let max_players_label = ctl_or_str(host, CTL_PLAYERS_MAX_LABEL, EE_SCREENS_SEPL_IDS_MAX_PLAYERS);
-        let all_players_label = ctl_or_str(host, CTL_PLAYERS_ALL_LABEL, EE_SCREENS_SEPL_IDS_ALL_PLAYERS);
+        let players_tab_labels = core::array::from_fn(|i| tr(host, PlayerPage::ALL[i].string()));
+        let max_players_label = tr(host, EE_SCREENS_SEPL_IDS_MAX_PLAYERS);
+        let all_players_label = tr(host, EE_SCREENS_SEPL_IDS_ALL_PLAYERS);
         let set_all_players_label = tr(host, IDS_SET_ALL_PLAYERS);
-        let resources_label = ctl_or_str(host, CTL_PLAYERS_RES_TITLE, EE_SCREENS_SEPL_IDS_LOBBY_RESOURCES);
-        let resource_col_labels = core::array::from_fn(|i| {
-            ctl_or_str(host, CTL_PLAYERS_RES_COL_BASE + i as u32, EE_SCREENS_SEPL_IDS_RESOURCE_NAME_FIRST + i as u32)
-        });
-        let start_epoch_label = ctl_or_str(host, CTL_PLAYERS_START_EPOCH_LABEL, EE_SCREENS_SEPL_IDS_START_EPOCH);
-        let end_epoch_label = ctl_or_str(host, CTL_PLAYERS_END_EPOCH_LABEL, EE_SCREENS_SEPL_IDS_END_EPOCH);
+        let resources_label = tr(host, EE_SCREENS_SEPL_IDS_LOBBY_RESOURCES);
+        let resource_col_labels =
+            core::array::from_fn(|i| tr(host, EE_SCREENS_SEPL_IDS_RESOURCE_NAME_FIRST + i as u32));
+        let start_epoch_label = tr(host, EE_SCREENS_SEPL_IDS_START_EPOCH);
+        let end_epoch_label = tr(host, EE_SCREENS_SEPL_IDS_END_EPOCH);
 
         let max_players_text = selected_list_text(host, CTL_PLAYERS_MAX_COMBO);
         let all_players_resources = core::array::from_fn(|i| host.label_text(CTL_PLAYERS_ALL_RES_BASE + i as u32));
         let all_players_start_epoch = selected_list_text(host, CTL_PLAYERS_ALL_START_EPOCH);
         let all_players_end_epoch = selected_list_text(host, CTL_PLAYERS_ALL_END_EPOCH);
 
-        let opt_ctl_or_str = |host: &mut dyn EditorSubscreensHost, ctl: u32, id: u32, fallback: &str| -> String {
-            let live = host.label_text(ctl);
-            if !live.is_empty() {
-                return live;
-            }
+        let opt_ctl_or_str = |host: &mut dyn EditorSubscreensHost, id: u32, fallback: &str| -> String {
             let s = host.string(id);
             if s.is_empty() {
                 fallback.to_string()
@@ -709,14 +687,18 @@ impl Snapshot {
                 s
             }
         };
-        let page2_player_label = opt_ctl_or_str(host, 0x13f, EE_SCREENS_SEPL_IDS_SE_PLAYER, "Player");
-        let page2_civ_label = opt_ctl_or_str(host, 0x13e, 20524, "Civilization");
-        let page2_los_labels = [
-            opt_ctl_or_str(host, 0x16c, 30455, "CPU"),
-            opt_ctl_or_str(host, 0x16d, 30456, "Only"),
-            opt_ctl_or_str(host, 0x16e, 30457, "Shared"),
-            opt_ctl_or_str(host, 0x16f, 30458, "LOS"),
-        ];
+        let mut heading = |id: u32, fallback: &str| {
+            let text = host.string(id);
+            if text.is_empty() {
+                fallback.to_string()
+            } else {
+                text
+            }
+        };
+        let page2_player_label = heading(EE_SCREENS_SEPL_IDS_SE_PLAYER, "Player");
+        let page2_civ_label = heading(EE_SCREENS_SEPL_IDS_SE_CIVILIZATION, "Civilization");
+        let page2_los_labels =
+            core::array::from_fn(|k| heading(IDS_CPU + k as u32, ["CPU", "Only", "Shared", "LOS"][k]));
         const AI_FALLBACKS: [&str; 9] = [
             "Active",
             "Cheat",
@@ -728,8 +710,7 @@ impl Snapshot {
             "Gather",
             "Citizen Percentage",
         ];
-        let ai_headers =
-            core::array::from_fn(|k| opt_ctl_or_str(host, 0x171 + k as u32, 20556 + k as u32, AI_FALLBACKS[k]));
+        let ai_headers = core::array::from_fn(|k| heading(EE_SCREENS_SEPL_IDS_SE_ACTIVE + k as u32, AI_FALLBACKS[k]));
 
         let human_str = tr(host, EE_SCREENS_SEPL_IDS_SE_HUMAN);
         let player_str = tr(host, EE_SCREENS_SEPL_IDS_SE_PLAYER);
@@ -788,77 +769,73 @@ impl Snapshot {
         }
 
         // Game Options & Mutual Diplomacy page (`editor_players.rs:735-846`)
-        let visible_cols = (0..15u32).filter(|&c| host.is_visible(1200 + c)).count();
-        let opt_player_count = if visible_cols > 0 { visible_cols + 1 } else { player_rows.len().max(2) };
+        let (grid, opt_player_count) = match host.diplomacy_grid() {
+            Some((grid, count)) => (Some(grid), count),
+            None => (None, player_rows.len().max(2)),
+        };
         let mut opt_player_names = Vec::with_capacity(opt_player_count.saturating_sub(1));
         for i in 0..opt_player_count.saturating_sub(1).min(15) {
-            // `editor_players.rs:756-762`: col_labels = 1200..1214, then for i in 0..15: row_label = 1215+2*i, player_name = 1216+2*i
-            let lbl = host.label_text(1216 + (i as u32) * 2);
+            let lbl = grid.as_ref().map(|g| g.names[i].clone()).unwrap_or_default();
             opt_player_names.push(if lbl.is_empty() && i == 0 { human_str.clone() } else { lbl });
         }
-        let unit_limit_value = host.slider_value(CTL_OPT_UNIT_LIMIT).unwrap_or(500);
-        let unit_limit_thumb = host.slider_thumb(CTL_OPT_UNIT_LIMIT);
-        let unit_limit_text = {
-            let s = host.label_text(0x16a);
-            if s.is_empty() {
-                unit_limit_value.to_string()
-            } else {
-                s
-            }
-        };
-        let per_player_text = {
-            let s = host.label_text(0x162);
-            if s.is_empty() {
-                (unit_limit_value / opt_player_count.max(1) as i32).to_string()
-            } else {
-                s
-            }
-        };
-        let wonders_value = host.slider_value(CTL_OPT_WONDERS).unwrap_or(3).clamp(0, 6);
-        let wonders_thumb = host.slider_thumb(CTL_OPT_WONDERS);
-        let wonders_text = {
-            let s = host.label_text(0x165);
-            if s.is_empty() {
-                wonders_value.to_string()
-            } else {
-                s
-            }
-        };
-        const OPT_CHECK_IDS: [(u32, u32, &str); 5] = [
-            (0x166, 30451, "Victory Allowed"),
-            (0x167, 30452, "Teams Locked"),
-            (0x168, 30453, "Cheat Codes"),
-            (0x169, 30454, "Unit Improvements"),
-            (0x17c, 30493, "Use Carbon Resource"),
+        let options = host.game_options();
+        let unit_limit_value = options.map_or(500, |o| o.population.value);
+        let unit_limit_thumb = options.map(|o| o.population.thumb());
+        let unit_limit_text = unit_limit_value.to_string();
+        let per_player_text = (unit_limit_value / opt_player_count.max(1) as i32).to_string();
+        let wonders_value = options.map_or(3, |o| o.wonders.value);
+        let wonders_thumb = options.map(|o| o.wonders.thumb());
+        let wonders_text = wonders_value.to_string();
+        const OPT_CHECK_IDS: [(u32, &str); 5] = [
+            (30451, "Victory Allowed"),
+            (30452, "Teams Locked"),
+            (30453, "Cheat Codes"),
+            (30454, "Unit Improvements"),
+            (30493, "Use Carbon Resource"),
         ];
         let game_options_page = GameOptionsPageSnapshot {
-            diplomacy_title: opt_ctl_or_str(host, 0x17a, 30480, "Mutual Diplomacy Settings"),
-            options_title: opt_ctl_or_str(host, 0x17b, 30237, "Game Options"),
+            diplomacy_title: opt_ctl_or_str(
+                host,
+                crate::screens::editor_players::EE_SCREENS_SEPL_IDS_MUTUAL_DIPLOMACY_SETTINGS,
+                "Mutual Diplomacy Settings",
+            ),
+            options_title: opt_ctl_or_str(
+                host,
+                crate::screens::editor_players::EE_SCREENS_SEPL_IDS_GAME_OPTIONS,
+                "Game Options",
+            ),
             player_count: opt_player_count,
             player_names: opt_player_names,
-            unit_limit_label: opt_ctl_or_str(host, 0x15f, 30448, "Game Unit Limit"),
+            unit_limit_label: opt_ctl_or_str(host, 30448, "Game Unit Limit"),
             unit_limit_value,
             unit_limit_text,
-            per_player_label: opt_ctl_or_str(host, 0x161, 30449, "Per Player"),
+            per_player_label: opt_ctl_or_str(host, 30449, "Per Player"),
             per_player_text,
-            wonders_label: opt_ctl_or_str(host, 0x163, 30450, "Wonders For Victory"),
+            wonders_label: opt_ctl_or_str(host, 30450, "Wonders For Victory"),
             wonders_value,
             wonders_text,
-            check_labels: core::array::from_fn(|k| {
-                opt_ctl_or_str(host, OPT_CHECK_IDS[k].0, OPT_CHECK_IDS[k].1, OPT_CHECK_IDS[k].2)
-            }),
-            check_values: core::array::from_fn(|k| host.is_checked(OPT_CHECK_IDS[k].0)),
+            check_labels: core::array::from_fn(|k| opt_ctl_or_str(host, OPT_CHECK_IDS[k].0, OPT_CHECK_IDS[k].1)),
+            check_values: options.map_or([false; 5], |o| o.checks),
             unit_limit_thumb,
             wonders_thumb,
             diplomacy_cells: diplomacy_pairs()
-                .filter(|&(control, _, _)| host.is_visible(control))
-                .collect::<Vec<_>>()
-                .into_iter()
-                .map(|(control, row, col)| DiplomacyCell {
-                    control,
-                    row,
-                    col,
-                    allies: host.diplomacy_stance(row as usize - 1, col as usize - 1) == Some(DiplomaticStance::Ally),
+                .filter_map(|(control, row, col)| {
+                    let (allies, drawn) = if let Some(grid) = grid.as_ref() {
+                        if col as usize > opt_player_count {
+                            return None;
+                        }
+                        let pair = grid.stance(control)?;
+                        (pair.allies, pair.drawn)
+                    } else {
+                        if !host.is_visible(control) {
+                            return None;
+                        }
+                        (
+                            host.diplomacy_stance(row as usize - 1, col as usize - 1) == Some(DiplomaticStance::Ally),
+                            false,
+                        )
+                    };
+                    Some(DiplomacyCell { control, row, col, allies, drawn })
                 })
                 .collect(),
         };
@@ -875,6 +852,18 @@ impl Snapshot {
         let mut diplomacy = [[DiplomaticStance::Neutral; 4]; 4];
         for (r, row) in diplomacy.iter_mut().enumerate() {
             for (c, cell) in row.iter_mut().enumerate() {
+                if let Some(grid) = grid.as_ref().filter(|_| r != c) {
+                    let (a, b) = (r.min(c), r.max(c));
+                    let id = CTL_PLAYERS_DIPLOMACY_BASE
+                        + crate::screens::editor_players::pair_index(a as u32 + 1)
+                        + (b - a - 1) as u32;
+                    *cell = if grid.stance(id).is_some_and(|p| p.allies) {
+                        DiplomaticStance::Ally
+                    } else {
+                        DiplomaticStance::Enemy
+                    };
+                    continue;
+                }
                 *cell = host.diplomacy_stance(r, c).unwrap_or(if r == c {
                     DiplomaticStance::Ally
                 } else {
@@ -883,39 +872,23 @@ impl Snapshot {
             }
         }
 
-        let area_mode =
-            if host.list_selection(CTL_AREA_MODE_COMBO) == Some(1) { AreaMode::TownTile } else { AreaMode::Rectangle };
-        let area_mode_lines = host.list_lines(CTL_AREA_MODE_COMBO);
-        let area_mode_labels = [
-            area_mode_lines
-                .first()
-                .filter(|s| !s.is_empty())
-                .cloned()
-                .unwrap_or_else(|| tr(host, AreaMode::Rectangle.string_id())),
-            area_mode_lines
-                .get(1)
-                .filter(|s| !s.is_empty())
-                .cloned()
-                .unwrap_or_else(|| tr(host, AreaMode::TownTile.string_id())),
-        ];
+        let area = host.area_state();
+        let area_mode = area.mode;
+        let area_mode_labels = [tr(host, IDS_SELECT_RECT_AREA), tr(host, IDS_SELECT_TOWN_TILE)];
         let area_list_labels = [tr(host, IDS_AREA_NEW), tr(host, IDS_AREA_DUPLICATE), tr(host, IDS_AREA_DELETE)];
         let area_sort_labels = [tr(host, IDS_UP), tr(host, IDS_DOWN), tr(host, IDS_SORT)];
-        let area_center_label = ctl_or_str(host, CTL_AREA_CENTER_BTN, IDS_CENTER_CAMERA_ON_AREA);
-        let areas_tree: Vec<TreeNode> = host
-            .list_lines(CTL_AREA_ENTRY_LIST)
-            .into_iter()
-            .enumerate()
-            .map(|(i, name)| TreeNode::leaf(i as u32 + 1, name))
-            .collect();
-        let selected_area =
-            host.list_selection(CTL_AREA_ENTRY_LIST).filter(|&i| i < areas_tree.len()).map(|i| i as u32 + 1);
-        let (area_rect, area_point, area_flags) = host.area_state();
+        let area_center_label = tr(host, IDS_CENTER_CAMERA_ON_AREA);
+        let entries = host.trigger_entries();
+        let areas_tree: Vec<TreeNode> =
+            entries.names.iter().enumerate().map(|(i, name)| TreeNode::leaf(i as u32 + 1, name.clone())).collect();
+        let selected_area = entries.selected.filter(|&i| (i as usize) < areas_tree.len()).map(|i| i + 1);
+        let (area_rect, area_point) = (area.rectangle, area.point);
         let mut area_props = vec![PropertyRow {
             id: 1,
-            label: ctl_or_str(host, CTL_AREA_NAME_LABEL, IDS_AREA_NAME),
-            value: PropertyValue::Text(host.label_text(CTL_AREA_NAME_EDIT)),
+            label: tr(host, IDS_AREA_NAME),
+            value: PropertyValue::Text(String::from_utf8_lossy(&host.trigger_draft().name).into_owned()),
         }];
-        if (area_flags & 2) != 0 {
+        if area.has_rectangle {
             area_props.extend([
                 PropertyRow {
                     id: 2,
@@ -938,7 +911,7 @@ impl Snapshot {
                     value: PropertyValue::Number { value: area_rect[3].round() as i32, min: 0, max: 400, step: 1 },
                 },
             ]);
-        } else if (area_flags & 4) != 0 {
+        } else if area.has_point {
             area_props.extend([
                 PropertyRow {
                     id: 2,
@@ -966,39 +939,11 @@ impl Snapshot {
             instructions_text: host.label_text(CTL_INSTR_TEXT),
             hints_label: tr(host, IDS_INSTR_HINTS),
             hints_text: host.label_text(CTL_INSTR_HINTS),
-            history_label: opt_ctl_or_str(host, 0, 20555, "History"),
+            history_label: opt_ctl_or_str(host, 20555, "History"),
             history_text: host.label_text(CTL_INSTR_HISTORY),
             localization_label: ctl_or_str(host, CTL_INSTR_LOCALIZATION_LABEL, IDS_INSTR_LOCALIZATION),
             localization_text: host.label_text(CTL_INSTR_LOCALIZATION),
         };
-        let instruction_media_props = vec![
-            read_combo_row(host, (1, CTL_INSTR_MAP_LABEL, IDS_INSTR_MAP, CTL_INSTR_MAP_FILES)),
-            read_combo_row(host, (2, CTL_INSTR_MOVIE_LABEL, IDS_INSTR_MOVIE, CTL_INSTR_MOVIE_FILES)),
-            read_combo_row(host, (3, CTL_INSTR_SOUND_LABEL, IDS_INSTR_SOUND, CTL_INSTR_SOUND_FILES)),
-            PropertyRow {
-                id: 4,
-                label: ctl_or_str(host, CTL_INSTR_LOCALIZATION_LABEL, IDS_INSTR_LOCALIZATION),
-                value: PropertyValue::Text(host.label_text(CTL_INSTR_LOCALIZATION)),
-            },
-        ];
-        let instruction_text_props = vec![
-            PropertyRow {
-                id: 1,
-                label: ctl_or_str(host, CTL_INSTR_TEXT_LABEL, IDS_INSTR_TEXT),
-                value: PropertyValue::Text(host.label_text(CTL_INSTR_TEXT)),
-            },
-            PropertyRow {
-                id: 2,
-                label: ctl_or_str(host, CTL_INSTR_HINTS_LABEL, IDS_INSTR_HINTS),
-                value: PropertyValue::Text(host.label_text(CTL_INSTR_HINTS)),
-            },
-            PropertyRow {
-                id: 3,
-                label: ctl_or_str(host, CTL_INSTR_AFTERMATH_LABEL, IDS_INSTR_AFTERMATH),
-                value: PropertyValue::Text(host.label_text(CTL_INSTR_AFTERMATH)),
-            },
-        ];
-
         let groups_tree: Vec<TreeNode> = host
             .list_lines(CTL_UNIT_LIST)
             .into_iter()
@@ -1008,31 +953,20 @@ impl Snapshot {
         let selected_group =
             host.list_selection(CTL_UNIT_LIST).filter(|&i| i < groups_tree.len()).map(|i| i as u32 + 1);
 
-        let tech_player_label = ctl_or_str(host, CTL_TECH_PLAYER_LABEL, EE_SCREENS_SEPL_IDS_SE_PLAYER);
-        let tech_unit_types_label = ctl_or_str(host, CTL_TECH_UNIT_TYPES_LABEL, EE_SCREENS_SEPL_IDS_UNIT_TYPES);
-        let tech_enable_label = ctl_or_str(host, CTL_TECH_ENABLE_LABEL, EE_SCREENS_SEPL_IDS_ENABLE_TECHNOLOGIES);
-        let tech_disable_label = ctl_or_str(host, CTL_TECH_DISABLE_LABEL, EE_SCREENS_SEPL_IDS_DISABLE_TECHNOLOGIES);
-        let tech_type_labels = core::array::from_fn(|i| {
-            ctl_or_str(host, CTL_TECH_UNIT_TYPE_BASE + i as u32, EE_SCREENS_SEPL_IDS_SE_UNIT_GROUP_FIRST + i as u32)
-        });
-        let tech_active_type = (0..4).find(|&i| host.is_checked(CTL_TECH_UNIT_TYPE_BASE + i as u32)).unwrap_or(0);
+        let tech_player_label = tr(host, EE_SCREENS_SEPL_IDS_SE_PLAYER);
+        let tech_unit_types_label = tr(host, EE_SCREENS_SEPL_IDS_UNIT_TYPES);
+        let tech_enable_label = tr(host, EE_SCREENS_SEPL_IDS_ENABLE_TECHNOLOGIES);
+        let tech_disable_label = tr(host, EE_SCREENS_SEPL_IDS_DISABLE_TECHNOLOGIES);
+        let tech_type_labels = TechFilter::ALL.map(|filter| tr(host, filter.string()));
+        let tech_active_type = host.tech_filter() as usize;
         let tech_enabled_items = host.list_lines(CTL_TECH_ENABLED_LIST);
         let tech_enabled_selection =
             host.list_selection(CTL_TECH_ENABLED_LIST).filter(|&i| i < tech_enabled_items.len());
         let tech_disabled_items = host.list_lines(CTL_TECH_DISABLED_LIST);
         let tech_disabled_selection =
             host.list_selection(CTL_TECH_DISABLED_LIST).filter(|&i| i < tech_disabled_items.len());
-        const DEFAULT_TECH_ARROWS: [&str; 4] = [">", "<", ">>", "<<"];
-        let tech_arrow_labels = core::array::from_fn(|i| {
-            let s = host.label_text(CTL_TECH_SELECT_BASE + i as u32);
-            if s.is_empty() {
-                DEFAULT_TECH_ARROWS[i].to_string()
-            } else {
-                s
-            }
-        });
-        let tech_display_epochs_label = ctl_or_str(host, CTL_TECH_DISPLAY_EPOCH, EE_SCREENS_SEPL_IDS_DISPLAY_EPOCHS);
-        let tech_display_epochs = host.is_checked(CTL_TECH_DISPLAY_EPOCH);
+        let tech_display_epochs_label = tr(host, EE_SCREENS_SEPL_IDS_DISPLAY_EPOCHS);
+        let tech_display_epochs = host.display_epochs();
 
         // the drop-downs' lines, for the tabs that show combo boxes
         let mut combo_ids = Vec::new();
@@ -1105,8 +1039,6 @@ impl Snapshot {
             instr_import_label,
             instr_export_label,
             instr_full,
-            instruction_media_props,
-            instruction_text_props,
             groups_tree,
             selected_group,
             tech_player_label,
@@ -1115,14 +1047,20 @@ impl Snapshot {
             tech_disable_label,
             tech_type_labels,
             tech_active_type,
+            tech_marks: if active_subscreen == SubscreenKind::Tech {
+                [host.tech_marks(CTL_TECH_ENABLED_LIST), host.tech_marks(CTL_TECH_DISABLED_LIST)]
+            } else {
+                Default::default()
+            },
             tech_enabled_items,
             tech_enabled_selection,
             tech_disabled_items,
             tech_disabled_selection,
-            tech_arrow_labels,
             tech_display_epochs_label,
             tech_display_epochs,
             status_text,
+            help_popup,
+            list_scroll,
             help_text,
         }
     }
@@ -1132,8 +1070,7 @@ impl Snapshot {
 const LIST_BORDER: f32 = 2.0;
 const LIST_LINE_PITCH: f32 = 17.0;
 const LIST_SELECTION: Color = Color::from_rgb(0.0, 0.0, 1.0);
-/// The list's limit (`UIComboBox`'s maximum height, inclusive pixels): 400 for the players' combo boxes
-/// (`editor_shells.rs` `combo(2, 400, 0)`), 16 lines of the screen font for the max players box.
+/// Players lists allow 400 pixels, with a separate 16-line limit for the max players box.
 const LIST_MAX_HEIGHT: f32 = 400.0;
 const LIST_MAX_HEIGHT_MAX_PLAYERS: f32 = 16.0 * LIST_LINE_PITCH;
 /// The Instructions tab's file combo boxes' width.
@@ -1174,31 +1111,64 @@ impl Assets {
 /// Actions dispatched from [`EditorSubscreensScreen::update`] to the UI thread (pure safe Rust, never `with_world_mut`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
+    ChooseEntry(u32),
+    SetAreaMode(AreaMode),
+    SelectPlayerPage(PlayerPage),
+    SetAllPlayers,
+    SelectTechFilter(TechFilter),
+    SetDisplayEpochs(bool),
+    ToggleDiplomacy(u32),
+    MoveTechnology(TechArrow),
     /// Dispatch a scenario editor screen event through `screens::scenario_editor_ffi::dispatch`.
     ScenarioEvent(u32),
+    ShowTriggerTab(super::editor_triggers::TriggerSubScreen),
     /// Trigger a toolkit control's `ButtonUp` on the live `EEUIFScenarioEditor` form.
     TriggerControl(u32),
     /// Select a line in a toolkit list box / combo box control on the live `EEUIFScenarioEditor` form.
-    SelectListLine { control: u32, line: usize },
+    SelectListLine {
+        control: u32,
+        line: usize,
+    },
     /// Select a player on the live `EEUIFScenarioEditor` form.
     SelectPlayer(usize),
     /// Commit line `line` of the toolkit combo box `control` as a click on it in the open list does
     /// (`UIComboBox`'s commit: its selection, then its `ChangeSelection` and the selection-changed trigger, so the
     /// start epoch keeps the end epoch at or after it and the max players box sets the player count).
-    CommitComboLine { control: u32, line: usize },
+    CommitComboLine {
+        control: u32,
+        line: usize,
+    },
     /// Set the text of the toolkit edit box `control` (a Players cell: the tab stores its edits when it is left).
-    SetEditText { control: u32, text: String },
-    /// The toolkit slider `control`'s thumb dragged to the design point (`x`, `y`) (`EeUiSliderCall::DragTo`: the
-    /// value, its trigger and the count label's update are the slider's).
-    SliderDragTo { control: u32, x: i32, y: i32 },
-    /// A click on the toolkit slider `control`'s track released at (`x`, `y`): a page toward it
-    /// (`EeUiSliderCall::ButtonUpAt`).
-    SliderReleaseAt { control: u32, x: i32, y: i32 },
+    SetEditText {
+        control: u32,
+        text: String,
+    },
+    /// Drag the player slider thumb to the design point.
+    SliderDragTo {
+        control: u32,
+        x: i32,
+        y: i32,
+    },
+    /// Page toward the design point where the track click ended.
+    SliderReleaseAt {
+        control: u32,
+        x: i32,
+        y: i32,
+    },
     /// The player colour button `control` clicked: the next colour, or the previous (`back`: a right click).
-    CycleColor { control: u32, back: bool },
-    /// Enter in the toolkit edit box `control` (its `ProcessEnterKey`: a line break in a text box, then the box's
-    /// Enter event, the `///` text lookup).
-    EnterKey(u32),
+    CycleColor {
+        control: u32,
+        back: bool,
+    },
+    /// Resolve an explicit `///` lookup against the editor draft.
+    ResolveInstruction(u32),
+    /// A list's scroll bar or wheel input on the toolkit's bar.
+    ListScroll(scroll::ListScrollCall),
+    /// The toolkit form's mouse location set to the design point (`UIForm::UpdateMouseLocation`).
+    PointerAt {
+        x: i32,
+        y: i32,
+    },
 }
 
 /// Messages produced by [`EditorSubscreensScreen`] widgets.
@@ -1225,18 +1195,17 @@ pub enum Message {
     AreaListEvent(u32),
     CenterOnArea,
     // Instructions
-    InstructionMediaChanged(PropertyChange),
-    InstructionTextChanged(PropertyChange),
     ImportText,
     ExportText,
-    FindText,
     // Groups (unit list)
     GroupTreeSelect(u32),
     // Tech (`screens/editor_players.rs:691-733`)
     SelectTechType(usize),
     SelectEnabledTech(usize),
     SelectDisabledTech(usize),
-    TechMoveArrow(usize),
+    MoveTechnology(TechArrow),
+    HoldTechnology(TechArrow),
+    ReleaseTechnology(TechArrow),
     ToggleDisplayEpochs,
     OpenCivBuilder,
     // Combo boxes and edit cells (Players, Instructions): open or close a drop-down, a click outside the open one
@@ -1271,6 +1240,19 @@ pub enum Message {
     ToggleDiplomacy(u32),
     /// Enter in a text box or the localization file name.
     SubmitText(u32),
+    InstructionScroll(scroll::ListScrollCall),
+    RevealInstruction {
+        control: u32,
+        row: usize,
+    },
+    /// A list's scroll bar or wheel input.
+    ListScroll(scroll::ListScrollCall),
+    /// The pointer moved to the design point (`x`, `y`): the toolkit form's mouse location, for its controls'
+    /// mouse-over and its help label (`UIForm::UpdateMouseLocation`).
+    PointerMoved {
+        x: i32,
+        y: i32,
+    },
     // Switch directly to a scenario editor form tab (0..=6)
     SwitchFormTab(usize),
     // Dialog close
@@ -1307,10 +1289,13 @@ pub struct EditorSubscreensScreen {
     assets: Assets,
     snapshot: Snapshot,
     fonts: FontCache,
+    instruction_windows: [Option<instructions::Window>; 3],
     player_category: Option<String>,
     player_filter: String,
     /// The combo box whose drop-down is open (its toolkit control id).
     open_combo: Option<u32>,
+    /// Single-line transfer repeats after 500ms, then every 200ms while the pointer stays down.
+    held_arrow: Option<(TechArrow, Option<u64>)>,
 }
 
 /// The most characters a Players edit cell takes and whether it takes digits only (`make_row`: a resource cell 6,
@@ -1351,14 +1336,18 @@ impl EditorSubscreensScreen {
     }
 
     pub fn new(assets: Assets, snapshot: Snapshot) -> Self {
-        Self {
+        let mut screen = Self {
             assets,
             snapshot,
+            instruction_windows: [None, None, None],
             fonts: FontCache::default(),
             player_category: None,
             player_filter: String::new(),
             open_combo: None,
-        }
+            held_arrow: None,
+        };
+        screen.instruction_windows = std::array::from_fn(|i| screen.instruction_window(i, 0));
+        screen
     }
 
     /// The combo box whose drop-down is open, if any.
@@ -1452,27 +1441,53 @@ impl EditorSubscreensScreen {
     }
 
     pub fn set_snapshot(&mut self, snapshot: Snapshot) {
-        self.snapshot = snapshot;
+        if snapshot.active_subscreen != SubscreenKind::Tech
+            || snapshot.selected_player != self.snapshot.selected_player
+            || snapshot.tech_active_type != self.snapshot.tech_active_type
+        {
+            self.held_arrow = None;
+        }
+        let previous = std::mem::replace(&mut self.snapshot, snapshot);
+        // Preserve each scroll position across the host's regular refreshes. Imports and lookups start at line one.
+        for (i, value) in self.snapshot.instr_full.fields().into_iter().enumerate() {
+            if previous.instr_full.fields()[i] != value {
+                self.instruction_windows[i] = self.instruction_window(i, 0);
+            }
+        }
+    }
+
+    pub(crate) fn cancel_tech_repeat(&mut self) {
+        self.held_arrow = None;
+    }
+
+    pub(crate) fn repeat_tech_move(&mut self, now: u64) -> Option<Message> {
+        let (arrow, next) = self.held_arrow.as_mut()?;
+        let deadline = next.get_or_insert_with(|| now.saturating_add(500));
+        if now < *deadline {
+            return None;
+        }
+        *deadline = now.saturating_add(200);
+        Some(Message::MoveTechnology(*arrow))
     }
 
     /// Processes a widget message, updating local state and returning zero or more UI-thread [`Action`]s.
     pub fn update(&mut self, message: Message) -> Vec<Action> {
         // a drop-down closes on any other message (the toolkit's list closes when the click leaves it)
-        if !matches!(message, Message::ToggleCombo(_) | Message::EditCell { .. }) {
+        if !matches!(message, Message::ToggleCombo(_) | Message::EditCell { .. } | Message::PointerMoved { .. }) {
             self.open_combo = None;
         }
         match message {
             Message::SelectSubscreen(kind) => {
                 self.snapshot.active_subscreen = kind;
                 if kind == SubscreenKind::Tech {
-                    return vec![Action::TriggerControl(CTL_PLAYERS_TABS[3])];
+                    return vec![Action::SelectPlayerPage(PlayerPage::Tech)];
                 }
                 let mut actions = Vec::new();
                 if let Some(tab) = kind.form_tab_index() {
                     actions.push(Action::TriggerControl(CTL_TAB_BASE + tab));
                 }
                 if kind == SubscreenKind::Areas {
-                    actions.push(Action::ScenarioEvent(EE_SCREENS_SE_SHOW_TAB));
+                    actions.push(Action::ShowTriggerTab(super::editor_triggers::TriggerSubScreen::Areas));
                 }
                 actions
             }
@@ -1497,13 +1512,13 @@ impl EditorSubscreensScreen {
             Message::SelectPlayersPage(page) => {
                 self.snapshot.active_subscreen = SubscreenKind::Players;
                 self.snapshot.players_page = page;
-                let tab_idx = match page {
-                    PlayersPage::General => 0,
-                    PlayersPage::Diplomacy => 1,
-                    PlayersPage::Ai => 2,
-                    PlayersPage::GameOptions => 4,
+                let selected = match page {
+                    PlayersPage::General => PlayerPage::Resources,
+                    PlayersPage::Diplomacy => PlayerPage::Players,
+                    PlayersPage::Ai => PlayerPage::Ai,
+                    PlayersPage::GameOptions => PlayerPage::Options,
                 };
-                vec![Action::TriggerControl(CTL_PLAYERS_TABS[tab_idx])]
+                vec![Action::SelectPlayerPage(selected)]
             }
             Message::SelectPlayer(id) => {
                 self.snapshot.selected_player = id;
@@ -1547,11 +1562,11 @@ impl EditorSubscreensScreen {
             }
             Message::SelectAreaMode(mode) => {
                 self.snapshot.area_mode = mode;
-                vec![Action::ScenarioEvent(EE_SCREENS_SE_AREA_CHECK)]
+                vec![Action::SetAreaMode(mode)]
             }
             Message::AreaTreeSelect(id) => {
                 self.snapshot.selected_area = Some(id);
-                Vec::new()
+                vec![Action::ChooseEntry(id.saturating_sub(1))]
             }
             Message::AreaTreeToggle(id) => {
                 toggle_tree_node(&mut self.snapshot.areas_tree, id);
@@ -1563,17 +1578,8 @@ impl EditorSubscreensScreen {
             }
             Message::AreaListEvent(ev) => vec![Action::ScenarioEvent(ev)],
             Message::CenterOnArea => vec![Action::ScenarioEvent(EE_SCREENS_SE_CENTER_CAMERA_ON_AREA)],
-            Message::InstructionMediaChanged(change) => {
-                apply_property_change(&mut self.snapshot.instruction_media_props, change);
-                Vec::new()
-            }
-            Message::InstructionTextChanged(change) => {
-                apply_property_change(&mut self.snapshot.instruction_text_props, change);
-                Vec::new()
-            }
             Message::ImportText => vec![Action::TriggerControl(CTL_INSTR_IMPORT)],
             Message::ExportText => vec![Action::TriggerControl(CTL_INSTR_EXPORT)],
-            Message::FindText => vec![Action::ScenarioEvent(EE_SCREENS_SE_FIND_TEXT)],
             Message::GroupTreeSelect(id) => {
                 self.snapshot.selected_group = Some(id);
                 if id > 0 {
@@ -1583,9 +1589,9 @@ impl EditorSubscreensScreen {
                 }
             }
             Message::SelectTechType(idx) => {
-                if idx < 4 {
+                if let Some(&filter) = TechFilter::ALL.get(idx) {
                     self.snapshot.tech_active_type = idx;
-                    vec![Action::TriggerControl(CTL_TECH_UNIT_TYPE_BASE + idx as u32)]
+                    vec![Action::SelectTechFilter(filter)]
                 } else {
                     Vec::new()
                 }
@@ -1598,16 +1604,24 @@ impl EditorSubscreensScreen {
                 self.snapshot.tech_disabled_selection = Some(idx);
                 vec![Action::SelectListLine { control: CTL_TECH_DISABLED_LIST, line: idx }]
             }
-            Message::TechMoveArrow(idx) => {
-                if idx < 4 {
-                    vec![Action::TriggerControl(CTL_TECH_SELECT_BASE + idx as u32)]
+            Message::MoveTechnology(arrow) => vec![Action::MoveTechnology(arrow)],
+            Message::HoldTechnology(arrow) => {
+                if arrow.single() {
+                    self.held_arrow = Some((arrow, None));
+                    vec![Action::MoveTechnology(arrow)]
                 } else {
                     Vec::new()
                 }
             }
+            Message::ReleaseTechnology(arrow) => {
+                if self.held_arrow.is_some_and(|(held, _)| held == arrow) {
+                    self.cancel_tech_repeat();
+                }
+                Vec::new()
+            }
             Message::ToggleDisplayEpochs => {
                 self.snapshot.tech_display_epochs = !self.snapshot.tech_display_epochs;
-                vec![Action::TriggerControl(CTL_TECH_DISPLAY_EPOCH)]
+                vec![Action::SetDisplayEpochs(self.snapshot.tech_display_epochs)]
             }
             Message::OpenCivBuilder => vec![Action::ScenarioEvent(EE_SCREENS_SE_OPEN_CIV_BUILDER)],
             Message::ToggleCombo(control) => {
@@ -1629,12 +1643,33 @@ impl EditorSubscreensScreen {
                 self.show_combo_text(control, text);
                 vec![Action::CommitComboLine { control, line }]
             }
+            Message::RevealInstruction { control, row } => {
+                self.reveal_instruction(control, row);
+                Vec::new()
+            }
+            Message::InstructionScroll(call) => {
+                self.scroll_instruction(call);
+                Vec::new()
+            }
             Message::EditCell { control, text } => {
                 let Some((max, numeric)) = cell_limits(control) else {
                     return Vec::new();
                 };
                 let text = edit_filter(&text, max, numeric);
+                let field = INSTR_TEXT_BOXES.iter().position(|&id| id == control).map(|i| {
+                    let old = self.snapshot.instr_full.fields()[i];
+                    let top = if text.starts_with(old) || old.starts_with(&text) {
+                        // Follow typing and backspacing at the end of the document.
+                        i32::MAX as u32
+                    } else {
+                        self.instruction_windows[i].as_ref().map_or(0, |w| w.scroll.top as u32)
+                    };
+                    (i, top)
+                });
                 self.show_cell_text(control, text.clone());
+                if let Some((i, top)) = field {
+                    self.instruction_windows[i] = self.instruction_window(i, top);
+                }
                 vec![Action::SetEditText { control, text }]
             }
             Message::ToggleCheck(control) => {
@@ -1646,21 +1681,24 @@ impl EditorSubscreensScreen {
             }
             Message::SliderDrag { control, x, y } => vec![Action::SliderDragTo { control, x, y }],
             Message::SliderRelease { control, x, y } => vec![Action::SliderReleaseAt { control, x, y }],
-            Message::SetAllPlayers => vec![Action::TriggerControl(CTL_PLAYERS_SET_ALL)],
+            Message::SetAllPlayers => vec![Action::SetAllPlayers],
+            Message::ListScroll(call) => vec![Action::ListScroll(call)],
+            Message::PointerMoved { x, y } => vec![Action::PointerAt { x, y }],
             Message::CycleColor { control, back } => vec![Action::CycleColor { control, back }],
             Message::ToggleDiplomacy(control) => {
                 let cells = &mut self.snapshot.game_options_page.diplomacy_cells;
                 match cells.iter_mut().find(|c| c.control == control) {
                     Some(cell) => {
                         cell.allies = !cell.allies;
-                        vec![Action::TriggerControl(control)]
+                        cell.drawn = true;
+                        vec![Action::ToggleDiplomacy(control)]
                     }
                     None => Vec::new(),
                 }
             }
             Message::SubmitText(control) => {
-                if INSTR_TEXT_BOXES.contains(&control) || control == CTL_INSTR_LOCALIZATION {
-                    vec![Action::EnterKey(control)]
+                if INSTR_TEXT_BOXES.contains(&control) {
+                    vec![Action::ResolveInstruction(control)]
                 } else {
                     Vec::new()
                 }
@@ -1752,7 +1790,13 @@ impl EditorSubscreensScreen {
             }
         }
 
-        Stack::with_children(layers).width(Length::Fixed(size.width)).height(Length::Fixed(size.height)).into()
+        // 5. The form's help label over everything (the toolkit's tool tip)
+        if let Some(help) = &self.snapshot.help_popup {
+            layers.push(help.view::<Message, R>(&self.fonts, (sx, sy)));
+        }
+
+        let stack = Stack::with_children(layers).width(Length::Fixed(size.width)).height(Length::Fixed(size.height));
+        pointer_layer(stack.into(), (sx, sy), |x, y| Message::PointerMoved { x, y })
     }
 
     /// Combo box `control`'s toolkit rectangle (x, y, width; 20 high) on the shown tab, at 1024 x 768.
@@ -1768,7 +1812,6 @@ impl EditorSubscreensScreen {
                 Some([[20.0, 437.0, 854.0][k], 22.0, INSTR_COMBO_WIDTH])
             }
             SubscreenKind::Players if s.players_page != PlayersPage::GameOptions => match control {
-                // `EE_SCREENS_SEPL_MAX_PLAYER`: 125 wide (`sized(whole(c.w), 20.0)`)
                 CTL_PLAYERS_MAX_COMBO => Some([5.0, 47.0, 125.0]),
                 CTL_PLAYERS_ALL_START_EPOCH if general => Some([440.0, 74.0, 175.0]),
                 CTL_PLAYERS_ALL_END_EPOCH if general => Some([620.0, 74.0, 175.0]),
@@ -1996,8 +2039,7 @@ impl EditorSubscreensScreen {
         let title_font = ControlFont::global(FONT_ARIAL18);
         let dark_bg_50 = Color::from_rgba(0.0, 0.0, 0.0, 0.50);
 
-        // a toolkit slider at `left` (`w` wide): the track, the thumb where the toolkit's is (else where its value
-        // puts it), and the input layer that drags and pages the toolkit's slider
+        // Draw the model thumb or derive it from the current value.
         let horiz_slider = |control: u32,
                             left: f32,
                             w: f32,
@@ -2103,12 +2145,13 @@ impl EditorSubscreensScreen {
             ));
             layers.push(place(600.0, 50.0, 175.0, 25.0, title_hdr(opt.options_title.as_str(), 175.0)));
 
-            // Diplomacy grid headers: columns 2..=player_count, rows 1..player_count
+            // Diplomacy grid headers: columns 2..=player_count, rows 1..player_count (23 x 23 and the names 125 x 23
+            // as the toolkit draws them: its rectangles hold their last pixel)
             let count = opt.player_count.clamp(2, 16);
             for c in 0..(count - 1) {
                 let x = (c + 1) as f32 * 25.0 + 274.0;
                 let num_s = format!("{}", c + 2);
-                let rect = Rectangle { x: 0.0, y: 0.0, width: 22.0 * sx, height: 22.0 * sy };
+                let rect = Rectangle { x: 0.0, y: 0.0, width: 23.0 * sx, height: 23.0 * sy };
                 let inner: Element<'a, Message, R> = if let Some(placed) =
                     text_layout.label(num_s.as_str(), rect, large_font, 0.0, Align::Center, false, gold)
                 {
@@ -2119,8 +2162,8 @@ impl EditorSubscreensScreen {
                 layers.push(place(
                     x,
                     100.0,
-                    22.0,
-                    22.0,
+                    23.0,
+                    23.0,
                     container(inner)
                         .width(Length::Fill)
                         .height(Length::Fill)
@@ -2137,7 +2180,7 @@ impl EditorSubscreensScreen {
             for i in 0..(count - 1) {
                 let y = i as f32 * 25.0 + 125.0;
                 let num_s = format!("{}", i + 1);
-                let rect = Rectangle { x: 0.0, y: 0.0, width: 22.0 * sx, height: 22.0 * sy };
+                let rect = Rectangle { x: 0.0, y: 0.0, width: 23.0 * sx, height: 23.0 * sy };
                 let inner: Element<'a, Message, R> = if let Some(placed) =
                     text_layout.label(num_s.as_str(), rect, large_font, 0.0, Align::Center, false, gold)
                 {
@@ -2148,8 +2191,8 @@ impl EditorSubscreensScreen {
                 layers.push(place(
                     249.0,
                     y,
-                    22.0,
-                    22.0,
+                    23.0,
+                    23.0,
                     container(inner)
                         .width(Length::Fill)
                         .height(Length::Fill)
@@ -2163,18 +2206,22 @@ impl EditorSubscreensScreen {
                         .into(),
                 ));
                 let pname = opt.player_names.get(i).map(String::as_str).unwrap_or("");
-                layers.push(place(7.0, y, 124.0, 22.0, dark_label(pname, 124.0, 22.0)));
+                layers.push(place(7.0, y, 125.0, 23.0, dark_label(pname, 125.0, 23.0)));
             }
 
             // the grid's buttons (`EESEUIBDiplomacy`): the allies or enemies sprite, a click toggles the pair
             for cell in &opt.diplomacy_cells {
                 let [x, y, w, h] = cell.rect();
-                let (normal, _) = &self.assets.chrome.diplomacy[usize::from(!cell.allies)];
-                let picture = image::Image::new(normal.clone())
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .content_fit(ContentFit::Fill)
-                    .into();
+                let picture: Element<'a, Message, R> = if cell.drawn {
+                    let (normal, _) = &self.assets.chrome.diplomacy[usize::from(!cell.allies)];
+                    image::Image::new(normal.clone())
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .content_fit(ContentFit::Fill)
+                        .into()
+                } else {
+                    Space::new().width(Length::Fill).height(Length::Fill).into()
+                };
                 let label = if cell.allies { "allies" } else { "enemies" };
                 let el =
                     clickable("esub_players_diplomacy_cell", label, picture, Message::ToggleDiplomacy(cell.control));
@@ -2200,21 +2247,22 @@ impl EditorSubscreensScreen {
                     })
                     .into()
             };
-            layers.push(place(600.0, 100.0, 175.0, 12.0, med_label(opt.unit_limit_label.as_str(), 175.0, 12.0)));
+            layers.push(place(600.0, 100.0, 175.0, 14.0, med_label(opt.unit_limit_label.as_str(), 175.0, 14.0)));
             let unit_limit =
                 horiz_slider(CTL_OPT_UNIT_LIMIT, 600.0, 125.0, opt.unit_limit_value, (100, 1200), opt.unit_limit_thumb);
-            layers.push(place(600.0, 113.0, 125.0, 20.0, unit_limit));
-            layers.push(place(726.0, 113.0, 50.0, 12.0, med_label(opt.unit_limit_text.as_str(), 50.0, 12.0)));
-            layers.push(place(600.0, 134.0, 125.0, 12.0, med_label(opt.per_player_label.as_str(), 125.0, 12.0)));
-            layers.push(place(726.0, 134.0, 50.0, 12.0, med_label(opt.per_player_text.as_str(), 50.0, 12.0)));
-            layers.push(place(600.0, 151.0, 175.0, 12.0, med_label(opt.wonders_label.as_str(), 175.0, 12.0)));
+            layers.push(place(600.0, 114.0, 125.0, 20.0, unit_limit));
+            layers.push(place(725.0, 114.0, 50.0, 14.0, med_label(opt.unit_limit_text.as_str(), 50.0, 14.0)));
+            layers.push(place(600.0, 134.0, 125.0, 14.0, med_label(opt.per_player_label.as_str(), 125.0, 14.0)));
+            layers.push(place(725.0, 134.0, 50.0, 14.0, med_label(opt.per_player_text.as_str(), 50.0, 14.0)));
+            layers.push(place(600.0, 152.0, 175.0, 14.0, med_label(opt.wonders_label.as_str(), 175.0, 14.0)));
             let wonders = horiz_slider(CTL_OPT_WONDERS, 600.0, 125.0, opt.wonders_value, (0, 6), opt.wonders_thumb);
-            layers.push(place(600.0, 164.0, 125.0, 20.0, wonders));
-            layers.push(place(726.0, 164.0, 50.0, 12.0, med_label(opt.wonders_text.as_str(), 50.0, 12.0)));
+            layers.push(place(600.0, 166.0, 125.0, 20.0, wonders));
+            layers.push(place(725.0, 166.0, 50.0, 14.0, med_label(opt.wonders_text.as_str(), 50.0, 14.0)));
 
-            // 5 option checkboxes (`0x166..0x169, 0x17c`: x=600, y=189 + k*25, w=175, h=20)
+            // 5 option checkboxes (`0x166..0x169, 0x17c`: x=600, each 5 below the one before: y=190 + k*24, w=175,
+            // h=20; the labels above are the font's 14 high, each at the one before's bottom + 1, as `make_game_page`)
             for (k, &control) in CTL_OPT_CHECKS.iter().enumerate() {
-                let y = 189.0 + k as f32 * 25.0;
+                let y = 190.0 + k as f32 * 24.0;
                 let caption = opt.check_labels[k].as_str();
                 let rect = Rectangle { x: 0.0, y: 0.0, width: 175.0 * sx, height: 20.0 * sy };
                 let bg_row = container(
@@ -2806,35 +2854,41 @@ impl EditorSubscreensScreen {
 
         // an edit box: its text laid out as the toolkit's (a text box's lines wrapped, the file name's one line)
         // under the input that takes the typing; Enter runs the box's own Enter
-        let dark_box = |control: u32, value: &'a str, w: f32, h: f32, lines: bool| -> Element<'a, Message, R> {
-            let inner_w = (w * sx - 4.0).max(1.0);
-            let inner_h = (h * sy - 4.0).max(1.0);
-            let inner_text: Element<'a, Message, R> = if value.is_empty() {
-                Space::new().width(Length::Fill).height(Length::Fill).into()
-            } else {
-                let rect = Rectangle { x: 0.0, y: 0.0, width: inner_w, height: inner_h };
-                let placed = if lines {
-                    text_layout.multi_line(value, rect, large_font, 0.0, gold)
+        let dark_box =
+            |control: u32, value: &'a str, visible: &'a str, w: f32, h: f32, lines: bool| -> Element<'a, Message, R> {
+                let inner_w = (w * sx - 4.0).max(1.0);
+                let inner_h = (h * sy - 4.0).max(1.0);
+                let inner_text: Element<'a, Message, R> = if visible.is_empty() {
+                    Space::new().width(Length::Fill).height(Length::Fill).into()
                 } else {
-                    text_layout.label(value, rect, large_font, 0.0, Align::Left, false, gold)
+                    let rect = Rectangle { x: 0.0, y: 0.0, width: inner_w, height: inner_h };
+                    let placed = if lines {
+                        text_layout.multi_line(visible, rect, large_font, 0.0, gold)
+                    } else {
+                        text_layout.label(visible, rect, large_font, 0.0, Align::Left, false, gold)
+                    };
+                    if let Some(placed) = placed {
+                        placed.width(Length::Fill).height(Length::Fill).into()
+                    } else {
+                        text(visible).font(font).size(text_sz).color(gold).into()
+                    }
                 };
-                if let Some(placed) = placed {
-                    placed.width(Length::Fill).height(Length::Fill).into()
+                let inner = container(inner_text)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(dark_bg)),
+                        border: Border::default(),
+                        ..container::Style::default()
+                    })
+                    .into();
+                let shown = theme::bevel_frame(inner, 2.0, true);
+                if let Some(i) = INSTR_TEXT_BOXES.iter().position(|&id| id == control) {
+                    self.instruction_input(i, value, shown)
                 } else {
-                    text(value).font(font).size(text_sz).color(gold).into()
+                    edit_box(shown, control, value, text_sz, h * sy, true)
                 }
             };
-            let inner = container(inner_text)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(dark_bg)),
-                    border: Border::default(),
-                    ..container::Style::default()
-                })
-                .into();
-            edit_box(theme::bevel_frame(inner, 2.0, true), control, value, text_sz, h * sy, true)
-        };
 
         let instr_btn = |key: &'static str, caption: &'a str, msg: Message| -> Element<'a, Message, R> {
             let rect =
@@ -2893,12 +2947,40 @@ impl EditorSubscreensScreen {
 
         // Scenario Instructions, Hints, History (`editor_instructions.rs:150-164`; edit boxes reserve 19px on right for scrollbar -> 965px)
         layers.push(place(20.0, 62.0, 984.0, 16.0, dark_hdr(f.instructions_label.as_str(), 984.0, 16.0)));
-        let text_box = |control: u32, value: &'a str| dark_box(control, value, 965.0, 120.0, true);
-        layers.push(place(20.0, 80.0, 965.0, 120.0, text_box(CTL_INSTR_TEXT, f.instructions_text.as_str())));
         layers.push(place(20.0, 202.0, 984.0, 16.0, dark_hdr(f.hints_label.as_str(), 984.0, 16.0)));
-        layers.push(place(20.0, 220.0, 965.0, 120.0, text_box(CTL_INSTR_HINTS, f.hints_text.as_str())));
         layers.push(place(20.0, 342.0, 984.0, 16.0, dark_hdr(f.history_label.as_str(), 984.0, 16.0)));
-        layers.push(place(20.0, 360.0, 965.0, 120.0, text_box(CTL_INSTR_HISTORY, f.history_text.as_str())));
+        let keys = ["esub_instr_text", "esub_instr_hints", "esub_instr_history"];
+        for (i, value) in f.fields().into_iter().enumerate() {
+            let control = INSTR_TEXT_BOXES[i];
+            let window = self.instruction_windows[i].as_ref();
+            let visible = window.map_or(value, |w| w.text.as_str());
+            let field = dark_box(control, value, visible, 965.0, 120.0, true);
+            let field = ProbeWrap::new(keys[i], value, field).into();
+            let field = scroll::with_wheel(field, control, Message::InstructionScroll);
+            if let Some(window) = window {
+                let art = scroll::BarArt {
+                    up: &self.assets.chrome.scroll_up_normal,
+                    thumb: &self.assets.chrome.scroll_thumb,
+                    down: &self.assets.chrome.scroll_down,
+                };
+                let r = window.bar;
+                let (w, h) = (r.width() + 1.0, r.height() + 1.0);
+                let bar = scroll::view_bar(
+                    art,
+                    control,
+                    Some(&window.scroll),
+                    (w * sx, h * sy),
+                    r.top,
+                    (sx, sy),
+                    Message::InstructionScroll,
+                );
+                layers.push(place(r.left, r.top, w, h, bar));
+            } else {
+                // Keep the input at the same widget-tree index when a bar appears or disappears.
+                layers.push(Space::new().into());
+            }
+            layers.push(place(20.0, instructions::TOPS[i], 965.0, 120.0, field));
+        }
 
         // Import & Export buttons (`editor_instructions.rs:185-200`)
         layers.push(place(
@@ -2918,7 +3000,9 @@ impl EditorSubscreensScreen {
 
         // Localization Text File Name label & edit box (`editor_instructions.rs:201-208`)
         layers.push(place(200.0, 494.0, 400.0, 20.0, dark_hdr(f.localization_label.as_str(), 400.0, 20.0)));
-        let file_name = dark_box(CTL_INSTR_LOCALIZATION, f.localization_text.as_str(), 400.0, 20.0, false);
+        let file_name =
+            dark_box(CTL_INSTR_LOCALIZATION, &f.localization_text, &f.localization_text, 400.0, 20.0, false);
+        let file_name = ProbeWrap::new("esub_instr_localization", &f.localization_text, file_name).into();
         layers.push(place(200.0, 516.0, 400.0, 20.0, file_name));
     }
 
@@ -3139,7 +3223,7 @@ impl EditorSubscreensScreen {
             make_hdr(self.snapshot.tech_unit_types_label.as_str(), 140.0, 16.0, false),
         ));
 
-        // 4 unit-type radio buttons (`0x14a..=0x14d`, x=5, y=220 + i*25, 140x24; `EE_SCREENS_SEPL_UNIT_TYPE`)
+        // Four technology filters at x=5, y=220 + i*25.
         let type_keys = ["esub_tech_type_0", "esub_tech_type_1", "esub_tech_type_2", "esub_tech_type_3"];
         let radio_label_rect = Rectangle { x: 0.0, y: 0.0, width: (120.0 * sx).max(1.0), height: 24.0 * sy };
         for (i, key) in type_keys.into_iter().enumerate() {
@@ -3259,16 +3343,21 @@ impl EditorSubscreensScreen {
 
         let row_h = (17.0 * sy).max(12.0);
         let tech_list_font = self.fonts.get(super::toolkit_text::Face::Sans, 14, false);
-        let hidden_sb = scrollable::Direction::Vertical(scrollable::Scrollbar::hidden());
-        let tech_list_box = |title: &'a str,
+        let tech_list_box = |control: u32,
+                             title: &'a str,
                              items: &'a [String],
                              selected: Option<usize>,
                              probe_key: &'static str,
                              on_select: fn(usize) -> Message|
          -> Element<'a, Message, R> {
             let mut rows = column![].spacing(0.0).width(Length::Fill);
-            for (idx, item) in items.iter().enumerate() {
-                let is_sel = selected == Some(idx) && idx > 0;
+            // the toolkit list's window (its display line on): the scroll bar's
+            let scroll = self.snapshot.list_scroll.get(&control);
+            let window = scroll.map(|s| s.window(items.len())).unwrap_or(0..items.len());
+            for (idx, item) in items.iter().enumerate().skip(window.start).take(window.len()) {
+                let is_sel = selected == Some(idx) && (idx > 0 || scroll.is_some());
+                let marked = self.snapshot.tech_marks[usize::from(control == CTL_TECH_DISABLED_LIST)]
+                    .contains(&(idx - window.start));
                 let item_lbl: Element<'a, Message, R> = if let Some(ref tf) = tech_list_font {
                     let mut glyphs = Vec::new();
                     let top = ((row_h - tf.line_height() as f32) * 0.5).floor().max(0.0);
@@ -3285,7 +3374,9 @@ impl EditorSubscreensScreen {
                 };
                 let row_btn =
                     button(item_lbl).width(Length::Fill).padding(0).on_press(on_select(idx)).style(move |_, status| {
-                        let bg = if is_sel {
+                        let bg = if marked {
+                            Color::from_rgb(0.38, 0.0, 0.0)
+                        } else if is_sel {
                             sel_blue
                         } else if matches!(status, button::Status::Hovered) {
                             Color::from_rgba(0.0, 0.0, 0.75, 0.45)
@@ -3301,31 +3392,31 @@ impl EditorSubscreensScreen {
                     });
                 rows = rows.push(row_btn);
             }
-            let inner = container(scrollable(rows).direction(hidden_sb).height(Length::Fill))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(dark_bg)),
-                    border: Border::default(),
-                    ..container::Style::default()
+            let inner =
+                container(rows.height(Length::Fill)).width(Length::Fill).height(Length::Fill).style(move |_| {
+                    container::Style {
+                        background: Some(Background::Color(dark_bg)),
+                        border: Border::default(),
+                        ..container::Style::default()
+                    }
                 });
             let list_bevel = theme::bevel_frame(inner.into(), 3.0, true);
             let sb_track = theme::bevel_frame(Space::new().width(Length::Fill).height(Length::Fill).into(), 3.0, true);
-            let sb = column![
-                image::Image::new(self.assets.chrome.scroll_up_normal.clone())
-                    .width(Length::Fixed(20.0))
-                    .height(Length::Fixed(20.0))
-                    .content_fit(ContentFit::Fill),
-                image::Image::new(self.assets.chrome.scroll_thumb.clone())
-                    .width(Length::Fixed(20.0))
-                    .height(Length::Fixed(20.0))
-                    .content_fit(ContentFit::Fill),
-                container(sb_track).width(Length::Fixed(21.0)).height(Length::Fill),
-                image::Image::new(self.assets.chrome.scroll_down.clone())
-                    .width(Length::Fixed(20.0))
-                    .height(Length::Fixed(20.0))
-                    .content_fit(ContentFit::Fill),
-            ]
+            let art = scroll::BarArt {
+                up: &self.assets.chrome.scroll_up_normal,
+                thumb: &self.assets.chrome.scroll_thumb,
+                down: &self.assets.chrome.scroll_down,
+            };
+            let bar = scroll::view_bar(art, control, scroll, (20.0, 443.0 * sy), 77.0, (sx, sy), Message::ListScroll);
+            let sb = Stack::with_children(vec![
+                column![
+                    Space::new().width(Length::Fixed(21.0)).height(Length::Fixed(20.0 * sy)),
+                    container(sb_track).width(Length::Fixed(21.0)).height(Length::Fill),
+                    Space::new().width(Length::Fixed(21.0)).height(Length::Fixed(20.0 * sy)),
+                ]
+                .into(),
+                bar,
+            ])
             .width(Length::Fixed(21.0))
             .height(Length::Fill);
             let list_box = Stack::with_children(vec![
@@ -3334,7 +3425,12 @@ impl EditorSubscreensScreen {
             ])
             .width(Length::Fill)
             .height(Length::Fill);
-            ProbeWrap::new(probe_key, title.to_string(), list_box).into()
+            ProbeWrap::new(
+                probe_key,
+                title.to_string(),
+                scroll::with_wheel(list_box.into(), control, Message::ListScroll),
+            )
+            .into()
         };
 
         // 2 tech lists (`0x154` at x=245, `0x155` at x=545; y=74, 250x450)
@@ -3344,6 +3440,7 @@ impl EditorSubscreensScreen {
             250.0,
             450.0,
             tech_list_box(
+                CTL_TECH_ENABLED_LIST,
                 self.snapshot.tech_enable_label.as_str(),
                 &self.snapshot.tech_enabled_items,
                 self.snapshot.tech_enabled_selection,
@@ -3357,6 +3454,7 @@ impl EditorSubscreensScreen {
             250.0,
             450.0,
             tech_list_box(
+                CTL_TECH_DISABLED_LIST,
                 self.snapshot.tech_disable_label.as_str(),
                 &self.snapshot.tech_disabled_items,
                 self.snapshot.tech_disabled_selection,
@@ -3365,12 +3463,14 @@ impl EditorSubscreensScreen {
             ),
         ));
 
-        // 4 beveled arrow buttons (`0x156..=0x159`, x=500, y=[240, 271, 302, 333], 40x25; `EE_SCREENS_SEPL_SELECT`)
+        // Single transfers repeat while held, all-item transfers fire on release.
         let arrow_keys = ["esub_tech_arrow_0", "esub_tech_arrow_1", "esub_tech_arrow_2", "esub_tech_arrow_3"];
         let arrow_inner_rect =
             Rectangle { x: 0.0, y: 0.0, width: (40.0 * sx - 6.0).max(1.0), height: (25.0 * sy - 6.0).max(1.0) };
         for (k, (key, y)) in arrow_keys.into_iter().zip([240.0, 271.0, 302.0, 333.0]).enumerate() {
-            let caption = self.snapshot.tech_arrow_labels[k].as_str();
+            let arrow = TechArrow::ALL[k];
+            let caption = arrow.caption();
+            let pressed = self.held_arrow.is_some_and(|(held, _)| held == arrow);
             let label_el: Element<'a, Message, R> =
                 if let Some(placed) = text_layout.button(caption, arrow_inner_rect, large_font, 0.0, Color::WHITE) {
                     placed.width(Length::Fill).height(Length::Fill).into()
@@ -3382,29 +3482,35 @@ impl EditorSubscreensScreen {
                         .align_y(alignment::Vertical::Center)
                         .into()
                 };
-            let btn = button(label_el)
-                .padding(0)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(|_, status| {
-                    let bg = match status {
-                        button::Status::Pressed => Color::from_rgba(0.12, 0.12, 0.12, 0.95),
-                        _ => Color::BLACK,
-                    };
-                    button::Style {
-                        background: Some(Background::Color(bg)),
-                        text_color: Color::WHITE,
-                        border: Border::default(),
-                        ..button::Style::default()
-                    }
-                })
-                .on_press(Message::TechMoveArrow(k));
+            let btn = button(label_el).padding(0).width(Length::Fill).height(Length::Fill).style(move |_, status| {
+                let bg = match status {
+                    _ if pressed => Color::from_rgba(0.12, 0.12, 0.12, 0.95),
+                    button::Status::Pressed => Color::from_rgba(0.12, 0.12, 0.12, 0.95),
+                    _ => Color::BLACK,
+                };
+                button::Style {
+                    background: Some(Background::Color(bg)),
+                    text_color: Color::WHITE,
+                    border: Border::default(),
+                    ..button::Style::default()
+                }
+            });
+            let btn: Element<'a, Message, R> = if arrow.single() {
+                mouse_area(btn)
+                    .on_press(Message::HoldTechnology(arrow))
+                    .on_release(Message::ReleaseTechnology(arrow))
+                    .on_exit(Message::ReleaseTechnology(arrow))
+                    .interaction(iced_core::mouse::Interaction::Pointer)
+                    .into()
+            } else {
+                btn.on_press(Message::MoveTechnology(arrow)).into()
+            };
             layers.push(place(
                 500.0,
                 y,
                 40.0,
                 25.0,
-                ProbeWrap::new(key, caption.to_string(), theme::bevel_frame(btn.into(), 3.0, false)).into(),
+                ProbeWrap::new(key, caption.to_string(), theme::bevel_frame(btn, 3.0, false)).into(),
             ));
         }
     }
@@ -3491,6 +3597,21 @@ pub fn dropdown_click_catcher<'a, M: Clone + 'a, R: UiRenderer + 'a>(close: M) -
         .height(Length::Fill)
         .style(|_, _| button::Style { background: None, ..button::Style::default() })
         .on_press(close)
+        .into()
+}
+
+/// `content` with the pointer's moves reported in design pixels (the toolkit form's mouse location: its controls'
+/// mouse-over and its help label follow the pointer as on the toolkit's screen).
+pub(super) fn pointer_layer<'a, M: Clone + 'a, R: UiRenderer + 'static>(
+    content: Element<'a, M, R>,
+    scale: (f32, f32),
+    moved: impl Fn(i32, i32) -> M + 'a,
+) -> Element<'a, M, R> {
+    mouse_area(content)
+        .on_move(move |p| {
+            let d = slider::design_point(p, scale);
+            moved(d.x as i32, d.y as i32)
+        })
         .into()
 }
 
@@ -3594,6 +3715,15 @@ pub mod slider;
 /// The toolkit's control border, drawn as the toolkit draws it (`editor_widgets/border.rs`).
 #[path = "editor_widgets/border.rs"]
 pub mod border;
+
+/// The editor lists' scroll bars (`editor_widgets/scroll.rs`).
+#[path = "editor_widgets/scroll.rs"]
+pub mod scroll;
+pub(crate) mod tech_scroll;
+
+/// The editor form's help label (`editor_widgets/help.rs`).
+#[path = "editor_widgets/help.rs"]
+pub mod help;
 
 /// An edit box: the box `shown` (its text laid out the toolkit's way) under a text input as high as the box
 /// (`height`, logical pixels) that takes the typing. The input draws nothing of its own; each change goes to the

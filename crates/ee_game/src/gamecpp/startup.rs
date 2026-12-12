@@ -12,7 +12,7 @@
 
 use crate::gamecpp::pobj;
 use std::ffi::{c_void, CStr};
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicPtr, AtomicUsize, Ordering};
 
 use ee_base::math::types::GeRectangle;
 use ee_base::util::fp;
@@ -101,7 +101,7 @@ pub(crate) fn global_font(k: usize) -> (u8, bool, i64) {
 }
 
 /// The font globals in [`FONTS`] order (were Empire Earth.cpp's `kFonts`).
-fn font_slot(k: usize) -> &'static core::sync::atomic::AtomicPtr<c_void> {
+fn font_slot(k: usize) -> &'static AtomicPtr<c_void> {
     use super::globals as g;
     [
         &g::gFontArial8,
@@ -189,6 +189,13 @@ pub fn startup_strtoul(text: &[u8]) -> u32 {
     }
 }
 
+/// Clear a graphics-owned slot before the final release. A repeated shutdown has
+/// no reference to release, even after a partial graphics startup.
+fn take_font<T>(slot: &AtomicPtr<T>) -> Option<P> {
+    let ptr = slot.swap(core::ptr::null_mut(), Ordering::Relaxed);
+    (!ptr.is_null()).then_some(ptr as P)
+}
+
 /// The fonts' release order (EEGraphicsShutdown): the Times New Roman fonts first, then the others in creation
 /// order.
 fn font_release_order() -> impl Iterator<Item = usize> {
@@ -218,32 +225,6 @@ fn delete_sound_manager(_shutdown: bool) {
 }
 fn delete_game_objects(_shutdown: bool) {
     ee_gamecpp_startup_delete_game_objects();
-}
-
-/// The slots of `gEEGameUI` (ee/EEGameUI.h: function pointers the UI's units fill at static initialization) the
-/// start-up calls: mLoadIcons, mUnloadIcons, mReloadIcons (its `long` result unused), mMiniMapLoadMedia,
-/// mMiniMapUnloadMedia.
-const UI_LOAD_ICONS: usize = 2;
-const UI_UNLOAD_ICONS: usize = 3;
-const UI_RELOAD_ICONS: usize = 4;
-const UI_MINIMAP_LOAD_MEDIA: usize = 5;
-const UI_MINIMAP_UNLOAD_MEDIA: usize = 6;
-
-/// Direct Rust dispatch for the icon/minimap hooks formerly stored in `gEEGameUI`.
-fn game_ui(slot: usize) {
-    #[cfg(not(test))]
-    match slot {
-        UI_LOAD_ICONS => crate::screens::status_box_calls::ffi::ee_screens_sb_load_icons(),
-        UI_UNLOAD_ICONS => crate::screens::status_box_calls::ffi::ee_screens_sb_unload_icons(),
-        UI_RELOAD_ICONS => {
-            let _ = crate::screens::status_box_calls::ffi::ee_screens_sb_reload_icons();
-        }
-        UI_MINIMAP_LOAD_MEDIA => crate::screens::mini_map_calls::ffi::ee_screens_mm_load_media(),
-        UI_MINIMAP_UNLOAD_MEDIA => crate::screens::mini_map_calls::ffi::ee_screens_mm_unload_media(),
-        _ => unreachable!("unexpected game_ui slot {slot}"),
-    }
-    #[cfg(test)]
-    let _ = slot;
 }
 
 fn verify(ok: bool, line: i64) {
@@ -465,8 +446,7 @@ pub fn ee_gamecpp_startup_graphics() {
                 .assign_bytes(super::wstr::obj(resource_name.0).bytes());
         }
         let font = super::app_direct_ops::font_create(font_name.0, bold, size) as *mut c_void;
-        // SAFETY: the font global's storage, written on the start-up thread as the C++ did
-        font_slot(k).store(font, core::sync::atomic::Ordering::Relaxed);
+        font_slot(k).store(font, Ordering::Relaxed);
         verify(!font.is_null(), line);
     }
     let r = register_shutdown(graphics_shutdown);
@@ -520,8 +500,8 @@ pub(super) fn create_plane_models() {
 /// EELoadGameMedia: the status box's icons, the mini map's, the effects', the units', the sky's and the ground
 /// shadows' media.
 pub fn ee_gamecpp_startup_load_media() {
-    game_ui(UI_LOAD_ICONS);
-    game_ui(UI_MINIMAP_LOAD_MEDIA);
+    #[cfg(not(test))]
+    crate::iced_ui::minimap_flare::load();
     create_plane_models();
     super::ro_units::ee_gamecpp_ru_load_media();
     super::ro_views::ee_gamecpp_te_create_sky_model();
@@ -531,8 +511,8 @@ pub fn ee_gamecpp_startup_load_media() {
 
 /// EEUnloadGameMedia: the same released.
 pub fn ee_gamecpp_startup_unload_media() {
-    game_ui(UI_UNLOAD_ICONS);
-    game_ui(UI_MINIMAP_UNLOAD_MEDIA);
+    #[cfg(not(test))]
+    crate::iced_ui::minimap_flare::unload();
     // SAFETY: the render objects' rasterizer
     ee_render::gfx::ffi::ee_gfx_effect_planes_release(super::ro_raster::ee_gamecpp_ro_raster());
     super::ro_units::ee_gamecpp_ru_release_media();
@@ -805,14 +785,14 @@ pub fn ee_gamecpp_startup_graphics_shutdown() {
     super::app_direct_ops::screen_set_mode(screen() as u32, ORIGINAL_VIDEO_MODE.load(Ordering::Relaxed) as u32);
     super::app_direct_ops::screen_release_window();
     for k in font_release_order() {
-        // SAFETY: the font global's storage
-        super::release_counted(font_slot(k).load(core::sync::atomic::Ordering::Relaxed) as P);
+        if let Some(font) = take_font(font_slot(k)) {
+            super::release_counted(font);
+        }
     }
     super::utilities::display_clear();
     super::app_direct_ops::delete_game_window();
     ee_render::gfx::effect_batch::release_vertices();
     super::rast::rast().deactivate();
-    crate::rts::render_objects::new_user_interface(core::ptr::null_mut());
     super::app_direct_ops::delete_texture_manager();
     // (was `delete gModelManager`: its destructor's `RemoveAllModels`; the model cache is the renderer's)
     ee_render::model_cache::cache().remove_all();
@@ -942,11 +922,6 @@ pub fn ee_gamecpp_startup_change_screen(width: u32, height: u32, full_screen: bo
     let r = exec_startup(StartupCmd::TexmanRefreshAll);
     verify(r == KESE_OK, 3070);
     super::db_media::ee_gamecpp_db_button_reload();
-    if crate::gamecpp::globals::get!(sIconsLoaded) {
-        game_ui(UI_RELOAD_ICONS);
-        game_ui(UI_UNLOAD_ICONS);
-        game_ui(UI_LOAD_ICONS);
-    }
     if had_pointer {
         crate::rts::mouse_pointer::create();
         verify(crate::gamecpp::globals::have!(gMousePointer), 3094);
@@ -1442,8 +1417,6 @@ pub fn ee_gamecpp_startup_database() {
         load_table(k, load, line);
         k += 1;
     }
-    let r = crate::gamecpp::sim_calls::ui_initialize();
-    verify(r == KESE_OK, 0x47a);
     let directory = super::OwnedPtr::new(super::file_spec_new(), super::file_spec_delete);
     // the user folders: data\Campaigns, data\Saved Games, data\Scenarios, Users, Users\default, its civilizations
     for (k, volume) in [(1usize, true), (2, true), (3, false), (4, false), (5, false)] {
@@ -1530,13 +1503,9 @@ pub fn ee_gamecpp_startup_game_objects() {
     );
     super::new_ui_manager();
     verify(crate::gamecpp::globals::have!(gUIManager), 0x50a);
-    ee_ui::lle_manager::ee_ui_mouse_set_left_handed(!super::global_objects::with_pref(|p| {
+    ee_base::input::bindings::initialize_mouse_buttons(!super::global_objects::with_pref(|p| {
         p.mRightHandMouseOrientation
     }));
-    super::app_direct_ops::ui_set_border_colors(
-        [0.34765625, 0.39453125, 0.390625],
-        [0.69140625, 0.76171875, 0.7578125],
-    );
     super::globals::set!(gArtificialIntelligence, Box::into_raw(Box::new(0u8)).cast());
     verify(crate::gamecpp::globals::have!(gArtificialIntelligence), 0x514);
     super::globals::set!(gCheatCodes, Box::into_raw(Box::new(super::cheats::ee_gamecpp_cheats_new())).cast());
@@ -1710,6 +1679,19 @@ mod tests {
         assert_eq!(startup_strtoul(b"abc"), 0);
         assert_eq!(startup_strtoul(b""), 0);
         assert_eq!(startup_strtoul(b"99999999999999999999999"), u32::MAX);
+    }
+
+    #[test]
+    fn a_graphics_font_slot_yields_its_reference_once_per_startup() {
+        let slot = AtomicPtr::new(core::ptr::null_mut());
+        assert_eq!(take_font(&slot), None);
+        for storage in &mut [0_u8, 1] {
+            let ptr = core::ptr::from_mut(storage);
+            slot.store(ptr, Ordering::Relaxed);
+            assert_eq!(take_font(&slot), Some(ptr as P));
+            assert!(slot.load(Ordering::Relaxed).is_null());
+            assert_eq!(take_font(&slot), None);
+        }
     }
 
     #[test]

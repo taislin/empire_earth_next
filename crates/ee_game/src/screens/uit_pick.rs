@@ -55,10 +55,6 @@ pub(crate) fn shim_point_y() -> f32 {
     // SAFETY: the slot
     unsafe { (*point()).y }
 }
-pub(crate) fn shim_point_z() -> f32 {
-    // SAFETY: the slot
-    unsafe { (*point()).z }
-}
 /// `EEPointUnitOrTile(GE2DPoint(x, y), tile, point, false)`.
 pub(crate) fn pick_unit_or_tile(x: f32, y: f32) {
     let at = Ge2DPoint { x, y };
@@ -87,9 +83,4 @@ pub(crate) fn pick_map_location(x: f32, y: f32) {
     let t = crate::gamecpp::map_more::ee_gamecpp_mx_location_at(map as *mut c_void, &at, point(), false);
     // SAFETY: the slot
     unsafe { *tile() = t }
-}
-/// `((EESoundObject*)sound)->GetSampleID()` (its member at the world layout's offset).
-pub(crate) fn sound_sample_id(sound: usize) -> u32 {
-    // SAFETY: a live sound object's member
-    crate::preload_media::sound_sample_id(sound)
 }

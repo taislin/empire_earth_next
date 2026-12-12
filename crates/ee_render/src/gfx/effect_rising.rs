@@ -12,7 +12,7 @@ use std::ffi::c_void;
 
 use ee_base::math::types::{Ge3DPoint, GeTransformation, GeVector};
 
-use crate::gfx::draw_list::{drawn_into, DrawList};
+use crate::gfx::draw_list::DrawList;
 use crate::gfx::effect_additive::{additive, EeGfxUnitFrame, EE_GFX_EFFECT_KIND_ADDITIVE_PASS};
 use crate::gfx::effect_aged::aged;
 use crate::gfx::effect_beam::{beam, load_beam, save_beam, EeGfxBeamUnit, EE_GFX_EFFECT_KIND_CITIZEN_BEAM};
@@ -51,7 +51,7 @@ use crate::gfx::ffi_effect::{EeGfxParticleGround, EeGfxStormHost};
 use crate::gfx::ffi_mesh::EeGfxFarmTerrain;
 use crate::gfx::lighting::EeGfxLighting;
 use crate::gfx::raster::{
-    EeGfxModel, EeGfxTexture, ModelVolumes, Raster, BLEND_INV_SRC_ALPHA, BLEND_SRC_ALPHA, ZBUFFER_TEST_AND_WRITE,
+    EeGfxModel, EeGfxTexture, ModelVolumes, BLEND_INV_SRC_ALPHA, BLEND_SRC_ALPHA, ZBUFFER_TEST_AND_WRITE,
 };
 
 /// The time warp starts this far below the unit when it rises.
@@ -787,52 +787,42 @@ impl Effect3DHost for &EeGfxEffect3DHost {
 /// # Safety
 /// `r` is a live record, read and written only through this pointer during the call (the C++ reads it in the host
 /// calls).
-pub unsafe fn effect3d<H: Effect3DHost, R: Raster>(
+pub unsafe fn effect3d<H: Effect3DHost>(
     op: EeGfxEffect3DOp,
     r: *mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    l: &mut DrawList,
 ) -> i32 {
     // SAFETY: the function's contract
     let kind = unsafe { (*r).kind };
     match kind {
-        EE_GFX_EFFECT_KIND_VOLCANO => unsafe { volcano(op, r, g, h, x) },
-        k if is_weather(k) => unsafe { weather(op, r, g, h, x) },
+        EE_GFX_EFFECT_KIND_VOLCANO => unsafe { volcano(op, r, g, h, l) },
+        k if is_weather(k) => unsafe { weather(op, r, g, h, l) },
         _ => {
             // SAFETY: non-volcano/weather 3D effects do not read `(*head(e).record)` during host callbacks
             let r = unsafe { &mut *r };
             match kind {
-                EE_GFX_EFFECT_KIND_TELEPORT | EE_GFX_EFFECT_KIND_TIME_WARP => {
-                    drawn_into(x, op.draws(), |l| rising(op, r, g, h, l))
-                }
-                EE_GFX_EFFECT_KIND_BLAST_WAVE | EE_GFX_EFFECT_KIND_SHIELD => {
-                    drawn_into(x, op.draws(), |l| follow(op, r, g, h, l))
-                }
-                k if is_shot(k) => drawn_into(x, op.draws(), |l| shot(op, r, g, h, l)),
-                EE_GFX_EFFECT_KIND_CITIZEN_BEAM => drawn_into(x, op.draws(), |l| beam(op, r, g, h, l)),
-                EE_GFX_EFFECT_KIND_WATER_SPLASH | EE_GFX_EFFECT_KIND_SCREEN_FLASH => {
-                    drawn_into(x, op.draws(), |l| aged(op, r, g, h, l))
-                }
-                EE_GFX_EFFECT_KIND_ADDITIVE_PASS => drawn_into(x, op.draws(), |l| additive(op, r, g, h, l)),
+                EE_GFX_EFFECT_KIND_TELEPORT | EE_GFX_EFFECT_KIND_TIME_WARP => rising(op, r, g, h, l),
+                EE_GFX_EFFECT_KIND_BLAST_WAVE | EE_GFX_EFFECT_KIND_SHIELD => follow(op, r, g, h, l),
+                k if is_shot(k) => shot(op, r, g, h, l),
+                EE_GFX_EFFECT_KIND_CITIZEN_BEAM => beam(op, r, g, h, l),
+                EE_GFX_EFFECT_KIND_WATER_SPLASH | EE_GFX_EFFECT_KIND_SCREEN_FLASH => aged(op, r, g, h, l),
+                EE_GFX_EFFECT_KIND_ADDITIVE_PASS => additive(op, r, g, h, l),
                 EE_GFX_EFFECT_KIND_LINEAR_PROJECTILE | EE_GFX_EFFECT_KIND_DISEASE | EE_GFX_EFFECT_KIND_VIRUS => {
-                    drawn_into(x, op.draws(), |l| orbit(op, r, g, h, l))
+                    orbit(op, r, g, h, l)
                 }
-                EE_GFX_EFFECT_KIND_HURRICANE => drawn_into(x, op.draws(), |l| hurricane(op, r, g, h, l)),
-                EE_GFX_EFFECT_KIND_NUCLEAR_EXPLOSION | EE_GFX_EFFECT_KIND_ENERGY_WAVE => {
-                    drawn_into(x, op.draws(), |l| blast(op, r, g, h, l))
-                }
-                EE_GFX_EFFECT_KIND_MULTI_EFFECT => drawn_into(x, op.draws(), |l| multi(op, r, g, h, l)),
-                EE_GFX_EFFECT_KIND_ENERGY_WALL => drawn_into(x, op.draws(), |l| wall(op, r, g, h, l)),
-                EE_GFX_EFFECT_KIND_DAMAGE_VENT => drawn_into(x, op.draws(), |l| damage_vent(op, r, g, h, l)),
-                EE_GFX_EFFECT_KIND_ICON | EE_GFX_EFFECT_KIND_GOAL => {
-                    drawn_into(x, op.draws(), |l| icon(op, r, g, h, l))
-                }
-                EE_GFX_EFFECT_KIND_TRACER_BEAM => drawn_into(x, op.draws(), |l| tracer(op, r, g, h, l)),
-                EE_GFX_EFFECT_KIND_FARM => farm_effect(op, r, g, h, x),
-                EE_GFX_EFFECT_KIND_EARTHQUAKE => quake(op, r, g, h, x),
+                EE_GFX_EFFECT_KIND_HURRICANE => hurricane(op, r, g, h, l),
+                EE_GFX_EFFECT_KIND_NUCLEAR_EXPLOSION | EE_GFX_EFFECT_KIND_ENERGY_WAVE => blast(op, r, g, h, l),
+                EE_GFX_EFFECT_KIND_MULTI_EFFECT => multi(op, r, g, h, l),
+                EE_GFX_EFFECT_KIND_ENERGY_WALL => wall(op, r, g, h, l),
+                EE_GFX_EFFECT_KIND_DAMAGE_VENT => damage_vent(op, r, g, h, l),
+                EE_GFX_EFFECT_KIND_ICON | EE_GFX_EFFECT_KIND_GOAL => icon(op, r, g, h, l),
+                EE_GFX_EFFECT_KIND_TRACER_BEAM => tracer(op, r, g, h, l),
+                EE_GFX_EFFECT_KIND_FARM => farm_effect(op, r, g, h, l),
+                EE_GFX_EFFECT_KIND_EARTHQUAKE => quake(op, r, g, h, l),
                 k if is_smoke(k) => smoke(op, r, g, h),
-                k if is_particle(k) => drawn_into(x, op.draws(), |l| particles(op, r, g, h, l)),
+                k if is_particle(k) => particles(op, r, g, h, l),
                 _ => 0,
             }
         }
@@ -1158,7 +1148,7 @@ mod tests {
     fn run(op: EeGfxEffect3DOp, r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut Host) -> (i32, LogRaster) {
         let mut x = LogRaster { fog: 1, ..Default::default() };
         // SAFETY: a live record, not otherwise borrowed during the call
-        let result = unsafe { effect3d(op, r, g, h, &mut x) };
+        let result = unsafe { x.drawn(op.draws(), |l| effect3d(op, r, g, h, l)) };
         (result, x)
     }
 

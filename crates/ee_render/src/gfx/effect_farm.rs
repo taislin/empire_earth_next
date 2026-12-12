@@ -2,7 +2,7 @@
 //! over the farm's tiles on the terrain's heights and normals (`farm.rs`'s mesh), crop rows as its sub-model once the
 //! farm is built, their tops swaying around a shared circle in the simulation tick, and two draw copies (ground and
 //! crops) the queue refreshes and the draw renders at the farm unit's opacity. The models are made, filled and placed
-//! through the raster table (`create_model`, `create_sub_model`, `store_mesh`, `material_ranges`, `copy_vertices`),
+//! through a draw list (`create_model`, `create_sub_model`, `store_mesh`, `material_ranges`, `copy_vertices`),
 //! all built in Rust; the record keeps their handles (`farm`), released with the effect. The unit's physical model
 //! takes the ground's bounding volumes (`set_scaled_volumes`), not the model. The C++ keeps `IsTileVisible` (the
 //! farm's tiles or a doppelganger) and `ElevationChanged`'s rectangle test (then `Rebuild`).
@@ -16,6 +16,7 @@ use std::sync::Mutex;
 use ee_base::math::types::{Ge3DPoint, GeTransformation, GeVector};
 use ee_base::math::um;
 
+use crate::gfx::draw_list::DrawList;
 use crate::gfx::effect_rising::{EeGfxEffect3DOp, EeGfxGraphicFacts, Effect3DHost};
 use crate::gfx::effect_state::{identity, load_point, save_point, EeGfxEffectRecord, EffectFile};
 use crate::gfx::effect_volcano::{load_area, save_area};
@@ -23,8 +24,9 @@ use crate::gfx::farm::{self, EeGfxFarmField};
 use crate::gfx::ffi_mesh::{CppFarmTerrain, EeGfxFarmTerrain};
 use crate::gfx::lighting::EeGfxLighting;
 use crate::gfx::mesh::{EeGfxMeshTriangle, EeGfxMeshVertex, Mesh};
-use crate::gfx::raster::{EeGfxModel, Raster, BLEND_INV_SRC_ALPHA, BLEND_SRC_ALPHA, ZBUFFER_TEST_AND_WRITE};
+use crate::gfx::raster::{EeGfxModel, BLEND_INV_SRC_ALPHA, BLEND_SRC_ALPHA, ZBUFFER_TEST_AND_WRITE};
 use crate::gfx::volcano::EeGfxVolcanoArea;
+use crate::renderer::built_models::ModelCounts;
 
 /// `kEffect3DFarm`
 pub const EE_GFX_EFFECT_KIND_FARM: i32 = 0x29;
@@ -225,12 +227,16 @@ fn placeholders(count: i32, polygons: u32) -> (Vec<EeGfxMeshVertex>, Vec<EeGfxMe
 }
 
 /// `BuildGroundModels` (0x4f04ee): the ground and crop draw copies, sized for the field, filled with placeholders.
-fn build_copies<R: Raster>(a: &mut EeGfxEffectFarm, g: &EeGfxGraphicFacts, x: &mut R) {
+fn build_copies(a: &mut EeGfxEffectFarm, g: &EeGfxGraphicFacts, x: &mut DrawList) {
     let width = a.area.right - a.area.left;
     let rl = a.row_length;
     let polygons = um::floor((width + 1.0) * um::floor(width + 1.0) as f32).wrapping_mul(2) as u32;
     let vertices = rl.wrapping_mul(rl);
-    a.ground_copy = x.create_model(polygons, vertices as u32, 0, "graphics farm ground model", 1);
+    a.ground_copy = x.create_model(
+        ModelCounts { polygons, vertices: vertices as u32, sub_models: 0 },
+        "graphics farm ground model",
+        1,
+    );
     x.model_reference(a.ground_copy);
     let (v, t) = placeholders(vertices, polygons);
     x.store_mesh(a.ground_copy, &v, &t);
@@ -240,7 +246,11 @@ fn build_copies<R: Raster>(a: &mut EeGfxEffectFarm, g: &EeGfxGraphicFacts, x: &m
     let rows = g.int_param1;
     let polygons = w.wrapping_mul(w).wrapping_mul(rows).wrapping_mul(2) as u32;
     let vertices = rows.wrapping_mul(rl).wrapping_mul(w).wrapping_mul(2);
-    a.crops_copy = x.create_model(polygons, vertices as u32, 0, "graphics farm stalk model", 1);
+    a.crops_copy = x.create_model(
+        ModelCounts { polygons, vertices: vertices as u32, sub_models: 0 },
+        "graphics farm stalk model",
+        1,
+    );
     x.model_reference(a.crops_copy);
     let (v, t) = placeholders(vertices, polygons);
     x.store_mesh(a.crops_copy, &v, &t);
@@ -250,7 +260,7 @@ fn build_copies<R: Raster>(a: &mut EeGfxEffectFarm, g: &EeGfxGraphicFacts, x: &m
 
 /// `BuildGroundModel` (0x4ee7cd): the ground mesh over the field's tiles (also into the draw copy), placed; the farm's
 /// crop variant from its first drop site's tile; the ground texture.
-fn build_ground<H: Effect3DHost, R: Raster>(r: &mut EeGfxEffectRecord, h: &mut H, x: &mut R) -> i32 {
+fn build_ground<H: Effect3DHost>(r: &mut EeGfxEffectRecord, h: &mut H, x: &mut DrawList) -> i32 {
     let u = h.farm_unit();
     // SAFETY: the caller's contract; no reference to the record is kept across a host call
     let a = f(r);
@@ -261,7 +271,7 @@ fn build_ground<H: Effect3DHost, R: Raster>(r: &mut EeGfxEffectRecord, h: &mut H
     if !a.ground.is_null() {
         x.model_dereference(a.ground);
     }
-    a.ground = x.create_model(polygons, vertices, 1, "farm ground model", 0);
+    a.ground = x.create_model(ModelCounts { polygons, vertices, sub_models: 1 }, "farm ground model", 0);
     x.model_reference(a.ground);
     let dummy = x.create_sub_model(1, 3, a.ground);
     x.model_reference(dummy);
@@ -305,7 +315,7 @@ fn build_ground<H: Effect3DHost, R: Raster>(r: &mut EeGfxEffectRecord, h: &mut H
 
 /// `BuildCrops` (0x4ef5fa): the crop rows as the ground's sub-model (as many rows a tile row as the effect's first int
 /// parameter), also into the draw copy, textured with the variant's crop frame.
-fn build_crops<H: Effect3DHost, R: Raster>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut H, x: &mut R) {
+fn build_crops<H: Effect3DHost>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut H, x: &mut DrawList) {
     let u = h.farm_unit();
     // SAFETY: the caller's contract; no reference to the record is kept across a host call
     let a = f(r);
@@ -337,7 +347,7 @@ fn build_crops<H: Effect3DHost, R: Raster>(r: &mut EeGfxEffectRecord, g: &EeGfxG
 }
 
 /// `SetUp` (0x4f0c04): the graphic, the ground model, the sway reset; crops once the farm is built.
-fn set_up<H: Effect3DHost, R: Raster>(r: &mut EeGfxEffectRecord, h: &mut H, x: &mut R) -> i32 {
+fn set_up<H: Effect3DHost>(r: &mut EeGfxEffectRecord, h: &mut H, x: &mut DrawList) -> i32 {
     let mut result = h.load_media();
     if result == OK {
         result = build_ground(r, h, x);
@@ -354,7 +364,7 @@ fn set_up<H: Effect3DHost, R: Raster>(r: &mut EeGfxEffectRecord, h: &mut H, x: &
 
 /// The field placed again on its unit, set up, and the crops built if the farm is (the free camera's move,
 /// `ElevationChanged`).
-fn rebuild<H: Effect3DHost, R: Raster>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut H, x: &mut R) {
+fn rebuild<H: Effect3DHost>(r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut H, x: &mut DrawList) {
     let u = h.farm_unit();
     // SAFETY: the caller's contract
     place_area(f(r), &u);
@@ -368,12 +378,12 @@ fn rebuild<H: Effect3DHost, R: Raster>(r: &mut EeGfxEffectRecord, g: &EeGfxGraph
 ///
 /// # Safety
 /// As `effect_rising::effect3d`.
-pub fn farm_effect<H: Effect3DHost, R: Raster>(
+pub fn farm_effect<H: Effect3DHost>(
     op: EeGfxEffect3DOp,
     r: &mut EeGfxEffectRecord,
     g: &EeGfxGraphicFacts,
     h: &mut H,
-    x: &mut R,
+    x: &mut DrawList,
 ) -> i32 {
     // SAFETY (every access below): the function's contract; no reference to the record is kept across a host call
     match op {

@@ -1,13 +1,11 @@
 """Fetch what the Linux and macOS builds need into toolchain/ (gitignored), sha256-pinned.
 
-  python -I tools/fetch_posix.py [package ...] [--dl DIR ...]      packages: sysroot sdl3 fonts fonts-cjk (default: all)
+  python -I tools/fetch_posix.py [package ...] [--dl DIR ...]      packages: sysroot fonts fonts-cjk (default: all)
 
   sysroot  the Debian 11 (bullseye) x86_64 sysroot Chromium builds Linux against (glibc 2.31, libstdc++ 10, X11,
            Wayland, Vulkan headers): toolchain/sysroot/debian_bullseye_amd64/. Only for cross-compiling to Linux from
            another system; a Linux machine uses its own headers. Debian packages under their own (free) licenses;
            downloaded, never committed.
-  sdl3     the SDL 3.4.18 source release (zlib license): toolchain/src/SDL3-3.4.18/ (tools/xbuild.py sdl3 builds it
-           as a static library per target).
   fonts    Liberation Fonts 2.1.5 TTF (SIL Open Font License 1.1; metric-compatible with Arial, Times New Roman and
            Courier New): toolchain/fonts/*.ttf and LICENSE.
   fonts-cjk  Noto Sans CJK 2.004, the region subsets KR, SC and TC, Regular and Bold (SIL Open Font License 1.1):
@@ -39,8 +37,6 @@ SYSROOT = ("debian_bullseye_amd64_sysroot.tar.xz",
            "https://commondatastorage.googleapis.com/chrome-linux-sysroot/"
            "f851add76bdae472fb6c94b4f920bc4a132d85ac607951391297f636af7e934e",
            "f851add76bdae472fb6c94b4f920bc4a132d85ac607951391297f636af7e934e")
-SDL = ("SDL3-3.4.18.tar.gz", "https://github.com/libsdl-org/SDL/releases/download/release-3.4.18/SDL3-3.4.18.tar.gz",
-       "9c75cf16330322c217dedd2e0609f1124f1b54b8633e763467b4684d0f4334a3")
 FONTS = ("liberation-fonts-ttf-2.1.5.tar.gz",
          "https://github.com/liberationfonts/liberation-fonts/files/7261482/liberation-fonts-ttf-2.1.5.tar.gz",
          "7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268f25d0")
@@ -176,20 +172,6 @@ def install_sysroot(extra):
     print(f"sysroot: {files} files -> {dst} ({skipped} skipped: names this file system cannot hold, dangling links)")
 
 
-def install_sdl(extra):
-    dst = TC / "src" / "SDL3-3.4.18"
-    if stamp_ok(dst, SDL[2]):
-        print(f"sdl3: {dst} is current")
-        return
-    archive = fetch(*SDL, extra)
-    if dst.exists():
-        shutil.rmtree(dst)
-    dst.mkdir(parents=True)
-    files, skipped = untar(archive, dst, strip=1)
-    (dst / ".package").write_text(SDL[2] + "\n")
-    print(f"sdl3: {files} files -> {dst} ({skipped} skipped)")
-
-
 def install_fonts(extra):
     dst = TC / "fonts"
     if stamp_ok(dst, FONTS[2]):
@@ -226,14 +208,14 @@ def install_fonts_cjk(extra):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("packages", nargs="*", help="sysroot sdl3 fonts fonts-cjk (default: all)")
+    ap.add_argument("packages", nargs="*", help="sysroot fonts fonts-cjk (default: all)")
     ap.add_argument("--dl", action="append", default=[], help="directory holding the downloads already (read only)")
     a = ap.parse_args()
-    todo = a.packages or ["sysroot", "sdl3", "fonts", "fonts-cjk"]
-    bad = [p for p in todo if p not in ("sysroot", "sdl3", "fonts", "fonts-cjk")]
+    install = {"sysroot": install_sysroot, "fonts": install_fonts, "fonts-cjk": install_fonts_cjk}
+    todo = a.packages or list(install)
+    bad = [p for p in todo if p not in install]
     if bad:
         sys.exit(f"unknown package(s): {' '.join(bad)}")
-    install = {"sysroot": install_sysroot, "sdl3": install_sdl, "fonts": install_fonts, "fonts-cjk": install_fonts_cjk}
     for p in todo:
         install[p](a.dl)
 

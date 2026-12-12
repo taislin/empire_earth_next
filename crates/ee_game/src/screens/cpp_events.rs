@@ -1,15 +1,13 @@
-//! The game UI's last C++ event classes as screen-event codes (UI lane round 16): `EEUIECancel`, `EEUIELoadUnit`,
+//! The game UI's last C++ event classes as screen-event codes (UI lane round 16): `EEUIELoadUnit`,
 //! `EEUIEMGHotKeyStatusButton`, `EEUIEProcessTimerExpired` and `EEUIEndCinematicModeEvent` are `EEScreenEvent`s
 //! carrying two arguments (ee/EEScreenEvent.h); their ProcessEvent bodies are here over one-statement shims.
 
 use crate::screens::game_cpp::Cpp;
 use crate::screens::main_group_calls;
 
-/// `EEUIECancel` (the save and load forms' Cancel): a the form to open.
-pub const EE_SCREENS_EV_CANCEL: u32 = 0x7e00_0001;
 /// `EEUIELoadUnit` (the main game form's debug unit reload): the unit hack of the form it runs on loads.
 pub const EE_SCREENS_EV_LOAD_UNIT: u32 = 0x7e00_0002;
-/// `EEUIEMGHotKeyStatusButton`: a the command button (`EEUIFMGStatusButton*`), b 1 pressed, 0 released.
+/// `EEUIEMGHotKeyStatusButton`: a the HUD command slot, b 1 pressed, 0 released.
 pub const EE_SCREENS_EV_HOT_KEY: u32 = 0x7e00_0003;
 /// `EEUIEProcessTimerExpired` (posted by `EEMCivTimerExpired::Execute`): `EEProcessTimerExpired`.
 pub const EE_SCREENS_EV_TIMER_EXPIRED: u32 = 0x7e00_0004;
@@ -19,7 +17,6 @@ pub const EE_SCREENS_EV_END_CINEMATIC: u32 = 0x7e00_0005;
 /// The event `event` (its arguments a and b) on `form`: its result, `None` for a code that is not one of these.
 pub(crate) fn event_args<C: Cpp>(c: &mut C, event: u32, a: usize, b: usize, form: usize) -> Option<i32> {
     Some(match event {
-        EE_SCREENS_EV_CANCEL => c.ev_open_form(a),
         EE_SCREENS_EV_LOAD_UNIT => {
             c.ev_load_unit(form);
             0
@@ -37,72 +34,70 @@ pub(crate) fn event_args<C: Cpp>(c: &mut C, event: u32, a: usize, b: usize, form
     })
 }
 
+use crate::screens::editor_events::SeeEventRef;
+use crate::screens::game_event::{event_new, Event};
+use core::ffi::c_void;
+
+#[derive(Debug)]
+struct ScreenEvent {
+    code: u32,
+    args: [usize; 2],
+}
+
+pub(crate) fn screen_event(code: u32, a: usize, b: usize) -> *mut c_void {
+    if code == 0 {
+        return core::ptr::null_mut();
+    }
+    event_new(3, code, ScreenEvent { code, args: [a, b] })
+}
+
+/// Dispatch a model-backed screen event without allocating a native event.
 #[cfg(not(test))]
-pub(crate) use ffi::event_kind;
+pub(crate) fn dispatch_nav_event(code: u32) {
+    let event = ScreenEvent { code, args: [0; 2] };
+    // SAFETY: model-backed screens handle events without a native form or control.
+    unsafe { event.process(core::ptr::null_mut(), core::ptr::null_mut()) };
+}
 
-#[cfg(not(test))]
-mod ffi {
-    use core::ffi::c_void;
-
-    use crate::screens::game_cpp::Ffi;
-
-    /// `EEScreenEvent::ProcessEvent`: the event `event` with its arguments on `form` from `entity`; a screen event's
-    /// code without arguments goes on to `ee_screens_event`.
-    pub unsafe fn ee_screens_event_args(event: u32, a: usize, b: usize, form: *mut c_void, entity: *mut c_void) -> i32 {
-        match super::event_args(&mut Ffi, event, a, b, form as usize) {
-            Some(result) => result,
-            // SAFETY: the caller's form and entity
-            None => unsafe { crate::screens::menus_ffi::ee_screens_event(event, form, entity) },
+impl Event for ScreenEvent {
+    unsafe fn process(&self, form: *mut c_void, entity: *mut c_void) -> i32 {
+        #[cfg(not(test))]
+        {
+            let [a, b] = self.args;
+            match event_args(&mut crate::screens::game_cpp::Ffi, self.code, a, b, form as usize) {
+                Some(result) => result,
+                // SAFETY: the host supplies the live form and entity.
+                None => unsafe { crate::screens::menus_ffi::ee_screens_event(self.code, form, entity) },
+            }
+        }
+        #[cfg(test)]
+        {
+            let _ = (self.code, self.args, form, entity);
+            0
         }
     }
+}
 
-    /// The game's `UIEvent` kinds (LLE/UI round 11; ee_ui eventobj.rs `EeUiEventKind`, once the subclasses
-    /// `EEScreenEvent`, `EESEERust`, `EEUIEWonNetEvent`, `EELobbyGameDoneEvent` and `EESimEditorDone`): `ProcessEvent`
-    /// on `form` from `entity`, or with `drop` the class's destructor part.
-    pub(crate) fn event_kind(
-        rec: *mut ee_ui::eventobj::EeUiEventFields,
-        form: *mut c_void,
-        entity: *mut c_void,
-        drop: bool,
-    ) -> i32 {
-        use ee_ui::eventobj::EeUiEventKind as K;
-        // SAFETY: a live event's record (ee_ui_event_process's contract)
-        let (kind, args) = unsafe { ((*rec).mEventKind, &mut (*rec).mEventArgs) };
-        // SAFETY: each kind's members, set by its maker
-        unsafe {
-            match kind {
-                K::ScenarioEditor if drop => {
-                    if let Some(ev) =
-                        (*rec).payload::<std::sync::Mutex<Option<crate::screens::editor_events::SeeKind>>>()
-                    {
-                        crate::screens::editor_whole_ffi::ee_screens_see_free(&ev);
-                    }
-                    0
-                }
-                K::ScenarioEditor => {
-                    if let Some(ev) =
-                        (*rec).payload::<std::sync::Mutex<Option<crate::screens::editor_events::SeeKind>>>()
-                    {
-                        crate::screens::editor_whole_ffi::ee_screens_see_process(&ev, form, entity)
-                    } else {
-                        0
-                    }
-                }
-                _ if drop => 0,
-                K::Screen => ee_screens_event_args(args[0] as u32, args[1], args[2], form, entity),
-                K::WonFront => {
-                    let call: ee_won_lobby::wonfront::EeWonFrontCall = core::mem::transmute(args[0] as u32);
-                    ee_won_lobby::wonfront::ee_won_front_call(call, form, entity as isize) as i32
-                }
-                K::LobbyGameDone => {
-                    use ee_won_lobby::eeglue::{ee_won_eeglue_call, EeWonEeGlueCall};
-                    let count = args.as_mut_ptr() as isize;
-                    ee_won_eeglue_call(EeWonEeGlueCall::GameDone, form as isize, count, 0);
-                    0
-                }
-                K::SimEditorDone => crate::sim_driver::sed_run::ee_sim_driver_sed_done(args[0] as *mut c_void) as i32,
-                _ => 0,
-            }
+#[derive(Debug)]
+pub(crate) struct ScenarioEvent(pub(crate) Option<SeeEventRef>);
+
+impl Event for ScenarioEvent {
+    unsafe fn process(&self, _: *mut c_void, entity: *mut c_void) -> i32 {
+        #[cfg(not(test))]
+        if let Some(event) = &self.0 {
+            return crate::screens::editor_whole_ffi::ee_screens_see_process(event, entity);
+        }
+        #[cfg(test)]
+        let _ = (&self.0, entity);
+        0
+    }
+}
+
+#[cfg(not(test))]
+impl Drop for ScenarioEvent {
+    fn drop(&mut self) {
+        if let Some(event) = &self.0 {
+            crate::screens::editor_whole_ffi::ee_screens_see_free(event);
         }
     }
 }
@@ -113,19 +108,36 @@ mod tests {
     use crate::screens::game_cpp::Fake;
 
     #[test]
+    fn a_screen_event_owns_its_arguments_and_zero_has_no_event() {
+        assert!(screen_event(0, 10, 1).is_null());
+        let raw = screen_event(EE_SCREENS_EV_HOT_KEY, 10, 1);
+        // SAFETY: the constructor gives us the only reference, released after the assertions.
+        unsafe {
+            // Read the two diagnostic words exactly as presentation_bridge.c does.
+            assert_eq!(raw.cast::<u8>().add(0x14).cast::<u32>().read_unaligned(), 3);
+            assert_eq!(raw.cast::<u8>().add(0x18).cast::<u32>().read_unaligned(), EE_SCREENS_EV_HOT_KEY);
+            let fields = &*raw.cast::<crate::screens::game_event::Record>();
+            let event = fields.handler::<ScreenEvent>().unwrap();
+            assert_eq!(event.code, EE_SCREENS_EV_HOT_KEY);
+            assert_eq!(event.args, [10, 1]);
+            assert!(fields.handler::<ScenarioEvent>().is_none());
+            ee_base::util::refcount::release(raw);
+        }
+    }
+
+    #[test]
     fn the_events() {
         let mut f = Fake::default();
-        f.answer("ev_open_form", &[0]).answer("ev_timer_expired", &[3]);
-        assert_eq!(event_args(&mut f, EE_SCREENS_EV_CANCEL, 40, 0, 9), Some(0));
+        f.answer("ev_timer_expired", &[3]);
         assert_eq!(event_args(&mut f, EE_SCREENS_EV_LOAD_UNIT, 0, 0, 9), Some(0));
         assert_eq!(event_args(&mut f, EE_SCREENS_EV_TIMER_EXPIRED, 0, 0, 9), Some(3));
         assert_eq!(event_args(&mut f, EE_SCREENS_EV_END_CINEMATIC, 0, 0, 9), Some(0));
         assert_eq!(event_args(&mut f, 0x1234, 0, 0, 9), None);
-        assert_eq!(f.calls(), "ev_open_form(40)\nev_load_unit(9)\nev_timer_expired()\nev_end_cinematic()");
+        assert_eq!(f.calls(), "ev_load_unit(9)\nev_timer_expired()\nev_end_cinematic()");
         // a hot key: pressed (the saved groups' state reset), released; no button: nothing
         let mut f = Fake::default();
         event_args(&mut f, EE_SCREENS_EV_HOT_KEY, 7, 1, 9);
-        assert_eq!(f.calls(), "mg_button_hot_key_down(7)\nmg_saved_groups_reset()");
+        assert_eq!(f.calls(), "mg_saved_groups_reset()");
         let mut f = Fake::default();
         event_args(&mut f, EE_SCREENS_EV_HOT_KEY, 0, 1, 9);
         assert_eq!(f.calls(), "");

@@ -7,6 +7,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import iced_compare
@@ -54,6 +55,17 @@ def make_pair(base, name, diff_pixels, total_w=10, total_h=10, txt_a=None, txt_b
 
 
 class IcedCompareGateTests(unittest.TestCase):
+    def test_multiplayer_splash_needs_both_rows_and_drawn_progress(self):
+        from harness.lan_game import splash_view
+        raw = ('form 23 controls 0\nsplash load 100/100 players 2 rows lanhost:100/100,lanjoiner:100/100\n'
+               'iced 0 load_progress 206 704 602 21\n')
+        self.assertEqual(splash_view(raw), 'splash_multiplayer')
+        for old, new in [('lanhost:100/100,lanjoiner:100/100', '-'), (',lanjoiner:100/100', ''),
+                         ('lanjoiner', 'lanhost'), ('100/100', '0/0'), ('lanhost:100', 'lanhost:99'),
+                         ('load_progress', 'load_label')]:
+            with self.subTest(old=old, new=new):
+                self.assertNotEqual(splash_view(raw.replace(old, new)), 'splash_multiplayer')
+
     def test_threshold_pass_and_fail(self):
         with tempfile.TemporaryDirectory() as td:
             base = pathlib.Path(td)
@@ -938,6 +950,35 @@ TEXT = lambda x, y: (250, 250, 250) if 2 <= x < 5 and 2 <= y < 4 else (40, 40, 4
 class IcedReferenceTests(unittest.TestCase):
     """The frozen references (tools/iced_compare_reference.py): the PNG codec, the freeze, the gate, the ratchet."""
 
+    def test_only_the_three_frozen_won_launch_stacks_retire_form_30(self):
+        for name, old, new in (
+            ('host-pause-menu-mp', [12, 30, 11, 28], [12, 11, 28]),
+            ('host-splash-mp', [12, 30, 23], [12, 23]),
+            ('joiner-splash-mp', [12, 30, 23], [12, 23]),
+        ):
+            a = dict(form=old[-1], stack=old, view=iced_compare.EXPECTED_VIEWS[name], pt=60, selection=[])
+            b = dict(a, stack=new)
+            with self.subTest(name=name):
+                check = iced_compare.check_milestone_state
+                self.assertEqual(check(name, a, b, True, 'won', frozen_reference=True), (True, None))
+                self.assertEqual(check(name, a, a, True, 'won'), (True, None))
+                for left, right in ((old, old), (new, new), (None, None), (old, None), (old, new[1:]),
+                                    (old, new + [30]), (old, [12, 9] + new[1:]), ([30, 12] + old[2:], new),
+                                    (old + [30], new), (new, old), (old, new[::-1])):
+                    ok, why = check(name, dict(a, stack=left), dict(b, stack=right), True, 'won',
+                                    frozen_reference=True)
+                    self.assertFalse(ok, (left, right))
+                    self.assertIn('stack mismatch', why)
+                for result in (check(name, a, b, True, 'won'),
+                               check(name, a, b, True, 'iced', frozen_reference=True),
+                               check('other-mp', a, b, True, 'won', frozen_reference=True)):
+                    self.assertFalse(result[0])
+                    self.assertIn('stack mismatch', result[1])
+                for change in (dict(pt=59), dict(selection=[7]), dict(view='other'), dict(form=30)):
+                    self.assertFalse(check(name, a, dict(b, **change), True, 'won', frozen_reference=True)[0])
+                self.assertEqual(a['stack'], old)
+                self.assertEqual(b['stack'], new)
+
     def test_png_roundtrip_rgb_and_grey(self):
         rows = [bytes((x * 7 + y * 13 + c) & 0xff for x in range(9) for c in range(3)) for y in range(5)]
         w, h, ch, back = icref.read_png(icref.png_bytes(9, 5, rows))
@@ -1171,6 +1212,54 @@ class IcedReferenceRatchetTests(unittest.TestCase):
 
     def test_default_overrides_stay_empty(self):
         self.assertEqual(iced_compare.DEFAULT_OVERRIDES, {})
+
+    def test_archived_toolkit_evidence_is_never_synthesized(self):
+        with patch.object(iced_compare, 'run') as run, patch.object(iced_compare, 'freeze') as freeze:
+            for args in ([], ['--a', 'a'], ['--b', 'b'], ['--a', 'a', '--b', 'b', '--text-mask'],
+                         ['--a', 'a', '--b', 'b', '--b-blank', 'bb'], ['--reference', '--a', 'a'],
+                         ['--freeze'], ['--freeze', '--a', 'a'], ['--freeze', '--a-blank', 'ab'],
+                         ['--reference', '--all-switches'], ['--reference', '--switch', 'old']):
+                with self.subTest(args=args), patch('sys.stderr'), self.assertRaises(SystemExit) as cm:
+                    iced_compare.main(['--exercise', 'iced', *args])
+                self.assertEqual(cm.exception.code, 2)
+            run.assert_not_called()
+            freeze.assert_not_called()
+            iced_compare.main(['--exercise', 'iced', '--freeze', '--a', 'a', '--a-blank', 'ab',
+                               '--b', 'b', '--b-blank', 'bb'])
+            run.assert_not_called()
+            freeze.assert_called_once_with('iced', pathlib.Path('a'), [pathlib.Path('b')],
+                                           pathlib.Path('ab'), [pathlib.Path('bb')], source='', add=None)
+
+    def test_xvfb_does_not_connect_to_the_parent_wayland_session(self):
+        desktop = {'WAYLAND_DISPLAY': 'wayland-0', 'WAYLAND_SOCKET': '5', 'EE_HARNESS_SLOT': '0'}
+        with patch.dict(os.environ, desktop, clear=True), patch.object(sys, 'platform', 'linux'), \
+                patch.object(iced_compare.shutil, 'which', return_value='/usr/bin/xvfb-run'), \
+                patch.object(iced_compare.subprocess, 'run') as launch:
+            launch.return_value = iced_compare.subprocess.CompletedProcess([], 0, 'EVIDENCE live\nRESULT PASS iced\n', '')
+            iced_compare.run('iced', None, [], 'test')
+            self.assertEqual(launch.call_args.args[0][0], 'xvfb-run')
+            for name in ('WAYLAND_DISPLAY', 'WAYLAND_SOCKET'):
+                self.assertNotIn(name, launch.call_args.kwargs['env'])
+                self.assertEqual(os.environ[name], desktop[name])
+            os.environ['DISPLAY'] = ':0'
+            iced_compare.run('iced', None, [], 'test')
+            self.assertNotIn('xvfb-run', launch.call_args.args[0])
+            for name in ('WAYLAND_DISPLAY', 'WAYLAND_SOCKET'):
+                self.assertEqual(launch.call_args.kwargs['env'][name], desktop[name])
+
+    def test_live_reference_uses_only_normal_and_blank_iced_captures(self):
+        with patch.object(iced_compare, 'reference_gate', return_value={'passed': False}) as gate, \
+                patch.object(iced_compare.subprocess, 'run') as launch, patch.dict(os.environ, {'EE_HARNESS_SLOT': '0'}):
+            launch.side_effect = [iced_compare.subprocess.CompletedProcess([], 0, f'EVIDENCE {folder}\nRESULT PASS iced\n', '')
+                                  for folder in ('live', 'blank')]
+            self.assertEqual(iced_compare.main(['--exercise', 'iced', '--reference', '--out', 'out']), 1)
+            self.assertEqual(launch.call_count, 2)
+            normal, blank = launch.call_args_list
+            self.assertEqual(normal.args, blank.args)
+            self.assertFalse(any('ui_iced.' in arg for arg in normal.args[0]))
+            self.assertNotIn(iced_compare.BLANK_GLYPHS_ENV, normal.kwargs['env'])
+            self.assertEqual(blank.kwargs['env'][iced_compare.BLANK_GLYPHS_ENV], '1')
+            gate.assert_called_once_with('iced', pathlib.Path('live'), pathlib.Path('blank'), pathlib.Path('out'))
 
     def test_reference_mode_takes_no_limit_from_the_command_line(self):
         for flags in (['--max-diff', '3'], ['--tolerance', '12'], ['--override', 'x=5:why'], ['--mask-pad', '3']):

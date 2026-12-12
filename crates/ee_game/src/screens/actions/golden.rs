@@ -21,6 +21,9 @@ struct Replay<'a> {
 }
 
 impl ActionHost for Replay<'_> {
+    fn minimap(&mut self, _: MinimapAction) {
+        panic!("unexpected HUD event in the toolkit replay");
+    }
     fn call(&mut self, op: u32, action: Action) -> u32 {
         let want = self.calls.next().unwrap_or_else(|| panic!("{}: an extra call {op} {action}", self.case));
         assert_eq!([op, action as u32], want[..2], "{}", self.case);
@@ -54,8 +57,13 @@ fn replays_the_golden() {
             "process" => {
                 // an action posted again while last on the undo list: released, not pushed
                 let last = actions.undo.lock().unwrap().back().copied();
-                let queued: Vec<Action> = actions.queue.lock().unwrap().iter().copied().collect();
-                repeats += queued.iter().filter(|&&a| Some(a) == last).count();
+                repeats += actions
+                    .queue
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|a| matches!(a,Pending::Referenced(value) if Some(*value)==last))
+                    .count();
                 actions.process(&mut h);
             }
             "undo" => assert_eq!(Some(actions.undo(&mut h).to_string().as_str()), *result, "{header}"),
@@ -79,9 +87,12 @@ fn replays_the_golden() {
 
 /// A host that records the calls; every action undoable.
 #[derive(Default)]
-struct Record(Vec<(u32, Action)>);
+struct Record(Vec<(u32, Action)>, Vec<(usize, MinimapAction)>);
 
 impl ActionHost for Record {
+    fn minimap(&mut self, action: MinimapAction) {
+        self.1.push((self.0.len(), action));
+    }
     fn call(&mut self, op: u32, action: Action) -> u32 {
         self.0.push((op, action));
         (op == EE_SCREENS_ACTION_UNDOABLE) as u32
@@ -108,4 +119,34 @@ fn nothing_queued_takes_no_lock() {
     let mut h = Record::default();
     actions.process(&mut h);
     assert!(h.0.is_empty());
+}
+
+#[test]
+fn minimap_input_keeps_each_point_in_queue_order_under_the_game_lock() {
+    let actions = Actions::new();
+    let mut h = Record::default();
+    let order = MinimapAction::Order { point: Ge2DPoint { x: 5.0, y: 7.0 }, modifiers: 3 };
+    let drag = MinimapAction::Camera(Ge2DPoint { x: 11.0, y: 19.0 });
+    actions.post_minimap(order);
+    actions.post(&mut h, 9);
+    actions.post_minimap(drag);
+    assert_eq!(actions.len(Queue::Actions), 3);
+    actions.process(&mut h);
+    assert_eq!(
+        h.0,
+        [
+            (EE_SCREENS_ACTION_REFERENCE, 9),
+            (EE_SCREENS_ACTION_LOCK, 0),
+            (EE_SCREENS_ACTION_RUN, 9),
+            (EE_SCREENS_ACTION_UNDOABLE, 9),
+            (EE_SCREENS_ACTION_UNLOCK, 0)
+        ]
+    );
+    assert_eq!(h.1, [(2, order), (4, drag)]);
+    assert_eq!(actions.len(Queue::Undo), 1);
+    actions.post_minimap(order);
+    actions.clear(&mut h, Queue::Actions);
+    actions.process(&mut h);
+    assert_eq!(h.1.len(), 2);
+    assert_eq!(h.0.len(), 5);
 }

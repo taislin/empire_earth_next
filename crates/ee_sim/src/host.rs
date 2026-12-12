@@ -153,7 +153,7 @@ pub struct GameHost {
     pub ee_gamecpp_minimap_move_unit: fn(*mut c_void, *mut c_void, i32, i32, i32, i32),
     pub ee_gamecpp_minimap_count_cell: fn(*mut c_void, i32, i32, bool),
     /// the area-effect list's modifiers, a new area effect of the manager (screens)
-    pub ee_screens_ael_apply_modifiers: fn(*mut c_void, i32, *const i32, *mut i32, *mut c_void),
+    pub ee_screens_ael_apply_modifiers: fn(*mut c_void, i32, i32, *mut c_void) -> i32,
     pub ee_screens_aem_create: fn(usize, u64, usize) -> usize,
     /// the camera's units cleared (gamecpp camera_io.rs), a doppelganger's minimap dot (gamecpp minimap.rs)
     pub ee_screenscpp_camera_clear_unit_a: fn(),

@@ -18,6 +18,7 @@ pub mod conductor;
 pub mod conductorobj;
 pub mod manager;
 pub mod managerobj;
+pub mod menu_music;
 pub mod mixerobj;
 pub mod mixers;
 pub mod msvc_sort;

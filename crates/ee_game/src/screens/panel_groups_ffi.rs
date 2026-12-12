@@ -1,14 +1,9 @@
-//! `extern "C"` for the main game form's panel groups (`panel_groups.rs`), the kinds by the form's `mCurrentGroup`; their
-//! values are one-statement shims each (`User Interface Thread/EEUIFMGMainGroup.cpp`), their texts printed here and
-//! set on the form's label through the screens' shims.
+//! Publish the selected panel's group labels to the main game HUD.
 
 use crate::screens::game_calls::string;
-use crate::screens::game_cpp::{Cpp, EeScreensShimOut, EeScreensShimText, Ffi};
-use crate::screens::hud_direct::EeScreensFormCallObjects;
 use crate::screens::panel_groups::*;
 
-/// The main game form.
-struct Host(usize);
+struct Host;
 
 impl GroupHost for Host {
     fn value(&mut self, which: u32) -> i32 {
@@ -28,23 +23,13 @@ impl GroupHost for Host {
         let first = string(t.strings[0] as u32);
         let second = if t.strings[1] != -1 { string(t.strings[1] as u32) } else { Vec::new() };
         let text = group_line(t, &first, &second);
-        let form = self.0;
-        let label = Ffi.form_control(form, t.control);
-        if t.if_changed {
-            let mut shown = Vec::new();
-            Ffi.label_text(label, EeScreensShimOut::of(&mut shown));
-            if shown == text {
-                return;
-            }
+        if !t.if_changed || crate::iced_ui::hud_model::label_changed(t.control, &text) {
+            crate::iced_ui::hud_model::record_label(t.control, &text);
         }
-        Ffi.label_set_text(label, EeScreensShimText::of(&text));
     }
 }
 
-/// A panel group's `Refresh` or `Select` (`EE_SCREENS_GROUP_REFRESH` / `_SELECT`) for its kind, on the main game
-/// form of the form's call record `rec` (an `EEUIFMGFormCall*`).
-pub fn ee_screens_group_call(rec: usize, kind: u32, call: u32) {
-    // SAFETY: the record is the form's live call record (its head the Rust record)
-    let form = unsafe { (*(rec as *const EeScreensFormCallObjects)).mForm } as usize;
-    group_call(kind, call, &mut Host(form));
+/// Refresh the selected group in the main game HUD.
+pub fn ee_screens_group_call(_rec: usize, kind: u32, call: u32) {
+    group_call(kind, call, &mut Host);
 }

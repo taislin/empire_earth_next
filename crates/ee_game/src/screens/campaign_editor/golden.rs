@@ -12,6 +12,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
+use crate::iced_ui::nav::Model;
 use ee_base::plat_core::utf8;
 
 const GOLDEN: &[u8] = include_bytes!("../golden_campaign_editor.txt");
@@ -64,6 +65,8 @@ struct Driver {
     questions: Vec<(u32, Option<u32>)>,
     messages: Vec<bool>,
     posted: Vec<u32>,
+    /// the screen's model, taking each control call as the fakes take it
+    shadow: Model,
 }
 
 fn cat(parts: &[&[u8]]) -> Vec<u8> {
@@ -206,22 +209,8 @@ impl Driver {
 }
 
 impl CampaignEditorHost for Driver {
-    fn call(&mut self, op: u32, a: u32, b: u32, c: u32) -> u32 {
+    fn call(&mut self, op: u32, a: u32, b: u32, _: u32) -> u32 {
         match op {
-            EE_SCREENS_OP_CE_IS => return self.types[b as usize].contains(&a) as u32,
-            EE_SCREENS_GAME_CE_OPEN => {
-                assert_eq!(a, 44);
-                self.line(b"volume 'C:'");
-                self.line(b"directory '\\Game\\data\\Scenarios\\'");
-                self.line(b"adddirectory 1");
-                self.line(b"string 20009");
-                self.extensions.push(b".jpg".to_vec());
-                self.extensions.push(b".JPG".to_vec());
-                self.line(b"searchpaths 44 1");
-                self.create_entries();
-                self.none_line();
-                self.line(b"deletepath");
-            }
             EE_SCREENS_GAME_CE_RESET => self.line(b"m.reset"),
             EE_SCREENS_GAME_CE_NEW => {
                 self.says(format!("m.new -> {}", self.new_answer));
@@ -245,49 +234,10 @@ impl CampaignEditorHost for Driver {
                 }
                 return v as u32;
             }
-            EE_SCREENS_OP_FORM_LIST_SELECTED => {
-                assert_eq!(a, 0);
-                let l = self.list(b);
-                return if !l.data.is_empty() && l.has { l.sel } else { u32::MAX };
-            }
-            EE_SCREENS_OP_FORM_LIST_COUNT => {
-                assert_eq!(a, 24);
-                return self.list(b).data.len() as u32;
-            }
-            EE_SCREENS_OP_CE_LIST_SELECT => {
-                self.says(format!("listselect {a} {b} 0 {c}"));
-                let l = self.list(a);
-                let n = l.data.len() as u32;
-                l.sel = if n > 0 && b >= n { n - 1 } else { b };
-                l.has = true;
-            }
-            EE_SCREENS_OP_CE_CLEAR_SELECTION => {
-                self.says(format!("clearselection {a}"));
-                self.list(a).has = false;
-            }
-            EE_SCREENS_OP_LIST_CLEAR => {
-                self.says(format!("deleteall {a}"));
-                *self.list(a) = List::default();
-            }
-            EE_SCREENS_OP_CE_COMBO_SELECTION => return self.combo,
-            EE_SCREENS_OP_CE_COMBO_COUNT => return self.list(COMBO_LIST).data.len() as u32,
-            EE_SCREENS_OP_COMBO_SELECT => {
-                self.says(format!("combosel {a} {b}"));
-                self.combo = b;
-            }
-            EE_SCREENS_OP_CE_BG_NONE => {
-                self.line(b"string 20009");
-                self.create_entries();
-                self.none_line();
-            }
             EE_SCREENS_GAME_CE_LIST_OK => return self.list_ok as u32,
             EE_SCREENS_GAME_CE_CHANGED => {
                 let field = self.field(b);
                 return (self.edits[&a][0] != field) as u32;
-            }
-            EE_SCREENS_OP_GROUP => {
-                assert_eq!(c, 0);
-                self.says(format!("group {a} {}", if b != 0 { "enable" } else { "disable" }));
             }
             EE_SCREENS_OP_POST_EVENT => {
                 self.line(b"post null");
@@ -315,16 +265,6 @@ impl CampaignEditorHost for Driver {
                 self.model[arg as usize].iter().flat_map(|s| cat(&[s, b"\0"])).collect()
             }
             EE_SCREENS_TEXT_CE_ERROR => self.last_error.clone(),
-            EE_SCREENS_TEXT_EDIT => self.edits[&arg][0].clone(),
-            EE_SCREENS_TEXT_CE_ALL_TEXT => self.edits[&arg].join(&b'|'),
-            EE_SCREENS_TEXT_LIST_DATA => {
-                let l = self.list(arg >> 16);
-                l.data.get((arg & 0xffff) as usize).cloned().unwrap_or_default()
-            }
-            EE_SCREENS_TEXT_COMBO_DATA => {
-                assert_eq!(arg >> 16, 44);
-                self.list(COMBO_LIST).data.get((arg & 0xffff) as usize).cloned().unwrap_or_default()
-            }
             EE_SCREENS_TEXT_STRING => {
                 self.says(format!("string {arg}"));
                 format!("S{arg}").into_bytes()
@@ -396,28 +336,10 @@ impl CampaignEditorHost for Driver {
                     _ => (EE_SCREENS_CE_DELETE_YES, None),
                 });
             }
-            EE_SCREENS_TEXT_CE_APPEND => {
-                let parts: Vec<Vec<u8>> = text.split(|&b| b == 0).map(|p| p.to_vec()).collect();
-                let parts = &parts[..parts.len() - 1];
-                self.line(&cat(&[format!("appendarray {arg}").as_bytes(), &quoted(parts, b" ")]));
-                self.list(arg).data.extend(parts.iter().cloned());
-            }
-            EE_SCREENS_TEXT_CE_BG_EQUALS => {
-                let mut line = self.list(COMBO_LIST).data[arg as usize].clone();
-                let mut other = text.to_vec();
-                utf8::map_in_place(&mut line, utf8::fold);
-                utf8::map_in_place(&mut other, utf8::fold);
-                return (line == other) as u32;
-            }
             EE_SCREENS_TEXT_CE_TRANSLATE => {
                 self.line(&cat(&[b"translate '", text, b"'"]));
                 self.translated = cat(&[b"T:", text]);
             }
-            EE_SCREENS_TEXT_EDIT => {
-                self.line(&cat(&[format!("edit {arg} '").as_bytes(), text, b"'"]));
-                self.edits.insert(arg, vec![text.to_vec()]);
-            }
-            EE_SCREENS_TEXT_LABEL => self.line(&cat(&[format!("label {arg} '").as_bytes(), text, b"' 1"])),
             EE_SCREENS_TEXT_MESSAGE => {
                 self.line(&cat(&[b"message '", text, format!("' 1 null 0 {arg}").as_bytes()]));
                 self.messages.push(false);
@@ -429,6 +351,103 @@ impl CampaignEditorHost for Driver {
             _ => panic!("put {which:#x}"),
         }
         0
+    }
+    fn control(&mut self, a: u32, call: ControlOp<'_>) -> ControlAnswer {
+        use ControlAnswer::{Text, Value};
+        // the model beside the fakes takes the same call (the files and the "none" line the fakes list)
+        let mut shadow = call.clone();
+        if let ControlOp::FillBackgrounds { lines, none, .. } = &mut shadow {
+            *lines = self.images.clone();
+            *none = b"S20009".to_vec();
+        }
+        apply(&mut self.shadow, a, shadow);
+        match call {
+            ControlOp::IsKind(kind) => Value(self.types[kind as usize].contains(&a) as u32),
+            ControlOp::FillBackgrounds { setup: true, .. } => {
+                assert_eq!(a, 44);
+                self.line(b"volume 'C:'");
+                self.line(b"directory '\\Game\\data\\Scenarios\\'");
+                self.line(b"adddirectory 1");
+                self.line(b"string 20009");
+                self.extensions.push(b".jpg".to_vec());
+                self.extensions.push(b".JPG".to_vec());
+                self.line(b"searchpaths 44 1");
+                self.create_entries();
+                self.none_line();
+                self.line(b"deletepath");
+                Value(0)
+            }
+            ControlOp::FillBackgrounds { setup: false, .. } => {
+                self.line(b"string 20009");
+                self.create_entries();
+                self.none_line();
+                Value(0)
+            }
+            ControlOp::ListSelected => {
+                let l = self.list(a);
+                Value(if !l.data.is_empty() && l.has { l.sel } else { u32::MAX })
+            }
+            ControlOp::ListCount => Value(self.list(a).data.len() as u32),
+            ControlOp::ListLine(line) => Text(self.list(a).data.get(line as usize).cloned().unwrap_or_default()),
+            ControlOp::ListAppend(text) => {
+                let parts: Vec<Vec<u8>> = text.split(|&b| b == 0).map(|p| p.to_vec()).collect();
+                let parts = &parts[..parts.len() - 1];
+                self.line(&cat(&[format!("appendarray {a}").as_bytes(), &quoted(parts, b" ")]));
+                self.list(a).data.extend(parts.iter().cloned());
+                Value(0)
+            }
+            ControlOp::ListSelect { line, scroll } => {
+                self.says(format!("listselect {a} {line} 0 {}", scroll as u32));
+                let l = self.list(a);
+                let n = l.data.len() as u32;
+                l.sel = if n > 0 && line >= n { n - 1 } else { line };
+                l.has = true;
+                Value(0)
+            }
+            ControlOp::ListClearSelection => {
+                self.says(format!("clearselection {a}"));
+                self.list(a).has = false;
+                Value(0)
+            }
+            ControlOp::ListClear => {
+                self.says(format!("deleteall {a}"));
+                *self.list(a) = List::default();
+                Value(0)
+            }
+            ControlOp::ComboSelection => Value(self.combo),
+            ControlOp::ComboCount => Value(self.list(COMBO_LIST).data.len() as u32),
+            ControlOp::ComboLine(line) => {
+                assert_eq!(a, 44);
+                Text(self.list(COMBO_LIST).data.get(line as usize).cloned().unwrap_or_default())
+            }
+            ControlOp::ComboSelect(line) => {
+                self.says(format!("combosel {a} {line}"));
+                self.combo = line;
+                Value(0)
+            }
+            ControlOp::ComboEquals(line, text) => {
+                let mut line = self.list(COMBO_LIST).data[line as usize].clone();
+                let mut other = text.to_vec();
+                utf8::map_in_place(&mut line, utf8::fold);
+                utf8::map_in_place(&mut other, utf8::fold);
+                Value((line == other) as u32)
+            }
+            ControlOp::Group(enabled) => {
+                self.says(format!("group {a} {}", if enabled { "enable" } else { "disable" }));
+                Value(0)
+            }
+            ControlOp::EditText => Text(self.edits[&a][0].clone()),
+            ControlOp::AllText => Text(self.edits[&a].join(&b'|')),
+            ControlOp::SetEditText(text) => {
+                self.line(&cat(&[format!("edit {a} '").as_bytes(), text, b"'"]));
+                self.edits.insert(a, vec![text.to_vec()]);
+                Value(0)
+            }
+            ControlOp::SetLabel(text) => {
+                self.line(&cat(&[format!("label {a} '").as_bytes(), text, b"' 1"]));
+                Value(0)
+            }
+        }
     }
 }
 
@@ -449,63 +468,120 @@ const KINDS: [u32; 14] = [
     EE_SCREENS_CE_NAME_CHANGED,
 ];
 
+/// The model beside the fakes: each of the events' calls on form 24's controls goes to the driver's fakes (which
+/// print the golden's lines and answer) and, through [`apply`], to the screen's model; after each case the model's
+/// lists, background combo box and edit boxes must hold what the fakes hold (the toolkit-only lines checked on the
+/// model).
+impl Driver {
+    /// The model set to the case's drawn state (the fakes' lists, combo box and edit boxes).
+    fn sync(&mut self) {
+        self.shadow = Model::default();
+        for (&control, list) in &self.lists {
+            let control = if control == COMBO_LIST { continue } else { control };
+            self.shadow.list_clear(control);
+            for line in &list.data {
+                self.shadow.list_append(control, line);
+            }
+            if list.has {
+                self.shadow.list_select(control, list.sel, false);
+            }
+        }
+        let combo = self.lists.get(&COMBO_LIST).map(|l| l.data.clone()).unwrap_or_default();
+        self.shadow.combo_fill(BACKGROUND_COMBO, combo);
+        if self.combo != u32::MAX {
+            self.shadow.combo_select(BACKGROUND_COMBO, self.combo);
+        }
+        for (&control, lines) in &self.edits {
+            self.shadow.set_edit_text(control, &lines[0]);
+        }
+    }
+
+    /// Whether the case's controls could be compared (every control of its class this case), and they agree.
+    fn check(&self, case: u32) -> bool {
+        if self.types.iter().zip([&EDITS[..], &LABELS[..], &LISTS[..], &[44][..]]).any(|(t, all)| t.len() != all.len())
+        {
+            return false;
+        }
+        for control in LISTS {
+            let list = self.lists.get(&control).cloned().unwrap_or_default();
+            let selected = (list.has && !list.data.is_empty()).then_some(list.sel);
+            let model = self.shadow.list_selection_checked(control).filter(|_| self.shadow.list_count(control) > 0);
+            assert_eq!((self.shadow.list_lines(control), model), (list.data, selected), "case {case} list {control}");
+        }
+        let combo = self.lists.get(&COMBO_LIST).map(|l| l.data.clone()).unwrap_or_default();
+        let selected = (self.combo != u32::MAX).then_some(self.combo);
+        let model = (self.shadow.combo_lines(BACKGROUND_COMBO), self.shadow.combo_selection_checked(BACKGROUND_COMBO));
+        assert_eq!(model, (combo, selected), "case {case} combo");
+        for (&control, lines) in &self.edits {
+            if lines.len() == 1 {
+                assert_eq!(self.shadow.edit_text(control), lines[0], "case {case} edit {control}");
+            }
+        }
+        true
+    }
+}
+
 #[test]
 fn replays_the_cpp_golden() {
     // the driver's text-mode stdout ends its lines CR LF
     let want: Vec<&[u8]> =
         GOLDEN.split(|&b| b == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l)).filter(|l| !l.is_empty()).collect();
-    let mut d = Driver { seed: 5, combo: u32::MAX, ..Driver::default() };
+    let mut s = Driver { seed: 5, combo: u32::MAX, ..Driver::default() };
+    let mut checked = 0;
     let mut seen = [0usize; 18];
     for n in 0..2000 {
-        let kind = if d.below(3) == 0 { 14 + d.below(4) } else { d.below(14) };
-        d.out.push(format!("case {n} kind {kind}").into_bytes());
-        d.state();
+        let kind = if s.below(3) == 0 { 14 + s.below(4) } else { s.below(14) };
+        s.out.push(format!("case {n} kind {kind}").into_bytes());
+        s.state();
+        s.sync();
         match kind {
             0..=13 => {
-                let r = dispatch(&mut d, KINDS[kind as usize]).unwrap();
-                d.says(format!("result {r}"));
+                let r = dispatch(&mut s, KINDS[kind as usize]).unwrap();
+                s.says(format!("result {r}"));
             }
             14 | 15 => {
-                if !d.questions.is_empty() {
-                    let i = d.below(d.questions.len() as u32) as usize;
-                    let (yes, no) = d.questions[i];
-                    d.questions.clear();
+                if !s.questions.is_empty() {
+                    let i = s.below(s.questions.len() as u32) as usize;
+                    let (yes, no) = s.questions[i];
+                    s.questions.clear();
                     let f = if kind == 14 { Some(yes) } else { no };
-                    d.says(format!("answer {i} 24 {}", f.is_some() as u8));
+                    s.says(format!("answer {i} 24 {}", f.is_some() as u8));
                     if let Some(code) = f {
-                        dispatch(&mut d, code).unwrap();
+                        dispatch(&mut s, code).unwrap();
                     }
                 }
             }
             16 => {
-                if !d.messages.is_empty() {
-                    let i = d.below(d.messages.len() as u32) as usize;
-                    let callback = d.messages.remove(i);
-                    d.says(format!("closemessage {i} null {}", callback as u8));
+                if !s.messages.is_empty() {
+                    let i = s.below(s.messages.len() as u32) as usize;
+                    let callback = s.messages.remove(i);
+                    s.says(format!("closemessage {i} null {}", callback as u8));
                     if callback {
                         // (EEScreensNoCustomCampaigns: the custom campaign form's close, gUserInterface->CloseForm)
-                        d.line(b"closeform null");
+                        s.line(b"closeform null");
                     }
                 }
             }
             _ => {
-                for code in std::mem::take(&mut d.posted) {
-                    let r = dispatch(&mut d, code).unwrap();
-                    d.says(format!("posted result {r}"));
+                for code in std::mem::take(&mut s.posted) {
+                    let r = dispatch(&mut s, code).unwrap();
+                    s.says(format!("posted result {r}"));
                 }
             }
         }
-        if d.questions.len() > 4 {
-            d.questions.remove(0);
+        if s.questions.len() > 4 {
+            s.questions.remove(0);
         }
-        if d.messages.len() > 4 {
-            d.messages.remove(0);
+        if s.messages.len() > 4 {
+            s.messages.remove(0);
         }
+        checked += s.check(n) as usize;
         seen[kind as usize] += 1;
     }
-    for (i, (got, want)) in d.out.iter().zip(&want).enumerate() {
+    for (i, (got, want)) in s.out.iter().zip(&want).enumerate() {
         assert_eq!(String::from_utf8_lossy(got), String::from_utf8_lossy(want), "line {i}");
     }
-    assert_eq!(d.out.len(), want.len());
+    assert_eq!(s.out.len(), want.len());
     assert!(seen.iter().all(|&s| s > 30), "{seen:?}");
+    assert!(checked > 400, "{checked} cases checked against the model");
 }

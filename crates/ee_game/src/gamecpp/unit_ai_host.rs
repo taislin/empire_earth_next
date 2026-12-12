@@ -357,17 +357,11 @@ pub fn uu_host_world(which: i32, a: u64, b: u64, _c: u64, _x: i32, _y: i32, _f: 
         }
         35 => {
             #[cfg(not(test))]
-            // SAFETY: live editor form and unit tab handles
-            unsafe {
-                let ed = crate::gamecpp::server_direct::form_by_id(35)
-                    as *const crate::screens::editor_form_ffi::EeScreensSeForm;
-                let group = crate::screens::editor_form_ffi::ee_screens_sefm_get(
-                    ed,
-                    crate::screens::editor_form::EE_SCREENS_SEFM_GROUP
-                        + crate::screens::editor_ids::EE_SCREENS_SE_EDITOR_TAB_UNITS as u32,
-                );
-                let tab = crate::screens::editor_groups_ffi::ee_screens_segr_tab(group as *const _);
-                crate::screens::editor_unit_ffi::ee_screens_seun_get(tab.cast(), 2) as i32 as i64 as u64
+            {
+                // UW_UNIT_UNDER_MOUSE uses -1 for an empty view. A form registry
+                // token cannot be dereferenced as a Rust scenario editor form.
+                use crate::screens::{editor_groups::TAB_UNITS, editor_groups_ffi::unit_tab};
+                unit_tab(TAB_UNITS as usize + 1).map_or(-1, |tab| tab.state().under_mouse) as i64 as u64
             }
             #[cfg(test)]
             0

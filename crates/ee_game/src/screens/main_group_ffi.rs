@@ -7,21 +7,6 @@ use crate::screens::main_group::{self, GroupHost};
 
 struct Host(*mut c_void);
 
-impl Host {
-    /// `EE_SCREENS_MGR_OP_FORMS`: the group's form (0) or the manager's main game form (1).
-    fn form(&self, which: i64) -> *mut c_void {
-        use crate::screens::main_group::EE_SCREENS_MGR_OP_FORMS;
-        Self::host(self.0, EE_SCREENS_MGR_OP_FORMS, which, 0, 0) as *mut c_void
-    }
-}
-
-impl Host {
-    /// The group's host ops in Rust over the C++ shims (main_group_calls.rs).
-    fn host(group: *mut c_void, op: u32, a: i64, b: i64, c: i64) -> i64 {
-        crate::screens::main_group_calls::call(&mut crate::screens::game_cpp::Ffi, group as usize, op, a, b, c)
-    }
-}
-
 impl GroupHost for Host {
     fn op(&mut self, op: u32, a: i64, b: i64, c: i64) -> i64 {
         if let Some(rec) = crate::screens::main_form_fields::group_record(self.0) {
@@ -31,7 +16,8 @@ impl GroupHost for Host {
             }
         }
         if op == crate::screens::main_group::EE_SCREENS_MGR_OP_UI_STATE {
-            if let Some(rec) = crate::screens::main_form_fields::record(self.form(0)) {
+            if let Some(rec) = crate::screens::main_form_fields::record(super::ui15a_direct::mg_owner(self.0 as usize))
+            {
                 // SAFETY: the group's live form's record (its mOwner, an EEUIFMainGame)
                 return unsafe { (*rec).mUIState } as i64;
             }
@@ -39,13 +25,18 @@ impl GroupHost for Host {
         if let Some(r) = crate::screens::hud_views::main_group(op, a, b, c) {
             return r;
         }
-        if let Some(r) = crate::screens::hud_views::main_group_toolkit(|| self.form(0), || self.form(1), op, a, b) {
+        if op == main_group::EE_SCREENS_MGR_OP_REMOVE_HOT_KEYS {
+            let owner = super::ui15a_direct::mg_owner(self.0 as usize);
+            super::ui14a_direct::Shortcuts(owner.cast()).clear(a as usize);
+            return 0;
+        }
+        if let Some(r) = crate::screens::hud_views::main_group_visibility(op, a, b) {
             return r;
         }
-        if let Some(r) = crate::screens::hud_direct::main_group(|| self.form(0), op, a, b) {
+        if let Some(r) = crate::screens::hud_direct::main_group(op, a, b) {
             return r;
         }
-        Self::host(self.0, op, a, b, c)
+        super::main_group_calls::call(&mut super::game_cpp::Ffi, self.0 as usize, op, a, b, c)
     }
 }
 

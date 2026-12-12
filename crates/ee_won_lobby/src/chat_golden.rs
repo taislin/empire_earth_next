@@ -445,3 +445,62 @@ fn the_parser_object_matches_the_cpp_class() {
         assert_eq!(g, w);
     }
 }
+
+/// `LobbySplitDuration`: seconds as a count and a unit (0/1 minute(s), 2/3 hour(s), 4/5 day(s), 6 none), rounded up
+/// or down.
+fn split_duration(seconds: u32, round_up: bool) -> (u8, u32) {
+    if seconds == 0 {
+        return (6, 0);
+    }
+    if round_up {
+        if seconds <= 60 {
+            return (0, 1);
+        }
+        if seconds <= 3540 {
+            return (1, seconds / 60 + !seconds.is_multiple_of(60) as u32);
+        }
+        if seconds <= 3600 {
+            return (2, 1);
+        }
+        if seconds <= 82800 {
+            return (3, seconds / 3600 + !seconds.is_multiple_of(3600) as u32);
+        }
+        if seconds <= 86400 {
+            return (4, 1);
+        }
+        return (5, seconds / 86400 + !seconds.is_multiple_of(86400) as u32);
+    }
+    if seconds < 120 {
+        return (0, 1);
+    }
+    if seconds < 3600 {
+        return (1, seconds / 60);
+    }
+    if seconds < 7200 {
+        return (2, 1);
+    }
+    if seconds < 86400 {
+        return (3, seconds / 3600);
+    }
+    if seconds < 172800 {
+        return (4, 1);
+    }
+    (5, seconds / 86400)
+}
+
+#[test]
+fn a_duration_splits_into_its_unit_rounded_up_or_down() {
+    assert_eq!(split_duration(0, true), (6, 0));
+    assert_eq!(split_duration(60, true), (0, 1));
+    assert_eq!(split_duration(61, true), (1, 2));
+    assert_eq!(split_duration(3540, true), (1, 59));
+    assert_eq!(split_duration(3541, true), (2, 1));
+    assert_eq!(split_duration(3601, true), (3, 2));
+    assert_eq!(split_duration(86401, true), (5, 2));
+    assert_eq!(split_duration(119, false), (0, 1));
+    assert_eq!(split_duration(3599, false), (1, 59));
+    assert_eq!(split_duration(7199, false), (2, 1));
+    assert_eq!(split_duration(86399, false), (3, 23));
+    assert_eq!(split_duration(172799, false), (4, 1));
+    assert_eq!(split_duration(172800, false), (5, 2));
+}

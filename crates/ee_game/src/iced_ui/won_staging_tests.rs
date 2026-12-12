@@ -99,6 +99,7 @@ fn sample_slots(local_is_host: bool, client_ready: bool) -> Vec<PlayerSlot> {
         team: TeamChoice::Numbered(1),
         color_idx: 0,
         citizens: 5,
+        observing: false,
         ready: true,
     };
     slots[1] = PlayerSlot {
@@ -113,6 +114,7 @@ fn sample_slots(local_is_host: bool, client_ready: bool) -> Vec<PlayerSlot> {
         team: TeamChoice::Numbered(2),
         color_idx: 1,
         citizens: 5,
+        observing: false,
         ready: client_ready,
     };
     slots[2] = PlayerSlot {
@@ -121,6 +123,7 @@ fn sample_slots(local_is_host: bool, client_ready: bool) -> Vec<PlayerSlot> {
         team: TeamChoice::Numbered(2),
         color_idx: 2,
         citizens: 5,
+        observing: false,
         ready: false,
     };
     slots[3].kind = SlotKind::Open;
@@ -207,16 +210,23 @@ fn sample_host_snapshot(with_transfer: bool, client_ready: bool) -> Snapshot {
                 text: "Pick your teams and ready up!".into(),
                 is_system: false,
                 is_team: false,
+                whisper: None,
+                emote: false,
             },
             ChatEntry {
                 sender: "Hannibal".into(),
                 text: "Downloading scenario now.".into(),
                 is_system: false,
                 is_team: false,
+                whisper: None,
+                emote: false,
             },
         ],
         status_banner: String::new(),
         active_tab: StagingTab::GameOptions,
+        internet: false,
+        chat_peers: Vec::new(),
+        join_requests: Vec::new(),
     }
 }
 
@@ -245,9 +255,14 @@ fn sample_client_snapshot(client_ready: bool, transfer: Option<FileTransferState
             text: "Ready when you are!".into(),
             is_system: false,
             is_team: false,
+            whisper: None,
+            emote: false,
         }],
         status_banner: String::new(),
         active_tab: StagingTab::GameOptions,
+        internet: false,
+        chat_peers: Vec::new(),
+        join_requests: Vec::new(),
     }
 }
 
@@ -673,7 +688,12 @@ fn host_launch_and_kick_interactive_simulator() {
     let host = WonStagingScreen::new(Assets::synthetic(), sample_host_snapshot(false, true));
     let mut ui = simulator(&host, SIZE_1024);
 
-    ui.click("Kick").expect("Kick button on slot 1");
+    // The roster also has a Kick button, disabled until its own row is selected.
+    let mut renderer = Cpu::new(iced_core::Font::DEFAULT, iced_core::Pixels(16.0));
+    let probes = ee_iced::probe::probe(host.view::<Cpu>(SIZE_1024), SIZE_1024, &mut renderer);
+    let center = probes.iter().find(|p| p.key == "ws_slot_kick_1").unwrap().bounds.center();
+    ui.point_at(center);
+    ui.simulate(ee_iced::events::click_at(center));
     ui.click("Start Game").expect("Start Game button");
 
     let msgs: Vec<Message> = ui.into_messages().collect();
@@ -832,8 +852,17 @@ fn team_chat_simulator_and_golden() {
             text: "Flank from the east at 3:00.".into(),
             is_system: false,
             is_team: true,
+            whisper: None,
+            emote: false,
         },
-        ChatEntry { sender: "Scipio".into(), text: "Copy, bringing cavalry.".into(), is_system: false, is_team: true },
+        ChatEntry {
+            sender: "Scipio".into(),
+            text: "Copy, bringing cavalry.".into(),
+            is_system: false,
+            is_team: true,
+            whisper: None,
+            emote: false,
+        },
     ];
     let mut s = WonStagingScreen::new(Assets::synthetic(), snap);
     assert_eq!(s.snapshot().active_tab, StagingTab::GameOptions);
@@ -867,4 +896,348 @@ fn team_chat_simulator_and_golden() {
     ))
     .expect("host default golden");
     assert_ne!(team_chat_hash, host_default_hash, "team chat snapshot must differ from default host snapshot");
+}
+
+#[test]
+fn switching_top_tabs_keeps_the_current_room_and_never_crosses_networks() {
+    theme::load_test_fonts();
+    for (key, page) in [
+        ("ws_lan", StagingBrowser::Lan(LanTab::Lan)),
+        ("ws_direct", StagingBrowser::Lan(LanTab::DirectConnect)),
+        ("ws_options", StagingBrowser::Lan(LanTab::Options)),
+        ("ws_help", StagingBrowser::Lan(LanTab::Help)),
+        ("ws_quick_play", StagingBrowser::Internet(InternetTab::QuickPlay)),
+        ("ws_lobby", StagingBrowser::Internet(InternetTab::Lobby)),
+        ("ws_news", StagingBrowser::Internet(InternetTab::News)),
+        ("ws_options", StagingBrowser::Internet(InternetTab::Options)),
+        ("ws_help", StagingBrowser::Internet(InternetTab::Help)),
+    ] {
+        let mut snap = sample_host_snapshot(false, true);
+        snap.internet = matches!(page, StagingBrowser::Internet(_));
+        let mut screen = WonStagingScreen::new(Assets::synthetic(), snap.clone());
+        for size in [SIZE_800, SIZE_1024] {
+            let mut renderer = Cpu::new(iced_core::Font::DEFAULT, iced_core::Pixels(16.0));
+            let probes = ee_iced::probe::probe(screen.view::<Cpu>(size), size, &mut renderer);
+            let center = probes.iter().find(|p| p.key == key).unwrap().bounds.center();
+            let mut ui = simulator(&screen, size);
+            ui.point_at(center);
+            ui.simulate(ee_iced::events::click_at(center));
+            assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Message::Browse(page)], "{key} {size:?}");
+        }
+        assert_eq!(screen.update(Message::Browse(page)), [Action::Browse(page)]);
+        assert_eq!(screen.snapshot(), &snap);
+        let wrong =
+            if snap.internet { StagingBrowser::Lan(LanTab::Lan) } else { StagingBrowser::Internet(InternetTab::Lobby) };
+        assert!(screen.update(Message::Browse(wrong)).is_empty());
+    }
+}
+
+#[test]
+fn both_staging_chat_inputs_limit_characters_without_splitting_unicode() {
+    let mut snap = sample_host_snapshot(false, true);
+    snap.internet = true;
+    let mut s = WonStagingScreen::new(Assets::synthetic(), snap);
+    let expected = "🌍".repeat(256);
+    s.update(Message::ChatInputChanged(format!("{expected}x")));
+    s.update(Message::TeamChatInputChanged(format!("{expected}y")));
+    assert_eq!(s.update(Message::SendChat), [Action::SendChat(expected.clone())]);
+    assert_eq!(s.update(Message::SendTeamChat), [Action::SendTeamChat(expected)]);
+}
+
+#[test]
+fn only_an_internet_host_can_accept_or_reject_a_pending_join_in_game_chat() {
+    theme::load_test_fonts();
+    let mut snap = sample_host_snapshot(false, true);
+    snap.internet = true;
+    snap.join_requests.push(JoinRequest { key: 7, player: "Ada".into(), comment: "Team 1".into() });
+    for (label, accept) in [("Accept", true), ("Reject", false)] {
+        let mut screen = WonStagingScreen::new(Assets::synthetic(), snap.clone());
+        let msg = Message::AnswerJoin { key: 7, accept };
+        for size in [SIZE_800, SIZE_1024] {
+            let mut ui = simulator(&screen, size);
+            ui.find("Ada asks to join the game.  (Team 1) Accept or Reject.").expect("localized question");
+            ui.click(label).expect("host join decision");
+            assert_eq!(ui.into_messages().collect::<Vec<_>>().as_slice(), std::slice::from_ref(&msg));
+        }
+        assert!(screen.update(Message::AnswerJoin { key: 6, accept }).is_empty());
+        assert_eq!(screen.update(msg.clone()), [Action::AnswerJoin { key: 7, accept }]);
+        assert!(screen.update(msg).is_empty());
+    }
+    for (internet, is_host) in [(true, false), (false, true)] {
+        let mut screen = WonStagingScreen::new(Assets::synthetic(), Snapshot { internet, is_host, ..snap.clone() });
+        assert!(simulator(&screen, SIZE_1024).find("Accept").is_err());
+        assert!(screen.update(Message::AnswerJoin { key: 7, accept: true }).is_empty());
+    }
+}
+
+#[test]
+fn game_and_team_recall_are_independent_and_do_not_follow_the_next_game() {
+    let mut s = WonStagingScreen::new(Assets::synthetic(), sample_host_snapshot(false, true));
+    s.update(Message::ChatInputChanged("everyone".into()));
+    s.update(Message::SendChat);
+    s.update(Message::TeamChatInputChanged("team only".into()));
+    s.update(Message::SendTeamChat);
+    s.refresh_snapshot(sample_host_snapshot(false, true));
+    s.update(Message::RecallChat(Recall::Older));
+    s.update(Message::RecallTeamChat(Recall::Older));
+    assert_eq!(s.chat_input(), "everyone");
+    assert_eq!(s.team_chat_input(), "team only");
+    s.set_snapshot(sample_host_snapshot(false, true));
+    s.update(Message::RecallChat(Recall::Older));
+    s.update(Message::RecallTeamChat(Recall::Older));
+    assert!(s.chat_input().is_empty() && s.team_chat_input().is_empty());
+}
+
+#[test]
+fn private_commands_from_either_staging_field_never_broadcast() {
+    use ee_won_lobby::lanview::ClientId;
+    let peer = WhisperTarget { id: ClientId(7), user_id: 45, name: "Jules César".into() };
+    let other = WhisperTarget { id: ClientId(8), user_id: 46, name: "Scipio".into() };
+    let incoming = |who: &WhisperTarget| ChatEntry {
+        sender: who.name.clone(),
+        text: "Hello".into(),
+        whisper: Some(GameWhisper::Incoming(who.clone())),
+        ..Default::default()
+    };
+    for internet in [false, true] {
+        let mut snap = sample_host_snapshot(false, true);
+        snap.internet = internet;
+        snap.chat_peers = vec![peer.clone(), other.clone()];
+        snap.chat = vec![
+            incoming(&peer),
+            ChatEntry {
+                sender: "Caesar".into(),
+                text: "Ready".into(),
+                whisper: Some(GameWhisper::Outgoing(other.name.clone())),
+                ..Default::default()
+            },
+        ];
+        snap.texts.whisper_commands = "dire,d".into();
+        snap.texts.reply_commands = "respond".into();
+        let mut s = WonStagingScreen::new(Assets::synthetic(), snap.clone());
+        let mut sim = simulator(&s, SIZE_1024);
+        sim.find("You whisper to Scipio: Ready").expect("outgoing private staging chat");
+        drop(sim);
+        for line in ["/w unknown message", "/dire someone", "/tell \"Jules César message", "/whisper", "/t"] {
+            s.update(Message::TeamChatInputChanged(line.into()));
+            assert!(s.update(Message::SendTeamChat).is_empty());
+            assert_eq!(s.team_chat_input(), line);
+        }
+        s.update(Message::TeamChatInputChanged("/tell \"Jules César\" hello".into()));
+        assert_eq!(
+            s.update(Message::SendTeamChat),
+            [Action::SendWhisper { target: peer.clone(), text: "hello".into() }]
+        );
+        s.update(Message::ChatInputChanged("/respond private".into()));
+        assert_eq!(s.update(Message::SendChat), [Action::SendWhisper { target: peer.clone(), text: "private".into() }]);
+        s.update(Message::RecallChat(Recall::Older));
+        assert_eq!(s.chat_input(), "/dire \"Jules César\" private");
+        let mut replacement = snap.clone();
+        replacement.chat_peers[0].user_id += 1;
+        s.update(Message::TeamChatInputChanged("/w Scipio draft".into()));
+        replacement.chat_peers[1].id = ee_won_lobby::lanview::ClientId(0x400f);
+        s.refresh_snapshot(replacement);
+        assert!(s.update(Message::SendTeamChat).is_empty());
+        assert_eq!(s.team_chat_input(), "/w Scipio draft");
+        assert!(s.update(Message::SendChat).is_empty());
+        assert_eq!(s.chat_input(), "/dire \"Jules César\" private");
+        s.refresh_snapshot(snap.clone());
+        s.update(Message::TeamChatInputChanged("/r secret".into()));
+        snap.chat.push(incoming(&other));
+        s.refresh_snapshot(snap.clone());
+        assert!(s.update(Message::SendTeamChat).is_empty());
+        assert_eq!(s.team_chat_input(), "/r secret");
+        s.update(Message::ChatInputChanged("/reply".into()));
+        assert!(s.update(Message::SendChat).is_empty());
+        assert_eq!(s.chat_input(), "/dire Scipio ");
+        snap.chat_peers.pop();
+        s.refresh_snapshot(snap);
+        s.update(Message::ChatInputChanged("/w Scipio gone".into()));
+        assert!(s.update(Message::SendChat).is_empty());
+        s.update(Message::ChatInputChanged("/r gone".into()));
+        assert!(s.update(Message::SendChat).is_empty());
+    }
+}
+
+#[test]
+fn clear_empties_only_the_current_staging_transcript_and_keeps_history() {
+    let mut snap = sample_host_snapshot(false, true);
+    snap.texts.clear_commands = "effacer".into();
+    let mut s = WonStagingScreen::new(Assets::synthetic(), snap);
+    s.update(Message::TeamChatInputChanged("team".into()));
+    s.update(Message::SendTeamChat);
+    s.update(Message::ChatInputChanged("/Effacer".into()));
+    assert_eq!(s.update(Message::SendChat), [Action::ClearChat { team: false }]);
+    assert_eq!(s.snapshot.chat.len(), 1);
+    assert!(s.snapshot.chat[0].is_team);
+    s.update(Message::TeamChatInputChanged("/cls".into()));
+    assert_eq!(s.update(Message::SendTeamChat), [Action::ClearChat { team: true }]);
+    assert!(s.snapshot.chat.is_empty());
+    s.update(Message::RecallTeamChat(Recall::Older));
+    s.update(Message::RecallTeamChat(Recall::Older));
+    assert_eq!(s.team_chat_input(), "team");
+}
+
+#[test]
+fn commands_dispatch_separately_and_use_the_staging_chat_template() {
+    let mut s = WonStagingScreen::new(Assets::synthetic(), sample_host_snapshot(false, true));
+    let before = s.snapshot.chat.clone();
+    for line in ["/help", "/team", "/me waves", "/i Caesar", "/invalid"] {
+        s.update(Message::ChatInputChanged(line.into()));
+        assert_eq!(s.update(Message::SendChat), [Action::ChatCommand { line: line.into(), team: false }]);
+        s.update(Message::TeamChatInputChanged(line.into()));
+        assert_eq!(s.update(Message::SendTeamChat), [Action::ChatCommand { line: line.into(), team: true }]);
+        assert_eq!(s.snapshot.chat, before);
+    }
+    let mut emote = ChatEntry { sender: "Caesar".into(), text: "waves".into(), emote: true, ..Default::default() };
+    assert_eq!(emote.display(&s.snapshot.texts).0, "Caesar waves");
+    emote.is_team = true;
+    assert_eq!(emote.display(&s.snapshot.texts).0, "Caesar waves");
+}
+
+#[test]
+fn overflow_keeps_the_newest_messages_and_join_decisions_visible() {
+    theme::load_test_fonts();
+    let mut snap = sample_host_snapshot(false, true);
+    snap.internet = true;
+    snap.active_tab = StagingTab::TeamChat;
+    snap.chat = (0..120)
+        .map(|n| ChatEntry {
+            sender: "Caesar".into(),
+            text: format!("message {n}"),
+            is_team: n % 2 == 1,
+            ..Default::default()
+        })
+        .collect();
+    snap.join_requests.push(JoinRequest { key: 13, player: "Ada".into(), comment: "Team 1".into() });
+    let path = std::env::temp_dir().join(format!("ee-staging-overflow-{}", std::process::id()));
+    let file = path.with_file_name(format!("ee-staging-overflow-{}-tiny-skia.sha256", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let matches = |snap: &Snapshot| {
+        let screen = WonStagingScreen::new(Assets::synthetic(), snap.clone());
+        let mut ui = simulator(&screen, SIZE_800);
+        ui.snapshot(&Theme::Dark).unwrap().matches_hash(&path).unwrap()
+    };
+    assert!(matches(&snap));
+    snap.chat[0].text = "old game".into();
+    snap.chat[1].text = "old team".into();
+    assert!(matches(&snap));
+    for i in [118, 119] {
+        let old = std::mem::replace(&mut snap.chat[i].text, "latest".into());
+        assert!(!matches(&snap), "the newest line {i} must be visible");
+        snap.chat[i].text = old;
+    }
+    snap.join_requests[0].player = "Lin".into();
+    assert!(!matches(&snap));
+    std::fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn roster_kick_requires_a_current_explicit_selection() {
+    use ee_won_lobby::lanview::ClientId;
+    theme::load_test_fonts();
+    let mut snap = sample_host_snapshot(false, true);
+    let peer = WhisperTarget { id: ClientId(7), name: "Scipio".into(), user_id: 37 };
+    snap.slots[2].kind =
+        SlotKind::Human { player_id: peer.id.0, name: peer.name.clone(), ping_ms: 0, is_host: false, is_local: false };
+    snap.chat_peers.push(peer.clone());
+    for size in [SIZE_800, SIZE_1024] {
+        let mut screen = WonStagingScreen::new(Assets::synthetic(), snap.clone());
+        let click = |s: &WonStagingScreen, key: &str| {
+            let mut renderer = Cpu::new(iced_core::Font::DEFAULT, iced_core::Pixels(16.0));
+            let probes = ee_iced::probe::probe(s.view::<Cpu>(size), size, &mut renderer);
+            let center = probes.iter().find(|p| p.key == key).unwrap().bounds.center();
+            let mut ui = simulator(s, size);
+            ui.point_at(center);
+            ui.simulate(ee_iced::events::click_at(center));
+            ui.into_messages().collect::<Vec<_>>()
+        };
+        assert!(click(&screen, "ws_user_kick").is_empty());
+        screen.update(click(&screen, "ws_user_0").pop().unwrap());
+        assert!(click(&screen, "ws_user_kick").is_empty());
+        let mut selected = click(&screen, "ws_user_2");
+        assert_eq!(selected, [Message::SelectUser(peer.clone())]);
+        screen.update(selected.pop().unwrap());
+        screen.refresh_snapshot(snap.clone());
+        let mut kick = click(&screen, "ws_user_kick");
+        assert_eq!(kick, [Message::KickSelected(peer.clone())]);
+        let mut replaced = snap.clone();
+        replaced.chat_peers[0].user_id += 1;
+        screen.refresh_snapshot(replaced);
+        assert!(screen.update(kick.pop().unwrap()).is_empty());
+        assert!(click(&screen, "ws_user_kick").is_empty());
+        screen.refresh_snapshot(snap.clone());
+        screen.update(click(&screen, "ws_user_2").pop().unwrap());
+        assert_eq!(
+            screen.update(click(&screen, "ws_user_kick").pop().unwrap()),
+            [Action::KickPlayer { player_id: 7, ban: false }]
+        );
+        assert_eq!(screen.snapshot().slots[1], snap.slots[1]);
+        assert!(click(&screen, "ws_user_kick").is_empty());
+    }
+}
+
+#[test]
+fn roster_and_team_controls_clear_the_native_banner() {
+    theme::load_test_fonts();
+    for size in [SIZE_800, SIZE_1024] {
+        for tab in [StagingTab::GameOptions, StagingTab::TeamChat] {
+            let mut snap = sample_host_snapshot(false, true);
+            snap.active_tab = tab;
+            let screen = WonStagingScreen::new(Assets::synthetic(), snap);
+            let floor = screen.assets.won.layout.root.tab_bg[3] + size.height - DESIGN.height;
+            let mut renderer = Cpu::new(iced_core::Font::DEFAULT, iced_core::Pixels(16.0));
+            let probes = ee_iced::probe::probe(screen.view::<Cpu>(size), size, &mut renderer);
+            for p in probes.iter().filter(|p| {
+                p.key.starts_with("ws_obs_") || p.key.starts_with("ws_slot_") || p.key.starts_with("ws_team_chat_")
+            }) {
+                assert!(p.bounds.y + p.bounds.height <= floor, "{} overlaps the footer at {size:?}", p.key);
+            }
+        }
+    }
+}
+
+#[test]
+fn observe_changes_only_the_local_humans_slot() {
+    theme::load_test_fonts();
+    for (snap, local) in [(sample_host_snapshot(false, true), 0), (sample_client_snapshot(false, None), 1)] {
+        let mut screen = WonStagingScreen::new(Assets::synthetic(), snap.clone());
+        for invalid in [1 - local, 2, 3, usize::MAX] {
+            assert!(screen.update(Message::ToggleObserve(invalid)).is_empty());
+        }
+        for observing in [true, false] {
+            let mut renderer = Cpu::new(iced_core::Font::DEFAULT, iced_core::Pixels(16.0));
+            let probes = ee_iced::probe::probe(screen.view::<Cpu>(SIZE_1024), SIZE_1024, &mut renderer);
+            let center = probes.iter().find(|p| p.key == SLOT_OBSERVE_KEYS[local]).unwrap().bounds.center();
+            let mut ui = simulator(&screen, SIZE_1024);
+            ui.point_at(center);
+            ui.simulate(ee_iced::events::click_at(center));
+            let mut msgs = ui.into_messages().collect::<Vec<_>>();
+            assert_eq!(msgs, [Message::ToggleObserve(local)]);
+            assert_eq!(screen.update(msgs.pop().unwrap()), [Action::SetObserving { slot: local, observing }]);
+            assert_eq!(screen.snapshot().slots[local].observing, observing);
+            assert_eq!(screen.snapshot().human_ready_counts(), snap.human_ready_counts());
+            if observing {
+                assert!(screen.update(Message::CycleSlotTeam(local)).is_empty());
+                assert!(screen.update(Message::CycleSlotColor(local)).is_empty());
+                assert!(screen.update(Message::CycleSlotCitizens(local)).is_empty());
+            }
+        }
+        assert_eq!(screen.snapshot(), &snap);
+    }
+}
+
+#[test]
+fn observer_still_needs_to_ready_but_is_not_a_playing_team() {
+    let mut snap = sample_host_snapshot(false, false);
+    snap.slots[1].observing = true;
+    assert_eq!(snap.active_player_count(), 2);
+    assert_eq!(snap.launch_readiness(), Err(LaunchBlockReason::PlayersNotReady));
+    snap.slots[1].ready = true;
+    assert!(snap.can_launch());
+    snap.slots[2].team = snap.slots[0].team;
+    assert_eq!(snap.launch_readiness(), Err(LaunchBlockReason::AllSameTeam));
+    snap.slots[0].observing = true;
+    snap.slots[3].kind = SlotKind::Computer;
+    assert_eq!(snap.launch_readiness(), Err(LaunchBlockReason::NotEnoughPlayers));
 }

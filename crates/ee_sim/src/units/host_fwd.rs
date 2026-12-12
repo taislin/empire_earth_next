@@ -1523,10 +1523,7 @@ pub(crate) unsafe fn eu(op: i32, unit: u64, a: u64, b: i64, c: i64) -> Option<i6
         crate::units::eu_hit::EE_UNITS_EU_APPLY_MODIFIERS => {
             let list = with_unit_mut(complex, |u| std::ptr::from_mut(&mut u.complex.mAffectingAreaEffects).cast())
                 .unwrap_or(null_mut());
-            let mut v = [b as i32; 2];
-            let (v0, v1) = v.split_at_mut(1);
-            (crate::host::game().ee_screens_ael_apply_modifiers)(list, 1, &mut v0[0], &mut v1[0], p(complex));
-            i64::from(v[1])
+            i64::from((crate::host::game().ee_screens_ael_apply_modifiers)(list, 1, b as i32, p(complex)))
         }
         // gDoppelgangerManager.GetDoppelganger(tile a, this, mPlayer->mPlayerID) != NULL (dm_body.rs)
         EE_UNITS_EU_HAS_DOPPELGANGER => {

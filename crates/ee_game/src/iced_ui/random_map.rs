@@ -8,26 +8,26 @@
 
 use ee_iced::{BevelRect, Element, FlatButton, PanelSkin, PlacedText, ProbeWrap, SkinnedPanel, UiRenderer};
 use iced_core::{alignment, Border, Color, ContentFit, Length, Rectangle, Size};
-use iced_widget::{button, container, image, row, Space, Stack};
+use iced_widget::{button, column, container, image, mouse_area, row, scrollable, Space, Stack};
 
 use super::theme::{self, DESIGN};
 use super::toolkit_text::{Align, ControlFont, FontCache, TextLayout};
 use super::ui_db::{ScreenFonts, UiDb};
 use crate::screens::lobby_form::{
     LobbyHost, EE_SCREENS_GAME_LE_FIND_GENERATOR, EE_SCREENS_GAME_LE_RULE, EE_SCREENS_LE_CANCEL,
-    EE_SCREENS_LE_CHEAT_CODES, EE_SCREENS_LE_CITIZENS, EE_SCREENS_LE_COLOR_UP, EE_SCREENS_LE_CUSTOM_CIVS,
-    EE_SCREENS_LE_DIFFICULTY, EE_SCREENS_LE_ENGINE, EE_SCREENS_LE_EPOCH_END, EE_SCREENS_LE_EPOCH_START,
-    EE_SCREENS_LE_LOCK_SPEED, EE_SCREENS_LE_LOCK_TEAMS, EE_SCREENS_LE_MAP_SIZE, EE_SCREENS_LE_MAP_TYPE,
-    EE_SCREENS_LE_PLAYER_TYPE, EE_SCREENS_LE_RESOURCES, EE_SCREENS_LE_REVEAL_MAP, EE_SCREENS_LE_RULE_DIFFICULTIES,
-    EE_SCREENS_LE_RULE_DIFFICULTY_NAME, EE_SCREENS_LE_RULE_ENGINES, EE_SCREENS_LE_RULE_EPOCHS,
-    EE_SCREENS_LE_RULE_EPOCH_TITLE, EE_SCREENS_LE_RULE_GENERATORS, EE_SCREENS_LE_RULE_MAP_SIZES,
-    EE_SCREENS_LE_RULE_MAP_SIZE_NAME, EE_SCREENS_LE_RULE_RESOURCE_LEVELS, EE_SCREENS_LE_RULE_RESOURCE_LEVEL_NAME,
-    EE_SCREENS_LE_RULE_SPEEDS, EE_SCREENS_LE_RULE_SPEED_NAME, EE_SCREENS_LE_RULE_UNIT_MAXIMUM,
-    EE_SCREENS_LE_RULE_UNIT_MINIMUM, EE_SCREENS_LE_RULE_UNIT_STEP, EE_SCREENS_LE_RULE_VARIANTS,
-    EE_SCREENS_LE_RULE_VARIANT_NAME, EE_SCREENS_LE_RULE_VARIANT_SELECTABLE, EE_SCREENS_LE_RULE_WONDERS_MAXIMUM,
-    EE_SCREENS_LE_SOURCE_LOBBY, EE_SCREENS_LE_SPEED, EE_SCREENS_LE_START, EE_SCREENS_LE_TEAM, EE_SCREENS_LE_UNIT_LIMIT,
-    EE_SCREENS_LE_VARIANT, EE_SCREENS_LE_WONDERS, EE_SCREENS_TEXT_LE_ENGINE, EE_SCREENS_TEXT_LE_GENERATOR_DISPLAY,
-    LE_FORM_LOBBY,
+    EE_SCREENS_LE_CHEAT_CODES, EE_SCREENS_LE_CITIZENS, EE_SCREENS_LE_COLOR_DOWN, EE_SCREENS_LE_COLOR_UP,
+    EE_SCREENS_LE_CUSTOM_CIVS, EE_SCREENS_LE_DIFFICULTY, EE_SCREENS_LE_ENGINE, EE_SCREENS_LE_EPOCH_END,
+    EE_SCREENS_LE_EPOCH_START, EE_SCREENS_LE_LOCK_SPEED, EE_SCREENS_LE_LOCK_TEAMS, EE_SCREENS_LE_MAP_SIZE,
+    EE_SCREENS_LE_MAP_TYPE, EE_SCREENS_LE_PLAYER_TYPE, EE_SCREENS_LE_RESOURCES, EE_SCREENS_LE_REVEAL_MAP,
+    EE_SCREENS_LE_RULE_DIFFICULTIES, EE_SCREENS_LE_RULE_DIFFICULTY_NAME, EE_SCREENS_LE_RULE_ENGINES,
+    EE_SCREENS_LE_RULE_EPOCHS, EE_SCREENS_LE_RULE_EPOCH_TITLE, EE_SCREENS_LE_RULE_GENERATORS,
+    EE_SCREENS_LE_RULE_MAP_SIZES, EE_SCREENS_LE_RULE_MAP_SIZE_NAME, EE_SCREENS_LE_RULE_RESOURCE_LEVELS,
+    EE_SCREENS_LE_RULE_RESOURCE_LEVEL_NAME, EE_SCREENS_LE_RULE_SPEEDS, EE_SCREENS_LE_RULE_SPEED_NAME,
+    EE_SCREENS_LE_RULE_UNIT_MAXIMUM, EE_SCREENS_LE_RULE_UNIT_MINIMUM, EE_SCREENS_LE_RULE_UNIT_STEP,
+    EE_SCREENS_LE_RULE_VARIANTS, EE_SCREENS_LE_RULE_VARIANT_NAME, EE_SCREENS_LE_RULE_VARIANT_SELECTABLE,
+    EE_SCREENS_LE_RULE_WONDERS_MAXIMUM, EE_SCREENS_LE_SOURCE_LOBBY, EE_SCREENS_LE_SPEED, EE_SCREENS_LE_START,
+    EE_SCREENS_LE_TEAM, EE_SCREENS_LE_UNIT_LIMIT, EE_SCREENS_LE_VARIANT, EE_SCREENS_LE_WONDERS,
+    EE_SCREENS_TEXT_LE_ENGINE, EE_SCREENS_TEXT_LE_GENERATOR_DISPLAY, LE_FORM_LOBBY,
 };
 
 /// Number of player rows shown on the Random Map Setup screen (`lobby.rs`: `slot < 8`).
@@ -442,7 +442,7 @@ impl Snapshot {
             } else {
                 player_type_options.get(type_selected).cloned().unwrap_or_default()
             };
-            let engine = if engine_count == 0 { 0 } else { (p.r.engine as usize).min(engine_count as usize - 1) };
+            let engine = crate::screens::lobby::engine_choice(p.r.engine, engine_count) as usize;
             slots.push(PlayerSlot {
                 slot,
                 kind,
@@ -490,12 +490,12 @@ impl Snapshot {
                 utf8(host.string(id))
             })
             .collect();
-        let epoch_ends: Vec<String> = (0..epoch_count)
-            .map(|i| {
-                let id = rule(host, EE_SCREENS_LE_RULE_EPOCH_TITLE, i);
-                utf8(host.string(id))
-            })
-            .collect();
+        // lobby_form::update_epoch_end trims earlier epochs. The lobby adds the start back to the
+        // selected line, except for a random start (the final start-only entry).
+        let epoch_start = o.epoch_start.max(0) as usize;
+        let first_end = if epoch_start < epoch_count as usize { epoch_start } else { 0 };
+        let epoch_ends = epoch_starts[first_end..epoch_count as usize].to_vec();
+        let epoch_end = (o.epoch_end.max(0) as usize).saturating_sub(first_end);
 
         let unit_min = rule(host, EE_SCREENS_LE_RULE_UNIT_MINIMUM, 0);
         let unit_max = rule(host, EE_SCREENS_LE_RULE_UNIT_MAXIMUM, 0);
@@ -548,8 +548,8 @@ impl Snapshot {
             (map_sizes, o.map_size as usize),
             (map_types, map_type_sel),
             (resources, o.resources as usize),
-            (epoch_starts, o.epoch_start.max(0) as usize),
-            (epoch_ends, o.epoch_end.max(0) as usize),
+            (epoch_starts, epoch_start),
+            (epoch_ends, epoch_end),
             (unit_limits, unit_sel),
             (wonders, o.wonders as usize),
             (variants, variant_sel),
@@ -646,8 +646,8 @@ pub enum Message {
     StartGame,
     /// Cancel button clicked (control 11).
     Cancel,
-    /// Player color swatch clicked (cycles color via `EE_SCREENS_LE_COLOR_UP`).
-    CycleColor(usize),
+    /// Player color swatch clicked (left advances, right goes back).
+    CycleColor { slot: usize, back: bool },
     /// Open or close a combo box dropdown.
     ToggleCombo(ComboId),
     /// Select item `index` in a combo box dropdown.
@@ -779,9 +779,10 @@ impl RandomMap {
                 self.open_combo = None;
                 Some(Action::LobbyEvent { control: CTL_CANCEL, event: EE_SCREENS_LE_CANCEL })
             }
-            Message::CycleColor(slot) => {
+            Message::CycleColor { slot, back } => {
                 self.open_combo = None;
-                Some(Action::LobbyEvent { control: CTL_COLOR_BASE + slot as u32, event: EE_SCREENS_LE_COLOR_UP })
+                let event = if back { EE_SCREENS_LE_COLOR_DOWN } else { EE_SCREENS_LE_COLOR_UP };
+                Some(Action::LobbyEvent { control: CTL_COLOR_BASE + slot as u32, event })
             }
             Message::ToggleCombo(id) => {
                 self.open_combo = if self.open_combo == Some(id) { None } else { Some(id) };
@@ -919,8 +920,8 @@ impl RandomMap {
         let font = self.font(combo_font_control(id));
         let layout = self.text_layout(size);
         let mut layers: Vec<Element<'a, Message, R>> = vec![BevelRect::new(Color::BLACK, border, false).into()];
-        for (idx, opt) in options.iter().enumerate().take(shown) {
-            let top = border + idx as f32 * line;
+        let mut scroll_rows = Vec::new();
+        for (idx, opt) in options.iter().enumerate() {
             let item_rect = Rectangle { x: 0.0, y: 0.0, width: w - border, height: line };
             let label = placed(layout.combo(opt, item_rect, font, 0.0, Color::WHITE));
             let mut item = Stack::new();
@@ -938,7 +939,24 @@ impl RandomMap {
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .style(|_theme, _status| button::Style { background: None, ..Default::default() });
-            layers.push(theme::place(item, sy, top, Length::Fixed(w - border - sy), Length::Fixed(line)));
+            if shown < options.len() {
+                scroll_rows.push(item.height(Length::Fixed(line)).into());
+            } else {
+                let top = border + idx as f32 * line;
+                layers.push(theme::place(item, sy, top, Length::Fixed(w - border - sy), Length::Fixed(line)));
+            }
+        }
+        // Keep the bevel fixed around a long list. The whole column is in lobby order so a scrolled
+        // click still sends the original selection index (for instance, 19 for twenty starting citizens).
+        if !scroll_rows.is_empty() {
+            let list = scrollable(column(scroll_rows).width(Length::Fill)).width(Length::Fill).height(Length::Fill);
+            layers.push(theme::place(
+                list,
+                sy,
+                border,
+                Length::Fixed(w - border - sy),
+                Length::Fixed(shown as f32 * line),
+            ));
         }
         let list = Stack::with_children(layers).width(Length::Fixed(w)).height(Length::Fixed(popup_h));
         // probed as `combo_popup`: the fixture tells the open drop-down from the closed screen by it
@@ -1095,7 +1113,7 @@ impl RandomMap {
             let r = color_rect(slot.slot, size);
             let [cr, cg, cb] = slot.color_rgb;
             let swatch = button(BevelRect::new(Color::from_rgb8(cr, cg, cb), 2.0, true))
-                .on_press(Message::CycleColor(slot.slot))
+                .on_press(Message::CycleColor { slot: slot.slot, back: false })
                 .padding(0)
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -1108,6 +1126,7 @@ impl RandomMap {
                     };
                     button::Style { background: None, border, ..Default::default() }
                 });
+            let swatch = mouse_area(swatch).on_right_release(Message::CycleColor { slot: slot.slot, back: true });
             let probed = ProbeWrap::new(COLOR_KEYS[slot.slot], format!("Color {}", slot.slot + 1), swatch);
             layers.push(theme::place(probed, r.x, r.y, Length::Fixed(r.width), Length::Fixed(r.height)));
         }

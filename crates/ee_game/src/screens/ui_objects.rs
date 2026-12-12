@@ -100,6 +100,19 @@ pub(crate) fn manager() -> Option<*mut EeScreensUiManagerFields> {
     (!p.is_null()).then_some(p)
 }
 
+/// The render loop holds the frame lock. Release the stack lock before calling
+/// into a form, since its copy handler may change the active screen.
+pub(crate) fn copy_forms() {
+    crate::frame::take_redraw();
+    #[cfg(not(test))]
+    for address in super::world_stack::visible_forms() {
+        let form = core::ptr::with_exposed_provenance_mut(address);
+        if let Some(state) = super::world_form::get(form) {
+            state.dispatch(super::world_form::Slot::CopyData);
+        }
+    }
+}
+
 /// The live UI object's record (`gUserInterface`).
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn ui() -> Option<*mut EeScreensUserInterfaceFields> {
@@ -196,22 +209,6 @@ pub(crate) fn editor_form() -> *mut c_void {
     manager().map_or(core::ptr::null_mut(), |m| unsafe { (*m).mScenarioEditorForm })
 }
 
-/// `gUIManager->GetScenarioEditorForm()->GetSelectUnits()` (0 without an editor) and `->GetBrushGroup()`.
-#[cfg(not(test))]
-pub(crate) fn editor_select_units() -> usize {
-    super::editor_form_ffi::manager_editor_select_units()
-}
-#[cfg(not(test))]
-pub(crate) fn editor_brush_group() -> *const super::editor_seplx::EeScreensSeBrushGroup {
-    super::editor_form_ffi::manager_editor_brush_group()
-}
-
-/// A selection box's record (`EEUICSelectUnits`' fields: the control's kind record).
-#[cfg(not(test))]
-pub(crate) fn select_units_fields(control: usize) -> *const super::select_units::EeScreensSelectUnitsFields {
-    ee_ui::direct::with_fields(control as _, |r| r.mKindRecord).unwrap_or(core::ptr::null_mut()) as *const _
-}
-
 /// `gUIManager->mInScenarioEditor` (false without a manager).
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn in_scenario_editor() -> bool {
@@ -235,11 +232,11 @@ pub unsafe fn ee_screens_ui_manager_fields(rec: *mut EeScreensUiManagerFields) {
 }
 
 /// `EEUIManager`'s destructor: the record forgotten (the main game form's pointer cleared, as the original's), and the
-/// campaign scenario selection screen's manager deleted, as the form that held it was.
+/// campaign scenario selection's and the scenario intro's managers deleted, as the forms that held them were.
 pub fn ee_screens_ui_manager_fields_drop(rec: &mut EeScreensUiManagerFields) {
     rec.mMainGameForm = core::ptr::null_mut();
     #[cfg(not(test))]
-    crate::iced_ui::drop_campaign_form_manager();
+    crate::iced_ui::drop_form_managers();
     let _ = MANAGER.compare_exchange(rec, core::ptr::null_mut(), Ordering::AcqRel, Ordering::Acquire);
 }
 

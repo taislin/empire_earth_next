@@ -61,7 +61,7 @@ pub const EE_SCREENS_CBW_FORM_ID: u32 = 19;
 /// (a form, b control index, c mode) the control's display mode (by index).
 pub const EE_SCREENS_CBW_DISPLAY_INDEX: u32 = 20;
 
-// the upgrade list box's (p the `EECBUIListBox*`; the base classes' members, not its overrides)
+// The upgrade list operations use the control id as the list handle.
 /// -> `GetNumLines()`.
 pub const EE_SCREENS_CBW_L_COUNT: u32 = 30;
 /// (a line) -> the line.
@@ -90,29 +90,11 @@ pub const EE_SCREENS_CBW_L_DIRTY: u32 = 41;
 pub const EE_SCREENS_CBW_L_FLAG: u32 = 42;
 /// (a flag, b value) the list's flag set.
 pub const EE_SCREENS_CBW_L_SET_FLAG: u32 = 43;
-/// `UIControl::DrawTextA()`, then -> `GetDrawCount()`.
-pub const EE_SCREENS_CBW_L_DRAW_BEGIN: u32 = 44;
-/// (a line) -> the drawn copy's line (`mCopyLineArray`).
-pub const EE_SCREENS_CBW_L_COPY_LINE: u32 = 45;
-/// (a line, b flags [`EE_SCREENS_CBW_DRAW_RIGHT`] | [`EE_SCREENS_CBW_DRAW_BOLD`], c colour, text) the text drawn in
-/// the line's rectangle -> `DrawClippedText`'s result.
-pub const EE_SCREENS_CBW_L_DRAW: u32 = 46;
-/// -> `DrawScrollBarText()`.
-pub const EE_SCREENS_CBW_L_DRAW_END: u32 = 47;
 
-/// The list's flags: upgrade lines only selectable (`mSelectUpgradesOnly`), points shown (`mShowPoints`), lines
-/// sorted (`mSortLines`), the points shown as of the last `CopyData` (`mCopiedShowPoints`).
+/// The list's flags: upgrade lines only selectable, points shown and lines sorted.
 pub const EE_SCREENS_CBW_FLAG_UPGRADES_ONLY: i64 = 0;
 pub const EE_SCREENS_CBW_FLAG_SHOW_POINTS: i64 = 1;
 pub const EE_SCREENS_CBW_FLAG_SORT: i64 = 2;
-pub const EE_SCREENS_CBW_FLAG_COPIED_POINTS: i64 = 3;
-/// A line's text right aligned at the rectangle's top right (else left at its top left); in bold.
-pub const EE_SCREENS_CBW_DRAW_RIGHT: i64 = 1;
-pub const EE_SCREENS_CBW_DRAW_BOLD: i64 = 2;
-/// The colours: the header colour as of the last `CopyData` (`mC148`), black, dark blue (0, 0, 0.39).
-pub const EE_SCREENS_CBW_COLOUR_HEADER: i64 = 0;
-pub const EE_SCREENS_CBW_COLOUR_BLACK: i64 = 1;
-pub const EE_SCREENS_CBW_COLOUR_DARK_BLUE: i64 = 2;
 
 // the game's
 /// (a string id) -> `gResource->GetString`'s result and the text.
@@ -1110,11 +1092,13 @@ fn keep(text: Vec<u8>) {
 }
 
 /// One of the builder's events' ops (`civ_builder.rs`'s `EE_SCREENS_GAME_CB_*` / `EE_SCREENS_OP_CB_SHOW`) on the
-/// event's form and entity; `None` for another op (the screens' host's).
-pub fn event_call<H: CbHost + ?Sized>(h: &mut H, form: usize, entity: usize, op: u32, a: u32) -> Option<u32> {
+/// event's form id. Returns `None` for an unknown op.
+pub fn event_call<H: CbHost + ?Sized>(h: &mut H, form: usize, op: u32, a: u32) -> Option<u32> {
     use crate::screens::civ_builder::*;
-    let _ = entity;
     Some(match op {
+        crate::screens::save_load::EE_SCREENS_GAME_MULTIPLAYER_SESSION => {
+            h.v(EE_SCREENS_CBW_MULTIPLAYER, 0, 0, 0, 0) as u32
+        }
         EE_SCREENS_GAME_CB_SHOW_NAME_DIALOG => show_name_dialog(h) as u32,
         EE_SCREENS_GAME_CB_TYPED => {
             keep(Vec::new());

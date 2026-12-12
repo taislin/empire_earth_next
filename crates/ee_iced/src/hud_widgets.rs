@@ -103,7 +103,7 @@ impl<M, R: crate::UiRenderer> Widget<M, iced_core::Theme, R> for TiledSprite {
         if bounds.width <= 0.0 || bounds.height <= 0.0 {
             return;
         }
-        // Match `UIStretchedTiledBackground` (`ee_ui/src/background.rs`): inclusive `rect.width() = bounds.width - 1.0`,
+        // The original stretched tiles use inclusive `rect.width() = bounds.width - 1.0`,
         // tile span `w = rect_w / across`, stride `w + 1.0`, each tile's `[x, x + w]` rounded to nearest inclusive
         // pixel (`+ 1.0` exclusive). Single-tile sprites (`across == 1.0`, `down == 1.0`) fill `bounds` directly.
         if (self.across - 1.0).abs() < 1e-4 && (self.down - 1.0).abs() < 1e-4 {
@@ -157,6 +157,7 @@ impl<'a, M: 'a, R: crate::UiRenderer + 'a> From<TiledSprite> for Element<'a, M, 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ButtonClick {
     pub right_button: bool,
+    pub double: bool,
     pub shift: bool,
     pub ctrl: bool,
     pub alt: bool,
@@ -164,6 +165,7 @@ pub struct ButtonClick {
 
 #[derive(Default)]
 struct SpriteButtonState {
+    last_click: Option<mouse::Click>,
     pressed: bool,
     right_pressed: bool,
     hovered: bool,
@@ -188,13 +190,13 @@ pub struct SpriteButton<'a, M> {
     text_color: Color,
     text_shadow: Option<f32>,
     align_x: text::Alignment,
-    forced_pressed: bool,
     disabled: bool,
+    allow_cancel: bool,
+    face_opacity: f32,
     width: Length,
     height: Length,
     on_press: Option<M>,
     on_click: Option<Box<dyn Fn(ButtonClick) -> M + 'a>>,
-    on_hover: Option<Box<dyn Fn(bool) -> M + 'a>>,
 }
 
 impl<'a, M: Clone> SpriteButton<'a, M> {
@@ -216,14 +218,20 @@ impl<'a, M: Clone> SpriteButton<'a, M> {
             text_color: Color::WHITE,
             text_shadow: None,
             align_x: text::Alignment::Center,
-            forced_pressed: false,
             disabled: false,
+            allow_cancel: false,
+            face_opacity: 1.0,
             width: Length::Fill,
             height: Length::Fill,
             on_press: None,
             on_click: None,
-            on_hover: None,
         }
+    }
+
+    /// Fade the normal face, backdrop and border of an alert. Pressing it restores full opacity.
+    pub fn face_opacity(mut self, opacity: f32) -> Self {
+        self.face_opacity = opacity;
+        self
     }
 
     /// Icon image drawn full-bleed UNDER the normal/pressed border sprite (e.g. `EEUIFMGStatusButton` icon).
@@ -291,8 +299,9 @@ impl<'a, M: Clone> SpriteButton<'a, M> {
         self
     }
 
-    pub fn forced_pressed(mut self, pressed: bool) -> Self {
-        self.forced_pressed = pressed;
+    /// A queued item can still be cancelled when buying another is disabled.
+    pub fn allow_cancel(mut self, allow: bool) -> Self {
+        self.allow_cancel = allow;
         self
     }
 
@@ -319,11 +328,6 @@ impl<'a, M: Clone> SpriteButton<'a, M> {
     /// Click callback receiving both left and right mouse button releases along with keyboard modifiers.
     pub fn on_click(mut self, click: impl Fn(ButtonClick) -> M + 'a) -> Self {
         self.on_click = Some(Box::new(click));
-        self
-    }
-
-    pub fn on_hover(mut self, hover: impl Fn(bool) -> M + 'a) -> Self {
-        self.on_hover = Some(Box::new(hover));
         self
     }
 }
@@ -371,18 +375,15 @@ impl<M: Clone, R: crate::UiRenderer> Widget<M, iced_core::Theme, R> for SpriteBu
             state.modifiers = *mods;
         }
         let over = cursor.is_over(layout.bounds());
-        if over != state.hovered {
-            state.hovered = over;
-            if let Some(hover) = &self.on_hover {
-                shell.publish(hover(over));
-            }
-        }
+        state.hovered = over;
         if self.disabled {
             state.pressed = false;
-            state.right_pressed = false;
-            return;
+            if !self.allow_cancel {
+                state.right_pressed = false;
+                return;
+            }
         }
-        let interactive = self.on_press.is_some() || self.on_click.is_some();
+        let interactive = !self.disabled && (self.on_press.is_some() || self.on_click.is_some());
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) if over && interactive => {
                 state.pressed = true;
@@ -392,8 +393,15 @@ impl<M: Clone, R: crate::UiRenderer> Widget<M, iced_core::Theme, R> for SpriteBu
                 state.pressed = false;
                 if over {
                     if let Some(on_click) = &self.on_click {
+                        let click = mouse::Click::new(
+                            cursor.position().unwrap_or(layout.bounds().center()),
+                            mouse::Button::Left,
+                            state.last_click,
+                        );
+                        state.last_click = Some(click);
                         shell.publish(on_click(ButtonClick {
                             right_button: false,
+                            double: click.kind() == mouse::click::Kind::Double,
                             shift: state.modifiers.shift(),
                             ctrl: state.modifiers.control(),
                             alt: state.modifiers.alt(),
@@ -412,8 +420,10 @@ impl<M: Clone, R: crate::UiRenderer> Widget<M, iced_core::Theme, R> for SpriteBu
                 state.right_pressed = false;
                 if over {
                     if let Some(on_click) = &self.on_click {
+                        state.last_click = None;
                         shell.publish(on_click(ButtonClick {
                             right_button: true,
+                            double: false,
                             shift: state.modifiers.shift(),
                             ctrl: state.modifiers.control(),
                             alt: state.modifiers.alt(),
@@ -434,7 +444,10 @@ impl<M: Clone, R: crate::UiRenderer> Widget<M, iced_core::Theme, R> for SpriteBu
         _viewport: &Rectangle,
         _renderer: &R,
     ) -> mouse::Interaction {
-        if !self.disabled && (self.on_press.is_some() || self.on_click.is_some()) && cursor.is_over(layout.bounds()) {
+        if (!self.disabled || self.allow_cancel)
+            && (self.on_press.is_some() || self.on_click.is_some())
+            && cursor.is_over(layout.bounds())
+        {
             mouse::Interaction::Pointer
         } else {
             mouse::Interaction::None
@@ -454,16 +467,18 @@ impl<M: Clone, R: crate::UiRenderer> Widget<M, iced_core::Theme, R> for SpriteBu
         let bounds = layout.bounds();
         let Some(clip) = bounds.intersection(viewport) else { return };
         let state = tree.state.downcast_ref::<SpriteButtonState>();
-        let is_pressed = self.forced_pressed || (state.pressed && state.hovered);
+        let is_pressed = state.pressed && state.hovered;
+        let opacity = if is_pressed { 1.0 } else { self.face_opacity };
+        let fade = |color: Color| Color { a: color.a * opacity, ..color };
 
         if self.backdrop.is_some() || self.border_color.is_some() {
-            let border = match self.border_color {
+            let border = match self.border_color.map(fade) {
                 Some(color) => Border { color, width: self.border_width, radius: 0.0.into() },
                 None => Border::default(),
             };
             renderer.fill_quad(
                 renderer::Quad { bounds, border, ..renderer::Quad::default() },
-                self.backdrop.map(Background::Color).unwrap_or(Background::Color(Color::TRANSPARENT)),
+                Background::Color(fade(self.backdrop.unwrap_or(Color::TRANSPARENT))),
             );
         }
 
@@ -484,14 +499,13 @@ impl<M: Clone, R: crate::UiRenderer> Widget<M, iced_core::Theme, R> for SpriteBu
 
         let sprite = if is_pressed { self.pressed.as_ref().or(self.normal.as_ref()) } else { self.normal.as_ref() };
         if let Some(handle) = sprite {
+            let picture = image::Image::new(handle.clone())
+                .filter_method(image::FilterMethod::Linear)
+                .snap(false)
+                .opacity(opacity);
             if self.underlay.is_some() {
-                renderer.with_layer(clip, |renderer| {
-                    let picture =
-                        image::Image::new(handle.clone()).filter_method(image::FilterMethod::Linear).snap(false);
-                    renderer.draw_image(picture, bounds, clip);
-                });
+                renderer.with_layer(clip, |renderer| renderer.draw_image(picture, bounds, clip));
             } else {
-                let picture = image::Image::new(handle.clone()).filter_method(image::FilterMethod::Linear).snap(false);
                 renderer.draw_image(picture, bounds, clip);
             }
         }
@@ -756,6 +770,14 @@ impl iced_wgpu::primitive::Primitive for GpuTexturePrimitive {
     }
 }
 
+/// A signal flare with bounds in normalized minimap coordinates, including any part outside the map.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MinimapFlare {
+    pub image: image::Handle,
+    /// Left, top, width and height.
+    pub bounds: [f32; 4],
+}
+
 /// Minimap widget: black backdrop, minimap texture (CPU `image::Handle` or zero-readback `wgpu::TextureView`),
 /// 4 crisp 1px white camera viewport trapezoid lines clipped to `bounds`, and interactive click/drag handling.
 pub struct HudMinimap<'a, M> {
@@ -764,6 +786,7 @@ pub struct HudMinimap<'a, M> {
     /// Four line segments in normalized `[0..1]` minimap coordinates: `[x0, y0, x1, y1]`.
     camera_lines: [[f32; 4]; 4],
     show_lines: bool,
+    flare: Option<MinimapFlare>,
     width: Length,
     height: Length,
     on_event: Option<Box<dyn Fn(MinimapEvent) -> M + 'a>>,
@@ -776,10 +799,16 @@ impl<'a, M> HudMinimap<'a, M> {
             gpu_texture: None,
             camera_lines,
             show_lines,
+            flare: None,
             width: Length::Fill,
             height: Length::Fill,
             on_event: None,
         }
+    }
+
+    pub fn flare(mut self, flare: Option<MinimapFlare>) -> Self {
+        self.flare = flare;
+        self
     }
 
     /// Binds a shared GPU `wgpu::TextureView` directly for zero-readback rendering under `iced_wgpu`.
@@ -1006,6 +1035,21 @@ impl<M, R: crate::UiRenderer + 'static> Widget<M, iced_core::Theme, R> for HudMi
             if let Some(handle) = &self.image {
                 let picture = image::Image::new(handle.clone()).filter_method(image::FilterMethod::Nearest).snap(false);
                 renderer.draw_image(picture, bounds, clip);
+            }
+        }
+        if let Some(flare) = &self.flare {
+            let [x, y, width, height] = flare.bounds;
+            let rect = Rectangle {
+                x: bounds.x + bounds.width * x,
+                y: bounds.y + bounds.height * y,
+                width: bounds.width * width,
+                height: bounds.height * height,
+            };
+            // Keep the overlay separate from the cached texture. Off-map portions are clipped, never stretched.
+            if let Some(visible) = rect.intersection(&clip) {
+                renderer.with_layer(clip, |renderer| {
+                    renderer.draw_image(image::Image::new(flare.image.clone()).snap(false), rect, visible);
+                });
             }
         }
         if self.show_lines {
@@ -1304,7 +1348,7 @@ impl<'a, M: 'a, R: crate::UiRenderer + 'a> From<HudStatusBar> for Element<'a, M,
 // =====================================================================================================================
 
 /// Translucent training/research (green) and unit-improvement (yellow) progress bars drawn over the
-/// selected unit/building portrait (`EEUICPortrait`), with a translucent red remainder (`hud_draw.rs`).
+/// selected unit/building portrait (`EEUICPortrait`), with a translucent red remainder.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PortraitProgressOverlay {
     /// Training / research progress (`0.0..=1.0`), rendered in translucent green + red remainder.
@@ -1447,6 +1491,7 @@ pub struct HudUnitIconBar<'a, M> {
     width: Length,
     height: Length,
     on_click: Option<Box<dyn Fn(UnitIconClick) -> M + 'a>>,
+    on_shift_release: Option<Box<dyn Fn() -> M + 'a>>,
 }
 
 impl<'a, M> HudUnitIconBar<'a, M> {
@@ -1459,11 +1504,17 @@ impl<'a, M> HudUnitIconBar<'a, M> {
             width: Length::Fill,
             height: Length::Fill,
             on_click: None,
+            on_shift_release: None,
         }
     }
 
     pub fn on_click(mut self, handler: impl Fn(UnitIconClick) -> M + 'a) -> Self {
         self.on_click = Some(Box::new(handler));
+        self
+    }
+
+    pub fn on_shift_release(mut self, handler: impl Fn() -> M + 'a) -> Self {
+        self.on_shift_release = Some(Box::new(handler));
         self
     }
 
@@ -1517,6 +1568,11 @@ impl<M, R: crate::UiRenderer> Widget<M, iced_core::Theme, R> for HudUnitIconBar<
     ) {
         let state = tree.state.downcast_mut::<HudUnitIconBarState>();
         if let Event::Keyboard(keyboard::Event::ModifiersChanged(mods)) = event {
+            if state.modifiers.shift() && !mods.shift() {
+                if let Some(release) = &self.on_shift_release {
+                    shell.publish(release());
+                }
+            }
             state.modifiers = *mods;
         }
         let bounds = layout.bounds();
@@ -1896,7 +1952,7 @@ impl<'a, M: 'a, R: crate::UiRenderer + 'a> From<LayeredQuad> for Element<'a, M, 
 // =====================================================================================================================
 
 /// Splits `bounds` into non-overlapping rectangles outside every rectangle in `clips`
-/// (matching `UIForm::DrawClippedText` / `ee_ui::draw::draw_clipped_text`).
+/// (matching `UIForm::DrawClippedText`).
 pub fn subtract_rects(bounds: Rectangle, clips: &[Rectangle]) -> Vec<Rectangle> {
     if bounds.width <= 0.0 || bounds.height <= 0.0 {
         return Vec::new();
@@ -2087,7 +2143,7 @@ mod tests {
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Right)),
         ]);
         let clicks: Vec<_> = sim.into_messages().collect();
-        assert_eq!(clicks, vec![ButtonClick { right_button: true, shift: false, ctrl: false, alt: false }]);
+        assert_eq!(clicks, vec![ButtonClick { right_button: true, ..Default::default() }]);
 
         // Shift + left-click
         let mut sim = Simulator::with_size(iced_core::Settings::default(), size, build());
@@ -2099,7 +2155,47 @@ mod tests {
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
         ]);
         let clicks: Vec<_> = sim.into_messages().collect();
-        assert_eq!(clicks, vec![ButtonClick { right_button: false, shift: true, ctrl: false, alt: false }]);
+        assert_eq!(clicks, vec![ButtonClick { shift: true, ..Default::default() }]);
+
+        let mut sim = Simulator::with_size(iced_core::Settings::default(), size, build());
+        sim.point_at(center);
+        for _ in 0..2 {
+            sim.simulate([
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ]);
+        }
+        let clicks: Vec<_> = sim.into_messages().collect();
+        assert_eq!(clicks, vec![ButtonClick::default(), ButtonClick { double: true, ..Default::default() }]);
+    }
+
+    #[test]
+    fn flare_is_drawn_over_the_minimap_and_clipped_at_its_edge() {
+        use iced_core::{Font, Pixels, Theme};
+        use iced_tiny_skia::Renderer;
+        let blue = image::Handle::from_rgba(32, 32, [0u8, 0, 255, 255].repeat(32 * 32));
+        let ping = MinimapFlare {
+            image: image::Handle::from_rgba(16, 16, [255u8, 0, 0, 255].repeat(16 * 16)),
+            bounds: [0.75, 0.25, 0.5, 0.5],
+        };
+        let view: Element<'_, (), Theme, Renderer> =
+            HudMinimap::new(Some(blue), [[0.0; 4]; 4], false).width(32.0).flare(Some(ping)).into();
+        let mut renderer = Renderer::new(Font::DEFAULT, Pixels(16.0));
+        let size = Size::new(48.0, 32.0);
+        let mut ui = iced_runtime::UserInterface::build(view, size, Default::default(), &mut renderer);
+        ui.draw(&mut renderer, &Theme::Dark, &renderer::Style { text_color: Color::WHITE }, mouse::Cursor::Unavailable);
+        let mut pixels = tiny_skia::Pixmap::new(48, 32).unwrap();
+        let mut mask = tiny_skia::Mask::new(48, 32).unwrap();
+        let viewport = iced_graphics::Viewport::with_physical_size(Size::new(48, 32), 1.0);
+        renderer.draw(&mut pixels.as_mut(), &mut mask, &viewport, &[Rectangle::with_size(size)], Color::WHITE);
+        let rgb = |x| {
+            let p = pixels.pixel(x, 16).unwrap();
+            // iced_tiny_skia stores BGRA in its native window back buffer.
+            [p.blue(), p.green(), p.red()]
+        };
+        assert_eq!(rgb(21), [0, 0, 255]);
+        assert_eq!(rgb(28), [255, 0, 0]);
+        assert_eq!(rgb(36), [255, 255, 255]);
     }
 
     #[test]

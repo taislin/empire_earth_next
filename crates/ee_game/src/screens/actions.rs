@@ -4,6 +4,7 @@
 //! counted), held here as handles; the host ([`ActionHost`], `User Interface Thread/EEUserInterface.cpp`) references,
 //! releases, runs and undoes them and takes the locks.
 
+use ee_base::math::types::Ge2DPoint;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
@@ -26,8 +27,21 @@ const ACTIONS_UNDO_LIMIT: usize = 100;
 /// An action (`EEAction*`).
 pub type Action = usize;
 
+/// An immutable minimap point, transformed with the game's map when the queue runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MinimapAction {
+    Camera(Ge2DPoint),
+    Order { point: Ge2DPoint, modifiers: u32 },
+}
+
+enum Pending {
+    Referenced(Action),
+    Minimap(MinimapAction),
+}
+
 /// The action's calls and the locks.
 pub trait ActionHost {
+    fn minimap(&mut self, action: MinimapAction);
     fn call(&mut self, op: u32, action: Action) -> u32;
 }
 
@@ -35,12 +49,12 @@ pub trait ActionHost {
 /// action may post another).
 #[derive(Default)]
 pub struct Actions {
-    queue: Mutex<VecDeque<Action>>,
+    queue: Mutex<VecDeque<Pending>>,
     undo: Mutex<VecDeque<Action>>,
     redo: Mutex<VecDeque<Action>>,
 }
 
-fn pop_front(q: &Mutex<VecDeque<Action>>) -> Option<Action> {
+fn pop_front<T>(q: &Mutex<VecDeque<T>>) -> Option<T> {
     q.lock().unwrap().pop_front()
 }
 
@@ -48,11 +62,11 @@ fn pop_back(q: &Mutex<VecDeque<Action>>) -> Option<Action> {
     q.lock().unwrap().pop_back()
 }
 
-fn push_back(q: &Mutex<VecDeque<Action>>, action: Action) {
+fn push_back<T>(q: &Mutex<VecDeque<T>>, action: T) {
     q.lock().unwrap().push_back(action);
 }
 
-fn len(q: &Mutex<VecDeque<Action>>) -> usize {
+fn len<T>(q: &Mutex<VecDeque<T>>) -> usize {
     q.lock().unwrap().len()
 }
 
@@ -73,18 +87,15 @@ impl Actions {
         }
     }
 
-    fn of(&self, queue: Queue) -> &Mutex<VecDeque<Action>> {
-        match queue {
-            Queue::Actions => &self.queue,
-            Queue::Undo => &self.undo,
-            Queue::Redo => &self.redo,
-        }
-    }
-
     /// `PostAction`: the action queued with a reference of its own.
     pub fn post<H: ActionHost + ?Sized>(&self, h: &mut H, action: Action) {
         h.call(EE_SCREENS_ACTION_REFERENCE, action);
-        push_back(&self.queue, action);
+        push_back(&self.queue, Pending::Referenced(action));
+    }
+
+    /// Keep the event's point and modifiers by value. A later drag cannot overwrite a pending order.
+    pub fn post_minimap(&self, action: MinimapAction) {
+        push_back(&self.queue, Pending::Minimap(action));
     }
 
     /// `ProcessActions`: when actions wait, under the locks, each run in turn; one not undoable released; an undoable
@@ -96,7 +107,14 @@ impl Actions {
         }
         h.call(EE_SCREENS_ACTION_LOCK, 0);
         let last = self.undo.lock().unwrap().back().copied();
-        while let Some(action) = pop_front(&self.queue) {
+        while let Some(pending) = pop_front(&self.queue) {
+            let action = match pending {
+                Pending::Referenced(action) => action,
+                Pending::Minimap(action) => {
+                    h.minimap(action);
+                    continue;
+                }
+            };
             h.call(EE_SCREENS_ACTION_RUN, action);
             if h.call(EE_SCREENS_ACTION_UNDOABLE, action) == 0 {
                 h.call(EE_SCREENS_ACTION_DEREFERENCE, action);
@@ -137,14 +155,29 @@ impl Actions {
 
     /// `ClearQueue`: every action of the queue released, first to last.
     pub fn clear<H: ActionHost + ?Sized>(&self, h: &mut H, queue: Queue) {
-        while let Some(action) = pop_front(self.of(queue)) {
-            h.call(EE_SCREENS_ACTION_DEREFERENCE, action);
+        loop {
+            let action = match queue {
+                Queue::Actions => pop_front(&self.queue),
+                Queue::Undo => pop_front(&self.undo).map(Pending::Referenced),
+                Queue::Redo => pop_front(&self.redo).map(Pending::Referenced),
+            };
+            match action {
+                None => break,
+                Some(Pending::Referenced(action)) => {
+                    h.call(EE_SCREENS_ACTION_DEREFERENCE, action);
+                }
+                Some(Pending::Minimap(_)) => {}
+            }
         }
     }
 
     /// The queue's length.
     pub fn len(&self, queue: Queue) -> usize {
-        len(self.of(queue))
+        match queue {
+            Queue::Actions => len(&self.queue),
+            Queue::Undo => len(&self.undo),
+            Queue::Redo => len(&self.redo),
+        }
     }
 }
 

@@ -2,19 +2,22 @@
 
 use super::*;
 use crate::screens::editor_actions::{EE_SCREENS_SEA_TILE, EE_SCREENS_SEU_SELECT};
+use crate::screens::editor_elevation::ElevationTool;
 use crate::screens::editor_whole::EE_SCREENS_SEW_OP_POST;
 
 type Answer = Box<dyn FnMut(u32, &mut SeaxArgs) -> isize>;
 
 /// Records every statement (op, p, q, the first integers) and answers it from the closure.
 struct Rec {
+    tool: ElevationTool,
     calls: Vec<(u32, usize, usize, [i32; 5])>,
     answer: Answer,
+    files: Vec<(usize, Vec<u8>)>,
 }
 
 impl Rec {
     fn new(answer: impl FnMut(u32, &mut SeaxArgs) -> isize + 'static) -> Self {
-        Rec { calls: Vec::new(), answer: Box::new(answer) }
+        Rec { tool: ElevationTool::Hills, calls: Vec::new(), answer: Box::new(answer), files: Vec::new() }
     }
     fn ops(&self) -> Vec<u32> {
         self.calls.iter().map(|c| c.0).collect()
@@ -22,6 +25,14 @@ impl Rec {
 }
 
 impl SeaxHost for Rec {
+    fn elevation_tool(&self) -> ElevationTool {
+        self.tool
+    }
+
+    fn set_file(&mut self, spec: usize, file: &[u8]) {
+        self.files.push((spec, file.to_vec()));
+    }
+
     fn x(&mut self, op: u32, a: &mut SeaxArgs) -> isize {
         self.calls.push((op, a.p, a.q, [a.i[0], a.i[1], a.i[2], a.i[3], a.i[4]]));
         (self.answer)(op, a)
@@ -76,7 +87,6 @@ fn sea_follow_point_terrain_and_plant() {
 fn sea_elevation_mode_and_raise_through_the_longs() {
     let mut longs = [0i64; 4];
     let mut h = Rec::new(move |op, a| match op {
-        EE_SCREENS_SEAX_RADIO_CHECKED => isize::from(a.i[0] == EE_SCREENS_SE_ELEVATION_LOWER_BUTTON),
         EE_SCREENS_SEAX_LONG_SET => {
             longs[a.i[0] as usize] = i64::from(a.i[1]);
             0
@@ -90,7 +100,11 @@ fn sea_elevation_mode_and_raise_through_the_longs() {
         _ => 0,
     });
     let (mut i, mut f) = ([10, 20, 30, 40, 1, 0], [1.0, 2.0, 3.0, 4.0, 0.0]);
-    assert_eq!(sea(&mut h, EE_SCREENS_SEA_ELEVATION_MODE, &mut i, &mut f), Some(1));
+    for (mode, tool) in ElevationTool::ALL.into_iter().enumerate() {
+        h.tool = tool;
+        assert_eq!(sea(&mut h, EE_SCREENS_SEA_ELEVATION_MODE, &mut i, &mut f), Some(mode as i32));
+    }
+    assert!(h.calls.is_empty());
     assert_eq!(sea(&mut h, EE_SCREENS_SEA_RAISE, &mut i, &mut f), Some(0));
     assert_eq!(&i[..4], &[9, 21, 28, 42]);
 }
@@ -291,7 +305,6 @@ fn elevation_reads_the_pair_and_frees_both_specs() {
     let mut specs = 0;
     let mut last_read = 0;
     let mut h = Rec::new(move |op, a| match op {
-        EE_SCREENS_SEAX_SELECTION_GET => 4,
         EE_SCREENS_SEAX_SPEC_NEW => {
             specs += 1;
             specs
@@ -308,20 +321,19 @@ fn elevation_reads_the_pair_and_frees_both_specs() {
             0
         }
         EE_SCREENS_SEAX_READ_COUNT => last_read,
-        EE_SCREENS_SEAX_EDIT_INT => a.i[0] as isize,
         _ => 0,
     });
-    let e = elevation(&mut h).unwrap();
+    let settings = crate::screens::editor_map::MapElevation {
+        file: b"Coast\xe9".to_vec(),
+        water_cutoff: 12,
+        water_depth: -24,
+        land_height: 35,
+        land_cutoff: 8,
+    };
+    let e = elevation(&mut h, Some(settings)).unwrap();
+    assert_eq!(h.files, [(1, b"Coast\xe9.dat".to_vec()), (2, b"Coast\xe9.txt".to_vec())]);
     assert_eq!((e.width, e.height, e.data.len()), (2, 3, 6));
-    assert_eq!(
-        [e.water_cutoff, e.water_depth, e.land_height, e.land_cutoff],
-        [
-            EE_SCREENS_SE_MAP_WATER_CUTOFF,
-            EE_SCREENS_SE_MAP_WATER_DEPTH,
-            EE_SCREENS_SE_MAP_LAND_HEIGHT,
-            EE_SCREENS_SE_MAP_LAND_CUTOFF
-        ]
-    );
+    assert_eq!([e.water_cutoff, e.water_depth, e.land_height, e.land_cutoff], [12, -24, 35, 8]);
     let map_read = h.calls.iter().find(|c| c.0 == EE_SCREENS_SEAX_SPEC_READ && c.1 == 1).unwrap();
     assert_eq!(map_read.3[0], 12);
     let tail: Vec<_> = h.calls.iter().rev().take(4).map(|c| (c.0, c.1)).collect();
@@ -336,8 +348,9 @@ fn elevation_reads_the_pair_and_frees_both_specs() {
     );
     // nothing picked: nothing made
     let mut none = Rec::new(|_, _| 0);
-    assert!(elevation(&mut none).is_none());
-    assert_eq!(none.ops(), [EE_SCREENS_SEAX_ELEVATION_SELECTION, EE_SCREENS_SEAX_SELECTION_GET]);
+    assert!(elevation(&mut none, None).is_none());
+    assert!(none.ops().is_empty());
+    assert!(none.files.is_empty());
 }
 
 #[test]

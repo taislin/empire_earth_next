@@ -23,6 +23,14 @@ pub const CTL_LOAD_LABEL: u32 = 3;
 pub const CTL_PLAYER_NAME_BASE: u32 = 4;
 pub const CTL_PLAYER_BAR_BASE: u32 = 20;
 pub const MAX_PLAYERS: usize = 16;
+/// The status bars' range (`dbuicontrols` `mEndRange`: 0..100 for the load bar and every player's).
+pub const BAR_RANGE: i32 = 100;
+
+/// Whether control `control` is shown before its open shows it (`dbuicontrols` `mIsVisible`: the load bar and its
+/// label; the registration lines, the names, the players' bars and the boot buttons hidden).
+pub fn shown_by_default(control: u32) -> bool {
+    matches!(control, CTL_LOAD_STATUS | CTL_LOAD_LABEL)
+}
 
 /// Fractional rectangles from `dbuiback.csv` and `dbuicontrols.csv`.
 const RECT_REGISTERED_TO: [f32; 4] = [0.01953125, 0.026041666, 0.65, 0.065104164];
@@ -62,6 +70,26 @@ pub trait SplashUiHost {
     fn status_bar(&mut self, control: u32) -> (i32, i32);
     /// A status bar's colour (`SetStatusBarColor`: the player's colour, white for an observer).
     fn bar_color(&mut self, control: u32) -> [u8; 3];
+}
+
+/// All the visible rows and the load bar come from the same screen model under one mailbox lock.
+impl SplashUiHost for super::nav::Model {
+    fn label_text(&mut self, control: u32) -> String {
+        String::from_utf8_lossy(&self.label(control)).into_owned()
+    }
+
+    fn is_visible(&mut self, control: u32) -> bool {
+        self.shown(control).unwrap_or_else(|| shown_by_default(control))
+    }
+
+    fn status_bar(&mut self, control: u32) -> (i32, i32) {
+        // UIStatusBar::SetCurrentRangeValue clamps the reported value as well as the fill.
+        (self.bar(control).value.clamp(0, BAR_RANGE), BAR_RANGE)
+    }
+
+    fn bar_color(&mut self, control: u32) -> [u8; 3] {
+        self.bar(control).colour.unwrap_or_default()
+    }
 }
 
 /// One multiplayer loading row (player name, the bar's colour and loading progress).

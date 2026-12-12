@@ -271,8 +271,10 @@ fn exports_refuse_nulls_and_null_font_scaled() {
 }
 
 #[test]
-fn c_helpers() {
-    assert_eq!(c_terminated(b"ab\0cd"), b"ab\0".to_vec());
+fn c_terminated_truncates_at_the_first_nul_and_preserves_utf8() {
+    assert_eq!(c_terminated(b"ab\0cd"), b"ab\0");
+    assert_eq!(c_terminated(b""), b"\0");
+    assert_eq!(c_terminated("é".as_bytes()), "é\0".as_bytes());
 }
 
 /// Run by hand against a dump of the C++ over the Liberation fonts:

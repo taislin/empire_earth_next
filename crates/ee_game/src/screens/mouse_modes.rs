@@ -250,6 +250,13 @@ pub struct EeScreensBuildGateFields {
     pub editor: bool,
 }
 
+/// The editor's placement tools share this allocation with the simulation driver.
+#[allow(non_snake_case)]
+pub(crate) struct EeScreensSeUnitParts {
+    pub mBuildWall: EeScreensBuildWallFields,
+    pub mBuildGate: EeScreensBuildGateFields,
+}
+
 /// `kTechNone`: the placements' technology until one is started.
 pub const EE_SCREENS_PLACEMENT_TECH_NONE: i32 = 100_000;
 

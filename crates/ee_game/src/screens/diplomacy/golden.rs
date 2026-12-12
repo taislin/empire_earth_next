@@ -91,22 +91,6 @@ impl DiplomacyHost for World {
             EE_SCREENS_GAME_DS_PLAYERS => return self.players.len() as u32,
             EE_SCREENS_GAME_DS_CURRENT => return self.current,
             EE_SCREENS_GAME_DS_TEAMS_LOCKED => return self.locked as u32,
-            EE_SCREENS_OP_DS_UV => {
-                self.out.push(format!("  uv {a} {b:08x} {:08x} {c:08x} {:08x} {b:08x} {d:08x} {c:08x} {d:08x}", 0, 0))
-            }
-            EE_SCREENS_OP_DS_BG => self.out.push(format!("  bg {a} {b:08x} {c:08x} {d:08x}")),
-            EE_SCREENS_OP_DS_FG => {
-                let colour = self.players[b as usize].as_ref().unwrap().colour;
-                self.fg.insert(a, colour);
-            }
-            EE_SCREENS_OP_DS_DISABLE => self.out.push(format!("  disabled {a} 1")),
-            EE_SCREENS_OP_DS_BUTTON_NUMBER | EE_SCREENS_OP_DS_LABEL_NUMBER => {
-                return atoi(self.texts.get(&a).map_or(&b""[..], |t| t)) as u32;
-            }
-            EE_SCREENS_OP_LABEL_NUMBER => {
-                let text = (b as i32).to_string().into_bytes();
-                self.put_text(EE_SCREENS_TEXT_LABEL, a, &text);
-            }
             EE_SCREENS_OP_SET_CHECKBOX => {
                 self.out.push(format!("  set {a} {b}"));
                 self.checks.insert(a, b != 0);
@@ -148,13 +132,33 @@ impl DiplomacyHost for World {
             other => panic!("unexpected text {other:#x}"),
         }
     }
-    fn put_text(&mut self, which: u32, arg: u32, text: &[u8]) {
-        match which {
-            EE_SCREENS_TEXT_LABEL => self.out.push(format!("  text {arg} '{}' 1", s(text))),
-            EE_SCREENS_TEXT_DS_BUTTON => self.out.push(format!("  btext {arg} '{}' font {}", s(text), arg % 3)),
-            other => panic!("unexpected put {other:#x}"),
-        }
+    fn status_icon(&mut self, a: u32, icon: (f32, f32)) {
+        let (b, c, d) = (icon.0.to_bits(), icon.1.to_bits(), 0.1875f32.to_bits());
+        self.out.push(format!("  uv {a} {b:08x} {:08x} {c:08x} {:08x} {b:08x} {d:08x} {c:08x} {d:08x}", 0, 0));
+    }
+    fn background(&mut self, a: u32, colour: [f32; 3]) {
+        let [b, c, d] = colour.map(f32::to_bits);
+        self.out.push(format!("  bg {a} {b:08x} {c:08x} {d:08x}"));
+    }
+    fn foreground(&mut self, control: u32, player: u32, _button: bool) {
+        self.fg.insert(control, self.players[player as usize].as_ref().unwrap().colour);
+    }
+    fn disable(&mut self, control: u32) {
+        self.out.push(format!("  disabled {control} 1"));
+    }
+    fn set_label(&mut self, arg: u32, text: &[u8]) {
+        self.out.push(format!("  text {arg} '{}' 1", s(text)));
         self.texts.insert(arg, text.to_vec());
+    }
+    fn label_number(&mut self, a: u32) -> i32 {
+        atoi(self.texts.get(&a).map_or(&b""[..], |t| t))
+    }
+    fn tribute(&mut self, a: u32) -> i32 {
+        self.label_number(a)
+    }
+    fn set_tribute(&mut self, arg: u32, amount: i32) {
+        self.out.push(format!("  btext {arg} '{amount}' font {}", arg % 3));
+        self.texts.insert(arg, amount.to_string().into_bytes());
     }
     fn string(&mut self, id: u32) -> Vec<u8> {
         format!("S{id}").into_bytes()

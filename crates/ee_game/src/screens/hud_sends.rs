@@ -1,6 +1,6 @@
 //! The UI's game messages built in Rust (the UI thread lane, round 1): the host cases whose whole body was
 //! `gCommunications->ProcessLocalUserInput(new EEMRecord(kind, {values}), kSlotNone)` over their arguments are one
-//! [`Msg`] each, made by `EEMRecord`'s constructor through `ee_screenscpp_ga_record` (gamecpp mrecord.rs;
+//! [`Msg`] each, made by `EEMRecord`'s constructor through `action_record` (gamecpp mrecord.rs;
 //! `EEMRecordValue`'s conversions: an integer as `long long`, a float, a point) and sent through `es_direct::send_local`: the game
 //! screens' (`EEScreens.cpp`: the hot keys', chat, main game form, diplomacy and options events), the icon bar's,
 //! the portrait's, the command buttons' and the main form's mouse modes'. The values keep the C++'s casts: a
@@ -195,11 +195,8 @@ pub(crate) fn mouse_mode(which: i64, b: i64, io: &EeScreensMainFormIo) -> Option
 /// Sends `m` to the local input (`ProcessLocalUserInput(message, kSlotNone)`): the input's result.
 #[cfg(not(test))]
 pub(crate) fn send(m: &Msg) -> i64 {
-    // SAFETY: the values' count; the record message goes to the input, which owns it
-    let message = unsafe {
-        crate::gamecpp::mrecord::ee_screenscpp_ga_record(m.kind as u32, m.values.as_ptr(), m.values.len() as u32)
-    };
-    crate::screens::es_direct::send_local(message)
+    let message = crate::gamecpp::mrecord::action_record(m.kind as u32, &m.values);
+    crate::screens::es_direct::send_local(message as *mut _)
 }
 
 #[cfg(test)]

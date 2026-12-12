@@ -9,4 +9,5 @@ pub mod handles;
 pub mod items;
 pub mod localize;
 pub mod sound;
+pub mod soundobj;
 pub mod text;

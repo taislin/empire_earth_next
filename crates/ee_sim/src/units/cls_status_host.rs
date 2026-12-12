@@ -22,7 +22,7 @@ pub const EE_UNITS_CLS_ST_CHAIN: i32 = 98;
 /// class `b`'s `UpdateCloakDetection(unit a)`
 pub const EE_UNITS_CLS_ST_CLOAK_DETECTION: i32 = 99;
 
-/// unit `a`'s area effects' `ApplyModifiers(3, the input, the radius, a)` (`io.list`: the two `long`s)
+/// Return unit `a`'s cloaking radius after applying modifier 3 to zero.
 pub const EE_UNITS_CLS_ST_AREA_CLOAK: i32 = 102;
 /// `gWorldTable.GetFloatValue(kWorldCamouflageTiming)` into `io.f`
 pub const EE_UNITS_CLS_ST_CAMOUFLAGE_TIMING: i32 = 103;
@@ -80,11 +80,7 @@ impl StatusHost for ClsGame {
         if self.st(EE_UNITS_CLS_ST_HAS_AREA_CLOAK, unit, 0, 0, 0, 0.0).0 == 0 {
             return None;
         }
-        // the modifier's input and radius, both 0, in a local pair (io.list)
-        let mut modifiers: [i32; 2] = [0; 2];
-        let mut io = EeUnitsClsIo { list: modifiers.as_mut_ptr().cast(), ..Default::default() };
-        self.call(EE_UNITS_CLS_ST_AREA_CLOAK, unit, 0, 0, 0, &mut io);
-        Some(modifiers[1] as i64)
+        Some(self.st(EE_UNITS_CLS_ST_AREA_CLOAK, unit, 0, 0, 0, 0.0).0)
     }
     fn camouflage_timing(&mut self) -> f32 {
         self.st(EE_UNITS_CLS_ST_CAMOUFLAGE_TIMING, 0, 0, 0, 0, 0.0).1.f

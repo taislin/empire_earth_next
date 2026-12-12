@@ -4,9 +4,6 @@
 use core::ffi::c_void;
 use core::ptr::null_mut;
 
-use ee_ui::direct::{self, Cpp};
-use ee_ui::formobj::EeUiFormCall;
-
 use crate::screens::editor_selt::*;
 
 /// `kFPPrecision53` (`_PC_53`).
@@ -80,8 +77,8 @@ fn statement(op: u32, p: [usize; 3], a: [i64; 4]) -> i64 {
             0
         }
         EE_SCREENS_SELTX_R_EDIT_TEXT => {
-            let edit = direct::form_call(p[0] as Cpp, EeUiFormCall::ControlById, a[0] as u32 as isize, 0);
-            let text = crate::screens::editor_direct::edit_line(edit as Cpp);
+            let draft = super::editor_instructions_ffi::draft(p[0]);
+            let text = &draft.localization;
             let n = text.len().min(a[3].max(0) as usize);
             // SAFETY: p2 holds a3 bytes (the statement's contract)
             unsafe { core::ptr::copy_nonoverlapping(text.as_ptr(), p[2] as *mut u8, n) };
@@ -192,7 +189,6 @@ fn world(op: u32, p: [usize; 3], a: [i64; 4]) -> Option<i64> {
         unsafe { crate::screens::ui_objects_ffi::ee_screens_ui_post(ui().cast(), message, null_mut(), null_mut()) };
     };
     let mesh = || crate::gamecpp::rast::render_terrain_of_mut(records::g_rts().mMap as usize);
-    let editor = || crate::screens::editor_form_ffi::editor_rust() as usize;
     // SAFETY: (every arm) the statement's live objects, as the C++ statement used them
     unsafe {
         match op {
@@ -278,7 +274,7 @@ fn world(op: u32, p: [usize; 3], a: [i64; 4]) -> Option<i64> {
                 } else {
                     EE_SCREENS_SEFM_RESUME_GROUP
                 };
-                crate::screens::editor_calls::sefm_call(editor(), what, 0, 0, core::ptr::null());
+                crate::screens::editor_calls::sefm_call(what, 0, 0, None);
             }
             // a new spec, its volume the startup volume, its directory the scenarios'
             EE_SCREENS_SELTX_SPEC_NEW => return Some(h(O::FileSpecNew, 0, &[])),
@@ -364,9 +360,10 @@ pub fn ee_screens_seia_answer(p: *mut c_void, import_text: bool) {
     }
 }
 
-/// The buttons' events' `ProcessEvent(form)` (the `EESEERust` kinds `EE_SCREENS_SEE_TEXT_*`): the export (`import`
-/// false) or the import.
-pub fn ee_screens_seia_event(form: *mut c_void, import_text: bool) -> i32 {
-    (if import_text { import_event(&mut host(), form as usize) } else { export_event(&mut host(), form as usize) })
-        as i32
+pub(crate) fn import_localization(form: usize) {
+    import_event(&mut host(), form);
+}
+
+pub(crate) fn export_localization(form: usize) {
+    export_event(&mut host(), form);
 }

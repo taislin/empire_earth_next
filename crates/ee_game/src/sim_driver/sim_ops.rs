@@ -1,14 +1,8 @@
-//! TEST ONLY: what EE-SIM's driver ([`super::sim_host`]) asks of the game's objects beyond the host table: one
-//! operation per C++ call or member. Those whose C++ forwarded to Rust or read a Rust record are answered here
-//! ([`direct`]: the toolkit's Rust objects by their C++ pointers, the records, the Rust bodies); the rest are the
-//! C++ host's (EETestFixture.cpp `ee_simcpp_sim`, `ee_simcpp_sim_text`, `ee_simcpp_sim_float`: a one-statement case
-//! each; was EESim.cpp). The pattern of [`super::sed_host`].
+//! TEST ONLY: game operations for EE-SIM. Screen actions go through the models
+//! in [`super::sim_host`]. The remaining operations access simulation records.
 
 use crate::gamecpp as gc;
 use ee_base::math::types::GeTransformation;
-use ee_ui::controlobj::EeUiControlCall;
-use ee_ui::formobj::EeUiFormCall;
-use ee_ui::obj::EeUiOp;
 use std::ffi::c_void;
 
 /// The host operations (`p` the object, `a` and `f` the integer and float arguments, `s` a text). A pointer is
@@ -16,28 +10,8 @@ use std::ffi::c_void;
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeSimDriverSim {
-    // the user interface
-    EditorForm = 1,
-    FormId,
-    FormShellOf,
-    ShellKindName,
-    FormTypeName,
-    FormControlCount,
-    FormControl,
-    ControlTriggerEvent,
-    ControlFire,
-    ComboOf,
-    ComboList,
-    ComboSelection,
-    ComboSetSelection,
-    ListLineCount,
-    ListData,
-    ListSelection,
-    ListChangeSelection,
-    ScreenEventOf,
-    ScreenEventCode,
     // the physics and the world
-    NumPlayers,
+    NumPlayers = 20,
     PlayerSetStance,
 
     PlayerAddPendingUnits,
@@ -149,44 +123,12 @@ fn call(op: O, p: usize, a: &[i64], f: &[f32], _s: Option<&str>) -> i64 {
 /// The operations whose C++ was a forwarder to Rust or a read of a member in a Rust record: answered here with the
 /// same call the C++ made (`None`: the C++ host's, EETestFixture.cpp).
 fn direct(op: O, p: usize, a: &[i64; 6], f: &[f32; 4]) -> Option<i64> {
-    use ee_ui::direct as ui;
     use gc::records as rec;
     let cpp = p as *mut c_void;
     let null = std::ptr::null_mut::<c_void>();
     // SAFETY: each arm mirrors the live C++ / Rust object call for `op`
     let r = unsafe {
         match op {
-            // the user interface: the toolkit's Rust objects by their C++ pointers (ee_ui direct.rs)
-            O::FormId => ui::form_call(cpp, EeUiFormCall::FormId, 0, 0) as i64,
-            O::FormControlCount => ui::form_call(cpp, EeUiFormCall::ControlCount, 0, 0) as i64,
-            O::FormControl => ui::control(cpp, a[0] as u32) as i64,
-            O::ControlTriggerEvent => {
-                ui::control_call(cpp, EeUiControlCall::TriggerEvent, a[0] as u32 as isize, 0) as i64
-            }
-            O::ControlFire => {
-                ui::control_call(cpp, EeUiControlCall::FireTrigger, a[0] as u32 as isize, 0);
-                0
-            }
-            O::ComboOf => (if ui::is(ui::Kind::Combo, cpp) { p } else { 0 }) as i64,
-            O::ComboList => ui::combo_list(cpp) as i64,
-            O::ComboSelection => ui::combo_current_selection(cpp, a[0] as *mut u32) as i64,
-            O::ComboSetSelection => {
-                ui::combo_call(cpp, ee_ui::comboobj::EeUiComboCall::SetCurrentSelection, a[0] as u32 as isize, 0);
-                0
-            }
-            O::ListLineCount => ui::list_op(cpp, EeUiOp::ListLineCount, 0, 0, 0).map_or(0, |r| r.0) as i64,
-            O::ListSelection => {
-                if let Some(l) = ui::list(cpp) {
-                    ee_ui::listobj::ee_ui_list_current_selection(&l, a[0] as *mut u32) as i64
-                } else {
-                    0xd
-                }
-            }
-            O::ListChangeSelection => {
-                let (i, fire, scroll) = (a[0] as u32 as isize, (a[1] != 0) as isize, (a[2] != 0) as isize);
-                ui::list_op(cpp, EeUiOp::ListChangeSelection, i, fire, scroll);
-                0
-            }
             // the world, the network, the scenario
             O::NumPlayers => rec::g_rts().mNumPlayers as i64,
             O::SendToAllAndWait => {
@@ -344,18 +286,6 @@ fn direct_float(op: O, p: usize, a: &[i64; 6]) -> Option<f64> {
     })
 }
 
-/// The text operations answered here (as [`direct`]).
-fn direct_text(op: O, p: usize, a: i64) -> Option<String> {
-    match op {
-        O::ListData => Some(
-            ee_ui::direct::list_line(p as *mut c_void, a as u32 as isize)
-                .map(|b| String::from_utf8_lossy(&b).into_owned())
-                .unwrap_or_default(),
-        ),
-        _ => crate::test_fixture::sim_direct_text(op, p),
-    }
-}
-
 const UCK_GROUND_IMPACT: usize = ee_sim::units::cls_dispatch::EE_UNITS_BODY_CHECK_GROUND_IMPACT;
 const UCK_WATER_IMPACT: usize = ee_sim::units::cls_dispatch::EE_UNITS_BODY_CHECK_WATER_IMPACT;
 const UCK_CREATE_UNIT: usize = ee_sim::units::cls_dispatch::EE_UNITS_BODY_CREATE_UNIT;
@@ -378,11 +308,6 @@ pub fn hs(op: O, p: usize, s: &str) -> i64 {
     call(op, p, &[], &[], Some(s))
 }
 
-/// A text the object holds (NULL: empty).
-pub fn ht(op: O, p: usize, a: i64) -> String {
-    direct_text(op, p, a).unwrap_or_default()
-}
-
 /// A float (a C++ float, widened).
 pub fn hd(op: O, p: usize, a: &[i64], f: &[f32]) -> f32 {
     let _ = f;
@@ -398,18 +323,4 @@ pub fn hdd(op: O, p: usize, a: &[i64]) -> f64 {
     direct_float(op, p, &ai).unwrap_or(0.0)
 }
 
-/// The user interface's copy lock held while it lives (`UILock`).
-pub struct UiLock;
-
-impl UiLock {
-    pub fn hold() -> UiLock {
-        gc::ui_manager_call(ee_ui::managerobj::EeUiManagerCall::LockForCopy, 0);
-        UiLock
-    }
-}
-
-impl Drop for UiLock {
-    fn drop(&mut self) {
-        gc::ui_manager_call(ee_ui::managerobj::EeUiManagerCall::LockForCopy, 1);
-    }
-}
+pub use crate::frame::FrameGuard as UiLock;

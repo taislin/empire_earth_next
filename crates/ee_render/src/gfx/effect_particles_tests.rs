@@ -96,7 +96,7 @@ impl Effect3DHost for Host {
 
 fn call(op: EeGfxEffect3DOp, r: &mut EeGfxEffectRecord, g: &EeGfxGraphicFacts, h: &mut Host, x: &mut LogRaster) -> i32 {
     // SAFETY: a live record, only referenced through the pointer during the call
-    unsafe { effect3d(op, r, g, h, x) }
+    unsafe { x.drawn(op.draws(), |l| effect3d(op, r, g, h, l)) }
 }
 
 #[test]

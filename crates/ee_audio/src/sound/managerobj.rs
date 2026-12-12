@@ -17,6 +17,7 @@ use crate::sound::sys;
 /// The manager.
 pub struct EeSoundManager {
     state: Mutex<SoundManager>,
+    menu_music: Mutex<super::menu_music::State>,
     path: AtomicUsize,
     mixer: usize,
     thread: AtomicUsize,
@@ -72,6 +73,13 @@ fn managers() -> std::sync::MutexGuard<'static, Vec<Option<Arc<EeSoundManager>>>
 
 fn get_manager(m: usize) -> Option<Arc<EeSoundManager>> {
     managers().get(m.wrapping_sub(1)).and_then(|o| o.clone())
+}
+
+pub(super) fn with_menu_music(m: usize, f: impl FnOnce(&mut super::menu_music::State)) {
+    if let Some(manager) = get_manager(m) {
+        let mut state = manager.menu_music.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut state);
+    }
 }
 
 /// The objects as the decisions see them: the nodes and samples (Rust's), the manager's mixer and sound path.
@@ -232,6 +240,7 @@ pub fn ee_sound_manager_new(path: usize, mixer: usize, category_count: u32, chan
     let lock = sys::ee_ts_section_new();
     let mgr = Arc::new(EeSoundManager {
         state: Mutex::new(state),
+        menu_music: Mutex::default(),
         path: AtomicUsize::new(path),
         mixer,
         thread: AtomicUsize::new(0),
@@ -280,6 +289,7 @@ pub fn ee_sound_manager_new(path: usize, mixer: usize, category_count: u32, chan
 /// instance dropped, every sample and category deleted, the mixer's channels stopped and destroyed; the path
 /// dereferenced.
 pub fn ee_sound_manager_free(m: usize) {
+    super::menu_music::release(m);
     let Some(me) = managers().get_mut(m.wrapping_sub(1)).and_then(Option::take) else {
         return;
     };

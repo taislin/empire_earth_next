@@ -13,7 +13,10 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use super::legacy::{dispatch, PostGame};
 use super::*;
+use crate::screens::menus::EE_SCREENS_TEXT_STRING;
+use std::sync::Mutex;
 
 const GOLDEN: &[u8] = include_bytes!("../golden_post_game.txt");
 
@@ -42,6 +45,10 @@ impl Replay {
 }
 
 impl PostGameHost for Replay {
+    fn has_campaign_scenario_form(&self) -> bool {
+        // The recorded C++ driver had a real form 33, including both event installations.
+        true
+    }
     fn call(&mut self, op: u32, a: u32, b: u32, c: u32, d: u32) -> u32 {
         let r = self.answers.pop_front().expect("more calls than the log");
         for v in [b'c' as u64, op as u64, a as u64, b as u64, c as u64, d as u64, r as u64] {
@@ -85,6 +92,9 @@ impl PostGameHost for Replay {
         self.mix(b'r' as u64);
         self.mix(index as u64);
         self.records[&index]
+    }
+    fn series(&mut self, _: u32, _: u32) -> Vec<EeUnitsStatPoint> {
+        unreachable!("the form replay reads graphs through recorded operations")
     }
 }
 

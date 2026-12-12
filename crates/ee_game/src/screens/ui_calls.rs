@@ -1,5 +1,5 @@
 //! The UI thread's calls (`User Interface Thread/EEUserInterface.cpp`) in Rust (UI lane round 7): the members
-//! `ChangeRasterizer`, `ResizeGameScreen`, `ShowMessageOfTheDay`, `OpenSelectServer`, `PauseGraphics` and
+//! `ChangeRasterizer`, `ResizeGameScreen`, `PauseGraphics` and
 //! `UpdateInterface` (their C++ bodies forward here), and the multi-statement cases of the UI object's hosts
 //! (`ee_screenscpp_ui_game`, `ee_screenscpp_ui_message`, `ee_screenscpp_ui_event`, `ee_screenscpp_action`), over the
 //! one-statement shims of [`Cpp`] (`game_cpp.rs`). The hosts' adapters ask these before the C++ host.
@@ -11,16 +11,15 @@ use crate::screens::game_calls::string;
 use crate::screens::game_cpp::{Cpp, EeScreensShimOut as Out, EeScreensShimText as Text};
 use crate::screens::ui_game::*;
 use crate::screens::ui_thread::{
-    EE_SCREENS_UI_EV_CENTER_MOUSE, EE_SCREENS_UI_EV_FULL_SCREEN, EE_SCREENS_UI_EV_HAS, EE_SCREENS_UI_EV_IME_RESULT,
-    EE_SCREENS_UI_EV_IME_UPDATE, EE_SCREENS_UI_EV_KEYBOARD, EE_SCREENS_UI_EV_LOBBY_OPEN, EE_SCREENS_UI_EV_LOBBY_SHOWN,
-    EE_SCREENS_UI_EV_LOBBY_SHUTDOWN, EE_SCREENS_UI_EV_MASTER_VOLUME, EE_SCREENS_UI_EV_MINIMIZE, EE_SCREENS_UI_EV_MOUSE,
-    EE_SCREENS_UI_EV_MUSIC_VOLUME, EE_SCREENS_UI_EV_MUTE, EE_SCREENS_UI_EV_MUTE_IN_BACKGROUND,
-    EE_SCREENS_UI_EV_POINTER_POST, EE_SCREENS_UI_EV_POINTER_SHOWN, EE_SCREENS_UI_EV_SET_MASTER_VOLUME,
-    EE_SCREENS_UI_EV_SET_MUSIC_VOLUME, EE_SCREENS_UI_EV_TRANSLATED_KEY, EE_SCREENS_UI_GLOBAL_CONDUCTOR,
-    EE_SCREENS_UI_GLOBAL_KEYBOARD, EE_SCREENS_UI_GLOBAL_MOUSE, EE_SCREENS_UI_GLOBAL_POINTER,
-    EE_SCREENS_UI_GLOBAL_SOUND, EE_SCREENS_UI_GLOBAL_WINDOW_AND_MOUSE, EE_SCREENS_UI_OP_DIALOG_LOG,
-    EE_SCREENS_UI_OP_HOST_GONE, EE_SCREENS_UI_OP_LOCK, EE_SCREENS_UI_OP_PROCESS_EVENT, EE_SCREENS_UI_OP_QUICK_LOAD,
-    EE_SCREENS_UI_OP_UNLOCK,
+    EE_SCREENS_UI_EV_CENTER_MOUSE, EE_SCREENS_UI_EV_FULL_SCREEN, EE_SCREENS_UI_EV_HAS, EE_SCREENS_UI_EV_KEYBOARD,
+    EE_SCREENS_UI_EV_LOBBY_OPEN, EE_SCREENS_UI_EV_LOBBY_SHOWN, EE_SCREENS_UI_EV_LOBBY_SHUTDOWN,
+    EE_SCREENS_UI_EV_MASTER_VOLUME, EE_SCREENS_UI_EV_MINIMIZE, EE_SCREENS_UI_EV_MOUSE, EE_SCREENS_UI_EV_MUSIC_VOLUME,
+    EE_SCREENS_UI_EV_MUTE, EE_SCREENS_UI_EV_MUTE_IN_BACKGROUND, EE_SCREENS_UI_EV_POINTER_POST,
+    EE_SCREENS_UI_EV_POINTER_SHOWN, EE_SCREENS_UI_EV_SET_MASTER_VOLUME, EE_SCREENS_UI_EV_SET_MUSIC_VOLUME,
+    EE_SCREENS_UI_GLOBAL_CONDUCTOR, EE_SCREENS_UI_GLOBAL_KEYBOARD, EE_SCREENS_UI_GLOBAL_MOUSE,
+    EE_SCREENS_UI_GLOBAL_POINTER, EE_SCREENS_UI_GLOBAL_SOUND, EE_SCREENS_UI_GLOBAL_WINDOW_AND_MOUSE,
+    EE_SCREENS_UI_OP_DIALOG_LOG, EE_SCREENS_UI_OP_HOST_GONE, EE_SCREENS_UI_OP_LOCK, EE_SCREENS_UI_OP_PROCESS_EVENT,
+    EE_SCREENS_UI_OP_QUICK_LOAD, EE_SCREENS_UI_OP_UNLOCK,
 };
 
 // the strings and forms (ee/EEStringIDs.h, ee/EEUIManager.h)
@@ -31,18 +30,10 @@ const STRING_SAVE_GAME_ISNT_VALID: u32 = 7153;
 /// cbindgen:ignore
 const STRING_THERE_WAS_ERROR_TRYING_TO_LOAD: u32 = 10047;
 const FORM_CIV_BUILDER: u32 = 7;
-const FORM_MULTIPLAYER: u32 = 30;
-const FORM_SELECT_SERVER: u32 = 38;
-const MULTIPLAYER_PASSWORD: u32 = 22;
-const MULTIPLAYER_REMEMBER_PASSWORD: u32 = 28;
-const MULTIPLAYER_MESSAGE_OF_THE_DAY: u32 = 29;
 /// The mouse pointer thread's hide and show messages.
 const POINTER_HIDE: u32 = 0x402;
 const POINTER_SHOW: u32 = 0x404;
 const POINTER_SURFACE: i64 = 0x405;
-/// `kDisplayModeShown`.
-const DISPLAY_SHOWN: u32 = 1;
-
 /// The civilization builder's menu music while the builder runs (`EE_SCREENS_UG_OP_CB_MUSIC`'s static).
 static BUILDER_MUSIC: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
@@ -99,44 +90,8 @@ pub(crate) fn change_rasterizer<C: Cpp + ?Sized>(c: &mut C, rasterizer: i32, scr
     c.verify_rasterizer_deactivated(r);
     c.rasterizer_select(rasterizer);
     c.gfx_post_set_rasterizer(screen);
-    c.manager_change_rasterizer();
     let (w, h) = (c.menu_width(), c.menu_height());
     resize_game_screen(c, w, h, true, false);
-}
-
-/// `EEUserInterface::ShowMessageOfTheDay`: WON's game and system messages on the multiplayer form when visible.
-pub(crate) fn show_message_of_the_day<C: Cpp + ?Sized>(c: &mut C, game: usize, system: usize) {
-    c.manager_lock_for_copy();
-    if c.manager_form_visible(FORM_MULTIPLAYER) {
-        let label = c.manager_form_control(FORM_MULTIPLAYER, MULTIPLAYER_MESSAGE_OF_THE_DAY);
-        c.control_set_display_mode(label, DISPLAY_SHOWN);
-        c.label_delete_array(label);
-        c.label_append_wide(label, game);
-        c.label_append_wide(label, system);
-    }
-    c.manager_unlock_for_copy();
-}
-
-/// `EEUserInterface::OpenSelectServer`: WON's server selection (the password remembered when asked).
-pub(crate) fn open_select_server<C: Cpp + ?Sized>(c: &mut C) {
-    c.manager_lock_for_copy();
-    if c.manager_form_visible(FORM_MULTIPLAYER) {
-        let event = c.select_server_event_new();
-        c.manager_form_set_open_event(FORM_SELECT_SERVER, event);
-        c.event_dereference(event);
-        let remember = c.manager_form_control(FORM_MULTIPLAYER, MULTIPLAYER_REMEMBER_PASSWORD);
-        let edit = c.manager_form_control(FORM_MULTIPLAYER, MULTIPLAYER_PASSWORD);
-        if c.check_box_checked(remember) {
-            c.won_password_from_edit(edit);
-        } else {
-            c.won_password_clear();
-        }
-        c.preferences_save();
-        c.multiplayer_string_from_edit(edit);
-        c.manager_pop_to(FORM_MULTIPLAYER);
-        c.manager_push(FORM_SELECT_SERVER);
-    }
-    c.manager_unlock_for_copy();
 }
 
 /// `EEUserInterface::UpdateInterface`: the keyboard and mouse input, the UI under the world's read lock, then the
@@ -290,7 +245,6 @@ pub(crate) fn ui_game<C: Cpp + ?Sized>(c: &mut C, ui: usize, op: u32, a: i64, b:
         }
         EE_SCREENS_UG_OP_CREATE_RENDER_OBJECT => {
             // the UI's render object to the graphics thread
-            c.ui_render_object_new();
             c.gfx_push_ui_render_object();
             0
         }
@@ -303,7 +257,7 @@ pub(crate) fn ui_game<C: Cpp + ?Sized>(c: &mut C, ui: usize, op: u32, a: i64, b:
             0
         }
         EE_SCREENS_UG_OP_GRAPHICS_START => {
-            c.gfx_set_flag54(false);
+            c.request_redraw();
             c.gfx_post_resume();
             0
         }
@@ -363,7 +317,6 @@ pub(crate) fn ui_game<C: Cpp + ?Sized>(c: &mut C, ui: usize, op: u32, a: i64, b:
         EE_SCREENS_UG_OP_CB_MUSIC => {
             // (the UI thread's: the menus' music kept across the builder's run)
             let mut music = BUILDER_MUSIC.lock().unwrap_or_else(|e| e.into_inner());
-            c.manager_form(FORM_CIV_BUILDER);
             if a == 0 {
                 music.clear();
                 c.form_music(FORM_CIV_BUILDER, Out::of(&mut music));
@@ -442,7 +395,7 @@ pub(crate) fn ui_message<C: Cpp + ?Sized>(c: &mut C, op: u32, a: i64, b: i64) ->
 }
 
 /// `ee_screenscpp_ui_event`'s case `op`, `None` for one that is not here.
-pub(crate) fn ui_event<C: Cpp + ?Sized>(c: &mut C, op: u32, a: i64, b: i64, cc: i64) -> Option<i64> {
+pub(crate) fn ui_event<C: Cpp + ?Sized>(c: &mut C, op: u32, a: i64) -> Option<i64> {
     Some(match op {
         EE_SCREENS_UI_EV_MUSIC_VOLUME => {
             let v = if c.conductor() != 0 { c.conductor_volume() } else { 0.0 };
@@ -466,15 +419,6 @@ pub(crate) fn ui_event<C: Cpp + ?Sized>(c: &mut C, op: u32, a: i64, b: i64, cc: 
             } else {
                 c.mouse_suspend();
             }
-            0
-        }
-        EE_SCREENS_UI_EV_IME_UPDATE => {
-            // the input method's composition (its text at a), the edited part b..b + cc as the target clause, the
-            // rest as input (IMM's ATTR_TARGET_CONVERTED 1 / ATTR_CONVERTED 2), and the cursor
-            // SAFETY: the event's text, a NUL-terminated string for the call
-            let text = unsafe { ee_ui::direct::c_bytes(a as *const core::ffi::c_void) };
-            let attributes = ime_attributes(text.len(), b, cc);
-            c.ime_composition(Text::of(&text), Text::of(&attributes), b.max(0) as u32);
             0
         }
         // the one-call ops (the C++ host's switch until UI lane round 16)
@@ -522,21 +466,8 @@ pub(crate) fn ui_event<C: Cpp + ?Sized>(c: &mut C, op: u32, a: i64, b: i64, cc: 
             c.ui_minimize();
             0
         }
-        EE_SCREENS_UI_EV_IME_RESULT => {
-            c.ui_ime_result(a as usize);
-            0
-        }
-        EE_SCREENS_UI_EV_TRANSLATED_KEY => {
-            c.ui_translated_key(a as usize);
-            0
-        }
         _ => return None,
     })
-}
-
-/// The composition's attributes: 1 for the characters in `start..start + length`, else 2.
-pub(crate) fn ime_attributes(len: usize, start: i64, length: i64) -> Vec<u8> {
-    (0..len as i64).map(|i| if i >= start && i < start + length { 1 } else { 2 }).collect()
 }
 
 /// `ee_screenscpp_action`'s case `op`, `None` for one that is not here.

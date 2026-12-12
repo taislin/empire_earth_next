@@ -86,24 +86,19 @@ pub(crate) fn keep_strongest<C: Cpp + ?Sized>(c: &mut C, list: usize) {
     c.ael_list_free(kept);
 }
 
-/// `ApplyModifiers(kind, value, out, unit)`: each effect's `Modify` (the value read afresh: `value` and `out` are the
-/// caller's longs, maybe the same), showing each that applied on the unit.
-pub(crate) fn apply_modifiers<C: Cpp + ?Sized>(
-    c: &mut C,
-    list: usize,
-    kind: i64,
-    value: usize,
-    out: usize,
-    unit: usize,
-) {
+/// Each effect reads the original value. Only a matching effect replaces the result.
+/// Both host callers start the result at the input and keep it in a separate slot.
+pub(crate) fn apply_modifiers<C: Cpp + ?Sized>(c: &mut C, list: usize, kind: i32, value: i32, unit: usize) -> i32 {
+    let mut out = value;
     let mut i = 0;
     while i < c.ael_count(list) {
         let effect = c.ael_at(list, i);
-        if c.ael_modify(effect, kind, value, out) {
+        if c.ael_modify(effect, kind, value, &mut out) {
             c.ael_show_on(effect, unit);
         }
         i += 1;
     }
+    out
 }
 
 /// `Remove(kind)`: the first effect of the kind removed; whether there was one.
@@ -183,11 +178,25 @@ mod tests {
     }
 
     #[test]
+    fn modifiers_read_the_original_input_and_keep_the_last_matching_result() {
+        let mut fake = Fake::default();
+        assert_eq!(apply_modifiers(&mut fake, 1, 1, -7, 9), -7);
+        fake.answer("ael_count", &[3; 4]).answer("ael_at", &[40, 41, 42]).answer("ael_modify", &[1, 1, 0]);
+        fake.out("ael_modify", 8).out("ael_modify", 0);
+        assert_eq!(apply_modifiers(&mut fake, 1, 3, -7, 9), 0);
+        let calls = fake.calls();
+        assert!(calls.contains("ael_modify(41, 3, -7, 8)"));
+        assert!(calls.contains("ael_modify(42, 3, -7, 0)"));
+        assert!(!calls.contains("ael_show_on(42, 9)"));
+    }
+
+    #[test]
     fn the_modifiers_show_where_they_applied_and_remove_finds_the_kind() {
         let mut fake = Fake::default();
         fake.answer("ael_count", &[2, 2, 2]).answer("ael_at", &[40, 41]).answer("ael_modify", &[0, 1]);
-        apply_modifiers(&mut fake, 1, 2, 100, 200, 9);
-        assert!(fake.calls().ends_with("ael_modify(41, 2, 100, 200)\nael_show_on(41, 9)\nael_count(1)"));
+        fake.out("ael_modify", 100).out("ael_modify", 200);
+        assert_eq!(apply_modifiers(&mut fake, 1, 2, 100, 9), 200);
+        assert!(fake.calls().ends_with("ael_modify(41, 2, 100, 100)\nael_show_on(41, 9)\nael_count(1)"));
         let mut fake = Fake::default();
         fake.answer("ael_count", &[1]).answer("ael_at", &[40]).answer("aem_effect_kind", &[3]);
         assert!(remove(&mut fake, 1, 3));

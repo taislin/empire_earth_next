@@ -1,11 +1,7 @@
 //! More of `EEScreens.cpp`'s C++ in Rust over one-statement shims (UI lane round 10): the aircraft hot keys'
-//! target (the render viewport's centre on the map, else its tile's centre), the hot keys' kept units and the
-//! forms' list and combo box selections.
+//! target (the render viewport's centre on the map, else its tile's centre) and the hot keys' kept units.
 
-use crate::screens::game_cpp::{Cpp, EeScreensShimLongOut as LongOut, EeScreensShimULongOut as ULongOut};
-
-/// `kErrorFailed`.
-const ERROR_FAILED: i32 = 9;
+use crate::screens::game_cpp::{Cpp, EeScreensShimLongOut as LongOut};
 
 /// The aircraft hot keys' target: the point under the render viewport's centre, else its tile's centre.
 pub(crate) fn hot_key_target<C: Cpp + ?Sized>(c: &mut C) -> [f32; 2] {
@@ -26,20 +22,6 @@ pub(crate) fn hot_key_keep<C: Cpp + ?Sized>(c: &mut C, units: &[u64]) {
     }
 }
 
-/// A form's control's selection (`list`: a string list, else a combo box): the result (failed without the
-/// control) and the selection (0 then).
-pub(crate) fn selection<C: Cpp + ?Sized>(c: &mut C, form: usize, control: u32, list: bool) -> (i32, u32) {
-    let ctl = c.sel_control(form, control);
-    let mut selection: u32 = 0;
-    let mut result = ERROR_FAILED;
-    if ctl != 0 && list {
-        result = c.sel_list(ctl, ULongOut::of(&mut selection));
-    } else if ctl != 0 {
-        result = c.sel_combo(ctl, ULongOut::of(&mut selection));
-    }
-    (result, selection)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -57,18 +39,5 @@ mod tests {
         let mut fake = Fake::default();
         hot_key_keep(&mut fake, &[5, 6]);
         assert_eq!(fake.calls(), "hk_units_clear()\nhk_units_push(5)\nhk_units_push(6)");
-    }
-
-    #[test]
-    fn selections() {
-        let mut fake = Fake::default();
-        assert_eq!(selection(&mut fake, 1, 2, true), (9, 0));
-        fake.answer("sel_control", &[5, 5]).out("sel_list", 3).out("sel_combo", 4);
-        assert_eq!(selection(&mut fake, 1, 2, true), (0, 3));
-        assert_eq!(selection(&mut fake, 1, 2, false), (0, 4));
-        assert_eq!(
-            fake.calls(),
-            "sel_control(1, 2)\nsel_control(1, 2)\nsel_list(5, out)\nsel_control(1, 2)\nsel_combo(5, out)"
-        );
     }
 }

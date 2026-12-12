@@ -8,7 +8,6 @@
 
 use ee_data::world_constants::EEWorldConstant;
 use ee_sim::app::options_fields::EeAppOptionsPlayerFields;
-use ee_ui::bgtableobj::EeUiBgTableFields;
 
 use crate::gamecpp::{global_objects, records};
 
@@ -48,28 +47,6 @@ pub(crate) fn lobby_player_set_local(i: u32, v: bool) {
 }
 pub(crate) fn lobby_player_set_ready(i: u32, v: bool) {
     slot(i).mIsReady = v;
-}
-
-// ---- a background table's reads
-
-fn table<'a>(t: usize) -> &'a EeUiBgTableFields {
-    // SAFETY: a live UIBackgroundTable (the callers'), whose record is its only base
-    unsafe { &*(t as *const EeUiBgTableFields) }
-}
-pub(crate) fn bt_type(t: usize) -> u32 {
-    table(t).mBackgroundType as u32
-}
-pub(crate) fn bt_form_id(t: usize) -> u32 {
-    table(t).mFormID as u32
-}
-pub(crate) fn bt_attribute1(t: usize) -> bool {
-    table(t).mAttribute1
-}
-pub(crate) fn bt_attribute2(t: usize) -> bool {
-    table(t).mAttribute2
-}
-pub(crate) fn bt_attribute3(t: usize) -> bool {
-    table(t).mAttribute3
 }
 
 // ---- the world table (`gWorldTable.GetLongValue(constant)`)

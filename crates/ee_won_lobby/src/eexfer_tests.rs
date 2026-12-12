@@ -100,11 +100,19 @@ fn host(_obj: *mut c_void, op: EeWonEeXferOp, a: isize, b: isize, c: isize) -> i
     }
 }
 
+const MUSIC_HOST: isize = 0x5100;
+
 unsafe extern "C" fn sound_host(obj: *mut c_void, op: EeWonEeSoundOp, a: isize) -> isize {
     if op == EeWonEeSoundOp::Load {
         return expect(&format!("sop 8 '{}' = ", cstr(a))).parse().unwrap();
     }
-    expect(&format!("sop {} {} {a} = ", op as u32, obj as isize)).parse().unwrap()
+    // The original trace records the music manager availability check as
+    // HasUiManager (1). Today the sound manager owns music as well as effects.
+    let recorded_op = match (obj as isize, op) {
+        (MUSIC_HOST, EeWonEeSoundOp::HasSoundManager) => 1,
+        _ => op as u32,
+    };
+    expect(&format!("sop {recorded_op} {} {a} = ", obj as isize)).parse().unwrap()
 }
 
 fn replay(head: &str, lines: &[String]) {
@@ -116,7 +124,7 @@ fn replay(head: &str, lines: &[String]) {
     let x = ee_won_eexfer_new(0x7000 as *mut c_void, Some(host));
     R.with(|r| r.borrow_mut().xfer = x as usize);
     let s = EeWonEeXferSend::new(0x7100 as *mut c_void, Some(host), send_path.as_bytes());
-    let music = ee_won_eesound_new(0x5100 as *mut c_void, EeWonEeSoundKind::Music, Some(sound_host), 0);
+    let music = ee_won_eesound_new(MUSIC_HOST as *mut c_void, EeWonEeSoundKind::Music, Some(sound_host), 0);
     let effect = ee_won_eesound_new(0x5200 as *mut c_void, EeWonEeSoundKind::Effect, Some(sound_host), sample as u32);
     loop {
         let line = R.with(|r| {

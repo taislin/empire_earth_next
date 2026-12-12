@@ -1157,5 +1157,49 @@ fn golden_objects_replay() {
         let n = replay(&text[include_str!("golden_objects.txt").len()..], &music);
         println!("golden_objects: {n} more lines replayed");
     }
+    // The fake mixer registry is process-wide. Exercise playback after the last
+    // trace so these additional loads cannot affect the recorded handle sequence.
+    menu_music_playback();
     let _ = std::fs::remove_dir_all(music.trim_end_matches(['\\', '/']));
+}
+
+fn menu_music_playback() {
+    use crate::sound::menu_music;
+    let mut r = Replay { music: String::new(), manager: 0, nodes: [0; 8], seed: 0 };
+    w(|w| {
+        w.fail_next = 0;
+        w.busy.fill(0);
+        w.max_channels = 8;
+    });
+    r.run("init 8 1 1000", "");
+    r.run("use0", "");
+    r.run("newmgr 2 8 0", "");
+    let m = r.manager;
+    w(|w| w.line.clear());
+    menu_music::select(m, b"Song.wav");
+    menu_music::update(m);
+    assert!(w(|w| std::mem::take(&mut w.line)).contains("playch"));
+    assert_eq!(w(|w| w.samples.len()), 1);
+    let finds = w(|w| w.finds);
+    menu_music::select(m, b"song.wav");
+    menu_music::select(m, b"");
+    menu_music::update(m);
+    assert_eq!(w(|w| w.finds), finds);
+    menu_music::set_volume(m, 0.0);
+    menu_music::update(m);
+    assert!(w(|w| std::mem::take(&mut w.line)).contains("stopch"));
+    assert!(w(|w| w.samples.is_empty()));
+    menu_music::set_volume(m, 0.75);
+    menu_music::update(m);
+    assert!(w(|w| std::mem::take(&mut w.line)).contains("playch"));
+    assert_eq!(w(|w| w.samples.len()), 1);
+    menu_music::select(m, b"none");
+    menu_music::update(m);
+    assert!(w(|w| std::mem::take(&mut w.line)).contains("stopch"));
+    assert!(w(|w| w.samples.is_empty()));
+    menu_music::select(m, b"Outro.wav");
+    r.run("delmgr", "");
+    r.run("shutdown", "");
+    r.run("cleanup", "");
+    assert!(w(|w| w.samples.is_empty()));
 }

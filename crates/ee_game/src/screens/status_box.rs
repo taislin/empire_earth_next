@@ -119,21 +119,29 @@ pub const EE_SCREENS_BOX_OP_UNIT_TYPE: u32 = 34;
 /// The complex unit's player's `CountQueuedImprovements(a, b)`.
 pub const EE_SCREENS_BOX_OP_COUNT_QUEUED: u32 = 35;
 /// `sIconBitmaps[a].mBitmap = new GEBitmap`.
+#[cfg(test)]
 pub const EE_SCREENS_BOX_OP_NEW_BITMAP: u32 = 36;
 /// `LoadIcons`' texture description (the pixel depth, the primary surface's width).
+#[cfg(test)]
 pub const EE_SCREENS_BOX_OP_DESCRIPTION: u32 = 37;
 /// Texture a (1..3) loaded with the description, its seven stage modes set.
+#[cfg(test)]
 pub const EE_SCREENS_BOX_OP_LOAD_TEXTURE: u32 = 38;
 /// `sIconBitmaps[a].mRectangle` from the corners b and c (two f32s each, x low).
+#[cfg(test)]
 pub const EE_SCREENS_BOX_OP_SET_RECT: u32 = 39;
 /// Texture a's surface's width (high 32 bits) and height (low).
+#[cfg(test)]
 pub const EE_SCREENS_BOX_OP_TEXTURE_SIZE: u32 = 40;
 /// `sIconBitmaps[a & 0xff]`'s `SetTexture(texture a >> 8, gScreenIndex)` and `SetTextureCoordinates` of the top
 /// left b and bottom right c (u low, v high).
+#[cfg(test)]
 pub const EE_SCREENS_BOX_OP_BITMAP_TEXTURE: u32 = 41;
 /// `sIconBitmaps[a]`'s `SetXYScale` (b: x low, y high).
+#[cfg(test)]
 pub const EE_SCREENS_BOX_OP_BITMAP_SCALE: u32 = 42;
 /// `sIconsLoaded = true`.
+#[cfg(test)]
 pub const EE_SCREENS_BOX_OP_ICONS_LOADED: u32 = 43;
 
 /// "%ld/%ld".
@@ -517,11 +525,17 @@ pub fn update_queued_counts<T: BoxHost + ?Sized>(host: &mut T) {
 struct Cell {
     top_left: (f32, f32),
     bottom_right: (f32, f32),
+    #[cfg(test)]
     size: (i32, i32),
 }
 
-const fn c(l: f32, t: f32, r: f32, b: f32, w: i32, h: i32) -> Cell {
-    Cell { top_left: (l, t), bottom_right: (r, b), size: (w, h) }
+const fn c(l: f32, t: f32, r: f32, b: f32, _w: i32, _h: i32) -> Cell {
+    Cell {
+        top_left: (l, t),
+        bottom_right: (r, b),
+        #[cfg(test)]
+        size: (_w, _h),
+    }
 }
 
 /// The original's `sIconCells` (0x564890): every cell's texture flag is set.
@@ -578,11 +592,13 @@ pub fn icon_cell_spec(i: usize) -> Option<(&'static str, [i32; 4])> {
 }
 
 /// Two f32s as one argument (`lo` in the low 32 bits).
+#[cfg(test)]
 pub fn pack(lo: f32, hi: f32) -> i64 {
     ((hi.to_bits() as u64) << 32 | lo.to_bits() as u64) as i64
 }
 
 /// `EEUIFMGStatusBox::LoadIcons`.
+#[cfg(test)]
 pub fn load_icons<T: BoxHost + ?Sized>(host: &mut T) {
     let mut h = H(host);
     for i in 0..50 {
@@ -611,6 +627,12 @@ pub fn load_icons<T: BoxHost + ?Sized>(host: &mut T) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_modes_match_the_original_status_box() {
+        assert_eq!(BOX_HIDDEN, 0);
+        assert_eq!(BOX_SHOWN, 1);
+    }
 
     /// The golden's host: each op's answer as the driver recorded it, the view's bytes for `view`.
     struct Replay<'a> {

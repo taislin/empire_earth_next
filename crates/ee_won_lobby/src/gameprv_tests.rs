@@ -1,42 +1,38 @@
-use super::*;
-use crate::lobbyctl::{ee_won_lobbyctl_make, EeWonLobbyCtlKind, EeWonLobbyCtlOp};
-use std::cell::RefCell;
+use super::{announcement, LoginPage};
 
 #[test]
-fn show_login_page_matches_login_screen_with_wildcard_kind() {
-    thread_local! {
-        static SHOWN: RefCell<Vec<(isize, isize)>> = const { RefCell::new(Vec::new()) };
+fn announcements_keep_game_before_system_and_skip_missing_lines() {
+    assert_eq!(announcement("game", "system"), "game\nsystem");
+    assert_eq!(announcement("game", ""), "game");
+    assert_eq!(announcement("", "system"), "system");
+    assert_eq!(announcement("", ""), "");
+}
+
+#[test]
+fn login_panel_indices_are_stable_and_invalid_requests_are_ignored() {
+    use LoginPage::*;
+    assert_eq!(LoginPage::default(), Announcements);
+    for (index, page) in [Announcements, CreateAccount, LostPassword, LostUsername].into_iter().enumerate() {
+        assert_eq!(LoginPage::from_index(index as i32), Some(page));
     }
-    fn host(_c: *mut c_void, op: EeWonLobbyCtlOp, a: isize, b: isize, _c2: isize) -> isize {
-        match op {
-            EeWonLobbyCtlOp::Find | EeWonLobbyCtlOp::FindOptional => {
-                ee_won_gui::compmade::ee_won_comp_made_new(ee_won_gui::compmade::EeWonMadeClass::Container, 0) as isize
+    assert_eq!(LoginPage::from_index(-1), None);
+    assert_eq!(LoginPage::from_index(4), None);
+}
+
+#[test]
+fn only_game_browsers_report_a_game_screen_type() {
+    use super::Screen;
+    use crate::lanview::LanTab;
+    for tab in [LanTab::Lan, LanTab::DirectConnect, LanTab::Options, LanTab::Help, LanTab::Game] {
+        assert_eq!(Screen::Login.game_type(tab), 0);
+        assert_eq!(Screen::Internet.game_type(tab), 2);
+        assert_eq!(
+            Screen::Lan.game_type(tab),
+            match tab {
+                LanTab::Lan => 1,
+                LanTab::DirectConnect => 3,
+                _ => 0,
             }
-            EeWonLobbyCtlOp::ScreenShow => {
-                SHOWN.with(|s| s.borrow_mut().push((a, b)));
-                0
-            }
-            _ => 0,
-        }
+        );
     }
-
-    let login = ee_won_lobbyctl_make(EeWonLobbyCtlKind::LoginScreen, Some(host));
-    // LoginScreen has kind 22, so passing kind=0 fails to match while u32::MAX (wildcard) matches.
-    assert!(ee_won_lobbyctl_of(login, 0).is_none());
-    assert!(ee_won_lobbyctl_of(login, u32::MAX).is_some());
-
-    // Populate LoginScreen's 6 slots (InitComponent) so each page has a distinct handle.
-    assert_eq!(login_screen_ctl_call(login as isize, EeWonLobbyCtlCall::Init, 1), 0);
-    SHOWN.with(|s| s.borrow_mut().clear());
-
-    // Page 1 = Create Account, Page 2 = Lost Password, Page 3 = Lost Username, Page 0 = MOTD.
-    for page in [1, 2, 3, 0] {
-        login_screen_ctl_call(login as isize, EeWonLobbyCtlCall::Page, page);
-    }
-    let shown = SHOWN.with(|s| s.borrow().clone());
-    assert_eq!(shown.len(), 4, "all four LoginScreen page switches must reach ScreenShow");
-    // Each page switches the same panel (slot 0) to a distinct child screen.
-    assert!(shown.iter().all(|(panel, _)| *panel == shown[0].0));
-    let children: std::collections::HashSet<isize> = shown.iter().map(|(_, child)| *child).collect();
-    assert_eq!(children.len(), 4, "Create Account, Lost Password, Lost Username, and MOTD must be distinct");
 }

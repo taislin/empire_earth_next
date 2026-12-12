@@ -31,7 +31,7 @@ use ee_render::gfx::walk::EeGfxDrawnHost;
 use ee_render::renderer::textures::AnimatedTextureId;
 
 use ee_render::geval::values::ee_ge_viewport_copy;
-use ee_render::geval::viewport_ffi::{ee_ge_viewport_set_camera, ee_ge_viewport_set_depth_range};
+use ee_render::geval::viewport_ffi::ee_ge_viewport_set_camera;
 
 use super::music_io::EeGamecppMusicMembers;
 use super::rast::{game_viewport, rast, rear_clipping, world_render_terrain, world_render_terrain_mut, world_terrain};
@@ -529,11 +529,11 @@ pub fn ee_gamecpp_ro_fn10c036(_ro: *mut c_void) {
         clear(bars.bottom_bar_start, height);
         if step.show_backgrounds {
             super::gfxops_direct::show_all_backgrounds(true);
-            super::ui_manager_call(ee_ui::managerobj::EeUiManagerCall::RedrawAll, 0);
+            crate::frame::request_redraw();
         }
         if step.hide_backgrounds {
             super::gfxops_direct::show_all_backgrounds(false);
-            super::ui_manager_call(ee_ui::managerobj::EeUiManagerCall::RedrawAll, 0);
+            crate::frame::request_redraw();
         }
     }
     super::globals::set!(gF4BE374, step.zoom);
@@ -671,25 +671,6 @@ pub fn ee_gamecpp_ro_queue_effects(_ro: *mut c_void) {
 
 // ---------------------------------------------------------------------------------------------- the lighting
 
-/// The lighting set-ups (SetSceneFog, SetLightingOff, SetTerrainLighting, the raster table's): ee_gfx lighting.rs's
-/// rasterizer calls over the environment, applied in order.
-pub fn ee_gamecpp_ro_lighting(kind: u32) {
-    let kind = match kind {
-        0 => EeGfxLighting::SceneFog,
-        1 => EeGfxLighting::FogOff,
-        2 => EeGfxLighting::Off,
-        3 => EeGfxLighting::Prelit,
-        4 => EeGfxLighting::Cloud,
-        5 => EeGfxLighting::White,
-        6 => EeGfxLighting::Terrain,
-        7 => EeGfxLighting::MapObject,
-        8 => EeGfxLighting::Unit,
-        9 => EeGfxLighting::RestoreUnit,
-        _ => EeGfxLighting::DimUnit,
-    };
-    apply_lighting(kind);
-}
-
 /// The lighting's reads: the fog colour (gU4E9220), the sun's direction (gU4E9210) and the fade's light level.
 fn light_reads() -> ([f32; 3], GeVector, f32) {
     let fog = *super::gfxops_direct::fog_color_mut();
@@ -749,7 +730,7 @@ pub(super) fn lighting_inputs() -> EeGfxLightingInputs {
 }
 
 /// The lighting set-up `kind` applied to the 3D scene's draw state and lights.
-fn apply_lighting(kind: EeGfxLighting) {
+pub(super) fn apply_lighting(kind: EeGfxLighting) {
     use super::rast::scene;
     let ops = lighting(kind, &lighting_inputs());
     for op in ops.as_slice() {
@@ -772,38 +753,6 @@ fn apply_lighting(kind: EeGfxLighting) {
             EeGfxRasterOpKind::UpdateLight => super::gfxops_direct::rast_light(true),
         };
     }
-}
-
-// ---------------------------------------------------------------------------------------------- the raster table
-
-/// The raster table's fog_factor: `GetFogFactor` at a point.
-///
-/// # Safety
-/// `location` is a readable point (three floats).
-pub fn ee_gamecpp_ro_fog_factor(location: Ge3DPoint, fog: u32) -> f32 {
-    super::picker::fog_factor(location, fog as u32)
-}
-
-/// The raster table's depth_range: the main viewport's depth range, then the viewport set on the rasterizer.
-pub fn ee_gamecpp_ro_depth_range(near_z: f32, far_z: f32) {
-    let viewport = super::rast::frame_viewport_mut();
-    ee_ge_viewport_set_depth_range(viewport, near_z, far_z);
-    rast().set_viewport(viewport);
-    super::rast::scene_viewport(viewport);
-}
-
-/// The raster table's draw_text (EEE3DGoal::DrawPass3, 0xf13db): centred transparent Tahoma 10 at a point, clipped
-/// to the viewport.
-pub fn ee_gamecpp_ro_draw_text(x: f32, y: f32, text: *const u8, red: f32, green: f32, blue: f32) {
-    let rect = super::rast::scene(|s| s.view_rectangle);
-    let text_bytes = super::cstr_bytes(text.cast());
-    super::ro_models::record_label(text_bytes, x, y, [red, green, blue], 3, &[rect]);
-}
-
-/// The raster table's screen_line (EEE3DMarchingLine::DrawPass4, 0xf3c68): a GELine between two screen points, its
-/// opacity per vertex.
-pub fn ee_gamecpp_ro_screen_line(x0: f32, y0: f32, x1: f32, y1: f32, opacity0: f32, opacity1: f32) -> i32 {
-    super::gfxops_direct::draw_screen_line(x0, y0, x1, y1, opacity0, opacity1)
 }
 
 /// EEPostGraphicsAll (`all`) / EEResetGraphicsValues: the game's render objects posted to the graphics thread, the
@@ -1060,7 +1009,7 @@ fn fill_frame(info: &FrameInfo) -> EeGfxFillFrame {
 /// A unit's opacity this frame (EERenderObject::GetUnitOpacity, the C++'s); whether it is drawn translucent.
 fn unit_opacity(unit: P, opacity: *mut f32) -> bool {
     let show_hidden = with_env(|e| e.show_hidden_units);
-    super::ro_raster::unit_opacity(unit, show_hidden, opacity)
+    super::ro_units::unit_opacity(unit, show_hidden, opacity)
 }
 
 /// A render map's insert: the units' (`objects` false) or the map objects' map `k` (0..2) by texture.
@@ -1443,22 +1392,12 @@ fn is_unit_drawn(unit: P, tile: P, drawn: &mut BTreeSet<P>, player: P, free_came
     ee_render::gfx::walk::unit_drawn(&facts, &mut host)
 }
 
-/// `UIControlAs<EEUICSelectUnits>(control, EeUiControlKind::SelectUnits)`: the control, or 0 for none of that kind.
-fn select_units_of(control: *mut c_void) -> P {
-    if ee_ui::direct::control_is(control, ee_ui::controlobj::EeUiControlKind::SelectUnits) {
-        control as P
-    } else {
-        0
-    }
-}
-
 /// EERenderObject::FillRenderLists: the frame's render lists: the pools reset, the units picked, the visible tiles
 /// walked (units, map objects, remembered ones), the ghost units, then the music intensity and the ambient sounds.
 pub fn ee_gamecpp_ro_fill_render_lists(ro: *mut c_void) {
     let mut drawn: BTreeSet<P> = BTreeSet::new();
     let mut doppelgangers: BTreeSet<ee_sim::ids::DoppelgangerId> = BTreeSet::new();
     let player = crate::gamecpp::gameops_direct::world_current_player(0, &[], &[]) as usize;
-    let selection = select_units_of(ee_ui::direct::control(crate::screens::ui_objects::main_game_form(), 28)); // kMainGameSelectUnits
     let mut info = FrameInfo { picked_unit: 0, yaw: 0.0, fighting: 0.0, frame: 0, ambient: false };
     let mut count = 0.0f32;
     let time = now();
@@ -1480,31 +1419,25 @@ pub fn ee_gamecpp_ro_fill_render_lists(ro: *mut c_void) {
     with_pools(|p| p.label_unit = 0);
     let free_camera = crate::gamecpp::globals::get!(gFreeCamera);
     // the units in a drawn selection box (the main game's, else the editor's or its trigger tab's)
-    let pick = |selection: P, player: P| {
-        let rectangle = super::gfxops_direct::selection_rectangle(selection) as *const c_void;
+    let pick = |rectangle: *const ee_base::math::types::GeRectangle, player: P| {
         // SAFETY: the game's picker, the box's rectangle, a live player or none
         let mut ids = Vec::new();
-        exec_ro(RoCmd::PickIds(picker() as P, rectangle, player == 0, player as *mut c_void, &mut ids));
+        exec_ro(RoCmd::PickIds(picker() as P, rectangle.cast(), player == 0, player as *mut c_void, &mut ids));
         with_pools(|p| p.picked = ids.into_iter().map(|id| id as u32).collect());
     };
     if !free_camera {
-        if super::selection_is_drawn(selection) {
-            pick(selection, player);
+        if let Some(rect) = crate::iced_ui::hud_model::world_selection().outline() {
+            pick(&rect, player);
         } else {
             with_pools(|p| p.picked.clear());
         }
     } else {
-        let editor = super::editor_select_units();
-        let trigger = select_units_of(ee_ui::direct::form_call(
-            crate::screens::ui_objects::editor_form(),
-            ee_ui::formobj::EeUiFormCall::ControlById,
-            crate::screens::editor_ids::EE_SCREENS_SE_TS_OBJECT_SELECT_UNITS as isize,
-            0,
-        ) as *mut c_void);
-        if editor != 0 && super::selection_is_drawn(editor) {
-            pick(editor, 0);
-        } else if trigger != 0 && super::selection_is_drawn(trigger) {
-            pick(trigger, 0);
+        #[cfg(not(test))]
+        let editor = crate::screens::editor_form_ffi::editor_selection_box();
+        #[cfg(test)]
+        let editor = None::<ee_base::math::types::GeRectangle>;
+        if let Some(rect) = editor {
+            pick(&rect, 0);
         } else {
             with_pools(|p| p.picked.clear());
         }

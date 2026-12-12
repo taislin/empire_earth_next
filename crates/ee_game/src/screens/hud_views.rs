@@ -15,14 +15,9 @@
 // (the casts of the records' `long`s are no-ops on Windows and conversions on LP64)
 #![allow(clippy::unnecessary_cast)]
 
+use super::world_stack;
 use ee_sim::records::{EeRtsWorldFields, EeWorldFields};
 use ee_sim::world::{ClassView, GroupView, PlayerView, UnitView, WorldRead};
-use ee_ui::bgobj::EeUiBgCall;
-use ee_ui::direct;
-use ee_ui::formobj::EeUiFormCall;
-use ee_ui::groupobj::EeUiEntityGroupCall;
-use ee_ui::managerobj::EeUiManagerCall;
-use ee_ui::obj::EeUiOp;
 
 use ee_base::math::types::Ge3DPoint;
 
@@ -334,19 +329,36 @@ pub(crate) fn mouse_mode(op: u32, a: i64, picked: u64, first: u64) -> Option<i64
     })
 }
 
+pub(crate) fn own_live(handle: usize) -> bool {
+    let t = token();
+    unit(&t, handle as i64).is_some_and(|u| u.hit_points() > 0 && is_local(&t, &u))
+}
+
 /// The box selection's reads (`EEUICSelectUnits::RustOp`): of the unit `a` (an `EEUnit*`).
+#[cfg(test)]
 pub(crate) fn select_units(op: u32, a: i64) -> Option<i64> {
     use crate::screens::select_units::{EE_SCREENS_SU_HAS_COMPLEX, EE_SCREENS_SU_OWN_LIVE};
     let t = token();
     Some(match op {
-        EE_SCREENS_SU_OWN_LIVE => unit(&t, a).is_some_and(|u| u.hit_points() > 0 && is_local(&t, &u)) as i64,
+        EE_SCREENS_SU_OWN_LIVE => own_live(a as usize) as i64,
         EE_SCREENS_SU_HAS_COMPLEX => unit(&t, a).is_some_and(|u| u.complex_unit_handle() != 0) as i64,
         _ => return None,
     })
 }
 
+pub(crate) fn selection_takes_facing() -> bool {
+    let t = token();
+    group(&t).is_some_and(|g| {
+        (0..g.len()).any(|i| {
+            unit(&t, g.unit_handle(i as usize) as i64)
+                .is_some_and(|u| super::command_units::FACING_CATEGORIES.contains(&(category(&u) as i64)))
+        })
+    })
+}
+
 /// The right-drag command's reads (`EEUICCommandUnits::RustOp`): the selection's count and its unit `a`'s class
 /// category.
+#[cfg(test)]
 pub(crate) fn command_units(op: u32, a: i64) -> Option<i64> {
     use crate::screens::command_units::{EE_SCREENS_CU_CATEGORY, EE_SCREENS_CU_GROUP_COUNT};
     let t = token();
@@ -481,69 +493,40 @@ pub(crate) fn airport_selected(index: Option<usize>) -> bool {
     (0..g.len()).any(|i| unit(&t, g.unit_handle(i) as i64).is_some_and(|u| unit_type(&u) == TYPE_AIRPORT))
 }
 
-/// The control `index` of the form `form` (an `EEUIFMainGame*`; NULL when it has none).
-#[cfg_attr(test, allow(dead_code))]
-fn control(form: direct::Cpp, index: i64) -> direct::Cpp {
-    direct::control(form, index as u32)
-}
-
-/// The control's `SetDisplayMode(mode)` (a virtual: through the control's host).
-#[cfg_attr(test, allow(dead_code))]
-fn set_mode(form: direct::Cpp, index: i64, mode: i64) {
-    direct::control_virtual(control(form, index), EeUiOp::SetDisplayMode, mode as isize, 0, &mut [0.0; 4]);
-}
-
-/// The control's `GetDisplayMode()` (0 for a missing control, where the C++ ran on NULL).
-#[cfg_attr(test, allow(dead_code))]
-fn mode(form: direct::Cpp, index: i64) -> i64 {
-    direct::with_fields(control(form, index), |r| r.mDisplayMode as i64).unwrap_or(0)
-}
-
 /// The main game form `form`'s toolkit calls of its host (`EEUIFMainGame::HostOp`), on the toolkit's Rust objects.
 #[cfg_attr(test, allow(dead_code))]
-pub(crate) fn main_form_toolkit(form: direct::Cpp, op: u32, a: i64, b: i64) -> Option<i64> {
+pub(crate) fn main_form_toolkit(form: world_stack::Handle, op: u32, a: i64, b: i64) -> Option<i64> {
     Some(match op {
         EE_SCREENS_MF_OP_SET_MODE => {
-            set_mode(form, a, b);
+            crate::iced_ui::hud_model::record_visible(a as u32, b == 1);
             0
         }
-        EE_SCREENS_MF_OP_MODE => mode(form, a),
-        EE_SCREENS_MF_OP_SET_DIRTY => {
-            direct::control_virtual(control(form, a), EeUiOp::SetDirty, 1, 0, &mut [0.0; 4]);
-            0
+        // Chat uses its own FormHost. This form only asks about the scenario message.
+        EE_SCREENS_MF_OP_MODE => {
+            debug_assert_eq!(a, EE_SCREENS_MF_CTL_DIALOG_MESSAGE);
+            crate::iced_ui::hud_model::dialog::shown() as i64
         }
+        // The HUD refreshes the minimap every frame.
+        EE_SCREENS_MF_OP_SET_DIRTY => 0,
         EE_SCREENS_MF_OP_IS_CURRENT => {
-            let current = direct::manager_call(direct::manager_of(form), EeUiManagerCall::CurrentForm, 0, 0, 0);
-            (current as direct::Cpp == form) as i64
+            let current = world_stack::current_form_ptr();
+            (current == form) as i64
         }
         _ => return None,
     })
 }
 
-/// The main panel group's toolkit calls: `owner` its form (`mOwner`), `main` the UI manager's main game form
-/// (`gUIManager->mMainGameForm`, whose panels `PANELS_OFF` closes), each asked only when the op needs it.
+/// Main panel visibility lives in the HUD model.
 #[cfg_attr(test, allow(dead_code))]
-pub(crate) fn main_group_toolkit(
-    owner: impl FnOnce() -> direct::Cpp,
-    main: impl FnOnce() -> direct::Cpp,
-    op: u32,
-    a: i64,
-    b: i64,
-) -> Option<i64> {
+pub(crate) fn main_group_visibility(op: u32, a: i64, b: i64) -> Option<i64> {
     match op {
-        EE_SCREENS_MGR_OP_SET_MODE => set_mode(owner(), a, b),
+        EE_SCREENS_MGR_OP_SET_MODE => crate::iced_ui::hud_model::record_visible(a as u32, b == 1),
         EE_SCREENS_MGR_OP_PANELS_OFF => {
             // the behaviours' (9, background 0x97) and the formations' (8, 0x98) panels closed
-            let form = main();
             for (group, bg) in [(9, 0x97), (8, 0x98)] {
-                let g = direct::form_call(form, EeUiFormCall::EntityGroup, group, 0) as direct::Cpp;
-                direct::group_call(g, EeUiEntityGroupCall::Disable, 0);
-                let b = direct::form_call(form, EeUiFormCall::BackgroundById, bg, 0) as direct::Cpp;
-                direct::background_call(b, EeUiBgCall::SetVisibility, 0, 0);
+                crate::iced_ui::hud_model::record_group(group, false);
+                crate::iced_ui::hud_model::record_background(bg, false);
             }
-        }
-        EE_SCREENS_MGR_OP_REMOVE_HOT_KEYS => {
-            direct::form_call(owner(), EeUiFormCall::RemoveAllHotKeysForAGroup, a as isize, 0);
         }
         _ => return None,
     }
@@ -553,10 +536,46 @@ pub(crate) fn main_group_toolkit(
 /// `kFormSplash` (ee/EEUIManager.h).
 const FORM_SPLASH: u32 = 23;
 
-/// The UI manager (`gUIManager`: the last manager made, on the toolkit's direct path; NULL before and after it).
+/// The UI thread's message host's ops on a form by its id (`EE_SCREENS_UI_OP_*_ID`: the loading screen's), decoded
+/// once from the host's `(op, [a, b, c])`; a model-backed screen answers from the screen stack and its model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ById {
+    Swap(u32),
+    Push(u32),
+    Visible(u32),
+    StatusValue { form: u32, control: u32, value: i64 },
+}
+
+impl TryFrom<(u32, [i64; 3])> for ById {
+    type Error = ();
+
+    fn try_from((op, [a, b, c]): (u32, [i64; 3])) -> Result<Self, ()> {
+        use crate::screens::ui_thread::*;
+        Ok(match op {
+            EE_SCREENS_UI_OP_SWAP_ID => ById::Swap(a as u32),
+            EE_SCREENS_UI_OP_PUSH_ID => ById::Push(a as u32),
+            EE_SCREENS_UI_OP_VISIBLE_ID => ById::Visible(a as u32),
+            EE_SCREENS_UI_OP_STATUS_VALUE_ID => ById::StatusValue { form: a as u32, control: b as u32, value: c },
+            _ => return Err(()),
+        })
+    }
+}
+
+/// One [`ById`] op -> its answer.
 #[cfg_attr(test, allow(dead_code))]
-fn manager() -> direct::Cpp {
-    direct::manager_of(core::ptr::null_mut())
+pub(crate) fn ui_message_by_id(by_id: ById) -> i64 {
+    match by_id {
+        ById::Swap(form) | ById::Push(form) => {
+            crate::iced_ui::navigate(form, matches!(by_id, ById::Swap(_)));
+            0
+        }
+        // Progress and visibility by id are only requested for the model-backed loading screen.
+        ById::Visible(form) => crate::iced_ui::nav_drawn(form) as i64,
+        ById::StatusValue { form, control, value } => {
+            crate::iced_ui::with_nav_model(form, |m| m.set_bar_value(control, value as i32));
+            0
+        }
+    }
 }
 
 /// The UI manager's calls of the UI thread's message host (`ee_screenscpp_ui_message`, `EE_SCREENS_UI_OP_*`;
@@ -565,64 +584,59 @@ fn manager() -> direct::Cpp {
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn ui_message_manager(op: u32, a: i64) -> Option<i64> {
     use crate::screens::ui_thread::*;
-    let call = |c: EeUiManagerCall, x: isize| direct::manager_call(manager(), c, x, 0, 0) as i64;
     Some(match op {
         EE_SCREENS_UI_OP_LOCK | EE_SCREENS_UI_OP_UNLOCK if a == 0 => {
-            call(EeUiManagerCall::LockForCopy, (op == EE_SCREENS_UI_OP_UNLOCK) as isize);
+            if op == EE_SCREENS_UI_OP_LOCK {
+                crate::frame::enter();
+            } else {
+                crate::frame::leave();
+            }
             0
         }
-        EE_SCREENS_UI_OP_HAS_MANAGER => (!manager().is_null()) as i64,
-        EE_SCREENS_UI_OP_CURRENT_FORM => call(EeUiManagerCall::CurrentForm, 0),
+        EE_SCREENS_UI_OP_HAS_MANAGER => super::ui_objects::manager().is_some() as i64,
+        EE_SCREENS_UI_OP_CURRENT_FORM => world_stack::current_form_ptr() as i64,
+        EE_SCREENS_UI_OP_CURRENT_FORM_IS => crate::iced_ui::current_form_is(a as u32) as i64,
         // a model-backed form (iced_ui::nav) has no object: while its screen is the top one, the toolkit's current
         // form stands for it (the loading screen swaps the lobby's screen as it swapped its form)
         EE_SCREENS_UI_OP_FORM_BY_ID if !crate::iced_ui::creates_toolkit_form(a as u32) => {
             if crate::iced_ui::nav_top_form() == Some(a as u32) {
-                call(EeUiManagerCall::CurrentForm, 0)
+                world_stack::current_form_ptr() as i64
             } else {
                 0
             }
         }
-        EE_SCREENS_UI_OP_FORM_BY_ID => direct::form_by_id(manager(), a as u32) as i64,
+        EE_SCREENS_UI_OP_FORM_BY_ID => world_stack::form_by_id(a as u32) as i64,
         EE_SCREENS_UI_OP_SWAP => {
-            // a model-backed screen on top of all is swapped out (the screen stack's), the form pushed in its place
-            if crate::iced_ui::nav_pop() {
-                call(EeUiManagerCall::Push, a as isize);
-            } else {
-                call(EeUiManagerCall::SwapForm, a as isize);
-            }
+            crate::iced_ui::swap_toolkit_form(a as world_stack::Handle);
             0
         }
         EE_SCREENS_UI_OP_PUSH => {
-            call(EeUiManagerCall::Push, a as isize);
+            world_stack::push(a as world_stack::Handle);
             0
         }
         EE_SCREENS_UI_OP_POP => {
-            // `CloseForm(NULL)`: the top screen of all, a model-backed one's (iced_ui::nav) when it is
-            if !crate::iced_ui::nav_pop() {
-                call(EeUiManagerCall::Pop, 0);
-            }
+            crate::iced_ui::close_top();
             0
         }
-        // a model-backed screen's queued request: the screens' push or swap, which go to the screen stack
         EE_SCREENS_UI_OP_SCREEN_REQUEST => {
             if let Some((form, swap)) = crate::iced_ui::take_screen_request() {
-                let op = if swap {
-                    crate::screens::save_load::EE_SCREENS_OP_SWAP_FORM
-                } else {
-                    crate::screens::menus::EE_SCREENS_OP_PUSH
-                };
-                crate::screens::toolkit::op(core::ptr::null_mut(), core::ptr::null_mut(), op, form, 0, 0, 0);
+                crate::iced_ui::navigate(form, swap);
             }
             0
         }
         EE_SCREENS_UI_OP_POP_TO => {
-            call(EeUiManagerCall::PopTo, a as isize);
+            // the form the toolkit's top: the model-backed screens over it close (the chat input over the main game
+            // form), as the toolkit's forms over it did
+            if world_stack::current_form_ptr() as i64 == a {
+                crate::iced_ui::nav_pop_over_toolkit();
+            }
+            world_stack::pop_to(a as world_stack::Handle);
             0
         }
-        EE_SCREENS_UI_OP_ON_STACK => (call(EeUiManagerCall::IsFormOnStack, a as isize) != 0) as i64,
-        EE_SCREENS_UI_OP_VISIBLE => (call(EeUiManagerCall::IsFormVisible, a as isize) != 0) as i64,
+        EE_SCREENS_UI_OP_ON_STACK => world_stack::on_stack(a as world_stack::Handle) as i64,
+        EE_SCREENS_UI_OP_VISIBLE => world_stack::is_visible(a as world_stack::Handle) as i64,
         EE_SCREENS_UI_OP_REDRAW => {
-            call(EeUiManagerCall::RedrawAll, 0);
+            crate::frame::request_redraw();
             0
         }
         _ => return None,
@@ -634,7 +648,6 @@ pub(crate) fn ui_message_manager(op: u32, a: i64) -> Option<i64> {
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn ui_game(op: u32, a: i64, b: i64) -> Option<i64> {
     use crate::screens::ui_game::*;
-    let call = |c: EeUiManagerCall, x: isize| direct::manager_call(manager(), c, x, 0, 0) as i64;
     let t = token();
     Some(match op {
         EE_SCREENS_UG_OP_NUM_PLAYERS => world(&t).map_or(0, |w| w.num_players() as i64),
@@ -645,25 +658,42 @@ pub(crate) fn ui_game(op: u32, a: i64, b: i64) -> Option<i64> {
             world(&t).and_then(|w| w.player(a as usize)).is_some_and(|p| p.has_computer_player()) as i64
         }
         EE_SCREENS_UG_OP_CIV_CHOSEN => current(&t).is_some_and(|p| p.player().saved.mCivilizationChosen) as i64,
+        // the loading screen is model-backed: the screens' swap and push by its id put it on the screen stack
         EE_SCREENS_UG_OP_SWAP_SPLASH => {
-            call(EeUiManagerCall::SwapForm, direct::form_by_id(manager(), FORM_SPLASH) as isize);
+            crate::iced_ui::navigate(FORM_SPLASH, true);
+            0
+        }
+        EE_SCREENS_UG_OP_SWAP_ID | EE_SCREENS_UG_OP_PUSH_ID => {
+            if op == EE_SCREENS_UG_OP_SWAP_ID && a == EE_SCREENS_UG_FORM_POST_GAME_SUMMARY {
+                // Drop pause/chat overlays first so the swap removes the HUD itself without resuming play.
+                while crate::iced_ui::nav_pop_swapped() {}
+            }
+            crate::iced_ui::navigate(a as u32, op == EE_SCREENS_UG_OP_SWAP_ID);
             0
         }
         EE_SCREENS_UG_OP_POP => {
-            call(EeUiManagerCall::Pop, 0);
+            world_stack::pop();
             0
         }
         EE_SCREENS_UG_OP_SWAP => {
-            call(EeUiManagerCall::SwapForm, a as isize);
+            // leave_map has unwound the toolkit to the game form. Discard its model-backed
+            // overlays without resuming play, then replace the game form itself. A push
+            // would reopen the HUD on summary exit after the world has been cleared.
+            while crate::iced_ui::nav_pop_swapped() {}
+            world_stack::swap(a as world_stack::Handle);
             0
         }
-        EE_SCREENS_UG_OP_FORM => direct::form_by_id(manager(), a as u32) as i64,
+        EE_SCREENS_UG_OP_FORM => world_stack::form_by_id(a as u32) as i64,
         EE_SCREENS_UG_OP_PUSH => {
-            call(EeUiManagerCall::Push, a as isize);
+            world_stack::push(a as world_stack::Handle);
             0
         }
         EE_SCREENS_UG_OP_COPY_LOCK => {
-            call(EeUiManagerCall::LockForCopy, (a == 0) as isize);
+            if a != 0 {
+                crate::frame::enter();
+            } else {
+                crate::frame::leave();
+            }
             0
         }
         _ => return None,

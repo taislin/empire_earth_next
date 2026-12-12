@@ -512,11 +512,6 @@ pub(crate) fn tree_player(tree: P) -> P {
     }
 }
 
-/// EETechTreeNode::GetHotKey: the node's hot key (its data's mHotKey), or NULL.
-pub fn ee_gamecpp_tech_node_hot_key(node: TechNodeId) -> *mut c_void {
-    crate::gamecpp::db_media::ee_gamecpp_db_hot_key(node_data(node).mHotKey)
-}
-
 /// Changes the epoch's lists (no host call inside `f`).
 fn with_lists<R>(epoch: TechNodeId, f: impl FnOnce(&mut store::EpochLists) -> R) -> R {
     store::with_mut(|s| f(s.lists_mut(epoch).expect("an epoch's lists")))

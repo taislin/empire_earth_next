@@ -326,7 +326,7 @@ pub fn seconds_left(victory_time: i32, game_time: u32, built: u32) -> u32 {
 
 /// `GetWonderCountdown`: the player whose wonder completes the team's count and the seconds left (NULL and 0 when
 /// the team lacks the wonders).
-pub fn ee_gamecpp_wonder_countdown(team: usize, out: *mut u32) -> *mut c_void {
+pub fn ee_gamecpp_wonder_countdown(team: usize, out: &mut u32) -> *mut c_void {
     let needed = crate::gamecpp::records::g_fields().mNumberOfWondersToWin;
     let (winner, value) = if ee_gamecpp_wonder_enough(team) {
         let mut entries = Vec::new();
@@ -361,7 +361,7 @@ pub fn ee_gamecpp_wonder_countdown(team: usize, out: *mut u32) -> *mut c_void {
     } else {
         (0, 0)
     };
-    *crate::gamecpp::records::at_head_mut(out as usize, 0) = value;
+    *out = value;
     winner as *mut c_void
 }
 

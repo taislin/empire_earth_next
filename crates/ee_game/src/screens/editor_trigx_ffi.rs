@@ -1,21 +1,10 @@
-//! The live adapter of the trigger tab's composed host ops (`editor_trigx.rs`): the C++ statement hosts by range
-//! (`ee_screenscpp_seetx` .. `_seinx`), the toolkit's calls (`EE_SCREENS_TRGX_R_*`) answered in Rust through
-//! `ee_ui::direct`, the hosts' entries (an op composed, else `None` for the C++ host's) and the `extern "C"` the
-//! C++ still calls (the place fills, the two sorts' comparisons, `EESETriggerJump`).
+//! Live trigger editor actions, scenario records, sorting and navigation.
 #![allow(clippy::unnecessary_cast)] // c_long and c_ulong are 32 bits on Windows, 64 on LP64
 
 use core::ffi::c_void;
 
-use ee_base::ustring::{ee_uwstring_assign, EeUWideStringObj};
-use ee_ui::comboobj::EeUiComboCall;
-use ee_ui::controlobj::EeUiControlCall;
-use ee_ui::direct::{self, Cpp};
-use ee_ui::editobj::EeUiEditCall;
-use ee_ui::obj::EeUiOp;
-
-use crate::screens::editor_direct::{combo_append, edit_line, edit_set_text, list_append};
 use crate::screens::editor_trigx::{self as trgx, *};
-use crate::screens::hud_direct::{label_set_text, resource_string};
+use crate::screens::hud_direct::resource_string;
 
 /// The `n` bytes at `p`.
 ///
@@ -106,19 +95,6 @@ unsafe fn record(op: u32, p: [usize; 3]) -> Option<i32> {
     }
 }
 
-/// `s = UWideString(text)`: the text up to a NUL made a string, then assigned (`operator=(const UWideString&)`).
-///
-/// # Safety
-/// `s` is a live string.
-pub(crate) unsafe fn wide_set(s: &mut EeUWideStringObj, text: &[u8]) {
-    let mut t = EeUWideStringObj::from_bytes(text);
-    // SAFETY: both live; the temporary freed once
-    unsafe {
-        ee_uwstring_assign(s.rec, t.rec);
-        t.free();
-    }
-}
-
 /// `gWorld.mScenarioManager`.
 pub(crate) fn scenario_manager() -> *mut c_void {
     use ee_sim::scenario::entry::{element_record, EE_SCENARIO_EN_MANAGER};
@@ -127,13 +103,12 @@ pub(crate) fn scenario_manager() -> *mut c_void {
 
 /// `gWorld.mScenarioManager->GetEntry(list, index)` (0 past the end).
 pub(crate) fn scenario_entry(list: u32, index: u32) -> usize {
-    ee_sim::ids::ScenarioManagerId::from_raw(scenario_manager() as usize as u64)
-        .and_then(|mid| {
-            ee_sim::scenario::store::with_manager(mid, |mgr| {
-                mgr.lists.list(list).get(index as usize).map_or(0, |id| id.to_raw() as usize)
-            })
-        })
-        .unwrap_or(0)
+    scenario_element(list, index).map_or(0, |id| id.to_raw() as usize)
+}
+
+pub(crate) fn scenario_element(list: u32, index: u32) -> Option<ee_sim::ids::ScenarioElementId> {
+    let manager = ee_sim::ids::ScenarioManagerId::from_raw(scenario_manager() as usize as u64)?;
+    ee_sim::scenario::store::with_manager(manager, |m| m.lists.list(list).get(index as usize).copied())?
 }
 
 /// The ids `p` holds (`n` `uint32_t`s) as the C++ widened them (`std::vector<unsigned long>(p, p + n)`).
@@ -146,11 +121,6 @@ unsafe fn ids_in(p: usize, n: i32) -> Vec<u32> {
     }
     // SAFETY: the contract
     unsafe { core::slice::from_raw_parts(p as *const u32, n as usize) }.iter().map(|&v| v as u32).collect()
-}
-
-thread_local! {
-    /// `sSeobUnits`: the object's units `EE_SCREENS_SEOBX_UNITS_GET` keeps.
-    static SEOB_UNITS: core::cell::RefCell<Vec<u32>> = const { core::cell::RefCell::new(Vec::new()) };
 }
 
 /// The statements on the scenario's records (were the statement hosts' cases: the elements' texts, numbers and
@@ -297,18 +267,6 @@ unsafe fn scenario(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -
                 ee_scenario_en_object_set_name(e, &text_in());
                 0
             }
-            EE_SCREENS_SEOBX_SET_UNITS => {
-                let ids = ids_in(p[1], i[0]);
-                store::with_object_mut(eid(), |o| o.mUnits.assign(&ids));
-                0
-            }
-            EE_SCREENS_SEOBX_UNITS_GET => {
-                let v = store::with_object(eid(), |o| o.mUnits.items.clone()).unwrap_or_default();
-                SEOB_UNITS.with(|s| *s.borrow_mut() = v);
-                0
-            }
-            EE_SCREENS_SEOBX_UNITS_COUNT => SEOB_UNITS.with(|s| s.borrow().len() as i32),
-            EE_SCREENS_SEOBX_UNITS_AT => SEOB_UNITS.with(|s| s.borrow()[i[0] as usize] as i32),
             // ee_screenscpp_setrx: the trigger and its entries
             EE_SCREENS_SETRX_SET_NAME => {
                 let t = text_in();
@@ -425,6 +383,10 @@ unsafe fn scenario(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -
                 store::with_area_mut(eid(), |a| a.mText.assign_bytes(&t));
                 0
             }
+            EE_SCREENS_SEARX_SET_SELECT_MODE => {
+                store::with_area_mut(eid(), |a| a.mFields.mSelectMode = i[0] as _);
+                0
+            }
             EE_SCREENS_SEARX_SET_RECT => {
                 ee_scenario_en_area_set_rectangle(e, f[0], f[1], f[2], f[3]);
                 0
@@ -440,109 +402,32 @@ unsafe fn scenario(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -
 
 /// One statement of the family: a toolkit call answered here, else its file's C++ statement host.
 fn statement(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 {
-    let c = p[0] as Cpp;
     // SAFETY: the statements' contract (editor_trigx.rs): live controls and objects, p1 i0 bytes of a text, p2 the
     // out word or a buffer of i3 bytes
     unsafe {
         match op {
-            EE_SCREENS_TRGX_R_LABEL_SET_TEXT => {
-                label_set_text(c, &bytes(p[1], i[0]));
+            EE_SCREENS_TRGX_R_SET_TRIGGER_TEXT => {
+                crate::screens::editor_form_ffi::set_trigger_text(i[1] != 0, &bytes(p[1], i[0]));
                 0
             }
-            EE_SCREENS_TRGX_R_EDIT_SET_TEXT => {
-                edit_set_text(c, &bytes(p[1], i[0]));
-                0
+            EE_SCREENS_TRGX_R_TRIGGER_NAME => {
+                out(p, i, &crate::screens::editor_form_ffi::editor_snapshot().trigger_draft.name)
             }
-            EE_SCREENS_TRGX_R_EDIT_LINE => out(p, i, &edit_line(c)),
-            EE_SCREENS_TRGX_R_EDIT_ALL_TEXT => {
-                let t = direct::edit_call(c, EeUiEditCall::AllText, 0, 0).unwrap_or(0);
-                out(p, i, &direct::c_bytes(t as *const c_void))
-            }
-            EE_SCREENS_TRGX_R_COMBO_TEXT => {
-                let label = direct::combo_call(c, EeUiComboCall::Part, 4, 0).unwrap_or(0) as Cpp;
-                out(p, i, &crate::screens::hud_direct::label_text(label))
-            }
-            EE_SCREENS_TRGX_R_COMBO_APPEND => {
-                combo_append(c, &bytes(p[1], i[0]));
-                0
-            }
-            EE_SCREENS_TRGX_R_COMBO_CLEAR => {
-                direct::combo_call(c, EeUiComboCall::DeleteAllEntries, 0, 0);
-                0
-            }
-            EE_SCREENS_TRGX_R_COMBO_SELECT => {
-                direct::combo_call(c, EeUiComboCall::SetCurrentSelection, i[0] as u32 as u32 as isize, 0);
-                0
-            }
-            EE_SCREENS_TRGX_R_LIST_CLEAR => {
-                direct::list_op(c, EeUiOp::ListDeleteAll, 0, 0, 0);
-                0
-            }
-            EE_SCREENS_TRGX_R_LIST_APPEND => {
-                list_append(c, &bytes(p[1], i[0]));
-                0
-            }
-            EE_SCREENS_TRGX_R_TRIGGER_EVENT => {
-                let e = direct::control_call(c, EeUiControlCall::TriggerEvent, i[0] as u32 as isize, 0);
-                found(p, e as usize)
-            }
-            EE_SCREENS_TRGX_R_SET_TRIGGER => {
-                direct::control_call(c, EeUiControlCall::SetTrigger, i[0] as u32 as isize, p[1] as isize);
-                0
-            }
-            EE_SCREENS_TRGX_R_EVENT_CALL => {
-                direct::control_virtual(c, EeUiOp::FormEventCall, p[1] as isize, i[0] as isize, &mut [0.0; 4]);
-                0
+            EE_SCREENS_TRGX_R_TRIGGER_DESCRIPTION => {
+                out(p, i, &crate::screens::editor_form_ffi::editor_snapshot().trigger_draft.description)
             }
             EE_SCREENS_TRGX_R_STRING => match resource_string(i[0] as u32 as i64) {
                 Some(t) => out(p, i, t),
                 None => -1,
             },
-            EE_SCREENS_TRGX_R_SLOT => {
-                let s = crate::screens::editor_direct::slot(p[0], i[0] != 0, i[1] as u32, i[2] as u32);
-                found(p, if s.is_null() { 0 } else { *s })
-            }
-            EE_SCREENS_TRGX_R_SETS_CONTROL => {
-                let tab = p[0] as *const crate::screens::editor_tscreen_ffi::EeScreensSeTriggerTab;
-                let control =
-                    crate::screens::editor_tscreen_ffi::ee_screens_sets_control(tab, i[0] as u32, i[1] as u32);
-                found(p, control as usize)
-            }
             EE_SCREENS_TRGX_R_SETS_SUB_SELECT => {
-                let tab = p[0] as *const crate::screens::editor_tscreen_ffi::EeScreensSeTriggerTab;
-                crate::screens::editor_tscreen_ffi::ee_screens_sets_sub_select(tab, i[0] as u32, i[1]);
-                0
-            }
-            EE_SCREENS_TRGX_R_SETS_CALL => {
-                let tab = p[0] as *const crate::screens::editor_tscreen_ffi::EeScreensSeTriggerTab;
-                crate::screens::editor_tscreen_ffi::ee_screens_sets_call(
-                    tab,
-                    i[0] as u32,
-                    i[1] as u32,
-                    0.0,
-                    0.0,
-                    core::ptr::null_mut(),
-                );
-                0
-            }
-            // the hide-UI event's two views (`EESETriggerScreen::Enter`'s inline `SetRectangles`): its Rust event
-            // found through the box, the views set in Rust
-            EE_SCREENS_SETSX_HIDE_UI_VIEWS => {
-                let mut event = 0usize;
-                let q = [p[0], p[1], &mut event as *mut usize as usize];
-                crate::screens::editor_hosts::setsx(EE_SCREENS_SETSX_CHECKED_EVENT, q, i, f);
-                if let Some(ev) = crate::screens::editor_whole_ffi::see_from_ui_event(event as *mut c_void) {
-                    crate::screens::editor_whole_ffi::ee_screens_see_hide_ui_views(&ev, f.as_ptr(), p[1] as *const f32);
+                if let Some(tab) = crate::screens::editor_groups_ffi::trigger_tab(p[0]) {
+                    tab.select(i[0] as u32, i[1]);
                 }
                 0
             }
-            // the counted objects' releases (a path, an event, a paint action, a lasso: UReferenceCounter's, Rust's)
-            EE_SCREENS_SEINX_PATH_RELEASE
-            | EE_SCREENS_SEINX_EVENT_RELEASE
-            | EE_SCREENS_SETSX_EVENT_RELEASE
-            | EE_SCREENS_SEARX_PAINT_RELEASE
-            | EE_SCREENS_SEOBX_LASSO_RELEASE => {
-                crate::screens::obj_direct::ref_release(p[0]);
+            EE_SCREENS_TRGX_R_SETS_CALL => {
+                crate::screens::editor_calls::sets_call(p[0], i[0] as u32, i[1] as u32);
                 0
             }
             _ => {
@@ -552,44 +437,13 @@ fn statement(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> i32 
                 if let Some(r) = record(op, p) {
                     return r;
                 }
-                if let Some(r) = crate::screens::editor_instructions_ffi::seinx(op, p, i) {
-                    return r;
-                }
-                if let Some(r) = crate::screens::editor_instructions_ffi::sein_directories(op, p, i) {
-                    return r;
-                }
                 use crate::screens::editor_hosts as hosts;
                 match op {
                     0..=199 => hosts::seetx(op, p, i, f),
                     200..=299 => hosts::seobx(op, p, i, f),
                     300..=399 => hosts::setrx(op, p, i, f),
-                    400..=499 => hosts::setsx(op, p, i, f),
+                    400..=499 => hosts::setsx(op, f),
                     500..=599 => hosts::searx(op, p, i, f),
-                    _ if op == crate::screens::editor_trigx::EE_SCREENS_SEINX_NEW_FILE_COMBO => {
-                        const IDS: [u32; 3] = [0x44d, 0x44f, 0x451];
-                        let kind = i[0];
-                        let pat = if kind == crate::screens::editor_instructions::EE_SCREENS_SEIN_FILES_MAP {
-                            c"*.jpg"
-                        } else if kind == crate::screens::editor_instructions::EE_SCREENS_SEIN_FILES_MOVIE {
-                            c"*.mpg"
-                        } else {
-                            c"*.mp3"
-                        };
-                        let font = crate::gamecpp::globals::get!(gSeplScreenFont) as usize;
-                        let c = crate::screens::ui_make::make_file_combo(
-                            p[0],
-                            pat,
-                            IDS[kind as usize],
-                            font,
-                            f[0],
-                            f[1],
-                            150,
-                            p[1],
-                            i[1] as u32,
-                        );
-                        *(p[2] as *mut usize) = c;
-                        0
-                    }
                     _ => 0,
                 }
             }
@@ -606,11 +460,6 @@ fn live() -> impl FnMut(u32, [usize; 3], &mut [i32; 4], &mut [f32; 4]) -> i32 {
 
 /// The effect (`condition` false) or condition screen's generic host.
 pub(crate) fn seet(condition: bool, op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> Option<i32> {
-    if op == crate::screens::editor_effects::EE_SCREENS_SEET_OP_EVENT_RELEASE {
-        // the event's release (UReferenceCounter's: Rust's)
-        crate::screens::obj_direct::ref_release(p[1]);
-        return Some(0);
-    }
     trgx::seet(&mut live(), condition, op, p, i, f)
 }
 
@@ -630,31 +479,11 @@ pub(crate) fn sets(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -
 }
 
 /// The area screen's host.
-pub(crate) fn sear(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> Option<i32> {
-    trgx::sear(&mut live(), op, p, i, f)
-}
-
-/// The instructions tab's host.
-pub(crate) fn sein(op: u32, p: [usize; 3], i: &mut [i32; 4], f: &mut [f32; 4]) -> Option<i32> {
-    trgx::sein(&mut live(), op, p, i, f)
+pub(crate) fn sear(op: u32, i: &mut [i32; 4], f: &mut [f32; 4]) -> Option<i32> {
+    trgx::sear(&mut live(), op, i, f)
 }
 
 // ---- the C ABI (the C++ that still calls these by name forwards here)
-
-/// `FillPlaceComboBox(areas, label, combo)` ([`fill_place`]).
-pub fn ee_screens_trgx_fill_place(areas: bool, label: *mut c_void, combo: *mut c_void) {
-    trgx::fill_place(&mut live(), areas, label as usize, combo as usize);
-}
-
-/// `FillScenarioComboBox(combo, label, areas)` ([`fill_scenario`]).
-pub fn ee_screens_trgx_fill_scenario(combo: *mut c_void, label: *mut c_void, areas: bool) {
-    trgx::fill_scenario(&mut live(), combo as usize, label as usize, areas);
-}
-
-/// `FillAreaObjectComboBox(label, combo, areas)` ([`fill_area_object`]).
-pub fn ee_screens_trgx_fill_area_object(label: *mut c_void, combo: *mut c_void, areas: bool) {
-    trgx::fill_area_object(&mut live(), label as usize, combo as usize, areas);
-}
 
 /// `SeetTechNameLess`'s comparison ([`tech_less`]).
 pub fn ee_screens_trgx_tech_less(a: i32, b: i32) -> bool {
@@ -696,6 +525,6 @@ mod record_tests {
         );
         ee_sim::scenario::store::remove_cond_entry(w);
         ee_sim::scenario::store::remove_eff_entry(e);
-        assert_eq!(record(EE_SCREENS_SEETX_ALIGN, [c, 0, 0]), None);
+        assert_eq!(record(u32::MAX, [c, 0, 0]), None);
     }
 }

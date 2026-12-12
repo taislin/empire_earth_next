@@ -346,26 +346,6 @@ pub(crate) fn surface_render_scale(surface: *mut c_void) -> f32 {
     with(|gx| gx.s(id(surface)).scale)
 }
 
-pub(crate) unsafe fn gx_surface_draw_text(
-    surface: *mut c_void,
-    bounds: *const RECT,
-    draw: TextCallback,
-    context: *mut c_void,
-) -> GxResult {
-    let guard = lock();
-    let job = guard.gx.borrow_mut().draw_text_begin(id(surface), *bounds);
-    let mut pending = match job {
-        TextJob::Done(result) => return result,
-        TextJob::Pending(pending) => pending,
-    };
-    let (left, top) = (pending.bounds.left, pending.bounds.top);
-    let target = pending.font_target();
-    // the state borrow is released: the callback may call other GX functions
-    let drawn = draw(&target, left as i32, top as i32, context);
-    let result = guard.gx.borrow_mut().draw_text_finish(pending, drawn);
-    result
-}
-
 pub(crate) fn vb_release(buffer: *mut c_void) -> u32 {
     let guard = lock();
     let mut vbs = guard.vbs.borrow_mut();

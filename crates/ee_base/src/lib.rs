@@ -29,15 +29,15 @@ pub mod panic;
 /// The crate ee_plat_core before the restructure.
 /// cbindgen:ignore
 pub mod plat_core;
-/// The crate ee_plat_sdl before the restructure.
-/// cbindgen:ignore
-pub mod plat_sdl;
 /// The crate ee_plat_sys before the restructure.
 /// cbindgen:ignore
 pub mod plat_sys;
 /// The crate ee_plat_ui before the restructure.
 /// cbindgen:ignore
 pub mod plat_ui;
+/// Main-thread window management and input delivery.
+/// cbindgen:ignore
+pub mod plat_winit;
 pub mod png;
 /// The crate ee_random before the restructure.
 pub mod random;

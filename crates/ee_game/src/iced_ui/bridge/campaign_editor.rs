@@ -1,103 +1,123 @@
-//! The campaign editor's (form 24) live reader and executor (lane P3-5).
+//! The campaign editor's (form 24) reader and executor (lane P3-5). The editor is model-backed: what its form's
+//! controls held is the screen's model (`nav::Model`, the screen stack's entry for form 24), which the reader copies
+//! and the executor writes; its events run on the formless host.
 
 #[cfg(not(test))]
-use ee_ui::direct::{self, Cpp};
+use super::super::campaign_editor::FORM_CAMPAIGN_EDITOR;
+use super::super::campaign_editor::{self, Action};
+use super::super::nav::Model;
+use crate::screens::campaign_editor::{apply, ControlOp, EE_SCREENS_CE_SELECTED};
+
+/// The editor's model as the screen reads it, with the game's strings and the editor's lock state.
+#[cfg(not(test))]
+struct ModelHost(Model);
 
 #[cfg(not(test))]
-use super::super::campaign_editor;
+fn text(bytes: Vec<u8>) -> String {
+    String::from_utf8_lossy(&bytes).into_owned()
+}
 
 #[cfg(not(test))]
-struct LiveCampaignEditorHost(Cpp);
-
-#[cfg(not(test))]
-impl campaign_editor::CampaignEditorUiHost for LiveCampaignEditorHost {
+impl campaign_editor::CampaignEditorUiHost for ModelHost {
     fn string(&mut self, id: u32) -> String {
-        crate::screens::hud_direct::resource_string(id as i64)
-            .map(|b| String::from_utf8_lossy(b).into_owned())
-            .unwrap_or_default()
+        crate::screens::hud_direct::resource_string(id as i64).map(|b| text(b.to_vec())).unwrap_or_default()
     }
 
     fn edit_text(&mut self, control: u32) -> String {
-        use crate::screens::campaign_editor::CampaignEditorHost;
-        let mut host = crate::screens::menus_ffi::Form(self.0, std::ptr::null_mut());
-        let bytes = host.text(crate::screens::menus::EE_SCREENS_TEXT_EDIT, control);
-        String::from_utf8_lossy(&bytes).into_owned()
+        text(self.0.edit_text(control))
+    }
+
+    fn label(&mut self, control: u32) -> String {
+        text(self.0.label(control))
     }
 
     fn list_lines(&mut self, control: u32) -> Vec<String> {
-        let ctl = direct::control(self.0, control);
-        if ctl.is_null() {
-            return Vec::new();
-        }
-        let mut lines = Vec::new();
-        let mut i = 0isize;
-        while let Some(line) = direct::list_line(ctl, i) {
-            lines.push(String::from_utf8_lossy(&line).into_owned());
-            i += 1;
-        }
-        lines
+        self.0.list_lines(control).into_iter().map(text).collect()
     }
 
     fn list_selected(&mut self, control: u32) -> Option<usize> {
-        use crate::screens::campaign_editor::CampaignEditorHost;
-        let mut host = crate::screens::menus_ffi::Form(self.0, std::ptr::null_mut());
-        let sel = host.call(crate::screens::save_load::EE_SCREENS_OP_FORM_LIST_SELECTED, 0, control, 0);
-        (sel != u32::MAX).then_some(sel as usize)
+        let selected = self.0.list_selection_checked(control).filter(|_| self.0.list_count(control) > 0);
+        selected.map(|s| s as usize)
     }
 
     fn combo_lines(&mut self, control: u32) -> Vec<String> {
-        use crate::screens::campaign_editor::CampaignEditorHost;
-        let mut host = crate::screens::menus_ffi::Form(self.0, std::ptr::null_mut());
-        let count = host.call(crate::screens::campaign_editor::EE_SCREENS_OP_CE_COMBO_COUNT, control, 0, 0);
-        let mut out = Vec::with_capacity(count.min(256) as usize);
-        for i in 0..count.min(256) {
-            let bytes =
-                host.text(crate::screens::settings_form::EE_SCREENS_TEXT_COMBO_DATA, control << 16 | (i & 0xffff));
-            out.push(String::from_utf8_lossy(&bytes).into_owned());
-        }
-        out
+        self.0.combo_lines(control).into_iter().map(text).collect()
     }
 
     fn combo_selected(&mut self, control: u32) -> Option<usize> {
-        use crate::screens::campaign_editor::CampaignEditorHost;
-        let mut host = crate::screens::menus_ffi::Form(self.0, std::ptr::null_mut());
-        let sel = host.call(crate::screens::campaign_editor::EE_SCREENS_OP_CE_COMBO_SELECTION, control, 0, 0);
-        (sel != u32::MAX).then_some(sel as usize)
+        self.0.combo_selection_checked(control).map(|s| s as usize)
     }
 
     fn is_unlocked(&mut self) -> bool {
-        use crate::screens::campaign_editor::CampaignEditorHost;
-        let mut host = crate::screens::menus_ffi::Form(self.0, std::ptr::null_mut());
-        host.call(crate::screens::campaign_editor::EE_SCREENS_GAME_CE_UNLOCKED, 0, 0, 0) != 0
+        crate::screens::campaign_model_ffi::call(crate::screens::campaign_editor::EE_SCREENS_GAME_CE_UNLOCKED)
+            .is_some_and(|unlocked| unlocked != 0)
+    }
+
+    fn description_top(&mut self) -> Option<u32> {
+        Some(self.0.edit_top(campaign_editor::CTL_DESCRIPTION_EDIT))
     }
 }
 
+/// The editor's state, read from its model (empty while it is not on the screen stack).
 #[cfg(not(test))]
-pub(crate) fn read_campaign_editor_snapshot(form: Cpp) -> campaign_editor::Snapshot {
-    campaign_editor::Snapshot::read(&mut LiveCampaignEditorHost(form))
+pub(crate) fn read_campaign_editor_snapshot() -> campaign_editor::Snapshot {
+    let model = crate::iced_ui::with_nav_model(FORM_CAMPAIGN_EDITOR, |m| m.clone()).unwrap_or_default();
+    campaign_editor::Snapshot::read(&mut ModelHost(model))
+}
+
+/// Both fixture and mouse selection go through the model's change trigger.
+fn register_selection(model: &mut Model) {
+    model.set_selection_event(campaign_editor::CTL_FILE_LIST, EE_SCREENS_CE_SELECTED);
 }
 
 #[cfg(not(test))]
-pub(crate) fn dispatch_campaign_editor_action(form: Cpp, action: campaign_editor::Action) {
+pub(super) fn opened() {
+    crate::iced_ui::with_nav_model(FORM_CAMPAIGN_EDITOR, register_selection);
+    crate::screens::campaign_editor_ffi::dispatch(crate::screens::campaign_editor::EE_SCREENS_CE_OPEN);
+}
+
+/// Apply a widget action while the navigation model is borrowed. Return any event
+/// for dispatch after the borrow ends, since it can read and refresh the same model.
+fn model_action(model: &mut Model, action: Action) -> Option<u32> {
     match action {
-        campaign_editor::Action::SetEditText { control, text } => {
-            use crate::screens::menus::MenuHost;
-            let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
-            host.set_edit_text(control, text.as_bytes());
+        Action::SetEditText { control, text } => {
+            apply(model, control, ControlOp::SetEditText(text.as_bytes()));
         }
-        campaign_editor::Action::SelectListLine { control, line } => {
-            use crate::screens::campaign_editor::CampaignEditorHost;
-            let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
-            host.call(crate::screens::campaign_editor::EE_SCREENS_OP_CE_LIST_SELECT, control, line, 1);
+        Action::SelectListLine { control, line } => return model.list_select(control, line, true),
+        Action::SelectComboLine { control, line } => {
+            apply(model, control, ControlOp::ComboSelect(line));
         }
-        campaign_editor::Action::SelectComboLine { control, line } => {
-            use crate::screens::settings_form::SettingsHost;
-            let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
-            host.combo_select(control, line);
+        Action::Event(event) => return Some(event),
+        Action::DescriptionTop(top) => model.set_edit_top(campaign_editor::CTL_DESCRIPTION_EDIT, top),
+    }
+    None
+}
+
+#[cfg(not(test))]
+pub(crate) fn dispatch_campaign_editor_action(action: Action) {
+    if let Some(Some(event)) = crate::iced_ui::with_nav_model(FORM_CAMPAIGN_EDITOR, |m| model_action(m, action)) {
+        crate::screens::campaign_editor_ffi::dispatch(event);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_changed_campaign_row_loads_a_campaign() {
+        let mut model = Model::default();
+        register_selection(&mut model);
+        for control in [campaign_editor::CTL_FILE_LIST, campaign_editor::CTL_AVAILABLE_LIST] {
+            model.list_append(control, b"one");
+            model.list_append(control, b"two");
         }
-        campaign_editor::Action::Event(event) => {
-            let mut host = crate::screens::menus_ffi::Form(form, std::ptr::null_mut());
-            crate::screens::campaign_editor_ffi::dispatch(&mut host, event);
-        }
+        let select = |control, line| Action::SelectListLine { control, line };
+        let list = campaign_editor::CTL_FILE_LIST;
+        assert_eq!(model_action(&mut model, select(list, 0)), Some(EE_SCREENS_CE_SELECTED));
+        assert_eq!(model_action(&mut model, select(list, 0)), None);
+        assert_eq!(model_action(&mut model, select(campaign_editor::CTL_AVAILABLE_LIST, 1)), None);
+        assert_eq!(model_action(&mut model, select(list, 1)), Some(EE_SCREENS_CE_SELECTED));
+        assert_eq!(model.list_selection_checked(list), Some(1));
     }
 }

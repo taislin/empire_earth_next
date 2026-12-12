@@ -1,11 +1,16 @@
-//! `EEUICSelectUnits::RustOp` whole in Rust over one-statement shims (UI lane round 16): the picker, the lasso's
-//! selections, the click action, the point under the mouse (the trigger tab's) and the base's left press.
-
+//! The original selection action trace for HUD and editor replay tests.
 use crate::screens::game_cpp::Cpp;
 use crate::screens::select_units::*;
 
 /// The select control's op `op` on `ctl` (its `EEUIRustControl*`) with the op's floats `f`; `None` for another host's.
-pub(crate) fn op<C: Cpp + ?Sized>(c: &mut C, ctl: usize, op: u32, a: i64, b: i64, f: &mut [f32]) -> Option<i64> {
+pub(crate) fn op(
+    c: &mut crate::screens::game_cpp::Fake,
+    ctl: usize,
+    op: u32,
+    a: i64,
+    b: i64,
+    f: &mut [f32],
+) -> Option<i64> {
     Some(match op {
         EE_SCREENS_SU_PICK => c.su_pick() as i64,
         EE_SCREENS_SU_LASSO_TYPE => {

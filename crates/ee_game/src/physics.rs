@@ -183,10 +183,6 @@ enum EePhysCpp {
     /// `gUserInterface->AddChatLogEntry(*(UWideString*)p, 0)`
     IsMainGameForm,
     OptionsButtonBlink,
-    /// `gISKeyboard != NULL ? gISKeyboard->GetEntity(kKeyShift, *(ISEntity**)a0) : -1`
-    ShiftKey,
-    /// `((ISEntity*)p)->GetValue()`
-    EntityValue,
 }
 
 use EePhysCpp as O;
@@ -361,21 +357,6 @@ mod answers {
                     crate::screens::ui_direct::options_button_blink();
                     0
                 }
-                // gISKeyboard != NULL ? gISKeyboard->GetEntity(kKeyShift, *(ISEntity**)a0) : -1
-                O::ShiftKey => {
-                    let k = ee_base::input::system::system_keyboard();
-                    if k.is_null() {
-                        -1
-                    } else {
-                        ee_base::input::ffi::ee_input_keyboard_entity(
-                            k,
-                            225,
-                            core::ptr::with_exposed_provenance_mut(a[0] as usize),
-                        ) as i64
-                    }
-                }
-                // entity->GetValue()
-                O::EntityValue => ee_base::input::ffi::ee_input_entity_value(p as *const _) as i64,
             }
         }
     }
@@ -850,12 +831,6 @@ fn chat(id: i64) {
     gc::wstr::resource(text, id as i32 as i64);
     gc::wstr::add_chat(text);
     gc::str_free(text);
-}
-
-/// The shift key is up (no keyboard: not).
-fn shift_key_up() -> bool {
-    let mut entity: P = 0;
-    h(O::ShiftKey, 0, &[&mut entity as *mut P as usize as i64]) == 0 && h(O::EntityValue, entity, &[]) == 0
 }
 
 /// The campaign texts as bytes: the campaign progress's user (`gCampaignUser`, "default"), the game's campaign (1) or
@@ -1967,7 +1942,7 @@ fn check_shift_mode(p: P) {
     if !player_shift_mode(current_player()) {
         return;
     }
-    if shift_key_up() {
+    if ee_base::input::bindings::shift_key_up() {
         let message =
             int_record(ee_sim::message_ids::EEMessageID::kMessageExitShiftMode, &[get!(r, mGameTime) as i32 as i64]);
         h(O::ProcessLocalInput, message, &[SLOT_NONE]);
@@ -2060,14 +2035,16 @@ pub unsafe fn ee_physics_time_string(p: *mut c_void, out: *mut c_char, capacity:
 }
 
 /// `GetMinutesAndSeconds`: a game time in ms (0: the current one) as whole minutes and the seconds past them.
-///
-/// # Safety
-/// Both outputs are writable.
-pub unsafe fn ee_physics_minutes_and_seconds(p: *mut c_void, minutes: *mut u32, seconds: *mut u32, time: u32) {
+pub(crate) fn minutes_and_seconds(p: *mut c_void, time: u32) -> (u32, u32) {
     let time = if time == 0 { get!(this(p), mGameTime) as u32 } else { time };
-    let m = time / 1000 / 60;
-    *minutes = m;
-    *seconds = time.wrapping_sub(m.wrapping_mul(60000)) / 1000;
+    (time / 60_000, time / 1000 % 60)
+}
+
+#[test]
+fn explicit_hud_times_split_at_minute_boundaries() {
+    for (time, expected) in [(999, (0, 0)), (59_999, (0, 59)), (60_000, (1, 0)), (u32::MAX, (71582, 47))] {
+        assert_eq!(minutes_and_seconds(core::ptr::null_mut(), time), expected);
+    }
 }
 
 pub fn ee_physics_unit_swap_kind(p: *mut c_void, unit: *mut c_void) -> i32 {

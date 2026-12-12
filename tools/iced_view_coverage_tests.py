@@ -172,7 +172,8 @@ pub enum WonDialog {
         self.assertEqual(errors, [])
         for key in ('screen:Hud', 'screen:CivName', 'editor_tab:Units', 'editor_tab:Elevation', 'trigger_sub:Objects',
                     'players_page:Ai', 'post_game_tab:Misc', 'civ_dialog:Load', 'intro_page:History',
-                    'won_sub_view:Login', 'staging_tab:TeamChat', 'dialog_mode:Password', 'file_picker:InGameLoad', 'settings_variant:InGame', 'hud_state:building'):
+                    'won_sub_view:Login', 'won_browser_page:News', 'won_browser_page:Help',
+                    'staging_tab:TeamChat', 'dialog_mode:Password', 'file_picker:InGameLoad', 'settings_variant:InGame', 'hud_state:building'):
             self.assertIn(key, keys)
 
     def _repo_inventory(self, edit):

@@ -1,3 +1,4 @@
+use super::legacy::*;
 use super::*;
 
 /// Every op with its arguments (the records at c read as words) and an answer from a closure.
@@ -24,19 +25,28 @@ impl<F: FnMut(u32, i64, i64) -> i64> UiHost for Log<F> {
     }
 }
 
-/// The constructor adds 13 settings controls, moves three lobby ranges and adds 33 engine controls; the engine
+#[test]
+fn startup_only_loads_database_forms_and_music() {
+    let mut h = Log { ops: Vec::new(), answer: |_, _, _| 0 };
+    construct(&mut h);
+    let actual: Vec<_> = h.ops.iter().map(|op| op.0).collect();
+    assert_eq!(actual, [EE_SCREENS_UM_OP_LOAD_DATABASE, EE_SCREENS_UM_OP_FORMS, EE_SCREENS_UM_OP_MUSIC]);
+    assert!(!crate::iced_ui::creates_toolkit_form(EE_SCREENS_UM_FORM_LOBBY as u32));
+    assert!(!crate::iced_ui::creates_toolkit_form(crate::iced_ui::FORM_SETTINGS));
+}
+
+/// The original constructor added 13 settings controls, moved three lobby ranges and added 33 engine controls; the engine
 /// combo's open list is at most eight lines.
 #[test]
-fn construct_adds_the_port_controls() {
+fn historical_port_controls() {
     let mut h = Log { ops: Vec::new(), answer: |op, _, _| if op == EE_SCREENS_UM_OP_ENGINE_COUNT { 12 } else { 0 } };
-    construct(&mut h);
+    add_port_controls(&mut h);
     let adds: Vec<_> = h.ops.iter().filter(|o| o.0 == EE_SCREENS_UM_OP_ADD_LIKE).collect();
     assert_eq!(adds.len(), 13 + 33);
     assert_eq!(h.ops.iter().filter(|o| o.0 == EE_SCREENS_UM_OP_MOVE).count(), 3);
     let combo = &adds[14].3;
     let top = f32::from_bits(combo[6]);
     assert_eq!(f32::from_bits(combo[7]), top + 0.025 + 8.0 * 0.034);
-    assert_eq!(h.ops.last().unwrap().0, EE_SCREENS_UM_OP_SAVE_EVENT);
 }
 
 /// F9 posts the screenshot and skips the base update.
@@ -80,7 +90,12 @@ impl UiHost for Replay {
         assert_eq!((op, a, b), (want.0, want.1, want.2), "line {line}: op {at}");
         assert_eq!(record(op, c), want.4, "line {line}: op {at}'s record");
         self.at += 1;
-        want.3
+        let result = want.3;
+        if op == EE_SCREENS_UM_OP_LOAD_DATABASE {
+            // Retain coverage of the historical table edits without installing them at startup.
+            add_port_controls(self);
+        }
+        result
     }
 }
 
@@ -96,6 +111,12 @@ fn golden_ui_manager() {
         let (body, result) = line.rsplit_once('=').unwrap();
         let mut parts = body.split('|');
         let kind = parts.next().unwrap();
+        if kind == "K" {
+            // The original constructor registered event factories before loading the database
+            // and attached the save activation event last. Both now live outside the constructor.
+            assert_eq!(parts.next(), Some("1 0 0 0"));
+            assert_eq!(parts.next_back(), Some("8 0 0 0"));
+        }
         let ops = parts
             .map(|p| {
                 let mut w = p.split(' ');

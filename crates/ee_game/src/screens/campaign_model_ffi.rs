@@ -4,10 +4,7 @@
 
 use std::sync::Mutex;
 
-use crate::screens::campaign_editor::*;
 use crate::screens::campaign_model::{CampaignModel, CampaignModelHost};
-use crate::screens::menus::EE_SCREENS_TEXT_EDIT;
-use crate::screens::menus_ffi::Form;
 
 /// The model (the original's `gCampaignEditor` but its campaign). No host op re-enters the editor's events, so the
 /// lock is held across the model's host calls.
@@ -37,13 +34,7 @@ fn model() -> std::sync::MutexGuard<'static, CampaignModel> {
 }
 
 /// The model's answer to an editor call (`EE_SCREENS_GAME_CE_*`); `None` for the toolkit's and the other calls.
-/// `EE_SCREENS_GAME_CE_CHANGED` (control, field): the edit box's text against the model's field.
-pub(crate) fn call(form: &mut Form, op: u32, a: u32, b: u32) -> Option<u32> {
-    if op == EE_SCREENS_GAME_CE_CHANGED {
-        let edit = form.get(EE_SCREENS_TEXT_EDIT, a);
-        let field = text(EE_SCREENS_TEXT_CE_FIELD, b).unwrap_or_default();
-        return Some((edit != field) as u32);
-    }
+pub(crate) fn call(op: u32) -> Option<u32> {
     model().op(&mut Cpp, op)
 }
 

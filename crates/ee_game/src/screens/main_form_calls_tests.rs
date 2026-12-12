@@ -96,13 +96,9 @@ fn the_form() {
         "mf_info_unit_type(64)\nunit_class_count()\nunit_class_exists(4)\nplayer_class_has_button(4)"
     );
     let mut f = Fake::default();
-    f.answer("mf_control", &[30]).answer("bitmap_new", &[31]);
+    f.answer("mf_info_portrait_id", &[31]);
     run(&mut f, EE_SCREENS_MF_OP_INFO_PORTRAIT, 0, 0);
-    assert_eq!(
-        f.calls(),
-        "mf_control(64, 223)\nbitmap_new()\nmf_info_set_face(64, 31, 30)\nui_bitmap_set_bitmap(30, 31)\n\
-         control_set_display_mode(30, 1)\ncontrol_refresh_opacity(30)\nbitmap_dereference(31)"
-    );
+    assert_eq!(f.calls(), "mf_info_portrait_id(64)");
     let mut f = Fake::default();
     f.answer("screen_event_new", &[50, 51]);
     let mut io = EeScreensMainFormIo { n: [(EE_SCREENS_MF_NO_EVENT as i64) | (3 << 32), 4], ..Default::default() };
@@ -122,9 +118,9 @@ fn the_form() {
     let mut f = Fake::default();
     assert_eq!(run(&mut f, EE_SCREENS_MF_OP_ICON_BAR_UPDATE, 0, 0).0, Some(0));
     let mut f = Fake::default();
-    f.answer("mf_control", &[6]);
-    assert_eq!(run(&mut f, EE_SCREENS_MF_OP_SAVED_GROUP_REFRESH, 12, 0).0, Some(1));
-    assert_eq!(f.calls(), format!("mf_control(64, 12)\nshell_op(6, {})", EE_SCREENS_SKOP_SG_REFRESH));
+    f.answer("current_player", &[1]);
+    assert_eq!(run(&mut f, EE_SCREENS_MF_OP_SAVED_GROUP_REFRESH, 215, 0).0, Some(1));
+    assert_eq!(f.calls(), "current_player()\nplayer_group(3)");
     let mut f = Fake::default();
     let (_, io) = {
         f.out("team_wonder_countdown", 99).answer("team_wonder_countdown", &[77]);
@@ -203,7 +199,6 @@ fn the_mouse_modes_round_9() {
     f.answer("md_damage", &[2]);
     assert_eq!(run(&mut f, EE_SCREENS_MF_OP_MD_DAMAGE, 1, 2).1.f[0], 2.0);
     for op in [
-        EE_SCREENS_MF_OP_MD_CAPTURED,
         EE_SCREENS_MF_OP_MD_POINTER,
         EE_SCREENS_MF_OP_MD_TILE_SEEN,
         EE_SCREENS_MF_OP_MD_PICK,
@@ -214,14 +209,12 @@ fn the_mouse_modes_round_9() {
         EE_SCREENS_MF_OP_MD_SET_ENTITY_GROUP,
         EE_SCREENS_MF_OP_MD_GATE_CLEAR,
         EE_SCREENS_MF_OP_POLL,
-        EE_SCREENS_MF_OP_LOG_LINE,
         EE_SCREENS_MF_OP_SCROLL,
         EE_SCREENS_MF_OP_POPULATION,
         EE_SCREENS_MF_OP_LAG_COLOR,
         EE_SCREENS_MF_OP_PLAY_SOUND,
         EE_SCREENS_MF_OP_MEDIA,
         EE_SCREENS_MF_OP_MEDIA_OLD,
-        EE_SCREENS_MF_OP_BG_TEXTURE,
         EE_SCREENS_MF_OP_CALAMITY_CLASS,
         EE_SCREENS_MF_OP_POST_SHOW_DIALOG,
     ] {
@@ -229,4 +222,27 @@ fn the_mouse_modes_round_9() {
         assert!(run(&mut f, op, 1, 2).0.is_some(), "{op}");
         assert!(!f.log.is_empty(), "{op}");
     }
+}
+
+#[test]
+fn hidden_error_log_no_longer_dispatches_to_the_form() {
+    let mut fake = Fake::default();
+    for op in [
+        EE_SCREENS_MF_OP_CREATE_ERROR_LOCK,
+        EE_SCREENS_MF_OP_ERROR_LOCK,
+        EE_SCREENS_MF_OP_LOG_APPEND,
+        EE_SCREENS_MF_OP_LOG_LINE,
+    ] {
+        assert_eq!(run(&mut fake, op, 1, 0).0, Some(0));
+    }
+    assert!(fake.log.is_empty());
+}
+
+#[test]
+fn hud_gestures_and_camera_bindings_do_not_create_or_query_toolkit_controls() {
+    let mut fake = Fake::default();
+    for op in [EE_SCREENS_MF_OP_MD_CAPTURED, EE_SCREENS_MF_OP_GRAB_SCROLL, EE_SCREENS_MF_OP_WHEEL_ZOOM] {
+        assert_eq!(run(&mut fake, op, 0, 0).0, None);
+    }
+    assert!(fake.log.is_empty());
 }

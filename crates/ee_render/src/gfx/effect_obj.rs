@@ -1753,16 +1753,16 @@ pub fn ee_gfx_effect_call_arg(e: EffectPtr, op: EeGfxEffect3DOp, arg: *mut c_voi
     let g = facts(e);
     let res = if head(e).is_2d {
         // SAFETY: the registered raster table
-        let mut raster = unsafe { &*w.raster };
+        let raster = unsafe { &*w.raster };
         let is_confirm = rec(e).kind == kind::CONFIRMATION;
         let h = host2d(e, &ask, unit, player, is_confirm);
-        effect_2d::effect2d(op, rec(e), &g, &mut &h, &mut raster)
+        raster.drawn(op.draws(), |l| effect_2d::effect2d(op, rec(e), &g, &mut &h, l))
     } else {
         let h = host3d(e, &ask, unit, player);
         // SAFETY: the registered raster table and live effect record
         unsafe {
-            let mut raster = &*w.raster;
-            effect_rising::effect3d(op, head(e).record, &g, &mut &h, &mut raster)
+            let raster = &*w.raster;
+            raster.drawn(op.draws(), |l| effect_rising::effect3d(op, head(e).record, &g, &mut &h, l))
         }
     };
     if let Some(pq) = ask.pending_queues {
@@ -2154,7 +2154,7 @@ fn resolve_texture(texture: Option<AnimatedTextureId>) -> EeGfxTexture {
     EeGfxTexture::loaded(texture)
 }
 
-fn draw_queued_effect(queued: &QueuedEffect, op: EeGfxEffect3DOp, mut raster: &EeGfxRaster) {
+fn draw_queued_effect(queued: &QueuedEffect, op: EeGfxEffect3DOp, raster: &EeGfxRaster) {
     let mut record = queued.record;
     let mut glow_spots = queued.glow_spots.clone();
     let mut marching_lists = queued.marching_lists.clone();
@@ -2167,12 +2167,14 @@ fn draw_queued_effect(queued: &QueuedEffect, op: EeGfxEffect3DOp, mut raster: &E
     record.storm.draws = storm_draws.as_mut().map_or(std::ptr::null_mut(), std::ptr::from_mut);
     record.orbit.orbitals = orbitals.as_mut().map_or(std::ptr::null_mut(), std::ptr::from_mut);
     let mut host = DrawQueuedHost { queued, ground_cursor: 0 };
-    if queued.is_2d {
-        effect_2d::effect2d(op, &mut record, &queued.facts, &mut host, &mut raster);
-    } else {
-        // SAFETY: `record` and all sub-record pointers live on this stack frame
-        unsafe { effect_rising::effect3d(op, &mut record, &queued.facts, &mut host, &mut raster) };
-    }
+    raster.drawn(op.draws(), |l| {
+        if queued.is_2d {
+            effect_2d::effect2d(op, &mut record, &queued.facts, &mut host, l);
+        } else {
+            // SAFETY: `record` and all sub-record pointers live on this stack frame
+            unsafe { effect_rising::effect3d(op, &mut record, &queued.facts, &mut host, l) };
+        }
+    });
 }
 
 /// One pass's draws over its queue (2..6: queues 0..4), batched per texture but the units' overlays (pass 3).

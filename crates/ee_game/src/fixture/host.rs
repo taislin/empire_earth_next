@@ -1,7 +1,6 @@
-//! What the fixture asks of the game (TEST ONLY): one C++ function (`EETestFixture.cpp`'s `EEFixtureHost`) taking an
-//! operation and its arguments in an [`EeFixtureCall`]. The UI's controls, the input devices, the game's messages
-//! and actions, the picker and the units' methods are C++ calls; the world's plain members are read here through
-//! the world views (ee_sim::world).
+//! Game operations for the in-process fixture. [`Call::run`] dispatches each [`EeFixtureCall`]
+//! to the compound operations or the direct Rust game host. The fixture reads the exposed
+//! world fields through the views in ee_sim::world.
 
 use std::ffi::{c_char, CString};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,54 +16,25 @@ pub enum EeFixtureOp {
     Install,
     /// the harness clock: i0/i1 its factor, i2 PlatTimeMilliseconds
     Clock,
-    /// LockUIForCopyData (i0 = 1) or UnlockUIForCopyData (i0 = 0)
-    UiLock,
-    /// the form on top -> its handle (0: none); i0 its id, i1 its control count, i2 the control under the pointer
-    /// (-1: none); the stacked forms' ids into the sink (the manager's first 64)
-    TopForm,
     /// the window -> 1 (i0, i1 its size in the game's pixels), 0 none
-    Window,
-    /// control i0 of form h -> -1 none, else its kind (0 other, 1 combo, 2 check, 3 list); i1 whether it has a
-    /// trigger event; a combo's or list's selection (i2, 32-bit), its line count (i3) and its first 64 lines into the
-    /// sink; a check box's state (i2)
-    Control,
-    /// control i0 of form h: its trigger event fired (a radio button checked first) -> 1, 0 no trigger
-    Click,
-    /// control i0 of form h: a combo's line i1 chosen -> 1, 0 not a combo or no such line
-    ComboSelect,
-    /// control i0 of form h: a check box set to i1 -> 1, 0 not a check box
-    CheckSet,
-    /// control i0 of form h: a list's line i1 selected -> 1, 0 not a list or no such line
-    ListSelect,
-    /// the first control of form h whose button-up event is the screen event i0, clicked -> 1, 0 none
-    ClickEvent,
-    /// the screen event i0 on form h
-    ScreenEvent,
+    Window = 6,
     /// the chat log's test line -> 1, 0 no user interface
-    Chat,
+    Chat = 10,
     /// the pointer set to (f0, f1) under the input lock -> 1 and (f0, f1) where it is now, 0 no mouse
     MouseSet,
     /// the pointer put back at (f0, f1) under the input lock when it is elsewhere -> 1 put back, 0 there, -1 no mouse
     MouseFix,
-    /// ForceUIUpdate
-    UiUpdate,
     /// the keyboard's Shift and Control -> 0 none, 1 Shift alone, 2 anything else
-    Modifiers,
-    /// the game form's selection control (form h's kMainGameSelectUnits) -> its handle, 0 none
-    SelectControl,
-    /// selection control h under the UI lock: i0 the form's mouse captured, i1 dragging, (f0, f1) the drag's end
-    SelectState,
+    Modifiers = 14,
     /// the game view's rectangle: f0 left, f1 top, f2 right, f3 bottom
-    ViewRect,
+    ViewRect = 17,
     /// a game message sent as local input (a UI action): i0 0 EEMSelectTheseUnits(ids), 1 EEMKillUnit(0),
     /// 2 EEMPathTo(f0, f1), 3 EEMStopActiveGroup
     Post,
     /// EEACenterCamera on tile (i0, i1)
     CenterCamera,
-    /// the visible status button of the form on top for button object i0 -> 1 and its centre (f0, f1), 0 none
-    StatusButton,
     /// the world's lock: i0 0 read, 1 read unlock, 2 write, 3 write unlock -> 0 no lock
-    WorldLock,
+    WorldLock = 21,
     /// the physics -> 1 and i0 its game time, i1 its ticks done, i2 game over, 0 none
     Physics,
     /// the communications -> 1 and i0 the CTs processed, i1 the last received, i2 paused, i3 multiplayer, 0 none
@@ -115,42 +85,27 @@ pub enum EeFixtureOp {
     LobbyPost,
     /// the WON lobby's last snapshot into the sink (a new one asked for) -> 1, 0 the lobby is not open
     LobbySnapshot,
-    /// control i0 of form h: an edit box's text set to the number i1 (`SetText(unsigned long)`) -> 1, 0 not an edit box
-    EditNumber,
     // ---- the compound operations' finer ones (compound.rs; one C++ statement each: EETestFixture.cpp names each
     // one's call)
     FxMessageType,
     FxMessageLocal,
-    FxCurrentForm,
-    FxFormMouseOver,
-    FxControlIndex,
-    FxUiScreen,
-    FxScreenCount,
+    FxScreenCount = 52,
     FxWindowAt,
     FxWindowWidth,
     FxWindowHeight,
-    FxAsRadio,
-    FxListLine,
-    FxScreenEventOf,
-    FxMousePresent,
+    FxMousePresent = 58,
     FxMouseLock,
     FxMouseUnlock,
     FxMouseX,
     FxMouseY,
     FxModifierState,
     FxShiftModifier,
-    FxSelectCaptured,
-    FxSelectDragging,
-    FxSelectDragX,
-    FxSelectDragY,
-    FxViewSide,
+    FxViewSide = 69,
     /// the messages Post sends (a new EEMRecord each)
     FxNewCenterCamera,
     FxCenterCameraAt,
     FxActionDereference,
-    FxStatusButtonShows,
-    FxStatusButtonCenter,
-    FxPhysicsValue,
+    FxPhysicsValue = 75,
     FxCommsPresent,
     FxCommsValue,
     FxMapSize,
@@ -184,91 +139,6 @@ pub enum EeFixtureOp {
     // ---- the WON lobby's walk (lobby.rs)
     /// the WON lobby is open (EEIsLobbyOpen)
     FxLobbyOpen,
-    /// the lobby's window manager -> its handle (0 none)
-    FxLobbyManager,
-    /// the lobby's root window -> its handle (0 none)
-    FxLobbyRootWindow,
-    /// window manager h: the fixture's lobby work queued on its loop (a UserEvent)
-    FxLobbyPostWork,
-    /// window h's root component -> its handle
-    FxWindowRoot,
-    /// window manager h's modal component -> its handle (0 none)
-    FxManagerModal,
-    /// window h: a mouse event queued, i0 0 move, 1 press, 2 release, at (i1, i2)
-    FxWindowMouse,
-    /// window h: the typed character i0 queued
-    FxWindowKeyChar,
-    /// component h is visible
-    FxCompVisible,
-    /// component h's control id
-    FxCompControlId,
-    /// component h is disabled
-    FxCompDisabled,
-    /// component h's width
-    FxCompWidth,
-    /// component h's height
-    FxCompHeight,
-    /// component h's point (i0, i1) to root coordinates (i0, i1, 32-bit)
-    FxCompLocalToRoot,
-    /// component h's root window -> its handle (0 none)
-    FxCompRootWindow,
-    /// component h's next visible sibling -> its handle (0 none)
-    FxCompNextSibling,
-    /// component h as a Label -> its handle (0 not one)
-    FxAsLabel,
-    /// component h as a Button -> its handle (0 not one)
-    FxAsButton,
-    /// component h as a ListArea -> its handle (0 not one)
-    FxAsListArea,
-    /// component h as a Container -> its handle (0 not one)
-    FxAsContainer,
-    /// container h's front child -> its handle (0 none)
-    FxContainerFront,
-    /// label h has a wrapped text
-    FxLabelHasText,
-    /// label h's wrapped text's length
-    FxLabelTextLen,
-    /// label h's wrapped text's character i0
-    FxLabelTextAt,
-    /// button h's text's length
-    FxButtonTextLen,
-    /// button h's text's character i0
-    FxButtonTextAt,
-    /// button h's Activate (the keyboard path)
-    FxButtonActivate,
-    /// list area h's selected item -> its handle (0 none)
-    FxListSelItem,
-    /// list area h's item count
-    FxListItemCount,
-    /// list area h's position of item h2
-    FxListItemPos,
-    /// list area h's item i0 selected (with its event)
-    FxListSetSel,
-    /// the lobby is shown
-    FxLobbyShown,
-    /// the lobby's game screen type (1 LAN)
-    FxLobbyScreenType,
-    /// the lobby is on its LAN screen
-    FxLobbyOnLan,
-    /// the lobby is on its login screen
-    FxLobbyOnLogin,
-    /// the lobby's own game -> its handle (0 none)
-    FxMyGame,
-    /// the lobby's own client -> its handle (0 none)
-    FxMyClient,
-    /// game h is hosted here
-    FxGameIsHost,
-    /// game h's client count (0: no client list)
-    FxGameClientCount,
-    /// game h has a client list and all are ready
-    FxGameAllReady,
-    /// client h is ready
-    FxClientReady,
-    /// game h's name's length
-    FxGameNameLen,
-    /// game h's name's character i0
-    FxGameNameAt,
-    FxAsEdit,
 }
 
 /// One call's arguments and answers (see [`EeFixtureOp`]).
@@ -434,14 +304,7 @@ pub fn with_write_lock<T>(f: impl FnOnce() -> T) -> Option<T> {
 
 /// The UI's copy lock taken for the closure's time.
 pub fn with_ui_lock<T>(f: impl FnOnce() -> T) -> T {
-    struct Guard;
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            Call::new(EeFixtureOp::UiLock).i(&[0]).go();
-        }
-    }
-    Call::new(EeFixtureOp::UiLock).i(&[1]).go();
-    let _guard = Guard;
+    let _frame = crate::frame::FrameGuard::hold();
     f()
 }
 
@@ -455,7 +318,7 @@ pub const EE_FIXTURE_STATE_LOBBY: i64 = 64;
 pub const EE_FIXTURE_STATE_UI_MANAGER: i64 = 128;
 
 /// The state bits: 1 gPhysics, 2 the map, 4 the world's lock, 8 gMouse, 16 gISKeyboard, 32 gUserInterface, 64 the WON
-/// lobby open, 128 gUIManager (0 in a unit test).
+/// lobby open, 128 registered UI manager (0 in a unit test).
 pub fn state() -> i64 {
     #[cfg(not(test))]
     {
@@ -470,7 +333,7 @@ pub fn state() -> i64 {
             | bit(keyboard, EE_FIXTURE_STATE_KEYBOARD)
             | bit(have!(gUserInterface), EE_FIXTURE_STATE_UI)
             | bit(Call::new(EeFixtureOp::FxLobbyOpen).go() != 0, EE_FIXTURE_STATE_LOBBY)
-            | bit(have!(gUIManager), EE_FIXTURE_STATE_UI_MANAGER)
+            | bit(crate::screens::ui_objects::manager().is_some(), EE_FIXTURE_STATE_UI_MANAGER)
     }
     #[cfg(test)]
     0
@@ -510,7 +373,7 @@ pub fn mouse_set(x: f32, y: f32) -> Option<(f32, f32)> {
 }
 
 pub fn ui_update() {
-    Call::new(EeFixtureOp::UiUpdate).go();
+    crate::screens::world_stack::request_input_update();
 }
 
 pub fn sleep_ms(ms: u64) {

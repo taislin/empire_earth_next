@@ -27,7 +27,9 @@ fn the_hot_keys_and_chat() {
     );
     let mut f = Fake::default();
     f.answer("hot_key_new", &[7]).answer("screen_event_new", &[8]);
-    run(&mut f, EE_SCREENS_OP_CH_SEND_KEYS, 0x33, 0, 0, 0);
+    assert_eq!(run(&mut f, EE_SCREENS_OP_CH_SEND_KEYS, 0x33, 0, 0, 0), None);
+    assert!(f.calls().is_empty());
+    replay_chat_keys(&mut f, FORM, 0x33);
     assert_eq!(
         f.calls(),
         "hot_key_new()\nscreen_event_new(51)\nhot_key_set_key(7, 28)\nhot_key_set_just_pressed(7, 8)\n\
@@ -100,46 +102,20 @@ fn the_main_game() {
 }
 
 #[test]
-fn the_diplomacy_form() {
+fn diplomacy_controls_do_not_reach_toolkit_or_game_shims() {
+    use crate::screens::{game_texts, toolkit};
     let mut f = Fake::default();
-    run(&mut f, EE_SCREENS_OP_DS_UV, 2, 0.25f32.to_bits(), 0.5f32.to_bits(), 1.0f32.to_bits());
-    assert_eq!(f.calls(), "bitmap_set_corners(256, 2, 0.25, 0.0, 0.5, 0.0, 0.25, 1.0, 0.5, 1.0)");
-    let mut f = Fake::default();
-    run(&mut f, EE_SCREENS_OP_DS_FG, 2, 3, 1, 0);
-    run(&mut f, EE_SCREENS_OP_DS_FG, 2, 3, 0, 0);
-    assert_eq!(f.calls(), "button_text_player_colour(256, 2, 3)\nlabel_text_player_colour(256, 2, 3)");
+    // Former diplomacy paint, disable and number reads, then the tribute button text.
+    for op in (0x273..=0x278).chain([0x12e]) {
+        assert_eq!(toolkit::op(core::ptr::null_mut(), op, 2, 3), None);
+        assert_eq!(run(&mut f, op, 2, 3, 1, 0), None);
+    }
+    assert_eq!(game_texts::put(&mut f, FORM, 0x7d, 25, b"100"), None);
+    assert!(f.log.is_empty());
 }
 
 #[test]
 fn the_post_game() {
-    let mut f = Fake::default();
-    f.answer("form_control", &[10]).answer("control_id", &[100]).answer("control_index", &[20, 41]);
-    f.answer("control_border", &[2]).answer("pgs_status_bar_new", &[11]);
-    assert_eq!(run(&mut f, EE_SCREENS_OP_PGS_NEW_BAR, 5, 3, 1, 0), Some(41));
-    assert_eq!(
-        f.calls(),
-        "form_control(256, 5)\ncontrol_id(10)\ncontrol_index(10)\ncontrol_border(10)\npgs_status_bar_new(102, 256, 22, 2)\n\
-         status_bar_clear_text(11)\nform_add_control(256, 11, 1)\ncontrol_index(11)"
-    );
-    let mut f = Fake::default();
-    f.answer("form_ui_bit_depth", &[32]).answer("texture_load", &[20]).answer("bitmap_new", &[21]);
-    f.answer("form_screen", &[0, 0]).answer("ui_bitmap_new", &[22]);
-    run(&mut f, EE_SCREENS_OP_PGS_NEW_STAR, 800, 9, 2, 0);
-    let calls = f.calls();
-    assert!(calls.starts_with("form_ui_bit_depth(256)\ntexture_load(\"textures\\\\gold star\", "), "{calls}");
-    assert!(calls.contains(
-        "texture_alpha_modulate(20)\ntexture_color_modulate(20)\ntexture_min_filter(20, 1)\ntexture_mag_filter(20, 1)\n\
-         texture_mip_point(20)\ntexture_mip_bias(20, 0.0)\ntexture_clamp(20)\nbitmap_new()\nform_screen(256)\n\
-         bitmap_set_texture(21, 20, 0)\nform_screen(256)\nbitmap_stretch_to_control(21, 256, 790, 32.0, 32.0, 0)\n\
-         ui_bitmap_new(800, 21, 256, 790, 9)\nform_add_control(256, 22, 2)\nbitmap_dereference(21)"
-    ));
-    let mut f = Fake::default();
-    f.answer("spec_new", &[1, 2]).answer("spec_next_file", &[0, 0, 4]).text("spec_file", b"EEPostGame-1.jpg");
-    f.answer("map_background_new", &[30]);
-    run(&mut f, EE_SCREENS_GAME_PGS_SCREENSHOT, 0, 0, 0, 0);
-    let calls = f.calls();
-    assert!(calls.contains("spec_first_file(1, \"EEPostGame-1-0-0-???.jpg\", 2)\nspec_next_file(1, 2)\nspec_next_file(1, 2)\nspec_next_file(1, 2)\nspec_file(2, out)\nform_lock_background(256)"), "{calls}");
-    assert!(calls.contains(", 256, 3)\nbackground_open(30)\nbackground_load(30)\nform_unlock_background(256)\nspec_delete(2)\nspec_delete(1)"));
     let mut f = Fake::default();
     f.answer("pgs_campaign_is_demo", &[1]);
     run(&mut f, EE_SCREENS_GAME_PGS_CAMPAIGN_SETUP, 0, 0, 0, 0);
@@ -148,22 +124,14 @@ fn the_post_game() {
         "pgs_campaign_first_from_civ()\npgs_campaign_description()\npgs_campaign_is_demo()\npgs_campaign_set_all_open(true)"
     );
     let mut f = Fake::default();
-    f.answer("form_control", &[10]);
-    run(&mut f, EE_SCREENS_OP_PGS_REMOVE, 5, 1, 0, 0);
-    assert_eq!(f.calls(), "form_control(256, 5)\nform_remove_control(256, 10, 1)\ncontrol_delete(10)");
+    f.answer("won_net", &[0, 1]);
+    run(&mut f, EE_SCREENS_GAME_PGS_REJOIN, 0, 0, 0, 0);
+    run(&mut f, EE_SCREENS_GAME_PGS_REJOIN, 0, 0, 0, 0);
+    assert_eq!(f.calls(), "won_net()\nwon_net()\nwon_rejoin_room(false)");
 }
 
 #[test]
-fn the_splash_and_civ_choice() {
-    let mut f = Fake::default();
-    f.answer("form_background", &[6]).answer("background_left", &[1]).answer("background_top", &[2]);
-    f.answer("background_right", &[3]);
-    run(&mut f, EE_SCREENS_OP_SS_BACKGROUND, 9.0f32.to_bits(), 0, 0, 0);
-    assert_eq!(
-        f.calls(),
-        "form_background(256, 132)\nbackground_left(6)\nbackground_top(6)\nbackground_right(6)\n\
-         background_set_rect(6, 1.0, 2.0, 3.0, 9.0)\nbackground_set_visible(6, true)"
-    );
+fn the_civ_choice() {
     let mut f = Fake::default();
     f.answer("civ_request_new", &[5]);
     run(&mut f, EE_SCREENS_GAME_PDCS_REQUEST, 0, 0, 0, 0);
@@ -178,24 +146,7 @@ fn the_splash_and_civ_choice() {
 }
 
 #[test]
-fn the_campaign_editor_and_lobby_copy() {
-    let none = format!("{:?}", String::from_utf8_lossy(&string(20009)));
-    let mut f = Fake::default();
-    f.answer("spec_new", &[1]).answer("path_new", &[2]);
-    run(&mut f, EE_SCREENS_GAME_CE_OPEN, 6, 0, 0, 0);
-    assert_eq!(
-        f.calls().replace(&none, "NONE"),
-        "spec_new()\npath_new()\nspec_set_volume_startup(1)\nspec_set_directory_startup(1, \"data\\\\Scenarios\\\\\")\n\
-         path_add_directory(2, 1)\ncombo_add_extension(256, 6, \".jpg\")\ncombo_add_extension(256, 6, \".JPG\")\n\
-         combo_set_paths(256, 6, 2)\ncombo_create(256, 6)\ncombo_insert_line(256, 6, NONE, 0)\ncombo_select(256, 6, 0)\n\
-         path_dereference(2)\nspec_delete(1)"
-    );
-    let mut f = Fake::default();
-    run(&mut f, EE_SCREENS_OP_CE_BG_NONE, 6, 0, 0, 0);
-    assert_eq!(
-        f.calls().replace(&none, "NONE"),
-        "combo_create(256, 6)\ncombo_insert_line(256, 6, NONE, 0)\ncombo_select(256, 6, 0)"
-    );
+fn the_lobby_copy() {
     let mut f = Fake::default();
     run(&mut f, EE_SCREENS_GAME_LE_RANDOM_MAP_OPTIONS, 0, 0, 0, 0);
     assert_eq!(

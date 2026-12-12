@@ -215,6 +215,11 @@ pub fn player_name(p: u64) -> Vec<u8> {
     crate::units::player::with_player(p, |pl| pl.names.mName.bytes_vec()).unwrap_or_default()
 }
 
+/// Change the saved scenario name of a world-owned player.
+pub fn set_player_name(p: u64, name: &[u8]) {
+    crate::units::player::with_player_mut(p, |pl| pl.names.mName.assign_bytes(name));
+}
+
 /// Player `p`'s strings in place.
 pub fn names_of(p: u64) -> *mut EeUnitsPlayerNames {
     (p as usize).wrapping_add(std::mem::offset_of!(EePlayerHead, names)) as *mut EeUnitsPlayerNames

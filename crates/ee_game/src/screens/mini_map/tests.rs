@@ -163,3 +163,23 @@ fn golden_mini_map() {
     }
     assert_eq!(count, 1000);
 }
+
+#[test]
+fn iced_camera_outline_closes_in_order_for_game_and_editor_on_a_wide_window() {
+    let corners = [[32.0, 0.0], [32.0, 64.0], [96.0, 0.0], [96.0, 64.0]];
+    let expected = [[0.25, 0.0, 0.75, 0.0], [0.75, 0.0, 0.75, 0.5], [0.75, 0.5, 0.25, 0.5], [0.25, 0.5, 0.25, 0.0]];
+    for (width, height) in [(256.0, 192.0), (192.0, 192.0), (0.0, 0.0)] {
+        let edges = camera_outline(corners, 1600, 900, width, height);
+        for (actual, target) in edges.into_iter().flatten().zip(expected.into_iter().flatten()) {
+            assert!((actual - target).abs() < 1e-6, "{width}x{height} {edges:?}");
+        }
+    }
+}
+
+#[test]
+fn signal_uses_the_map_projection_only_while_visible() {
+    let signal = |on, free| signal_point(on, free, &[1.0, -1.0, 64.0, 0.5, 0.5, 2.0], [16.0, 4.0]);
+    assert_eq!(signal(true, false), Some([76.0, 12.0]));
+    assert_eq!(signal(false, false), None);
+    assert_eq!(signal(true, true), None);
+}

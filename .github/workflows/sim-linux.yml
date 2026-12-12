@@ -2,7 +2,7 @@ name: sim-linux
 
 # The headless simulation on Linux (tools/xbuild.py sim -> ee-sim; README "Testing"): the build, then short seeded
 # AI games on the released data (tools/fetch_data.py, this repository's own releases) on a machine without display
-# or GPU (SDL's dummy video driver, Mesa's lavapipe), each seed twice: the repeats must print identical traces.
+# or GPU (Mesa's lavapipe), each seed twice: the repeats must print identical traces.
 # The reports and traces are uploaded (tools/sim_compare.py compares them with a Windows bench of the same command);
 # the data never is.
 on:
@@ -35,14 +35,11 @@ jobs:
         with:
           python-version: "3.12"
 
-      # the build's packages as posix.yml's (SDL3's development files for its build), lavapipe for the renderer's
-      # device; no Xvfb: the simulation needs no display
+      # ee-sim links cpal and uses lavapipe without a display server.
       - name: Packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang lld cmake ninja-build pkg-config \
-            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxfixes-dev libxtst-dev \
-            libxkbcommon-dev libwayland-dev wayland-protocols libegl1-mesa-dev libgl1-mesa-dev libdbus-1-dev \
+          sudo apt-get install -y --no-install-recommends clang lld pkg-config libasound2-dev \
             mesa-vulkan-drivers libvulkan1
           echo "net.ipv4.ip_local_port_range = 45000 65000" | sudo tee /etc/sysctl.d/60-ee-sim-ports.conf
           sudo sysctl -p /etc/sysctl.d/60-ee-sim-ports.conf
@@ -53,8 +50,8 @@ jobs:
           path: toolchain/dl
           key: posix-dl-${{ hashFiles('tools/fetch_posix.py') }}
 
-      - name: Fetch SDL3 and the fonts
-        run: python -I tools/fetch_posix.py sdl3 fonts
+      - name: Fetch built-in fonts
+        run: python -I tools/fetch_posix.py fonts
 
       - name: Build ee-sim (linux-x86_64)
         run: |

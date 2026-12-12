@@ -125,14 +125,11 @@ pub fn ee_screens_ae_is_immunity(effect: usize) -> bool {
     is_immunity(unsafe { &*p })
 }
 
-/// `Modify(kind, *value, *out)` (`ael_modify`: `value` and `out` the caller's longs, maybe the same).
-pub unsafe fn ee_screens_ae_modify(effect: usize, kind: i64, value: usize, out: usize) -> bool {
-    // SAFETY: the caller's long, read at the call (as the original's by-value copy)
-    let v = unsafe { *(value as *const i32) };
-    match obj::modify(&mut Ffi, effect, kind as i32, v) {
+/// Write the result only when the effect applies.
+pub fn ee_screens_ae_modify(effect: usize, kind: i32, value: i32, out: &mut i32) -> bool {
+    match obj::modify(&mut Ffi, effect, kind, value) {
         Some(m) => {
-            // SAFETY: the caller's out long
-            unsafe { *(out as *mut i32) = m };
+            *out = m;
             true
         }
         None => false,

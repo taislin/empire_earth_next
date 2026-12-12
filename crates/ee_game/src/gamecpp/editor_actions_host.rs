@@ -6,7 +6,6 @@ use core::cell::RefCell;
 use core::ffi::c_void;
 use core::ptr::null_mut;
 
-use ee_base::fs::spec::EeFsSpec;
 use ee_base::fs::CppFile;
 use ee_base::math::types::{Ge3DPoint, GeRectangle, GeTransformation};
 
@@ -46,36 +45,8 @@ struct SeaxScratch {
     longs: [i32; 4],
     walls: Vec<u64>,
     read_count: u32,
-    sel: u32,
     t: GeTransformation,
     rect: GeRectangle,
-}
-
-fn parse_c_atoi(ptr: *const core::ffi::c_char) -> i32 {
-    let bytes = crate::gamecpp::cstr_bytes(ptr);
-    let mut idx = 0;
-    while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
-        idx += 1;
-    }
-    let mut neg = false;
-    if idx < bytes.len() {
-        if bytes[idx] == b'-' {
-            neg = true;
-            idx += 1;
-        } else if bytes[idx] == b'+' {
-            idx += 1;
-        }
-    }
-    let mut val: i64 = 0;
-    while idx < bytes.len() && bytes[idx].is_ascii_digit() {
-        val = val.wrapping_mul(10).wrapping_add((bytes[idx] - b'0') as i64);
-        idx += 1;
-    }
-    if neg {
-        -val as i32
-    } else {
-        val as i32
-    }
 }
 
 thread_local! {
@@ -88,8 +59,7 @@ fn sep_unit(id: i32) -> usize {
 
 /// Wraps an optional [`SeeEventRef`] in a Rust-allocated `UIEvent`.
 pub fn see_wrap(event: Option<crate::screens::editor_events::SeeEventRef>) -> *mut c_void {
-    let payload = event.map(|e| e as std::sync::Arc<dyn core::any::Any + Send + Sync>);
-    ee_ui::eventobj::event_new_payload(ee_ui::eventobj::EeUiEventKind::ScenarioEditor, 0, 0, 0, payload)
+    crate::screens::game_event::event_new(4, 0, crate::screens::cpp_events::ScenarioEvent(event))
 }
 
 /// `ee_screenscpp_sea_new`: allocates an `EESEARust` (`EE_SCREENS_GA_EDITOR_WHOLE`) and begins its `SewAction`.
@@ -502,16 +472,6 @@ pub unsafe fn seax(op: u32, p: *mut c_void, q: *mut c_void, t: *mut f32, i: *mut
             }
             0
         }
-        EE_SCREENS_SEAX_RADIO_CHECKED => {
-            let form = rec::ui_manager().mScenarioEditorForm;
-            let ctl =
-                ee_ui::direct::form_call(form, ee_ui::formobj::EeUiFormCall::ControlById, iv(0) as u32 as isize, 0)
-                    as ee_ui::direct::Cpp;
-            isize::from(
-                ee_ui::direct::button_call(ctl, ee_ui::buttonobj::EeUiButtonCall::RadioIsChecked, 0, 0).unwrap_or(0)
-                    != 0,
-            )
-        }
         EE_SCREENS_SEAX_MINIMAP_UPDATE => {
             #[cfg(not(test))]
             crate::screens::mini_map_calls::ffi::ee_screens_mm_update(g::get!(gMiniMap) as usize);
@@ -548,54 +508,7 @@ pub unsafe fn seax(op: u32, p: *mut c_void, q: *mut c_void, t: *mut f32, i: *mut
             }
             0
         }
-        EE_SCREENS_SEAX_ELEVATION_SELECTION => {
-            let form = rec::ui_manager().mScenarioEditorForm;
-            let ctl = ee_ui::direct::form_call(
-                form,
-                ee_ui::formobj::EeUiFormCall::ControlById,
-                crate::screens::editor_ids::EE_SCREENS_SE_MAP_ELEVATION_FILE as u32 as isize,
-                0,
-            ) as ee_ui::direct::Cpp;
-            let mut sel: u32 = 0;
-            if ee_ui::direct::is(ee_ui::direct::Kind::Combo, ctl) {
-                ee_ui::direct::combo_current_selection(ctl, &mut sel);
-            }
-            SEAX.with(|s| s.borrow_mut().sel = sel);
-            0
-        }
-        EE_SCREENS_SEAX_SELECTION_GET => SEAX.with(|s| s.borrow().sel as isize),
-        EE_SCREENS_SEAX_SPEC_FILE => {
-            let form = rec::ui_manager().mScenarioEditorForm;
-            let ctl = ee_ui::direct::form_call(
-                form,
-                ee_ui::formobj::EeUiFormCall::ControlById,
-                crate::screens::editor_ids::EE_SCREENS_SE_MAP_ELEVATION_FILE as u32 as isize,
-                0,
-            ) as ee_ui::direct::Cpp;
-            let sel = SEAX.with(|s| s.borrow().sel);
-            let list = ee_ui::direct::combo_list(ctl);
-            let mut bytes = ee_ui::direct::list_line(list, sel as isize).unwrap_or_default();
-            bytes.extend_from_slice(if iv(0) != 0 { b".txt" } else { b".dat" });
-            (*(p as *mut EeFsSpec)).file.assign_bytes(&bytes);
-            0
-        }
-        EE_SCREENS_SEAX_EDIT_INT => {
-            let form = rec::ui_manager().mScenarioEditorForm;
-            let ctl =
-                ee_ui::direct::form_call(form, ee_ui::formobj::EeUiFormCall::ControlById, iv(0) as u32 as isize, 0)
-                    as ee_ui::direct::Cpp;
-            let line = ee_ui::direct::edit_call(ctl, ee_ui::editobj::EeUiEditCall::Line, 0, 0).unwrap_or(0)
-                as *const core::ffi::c_char;
-            parse_c_atoi(line) as isize
-        }
-        EE_SCREENS_SEAX_SCREEN_EVENT_NEW => {
-            let ev = iv(0) as u32 as usize;
-            if ev == 0 {
-                0
-            } else {
-                ee_ui::eventobj::event_new(ee_ui::eventobj::EeUiEventKind::Screen, ev, 0, 0) as isize
-            }
-        }
+        EE_SCREENS_SEAX_SCREEN_EVENT_NEW => crate::screens::cpp_events::screen_event(iv(0) as u32, 0, 0) as isize,
         EE_SCREENS_SEAX_MAP_NEW => {
             crate::gamecpp::map_more::map_new(iv(0) as i32, iv(1) as i32, iv(2) as u32, iv(3) as i32) as isize
         }

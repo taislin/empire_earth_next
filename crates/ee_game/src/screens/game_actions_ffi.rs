@@ -262,11 +262,7 @@ fn record_case(key: u32, p: usize, i: &[i64; 8], f: &mut [f32; 8]) -> Option<i64
             group_with(crate::gamecpp::message::selected_group(pl), 2, active(pl));
             0
         }
-        _ if key == EE_SCREENS_GAH_N_CURRENT_TICK => {
-            // SAFETY: live physics saved fields under WorldRead
-            let tick: u32 = unsafe { (*world.physics()?.ptr()).mCurrentTick };
-            tick as i64
-        }
+        _ if key == EE_SCREENS_GAH_N_CURRENT_TICK => i64::from(world.physics()?.get().mCurrentTick),
         // mUserPaused = i1; a player's mSlot = i2, the current player's 0xfe (their records written in place)
         _ if key == EE_SCREENS_GAH_N_SET_USER_PAUSED => {
             // SAFETY: the world's record's bool member
@@ -338,8 +334,7 @@ fn record_case(key: u32, p: usize, i: &[i64; 8], f: &mut [f32; 8]) -> Option<i64
         }
         // the edge scroll's speed (the preferences' settings record: GetSideScrollSpeed)
         (EE_SCREENS_GA_OP_SCROLL, EE_SCREENS_GA_S_SPEED) => {
-            // SAFETY: the preferences' settings record, read in place
-            f[0] = unsafe { (*crate::gamecpp::global_objects::settings()).mSideScrollSpeed };
+            f[0] = crate::gamecpp::global_objects::with_pref(|prefs| prefs.mSideScrollSpeed);
             0
         }
         // the camera's and the mini map's Rust calls (as the inline members make them)
@@ -406,7 +401,6 @@ fn record_case(key: u32, p: usize, i: &[i64; 8], f: &mut [f32; 8]) -> Option<i64
         _ if key == EE_SCREENS_GAH_N_NEW_CLIENT => h(O::EntryNewClient, 0, &[]),
         _ if key == EE_SCREENS_GAH_N_OPT_LOCK => h(O::EntryOptionsWriteLock, 0, &[]),
         _ if key == EE_SCREENS_GAH_N_OPT_UNLOCK => h(O::EntryOptionsWriteUnlock, 0, &[]),
-        _ if key == EE_SCREENS_GAH_N_EVENT_RELEASE => h(O::EntryDereferenceEvent, p, &[]),
         (EE_SCREENS_GA_OP_EDITOR, EE_SCREENS_GA_E_JIT) => {
             crate::gamecpp::msg_direct::ui_update_jit();
             0
@@ -475,8 +469,7 @@ impl GaHost for Host {
         ee_screens_gah_run(&mut Cpp, op, r, p, i, f)
     }
     fn record(&mut self, kind: u32, values: &[EeScreensGaValue]) -> usize {
-        // SAFETY: the values' slice
-        unsafe { crate::gamecpp::mrecord::ee_screenscpp_ga_record(kind, values.as_ptr(), values.len() as u32) as usize }
+        crate::gamecpp::mrecord::action_record(kind, values)
     }
     fn editor_call(&mut self, call: GaEditorCall) -> i64 {
         use crate::screens::editor_actions_ffi as sea;
@@ -507,7 +500,13 @@ impl GaHost for Host {
     }
 }
 
-/// `code` over the action's record and the C++ host.
+/// Keep both borrows live for the full action, including calls back into the host.
+fn action<'a>(record: &'a mut EeScreensGaFields, host: &'a mut Host) -> Ga<'a, Host> {
+    // SAFETY: the returned action cannot outlive the exclusive record borrow.
+    unsafe { Ga::new(record, host) }
+}
+
+/// Callers with an opaque action address retain responsibility for its lifetime.
 ///
 /// # Safety
 /// `r` is a live `EEARust`'s record.
@@ -517,15 +516,21 @@ unsafe fn with<R>(r: *mut EeScreensGaFields, code: impl FnOnce(&mut Ga<'_, Host>
     code(&mut ga)
 }
 
+/// The minimap matrix belongs to the current world. Sample it when processing the queue.
+pub(crate) fn run_minimap(action: crate::screens::actions::MinimapAction) {
+    let m = crate::gamecpp::global_objects::minimap_transformation().m;
+    Ga::hud_minimap(&mut Host, action, [m[0][0], m[0][1], m[0][3], m[1][0], m[1][1], m[1][3]]);
+}
+
 /// The constructor's members (the record value-initialised): its kind set, then the kind's defaults.
 pub fn ee_screens_ga_init(r: &mut EeScreensGaFields, kind: u32) {
-    (r.mKind = kind);
-    unsafe { with(r, |g| g.init()) }
+    r.mKind = kind;
+    action(r, &mut Host).init()
 }
 
 /// The destructor's releases.
 pub fn ee_screens_ga_free(r: &mut EeScreensGaFields) {
-    unsafe { with(r, |g| g.free()) }
+    action(r, &mut Host).free()
 }
 
 /// `Virtual4`.
@@ -556,7 +561,7 @@ pub unsafe fn ee_screens_ga_click_execute(
 
 /// The mouse click's `SelectAtMouse`.
 pub fn ee_screens_ga_select_at_mouse(r: &mut EeScreensGaFields, modifiers: u32) {
-    unsafe { with(r, |g| g.select_at_mouse(modifiers)) }
+    action(r, &mut Host).select_at_mouse(modifiers)
 }
 
 /// The lasso's `SelectUnits` over the rectangle `rect` (a `GERectangle*`, handed to the message).
@@ -575,27 +580,27 @@ pub unsafe fn ee_screens_ga_select_units(
 
 /// The build's `Build`.
 pub fn ee_screens_ga_build(r: &mut EeScreensGaFields, x: f32, y: f32) {
-    unsafe { with(r, |g| g.build(x, y)) }
+    action(r, &mut Host).build(x, y)
 }
 
 /// The build's `BuildGate`.
 pub fn ee_screens_ga_build_gate(r: &mut EeScreensGaFields, x: f32, y: f32, side: i32) {
-    unsafe { with(r, |g| g.build_gate(x, y, side)) }
+    action(r, &mut Host).build_gate(x, y, side)
 }
 
 /// The build's `BuildWall`.
 pub fn ee_screens_ga_build_wall(r: &mut EeScreensGaFields, x0: f32, y0: f32, x1: f32, y1: f32) {
-    unsafe { with(r, |g| g.build_wall(x0, y0, x1, y1)) }
+    action(r, &mut Host).build_wall(x0, y0, x1, y1)
 }
 
 /// The calamity's `Cast`.
 pub fn ee_screens_ga_cast(r: &mut EeScreensGaFields, x: f32, y: f32) {
-    unsafe { with(r, |g| g.cast((x, y))) }
+    action(r, &mut Host).cast((x, y))
 }
 
 /// The calamity's `Check`.
 pub fn ee_screens_ga_check(r: &mut EeScreensGaFields, x: f32, y: f32) -> i32 {
-    unsafe { with(r, |g| g.check((x, y))) }
+    action(r, &mut Host).check((x, y))
 }
 
 /// The camera's `SetLocation`.
@@ -684,9 +689,8 @@ fn direct_case(key: u32, r: *mut EeScreensGaFields, p: usize, i: &mut [i64; 8], 
     unsafe {
         Some(match key {
             EE_SCREENS_GA_OP_MOUSE => {
-                let mouse = get!(gMouse) as *const crate::rts::mouse::EeRtsMouseFields;
-                f[0] = (*mouse).mPosition.x;
-                f[1] = (*mouse).mPosition.y;
+                let position = crate::gamecpp::msg_direct::mouse_position();
+                f[..2].copy_from_slice(&[position.x, position.y]);
                 0
             }
             EE_SCREENS_GAH_FS_CALL => {
@@ -696,8 +700,8 @@ fn direct_case(key: u32, r: *mut EeScreensGaFields, p: usize, i: &mut [i64; 8], 
                 res
             }
             EE_SCREENS_GAH_M_PLANE => {
-                let plane = terrain().planes()[i[1] as usize];
-                *(f.as_mut_ptr() as *mut ee_base::math::types::Ge3DPlane) = plane;
+                let ee_base::math::types::Ge3DPlane { point, normal } = terrain().planes()[i[1] as usize];
+                f[..6].copy_from_slice(&[point.x, point.y, point.z, normal.x, normal.y, normal.z]);
                 0
             }
             EE_SCREENS_GAH_A_SCREEN_TO_WORLD => {
@@ -829,8 +833,7 @@ fn direct_case(key: u32, r: *mut EeScreensGaFields, p: usize, i: &mut [i64; 8], 
                 }
                 (EE_SCREENS_GA_OP_NET, EE_SCREENS_GA_N_POP) => {
                     if !crate::iced_ui::nav_pop() {
-                        let mgr = get!(gUIManager).cast();
-                        ee_ui::direct::manager_call(mgr, ee_ui::managerobj::EeUiManagerCall::Pop, 0, 0, 0);
+                        super::world_stack::pop();
                     }
                     0
                 }

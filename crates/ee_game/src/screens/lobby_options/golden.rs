@@ -1,14 +1,13 @@
 //! The lobby's game options, start check and option events against the real C++ (`golden_lobby2.txt`): a scratch
 //! driver (`build/sc2/lobby2_driver.cpp`) ran the unmodified `EEUIELobbyEvents.cpp` over fake controls (every
-//! `SetCurrentSelection`, `SetText`, `SetChecked`, `SetDisplayMode` and `SetDirty` a trace line), the real
+//! `SetCurrentSelection`, `SetText`, `SetChecked`, `SetDisplayMode` a trace line, omitting bitmap drawing), the real
 //! `UWideString`, fake rules lists, variants, starting resources and map generators, and fake messages and lock:
 //! 3,000 cases of random options, slots, rules (the unit limit's minimum and step), variants' flags and controls,
 //! each one `LobbyShowGameOptions` (the lobby's own options or another set, the host ready or not, the lobby the
 //! current form or not), `LobbyCheckStart` (random slots; a loaded game's file missing, unreadable, mismatched or
 //! fine) or one of sixteen option events. The replay below rebuilds every line from the case's printed inputs over
 //! this module with the C++ forwarders' call sequences; the check boxes' text labels (the toolkit's lookups) and
-//! the end epoch box's lines (`LobbyUpdateEpochEnd`, C++) are taken from the golden in place. The driver relinked
-//! over the forwarders prints the same file, and the same on seeds 2-4 at ten times the size.
+//! the end epoch box's lines (`LobbyUpdateEpochEnd`, C++) are taken from the golden in place.
 //!
 //! The golden is the Windows build's 32-bit `long`: on a 64-bit `long` the cases holding a value past 2^31 are
 //! skipped.
@@ -87,7 +86,6 @@ struct Form {
     modes: BTreeMap<u32, u64>,
     sel: BTreeMap<u32, i64>,
     on: BTreeMap<u32, bool>,
-    bitmaps: BTreeMap<u32, String>,
     order: Vec<(char, u32)>,
     levels: (i64, i64),
     out: Vec<String>,
@@ -117,9 +115,7 @@ impl Form {
                 'c' => {
                     f.on.insert(i, v == "1");
                 }
-                _ => {
-                    f.bitmaps.insert(i, v.to_string());
-                }
+                _ => panic!("unknown form field {k}"),
             }
         }
         f
@@ -131,7 +127,7 @@ impl Form {
                 'm' => self.modes[&i].to_string(),
                 's' => self.sel[&i].to_string(),
                 'c' => (self.on[&i] as u8).to_string(),
-                _ => self.bitmaps[&i].clone(),
+                _ => unreachable!(),
             };
             s += &format!(" {kind}{i}={v}");
         }
@@ -251,8 +247,6 @@ fn show(f: &mut Form, o: &Options, lobby: &Options, server: bool, ready: bool, r
             f.on.insert(boxed, o.flags[k]);
             f.out.push(format!("  set {boxed} {}", o.flags[k] as u8));
         }
-        f.bitmaps.insert(bitmap, if o.flags[k] { "on" } else { "off" }.to_string());
-        f.out.push(format!("  dirty {bitmap} 1"));
         f.out.push(format!("  text {label} @"));
         if k == 0 {
             // record games: hidden whatever the row

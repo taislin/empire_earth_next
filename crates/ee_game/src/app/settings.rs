@@ -117,70 +117,6 @@ pub struct EeAppSettingsFields {
     pub mGameLog: i32,
     /// port: the audio device's name (empty: the system's default)
     pub mAudioDevice: [c_char; 128],
-    /// port: the main menu drawn by iced (config.yaml `ui_iced: main_menu`; docs/progress/iced-migration-plan.md).
-    /// Every `ui_iced` switch is on by default (Phase 3, docs/progress/iced-phase3-plan.md); `false` draws the old
-    /// toolkit's form, kept only for `tools/iced_compare.py`'s run A until the toolkit is deleted.
-    pub mIcedMainMenu: bool,
-    /// port: the single player menu drawn by iced (config.yaml `ui_iced: single_player`)
-    pub mIcedSinglePlayer: bool,
-    /// port: the game settings screen drawn by iced (config.yaml `ui_iced: settings`)
-    pub mIcedSettings: bool,
-    /// port: the random map setup screen drawn by iced (config.yaml `ui_iced: random_map`)
-    pub mIcedRandomMap: bool,
-    /// port: the campaign picker screen drawn by iced (config.yaml `ui_iced: campaign`)
-    pub mIcedCampaign: bool,
-    /// port: the single-player load game screen drawn by iced (config.yaml `ui_iced: load_save`)
-    pub mIcedLoadSave: bool,
-    /// port: the scenario picker screen drawn by iced (config.yaml `ui_iced: scenario_picker`)
-    pub mIcedScenarioPicker: bool,
-    /// port: the in-game pause/options menu drawn by iced (config.yaml `ui_iced: pause_menu`)
-    pub mIcedPauseMenu: bool,
-    /// port: the in-game chat log dialog drawn by iced (config.yaml `ui_iced: chat_log`)
-    pub mIcedChatLog: bool,
-    /// port: the post-game summary screen drawn by iced (config.yaml `ui_iced: post_game`)
-    pub mIcedPostGame: bool,
-    /// port: the civilization builder screen drawn by iced (config.yaml `ui_iced: civ_builder`)
-    pub mIcedCivBuilder: bool,
-    /// port: the in-game HUD drawn by iced (config.yaml `ui_iced: hud`)
-    pub mIcedHud: bool,
-    /// port: the in-game save game dialog drawn by iced (config.yaml `ui_iced: save_game`)
-    pub mIcedSaveGame: bool,
-    /// port: the game tools menu drawn by iced (config.yaml `ui_iced: game_tools`)
-    pub mIcedGameTools: bool,
-    /// port: the scenario intro/briefing dialog drawn by iced (config.yaml `ui_iced: scenario_intro`)
-    pub mIcedScenarioIntro: bool,
-    /// port: the in-game diplomacy & tribute dialog drawn by iced (config.yaml `ui_iced: diplomacy`)
-    pub mIcedDiplomacy: bool,
-    /// port: the scenario editor main shell drawn by iced (config.yaml `ui_iced: scenario_editor`)
-    pub mIcedScenarioEditor: bool,
-    /// port: the custom campaign picker dialog drawn by iced (config.yaml `ui_iced: custom_campaign`)
-    pub mIcedCustomCampaign: bool,
-    /// port: the campaign scenario select screen drawn by iced (config.yaml `ui_iced: campaign_scenario`)
-    pub mIcedCampaignScenario: bool,
-    /// port: the predefined civilization choice screen drawn by iced (config.yaml `ui_iced: civ_choice`)
-    pub mIcedCivChoice: bool,
-    /// port: the in-game chat input popup dialog drawn by iced (config.yaml `ui_iced: chat_input`)
-    pub mIcedChatInput: bool,
-    /// port: the splash / loading screen drawn by iced (config.yaml `ui_iced: splash`)
-    pub mIcedSplash: bool,
-    /// port: the scenario editor sub-dialogs (Map/Players/Areas/Instructions/Groups/Tech) drawn by iced
-    /// (config.yaml `ui_iced: editor_subscreens`)
-    pub mIcedEditorSubscreens: bool,
-    /// port: the campaign editor screen (form 24) drawn by iced (config.yaml `ui_iced: campaign_editor`)
-    pub mIcedCampaignEditor: bool,
-    /// port: the scenario editor triggers/conditions/effects/actions sub-dialogs drawn by iced (config.yaml
-    /// `ui_iced: editor_triggers`)
-    pub mIcedEditorTriggers: bool,
-    /// port: the LAN lobby screen drawn by iced (config.yaml `ui_iced: lan_lobby`)
-    pub mIcedLanLobby: bool,
-    /// port: the WON Internet lobby & account screens drawn by iced (config.yaml `ui_iced: won_internet`)
-    pub mIcedWonInternet: bool,
-    /// port: the WON multiplayer dialogs drawn by iced (config.yaml `ui_iced: won_dialogs`)
-    pub mIcedWonDialogs: bool,
-    /// port: the multiplayer game staging room drawn by iced (config.yaml `ui_iced: won_staging`)
-    pub mIcedWonStaging: bool,
-    /// port: the generic modal dialog (`EEUIFError`) drawn by iced (config.yaml `ui_iced: modal_dialog`)
-    pub mIcedModalDialog: bool,
     /// port: explicit windowed client width in pixels (config.yaml `display: window_width`; 0 = auto 80% of display)
     pub mWindowWidth: i32,
     /// port: explicit windowed client height in pixels (config.yaml `display: window_height`; 0 = auto 80% of display)
@@ -278,36 +214,6 @@ impl Default for EeAppSettingsFields {
             mMaximumZoomOut: 200,
             mGameLog: 1,
             mAudioDevice: [0; 128],
-            mIcedMainMenu: true,
-            mIcedSinglePlayer: true,
-            mIcedSettings: true,
-            mIcedRandomMap: true,
-            mIcedCampaign: true,
-            mIcedLoadSave: true,
-            mIcedScenarioPicker: true,
-            mIcedPauseMenu: true,
-            mIcedChatLog: true,
-            mIcedPostGame: true,
-            mIcedCivBuilder: true,
-            mIcedHud: true,
-            mIcedSaveGame: true,
-            mIcedGameTools: true,
-            mIcedScenarioIntro: true,
-            mIcedDiplomacy: true,
-            mIcedScenarioEditor: true,
-            mIcedCustomCampaign: true,
-            mIcedCampaignScenario: true,
-            mIcedCivChoice: true,
-            mIcedChatInput: true,
-            mIcedSplash: true,
-            mIcedEditorSubscreens: true,
-            mIcedCampaignEditor: true,
-            mIcedEditorTriggers: true,
-            mIcedLanLobby: true,
-            mIcedWonInternet: true,
-            mIcedWonDialogs: true,
-            mIcedWonStaging: true,
-            mIcedModalDialog: true,
             mWindowWidth: 0,
             mWindowHeight: 0,
         }
@@ -505,36 +411,6 @@ fn setting_rows() -> Vec<Row> {
         flag("audio", "ambient_sounds", s_bool!(mAmbientSounds)),
         row("audio", "max_sounds", Percent, s_float!(mMaxNumberOfSounds), 0, ANY_MAXIMUM, true),
         flag("audio", "mute_in_background", s_bool!(mMuteInBackground)),
-        flag("ui_iced", "main_menu", s_bool!(mIcedMainMenu)),
-        flag("ui_iced", "single_player", s_bool!(mIcedSinglePlayer)),
-        flag("ui_iced", "settings", s_bool!(mIcedSettings)),
-        flag("ui_iced", "random_map", s_bool!(mIcedRandomMap)),
-        flag("ui_iced", "campaign", s_bool!(mIcedCampaign)),
-        flag("ui_iced", "load_save", s_bool!(mIcedLoadSave)),
-        flag("ui_iced", "scenario_picker", s_bool!(mIcedScenarioPicker)),
-        flag("ui_iced", "pause_menu", s_bool!(mIcedPauseMenu)),
-        flag("ui_iced", "chat_log", s_bool!(mIcedChatLog)),
-        flag("ui_iced", "post_game", s_bool!(mIcedPostGame)),
-        flag("ui_iced", "civ_builder", s_bool!(mIcedCivBuilder)),
-        flag("ui_iced", "hud", s_bool!(mIcedHud)),
-        flag("ui_iced", "save_game", s_bool!(mIcedSaveGame)),
-        flag("ui_iced", "game_tools", s_bool!(mIcedGameTools)),
-        flag("ui_iced", "scenario_intro", s_bool!(mIcedScenarioIntro)),
-        flag("ui_iced", "diplomacy", s_bool!(mIcedDiplomacy)),
-        flag("ui_iced", "scenario_editor", s_bool!(mIcedScenarioEditor)),
-        flag("ui_iced", "custom_campaign", s_bool!(mIcedCustomCampaign)),
-        flag("ui_iced", "campaign_scenario", s_bool!(mIcedCampaignScenario)),
-        flag("ui_iced", "civ_choice", s_bool!(mIcedCivChoice)),
-        flag("ui_iced", "chat_input", s_bool!(mIcedChatInput)),
-        flag("ui_iced", "splash", s_bool!(mIcedSplash)),
-        flag("ui_iced", "editor_subscreens", s_bool!(mIcedEditorSubscreens)),
-        flag("ui_iced", "campaign_editor", s_bool!(mIcedCampaignEditor)),
-        flag("ui_iced", "editor_triggers", s_bool!(mIcedEditorTriggers)),
-        flag("ui_iced", "lan_lobby", s_bool!(mIcedLanLobby)),
-        flag("ui_iced", "won_internet", s_bool!(mIcedWonInternet)),
-        flag("ui_iced", "won_dialogs", s_bool!(mIcedWonDialogs)),
-        flag("ui_iced", "won_staging", s_bool!(mIcedWonStaging)),
-        flag("ui_iced", "modal_dialog", s_bool!(mIcedModalDialog)),
         row("input", "mouse_sensitivity", Percent, s_float!(mMouseSensitivity), 1, ANY_MAXIMUM, true),
         flag("input", "right_hand_mouse", s_bool!(mRightHandMouseOrientation)),
         row("input.scroll", "side_speed", Percent, s_float!(mSideScrollSpeed), 1, ANY_MAXIMUM, true),

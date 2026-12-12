@@ -1,41 +1,19 @@
-//! The Empire Earth lobby's glue to the game (R6 WONLobby round 6; the original EELobbyInit.cpp, EELobbyMisc.cpp
-//! and the decisions of EELobbyInterface.cpp): the lobby's set-up for Empire Earth (the server list's epoch and map
-//! type columns, the factories, the resources, the game options, the player colours), the server list's game
-//! details, the file and connect dialogs' accessors and the connect wait, the saved games in the game room (header
-//! checks, the room set up from the saved options and players), the game options copied to the room and from it
-//! (the game's `EEGameOptions` and its players), the network adapter, the game screen's return to the lobby and the
-//! lobby's run loop.
-//!
-//! The C++ keeps what the game owns: its windows and the lobby's window (`EELobbyOpen`, `Show`, `Hide`, `Close`,
-//! the frames for the renderer), its network objects (since R6 WONLobby round 30 the network game
-//! functions' decisions are eegamefn.rs's), the classes the lobby's factories make, the lobby lock, and one function per entry
-//! point that calls here. Every call on a game object, a lobby object, a string or a global is one op of the host
-//! given to `ee_won_eeglue_set_host` (`WONLobby/EELobbyGlueHost.cpp`), the original's statements with no decision
-//! between them. The lobby game, the connect dialog and the colour palette are Rust objects called directly.
-//!
-//! A text the lobby draws or compares is a `(EeWonEeGlueText, value)` pair the host makes a `GUIString` of: one of
-//! the EE lobby's resource strings (`eeresource.rs`'s row), a number, a random map type's name, a `GUIStringData`.
+//! Empire Earth lobby session setup, game options, saved games and network adapter selection.
+//! The game driver owns the platform window and pumps the launch and return flows.
 
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::eegame::{game_call, game_call4, EeWonEeGameCall as GC};
 use crate::eeresource::EE_RESOURCES;
-use crate::lobbydlg::EeWonLobbyDlgCall as DC;
 
 /// A text's kind (the `value` it goes with).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EeWonEeGlueText {
-    /// the empty string
-    Empty = 0,
     /// `EELobbyResource_GetString(value)`
     Resource = 1,
-    /// `sprintf("%ld", value)`
-    Number = 2,
     /// `EELobbyToGUIString(EERMGetGeneratorDisplayName(value))`
     MapType = 3,
-    /// the `GUIStringData*` `value` (0 the empty string)
-    Data = 4,
 }
 
 /// A field of `EEGameOptions` or of an `EEGameOptionsPlayer` the glue reads or writes.
@@ -83,40 +61,15 @@ pub enum EeWonEeGlueOp {
     GameRust,
     /// `((LobbyGame*)a)->GetIsHost()` (0 or 1).
     GameIsHost,
-    /// `((ServerDetailsItem*)a)->mGame.get()`.
-    ItemGame,
-    /// `((LobbyRustDialog*)a)->mLobbyDlg`.
-    DialogRust,
     /// `((RefCount*)a)->AddRef()`.
-    AddRef,
+    AddRef = 6,
     /// `((RefCount*)a)->Release()`.
     Release,
-    // ---- drawing and texts (a text: kind `b`, value `c`)
-    /// `((Graphics*)a)->SetColor(b)`.
-    SetColor,
-    /// `((Graphics*)a)->DrawString(text, d, e)`.
-    DrawText,
-    /// `g->mFont->GetStringWidth(text, 0, text.length())` of the Graphics `a`.
-    TextWidth,
-    /// `((Graphics*)a)->mFont->GetHeight()`.
-    FontHeight,
-    /// `((MultiListArea*)a)->mFont->GetHeight()`.
-    ListFontHeight,
-    /// `text.findNoCase(*(const GUIString*)d, 0)`.
-    TextFind,
-    /// `textA.CompareNoCase(textB)` (text A: kind `a`, value `b`; text B: kind `c`, value `d`).
-    TextCompareNoCase,
     /// `GUIStringData* a`'s length (`mLength`); `b` non-NULL: its units copied to the `uint32_t*` `b`.
-    StringUnits,
+    StringUnits = 15,
     // ---- EELobbyInit
-    /// The column `a` (0 "Epoch", 1 "MapType") of `ServerListCtrl::GetColumnInfo`: its paint, compare and filter
-    /// functions set to the host's.
-    SetColumnHandlers,
-    /// The game, player, server details item and config factories set.
-    SetFactories,
-    /// `EELobbyResource_Init(NULL)`, the five component allocators added to it, `EELobbyAddResources` and
-    /// `LobbyAddComponentLoader` (the component getter).
-    AddResources,
+    /// Load session resources before initializing game option lists.
+    AddResources = 18,
     /// `LobbyAddGameOption(a ? "MapType" : "Epoch", text, true)`.
     AddGameOption,
     /// `EERMGetNumberOfGenerators()`.
@@ -125,15 +78,8 @@ pub enum EeWonEeGlueOp {
     PlayerColor,
     /// `LobbySetProductName(L"EEAOC", NULL)`.
     SetProductName,
-    /// `((ComboBox*)a)->Clear(true)`.
-    ComboClear,
-    /// `((ComboBox*)a)->AddString(EELobbyToGUIString(EERMGetGeneratorDisplayName(b)))`.
-    ComboAddMapType,
-    /// `SafeGetComponent(a, ptr, b ? "EELobbyConnectDialog" : "EELobbyFileDialog", __FILE__, 329 or 328)` into a
-    /// local `SmartPtr`: the dialog with a reference added.
-    FindDialog,
     /// `EELobbyClose()`.
-    LobbyClose,
+    LobbyClose = 26,
     /// `EELobbyResource_Destroy()`.
     ResourceDestroy,
     /// `GetLobbyConfig()`.
@@ -146,13 +92,9 @@ pub enum EeWonEeGlueOp {
     LeaveGame,
     /// `LobbyIAmCaptain()` (0 or 1).
     IAmCaptain,
-    /// `GetLobbyWindow()`.
-    LobbyWindow,
-    /// `((WindowManager*)a)->PostEvent(new UserEvent(send connect status, b), true)`.
-    PostSendConnectStatus,
     // ---- EELobbyMisc: saved games
     /// A saved game's record (an `EEPSaveGameHeader`, an `EEGameOptions`, an `FSFileSpec` set to the file `a`).
-    SaveNew,
+    SaveNew = 35,
     /// `spec.Open(1) == keseOK` (0 or 1).
     SaveOpen,
     /// `spec.GetLength(length)` (from 0).
@@ -222,26 +164,21 @@ pub enum EeWonEeGlueOp {
     AddressesFree,
     /// `gNetworkAdapter = a`.
     SetNetworkAdapter,
-    /// `((UIForm*)a)->GetControl(b)->SetDisplayMode(0)`.
-    FormHide,
     /// `EEIsLobbyOpen()` (0 or 1).
-    IsLobbyOpen,
+    IsLobbyOpen = 70,
     /// `EELobbyIsShown()` (0 or 1).
     IsShown,
-    /// `EELobbyPostReturnFromGame()`.
-    PostReturnFromGame,
     /// The UI manager's copy lock and the world's write lock released (`EELobbyActionLocksReleased`).
-    LocksRelease,
+    LocksRelease = 73,
     /// ... and taken back.
     LocksRetake,
     /// `LobbyRun()`.
+    #[cfg(test)]
     LobbyRun,
     /// `EELobbyPostAction(EELobbyStartHostedGame)`.
-    PostStartHostedGame,
-    /// `EELobbyShowGameScreen()`.
-    ShowGameScreen,
+    PostStartHostedGame = 76,
     /// `LobbySuspend()`.
-    LobbySuspend,
+    LobbySuspend = 78,
     /// `EELobbyHide()`.
     Hide,
     /// `EELobbyJoinGame()`.
@@ -252,14 +189,8 @@ pub enum EeWonEeGlueOp {
     DeleteCommunications,
     /// `EELobbyShow(true)`.
     Show,
-    /// `gUIManager->GetFormByID(30)`.
-    GameForm,
-    /// `gUIManager->GetCurrentForm()`.
-    CurrentForm,
-    /// `gUIManager->Pop()`.
-    PopForm,
     /// `LobbyResume()`.
-    LobbyResume,
+    LobbyResume = 87,
     /// `LobbyMessageBox(RoutingLogic_GameDissolvedTitle_String, RoutingLogic_GameDissolvedDetails_String)`.
     BoxDissolved,
     // R6 WONLobby round 29: the statements of the lobby window's functions (eewindow.rs)
@@ -273,46 +204,16 @@ pub enum EeWonEeGlueOp {
     CoreSetPumpThread,
     /// `gEELobbyWindowManager->Startup()`.
     CoreStartup,
-    /// `gEELobbyRootWindow = new PlatWindowManager`.
-    RootNew,
-    /// `gEELobbyRootWindow->SetPopupsInOwnWindow(false)`.
-    RootNoPopupWindows,
-    /// `JPGDecoder::Add(&gEELobbyRootWindow->mImageDecoder)`.
-    RootAddJpg,
-    /// `PNGDecoder::Add(&gEELobbyRootWindow->mImageDecoder)`.
-    RootAddPng,
-    /// `gEELobbyRootWindow->SetSoundDecoder(new EELobbySoundDecoder)`.
-    RootSoundDecoder,
+    /// Install the sound decoder before loading the localized lobby resources.
+    RootSoundDecoder = 309,
     /// `gRasterizer->GetSecondarySurface(gScreenIndex)`.
     SecondarySurface,
-    /// `gEELobbyRootWindow->SetSurfaceSize(1024, 768)` (the lobby surface's size).
-    RootSetSurfaceSize,
-    /// `gEELobbyRootWindow->SetEventForward(EELobbyForwardEvent)`.
-    RootSetEventForward,
-    /// `gEELobbyPlatformWindow = CreateNativeWindow()`.
-    WindowNew,
-    /// `((PlatGUIWindow*)gEELobbyPlatformWindow.get())->SetForwardKeyMsgToParent(true)`.
-    WindowForwardKeys,
-    /// `gGamePreferences.mSettings.mFullScreen`.
-    FullScreen,
-    /// `gEELobbyPlatformWindow->SetStyle(a)`.
-    WindowSetStyle,
-    /// `gEELobbyPlatformWindow->Create(WONRectangle(0, 0, 100, 100))`.
-    WindowCreate,
     /// `EELobbyInit()`.
-    GlueInit,
-    /// `LobbyGetContainer()` with a reference.
-    ScreenHold,
-    /// `root->Fn2F6140((Container*)a, 3, root, 0, 0, 0, 0, 0)` of the lobby window's root.
-    RootLayoutScreen,
-    /// `root->AddChild((Container*)a)` of the lobby window's root.
-    RootAddScreen,
+    GlueInit = 318,
     /// `LobbyStart()`.
-    LobbyStart,
-    /// `gEELobbyPlatformWindow.get() != NULL`.
-    WindowExists,
+    LobbyStart = 322,
     /// `gGameWindow->GetOSRepresentation()`.
-    GameOsWindow,
+    GameOsWindow = 324,
     /// `gMouse != NULL`.
     MouseExists,
     /// `((float*)a)[0], [1] = gMouse->mPosition.mX, mY`.
@@ -323,10 +224,8 @@ pub enum EeWonEeGlueOp {
     SurfaceWidth,
     /// `(long)((GESurface*)a)->GetHeight()`.
     SurfaceHeight,
-    /// `gEELobbyPlatformWindow->Show(a != 0)`.
-    WindowShow,
     /// `EELobbyLock()`.
-    LobbyLock,
+    LobbyLock = 331,
     /// `EELobbyUnlock()`.
     LobbyUnlock,
     /// `gEELobbyShown = a != 0`.
@@ -355,38 +254,22 @@ pub enum EeWonEeGlueOp {
     MouseWarp,
     /// `PlatMouseGetState((PlatWindow*)a, &((int32_t*)b)[0], &((int32_t*)b)[1])`.
     MouseGetState,
-    /// `gEELobbyPlatformWindow->InvalidateRoot()`.
-    WindowInvalidateRoot,
     /// `gUIManager->RedrawAll()`.
-    RedrawAll,
+    RedrawAll = 347,
     /// `gMouse->SetPosition(GE2DPoint(((const float*)a)[0], ((const float*)a)[1]))`.
     MouseSetPosition,
-    /// `gEELobbyRootWindow->CloseAllWindows()`.
-    RootCloseAll,
     /// `LobbyShutdown()`.
-    GlueLobbyShutdown,
+    GlueLobbyShutdown = 350,
     /// `gEELobbyWindowManager->Shutdown()`.
     CoreShutdown,
     /// `delete gEELobbyWindowManager`.
     CoreDelete,
     /// `gEELobbyWindowManager = NULL`.
     CoreClear,
-    /// `gEELobbyPlatformWindow = NULL`.
-    WindowClear,
-    /// `gEELobbyRootWindow = NULL`.
-    RootClear,
-    /// `gUIManager != NULL`.
-    HasUiManager,
-    /// `gUIManager->SetMusicVolume(gGamePreferences.GetSettings().GetMusicVolume())`.
+    /// Menu music is available when the sound manager is live.
+    HasSoundManager = 356,
+    /// Restore the configured volume when leaving the lobby.
     MusicVolumeRestore,
-    /// `new EELobbyGameDoneEvent`.
-    GameDoneEventNew,
-    /// `gUIManager->GetFormByID(30)->SetFormOpenEvent((EELobbyGameDoneEvent*)a)`.
-    GameFormSetOpenEvent,
-    /// `((EELobbyGameDoneEvent*)a)->Dereference()`.
-    EventDereference,
-    /// `gUIManager->Push(gUIManager->GetFormByID(30))`.
-    PushGameForm,
     // R6 WONLobby round 30: the statements of the network game functions (eegamefn.rs)
     /// `sEELobbyHostMe = EEGameOptionsPlayer()` (EELobbyHostGame's player).
     HostMeNew = 400,
@@ -506,42 +389,16 @@ pub enum EeWonEeGlueOp {
     /// `&sEELocalAddress`.
     GameAddressRef,
     // ---- the statements of the multi-statement cases gluesplit.rs answers in the game (R6 WON round 32)
-    /// `GlueText(a, b)` held (one reference given back with `Release`; in the game gluesplit.rs makes it).
-    TextHeld = 500,
-    /// `((Graphics*)a)->mFont->GetStringWidth(text, 0, length)` of the held text `b`.
-    GfxTextWidthHeld,
-    /// `sEELobbyResources = EELobbyResource_Init(NULL)`.
-    ResInit,
-    /// `sEELobbyResources->AddAllocator("GameOptionsCtrl", NewConfigOf<ContainerConfig>, EELobbyNewCtrl<GameOptions>)`.
-    ResAllocGameOptions,
-    /// `.. ("PlayerOptionsCtrl", NewConfigOf<ContainerConfig>, EELobbyNewCtrl<PlayerOptions>)`.
-    ResAllocPlayerOptions,
-    /// `.. ("EELobbyColorButton", NewConfigOf<EeWonCfgKind::Button>, NewComponentOf<EELobbyColorButton>)`.
-    ResAllocColorButton,
-    /// `.. ("EELobbyFileDialog", NewConfigOf<EeWonCfgKind::Dialog>, NewLobbyDialog<File>)`.
-    ResAllocFileDialog,
-    /// `.. ("EELobbyConnectDialog", NewConfigOf<EeWonCfgKind::Dialog>, NewLobbyDialog<Connect>)`.
-    ResAllocConnectDialog,
-    /// `sEELobbyResources->AddConfig("LobbyGlobal", NULL)->AddSound("LobbyMusic", new EELobbyMusic(..))`.
-    ResAddMusic,
-    /// `LobbyAddComponentLoader(sEELobbyResources.mPtr, EELobbyGetComponents)`.
-    ResAddLoader,
-    /// `sEELobbyResources = NULL` (the original's local going out of scope).
-    ResDone,
     /// `sEELobbyColor = EEGetPlayerColor(a)`.
-    PlayerColorGet,
+    PlayerColorGet = 511,
     /// `*(float*)a = sEELobbyColor.GetRed()`.
     PlayerColorRed,
     /// `*(float*)a = sEELobbyColor.GetGreen()`.
     PlayerColorGreen,
     /// `*(float*)a = sEELobbyColor.GetBlue()`.
     PlayerColorBlue,
-    /// `SafeGetComponent(a, ptr, "EELobbyConnectDialog", "EELobbyInit.cpp", 329)`: held.
-    FindConnectDialog,
-    /// `SafeGetComponent(a, ptr, "EELobbyFileDialog", "EELobbyInit.cpp", 328)`: held.
-    FindFileDialog,
     /// `new EELobbySavedGame`.
-    SaveAlloc,
+    SaveAlloc = 517,
     /// `((EELobbySavedGame*)a)->mSpec.SetFile((const char*)b)`.
     SaveSetFile,
     /// `sEELobbySaveLength = 0`.
@@ -578,11 +435,6 @@ pub enum EeWonEeGlueOp {
     UiLockCopy,
     /// `gWorld.mLock->WriteLock()`.
     WorldWriteLock,
-    // ---- R6 WON round 33
-    /// `((GUIStringData*)a)->mLength`.
-    StringLength = 600,
-    /// `(uint32_t)((GUIStringData*)a)->mText[b]`.
-    StringUnitAt,
     /// `new EEALobbyAction((void (*)())a)` (EELobbyPostAction's action; R6 WON round 35).
     ActionNew = 650,
     /// `gUserInterface->PostAction((EEALobbyAction*)a)`.
@@ -706,33 +558,12 @@ pub enum EeWonEeGlueOp {
 pub enum EeWonEeGlueCall {
     /// `EELobbyInit()`.
     Init = 1,
-    /// `EELobbyServerDetailsItem::PaintDetailsHook(*(Graphics*)b)` of the item `a`.
-    PaintDetails,
-    /// `GetDetailsHeightHook((MultiListArea*)a)`.
-    DetailsHeight,
-    /// The epoch column's paint of the item `b` into the Graphics `a`.
-    EpochPaint,
-    /// The epoch column's order of the items `a` and `b`.
-    EpochCompare,
-    /// The epoch column's filter: whether the item `a` stays for the filter text `*(const GUIString*)b` (0 or 1).
-    EpochKeep,
-    MapTypePaint,
-    MapTypeCompare,
-    MapTypeKeep,
-    /// The component getter of the config `a` (the file and connect dialogs).
-    GetComponents,
     /// `EELobbyShutdown()`.
-    Shutdown,
+    Shutdown = 11,
     /// `EELobbyGetFileTransferPort()`.
     FileTransferPort,
-    /// `EELobbyGetFileDialog()`.
-    FileDialog,
-    /// `EELobbyGetConnectDialog()`.
-    ConnectDialog,
-    /// `EELobbyRunConnectDialog()` (0 or 1).
-    RunConnectDialog,
     /// `EELobbySetSlotConnected(a, b != 0)`.
-    SetSlotConnected,
+    SetSlotConnected = 16,
     /// `EELobbyCancelConnectDialog()`.
     CancelConnectDialog,
     /// `EELobbyPostConnectStatus(a != 0)`.
@@ -745,23 +576,19 @@ pub enum EeWonEeGlueCall {
     SavedGameInfo,
     /// `EELobbyLoadSavedGame((const char*)a)` (0 or 1).
     LoadSavedGame,
-    /// `EELobbyFillMapTypeCombo((ComboBox*)a)`: its op is the host's; the loop is here.
-    FillMapTypeCombo,
     /// `EELobbySetDefaultGameOptions((EELobbyGame*)a)`.
-    SetDefaultGameOptions,
+    SetDefaultGameOptions = 24,
     /// `EELobbyFillGameOptions(*(EEGameOptionsPlayer*)a)`.
     FillGameOptions,
     /// `EELobbySyncNetworkAdapter()`.
     SyncNetworkAdapter,
-    /// `EELobbyGameDoneEvent::ProcessEvent((UIForm*)a)` with its count at the `int32_t*` `b`.
-    GameDone,
     /// `EELobbyRunLoop()`.
-    RunLoop,
+    RunLoop = 28,
     /// `EELobbyReturnFromGame()`.
     ReturnFromGame,
     /// `EESetQuitFlag()`.
     SetQuitFlag,
-    /// a member: 0 the file dialog, 1 the connect dialog, 2 the closing flag, 3 the game-done flag.
+    /// a member: 2 the closing flag, 3 the game-done flag.
     Field,
     /// The state forgotten without releases (the goldens' fresh start; the game never calls it).
     Reset,
@@ -773,10 +600,8 @@ pub enum EeWonEeGlueCall {
     Hide,
     /// `EELobbyClose()`.
     Close,
-    /// `EELobbyShowGameScreen()`.
-    ShowGameScreen,
     /// `EELobbyHostGame()` (R6 WONLobby round 30: eegamefn.rs; 0 or 1).
-    HostGame,
+    HostGame = 38,
     /// `EELobbyJoinGame()`.
     JoinGame,
     /// `EELobbyStartHostedGame()`.
@@ -799,9 +624,6 @@ pub struct EeWonEeGlue {
     host: AtomicUsize,
     /// The host is the game's (`ee_won_eeglue_set_game_host`): gluesplit.rs answers the multi-statement ops.
     game: AtomicBool,
-    /// `gEELobbyFileDialog`, `gEELobbyConnectDialog` (held `SmartPtr`s)
-    file_dialog: AtomicIsize,
-    connect_dialog: AtomicIsize,
     /// `gEELobbyClosing` (the run loop is running), `gEELobbyGameDone` (the lobby game dissolved while a game ran)
     closing: AtomicBool,
     game_done: AtomicBool,
@@ -816,8 +638,6 @@ impl EeWonEeGlue {
         Self {
             host: AtomicUsize::new(0),
             game: AtomicBool::new(false),
-            file_dialog: AtomicIsize::new(0),
-            connect_dialog: AtomicIsize::new(0),
             closing: AtomicBool::new(false),
             game_done: AtomicBool::new(false),
             #[cfg(feature = "test_profile")]
@@ -876,13 +696,6 @@ pub(crate) fn pack_color(rgb: [f32; 3]) -> u32 {
     (c(rgb[0]) << 8 | c(rgb[1])) << 8 | c(rgb[2])
 }
 
-/// The game details' four columns: their counts, gaps and colours.
-const DETAIL_COUNTS: [usize; 4] = [8, 8, 7, 7];
-const DETAIL_GAPS: [isize; 4] = [10, 50, 10, 50];
-const DETAIL_COLORS: [isize; 4] = [0x8000000f, 0x8000000e, 0x8000000f, 0x8000000e];
-/// The game room form's controls hidden once a game is done.
-const GAME_FORM_HIDDEN: [isize; 18] = [11, 5, 3, 4, 6, 16, 23, 26, 10, 9, 13, 22, 2, 1, 20, 27, 0, 7];
-
 impl EeWonEeGlue {
     #[allow(clippy::too_many_arguments)]
     fn op(&self, op: Op, a: isize, b: isize, c: isize, d: isize, e: isize, f: isize) -> isize {
@@ -902,13 +715,6 @@ impl EeWonEeGlue {
                 Op::AddRef | Op::Release => return crate::hostops::rc(op == Op::AddRef, a).unwrap_or(0),
                 Op::Config => return crate::lobbyconf::ee_won_lobbyconf_current() as isize,
                 Op::BehindFirewall => return crate::lobbyprv::firewall_flag(true),
-                // `((LobbyRustDialog*)a)->mLobbyDlg`, `((MultiListArea*)a)->mFont->GetHeight()` (R6 WON lobby/net 44)
-                Op::DialogRust => {
-                    if let Some(r) = crate::lobbytext::dialog_rust(a) {
-                        return r.id();
-                    }
-                }
-                Op::ListFontHeight => return crate::widgets::list_font_height(a),
                 // `((LobbyClient*)a)->GetPlayer().mPtr` (the shell's member)
                 // SAFETY: the glue passes a live client
                 Op::ClientPlayer => {
@@ -961,12 +767,6 @@ impl EeWonEeGlue {
         self.game(game, GC::GetOption, option, 0) as i32
     }
 
-    /// A call on a C++ lobby dialog's Rust object (`mLobbyDlg`).
-    fn dialog(&self, dialog: isize, call: DC, a: isize, b: isize) -> isize {
-        let id = self.op1(Op::DialogRust, dialog);
-        crate::lobbydlg::lookup(id).map_or(0, |d| d.call(call, a, b, 0))
-    }
-
     /// A `GUIStringData`'s units (`StringUnits`), for the name comparisons (`GUIStringData::Compare`).
     fn units(&self, data: isize) -> Vec<u32> {
         if data == 0 {
@@ -980,164 +780,9 @@ impl EeWonEeGlue {
         v
     }
 
-    /// A held dialog replaced by `new` (which comes with a reference: the look-up's, or 0): the old one released
-    /// (the same one again gives the look-up's reference back, as its `SmartPtr` assignment took none).
-    fn assign(&self, member: &AtomicIsize, new: isize) {
-        let old = member.swap(new, Ordering::Relaxed);
-        if old != 0 {
-            self.op1(Op::Release, old);
-        }
-    }
-
-    // ---- EELobbyServerDetailsItem
-
-    /// GetOptionText(option, first, count): the resource string `first + value` below `count`, else empty.
-    fn option_text(&self, game: isize, option: isize, first: isize, count: u32) -> (T, isize) {
-        let v = self.option(game, option) as u32;
-        if v < count {
-            (T::Resource, v as isize + first)
-        } else {
-            (T::Empty, 0)
-        }
-    }
-
-    /// GetEpochText(start): option 15 is the sixteenth epoch's name.
-    fn epoch_text(&self, game: isize, start: bool) -> (T, isize) {
-        let option = if start { 4 } else { 5 };
-        if self.option(game, option) == 15 {
-            return (T::Resource, res("gEELobbyGameOptionsCtrl_Epoch16"));
-        }
-        self.option_text(game, option, 0, 16)
-    }
-
-    fn on_off_text(&self, game: isize, option: isize) -> (T, isize) {
-        if self.option(game, option) != 0 {
-            (T::Resource, res("gEELobbyGameOptionsCtrl_OptionOn"))
-        } else {
-            (T::Resource, res("gEELobbyGameOptionsCtrl_OptionOff"))
-        }
-    }
-
-    /// EELobbyGetMapTypeName(index): a random map type's name, empty outside the generators.
-    fn map_type_name(&self, index: i32) -> (T, isize) {
-        if index >= 0 && (index as u32 as isize) < self.op1(Op::NumMapTypes, 0) {
-            (T::MapType, index as isize)
-        } else {
-            (T::Empty, 0)
-        }
-    }
-
-    /// EELobbyGetMapTypeText(game): the random map type's name, or the second game type's for the others.
-    fn map_type_text(&self, game: isize) -> (T, isize) {
-        if self.option(game, 0) == 0 {
-            let i = self.option(game, 2);
-            return self.map_type_name(i);
-        }
-        (T::Resource, res("gEELobbyGameOptionsCtrl_GameType2"))
-    }
-
-    fn draw(&self, g: isize, t: (T, isize), x: isize, y: isize) {
-        self.op(Op::DrawText, g, t.0 as isize, t.1, x, y, 0);
-    }
-
-    fn width(&self, g: isize, t: (T, isize)) -> isize {
-        self.op(Op::TextWidth, g, t.0 as isize, t.1, 0, 0, 0) as i32 as isize
-    }
-
-    /// PaintDetailsHook: two label/value columns of the game's options, then the players' names.
-    fn paint_details(&self, item: isize, g: isize) {
-        let game = self.op1(Op::ItemGame, item);
-        let r = |n: &str| (T::Resource, res(n));
-        let labels1 = [
-            r("gEELobbyGameOptionsCtrl_GameType"),
-            r("gEELobbyGameOptionsCtrl_MapSize"),
-            r("gEELobbyGameOptionsCtrl_MapType"),
-            r("gEELobbyGameOptionsCtrl_Resources"),
-            r("gEELobbyGameOptionsCtrl_StartingEpoch"),
-            r("gEELobbyGameOptionsCtrl_EndingEpoch"),
-            r("gEELobbyGameOptionsCtrl_GameUnitLimit"),
-            r("gEELobbyGameOptionsCtrl_GameVariant"),
-        ];
-        let values1 = [
-            self.option_text(game, 0, 0x10, 3),
-            self.option_text(game, 1, 0x13, 6),
-            self.map_type_name(self.option(game, 2)),
-            self.option_text(game, 3, 0x19, 5),
-            self.epoch_text(game, true),
-            self.epoch_text(game, false),
-            (T::Number, self.option(game, 9) as isize),
-            self.option_text(game, 6, 0x1e, 2),
-        ];
-        let labels2 = [
-            r("gEELobbyGameOptionsCtrl_DifficultyLevel"),
-            r("gEELobbyGameOptionsCtrl_GameSpeed"),
-            r("gEELobbyGameOptionsCtrl_RevealMap"),
-            r("gEELobbyGameOptionsCtrl_UseCustomCivs"),
-            r("gEELobbyGameOptionsCtrl_LockTeams"),
-            r("gEELobbyGameOptionsCtrl_LockSpeed"),
-            r("gEELobbyGameOptionsCtrl_NumberOfWonders"),
-        ];
-        let values2 = [
-            self.option_text(game, 7, 0x20, 3),
-            self.option_text(game, 8, 0x23, 4),
-            self.on_off_text(game, 0xb),
-            self.on_off_text(game, 0xc),
-            self.on_off_text(game, 0xd),
-            self.on_off_text(game, 0xe),
-            // GetWondersText
-            if self.option(game, 10) == 0 {
-                r("gEELobbyGameOptionsCtrl_WondersOff")
-            } else {
-                (T::Number, self.option(game, 10) as isize)
-            },
-        ];
-        let columns: [&[(T, isize)]; 4] = [&labels1, &values1, &labels2, &values2];
-        let mut x: isize = 0;
-        for i in 0..4 {
-            let mut y: isize = 0;
-            let mut width: isize = 0;
-            self.op2(Op::SetColor, g, DETAIL_COLORS[i]);
-            for &t in &columns[i][..DETAIL_COUNTS[i]] {
-                let w = self.width(g, t);
-                if w > width {
-                    width = w;
-                }
-                self.draw(g, t, x, y);
-                y += self.op1(Op::FontHeight, g) as i32 as isize;
-            }
-            x += DETAIL_GAPS[i] + width;
-        }
-        let mut y: isize = 0;
-        let players = r("gEELobbyInterface_Players");
-        self.op2(Op::SetColor, g, 0x8000000f);
-        self.draw(g, players, x, 0);
-        x += self.width(g, players) + 10;
-        self.op2(Op::SetColor, g, 0x8000000e);
-        let n = self.game(game, GC::GetNumFiles, 0, 0) as i32;
-        for i in 0..n {
-            let name = self.game(game, GC::GetFile, i as isize, 0);
-            self.draw(g, (T::Data, name), x, y);
-            y += self.op1(Op::FontHeight, g) as i32 as isize;
-        }
-    }
-
-    fn compare_epochs(&self, a: isize, b: isize) -> isize {
-        let ga = self.op1(Op::ItemGame, a);
-        let gb = self.op1(Op::ItemGame, b);
-        let vb = self.option(gb, 4);
-        self.option(ga, 4).wrapping_sub(vb) as isize
-    }
-
-    fn keep(&self, t: (T, isize), filter: isize) -> bool {
-        self.op(Op::TextFind, 0, t.0 as isize, t.1, filter, 0, 0) as i32 >= 0
-    }
-
     // ---- EELobbyInit
 
     fn init(&self) {
-        self.op1(Op::SetColumnHandlers, 0);
-        self.op1(Op::SetColumnHandlers, 1);
-        self.op1(Op::SetFactories, 0);
         self.op1(Op::AddResources, 0);
         for i in 0..16 {
             self.op(Op::AddGameOption, 0, T::Resource as isize, i, 0, 0, 0);
@@ -1154,24 +799,14 @@ impl EeWonEeGlue {
             self.op2(Op::PlayerColor, i as isize, rgb.as_mut_ptr() as isize);
             *c = pack_color(rgb);
         }
-        crate::eecolor::set_palette(&colors);
+        crate::player_colors::set_palette(&colors);
         self.op(Op::AddGameOption, 1, T::Resource as isize, res("gEELobbyGameOptionsCtrl_GameType2"), 0, 0, 0);
         self.op1(Op::SetProductName, 0);
     }
 
-    fn get_components(&self, config: isize) {
-        let file = self.op2(Op::FindDialog, config, 0);
-        self.assign(&self.file_dialog, file);
-        let connect = self.op2(Op::FindDialog, config, 1);
-        self.assign(&self.connect_dialog, connect);
-    }
-
-    /// EELobbyShutdown: the lobby closed, its strings emptied, the dialogs let go.
     fn shutdown(&self) {
         self.op1(Op::LobbyClose, 0);
         self.op1(Op::ResourceDestroy, 0);
-        self.assign(&self.file_dialog, 0);
-        self.assign(&self.connect_dialog, 0);
     }
 
     fn file_transfer_port(&self) -> isize {
@@ -1182,59 +817,26 @@ impl EeWonEeGlue {
         self.op1(Op::ConfigPort, config) as u16 as isize
     }
 
-    /// EELobbyRunConnectDialog: the wait for every player; on failure the host cancels the launch, a client
-    /// reports it and leaves (unless the dialog was ended for it).
-    fn run_connect_dialog(&self) -> bool {
-        // SmartPtr<EELobbyConnectDialog> theDialog = EELobbyGetConnectDialog()
-        let dialog = self.connect_dialog.load(Ordering::Relaxed);
-        if dialog == 0 {
-            return false;
-        }
-        self.op1(Op::AddRef, dialog);
-        let result = self.run_connect(dialog);
-        self.op1(Op::Release, dialog);
-        result
-    }
-
-    fn run_connect(&self, dialog: isize) -> bool {
-        let game = self.op1(Op::MyGame, 0);
-        if game == 0 {
-            return false;
-        }
-        let host = self.op1(Op::GameIsHost, game) != 0;
-        let result = self.dialog(dialog, DC::ConnectRun, game, 0) != 0;
-        self.connect_ended(dialog, host, result)
-    }
-
-    /// EELobbyRunConnectDialog without the dialog's nested loop (the lobby driver, P3-6 step 3): the connect dialog
-    /// begun (`connect_begin`); `then` gets the launch's go-ahead once it has ended, after `connect_ended`.
+    /// The game pump drives a separate run while the seated clients connect.
     fn begin_connect_dialog(&self, then: Box<dyn FnOnce(bool) + Send>) {
-        let dialog = self.connect_dialog.load(Ordering::Relaxed);
-        if dialog == 0 {
-            return then(false);
+        use crate::lanview::connect::{self, Launch};
+        #[cfg(test)]
+        if !self.game.load(Ordering::Relaxed) {
+            return then(tests::recorded_connection());
         }
-        self.op1(Op::AddRef, dialog);
         let game = self.op1(Op::MyGame, 0);
         if game == 0 {
-            self.op1(Op::Release, dialog);
             return then(false);
         }
         let host = self.op1(Op::GameIsHost, game) != 0;
-        let ended: Box<dyn FnOnce(bool) + Send> = Box::new(move |result| {
-            let go = GLUE.connect_ended(dialog, host, result);
-            GLUE.op1(Op::Release, dialog);
-            then(go);
+        connect::begin(host, move |result| {
+            then(GLUE.connect_ended(host, result == Launch::Ready, || result == Launch::HostAborted));
         });
-        let id = self.op1(Op::DialogRust, dialog);
-        match crate::lobbydlg::lookup(id) {
-            Some(d) => d.connect_begin(game, ended),
-            None => ended(false),
-        }
     }
 
     /// EELobbyRunConnectDialog after the dialog's `result`: no launch without the game; a failed wait cancels the
     /// host's launch, or reports the client's and leaves (unless the dialog was ended for it). The launch's go-ahead.
-    fn connect_ended(&self, dialog: isize, host: bool, result: bool) -> bool {
+    fn connect_ended(&self, host: bool, result: bool, host_aborted: impl FnOnce() -> bool) -> bool {
         let game = self.op1(Op::MyGame, 0);
         if game == 0 {
             return false;
@@ -1243,7 +845,7 @@ impl EeWonEeGlue {
             if host {
                 self.op1(Op::SetGameInProgress, 0);
                 self.game(game, GC::SendCancelConnect, 0, 0);
-            } else if self.dialog(dialog, DC::Field, 8, 0) == 0 {
+            } else if !host_aborted() {
                 self.game(game, GC::SendConnectStatus, 0, 0);
                 self.op1(Op::LeaveGame, 0);
             }
@@ -1552,21 +1154,6 @@ impl EeWonEeGlue {
         self.op1(Op::SetNetworkAdapter, index);
     }
 
-    /// EELobbyGameDoneEvent::ProcessEvent: the game form's controls hidden; the second time, back to the lobby.
-    fn game_done(&self, form: isize, count: *mut i32) {
-        for id in GAME_FORM_HIDDEN {
-            self.op2(Op::FormHide, form, id);
-        }
-        // SAFETY: the event's count (the call's contract)
-        let c = unsafe {
-            *count = (*count).wrapping_add(1);
-            *count
-        };
-        if c == 2 && self.op1(Op::IsLobbyOpen, 0) != 0 {
-            self.op1(Op::PostReturnFromGame, 0);
-        }
-    }
-
     /// EELobbyRunLoop: the lobby runs until a hosted or joined game connects (the game screen shows) or it is left.
     fn run_loop(&self) {
         self.run_loop_then(Box::new(|| {}));
@@ -1581,46 +1168,26 @@ impl EeWonEeGlue {
             return finished();
         }
         self.closing.store(true, Ordering::Relaxed);
-        if ee_won_core::game::is_game() {
-            return self.drive_run(finished);
+        #[cfg(test)]
+        if !self.game.load(Ordering::Relaxed) {
+            self.op1(Op::LocksRelease, 0);
+            return self.drive_run(Box::new(move || {
+                GLUE.op1(Op::LocksRetake, 0);
+                finished();
+            }));
         }
-        self.op1(Op::LocksRelease, 0);
-        loop {
-            let result = self.op1(Op::LobbyRun, 0) as i32;
-            if result == 2 {
-                if self.run_connect_dialog() {
-                    self.op1(Op::PostStartHostedGame, 0);
-                    self.op1(Op::ShowGameScreen, 0);
-                    self.op1(Op::LobbySuspend, 0);
-                    self.op1(Op::Hide, 0);
-                    break;
-                }
-            } else if result == 1 {
-                self.op1(Op::JoinGame, 0);
-                if self.run_connect_dialog() {
-                    self.op1(Op::ShowGameScreen, 0);
-                    self.op1(Op::LobbySuspend, 0);
-                    self.op1(Op::Hide, 0);
-                    break;
-                }
-            } else {
-                self.shutdown();
-                if result == 3 {
-                    self.op1(Op::SierraUpdate, 0);
-                }
-                break;
-            }
-            self.op1(Op::DeleteCommunications, 0);
-        }
-        self.game_done.store(false, Ordering::Relaxed);
-        self.closing.store(false, Ordering::Relaxed);
-        self.op1(Op::LocksRetake, 0);
-        finished();
+        self.drive_run(finished);
     }
 
     /// One driven run of the lobby (`LobbyRun` begun: `lobbyrun::begin_game_run`), [`EeWonEeGlue::run_ended`] at
     /// its end.
     fn drive_run(&self, finished: Box<dyn FnOnce() + Send>) {
+        // The recorded host supplies the dispatch result immediately. Both paths
+        // exercise the same launch, retry, suspend and shutdown continuations.
+        #[cfg(test)]
+        if !self.game.load(Ordering::Relaxed) {
+            return self.run_ended(self.op1(Op::LobbyRun, 0) as i32, finished);
+        }
         crate::lobbyrun::begin_game_run(Box::new(move |result| GLUE.run_ended(result as i32, finished)));
     }
 
@@ -1655,7 +1222,7 @@ impl EeWonEeGlue {
             if hosted {
                 GLUE.op1(Op::PostStartHostedGame, 0);
             }
-            GLUE.op1(Op::ShowGameScreen, 0);
+            crate::gameprv::expect_game_return();
             GLUE.op1(Op::LobbySuspend, 0);
             GLUE.op1(Op::Hide, 0);
             GLUE.run_over(finished);
@@ -1675,10 +1242,6 @@ impl EeWonEeGlue {
             return;
         }
         self.op1(Op::Show, 0);
-        let form = self.op1(Op::GameForm, 0);
-        if self.op1(Op::CurrentForm, 0) == form {
-            self.op1(Op::PopForm, 0);
-        }
         self.op1(Op::LobbyResume, 0);
         if self.game_done.load(Ordering::Relaxed) {
             self.op1(Op::BoxDissolved, 0);
@@ -1691,61 +1254,23 @@ impl EeWonEeGlue {
         use EeWonEeGlueCall as C;
         match call {
             C::Init => self.init(),
-            C::PaintDetails => self.paint_details(a, b),
-            C::DetailsHeight => return (self.op1(Op::ListFontHeight, a) as i32).wrapping_mul(9) as isize,
-            C::EpochPaint => {
-                let game = self.op1(Op::ItemGame, b);
-                let t = self.epoch_text(game, true);
-                self.draw(a, t, 0, 0);
-            }
-            C::EpochCompare => return self.compare_epochs(a, b),
-            C::EpochKeep => {
-                let game = self.op1(Op::ItemGame, a);
-                let t = self.epoch_text(game, true);
-                return self.keep(t, b) as isize;
-            }
-            C::MapTypePaint => {
-                let game = self.op1(Op::ItemGame, b);
-                let t = self.map_type_text(game);
-                self.draw(a, t, 0, 0);
-            }
-            C::MapTypeCompare => {
-                let ta = self.map_type_text(self.op1(Op::ItemGame, a));
-                let tb = self.map_type_text(self.op1(Op::ItemGame, b));
-                return self.op(Op::TextCompareNoCase, ta.0 as isize, ta.1, tb.0 as isize, tb.1, 0, 0) as i32 as isize;
-            }
-            C::MapTypeKeep => {
-                let t = self.map_type_text(self.op1(Op::ItemGame, a));
-                return self.keep(t, b) as isize;
-            }
-            C::GetComponents => self.get_components(a),
             C::Shutdown => self.shutdown(),
             C::FileTransferPort => return self.file_transfer_port(),
-            C::FileDialog => return self.file_dialog.load(Ordering::Relaxed),
-            C::ConnectDialog => return self.connect_dialog.load(Ordering::Relaxed),
-            C::RunConnectDialog => return self.run_connect_dialog() as isize,
             C::SetSlotConnected => {
                 #[cfg(feature = "test_profile")]
                 if let Some(held) = self.connect_hold.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                     held.push((a as u8, b != 0));
                     return 0;
                 }
-                let d = self.connect_dialog.load(Ordering::Relaxed);
-                if d != 0 {
-                    self.dialog(d, DC::ConnectSetConnected, a as u8 as isize, (b != 0) as isize);
-                }
+                crate::lanview::connect::set_connected(a as u8, b != 0);
             }
             C::CancelConnectDialog => {
-                let d = self.connect_dialog.load(Ordering::Relaxed);
-                if d != 0 && self.op1(Op::IAmCaptain, 0) == 0 {
-                    self.dialog(d, DC::ConnectEnd, 0, 0);
-                }
+                crate::lanview::connect::host_aborted();
             }
             C::PostConnectStatus => {
-                let w = self.op1(Op::LobbyWindow, 0);
-                if w != 0 {
-                    self.op2(Op::PostSendConnectStatus, w, (a != 0) as isize);
-                }
+                crate::lobbyqueue::post(Box::new(move || {
+                    GLUE.call(C::SendConnectStatus, (a != 0) as isize, 0, 0);
+                }));
             }
             C::SendConnectStatus => {
                 let game = self.op1(Op::MyGame, 0);
@@ -1754,8 +1279,7 @@ impl EeWonEeGlue {
                 }
             }
             C::IsConnectDialogRunning => {
-                let d = self.connect_dialog.load(Ordering::Relaxed);
-                return if d != 0 { (self.dialog(d, DC::Field, 7, 0) != 0) as isize } else { 0 };
+                return isize::from(crate::lanview::connect::running());
             }
             C::SavedGameInfo => {
                 let s = self.op1(Op::SaveNew, a);
@@ -1764,21 +1288,12 @@ impl EeWonEeGlue {
                 return ok as isize;
             }
             C::LoadSavedGame => return self.load_saved_game(a) as isize,
-            C::FillMapTypeCombo => {
-                // EELobbyFillMapTypeCombo: cleared, then every random map type's name
-                self.op1(Op::ComboClear, a);
-                let n = self.op1(Op::NumMapTypes, 0) as i32;
-                for i in 0..n {
-                    self.op2(Op::ComboAddMapType, a, i as isize);
-                }
-            }
             C::SetDefaultGameOptions => {
                 let options = self.op1(Op::DefaultOptions, 0);
                 self.set_game_options(options, a);
             }
             C::FillGameOptions => self.fill_game_options(a),
             C::SyncNetworkAdapter => self.sync_network_adapter(),
-            C::GameDone => self.game_done(a, b as *mut i32),
             C::RunLoop => self.run_loop(),
             C::ReturnFromGame => self.return_from_game(),
             // `new EEALobbyAction(a)`, `gUserInterface->PostAction(it)`, `it->Dereference()`
@@ -1794,8 +1309,6 @@ impl EeWonEeGlue {
             }
             C::Field => {
                 return match a {
-                    0 => self.file_dialog.load(Ordering::Relaxed),
-                    1 => self.connect_dialog.load(Ordering::Relaxed),
                     2 => self.closing.load(Ordering::Relaxed) as isize,
                     3 => self.game_done.load(Ordering::Relaxed) as isize,
                     _ => 0,
@@ -1805,7 +1318,6 @@ impl EeWonEeGlue {
             C::Show => self.window_show(),
             C::Hide => self.window_hide(),
             C::Close => self.window_close(),
-            C::ShowGameScreen => self.window_show_game_screen(),
             C::HostGame => return self.host_game() as isize,
             C::JoinGame => self.join_game(),
             C::StartHostedGame => self.start_hosted_game(),
@@ -1813,8 +1325,6 @@ impl EeWonEeGlue {
             C::LocalAddress => return self.local_address(a, b),
             C::Reset => {
                 window::reset();
-                self.file_dialog.store(0, Ordering::Relaxed);
-                self.connect_dialog.store(0, Ordering::Relaxed);
                 self.closing.store(false, Ordering::Relaxed);
                 self.game_done.store(false, Ordering::Relaxed);
             }
@@ -1869,6 +1379,11 @@ pub(crate) struct EeLobbyTimeouts {
 #[allow(dead_code)]
 pub(crate) const TIMEOUTS: EeLobbyTimeouts =
     EeLobbyTimeouts { l00: 3, l04: 2000, l08: 45000, s1c: 1, l30: 0, b44: false, l58: 0 };
+
+/// The LAN picker passes a native path directly to the existing saved game checks.
+pub(crate) fn load_saved_game(path: &std::ffi::CStr) -> bool {
+    GLUE.load_saved_game(path.as_ptr() as isize)
+}
 
 /// Sets the glue's host (tests).
 #[cfg(test)]

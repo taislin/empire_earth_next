@@ -68,3 +68,14 @@ fn effects_target_routes_static_model_through_dynamic_slot_without_touching_stat
     assert_eq!(model.static_id, Some(static_id));
     assert_eq!(model.dynamic_id, Some(dyn_id));
 }
+
+#[test]
+fn selection_box_uses_eight_complete_segments_in_host_order() {
+    let points: [f32; 35] = core::array::from_fn(|i| i as f32);
+    assert!(selection_box_segments(&points[..31]).is_none());
+    let segments = selection_box_segments(&points[..32]).unwrap();
+    assert_eq!(segments[0], [0.0, 1.0, 2.0, 3.0]);
+    assert_eq!(segments[4], [16.0, 17.0, 18.0, 19.0]);
+    assert_eq!(segments[7], [28.0, 29.0, 30.0, 31.0]);
+    assert_eq!(selection_box_segments(&points), Some(segments));
+}

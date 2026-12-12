@@ -1,5 +1,7 @@
 # Unsafe burndown
 
+See the [ee_game unsafe inventory after iced Phase 3](ee-game-unsafe.md) for the Linux compiler counts and file breakdown.
+
 The leftover C interface of the all-Rust game (main e0ed109bb): `#[no_mangle]` exports no C++ calls any more, extern
 blocks importing our own crates' symbols, `repr(C)` records and objects reached by address. Shared rules: the round's
 brief (phases 1 and 2 this round; the object model is phase 3). One section per lane.

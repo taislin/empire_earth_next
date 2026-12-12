@@ -472,6 +472,10 @@ impl<H: SaveHost> SaveHost for ViewLoadHost<'_, H> {
         }
         self.inner.op(op, index, io)
     }
+
+    fn register_live_state(&mut self, state: crate::units::dop_load::EeUnitsLiveState) {
+        self.inner.register_live_state(state);
+    }
 }
 
 #[cfg(test)]

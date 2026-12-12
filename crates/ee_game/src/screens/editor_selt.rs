@@ -147,10 +147,6 @@ pub const EE_SCREENS_SELTX_POST_IMPORT: u32 = 109;
 pub const EE_SCREENS_SELTX_POST_TEXT_ACTION: u32 = 5000;
 /// The trigger text files' version (`{Version_1}`; the original's `gSETextVersion` 0x4c2cb8, .data = 1).
 pub const EE_SCREENS_SELT_TEXT_VERSION: i64 = 1;
-/// The instructions screen's export and import buttons' events (`EESEERust` kinds; once `EESEIEExport` and
-/// `EESEIEImport`, vtables 0x442bd4 and 0x442be8): their `ProcessEvent` is `export_event` / `import_event`.
-pub const EE_SCREENS_SEE_TEXT_EXPORT: u32 = 5000;
-pub const EE_SCREENS_SEE_TEXT_IMPORT: u32 = 5001;
 /// The text actions (`EESEARust` kinds over an [`EeScreensSeltInfo`]; once `EESEIAExport`, vtable 0x442bb0, and
 /// `EESEIAImport`, vtable 0x442bc0): their `Virtual4` is `export` / `import`.
 pub const EE_SCREENS_SEW_TEXT_EXPORT: u32 = 5000;
@@ -391,6 +387,8 @@ fn post_text(x: &mut Seltx, t: usize, text: &[u8]) {
 
 /// The epoch `epoch`'s title string id (`EEEpochTitleID`).
 fn epoch_title(epoch: u32) -> i64 {
+    // Handle406 runs on the editor loader after locked_player releases its read lock.
+    let _world = crate::gamecpp::WorldReadGuard::acquire();
     ee_sim::tech::tech_ids::ee_tech_epoch_title_id(epoch as i32) as i64
 }
 

@@ -1,10 +1,5 @@
-//! The game lobby's player rows (form 0x1a, `UI Events/EEUIELobbyEvents.cpp`; the random map setup of a single-player
-//! game and the multiplayer staging screen): which of a slot's controls show as an editable control, as a label or
-//! not at all, which player-type menu its type box holds and which line is selected, what its name label says and
-//! in which colour.
-//!
-//! The C++ keeps the controls, the strings and the game options (read under `gGameOptions.mLock`); it hands a slot
-//! and the lobby's context here as plain values and makes the calls the plans name, in its own order.
+//! Random Map player row state. The model chooses which controls and labels are
+//! visible, the player-type menu and its selection, and the text of each name label.
 
 /// A display mode as `UIControl::SetDisplayMode` takes it: 0 hidden, 1 shown.
 pub const EE_SCREENS_HIDDEN: u32 = 0;
@@ -14,8 +9,6 @@ pub const EE_SCREENS_HIDDEN: u32 = 0;
 pub struct EeScreensLobbySlot {
     /// `mType`: 0 computer, 1 human, 2 observer, 3 open, 4 closed.
     pub kind: u32,
-    /// `mLoadedType`: a loaded game's slot's type (1 a human's).
-    pub loaded_type: i32,
     /// `mSlot`: the slot's index (a row shows only under 8).
     pub slot: u32,
     pub is_local: bool,
@@ -49,12 +42,6 @@ pub const EE_SCREENS_LOBBY_LINE_OPEN: u8 = 1;
 pub const EE_SCREENS_LOBBY_LINE_COMPUTER: u8 = 2;
 pub const EE_SCREENS_LOBBY_LINE_CLOSED: u8 = 3;
 pub const EE_SCREENS_LOBBY_LINE_OBSERVE: u8 = 4;
-
-/// The name colours (`LobbyShowName`).
-pub const EE_SCREENS_LOBBY_RED: u32 = 0;
-pub const EE_SCREENS_LOBBY_YELLOW: u32 = 1;
-pub const EE_SCREENS_LOBBY_WHITE: u32 = 2;
-pub const EE_SCREENS_LOBBY_GREEN: u32 = 3;
 
 /// `PlayerTypeFromMenu`: the type of line `selection` of menu `menu`; 5 (none) for a line or menu past them.
 pub fn player_type_from_menu(selection: u32, menu: i32) -> i32 {
@@ -199,14 +186,11 @@ pub fn row_pair(argument: u32) -> [u32; 2] {
     }
 }
 
-/// `LobbyShowName`'s plan: the type box's and the name label's display modes, the name's colour
-/// (`EE_SCREENS_LOBBY_*` colours) and whether the type box is marked dirty (the label always is).
+/// Visibility of the player-type box and the name label.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensLobbyName {
     pub box_mode: u32,
     pub label_mode: u32,
-    pub colour: u32,
-    pub box_dirty: bool,
 }
 
 pub fn name_plan(p: &EeScreensLobbySlot, c: &EeScreensLobbyContext) -> EeScreensLobbyName {
@@ -216,24 +200,12 @@ pub fn name_plan(p: &EeScreensLobbySlot, c: &EeScreensLobbyContext) -> EeScreens
         && (!p.is_ready && p.is_local && c.multiplayer || c.server && !c.host_ready && !p.is_local)
         && (c.load_type != 1 || !p.b36 && !p.is_local && p.kind != 4);
     let (box_mode, label_mode) = if editable { (shown, EE_SCREENS_HIDDEN) } else { (EE_SCREENS_HIDDEN, shown) };
-    let loaded_open = p.kind == 3 && c.load_type == 2;
-    let colour = if loaded_open {
-        if p.loaded_type == 1 {
-            EE_SCREENS_LOBBY_RED
-        } else {
-            EE_SCREENS_LOBBY_YELLOW
-        }
-    } else if p.kind != 2 {
-        EE_SCREENS_LOBBY_WHITE
-    } else {
-        EE_SCREENS_LOBBY_GREEN
-    };
-    EeScreensLobbyName { box_mode, label_mode, colour, box_dirty: !loaded_open }
+    EeScreensLobbyName { box_mode, label_mode }
 }
 
 /// `LobbyShowPlayer`'s display modes for each of a row's parts, as (editable control, label) pairs: the ready check
 /// box and its bitmap, the colour button and label, the team box and label, the citizens box and label, the engine
-/// box and label (`LobbyShowEngine`), then the ping meter.
+/// box and label (`LobbyShowEngine`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EeScreensLobbyPlayer {
     pub ready: [u32; 2],
@@ -241,7 +213,6 @@ pub struct EeScreensLobbyPlayer {
     pub team: [u32; 2],
     pub citizens: [u32; 2],
     pub engine: [u32; 2],
-    pub ping: u32,
 }
 
 pub fn player_plan(p: &EeScreensLobbySlot, c: &EeScreensLobbyContext) -> EeScreensLobbyPlayer {
@@ -292,8 +263,7 @@ pub fn player_plan(p: &EeScreensLobbySlot, c: &EeScreensLobbyContext) -> EeScree
     } else {
         [h, shown]
     };
-    let ping = if player && p.slot != 0 { shown } else { h };
-    EeScreensLobbyPlayer { ready, colour, team, citizens, engine, ping }
+    EeScreensLobbyPlayer { ready, colour, team, citizens, engine }
 }
 
 /// `LobbyShowEngine`'s choice: the slot's engine, or Classic (0) past the choices.

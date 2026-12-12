@@ -283,7 +283,6 @@ fn load_game(p: P, skip_game_media: bool, clear_world: bool) {
     } else {
         crate::gamecpp::utilities::ee_gamecpp_exit_game();
         crate::gamecpp::server_direct::error_display_at(
-            crate::gamecpp::globals::get!(gUIManager),
             0,
             core::ptr::from_ref(&error).cast(),
             null_mut(),

@@ -1,14 +1,7 @@
-//! The game window's event pump and the Win32 messages that are not window events (were Empire Earth.cpp's
-//! EEPumpWindowEvent and EENativeMessageHook; game core lane, round 12, fork D).
-//!
-//! The pump (`TSThread::SetEventPump`, set by EERun: [`super::entry`]) takes one window event: the WON lobby's
-//! wake-up (PlatWindowWake while the lobby does not run) only wakes; every other event goes to the Input System's
-//! keyboard and mouse (`ISHandleEvent`: ee_base input) and to the user interface's window handler
-//! (`EEUserInterface::HandleEvent`: ee_screens_ui_event). `EE_WINDOW_EVENT_LOG` (opt-in) writes each event as a debug
-//! string. The hook (Windows) handles the WON lobby's two messages as the original's window procedure did.
+//! Drain one ordered input event on the game thread. The active WON lobby gets
+//! first refusal while it drives the game window. Outside the lobby a wake
+//! event only interrupts the wait. The winit thread owns Win32 messages.
 
-#[cfg(all(not(test), windows))]
-use std::ffi::{c_int, c_void};
 #[cfg(not(test))]
 use std::sync::OnceLock;
 
@@ -16,14 +9,8 @@ use std::sync::OnceLock;
 use ee_base::plat_ui::event::PLAT_EVENT_WAKE;
 use ee_base::plat_ui::event::{PlatInputEvent, PLAT_EVENT_TEXT};
 
-/// cbindgen:ignore
 #[cfg(not(test))]
-mod sys {
-
-    pub(crate) use ee_base::plat_sdl::exports::PlatWindowPollEvent;
-    #[cfg(windows)]
-    pub(crate) use ee_base::plat_sdl::exports::PlatWindowSetNativeMessageHook;
-}
+use ee_base::plat_winit::exports::PlatWindowPollEvent;
 
 /// The log line of an event (the C++'s `"EE-WINDOW-EVENT %u (key %u/%u, text '%s') ui %d window %lux%lu\n"`).
 pub fn log_line(event: &PlatInputEvent, ui: bool, width: u64, height: u64) -> String {
@@ -86,15 +73,27 @@ pub fn pump() -> bool {
         }
         {
             let _relock = Relock(section, depth);
-            if ee_won_gui::gamewin::driving() {
-                // the WON lobby, driven from here (P3-6 step 3): the iced screens and the lobby's window manager
-                // take this pass's events (the lobby forwards the game window's own to the user interface)
-                crate::iced_ui::drive_lobby();
-                return false;
+            if ee_won_lobby::lobbyrun::driving() {
+                crate::fixture::lobby::pump();
+                // The lobby handles its inputs and returns unclaimed game-window events.
+                if PlatWindowPollEvent(&mut event) == 0 {
+                    crate::iced_ui::drive_lobby(None);
+                    return false;
+                }
+                let (key, mouse, text) = (event.data.key, event.data.mouse, event.data.text);
+                if crate::iced_ui::drive_lobby(Some(crate::iced_ui::PumpedEvent {
+                    input: &event,
+                    key: &key,
+                    mouse: &mouse,
+                    text: &text,
+                })) {
+                    crate::screens::ui_thread_ffi::ee_screens_ui_event(event.event_type);
+                }
+                return true;
             }
             crate::iced_ui::pump_begin();
         }
-        if sys::PlatWindowPollEvent(&mut event) == 0 {
+        if PlatWindowPollEvent(&mut event) == 0 {
             return false;
         }
         if event.event_type == PLAT_EVENT_WAKE {
@@ -130,59 +129,15 @@ pub fn pump() -> bool {
             mouse.button,
             mouse.wheel,
         );
-        crate::screens::ui_thread_ffi::ee_screens_ui_event(
-            event.event_type,
-            key.virtual_key,
-            event.data.text.text.as_ptr().cast(),
-            text.cursor,
-            text.length,
-        );
+        crate::screens::ui_thread_ffi::ee_screens_ui_event(event.event_type);
     }
     true
 }
 
-/// The WON lobby's messages: 0x433 posts 0x434 back to the window and runs the lobby's FnCFFDD(0); 0x434 runs its
-/// FnCFFF2; nonzero drops the message.
-#[cfg(all(windows, not(test)))]
-unsafe fn native_hook(window: *mut c_void, message: u32, _: u64, _: i64) -> c_int {
-    // the WON front end's pointer (gamecpp globals.rs)
-    let won = super::globals::get!(gWonNet) as super::P;
-    match message {
-        0x433 => {
-            windows_sys::Win32::UI::WindowsAndMessaging::PostMessageA(window, 0x434, 0, 0);
-            if won != 0 {
-                ee_won_lobby::wonnet::ee_won_wonnet_call(
-                    won as *const _,
-                    ee_won_lobby::wonnet::EeWonNetCall::FnCFFDD,
-                    0,
-                    0,
-                    0,
-                );
-            }
-            1
-        }
-        0x434 => {
-            if won != 0 {
-                ee_won_lobby::wonnet::ee_won_wonnet_call(
-                    won as *const _,
-                    ee_won_lobby::wonnet::EeWonNetCall::FnCFFF2,
-                    0,
-                    0,
-                    0,
-                );
-            }
-            1
-        }
-        _ => 0,
-    }
-}
-
-/// EERun's set-up: the pump on this (the window's) thread, and on Windows the native message hook.
+/// Install the game thread's input pump after startup.
 #[cfg(not(test))]
 pub fn install() {
     ee_base::ts::ee_ts_set_event_pump(Some(pump), super::current_thread_id());
-    #[cfg(windows)]
-    sys::PlatWindowSetNativeMessageHook(Some(native_hook));
 }
 
 /// The tests' set-up: no window.

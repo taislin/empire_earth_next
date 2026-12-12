@@ -160,6 +160,8 @@ fn simulator(s: &RandomMap) -> Simulator<'_, Message, Theme, Cpu> {
 #[derive(Default)]
 struct FakeLobbyHost {
     mutations: usize,
+    random_start: bool,
+    engine: u32,
 }
 
 impl LobbyHost for FakeLobbyHost {
@@ -241,7 +243,7 @@ impl LobbyHost for FakeLobbyHost {
                     color: 1,
                     team: 2,
                     citizens: 7,
-                    engine: 1,
+                    engine: self.engine,
                     ..Default::default()
                 },
                 name: b"Computer".to_vec(),
@@ -262,7 +264,7 @@ impl LobbyHost for FakeLobbyHost {
         EeScreensLobbyOptionsRecord {
             map_size: 2,
             resources: 1,
-            epoch_start: 1,
+            epoch_start: if self.random_start { 3 } else { 1 },
             epoch_end: 2,
             unit_limit: 150,
             wonders: 2,
@@ -298,7 +300,7 @@ fn start_game_and_cancel_dispatch_lobby_events() {
 fn cycle_color_dispatches_color_up_for_slot() {
     let mut s = screen();
     assert_eq!(
-        s.update(Message::CycleColor(0)),
+        s.update(Message::CycleColor { slot: 0, back: false }),
         Some(Action::LobbyEvent { control: CTL_COLOR_BASE, event: EE_SCREENS_LE_COLOR_UP })
     );
 }
@@ -356,7 +358,7 @@ fn set_snapshot_closes_open_combo_while_refresh_preserves_it() {
 
 #[test]
 fn snapshot_reads_strings_options_and_slots_from_lobby_host() {
-    let mut host = FakeLobbyHost::default();
+    let mut host = FakeLobbyHost { engine: 1, ..Default::default() };
     let snap = Snapshot::read(&mut host);
     assert_eq!(host.mutations, 0, "reading snapshot must not mutate host");
     assert_eq!(snap.title, "S30239");
@@ -385,6 +387,43 @@ fn snapshot_reads_strings_options_and_slots_from_lobby_host() {
 
     // 5 checkboxes
     assert_eq!(snap.checks.iter().map(|c| c.checked).collect::<Vec<_>>(), [true, false, true, false, true]);
+}
+
+#[test]
+fn unavailable_computer_engine_falls_back_to_classic_like_the_lobby() {
+    let mut host = FakeLobbyHost { engine: 2, ..Default::default() };
+    let snap = Snapshot::read(&mut host);
+    assert_eq!(snap.engine_options.len(), 2);
+    assert_eq!(snap.slots[1].engine, 0);
+}
+
+#[test]
+fn end_epoch_lines_are_relative_to_the_start_unless_it_is_random() {
+    let mut host = FakeLobbyHost::default();
+    let mut s = screen();
+    s.set_snapshot(Snapshot::read(&mut host));
+    assert_eq!(s.snapshot.combos[3].options, ["S300", "S301", "S302", "S303"]);
+    assert_eq!(s.snapshot.combos[4].options, ["S301", "S302"]);
+    assert_eq!(s.snapshot.combos[4].selected, 1);
+
+    let id = ComboId::Option(4);
+    s.update(Message::ToggleCombo(id));
+    let mut ui = simulator(&s);
+    let rect = theme::scale_rect(OPTION_COMBOS[4].box_rect, SIZE);
+    let first = iced_core::Point::new(rect.center().x, rect.y + rect.height + LIST_BEVEL + LIST_LINE_PITCH / 2.0);
+    ui.point_at(first);
+    ui.simulate(ee_iced::events::click_at(first));
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert_eq!(messages, [Message::SelectCombo(id, 0)]);
+    assert_eq!(
+        s.update(messages.into_iter().next().unwrap()),
+        Some(Action::LobbyCombo { control: CTL_EPOCH_END, selection: 0, event: EE_SCREENS_LE_EPOCH_END })
+    );
+
+    host.random_start = true;
+    s.refresh_snapshot(Snapshot::read(&mut host));
+    assert_eq!(s.snapshot.combos[4].options, ["S300", "S301", "S302"]);
+    assert_eq!(s.snapshot.combos[4].selected, 2);
 }
 
 #[test]
@@ -449,6 +488,32 @@ fn opening_combo_and_selecting_option_emits_select_combo() {
 }
 
 #[test]
+fn scrolling_citizens_reaches_twenty_and_preserves_the_lobby_index() {
+    use iced_core::{mouse, Event, Point};
+
+    let mut s = screen();
+    let id = ComboId::Citizens(1);
+    s.update(Message::ToggleCombo(id));
+    let rect = citizens_rect(1, SIZE);
+    let last = Point::new(
+        rect.center().x,
+        rect.y + rect.height + LIST_BEVEL + (LIST_MAX_LINES as f32 - 0.5) * LIST_LINE_PITCH,
+    );
+    let mut ui = simulator(&s);
+    ui.point_at(last);
+    ui.simulate([Event::Mouse(mouse::Event::WheelScrolled { delta: mouse::ScrollDelta::Lines { x: 0.0, y: -20.0 } })]);
+    ui.simulate(ee_iced::events::click_at(last));
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert_eq!(messages, [Message::SelectCombo(id, 19)]);
+    assert_eq!(
+        s.update(messages.into_iter().next().unwrap()),
+        Some(Action::LobbyCombo { control: CTL_CITIZENS_BASE + 1, selection: 19, event: EE_SCREENS_LE_CITIZENS })
+    );
+    assert_eq!(s.snapshot.slots[1].citizens, 19);
+    assert_eq!(s.open_combo(), None);
+}
+
+#[test]
 fn clicking_color_swatch_emits_cycle_color() {
     let s = screen();
     let centre = color_rect(0, SIZE).center();
@@ -456,7 +521,26 @@ fn clicking_color_swatch_emits_cycle_color() {
     ui.point_at(centre);
     ui.simulate(ee_iced::events::click_at(centre));
     let msgs: Vec<Message> = ui.into_messages().collect();
-    assert_eq!(msgs, vec![Message::CycleColor(0)]);
+    assert_eq!(msgs, vec![Message::CycleColor { slot: 0, back: false }]);
+}
+
+#[test]
+fn right_clicking_color_swatch_steps_back_on_release() {
+    use iced_core::{mouse, Event};
+
+    let mut s = screen();
+    let mut ui = simulator(&s);
+    ui.point_at(color_rect(0, SIZE).center());
+    ui.simulate([
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Right)),
+    ]);
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert_eq!(messages, [Message::CycleColor { slot: 0, back: true }]);
+    assert_eq!(
+        s.update(messages.into_iter().next().unwrap()),
+        Some(Action::LobbyEvent { control: CTL_COLOR_BASE, event: EE_SCREENS_LE_COLOR_DOWN })
+    );
 }
 
 #[test]

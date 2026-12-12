@@ -68,11 +68,6 @@ pub struct EeCxxRtsGraphics {
 pub struct EeCxxGeRasterizer {
     _opaque: [u8; 0],
 }
-/// `UIManager`.
-#[repr(C)]
-pub struct EeCxxUiManager {
-    _opaque: [u8; 0],
-}
 /// ee_render gfx mouse_frame.rs' `EeGfxMouseFrame` (not C-layout: its own crate's object), as the mouse's record
 /// holds it (renamed `struct EeGfxMouseFrame`).
 #[repr(C)]

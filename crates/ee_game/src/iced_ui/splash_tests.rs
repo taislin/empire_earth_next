@@ -251,3 +251,51 @@ fn fixture_line_names_the_bars_and_the_rows() {
     assert!(line.contains(&format!(" players {} ", multiplayer_snapshot().players.len())), "{line}");
     assert!(!line.trim_end().split(" rows ").nth(1).unwrap().contains(' '), "{line}");
 }
+
+/// The model's defaults are form 23's rows: the bars' range, the controls shown before the open shows others.
+#[test]
+fn the_models_defaults_are_the_forms_rows() {
+    let db = UiDb::repo();
+    for control in [CTL_LOAD_STATUS, CTL_PLAYER_BAR_BASE, CTL_PLAYER_BAR_BASE + 15] {
+        assert_eq!(db.control_at(FORM_SPLASH, control).unwrap().range[1], BAR_RANGE, "{control}");
+    }
+    for control in 0..52 {
+        let row = db.control_at(FORM_SPLASH, control).unwrap();
+        assert_eq!(shown_by_default(control), row.visible, "{control}");
+    }
+}
+
+#[test]
+fn splash_progress_and_player_rows_live_only_until_the_game_replaces_the_screen() {
+    use crate::iced_ui::{nav::Nav, ScreenId};
+
+    let mut nav = Nav::default();
+    nav.push(ScreenId::MainMenu, &[]);
+    nav.push(ScreenId::Splash, &[]);
+    let model = nav.model_of(FORM_SPLASH).unwrap();
+    model.set_label(CTL_LOAD_LABEL, b"Loading");
+    model.set_bar_value(CTL_LOAD_STATUS, 45);
+    for (row, name, colour, progress) in [(0, b"Alice".as_slice(), [0.0, 0.5, 1.0], 92), (1, b"Bob", [1.0; 3], 63)] {
+        model.set_label(CTL_PLAYER_NAME_BASE + row, name);
+        model.set_display_mode(CTL_PLAYER_NAME_BASE + row, 1);
+        model.set_bar_colour(CTL_PLAYER_BAR_BASE + row, colour);
+        model.set_bar_value(CTL_PLAYER_BAR_BASE + row, progress);
+    }
+    let snap = Snapshot::read(model);
+    assert_eq!(snap.load_label, "Loading");
+    assert_eq!(fixture_line(&snap), "splash load 45/100 players 2 rows Alice:92/100,Bob:63/100\n");
+    assert_eq!(snap.players[0].color, [0, 128, 255]);
+    assert_eq!(snap.players[1].color, [255; 3]);
+    model.set_bar_value(CTL_LOAD_STATUS, -1);
+    model.set_bar_value(CTL_PLAYER_BAR_BASE, 101);
+    let clamped = Snapshot::read(model);
+    assert_eq!((clamped.load_current, clamped.players[0].current), (0, 100));
+    assert_eq!(nav.pop(&[]), Some(ScreenId::Splash));
+    assert_eq!(nav.merged(&[11]), [12, 11]);
+    assert!(nav.model_of(FORM_SPLASH).is_none());
+
+    nav.push(ScreenId::Splash, &[]);
+    let fresh = Snapshot::read(nav.model_of(FORM_SPLASH).unwrap());
+    assert_eq!(fixture_line(&fresh), "splash load 0/100 players 0 rows -\n");
+    assert!(fresh.load_label.is_empty());
+}

@@ -10,10 +10,12 @@ struct File {
     log: Vec<(i32, u32, i64)>,
     turrets: Vec<f32>,
     contacts_empty: bool,
+    registered: Vec<EeUnitsLiveState>,
 }
 
 impl SaveHost for File {
-    fn register_live_state(&mut self, _state: EeUnitsLiveState) {
+    fn register_live_state(&mut self, state: EeUnitsLiveState) {
+        self.registered.push(state);
         self.log.push((EE_UNITS_UNIT_LOAD_SET, EE_UNITS_UNIT_LOAD_SET_LIVE_REGISTER, 0));
     }
     fn op(&mut self, op: i32, index: u32, io: &mut EeUnitsUnitSaveIo) -> i32 {
@@ -147,7 +149,15 @@ fn the_live_state_registers_its_contacts_and_itself() {
         contacts_empty: true,
         ..Default::default()
     };
-    assert_eq!(live_state(&mut f, true), 0);
+    // Match ee_units_unit_load's wrapper order. Both adapters must forward the first-tick fixup.
+    let mut sections = crate::units::dop_save::DopSaveHost { inner: &mut f };
+    let mut view = crate::units::unit_save_views::ViewLoadHost { inner: &mut sections, unit: 0 };
+    assert_eq!(live_state(&mut view, true), 0);
+    assert_eq!(f.registered.len(), 1);
+    let state = &f.registered[0];
+    assert!(state.running);
+    assert_eq!(state.frame, 100);
+    assert_eq!(state.bounded_path_tiles, [(8, 9)]);
     assert!(f.data.is_empty() && f.floats.is_empty());
     let sets = f.sets();
     assert_eq!(
@@ -157,7 +167,7 @@ fn the_live_state_registers_its_contacts_and_itself() {
             (EE_UNITS_UNIT_LOAD_SET_CONTACTS_BEGIN, 0),
             (EE_UNITS_UNIT_LOAD_SET_CONTACT_ID, 71),
             (EE_UNITS_UNIT_LOAD_SET_CONTACT_ID, 72),
-            (EE_UNITS_UNIT_LOAD_SET_LIVE_REGISTER, sets[4].1),
+            (EE_UNITS_UNIT_LOAD_SET_LIVE_REGISTER, 0),
         ]
     );
     // a later unit does not register the restore again; no running state, no contacts

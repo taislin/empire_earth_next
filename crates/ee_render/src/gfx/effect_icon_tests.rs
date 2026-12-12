@@ -118,7 +118,7 @@ fn run(
     x: &mut LogRaster,
 ) -> i32 {
     // SAFETY: the record is live and only reached through this pointer during the call
-    unsafe { effect3d(op, &mut **r, g, h, x) }
+    unsafe { x.drawn(op.draws(), |l| effect3d(op, &mut **r, g, h, l)) }
 }
 
 fn record(kind: i32) -> Box<EeGfxEffectRecord> {

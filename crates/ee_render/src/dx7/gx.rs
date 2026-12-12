@@ -20,20 +20,6 @@ impl RawDevice {
     pub fn draw_primitive(self, primitive: u32, buffer: *mut c_void, start: u32, count: u32) -> i32 {
         gxffi::device_draw(self.0, primitive, buffer, start, count, None) as i32
     }
-
-    pub fn draw_indexed(
-        self,
-        primitive: u32,
-        buffer: *mut c_void,
-        start: u32,
-        count: u32,
-        ix: *const u16,
-        n: u32,
-    ) -> i32 {
-        // SAFETY: caller passes `n` valid u16 indices when `ix` is non-null
-        let indices = (!ix.is_null()).then(|| unsafe { core::slice::from_raw_parts(ix, n as usize) });
-        gxffi::device_draw(self.0, primitive, buffer, start, count, indices) as i32
-    }
 }
 
 /// `GXSurface::GetRenderScale`: the GPU copy's pixels per logical pixel.
