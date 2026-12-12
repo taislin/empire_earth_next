@@ -4519,6 +4519,20 @@ function M.leave_front_guards(view, memory, ids)
     return out
 end
 
+-- expand.c EXTRA (bit 16): the citizens an outpost still needs before its Settlement stands (citizen_plan's goal),
+-- then the mines' slots near it count, as every drop site's
+function M.cit_need(view, memory)
+    if not has(S.expand_islands, 16) then
+        return 0
+    end
+    local x = memory.towns ~= nil and memory.towns.ex or nil
+    if x == nil or not x.active or x.drop_ok then
+        return 0
+    end
+    local n = S.expand_citizens - (x.ncit or 0)
+    return n > 0 and n or 0
+end
+
 -- TEST ONLY: SITE FORTS' mine (the Lua test the_site_fort_picks_the_mine_with_citizens_and_sea)
 M._pick_site_fort = pick_site_fort
 return M

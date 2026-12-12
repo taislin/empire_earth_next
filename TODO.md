@@ -49,7 +49,8 @@ so every "verified live" claim below is an EE-SIM observation only.
       only once the guard has looked at the mines (or 4 minutes), and the back-aboard-and-home escape when 2+ enemies
       are seen and `cover.c`'s local ratio is under 1. Measured on upstream as a gain; the current port lands the
       guard and the citizens into the ordinary outpost flow.
-- [ ] `EXTRA` (the citizens' goal) and the islands autotest log.
+- [x] `EXTRA` (the citizens' goal): `towns.M.cit_need` adds an outpost's remaining citizens to the economy's goal
+      while its Settlement is not laid (gated on `expand_islands` bit 16).
 
 ### armies.c
 - [x] TRAINING BY NEED (`ar_fill_type`): `army.lua`'s `M.pick_by_need` takes the land soldier whose 1000 resources'

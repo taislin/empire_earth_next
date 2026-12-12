@@ -47404,3 +47404,8 @@ they mark their water by zeroing the tile (space!), not by height alone.
   The focused test (`the_improvement_names_are_dbupgrades_kinds`) pins all 15 names and the two that are not kinds.
   Live 420 s games ran clean with unit_improvements on; no new improvement was bought (none was affordable at that
   stage), so the test is the evidence.
+- **EXTRA is an outpost's remaining citizens added to the citizen plan's goal.** expand.c `expand_cit_need`
+  returns how many citizens an outpost still needs before its Settlement stands (only with expand_islands bit 16, only
+  while it is active and the drop site not laid); the port's `M.cit_need` is the same and econ.lua adds it to `goal`
+  in `citizens_wanted`, so the economy trains citizens for the outpost as it does for a mine's slots. A 240 s run with
+  expand off (the default) was clean.

@@ -252,7 +252,8 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 Missing: the force's own breach (AR_BREACH, off upstream: the stand-off before a defended position;
                 attack.lua's breach through a wall is attack.c's). From the port forward (7a17182): RAID PARTIES
                 (raid_parties, army.lua: a part of the force that beats a raid by 200% answers it as an army of its
-                own), TRAINING BY NEED (ar_fill_type/ar_need_pick, army.lua's M.pick_by_need under settings
+                own), EXTRA (expand.c expand_cit_need, towns.lua's M.cit_need fed into econ.lua's citizens_wanted:
+                the citizens an outpost still needs before its Settlement stands), TRAINING BY NEED (ar_fill_type/ar_need_pick, army.lua's M.pick_by_need under settings
                 train_by_need, on as upstream: the land soldier whose 1000 resources' worth raises stats.lua's fight
                 estimate against the enemy expected - army_view.lua's memory.av.fields, the types it has seen fading -
                 most; the candidate paid for now; none: the strongest, M.pick_soldier), SCOUTING (armies.c

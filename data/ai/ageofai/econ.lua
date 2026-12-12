@@ -1270,6 +1270,9 @@ local function citizens_wanted(view, memory, target)
         end
     end
     local goal = places + (target and (target.food + target.wood) or view.gatherers.food + view.gatherers.wood) + 4
+    -- [expand.c 16 EXTRA] the citizens an outpost still needs before its Settlement stands (citizens.c), then the
+    -- mines' slots near it count, as every drop site's
+    goal = goal + require("ageofai.towns").cit_need(view, memory)
     local lim = cap - cap * S.citizen_army_share // 100
     goal = math.min(goal, lim)
     -- [work.c, citizens.c] the caps over the goal: workforce_plan CAP (what the economy uses; off, upstream's default)
