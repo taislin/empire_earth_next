@@ -1493,7 +1493,12 @@ function M.bunkers(view, mem, order, above, memory)
                 -- LET OUT FEW (bk_let_out_of): only what the shelf is over its kept-out count by (up to 20), one at a
                 -- time; the soldiers (none of the shelf's) stay, the record drops those no longer inside
                 local want = math.min(20, math.max(keep_out - out, 1))
-                local got = let_out_few(best, want, "citizen")
+                local got = 0
+                if S.stash_let_out_few then
+                    got = let_out_few(best, want, "citizen")
+                elseif unload_fort(mem, best) then
+                    got = best.cargo or 0
+                end
                 if got > 0 then
                     shelf.forts[best.id].unloading = true
                     shelf.n_out = (shelf.n_out or 0) + got
