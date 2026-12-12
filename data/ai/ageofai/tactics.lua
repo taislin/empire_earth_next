@@ -1111,27 +1111,27 @@ function M.bunkers(view, mem, order, above, memory)
     end
     -- the territory short of its stash (nil: none known), from its own Fortresses' capacity
     local function territory_fortress(mem, now)
-        if T.count() == 0 then
+        if TV.count() == 0 then
             return nil, nil
         end
         local caps = {}
         for _, fid in ipairs(ai.units{type = "b_fortress", limit = 64}) do
             local f = ai.unit(fid)
             if f ~= nil then
-                local i = T.terr_at(f.x, f.y)
+                local i = TV.terr_at(f.x, f.y)
                 if i ~= nil then
                     caps[i] = (caps[i] or 0) + SN_RES_CAP
                 end
             end
         end
         mem.bk_ter_no = mem.bk_ter_no or {}
-        local best = pick_territory(T.count(), T.info, caps, function(i)
+        local best = pick_territory(TV.count(), TV.info, caps, function(i)
             return mem.bk_ter_no[i] ~= nil and now < mem.bk_ter_no[i]
         end)
         if best == nil then
             return nil, nil
         end
-        return best, T.info(best)
+        return best, TV.info(best)
     end
 
     -- THE FORTRESS WANTED (bk_build, once a minute): citizens hurt or aircraft possible, the reserve near the cap,
@@ -1196,7 +1196,7 @@ function M.bunkers(view, mem, order, above, memory)
                     for _, id in ipairs(ai.units{category = "building", built = true}) do
                         local u = ai.unit(id)
                         if u ~= nil and (u.type == "b_town_center" or u.type == "b_capitol" or u.type == "b_settlement")
-                                and (ter == nil or T.terr_at(u.x, u.y) == ter) then
+                                and (ter == nil or TV.terr_at(u.x, u.y) == ter) then
                             local near = false
                             for _, f in ipairs(forts) do
                                 if math.abs(f.x - u.x) <= 10 and math.abs(f.y - u.y) <= 10 then
@@ -1320,7 +1320,7 @@ function M.bunkers(view, mem, order, above, memory)
         local rv, heldT, walkT = {}, {}, {}
         for _, f in ipairs(forts) do
             if mem.shelf.forts[f.id] == nil and mem.shelter[f.id] == nil then
-                local r = T.terr_at(f.x, f.y)
+                local r = TV.terr_at(f.x, f.y)
                 local rec = mem.reserve[f.id]
                 local walking = rec ~= nil and math.max(#rec.units - (f.cargo or 0), 0) or 0
                 rv[#rv + 1] = {f = f, ter = r, held = f.cargo or 0, walk = walking, space = 0}
@@ -1331,8 +1331,8 @@ function M.bunkers(view, mem, order, above, memory)
             end
         end
         local cap = nil
-        if S.stash_by_territory and T.count() > 0 then
-            cap = reserve_capacity(T.count(), T.info, T.neighbours, rv, nil)
+        if S.stash_by_territory and TV.count() > 0 then
+            cap = reserve_capacity(TV.count(), TV.info, TV.neighbours, rv, nil)
         end
         local function short_of(e)
             if e.ter == nil or cap == nil then
@@ -1341,8 +1341,8 @@ function M.bunkers(view, mem, order, above, memory)
             return (cap[e.ter] or 0) - (heldT[e.ter] or 0) - (walkT[e.ter] or 0)
         end
         local hard_r = nil
-        for i = 1, T.count() do
-            local q = T.info(i)
+        for i = 1, TV.count() do
+            local q = TV.info(i)
             if q ~= nil and q.land and (q.foe or 0) >= 4 and (q.foe or 0) * 2 > (q.sold or 0) then
                 hard_r = i
                 break
@@ -1392,7 +1392,7 @@ function M.bunkers(view, mem, order, above, memory)
             local bx, by = best ~= nil and best.x or view.town_x, best ~= nil and best.y or view.town_y
             local cands = {}
             for _, w in ipairs(free) do
-                if d2(w.x, w.y, bx, by) <= 625 and (cap == nil or (rbest ~= nil and T.terr_at(w.x, w.y) == rbest.ter)) then
+                if d2(w.x, w.y, bx, by) <= 625 and (cap == nil or (rbest ~= nil and TV.terr_at(w.x, w.y) == rbest.ter)) then
                     cands[#cands + 1] = w
                 end
             end

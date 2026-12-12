@@ -47300,3 +47300,10 @@ they mark their water by zeroing the tile (space!), not by height alone.
   it. The focused Lua test pins 3 (airport floor, half), 3 (three weighted aircraft) and 1.5 (floor with nothing seen).
   Live EE-SIM with `aa_strong` and the urgent state forced (both reverted) ran without the earlier `bad_value` error.
   Still unported: the armour/hit-factor tables (the port uses a by-name rule).
+- **A Lua module's `T` is not another module's `T`.** The reserve-by-territory block in `tactics.lua` read
+  `T.count()`, `T.terr_at()` and `T.info()` against a global `T` that never existed; the module's territories alias is
+  the local `TV`. The focused tests called `_pick_territory`/`_reserve_capacity` directly and never entered the block,
+  and the shorter EE-SIM runs never had a finished fortress with `bunker_reserve` on, so the first game that did hit
+  at 334 s: `tactics.lua:1544: attempt to index a nil value (global 'T')` every step for two AIs. Fixed to `TV.`; the
+  same 360 s run then reached the reserve and the site forts cleanly. Grep a new module for bare capital aliases, not
+  only the calls the tests take.
