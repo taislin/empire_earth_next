@@ -4209,4 +4209,6 @@ function M.leave_front_guards(view, memory, ids)
     return out
 end
 
+-- TEST ONLY: SITE FORTS' mine (the Lua test the_site_fort_picks_the_mine_with_citizens_and_sea)
+M._pick_site_fort = pick_site_fort
 return M

@@ -196,9 +196,11 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 minutes and a tick tests 80 at most, route_covered is the threat layer along the way, the wall and gate
                 types are the engine's "wall" / "gate" aliases (the classic pick by the epoch: upstream's line from
                 Copper; a wall is never "available" the production way and ai.class has no cost, so a piece is 10
-                stone as the tech tree says). Missing: the diag logs (the open ring's objects), sf_stone (SITE
-                FORTS), game_walls (the next engine never runs the classic wall manager), ai.lock (upstream never
-                locks a gate). From the port forward (7a17182): BUILDERS UNDER COVER (build_held -> safety.lua: a
+                stone as the tech tree says). SITE FORTS (defence.c sf_pick, [ai_base] site_forts = 2): a mine with at
+                least 2 citizens and sea within 4 (or citizens hurt within 2 min) gets a fortress round it, one a
+                minute, independent of the population cap; the mine with the most citizens, not within 16 of another
+                fort. Not ported: sf_stone's log lines, the corner towers and walls (the port lays a single fortress),
+                game_walls, ai.lock. From the port forward (7a17182): BUILDERS UNDER COVER (build_held -> safety.lua: a
                 builder's site holds while 4 of its soldiers and towers stand within 14 and are not losing to the
                 enemy soldiers seen within 12, or none is seen; the muster branch exempts it too), TOWN GUARDS
                 (bunker.c, below) and STRONG ANTI-AIR (airguard.lua publishes aa_hold/aa_urgent for the priority list's
@@ -941,8 +943,8 @@ upstream's voice: llm_ai_decide between the AIs (the model answering another AI'
 through ai.offer/ai.offers, not the model).
 
 Still not ported of the files modified since 0ac6495 (their lines above describe the port at 0ac6495 unless they
-name a newer piece): defence.c's full threat model (aa_weight/aa_threat_expected: the port counts the aircraft
-seen and an enemy Airport), airstrike.c's bomber harassment,
+name a newer piece): defence.c's full threat model and SITE FORTS' corner towers/walls (the port lays a single
+fortress round the mine), airstrike.c's bomber harassment,
 expand.c's THE LANDING AS THE PLAYER DOES IT, fleet.c's busy-dock bookkeeping and its kill/loss counters,
 and the newer parts of intel.c,
 cover.c, sites.c, stage.c, forces.c, stats.c, metal.c, diplo.c and skirmish.c, which are engine-level or named in

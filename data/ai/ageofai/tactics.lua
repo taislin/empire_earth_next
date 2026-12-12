@@ -822,6 +822,10 @@ end
 -- finished fortress within 15 tiles with room (ai.load; the micro step); a fortress with nothing hurt within 10
 -- tiles for 45 s and no enemy soldiers seen within 10 lets them out after two quiet looks 8 s apart, 3 tiles to a
 -- side, the next side when nobody came out (the game takes an unload it cannot do and does nothing), and they are
+-- SITE FORTS (defence.c sf_pick, [ai_base] site_forts = 2): a mine with at least 2 citizens and sea within 4
+-- (or citizens hurt by it in the last 2 minutes) gets a fortress round it, one a minute, independent of the
+-- population cap; the mine with the most citizens (not within 16 of another fort).
+--
 -- released. THE RESERVE (bunker_reserve): every 10 s with the map full (population at the cap - 1), up to 10 of the
 -- force's soldiers at home (within 25 tiles of the base, the force home; 4 stay out) go into the fortress with the
 -- most room and training fills the map again; once the population is 4 below the cap with nothing loaded for a
@@ -1052,6 +1056,32 @@ local function reserve_capacity(count, info, neighbours, forts, total)
     return cap, held, walk, held_all, walk_all, whole
 end
 
+-- SITE FORTS' mine: at least 2 citizens, sea within 4 or hurt within 2 min, not within 16 of another fort; the one
+-- with the most citizens (ties: the first)
+local function pick_site_fort(mines, forts)
+    local bx, by, bc, bn = nil, nil, nil, 1
+    for _, m in ipairs(mines) do
+        if (m.citizens or 0) >= 2 and (m.sea or m.hurt) then
+            local too_close = false
+            for _, f in ipairs(forts) do
+                if d2(f.x, f.y, m.x, m.y) < 16 * 16 then
+                    too_close = true
+                    break
+                end
+            end
+            if not too_close and (m.citizens or 0) > bn then
+                bx, by, bc, bn = m.x, m.y, m.citizens, m.citizens
+            end
+        end
+    end
+    if bx == nil then
+        return nil
+    end
+    _G._dbg = string.format("bx=%d by=%d bc=%s bn=%d n=%d", bx, by, tostring(bc), bn, #mines)
+    return {x = bx, y = by, citizens = bc}
+end
+
+
 function M.bunkers(view, mem, order, above, memory)
     if not S.bunkers or view.epoch < 2 or view.town_x < 0 then
         return
@@ -1206,6 +1236,53 @@ function M.bunkers(view, mem, order, above, memory)
                         mem.bk_ter_no[ter] = now + 300000   -- no place there: left out 5 minutes
                     end
                 end
+            end
+        end
+    end
+    -- SITE FORTS (defence.c sf_pick): a mine with at least 2 citizens, sea within 4 or hurt within 2 min, gets a
+    -- fortress round it, one a minute, independent of the population cap
+    if S.site_forts and (mem.site_forts_ordered or 0) < S.site_forts then
+        local mines = {}
+        for _, kind in ipairs({"stone", "gold", "iron"}) do
+            for _, id in ipairs(ai.resources{kind = kind, near = {view.town_x, view.town_y, 30}, has_room = true, limit = 32}) do
+                local u = ai.unit(id)
+                if u ~= nil and (u.amount or 0) > 0 then
+                    local cit = #ai.units{category = "citizen", near = {u.x, u.y, 8}, limit = 8}
+                    local sea = false
+                    for dx = -4, 4 do
+                        for dy = -4, 4 do
+                            if dx * dx + dy * dy <= 16 then
+                                local t = ai.tile(u.x + dx, u.y + dy)
+                                if t ~= nil and t.sea ~= nil and t.sea ~= 0 then
+                                    sea = true
+                                end
+                            end
+                        end
+                    end
+                    local hurt = hurt_near(mem, now, u.x, u.y, 8, 120000) > 0
+                    if sea or hurt then
+                        mines[#mines + 1] = {x = u.x, y = u.y, citizens = cit, sea = sea, hurt = hurt}
+                    end
+                end
+            end
+        end
+        local forts = {}
+        for _, fid in ipairs(ai.units{type = "b_fortress"}) do
+            local f = ai.unit(fid)
+            if f ~= nil then
+                forts[#forts + 1] = {x = f.x, y = f.y}
+            end
+        end
+        local m = pick_site_fort(mines, forts)
+        if m ~= nil then
+            local x, y = ai.find_site("b_fortress", m.x, m.y, {min = 0, max = 8})
+            if x == nil then
+                x, y = ai.find_site("b_fortress", m.x, m.y, {min = 0, max = 8})
+            end
+            if x ~= nil then
+                order({verb = "build", type = "b_fortress", near = "tile", x = x, y = y})
+                mem.site_forts_ordered = (mem.site_forts_ordered or 0) + 1
+                print(string.format("site fort at=%d,%d citizens=%d sea=%s hurt=%s", x, y, m.citizens, tostring(m.sea), tostring(m.hurt)))
             end
         end
     end
@@ -1570,8 +1647,10 @@ end
 -- TEST ONLY: the shelf's partial release over a fake ai (the Lua test the_shelf_lets_a_few_out), and the
 -- territory short of its stash (the test the_reserve_picks_the_territory_short_of_its_stash)
 M._let_out_few = let_out_few
+M._pick_site_fort = pick_site_fort
 M._pick_territory = pick_territory
 M._reserve_capacity = reserve_capacity
+M._pick_site_fort = pick_site_fort
 
 -- whether a unit is committed to a counter-fire sortie (the force's orders leave it alone)
 function M.committed(mem, id, now)
