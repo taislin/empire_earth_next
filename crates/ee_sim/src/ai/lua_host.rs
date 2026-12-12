@@ -2508,6 +2508,86 @@ mod tests {
     }
 
     #[test]
+    fn the_crew_follows_the_push_and_goes_home() {
+        // towns.c 256's crew (tn_crew_start/follow/release): six free citizens taken along, walked 12 tiles behind the
+        // force's middle on the side of home, sent home when the force does; not one when the town bit is off.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 4_000_000,
+            memory_limit: 32 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            local logs, moves = {}, {}
+            print = function(...) logs[#logs + 1] = table.concat({...}, " ") end
+            local cits = {}
+            for k = 1, 10 do cits[k] = {id = 500 + k, type = "c", x = 50, y = 50, hp = 50, action = "idle"} end
+            local byid = {}
+            for _, u in ipairs(cits) do byid[u.id] = u end
+            ai = {
+                units = function(q)
+                    local out = {}
+                    if q.category == "citizen" then
+                        for _, u in ipairs(cits) do out[#out + 1] = u.id end
+                    end
+                    return out
+                end,
+                get = function(ids, cols)
+                    local out = {}
+                    for _, c in ipairs(cols) do out[c] = {} end
+                    for k, id in ipairs(ids) do
+                        local u = byid[id]
+                        if u ~= nil then
+                            for _, c in ipairs(cols) do out[c][k] = u[c] end
+                        end
+                    end
+                    return out
+                end,
+                unit = function(id) return byid[id] end,
+                reach = function() return true end,
+                move = function(id, x, y) moves[#moves + 1] = string.format("%d:%d,%d", id, x, y) return "ok" end,
+            }
+            require("ageofai.settings").towns = 17
+            local T = require("ageofai.towns")
+            local view = {town_x = 40, town_y = 50, epoch = 5, citizens = 25, threat_strength = 0, time = 100000}
+            local memory = {towns = {towns = {}, crew = {}}}
+            local off = T.crew_start(view, memory, 40, 50)
+            require("ageofai.settings").towns = 273
+            local n = T.crew_start(view, memory, 40, 50)
+            T.crew_follow(memory, 50, 50, 40, 50, 100000)
+            local behind = moves[1] or ""
+            T.crew_release(memory, 40, 50)
+            return string.format("%d|%d|%d|%s|%d|%s", off, n, #memory.towns.crew, behind, #moves,
+                string.find(logs[#logs] or "", "crew", 1, true) ~= nil and "say" or "-")
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"crew", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        // bit off: none; on: 6 of the 10; 12 tiles behind the middle (50,50) on the home side -> 38,50; then 6 moves
+        // home (12 in all) and the list cleared
+        assert_eq!(
+            r,
+            Value::Str(b"0|6|0|501:38,50|12|say".to_vec()),
+            "the crew's start, follow and release: {r:?}"
+        );
+    }
+
+    #[test]
     fn the_town_fort_draws_its_square_walls_and_garrison() {
         // towns.c 128 FORT over fake ground: the square round the mine nearest the drop site (open towards the drop
         // site), a wall run once two towers stand (sf_walls), and the garrison of land soldiers held by the AI.

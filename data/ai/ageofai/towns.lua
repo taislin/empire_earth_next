@@ -76,8 +76,8 @@
 -- round the mine nearest its drop site (sf_corner, open towards the drop site), the walls once two stand (sf_walls),
 -- and the garrison (tn_garrison_run). A claim draws the same square's walls.
 --
--- Not ported (UPSTREAM says so): towns.c 512 MINE RAIDS (armies.c's), TAKE MINES' crew,
--- the sites' memory; expand.c 16 EXTRA (the citizens' goal) and 512 GUNS,
+-- Not ported (UPSTREAM says so): towns.c 512 MINE RAIDS (armies.c's), the sites' memory; expand.c 16 EXTRA (the
+-- citizens' goal) and 512 GUNS,
 -- 1024 THE LANDING AS THE PLAYER DOES IT (the beachhead, its phases 5-7 and the tower at the
 -- unload tile: towns.lua's outpost keeps phases 1-4), the empty transport's scouting trip (phase 4: here an island's
 -- mines are known only once explored), THE LANDING'S AIR TRANSPORT (a transport helicopter: no API), the FIRST COME
@@ -709,6 +709,11 @@ local function taken_set(mem)
             set[id] = true
         end
     end
+    if mem.crew ~= nil then
+        for _, id in ipairs(mem.crew) do
+            set[id] = true
+        end
+    end
     return set
 end
 
@@ -1185,6 +1190,88 @@ local function tn_escort_run(mem, memory, view, t, now)
             mem.orders = (mem.orders or 0) + 1
         end
     end
+end
+
+-- TAKE MINES' crew (tn_crew_start/follow/release): a push at a drop site by mines takes TN_CREW free citizens along;
+-- they walk TN_CREW_BEHIND tiles behind the force's middle on the side of home, found the town there, and go home when
+-- the force does. Not held (as upstream): they are free citizens the script moves
+local TN_CREW = 6
+local TN_CREW_BEHIND = 12
+
+function M.crew_start(view, memory, x, y)
+    if not has(S.towns, 256) then
+        return 0
+    end
+    local mem = memory.towns
+    if mem == nil or view.town_x < 0 or view.epoch < FARM_EPOCH or view.citizens < 20 then
+        return 0
+    end
+    if (view.threat_strength or 0) > 0 or (mem.crew ~= nil and #mem.crew > 0) then
+        return 0
+    end
+    local set = taken_set(mem)
+    local ids = ai.units{category = "citizen", near = {x, y, 300}, limit = 48}
+    local cols = ai.get(ids, {"x", "y", "action", "inside"})
+    local crew = {}
+    for k = 1, #ids do
+        if #crew >= TN_CREW then
+            break
+        end
+        local id = ids[k]
+        if cols.x[k] ~= nil and cols.inside[k] == nil and cols.action[k] ~= "build" and not set[id]
+                and ai.reach(x, y, cols.x[k], cols.y[k]) then
+            crew[#crew + 1] = id
+        end
+    end
+    mem.crew = crew
+    mem.crew_t = 0
+    if #crew > 0 then
+        say("crew %d citizens go with the push", #crew)
+    end
+    return #crew
+end
+
+function M.crew_follow(memory, mid_x, mid_y, home_x, home_y, now)
+    local mem = memory.towns
+    if mem == nil or mem.crew == nil or #mem.crew == 0 then
+        return
+    end
+    local live = ai.get(mem.crew, {"x", "y", "hp"})
+    local keep = {}
+    for k, id in ipairs(mem.crew) do
+        if live.x[k] ~= nil and (live.hp[k] or 0) > 0 then
+            keep[#keep + 1] = id
+        end
+    end
+    mem.crew = keep
+    if now - (mem.crew_t or 0) < 8000 then
+        return
+    end
+    mem.crew_t = now > 0 and now or 1
+    local dx, dy = home_x - mid_x, home_y - mid_y
+    local l = isqrt(dx * dx + dy * dy)
+    local px, py = mid_x, mid_y
+    if l > 1 then
+        px, py = mid_x + round_div(dx * TN_CREW_BEHIND, l), mid_y + round_div(dy * TN_CREW_BEHIND, l)
+    end
+    for _, id in ipairs(mem.crew) do
+        local u = ai.unit(id)
+        if u ~= nil and u.inside == nil and u.action ~= "move" and d2(u.x, u.y, px, py) > 5 * 5 then
+            ai.move(id, px, py)
+            mem.orders = (mem.orders or 0) + 1
+        end
+    end
+end
+
+function M.crew_release(memory, x, y)
+    local mem = memory.towns
+    if mem == nil or mem.crew == nil or #mem.crew == 0 then
+        return
+    end
+    for _, id in ipairs(mem.crew) do
+        ai.move(id, x, y)
+    end
+    mem.crew = {}
 end
 
 -- a town (tn_run, every 2 s): its buildings (laid in order, laid again when destroyed), its builders, its citizens

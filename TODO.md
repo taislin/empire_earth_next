@@ -35,7 +35,8 @@ so every "verified live" claim below is an EE-SIM observation only.
       army at most, `ai.take`, released when the town is lost). Claims draw the same walls. Test-pinned; the long
       runs founded no resource town at all (`no_surplus`/`too_few_workers`).
 - [ ] `512 MINE RAIDS` (the force's part in armies.c, the town-side half of `detach.lua`'s mine raids).
-- [ ] `256 TAKE MINES`' crew: the citizens that follow the push and work the claimed town.
+- [x] `256 TAKE MINES`' crew: 6 free citizens taken when the push sets out at a drop site with a mineral within 10,
+      walked 12 tiles behind the force's middle, home with the force (test-pinned; no live push reached it).
 - [ ] The sites' memory and `site_taken` (towns.c's `t->sites`), so a taken site is not founded again.
 - [ ] `towns_care` parts 2–16 (ported but off as upstream; turn on only with a measurement).
 - [ ] `tn_spot`: a real way kept between the town's buildings (the port uses `ai.find_site`).

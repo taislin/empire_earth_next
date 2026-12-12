@@ -484,6 +484,20 @@ local function nearest_building(x, y, r)
     return nil
 end
 
+-- TAKE MINES' crew: a drop site whose mines are within reach (towns.c tn_mine_drop: a mineral within 10 tiles)
+local DROP_SITES = {b_town_center = true, b_capitol = true, b_settlement = true}
+local function drop_with_mines(x, y)
+    if x == nil or y == nil then
+        return false
+    end
+    for _, kind in ipairs({"stone", "gold", "iron"}) do
+        if #ai.resources{kind = kind, near = {x, y, 10}, limit = 4} > 0 then
+            return true
+        end
+    end
+    return false
+end
+
 -- the force beats the enemy at d by pct?
 local function beats(own, x, y, pct)
     local foe = enemy_at(x, y, SG_FOE)
@@ -544,6 +558,7 @@ local function go_home(view, memory, mem, force, why)
     mem.out_hp = 0
     mem.raid_x, mem.raid_y = -1, -1
     mem.back_t = view.time   -- [armies.c det] the force came home: a site asked of it waits AR_DET_PAUSE
+    TW.crew_release(memory, hx, hy)   -- [towns.c 256] the crew goes home with it
 end
 
 -- the force's hit points now
@@ -605,6 +620,10 @@ local function force_step(view, memory, mem, order)
         if force.task == "defend" then   -- the retreat ended: home
             mem.out = false
             return
+        end
+        -- [towns.c 256] the crew walks behind the force's middle on the side of home
+        if force.task == "attack" then
+            TW.crew_follow(memory, cx, cy, hx, hy, now)
         end
         if mem.raid_x ~= nil and mem.raid_x >= 0 then
             -- the raid answered: home once no enemy fighter is seen there
@@ -883,6 +902,10 @@ local function force_step(view, memory, mem, order)
         print(string.format("force push to=%d,%d player=%d own=%d foe=%d units=%d legs=%d stage=%d,%d weak=%s breach=%s",
             entry.x, entry.y, target.player, own, foe, #force.units, legs, mem.stage_x or -1, mem.stage_y or -1,
             tostring(entry.weak), tostring(entry.breach)))
+        -- [towns.c 256] the push at a drop site by mines takes the citizens that found the town there
+        if DROP_SITES[target.type] and drop_with_mines(target.x, target.y) then
+            TW.crew_start(view, memory, hx, hy)
+        end
         VC.say(memory, "push")
     end
 end

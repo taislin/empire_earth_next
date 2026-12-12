@@ -638,9 +638,12 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 open), the walls once two stand (sf_walls through ex_fort_walls, 20 s apart), and the garrison
                 (tn_garrison_run: a third of its citizens, 3..12, 8 once an enemy was seen in 5 minutes, a quarter of
                 the land army in garrisons at most, ai.take and walked back to the town, released when it is lost or
-                given up); a claim draws the square's walls too). Missing: 512 MINE RAIDS (the force's part in
-                armies.c), TAKE MINES' crew (the citizens behind the push), the sites' memory and site_taken,
-                towns_care parts 2-16 are in but off as upstream. Deviations in the code: the miners cannot be told from the other gatherers (tn_free_cit),
+                given up); a claim draws the square's walls too); TAKE MINES' CREW (tn_crew_start/follow/release: 6
+                free citizens taken when the push sets out at a drop site with a mineral within 10 (towns.lua's
+                M.crew_start), walked 12 tiles behind the force's middle on the side of home every 8 s, home with the
+                force; free, not held, and in taken_set so no town takes them). Missing: 512 MINE RAIDS (the force's
+                part in armies.c), the sites' memory and site_taken, towns_care parts 2-16 are in but off as
+                upstream. Deviations in the code: the miners cannot be told from the other gatherers (tn_free_cit),
                 tn_spot is ai.find_site (no way kept between the town's buildings), the free places are the
                 view's sites (within the claim range), the trees of SPREAD's cells are the 1500 nearest the base.
   airstrike.c   PARTLY -> air.lua (army.lua: the target found too strong, memory.army.strong_x/y/t). Ported: HELD

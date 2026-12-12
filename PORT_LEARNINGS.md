@@ -47355,3 +47355,13 @@ they mark their water by zeroing the tile (space!), not by height alone.
   1800 s Middle Ages runs with `towns` 145 (bit 128 on) were clean but founded no resource town at all
   (`no_surplus`, `too_few_workers`, `army_outmatched`), and a Tiny-map 1200 s run the same - so, like SPREAD's
   SCOUT and GROW, the test is the evidence for this piece until a game reaches its first resource town.
+- **TAKE MINES' crew is the push's own citizens, told where to walk every 8 s.** towns.c's `tn_crew_start` takes
+  TN_CREW 6 free citizens when the force sets out at an enemy drop site with a mineral within 10 tiles (`tn_mine_drop`),
+  `tn_crew_follow` walks them 12 tiles behind the force's middle on the side of home, and `tn_crew_release` sends them
+  home. The port keeps them in `memory.towns.crew` (also in `taken_set`, so no town or claim takes them meanwhile) and
+  does not hold them, as upstream: they are free citizens the script moves, so the economy can put them to work the
+  moment the push ends. The army calls the three from the push's start, its `attack` steps and `go_home`. Pinned by
+  `the_crew_follows_the_push_and_goes_home` (bit off: none; 6 of 10; 38,50 from the middle 50,50 with home at 40,50;
+  the release's moves and the cleared list). Live: the 1200 s Middle Ages run with bit 256 on never pushed (force=0:
+  the economy's soldiers stay in the defence groups), so a live crew was not seen - the test is the evidence, as for
+  the claim itself.
