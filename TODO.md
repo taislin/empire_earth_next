@@ -81,8 +81,9 @@ so every "verified live" claim below is an EE-SIM observation only.
 - [ ] holy.c: the prophet's power and the calamity's cost (no `ai.unit` power field, no calamity cost in `ai.techs`),
       the escorted-prophet ids across a crossing.
 - [ ] metal.c: `NOWAIT` is not applicable; the "# metal:" accounting is autotest.
-- [ ] skirmish.c: the shooters' spots from `airstrike.c`'s request (not the attacked events), the damage-table ratio,
-      the field guns by class rather than by name.
+- [ ] skirmish.c: the shooters' spots from `airstrike.c`'s request (not the attacked events), the damage-table ratio
+      (stats.lua has the estimate now; skirmish still compares hit points × attack), the field guns by class rather
+      than by name.
 - [ ] mass.c: the "# mass" / "# mass2" measurement lines.
 - [ ] packing.c: `tb_layout`'s log line.
 - [ ] creep.c: nothing left beyond the engine stand-ins named in UPSTREAM.
@@ -100,11 +101,11 @@ so every "verified live" claim below is an EE-SIM observation only.
 
 These unlock whole decisions; each needs a binding first.
 
-- [ ] `ai.class`: the weapon kind and the six armour values (or one `ai.shot(attacker, target)` giving the engine's
-      own per-shot damage). `stats.lua` still uses hit points × attack because `ai.class` exposes no armour and
-      `ai.damage` alone is the family hit factor. The data is there (`dbobjects.csv`'s `mShockArmor` … `mMissileArmor`,
-      `mWeapon`) and the engine's own `compute_damage` is the target. This is the biggest single quality win for
-      every fight judgement (stats.c's damage table, armour, minimum range, area effect).
+- [x] `ai.class`'s weapon kind and armour (the interface gap): `weapon` (the damage class 0..5), `ammo` (the attack
+      kind `ai.damage` reads), `armor` (the six values, the reader's upgrades), `min_range` and `area`.
+      `stats.lua` now computes `st_shot_t` in full (the engine's 6 × 6 class table, `ai.damage`'s hit factor, the
+      armour, at least 1), `stg_inside_min` and `st_neighbours` (a 16-unit sample), and the muster reads the estimate
+      when `fight_estimate` is on. Still off by default, as at 7a17182.
 - [ ] `ai.air`: an Airport's commands (rebase, scramble, return-to-base). Today a parked bomber is launched only by
       the Airport's rally, and a fighter's flight cannot be ordered.
 - [ ] A per-tile last-seen time for `airstrike.c`/`intel.c` ("looked at" is "in sight now").

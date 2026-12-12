@@ -56,6 +56,7 @@ extern "C" {
 
     pub fn lua_pushnil(L: *mut lua_State);
     pub fn lua_pushinteger(L: *mut lua_State, n: lua_Integer);
+    pub fn lua_pushnumber(L: *mut lua_State, n: lua_Number);
     pub fn lua_pushlstring(L: *mut lua_State, s: *const c_char, len: usize) -> *const c_char;
     pub fn lua_pushstring(L: *mut lua_State, s: *const c_char) -> *const c_char;
     pub fn lua_pushcclosure(L: *mut lua_State, f: lua_CFunction, n: i32);
@@ -209,6 +210,7 @@ impl<'a> LuaCtx<'a> {
         fn push_nil() => |l| lua_pushnil(l);
         fn push_boolean(b: bool) => |l| lua_pushboolean(l, i32::from(b));
         fn push_integer(n: i64) => |l| lua_pushinteger(l, n);
+        fn push_number(n: f64) => |l| lua_pushnumber(l, n);
         fn push_bytes(s: &[u8]) => |l| {
             lua_pushlstring(l, s.as_ptr().cast(), s.len());
         };

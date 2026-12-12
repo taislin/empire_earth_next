@@ -909,22 +909,43 @@ local function muster(view, memory, mem)
             fx, fy = fx + cols.x[k], fy + cols.y[k]
         end
     end
-    local own = 0
+    local own, own_ids = 0, {}
     for _, id in ipairs(force.units) do
         local u = ai.unit(id)
         if u ~= nil and d2(u.x, u.y, tx, ty) <= 35 * 35 then
             own = own + u.hp * (u.attack or 0)
+            own_ids[#own_ids + 1] = id
         end
     end
     local towers = ai.units{category = "building", armed = true, built = true, near = {tx, ty, 22}}
     own = own + ai.strength(towers)
+    for _, id in ipairs(towers) do
+        own_ids[#own_ids + 1] = id
+    end
+    -- [ai_base] fight_estimate: the two sides compared with stats.lua's estimate (st_ratio), else summed hit points x
+    -- attack. A side's ratio is own over the enemy on both scales (the estimate's time ratio is such a ratio)
+    local estimate = S.fight_estimate
+    local ST = estimate and require("ageofai.stats") or nil
+    local function stand(ids, measure)
+        if estimate then
+            return ST.ratio(ids, foes)
+        end
+        return foe_str > 0 and measure / foe_str or 1e6
+    end
+    if estimate and #foes >= 1 then
+        -- the muster's own side counts the citizens too (stats.c st_counts: soldiers, citizens, shooting buildings)
+        for _, id in ipairs(ai.units{category = "citizen", near = {tx, ty, 35}, limit = 64}) do
+            own_ids[#own_ids + 1] = id
+        end
+    end
     if mem.mustering then
         local rally = G.role(memory, "rally")
         if rally == nil then
             mem.mustering = false
             return
         end
-        if #foes < 3 or (foe_str > 0 and own * 100 >= foe_str * S.muster_ratio) then
+        local end_at = estimate and 1.0 or S.muster_ratio / 100
+        if #foes < 3 or (foe_str > 0 and stand(own_ids, own) >= end_at) then
             -- the enemy gone or beatable: the soldiers go back to the force
             G.add(memory, force, rally.units)
             G.disband(memory, rally)
@@ -933,7 +954,7 @@ local function muster(view, memory, mem)
             print("muster end")
             return
         end
-        if (rally.strength or 0) * 100 >= foe_str * S.muster_strike and #rally.units > 0 then
+        if stand(rally.units, rally.strength or 0) >= S.muster_strike / 100 and #rally.units > 0 then
             G.add(memory, force, rally.units)
             G.disband(memory, rally)
             mem.mustering = false
@@ -948,7 +969,7 @@ local function muster(view, memory, mem)
     if view.time < (mem.muster_cool or 0) or mem.out then
         return
     end
-    if #foes >= S.muster_enemies and foe_str * 100 > own * S.muster_ratio then
+    if #foes >= S.muster_enemies and stand(own_ids, own) < (estimate and 0.5 or 100 / S.muster_ratio) then
         fx, fy = fx // #foes, fy // #foes
         local dx, dy = tx - fx, ty - fy
         local len = isqrt(dx * dx + dy * dy)

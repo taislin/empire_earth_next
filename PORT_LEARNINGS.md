@@ -47323,3 +47323,20 @@ they mark their water by zeroing the tile (space!), not by height alone.
   `site_fort wall=b_wall_middle ...` runs; p2 and p3 likewise; outcome time-cap, no error. The focused Lua test
   (`the_site_fort_lays_its_corners_and_walls`) pins the corners, the wall run, the busy rule, `sf_stone` (180 for
   three towers and three sides) and the score (the sea's 2 beats the 4 citizens).
+- **The fight estimate needed the class's armour, its weapon class and Lua floats.** `stats.lua` could only add
+  attack per shot: `ai.class` exposed hp/attack/range/speed/reload but not the armour (`mArmor`, six values by the
+  damage class the attacker picks), the damage class itself (`mWeapon` 0..5: shock, arrow, pierce, gun, laser,
+  missile), the attack kind the hit table is keyed on (`mAmmoType`, what `ai.damage` reads) or the minimum range and
+  area effect. The binding now answers `weapon`, `ammo`, `armor` (the player's upgrade values), `min_range` and
+  `area`; `lua_pushnumber` had to be added to `lua_api.rs` (the ARMOUR values are floats; `push_integer` alone
+  rounded them). `stats.lua` then computes st_shot_t in full - attack x the engine's 6 x 6 class table x
+  `ai.damage`'s hit factor less the target's armour, at least 1 - plus `stg_inside_min` and `st_neighbours` (a
+  16-unit sample, up to ST_AREA_MAX neighbours). The muster is the first consumer: with `fight_estimate` on the
+  home side and the enemy in the base are compared by `M.ratio` (the whole comparison is a ratio, so the old
+  `muster_ratio`/`muster_strike` percentages become 0.5 / 1.0 / 1.3), else the summed hit points x attack as before
+  (the setting is off at 7a17182). One bug the focused test caught: the armour index is the *target's* stats by the
+  *attacker's* damage class, and the first draft read the attacker's armour (an archer's 1 point against a
+  swordsman). Live 300 s Middle Ages with `fight_estimate` forced on (then reverted): the muster's `M.ratio` runs
+  every 3 s, outcome time-cap, no error. The test `the_fight_estimate_reads_the_damage_tables` pins 10 - 2 armour, a
+  1.5 class-table entry, a zero hit factor, the minimum range at contact and a target with one neighbour taking
+  twice a lone one's damage.

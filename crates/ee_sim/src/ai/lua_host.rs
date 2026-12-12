@@ -2426,6 +2426,88 @@ mod tests {
     }
 
     #[test]
+    fn the_fight_estimate_reads_the_damage_tables() {
+        // stats.c st_shot_t/st_side_dps over fabricated classes: a shot is attack x the class table x the hit factor
+        // less the target's armour (at least 1), the 1.5 class-table entries, a hit factor of 0, the minimum range at
+        // contact (a mobile target inside an artillery's minimum range takes nothing) and area damage (a target
+        // counts with its neighbours, at most ST_AREA_MAX).
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 4_000_000,
+            memory_limit: 32 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            local A = {hp = 1, attack = 0, range = 0, speed = 0, reload = 0, weapon = 0, min_range = 0, area = 0,
+                ammo = 0, family = 0}
+            local C = {
+                sword = {hp = 100, attack = 10, range = 100, speed = 0, reload = 1000, weapon = 0, ammo = 1, family = 1,
+                    min_range = 0, area = 0, armor = {2, 0, 0, 0, 0, 0}},
+                archer = {hp = 100, attack = 10, range = 600, speed = 0, reload = 1000, weapon = 2, ammo = 2, family = 2,
+                    min_range = 0, area = 0, armor = {0, 1, 0, 0, 0, 0}},
+                artillery = {hp = 100, attack = 100, range = 800, speed = 0, reload = 1000, weapon = 2, ammo = 3,
+                    family = 3, min_range = 300, area = 0, armor = {0, 0, 0, 0, 0, 0}},
+                infantry = {hp = 100, attack = 10, range = 200, speed = 100, reload = 1000, weapon = 0, ammo = 1,
+                    family = 1, min_range = 0, area = 0, armor = {0, 0, 0, 0, 0, 0}},
+                cat = {hp = 100, attack = 10, range = 600, speed = 0, reload = 1000, weapon = 3, ammo = 4, family = 4,
+                    min_range = 0, area = 100, armor = {0, 0, 0, 0, 0, 0}},
+                foe = {hp = 10, attack = 0, range = 100, speed = 0, reload = 1000, weapon = 0, ammo = 1, family = 1,
+                    min_range = 0, area = 0, armor = {0, 0, 0, 0, 0, 0}},
+            }
+            local FACT = {["sword\0sword"] = 100, ["archer\0sword"] = 100, ["artillery\0infantry"] = 100,
+                ["cat\0foe"] = 100}
+            ai = {
+                class = function(t) return C[t] end,
+                damage = function(a, t) return FACT[a .. "\0" .. t] or 0 end,
+                unit = function() return nil end,
+            }
+            local S = require("ageofai.stats")
+            local function g(t, hp) return {type = t, hp = hp or 100} end
+            local sword, archer, art, inf = g("sword"), g("archer"), g("artillery"), g("infantry")
+            -- armour 2 against shock: 10 - 2
+            local s1 = S._shot(S._side({sword}).groups[1], S._side({sword}).groups[1])
+            -- the class table: an archer's pierce at a shock target, 1.5
+            local s2 = S._shot(S._side({archer}).groups[1], S._side({sword}).groups[1])
+            -- no hit factor: nothing
+            local s3 = S._shot(S._side({sword}).groups[1], S._side({inf}).groups[1])
+            -- the minimum range at contact: 3 tiles against an infantry's 2 - no contact damage, free fire yes
+            local a, b = S._side({art}), S._side({inf})
+            local contact = S._side_dps(a, b, true)
+            local free = S._side_dps(a, b, false)
+            -- area: two foes adjacent (within 1 tile) each take the shell's damage
+            local cat = S._side({g("cat")})
+            local crowd = S._side({{type = "foe", hp = 10, x = 50, y = 50}, {type = "foe", hp = 10, x = 51, y = 50}})
+            local spread = S._side_dps(cat, crowd, false)
+            local alone = S._side_dps(cat, S._side({{type = "foe", hp = 10, x = 50, y = 50}}), false)
+            return string.format("%d|%d|%d|%d|%.3f|%.3f|%.3f", s1, s2, s3, contact, free, spread, alone)
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"fightest", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        // 8, 15, 0, 0 contact, 100 x 1.5 / 3 free (pierce at shock), the crowd twice the alone case
+        assert_eq!(
+            r,
+            Value::Str(b"8|15|0|0|50.000|6.667|3.333".to_vec()),
+            "the fight estimate's damage: {r:?}"
+        );
+    }
+
+    #[test]
     fn the_fleet_counts_its_kills_and_losses() {
         // fleet.c fleet_kill/fleet_lost over died events: a kill by one of its ships counts the dead by kind (a
         // warship also goes into the sunk ring); an enemy's kill of one of its warships is a loss (the lost ring), a

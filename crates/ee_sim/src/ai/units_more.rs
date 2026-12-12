@@ -509,7 +509,20 @@ pub(super) fn lua_class(l: LuaCtx<'_>) -> i32 {
         set_int(l, c"reload", uf.mReloadTime);
         // an aircraft's fuel (ms in the air; 0: no limit)
         set_int(l, c"flight_time", uf.mFlightTime);
+        // the armour per damage class (shock, arrow, pierce, gun, laser, missile: the game's own stats) and the area
+        // effect's radius (the damage of a shot is attack x the tables - armour; see docs/AI_LUA_UNITS.md)
+        l.create_table(6, 0);
+        for (i, a) in uf.mArmor.iter().enumerate() {
+            l.push_number(f64::from(*a));
+            l.raw_seti(-2, (i + 1) as i64);
+        }
+        l.set_field(-2, c"armor");
+        set_int(l, c"area", centi(uf.mAreaEffect));
     }
+    // the damage class the target's armour is picked by and the attack kind whose hit factor the table holds
+    set_int(l, c"weapon", f.mWeapon);
+    set_int(l, c"ammo", f.mAmmoType);
+    set_int(l, c"min_range", centi(f.mMinRange));
     1
 }
 

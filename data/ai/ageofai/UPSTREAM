@@ -218,8 +218,8 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 builders, every 10 s. THE THREAT: the most of the aircraft seen near its towns and anywhere
                 (aa_weight, 1 + attack / 100, capped 6), the air force it expects of its enemies (counted from the
                 memory's fighter types, at most 2 x what it has seen), AAS_FLOOR (3) or AAS_FLOOR_PORT (6) when an enemy
-                Airport is known, nothing seen counting as half of that. Not ported: the full armour/hit-factor tables
-                (the port uses a by-name rule).
+                Airport is known, nothing seen counting as half of that (the armour/hit-factor tables are now in
+                ai.class; airguard's own weights still use the by-name rule).
   armies.c      PARTLY -> army.lua: the force (one land army ordered as one: home at the station, the push at the
                 The raid answer as upstream (the fidelity pass): every 4 s with 3 soldiers, the raider nearest home
                 with a band of 3 within 14 of an own building or one hitting ours, seen there twice running, the
@@ -902,14 +902,15 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 enemy army in its territory as the threat). Not applicable: asg_live (the game's attack subgroups),
                 is_aa (landing.c's anti-air stay home: the landing takes the force's land soldiers).
   stats.c       PARTLY -> stats.lua (M.ratio(own_ids, enemy_ids), M.estimate; fight_estimate = false as upstream:
-                the summed hit points x attack of ai.strength stand in everywhere). Ported: the fight by type
-                (st_side, the groups), st_shot_t's shape, the reload + ST_SHOT_OVERHEAD, stg_reaches (range: a unit
-                that cannot move never hits one that outranges it), st_close, st_kill_time, st_estimate, st_ratio
-                (the square root of the time ratio). Missing (ai.class exposes hp, attack, range, speed, reload
-                only): the damage-class table, the hit-factor table (weapon kind x target family: a by-name rule
-                stands in - anti-air hits aircraft only, only anti-air or aircraft hit aircraft), the armour per
-                class, the minimum range (stg_inside_min), the area effect (st_neighbours), the enemy's own stats
-                (ai.class reads the reader's upgrades), the test commands (cmd_stats).
+                the summed hit points x attack of ai.strength stand in everywhere but the muster, which reads the
+                estimate when the setting is on). Ported: the fight by type (st_side, the groups), st_shot_t (attack
+                x the 6 x 6 class table x the hit factor (ai.damage) less the target's armour, at least 1),
+                the reload + ST_SHOT_OVERHEAD, stg_reaches (range: a unit that cannot move never hits one that
+                outranges it), stg_inside_min (the minimum range at contact), st_neighbours (area damage on the
+                target's neighbours, at most ST_AREA_MAX, a 16-unit sample), st_close, st_kill_time, st_estimate,
+                st_ratio (the square root of the time ratio). ai.class now exposes armor (6, by damage class),
+                weapon, ammo, min_range and area (the engine round: units_more.rs, lua_pushnumber). Still missing:
+                the enemy's own stats (ai.class reads the reader's upgrades), the test commands (cmd_stats).
   ai_overlay.c  ENGINE -> nothing to port: the debug overlay draws each AI's plan on the player's map; the port's
                 trace lines carry the same numbers.
   settings.c    PORTED -> settings.lua: the [ai_base] defaults of config/ageofai.ini at 7a17182, with the keys of
@@ -951,12 +952,12 @@ upstream's voice: llm_ai_decide between the AIs (the model answering another AI'
 through ai.offer/ai.offers, not the model).
 
 Still not ported of the files modified since 0ac6495 (their lines above describe the port at 0ac6495 unless they
-name a newer piece): defence.c's armour/hit-factor tables (aa_strong's buildings, blocks, units, maker and threat
-model are ported, and SITE FORTS' corner towers, walls and sf_stone), expand.c's THE LANDING AS THE PLAYER DOES IT,
-fleet.c's busy-dock bookkeeping and its per-squadron kill/loss counters (the fleet's own are in),
-and the newer parts of intel.c,
-cover.c, sites.c, stage.c, forces.c, stats.c, metal.c, diplo.c and skirmish.c, which are engine-level or named in
-the module that carries the decision.
+name a newer piece): expand.c's THE LANDING AS THE PLAYER DOES IT, fleet.c's busy-dock bookkeeping and its
+per-squadron kill/loss counters (the fleet's own are in), and the newer parts of intel.c,
+cover.c, sites.c, stage.c, forces.c, metal.c, diplo.c and skirmish.c, which are engine-level or named in
+the module that carries the decision. defence.c's armour/hit-factor tables are now in ai.class (stats.lua reads
+them), and aa_strong's buildings, blocks, units, maker and threat model and SITE FORTS' corner towers, walls and
+sf_stone are ported.
 
 Settings: settings.lua carries the [ai_base] defaults of config/ageofai.ini at the commit in UPSTREAM, with the
 deviations noted there (each marked why: an engine difference, or a measured call of the owner's). The keys of the
