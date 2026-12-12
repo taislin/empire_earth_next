@@ -196,11 +196,16 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 minutes and a tick tests 80 at most, route_covered is the threat layer along the way, the wall and gate
                 types are the engine's "wall" / "gate" aliases (the classic pick by the epoch: upstream's line from
                 Copper; a wall is never "available" the production way and ai.class has no cost, so a piece is 10
-                stone as the tech tree says). SITE FORTS (defence.c sf_pick, [ai_base] site_forts = 2): a mine with at
-                least 2 citizens and sea within 4 (or citizens hurt within 2 min) gets a fortress round it, one a
-                minute, independent of the population cap; the mine with the most citizens, not within 16 of another
-                fort. Not ported: sf_stone's log lines, the corner towers and walls (the port lays a single fortress),
-                game_walls, ai.lock. From the port forward (7a17182): BUILDERS UNDER COVER (build_held -> safety.lua: a
+                stone as the tech tree says). SITE FORTS (defence.c sf_pick/sf_build/sf_walls/sf_stone, [ai_base]
+                site_forts = 2): a mine with at least 2 gatherers (the port's citizens within 8) scores them plus 4 when
+                the sea is within 4 tiles or one was hurt within 2 minutes, not within 2 x SF_R (8) of another fort;
+                the best score wins and gets a fortress, then the square: its four corner towers (sf_corner, SF_R 4,
+                TOWER_GAP 3 crowding a corner, one order every 20 s, the 100 stone kept for the walls) and then a wall
+                run between the corners on each of the three sides away from the base (sf_walls: a run at a time, 12
+                pieces at most, 12 tries, the stock above 100 stone). One fort works at a time (sf_build), 30 minutes
+                each, at most S.site_forts. sf_stone: the stone the towers still to order and three sides of walls need
+                is added to the stone gatherers' target (M.fort_stone into econ.lua's wants.tower_stone), and a fort
+                being built holds the ordinary towers (sf_busy). Not ported: game_walls, ai.lock. From the port forward (7a17182): BUILDERS UNDER COVER (build_held -> safety.lua: a
                 builder's site holds while 4 of its soldiers and towers stand within 14 and are not losing to the
                 enemy soldiers seen within 12, or none is seen; the muster branch exempts it too), TOWN GUARDS
                 (bunker.c, below) and STRONG ANTI-AIR (airguard.lua publishes aa_hold/aa_urgent for the priority list's
@@ -947,8 +952,8 @@ through ai.offer/ai.offers, not the model).
 
 Still not ported of the files modified since 0ac6495 (their lines above describe the port at 0ac6495 unless they
 name a newer piece): defence.c's armour/hit-factor tables (aa_strong's buildings, blocks, units, maker and threat
-model are ported; SITE FORTS' corner towers/walls remain), airstrike.c's bomber harassment,
-expand.c's THE LANDING AS THE PLAYER DOES IT, fleet.c's busy-dock bookkeeping and its kill/loss counters,
+model are ported, and SITE FORTS' corner towers, walls and sf_stone), expand.c's THE LANDING AS THE PLAYER DOES IT,
+fleet.c's busy-dock bookkeeping and its per-squadron kill/loss counters (the fleet's own are in),
 and the newer parts of intel.c,
 cover.c, sites.c, stage.c, forces.c, stats.c, metal.c, diplo.c and skirmish.c, which are engine-level or named in
 the module that carries the decision.

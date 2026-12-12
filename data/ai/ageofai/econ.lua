@@ -862,6 +862,11 @@ local function towers(view, mem, order, above)
     end
     local cost = V.cost(view, tower)
     local n, finished, busy = tower_counts(view)
+    -- [defence.c sf_busy] a site fort's towers and walls first: no ordinary tower while one is being built
+    if cur_memory ~= nil and cur_memory.army ~= nil
+            and require("ageofai.tactics").site_forts_busy(cur_memory.army.site_forts, view.time) then
+        busy = true
+    end
     local stone_wanted = 0
     local fx, fy, len = M.front(view, mem)
     -- the core: in the first two epochs the first two towers stand by the town centre
@@ -1425,8 +1430,11 @@ function M.step(view, memory, orders, army)
     end
     if view.time - (mem.pass_t or 0) >= PASS_MS or (mem.pass_t or 0) == 0 then
         mem.pass_t = view.time
-        -- [defence.c enclose] encl_stone: the open ring's walls + 200 for repairs (walls.lua writes mem.wall_stone)
-        local wants = {citizens = want_citizens, tower_stone = (mem.tower_stone or 0) + (mem.wall_stone or 0), fields = mem.fields or 0}
+        -- [defence.c enclose] encl_stone: the open ring's walls + 200 for repairs (walls.lua writes mem.wall_stone),
+        -- and sf_stone: the stone a site fort's towers and walls still need (tactics.lua keeps the forts)
+        local wants = {citizens = want_citizens,
+            tower_stone = (mem.tower_stone or 0) + (mem.wall_stone or 0) + require("ageofai.tactics").fort_stone(view, memory),
+            fields = mem.fields or 0}
         if army ~= nil and army.wants ~= nil then
             for _, r in ipairs(V.resources) do
                 wants[r] = (wants[r] or 0) + (army.wants[r] or 0)

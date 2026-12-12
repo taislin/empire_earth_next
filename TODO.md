@@ -14,17 +14,19 @@ so every "verified live" claim below is an EE-SIM observation only.
 
 ## 1. Lua decisions still to port
 
-### defence.c — SITE FORTS (the next piece)
-- [ ] The corner towers and walls of a site fort. The port orders one fortress at the mine (tactics.lua) and stops
-      there. Upstream 7a17182 adds the four corner towers (`sf_corner`, `SF_R = 4`, one at a time) and the walls of
-      the three sides away from the base (`sf_walls`: 12-piece runs, a run at a time, 12 tries, 100 stone and the
-      other resources kept back). `towns.lua`'s expand.c FORT (`ex_fort_set` / `ex_fort_walls`) is the model; the
-      site fort differs only in the open side (towards the base, not the drop site) and the mine as the centre.
-- [ ] A site fort's timing and busy rule: one new fort a minute, none while another is being built (towers < 4 or
-      walls < 3 tries, within 30 minutes), at most `site_forts` (2).
-- [ ] `sf_stone`: the stone the towers still to order and three sides of walls need, held through `priority.lua`'s
-      towers row and the economy's stone workers (the port currently spends freely).
-- [ ] `sf_stone`'s log lines (the `# fort:` set).
+### defence.c — SITE FORTS (ported)
+- [x] The corner towers and walls of a site fort (`sf_corner`/`SF_R = 4`/`sf_walls`, one order every 20 s, the 100
+      stone kept for the walls, the stock above 100 stone, 12 pieces and 12 tries) and the fortress round the mine
+      before them. Live EE-SIM 360 s Middle Ages seed 43: `site fort at=40,34 ... fortress=41,33`, four corners
+      (two `no_room`), six wall runs; p2 and p3 likewise, no errors.
+- [x] A site fort's timing and busy rule: one fort works at a time (`sf_build`), 30 minutes each, at most
+      `site_forts` (2); a new mine as soon as none is busy.
+- [x] `sf_stone`: the stone the towers still to order and three sides of walls need, added to the stone gatherers'
+      target (`M.fort_stone` into econ's `wants.tower_stone`), and `sf_busy` holds the ordinary towers.
+- [x] The `# fort:` lines (the port's `site_fort ...` prints).
+- [x] `sf_pick`'s score (citizens + 4 for the sea or hurt, within `2 x SF_R` of another fort) rather than the
+      most-citizens filter.
+- [ ] `game_walls`, `ai.lock` (engine-level).
 
 ### towns.c
 - [ ] `128 FORT`: a town built as a fort — four towers on its square, `sf_walls`, and the garrison (`tn_garrison_run`
@@ -120,8 +122,6 @@ These unlock whole decisions; each needs a binding first.
 
 - [ ] `claims.lua` at the remaining orderers: army, tactics, safety, detach, navy/fleet (work.lua asks already).
 - [ ] Every `settings.lua` key marked "not read yet" wired to its module (this is empty today; keep it so).
-- [ ] `UPSTREAM`'s summary lines 948–954 are stale: `airstrike.c`'s bomber harassment/doctrine is in `air.lua` and
-      `fleet.c`'s kill/loss counters are in `fleet.lua`. Correct them with the next feature commit.
 - [ ] `PORT_LEARNINGS.md`: a line for every fix in this list, in the established voice (the problem, the evidence,
       the fix).
 - [ ] Mapgen: the planet layouts' TOWN variant (`--map-start 4` has the ship start only).
@@ -129,13 +129,14 @@ These unlock whole decisions; each needs a binding first.
 ## 4. Verification debt
 
 Implemented but so far only test-pinned, not seen doing its work in a live game:
-- [ ] towns.c FORWARD PRODUCTION, SPREAD's SCOUT, GROW, TAKE MINES, SITE FORTS;
+- [ ] towns.c FORWARD PRODUCTION, SPREAD's SCOUT, GROW, TAKE MINES;
 - [ ] bunker.c's reserve IN/OUT by territory and `stash_let_out_few`;
 - [ ] stations.c's cross-water ferry giving;
 - [ ] airguard.c's `aa_strong` blocks/units/maker.
 
-For each: a 300 s EE-SIM game with the feature on, a 180 s run with it off, and a log line quoted in
-`PORT_LEARNINGS.md`. Then the full suite, clippy, and the two Windows links on a machine that has the toolchain.
+SITE FORTS are now live-observed (above). For each remaining one: a 300 s EE-SIM game with the feature on, a 180 s
+run with it off, and a log line quoted in `PORT_LEARNINGS.md`. Then the full suite, clippy, and the two Windows links
+on a machine that has the toolchain.
 
 Known environment limits:
 - `python -I build.py -j 10` and the windowed test profile: not runnable here; a push from here says so.

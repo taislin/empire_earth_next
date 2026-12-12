@@ -1056,29 +1056,293 @@ local function reserve_capacity(count, info, neighbours, forts, total)
     return cap, held, walk, held_all, walk_all, whole
 end
 
--- SITE FORTS' mine: at least 2 citizens, sea within 4 or hurt within 2 min, not within 16 of another fort; the one
--- with the most citizens (ties: the first)
+-- SITE FORTS' geometry (defence.c sf_corner): 0 (-,-), 1 (+,-), 2 (+,+), 3 (-,+) at SF_R tiles from the mine
+local SF_R = 4
+local SF_EXPOSED = 4   -- a mine in a ship's reach or whose citizens were hurt scores this much more
+local SF_SIDES = {{3, 0}, {1, 2}, {0, 1}, {2, 3}}   -- side 0 -x .. 3 +y: its two corners
+local function sf_corner(f, k)
+    return f.x + ((k == 1 or k == 2) and SF_R or -SF_R), f.y + (k >= 2 and SF_R or -SF_R)
+end
+
+-- SITE FORTS' mine (sf_pick): at least 2 citizens (the port's nearby count), not within 2 x SF_R of another fort,
+-- scoring the citizen count plus SF_EXPOSED when the sea is within 4 tiles or its citizens were hurt in 2 minutes
 local function pick_site_fort(mines, forts)
-    local bx, by, bc, bn = nil, nil, nil, 1
+    local best, bscore = nil, 0
     for _, m in ipairs(mines) do
-        if (m.citizens or 0) >= 2 and (m.sea or m.hurt) then
-            local too_close = false
+        if (m.citizens or 0) >= 2 then
+            local taken = false
             for _, f in ipairs(forts) do
-                if d2(f.x, f.y, m.x, m.y) < 16 * 16 then
-                    too_close = true
+                if math.abs(f.x - m.cx) < 2 * SF_R and math.abs(f.y - m.cy) < 2 * SF_R then
+                    taken = true
                     break
                 end
             end
-            if not too_close and (m.citizens or 0) > bn then
-                bx, by, bc, bn = m.x, m.y, m.citizens, m.citizens
+            if not taken then
+                local score = m.citizens + ((m.sea or m.hurt) and SF_EXPOSED or 0)
+                if score > bscore then
+                    best, bscore = m, score
+                end
             end
         end
     end
-    if bx == nil then
+    if best == nil then
         return nil
     end
-    _G._dbg = string.format("bx=%d by=%d bc=%s bn=%d n=%d", bx, by, tostring(bc), bn, #mines)
-    return {x = bx, y = by, citizens = bc}
+    _G._dbg = string.format("x=%d y=%d c=%d n=%d", best.cx, best.cy, best.citizens, #mines)
+    return best
+end
+
+-- the wall classes, oldest first (UT_WALL_LINE)
+local WALLS = {"b_wall_palisades", "b_wall_copper", "b_wall_bronze", "b_wall_middle", "b_wall_imperial", "b_wall_ww",
+               "b_wall_digital", "b_wall_information", "b_wall_space"}
+local function wall_class(view)
+    for k = #WALLS, 1, -1 do
+        if V.cost(view, WALLS[k]) ~= nil then
+            return WALLS[k]
+        end
+    end
+    return nil
+end
+
+-- one of the fort's next corner towers (sf_build): the newest tower it can pay for plus the 100 stone kept for the
+-- walls; a tower within TOWER_GAP 3 of the corner is that corner, and a corner with no room is passed (the next one)
+local function site_fort_tower(view, f, order)
+    local tc = require("ageofai.econ").tower_class(view)
+    if tc == nil then
+        return
+    end
+    local c = V.cost(view, tc)
+    if c == nil then
+        return
+    end
+    for _, r in ipairs(V.resources) do
+        local need = (c.cost[r] or 0) + (r == "stone" and 100 or 0)
+        if (view.stock[r] or 0) < need then
+            return
+        end
+    end
+    local cx, cy = sf_corner(f, f.towers)
+    for _, id in ipairs(ai.units{type = tc, limit = 64}) do
+        local u = ai.unit(id)
+        if u ~= nil and math.abs(u.x - cx) <= 3 and math.abs(u.y - cy) <= 3 then
+            f.towers = f.towers + 1   -- ONE RING AN AREA: a tower there is its corner
+            return
+        end
+    end
+    local x, y = ai.find_site(tc, cx, cy, {min = 0, max = 1})
+    if x == nil then
+        f.towers = f.towers + 1   -- no room at that corner: the next
+        print(string.format("site_fort corner=%d at=%d,%d no_room", f.towers - 1, cx, cy))
+        return
+    end
+    order({verb = "build", type = tc, near = "tile", x = x, y = y})
+    print(string.format("site_fort corner=%d type=%s at=%d,%d fort=%d,%d", f.towers, tc, x, y, f.x, f.y))
+    f.towers = f.towers + 1
+end
+
+-- the fort's walls (sf_walls): a run between the corner towers on the three sides away from the open one, as far as
+-- the stock above 100 stone and the room go, one run a tick; true while it waits (stone, citizens, a busy manager)
+local function site_fort_walls(view, f)
+    if f.tries >= 12 then
+        return false
+    end
+    local wtype = wall_class(view)
+    if wtype == nil then
+        return false
+    end
+    local c = V.cost(view, wtype)
+    if c == nil then
+        return false
+    end
+    local most = 12
+    for _, r in ipairs(V.resources) do
+        local have = (view.stock[r] or 0) - (r == "stone" and 100 or 0)
+        local cc = c.cost[r] or 0
+        if cc > 0 then
+            local n = have // cc
+            if n < most then
+                most = n
+            end
+        end
+    end
+    if most < 1 then
+        return true
+    end
+    local builders = ai.units{category = "citizen", near = {f.x, f.y, 30}, limit = 16}
+    if #builders == 0 then
+        return true
+    end
+    for sd = 0, 3 do
+        if sd ~= f.open then
+            local ax, ay = sf_corner(f, SF_SIDES[sd + 1][1])
+            local bx, by = sf_corner(f, SF_SIDES[sd + 1][2])
+            local dx = bx > ax and 1 or (bx < ax and -1 or 0)
+            local dy = by > ay and 1 or (by < ay and -1 or 0)
+            local len = math.max(math.abs(bx - ax), math.abs(by - ay))
+            local rs, best_s, best_l = nil, nil, 0
+            for j = 2, len - 2 do
+                local px, py = ax + dx * j, ay + dy * j
+                local t = ai.tile(px, py)
+                local free = t ~= nil and (t.continent or 0) ~= 0 and ai.can_place(wtype, px, py)
+                if free then
+                    if rs == nil then
+                        rs = j
+                    end
+                elseif rs ~= nil then
+                    if j - rs > best_l then
+                        best_l, best_s = j - rs, rs
+                    end
+                    rs = nil
+                end
+            end
+            if rs ~= nil and len - 1 - rs > best_l then
+                best_l, best_s = len - 1 - rs, rs
+            end
+            if best_l >= 1 then
+                local n = math.min(best_l, most)
+                local sx, sy = ax + dx * best_s, ay + dy * best_s
+                local ex, ey = ax + dx * (best_s + n - 1), ay + dy * (best_s + n - 1)
+                local code = ai.wall(builders, wtype, sx, sy, ex, ey)
+                if code == "ok" then
+                    f.tries = f.tries + 1
+                    print(string.format("site_fort wall=%s from=%d,%d to=%d,%d side=%d fort=%d,%d", wtype, sx, sy,
+                        ex, ey, sd, f.x, f.y))
+                    return true
+                elseif code == "busy" then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+-- one order a tick for a fort (sf_build): its next corner tower while any is left, then a wall run; true while it
+-- still has work to do (the towers' phase waits as upstream does, so only one fort is built at a time)
+local function site_fort_build(view, f, order)
+    if f.towers < 4 then
+        site_fort_tower(view, f, order)
+        return true
+    end
+    return site_fort_walls(view, f)
+end
+
+-- a fort being built (sf_busy): its towers or walls still to order, within 30 minutes
+local function site_forts_busy(forts, now)
+    for _, f in ipairs(forts or {}) do
+        if now - f.t < 1800000 and (f.towers < 4 or f.tries < 3) then
+            return true
+        end
+    end
+    return false
+end
+
+-- the fort's corner towers and walls are the ordinary towers' first call (defence.c sf_build): the stone the towers
+-- still to order and three sides of walls need, about (sf_stone)
+function M.fort_stone(view, memory)
+    local army = memory ~= nil and memory.army or nil
+    if not S.site_forts or army == nil or army.site_forts == nil then
+        return 0
+    end
+    local tc = require("ageofai.econ").tower_class(view)
+    local tcost = 150
+    if tc ~= nil then
+        local c = V.cost(view, tc)
+        if c ~= nil and c.cost ~= nil then
+            tcost = c.cost.stone or 150
+        end
+    end
+    local now, need = view.time, 0
+    for _, f in ipairs(army.site_forts) do
+        if now - f.t < 1800000 then
+            need = need + (4 - f.towers) * tcost
+            if f.tries < 3 then
+                need = need + 3 * (2 * SF_R - 3) * 10
+            end
+        end
+    end
+    return need
+end
+
+-- [defence.c site_forts_tick] every 20 s: one unfinished fort (under 30 minutes) works at a time; once none is busy
+-- a new fort's mine is picked (up to S.site_forts, 2 upstream)
+local function site_forts_tick(view, mem, order)
+    if not S.site_forts or view.epoch < 2 or view.town_x < 0 then
+        return
+    end
+    mem.site_forts = mem.site_forts or {}
+    local now = view.time
+    if now - (mem.site_fort_step_t or 0) < 20000 then
+        return
+    end
+    mem.site_fort_step_t = now
+    local busy = false
+    for _, f in ipairs(mem.site_forts) do
+        if now - f.t < 1800000 then
+            busy = site_fort_build(view, f, order)
+            break
+        end
+    end
+    if busy or #mem.site_forts >= S.site_forts then
+        return
+    end
+    local mines = {}
+    for _, kind in ipairs({"stone", "gold", "iron"}) do
+        for _, id in ipairs(ai.resources{kind = kind, near = {view.town_x, view.town_y, 30}, limit = 32}) do
+            local u = ai.unit(id)
+            if u ~= nil and (u.amount or 0) > 0 then
+                local cit = #ai.units{category = "citizen", near = {u.x, u.y, 8}, limit = 8}
+                if cit >= 2 then
+                    local sea = false
+                    for dx = -4, 4 do
+                        for dy = -4, 4 do
+                            if dx * dx + dy * dy <= 16 then
+                                local t = ai.tile(u.x + dx, u.y + dy)
+                                if t ~= nil and t.sea ~= nil and t.sea ~= 0 then
+                                    sea = true
+                                end
+                            end
+                        end
+                    end
+                    local hurt = hurt_near(mem, now, u.x, u.y, 8, 120000) > 0
+                    local cls = ai.class(u.type)
+                    local sz = cls ~= nil and cls.size or 1
+                    local half = (sz > 1 and sz < 8) and sz // 2 or 0
+                    mines[#mines + 1] = {x = u.x, y = u.y, cx = u.x + half, cy = u.y + half,
+                        citizens = cit, sea = sea, hurt = hurt}
+                end
+            end
+        end
+    end
+    local forts = {}
+    for _, fid in ipairs(ai.units{type = "b_fortress"}) do
+        local f = ai.unit(fid)
+        if f ~= nil then
+            forts[#forts + 1] = {x = f.x, y = f.y}
+        end
+    end
+    for _, f in ipairs(mem.site_forts) do
+        forts[#forts + 1] = {x = f.x, y = f.y}
+    end
+    local m = pick_site_fort(mines, forts)
+    if m == nil then
+        return
+    end
+    local x, y = ai.find_site("b_fortress", m.cx, m.cy, {min = 0, max = 8})
+    if x == nil then
+        return
+    end
+    order({verb = "build", type = "b_fortress", near = "tile", x = x, y = y})
+    local gx, gy = view.town_x - m.cx, view.town_y - m.cy   -- the side towards the base stays open
+    local open
+    if math.abs(gx) >= math.abs(gy) then
+        open = gx < 0 and 0 or 1
+    else
+        open = gy < 0 and 2 or 3
+    end
+    mem.site_forts[#mem.site_forts + 1] = {x = m.cx, y = m.cy, open = open, towers = 0, tries = 0, t = now}
+    print(string.format("site fort at=%d,%d citizens=%d sea=%s hurt=%s open=%d fortress=%d,%d",
+        m.cx, m.cy, m.citizens, tostring(m.sea), tostring(m.hurt), open, x, y))
 end
 
 
@@ -1239,53 +1503,10 @@ function M.bunkers(view, mem, order, above, memory)
             end
         end
     end
-    -- SITE FORTS (defence.c sf_pick): a mine with at least 2 citizens, sea within 4 or hurt within 2 min, gets a
-    -- fortress round it, one a minute, independent of the population cap
-    if S.site_forts and (mem.site_forts_ordered or 0) < S.site_forts then
-        local mines = {}
-        for _, kind in ipairs({"stone", "gold", "iron"}) do
-            for _, id in ipairs(ai.resources{kind = kind, near = {view.town_x, view.town_y, 30}, has_room = true, limit = 32}) do
-                local u = ai.unit(id)
-                if u ~= nil and (u.amount or 0) > 0 then
-                    local cit = #ai.units{category = "citizen", near = {u.x, u.y, 8}, limit = 8}
-                    local sea = false
-                    for dx = -4, 4 do
-                        for dy = -4, 4 do
-                            if dx * dx + dy * dy <= 16 then
-                                local t = ai.tile(u.x + dx, u.y + dy)
-                                if t ~= nil and t.sea ~= nil and t.sea ~= 0 then
-                                    sea = true
-                                end
-                            end
-                        end
-                    end
-                    local hurt = hurt_near(mem, now, u.x, u.y, 8, 120000) > 0
-                    if sea or hurt then
-                        mines[#mines + 1] = {x = u.x, y = u.y, citizens = cit, sea = sea, hurt = hurt}
-                    end
-                end
-            end
-        end
-        local forts = {}
-        for _, fid in ipairs(ai.units{type = "b_fortress"}) do
-            local f = ai.unit(fid)
-            if f ~= nil then
-                forts[#forts + 1] = {x = f.x, y = f.y}
-            end
-        end
-        local m = pick_site_fort(mines, forts)
-        if m ~= nil then
-            local x, y = ai.find_site("b_fortress", m.x, m.y, {min = 0, max = 8})
-            if x == nil then
-                x, y = ai.find_site("b_fortress", m.x, m.y, {min = 0, max = 8})
-            end
-            if x ~= nil then
-                order({verb = "build", type = "b_fortress", near = "tile", x = x, y = y})
-                mem.site_forts_ordered = (mem.site_forts_ordered or 0) + 1
-                print(string.format("site fort at=%d,%d citizens=%d sea=%s hurt=%s", x, y, m.citizens, tostring(m.sea), tostring(m.hurt)))
-            end
-        end
-    end
+    -- SITE FORTS (defence.c sf_pick/sf_build/sf_walls): a mine with 2+ citizens (the sea within 4 or its citizens hurt
+    -- scoring more) gets a fortress round it, then its four corner towers and the walls of the three sides away from
+    -- the base, one order every 20 s, independent of the population cap
+    site_forts_tick(view, mem, order)
     -- THE SHELTER's quiet release (bk_flush)
     for _, f in ipairs(forts) do
         local sh = mem.shelter[f.id]
@@ -1649,13 +1870,17 @@ function M.shelter(mem, events, now)
     end
 end
 
--- TEST ONLY: the shelf's partial release over a fake ai (the Lua test the_shelf_lets_a_few_out), and the
--- territory short of its stash (the test the_reserve_picks_the_territory_short_of_its_stash)
+-- TEST ONLY: the shelf's partial release over a fake ai (the Lua test the_shelf_lets_a_few_out), the
+-- territory short of its stash (the test the_reserve_picks_the_territory_short_of_its_stash), and a site fort's
+-- tower/wall step (the test the_site_fort_lays_its_corners_and_walls)
 M._let_out_few = let_out_few
 M._pick_site_fort = pick_site_fort
 M._pick_territory = pick_territory
 M._reserve_capacity = reserve_capacity
-M._pick_site_fort = pick_site_fort
+M._site_fort_build = site_fort_build
+M.site_forts_busy = site_forts_busy
+M._site_forts_busy = site_forts_busy
+M._sf_corner = sf_corner
 
 -- whether a unit is committed to a counter-fire sortie (the force's orders leave it alone)
 function M.committed(mem, id, now)

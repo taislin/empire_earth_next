@@ -47307,3 +47307,19 @@ they mark their water by zeroing the tile (space!), not by height alone.
   at 334 s: `tactics.lua:1544: attempt to index a nil value (global 'T')` every step for two AIs. Fixed to `TV.`; the
   same 360 s run then reached the reserve and the site forts cleanly. Grep a new module for bare capital aliases, not
   only the calls the tests take.
+- **A SITE FORT is the fortress and then the square, one order every 20 s.** defence.c `sf_pick`/`sf_build`/`sf_walls`
+  picks the mine by score (`citizens + 4` for the sea in a ship's reach or a hurt citizen, not within `2 x SF_R` of
+  another fort; the port's `has_room` filter had hidden full mines, and the old most-citizens filter skipped ordinary
+  mines upstream would fort), lays the fortress, then the four corner towers at `sf_corner` (`SF_R = 4`; a tower
+  within `TOWER_GAP` 3 is the corner already, no room means the next corner) and a wall run between the corners on
+  the three sides away from the base (`sf_walls`: the stock above 100 stone, 12 pieces and 12 tries). It is one fort
+  at a time for 30 minutes each, at most `site_forts` (2): the per-fort 20 s gate the first port had let a second
+  fort be picked between a fort's orders, so the gate moved to `site_forts_tick`. `sf_stone` (`M.fort_stone`) adds
+  the towers still to order and three sides of walls to econ's `wants.tower_stone` and `site_forts_busy` (`sf_busy`)
+  holds the ordinary towers while one is being built. `towns.lua`'s expand.c FORT is the same square with the open
+  side towards the drop site; a site fort keeps the fortress the newer upstream dropped and opens towards the base.
+  Verified live `--seed 43 --ai 3 --difficulty Hard --map-size Small --lobby 183="Middle Ages" --engine ageofai
+  --game-seconds 360`: p4 `site fort at=40,34 ... fortress=41,33` then corners 0/1/2/3 (two `no_room`) and six
+  `site_fort wall=b_wall_middle ...` runs; p2 and p3 likewise; outcome time-cap, no error. The focused Lua test
+  (`the_site_fort_lays_its_corners_and_walls`) pins the corners, the wall run, the busy rule, `sf_stone` (180 for
+  three towers and three sides) and the score (the sea's 2 beats the 4 citizens).

@@ -2335,6 +2335,97 @@ mod tests {
     }
 
     #[test]
+    fn the_site_fort_lays_its_corners_and_walls() {
+        // defence.c sf_build's Lua wiring over fake ground: the newest tower at the next corner (SF_R 4 round the
+        // mine), a corner with no room passed, then a wall run between the corners of the first side away from the
+        // base (sf_walls), and the busy rule (towers or walls still to order, within 30 minutes).
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 8_000_000,
+            memory_limit: 64 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            local orders, walls, no_room = {}, {}, false
+            ai = {
+                units = function(q)
+                    if q.type ~= nil then return {} end
+                    return {1, 2}
+                end,
+                unit = function(id) return {id = id, x = 0, y = 0} end,
+                find_site = function(_, x, y)
+                    if no_room then return nil end
+                    return x, y
+                end,
+                tile = function() return {explored = true, continent = 7} end,
+                can_place = function() return true end,
+                wall = function(ids, t, x1, y1, x2, y2)
+                    walls[#walls + 1] = string.format("%s %d,%d-%d,%d n=%d", t, x1, y1, x2, y2, #ids)
+                    return "ok"
+                end,
+            }
+            local T = require("ageofai.tactics")
+            local view = {
+                time = 100000,
+                costs = {
+                    {type = "b_guard_tower_middle", cost = {food = 0, wood = 0, stone = 10, gold = 0, iron = 0}},
+                    {type = "b_wall_middle", cost = {food = 0, wood = 0, stone = 10, gold = 0, iron = 0}},
+                },
+                stock = {food = 0, wood = 0, stone = 200, gold = 0, iron = 0},
+            }
+            local order = function(o) orders[#orders + 1] = string.format("%s %d,%d", o.type, o.x, o.y) end
+            local f = {x = 50, y = 50, open = 0, towers = 0, tries = 0, t = 1000, step_t = 0}
+            T._site_fort_build(view, f, order)
+            view.time = view.time + 20000
+            T._site_fort_build(view, f, order)
+            f.towers = 4
+            view.time = view.time + 20000
+            T._site_fort_build(view, f, order)
+            local g = {x = 50, y = 50, open = 1, towers = 0, tries = 0, t = 1000, step_t = 0}
+            no_room = true
+            view.time = view.time + 20000
+            T._site_fort_build(view, g, order)
+            local busy = T._site_forts_busy({{t = 1000, towers = 4, tries = 0}}, 100000)
+            local done = T._site_forts_busy({{t = 1000, towers = 4, tries = 3}}, 100000)
+            local old = T._site_forts_busy({{t = 1000, towers = 0, tries = 0}}, 2000000)
+            -- sf_stone: three towers still to order and all three wall sides, then a fort that is done
+            local fs = T.fort_stone(view, {army = {site_forts = {{t = 1000, towers = 1, tries = 0},
+                {t = 1000, towers = 4, tries = 3}}}})
+            -- sf_pick's score: the sea's extra beats the largest crowd; the fort's own mine is taken
+            local m = T._pick_site_fort({{cx = 10, cy = 10, citizens = 3}, {cx = 30, cy = 30, citizens = 2, sea = true},
+                {cx = 40, cy = 40, citizens = 4}}, {{x = 10, y = 10}})
+            return string.format("%s|%s|%d|%d|%s %s %s|%d|%d|%d", table.concat(orders, ","), table.concat(walls, ","),
+                f.towers, f.tries, tostring(busy), tostring(done), tostring(old), g.towers, fs, m and m.cx or -1)
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"sitefort", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        assert_eq!(
+            r,
+            Value::Str(
+                b"b_guard_tower_middle 46,46,b_guard_tower_middle 54,46|b_wall_middle 54,48-54,52 n=2|4|1|true false false|1|180|30"
+                    .to_vec()
+            ),
+            "the site fort's corners, wall, busy rule and stone: {r:?}"
+        );
+    }
+
+    #[test]
     fn the_fleet_counts_its_kills_and_losses() {
         // fleet.c fleet_kill/fleet_lost over died events: a kill by one of its ships counts the dead by kind (a
         // warship also goes into the sunk ring); an enemy's kill of one of its warships is a loss (the lost ring), a
