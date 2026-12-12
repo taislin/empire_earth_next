@@ -257,7 +257,9 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 soldier seen for 3 minutes, every 3 minutes at most, not while the base is threatened or the force
                 is out, the fastest soldier of the force at home looks at the home land's cell nearest the enemy
                 buildings it knows that was not looked at for 3 minutes (look_cell), leg after leg for 4 minutes,
-                then home to the force; its sightings feed army_view's memory). Missing of the newer armies.c:
+                then home to the force; its sightings feed army_view's memory). towns.c 512 MINE RAIDS' town side too:
+                a take (mode 0) takes TAKE MINES' six citizens along (detach.lua calls towns.lua's crew), and a raider
+                of a detachment is neither a garrison nor an escort soldier (det_units). Missing of the newer armies.c:
                 HELD GROUND and FRONT STATION (territories.c), OVER THE SEA (the landing's lending),
                 ALLY AID (off upstream); the force's army view is army_view.lua (see its line).
   territories.c PARTLY -> territories.lua (port forward 7a17182). Ported: the foes and the guard of each territory,

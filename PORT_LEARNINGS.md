@@ -47386,3 +47386,11 @@ they mark their water by zeroing the tile (space!), not by height alone.
   40,10), the fastest pick, the group and the return. Live 240-420 s runs never had a force soldier at home
   (`force=0`), so no scout went; the test is the evidence. A spawned soldier for the AI did not change that - the
   trained units are not free engine soldiers in these short games.
+- **The crew belongs to any take, and a detachment's soldiers are nobody else's.** towns.c 512 MINE RAIDS makes the
+  crew TAKE MINES' or a mine raid's (`TN_TAKE || TN_RAID`), so `crew_start`'s gate is `has(S.towns, 256) or
+  S.mine_raids`, and `detach.lua` now calls `crew_start`/`crew_follow`/`crew_release` around a take (mode 0; the hit
+  and run leaves the citizens home). The other half of 512: `tn_garrison` refuses a raider of a detachment, so
+  `towns.lua`'s garrison and party escort skip the ids of lib.groups' `det` group (`det_units`). The extending test
+  pins the crew starting on `mine_raids` alone; the earlier town-fort test's fake `ai` needed `keys`, `time` and `stop`
+  once `det_units` reached lib.groups. Live 240 s runs are clean; no detachment went out (no cavalry in the force), so
+  the crew with a raid is test-only.

@@ -34,7 +34,9 @@ so every "verified live" claim below is an EE-SIM observation only.
       (`tn_garrison_run`: a third of the citizens, 3..12, 8 with an enemy seen within 5 minutes, a quarter of the land
       army at most, `ai.take`, released when the town is lost). Claims draw the same walls. Test-pinned; the long
       runs founded no resource town at all (`no_surplus`/`too_few_workers`).
-- [ ] `512 MINE RAIDS` (the force's part in armies.c, the town-side half of `detach.lua`'s mine raids).
+- [x] `512 MINE RAIDS`' town side: a detachment's take takes the crew along (`detach.lua` calls towns.lua's
+      `crew_start`/`crew_follow`/`crew_release`; the crew's gate is TAKE MINES or `mine_raids`), and a raider of a
+      detachment is neither a garrison nor an escort soldier (`det_units`). The force's half was already detach.lua.
 - [x] `256 TAKE MINES`' crew: 6 free citizens taken when the push sets out at a drop site with a mineral within 10,
       walked 12 tiles behind the force's middle, home with the force (test-pinned; no live push reached it).
 - [ ] The sites' memory and `site_taken` (towns.c's `t->sites`), so a taken site is not founded again.

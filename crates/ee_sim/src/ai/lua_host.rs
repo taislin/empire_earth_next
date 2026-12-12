@@ -2721,12 +2721,17 @@ mod tests {
             local view = {town_x = 40, town_y = 50, epoch = 5, citizens = 25, threat_strength = 0, time = 100000}
             local memory = {towns = {towns = {}, crew = {}}}
             local off = T.crew_start(view, memory, 40, 50)
+            -- MINE RAIDS alone takes a crew too (towns.c 512: TN_TAKE or TN_RAID)
+            require("ageofai.settings").mine_raids = true
+            local raid = T.crew_start(view, memory, 40, 50)
+            require("ageofai.settings").mine_raids = false
+            memory.towns.crew = {}
             require("ageofai.settings").towns = 273
             local n = T.crew_start(view, memory, 40, 50)
             T.crew_follow(memory, 50, 50, 40, 50, 100000)
             local behind = moves[1] or ""
             T.crew_release(memory, 40, 50)
-            return string.format("%d|%d|%d|%s|%d|%s", off, n, #memory.towns.crew, behind, #moves,
+            return string.format("%d|%d|%d|%d|%s|%d|%s", off, raid, n, #memory.towns.crew, behind, #moves,
                 string.find(logs[#logs] or "", "crew", 1, true) ~= nil and "say" or "-")
         "#;
         let mut r = Value::Nil;
@@ -2739,7 +2744,7 @@ mod tests {
         // home (12 in all) and the list cleared
         assert_eq!(
             r,
-            Value::Str(b"0|6|0|501:38,50|12|say".to_vec()),
+            Value::Str(b"0|6|6|0|501:38,50|12|say".to_vec()),
             "the crew's start, follow and release: {r:?}"
         );
     }
@@ -2812,6 +2817,14 @@ mod tests {
                 take = function(ids) for _, id in ipairs(ids) do taken[#taken + 1] = id end return #ids end,
                 release = function(ids) for _, id in ipairs(ids) do released[#released + 1] = id end return #ids end,
                 move = function() return "ok" end,
+                stop = function() return 1 end,
+                time = function() return 100000 end,
+                keys = function(t)
+                    local out = {}
+                    for k in pairs(t) do out[#out + 1] = k end
+                    table.sort(out)
+                    return out
+                end,
                 can_place = function() return true end,
                 wall = function(ids, t, x1, y1, x2, y2)
                     walls[#walls + 1] = string.format("%s %d,%d-%d,%d n=%d", t, x1, y1, x2, y2, #ids)

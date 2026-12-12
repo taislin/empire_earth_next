@@ -76,7 +76,10 @@
 -- round the mine nearest its drop site (sf_corner, open towards the drop site), the walls once two stand (sf_walls),
 -- and the garrison (tn_garrison_run). A claim draws the same square's walls.
 --
--- Not ported (UPSTREAM says so): towns.c 512 MINE RAIDS (armies.c's), the sites' memory; expand.c 16 EXTRA (the
+-- towns.c 512 MINE RAIDS: the crew goes with a detachment's take (detach.lua calls M.crew_start/follow/release) and
+-- a raider of one is neither a garrison nor an escort soldier (det_units).
+--
+-- Not ported (UPSTREAM says so): the sites' memory; expand.c 16 EXTRA (the
 -- citizens' goal) and 512 GUNS,
 -- 1024 THE LANDING AS THE PLAYER DOES IT (the beachhead, its phases 5-7 and the tower at the
 -- unload tile: towns.lua's outpost keeps phases 1-4), the empty transport's scouting trip (phase 4: here an island's
@@ -718,6 +721,18 @@ local function taken_set(mem)
 end
 
 -- the town's citizens up to n: the nearest free ones, held by the script
+-- the soldiers a detachment has (towns.c tn_garrison: a raider of one is neither a garrison nor an escort soldier)
+local function det_units(memory)
+    local set = {}
+    local det = require("lib.groups").role(memory, "det")
+    if det ~= nil then
+        for _, id in ipairs(det.units) do
+            set[id] = true
+        end
+    end
+    return set
+end
+
 local function take_cits(mem, view, t, n)
     local set = taken_set(mem)
     local ids = ai.units{category = "citizen", held = "engine", near = {t.x, t.y, 300}, limit = 48}
@@ -1112,13 +1127,13 @@ local function tn_escort_run(mem, memory, view, t, now)
         end
         local ids = ai.units{category = "soldier", near = {bx, by, 300}, limit = 64}
         local cols = ai.get(ids, {"x", "y", "inside", "action", "held"})
-        local cand, all = {}, 0
+        local det, cand, all = det_units(memory), {}, 0
         for k, id in ipairs(ids) do
             if cols.x[k] ~= nil and cols.inside[k] == nil then
                 local tile = ai.tile(cols.x[k], cols.y[k])
                 if tile ~= nil and (tile.continent or 0) == hc then
                     all = all + 1
-                    if cols.action[k] ~= "attack" and not held[id]
+                    if cols.action[k] ~= "attack" and not held[id] and not det[id]
                             and ai.reach(t.x, t.y, cols.x[k], cols.y[k]) then
                         -- the free ones first, then the force's (armies.c ar_take: soldiers at home, never those out)
                         cand[#cand + 1] = {id = id, d = d2(cols.x[k], cols.y[k], bx, by),
@@ -1199,7 +1214,7 @@ local TN_CREW = 6
 local TN_CREW_BEHIND = 12
 
 function M.crew_start(view, memory, x, y)
-    if not has(S.towns, 256) then
+    if not (has(S.towns, 256) or S.mine_raids) then
         return 0
     end
     local mem = memory.towns
@@ -3166,13 +3181,13 @@ function M.town_garrison_run(mem, memory, view, t, now)
         end
         local ids = ai.units{category = "soldier", near = {t.x, t.y, 300}, limit = 64}
         local cols = ai.get(ids, {"x", "y", "inside", "action", "held"})
-        local cand, all = {}, 0
+        local det, cand, all = det_units(memory), {}, 0
         for k, id in ipairs(ids) do
             if cols.x[k] ~= nil and cols.inside[k] == nil then
                 local tile = ai.tile(cols.x[k], cols.y[k])
                 if tile ~= nil and (hc == nil or hc == 0 or (tile.continent or 0) == hc) then
                     all = all + 1
-                    if cols.action[k] ~= "attack" and not held[id] then
+                    if cols.action[k] ~= "attack" and not held[id] and not det[id] then
                         cand[#cand + 1] = {id = id, d = d2(cols.x[k], cols.y[k], t.x, t.y),
                                            held = cols.held[k] ~= "engine"}
                     end

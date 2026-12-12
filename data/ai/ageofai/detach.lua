@@ -29,9 +29,10 @@
 -- THE SITES' MEMORY: a site a detachment failed at is the force's (ar_site_asked in army.lua: the push goes there
 -- without waiting for the attack time), tried again by a detachment after SITE_RETRY; a hit one rests 6 minutes.
 --
--- DEVIATIONS (engine differences, each marked below): no crew (upstream's six citizens behind the detachment and
--- tn_claim's town: towns.lua founds its own towns; the detachment holds the cleared site until an own drop site and
--- two towers stand within 18 tiles, or AR_DET_HOLD); the cavalry's kind from the class name (ai.class has no family);
+-- DEVIATIONS (engine differences, each marked below): the crew is towns.lua's (six citizens behind a take, not the
+-- hit and run; the detachment holds the cleared site until an own drop site and two towers stand within 18 tiles, or
+-- AR_DET_HOLD, and towns.lua founds the town on its own); the cavalry's kind from the class name (ai.class has no
+-- family);
 -- the best kind to train by hit points x attack (no tech level in ai.class); "looked at" is the module's own record
 -- of the riders' cells and what is visible now (no per-tile last-seen time); the base threatened is
 -- view.threat_strength > 0; a target's life from the memory (fog-honest; upstream read the unit).
@@ -39,6 +40,7 @@ local V = require("lib.view")
 local G = require("lib.groups")
 local S = require("ageofai.settings")
 local AT = require("ageofai.attack")
+local TW = require("ageofai.towns")   -- [towns.c] TAKE MINES' crew behind the detachment (tn_crew_*)
 local M = {}
 
 local AR_DET_SIZE, AR_DET_LOOK, AR_DET_HOLD, AR_DET_TARGETS = 20, 15000, 900000, 32
@@ -636,6 +638,7 @@ local function det_end(view, memory, mem, d, force, why, failed)
         end
         site_at(d, d.origin_x, d.origin_y, true).hit_t = now
     end
+    TW.crew_release(memory, mem.home_x or view.town_x, mem.home_y or view.town_y)
     print(string.format("detach end at=%d,%d left=%d why=%s", d.dest_x, d.dest_y, #d.units, why))
     local g = G.role(memory, "det")
     if g ~= nil then
@@ -816,7 +819,10 @@ local function det_start(view, memory, mem, d, force, budget)
             d.dest_x, d.dest_y = m.x, m.y
         end
     end
-    -- DEVIATION: no crew (towns.lua founds the town on its own)
+    -- [towns.c 256/512] the crew follows a take (mode 0): its citizens go along and found the town
+    if d.mode == 0 then
+        TW.crew_start(view, memory, mem.home_x or view.town_x, mem.home_y or view.town_y)
+    end
     order_det(d, false, d.mode == 0)
     print(string.format("detach start n=%d at=%d,%d mode=%s ratio=%d home=%d cands=%d", #d.units, d.dest_x, d.dest_y,
         d.mode == 1 and "hit_and_run" or "take", r, nh, #cands))
@@ -971,6 +977,9 @@ local function det_tick(view, memory, mem, d, force, order, budget)
         return
     end
     local recs, mid_x, mid_y, hp = members(d)
+    if d.mode == 0 and d.state == 1 then   -- [towns.c 256/512] the crew walks behind the detachment's middle
+        TW.crew_follow(memory, mid_x, mid_y, mem.home_x or view.town_x, mem.home_y or view.town_y, now)
+    end
     local m = #recs
     if m < (d.mode == 1 and 2 or 4) then
         d.losing = d.losing + 1
