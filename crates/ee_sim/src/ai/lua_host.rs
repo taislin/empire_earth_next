@@ -2508,6 +2508,120 @@ mod tests {
     }
 
     #[test]
+    fn the_town_fort_draws_its_square_walls_and_garrison() {
+        // towns.c 128 FORT over fake ground: the square round the mine nearest the drop site (open towards the drop
+        // site), a wall run once two towers stand (sf_walls), and the garrison of land soldiers held by the AI.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 8_000_000,
+            memory_limit: 64 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            local walls, taken, released = {}, {}, {}
+            local logs = {}
+            print = function(...) logs[#logs + 1] = table.concat({...}, " ") end
+            local mine = {id = 101, type = "b_gold_mine", x = 20, y = 20, amount = 500}
+            local soldiers = {}
+            for k = 1, 20 do
+                soldiers[k] = {id = k, type = "s" .. k, x = 40 + k, y = 40, hp = 100, held = "engine", action = "idle"}
+            end
+            local citizens = {{id = 91, type = "c", x = 21, y = 21, hp = 50, held = "engine", action = "idle"},
+                {id = 92, type = "c", x = 22, y = 21, hp = 50, held = "engine", action = "idle"}}
+            local byid = {[101] = mine}
+            for _, u in ipairs(soldiers) do byid[u.id] = u end
+            for _, u in ipairs(citizens) do byid[u.id] = u end
+            ai = {
+                resources = function(q) if q.kind == "gold" then return {101} end return {} end,
+                unit = function(id) return byid[id] end,
+                class = function(t)
+                    if t == "b_gold_mine" then return {size = 2} end
+                    return {hp = 100}
+                end,
+                tile = function() return {explored = true, continent = 7} end,
+                seen = function() return {} end,
+                get = function(ids, cols)
+                    local out = {}
+                    for _, c in ipairs(cols) do out[c] = {} end
+                    for k, id in ipairs(ids) do
+                        local u = byid[id]
+                        if u ~= nil then
+                            for _, c in ipairs(cols) do out[c][k] = u[c] end
+                        end
+                    end
+                    return out
+                end,
+                units = function(q)
+                    local out = {}
+                    if q.category == "soldier" then
+                        for _, u in ipairs(soldiers) do out[#out + 1] = u.id end
+                    elseif q.category == "citizen" then
+                        for _, u in ipairs(citizens) do out[#out + 1] = u.id end
+                    end
+                    return out
+                end,
+                take = function(ids) for _, id in ipairs(ids) do taken[#taken + 1] = id end return #ids end,
+                release = function(ids) for _, id in ipairs(ids) do released[#released + 1] = id end return #ids end,
+                move = function() return "ok" end,
+                can_place = function() return true end,
+                wall = function(ids, t, x1, y1, x2, y2)
+                    walls[#walls + 1] = string.format("%s %d,%d-%d,%d n=%d", t, x1, y1, x2, y2, #ids)
+                    return "ok"
+                end,
+            }
+            local T = require("ageofai.towns")
+            local view = {
+                time = 100000,
+                stock = {food = 0, wood = 0, stone = 800, gold = 0, iron = 0},
+                costs = {{type = "b_wall_middle", cost = {food = 0, wood = 0, stone = 10, gold = 0, iron = 0}}},
+            }
+            local t = {x = 18, y = 31, state = 1, cit = {91, 92, 93}, gar = {}, proj = {
+                {kind = 1, state = 2, x = 18, y = 31}, {kind = 2, state = 1}, {kind = 2, state = 2},
+                {kind = 2, state = 1}},
+                claim = false, esc = {}, esc_t = 0, t = 1000, gar_t = 0, foe_t = 0}
+            local f = T.town_fort_set(t)
+            -- one tower standing: no wall; two: a run
+            T.town_fort_walls(view, t, 100000)
+            local before = #walls
+            t.proj[4].state = 2
+            view.time = view.time + 20000
+            T.town_fort_walls(view, t, view.time)
+            local mem = {towns = {t}, guards = 0}
+            local memory = {towns = mem, army = {}}
+            T.town_garrison_run(mem, memory, view, t, 100000)
+            T.town_fort_release(t)
+            return string.format("%d,%d,%d|%d|%d|%s|%d|%d", f.x, f.y, f.open, before, #walls,
+                table.concat(walls, ","), #taken, #released)
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"townfort", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        // the mine's middle (20,20 + half of its 2x2), open towards the drop site at 18,31 (side 3: +y); no wall
+        // before two towers, then the first side away from the open one; the garrison holds 3 (a third of 3 citizens,
+        // at least 3) of the 20 soldiers, at most a quarter of the land army
+        assert_eq!(
+            r,
+            Value::Str(b"21,21,3|0|1|b_wall_middle 17,23-17,19 n=2|3|3".to_vec()),
+            "the town fort's square, wall and garrison: {r:?}"
+        );
+    }
+
+    #[test]
     fn the_fleet_counts_its_kills_and_losses() {
         // fleet.c fleet_kill/fleet_lost over died events: a kill by one of its ships counts the dead by kind (a
         // warship also goes into the sunk ring); an enemy's kill of one of its warships is a loss (the lost ring), a

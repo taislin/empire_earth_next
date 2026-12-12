@@ -72,8 +72,12 @@
 -- WORK (expand.c citizens_useful, for the surrender): a citizen counts when it is aboard or inside something, on a
 -- land with a drop site, able to build one (the wood for a Settlement) or reachable by the rescue - not every citizen.
 --
--- Not ported (UPSTREAM says so): towns.c 128 FORT, 256 TAKE MINES and
--- 512 MINE RAIDS (armies.c's), the sites' memory and the crew; expand.c 16 EXTRA (the citizens' goal) and 512 GUNS,
+-- towns.c 128 FORT: a resource town built as a fort - four towers at least, the first four on the square's corners
+-- round the mine nearest its drop site (sf_corner, open towards the drop site), the walls once two stand (sf_walls),
+-- and the garrison (tn_garrison_run). A claim draws the same square's walls.
+--
+-- Not ported (UPSTREAM says so): towns.c 512 MINE RAIDS (armies.c's), TAKE MINES' crew,
+-- the sites' memory; expand.c 16 EXTRA (the citizens' goal) and 512 GUNS,
 -- 1024 THE LANDING AS THE PLAYER DOES IT (the beachhead, its phases 5-7 and the tower at the
 -- unload tile: towns.lua's outpost keeps phases 1-4), the empty transport's scouting trip (phase 4: here an island's
 -- mines are known only once explored), THE LANDING'S AIR TRANSPORT (a transport helicopter: no API), the FIRST COME
@@ -839,6 +843,9 @@ local function tn_lost(mem, t, now)
     mem.lost_t = now
     release_cits(t)
     release_escort(t)
+    if M.town_fort_release ~= nil then
+        M.town_fort_release(t)
+    end
     say("lost at=%d,%d times=%d", t.x, t.y, n)
     t.state = 0
 end
@@ -956,6 +963,9 @@ local function tn_found(mem, memory, view, cx, cy, nmines, w, now, forward, fx, 
         -- SPREAD: 2 towers and 1 more for every 4 mines of its group, and 5 houses
         local towers = has(S.towns, 16) and 2 + nmines // 4 or S.towers_per_town
         towers = math.max(towers, S.towers_per_town)
+        if has(S.towns, 128) then   -- [towns.c 128 FORT] a town built as a fort: four towers on its square
+            towers = math.max(towers, 4)
+        end
         for _ = 1, towers do
             if #t.proj < TN_PROJ - 5 then
                 proj(TK_TOWER)
@@ -1192,9 +1202,11 @@ local function tn_run(mem, memory, view, t, now)
                     p.tries = p.tries - 1
                     p.vanished = (p.vanished or 0) + 1
                 end
-                say("%s destroyed at=%d,%d town=%d,%d again=%s", K_NAME[p.kind], p.x, p.y, t.x, t.y, tostring(p.tries < tries_max))
+                -- towns.c TN_TRIES: a fort's towers are laid again 8 times, the rest 3
+                local most = (p.kind == TK_TOWER and (has(S.towns, 128) or t.claim)) and 8 or tries_max
+                say("%s destroyed at=%d,%d town=%d,%d again=%s", K_NAME[p.kind], p.x, p.y, t.x, t.y, tostring(p.tries < most))
                 p.id = 0
-                p.state = p.tries < tries_max and 0 or 3
+                p.state = p.tries < most and 0 or 3
                 t.hurt_t = now
                 if p.state == 0 then
                     mem.rebuilt = (mem.rebuilt or 0) + 1
@@ -1314,12 +1326,22 @@ local function tn_run(mem, memory, view, t, now)
         mark_bad(mem, t.x, t.y, now, false, now + 300000)
         release_cits(t)
         release_escort(t)
+        M.town_fort_release(t)
         t.state = 0
         return
     end
-    tn_wall(mem, view, t, now)
+    -- [towns.c 128 FORT / a claim] its square draws the walls (sf_walls) instead of the forward base's line; a
+    -- 128 FORT town also has its garrison of land soldiers (tn_garrison_run)
+    if (has(S.towns, 128) or t.claim) and not t.forward then
+        M.town_fort_walls(view, t, now)
+    else
+        tn_wall(mem, view, t, now)
+    end
+    if has(S.towns, 128) and not t.forward and t.state == 1 and drop_ok then
+        M.town_garrison_run(mem, memory, view, t, now)
+    end
     -- THE PARTY's escort (FORT's garrison from the drop site on, which this port has not)
-    if t.party and t.state == 1 and not t.forward then
+    if t.party and t.state == 1 and not t.forward and not (has(S.towns, 128) and drop_ok) then
         tn_escort_run(mem, memory, view, t, now)
     end
     if t.state == 1 and t.forward and standing + dropped == #t.proj then
@@ -1428,7 +1450,8 @@ local function tn_run(mem, memory, view, t, now)
                     goto continue
                 end
                 if ty == nil then
-                    if p.kind ~= TK_DROP then
+                    -- a fort's tower can't be dropped for its price (towns.c: TN_FORTS' TK_TOWER waits)
+                    if p.kind ~= TK_DROP and not (p.kind == TK_TOWER and (has(S.towns, 128) or t.claim)) then
                         p.waits = p.waits + 1
                         if p.waits > 30 then
                             p.state = 3
@@ -1462,6 +1485,13 @@ local function tn_run(mem, memory, view, t, now)
                         end
                     end
                     cx, cy = tower_spot(t, d0x, d0y, nth)
+                    -- [towns.c 128 FORT / a claim] the first four towers on its square's corners (sf_corner)
+                    if (has(S.towns, 128) or t.claim) and not t.forward and t.proj[1].state ~= 0 then
+                        local f = M.town_fort_set(t)
+                        if f ~= nil and nth < 4 then
+                            cx, cy = sf_corner(f, nth)
+                        end
+                    end
                 end
                 local ax, ay = tn_spot(view, ty, cx, cy)
                 -- the builders: all its free citizens for the drop site, else 3 (4 at a forward base) of them; THE
@@ -2927,12 +2957,190 @@ local function ex_fort_walls(view, x)
                 if code == "ok" then
                     f.tries = f.tries + 1
                     x.walls = (x.walls or 0) + 1
-                    say("fort_wall island=%d type=%s from=%d,%d to=%d,%d side=%d", x.cont, wtype, sx, sy, ex, ey, sd)
+                    say("fort_wall %s type=%s from=%d,%d to=%d,%d side=%d", x.wall_label or ("island=" .. tostring(x.cont)),
+                        wtype, sx, sy, ex, ey, sd)
                     return
                 elseif code == "busy" then
                     return
                 end
             end
+        end
+    end
+end
+
+-- towns.c 128 FORT: a resource town or a claim built as a fort - the square round the mine nearest its drop site (the
+-- side towards the drop site stays open for its citizens; sf_corner), the walls once two towers stand (sf_walls), and
+-- for 128 FORT the garrison of land soldiers (tn_garrison_run)
+function M.town_fort_set(t)
+    if t.fort ~= nil then
+        return t.fort
+    end
+    local dx, dy = t.x, t.y
+    if t.proj[1] ~= nil and t.proj[1].state ~= 0 then
+        dx, dy = t.proj[1].x, t.proj[1].y
+    end
+    local hc = land_near(t.x, t.y)
+    local best, bd = nil, nil
+    for _, kind in ipairs(MINERALS) do
+        for _, id in ipairs(ai.resources{kind = kind, near = {dx, dy, 16}, limit = 16}) do
+            local u = ai.unit(id)
+            if u ~= nil and (u.amount or 0) > 0 then
+                local d = d2(dx, dy, u.x, u.y)
+                local tile = ai.tile(u.x, u.y)
+                if (hc == nil or hc == 0 or (tile ~= nil and (tile.continent or 0) == hc))
+                        and (bd == nil or d < bd) then
+                    best, bd = u, d
+                end
+            end
+        end
+    end
+    local fx, fy = dx, dy
+    if best ~= nil then
+        local cls = ai.class(best.type)
+        local sz = cls ~= nil and cls.size or 1
+        local half = (sz > 1 and sz < 8) and sz // 2 or 0
+        fx, fy = best.x + half, best.y + half
+    end
+    local gx, gy = dx - fx, dy - fy
+    local open
+    if math.abs(gx) >= math.abs(gy) then
+        open = gx < 0 and 0 or 1
+    else
+        open = gy < 0 and 2 or 3
+    end
+    t.fort = {x = fx, y = fy, open = open, tries = 0}
+    say("town_fort at=%d,%d mine=%s open=%d drop=%d,%d claim=%s", t.x, t.y, tostring(best ~= nil), open, dx, dy,
+        tostring(t.claim == true))
+    return t.fort
+end
+
+-- its walls (tn_fort_walls): once two of its towers stand, no enemy within 12, every 20 s, through sf_walls
+function M.town_fort_walls(view, t, now)
+    local f = t.fort
+    if f == nil or f.tries >= 12 or ((t.fwall_t or 0) ~= 0 and now - t.fwall_t < 20000) or raiders_near(t.x, t.y, 12) > 0 then
+        return
+    end
+    local up = 0
+    for _, p in ipairs(t.proj) do
+        if p.kind == TK_TOWER and p.state == 2 then
+            up = up + 1
+        end
+    end
+    if up < 2 then
+        return
+    end
+    t.fwall_t = now > 0 and now or 1
+    ex_fort_walls(view, {fort = f, wall_label = string.format("town=%d,%d", t.x, t.y)})
+end
+
+-- the garrison back to the game (tn_gar_release), and its held soldiers with it when the town is gone
+function M.town_fort_release(t)
+    if t.gar ~= nil and #t.gar > 0 then
+        ai.release(t.gar)
+    end
+    t.gar = {}
+end
+
+-- FORT's garrison (tn_garrison_run): a third of its citizens, at least 3, 8 once an enemy was seen within 5 minutes,
+-- 12 at most; land soldiers of its own land, not fighting, not another town's, a quarter of the land army in garrisons
+-- at most; held (ai.take) and walked back to the town centre while no enemy is near
+function M.town_garrison_run(mem, memory, view, t, now)
+    t.gar = t.gar or {}
+    local live = ai.get(t.gar, {"x", "y", "hp"})
+    local keep = {}
+    for k, id in ipairs(t.gar) do
+        if live.x[k] ~= nil and (live.hp[k] or 0) > 0 then
+            keep[#keep + 1] = id
+        end
+    end
+    t.gar = keep
+    local foe = raiders_near(t.x, t.y, 15) > 0
+    if foe then
+        t.foe_t = now > 0 and now or 1
+    end
+    local want = math.max(3, #t.cit // 3)
+    if (t.foe_t or 0) ~= 0 and now - t.foe_t < 300000 then
+        want = math.max(want, 8)
+    end
+    if want > SF_GARRISON then
+        want = SF_GARRISON
+    end
+    if #t.gar < want and ((t.gar_t or 0) == 0 or now - t.gar_t >= 20000) and (view.threat_strength or 0) <= 0 then
+        t.gar_t = now > 0 and now or 1
+        local hc = land_near(t.x, t.y)
+        local held, kept = {}, 0
+        for _, o in ipairs(mem.towns) do
+            if o.state ~= 0 and o.gar ~= nil then
+                for _, id in ipairs(o.gar) do
+                    held[id] = true
+                    kept = kept + 1
+                end
+            end
+        end
+        local ids = ai.units{category = "soldier", near = {t.x, t.y, 300}, limit = 64}
+        local cols = ai.get(ids, {"x", "y", "inside", "action", "held"})
+        local cand, all = {}, 0
+        for k, id in ipairs(ids) do
+            if cols.x[k] ~= nil and cols.inside[k] == nil then
+                local tile = ai.tile(cols.x[k], cols.y[k])
+                if tile ~= nil and (hc == nil or hc == 0 or (tile.continent or 0) == hc) then
+                    all = all + 1
+                    if cols.action[k] ~= "attack" and not held[id] then
+                        cand[#cand + 1] = {id = id, d = d2(cols.x[k], cols.y[k], t.x, t.y),
+                                           held = cols.held[k] ~= "engine"}
+                    end
+                end
+            end
+        end
+        table.sort(cand, function(a, b)
+            if a.held ~= b.held then
+                return not a.held
+            end
+            if a.d ~= b.d then
+                return a.d < b.d
+            end
+            return a.id < b.id
+        end)
+        local take = want - #t.gar
+        local share = all // 4 - kept
+        if take > share then
+            take = share
+        end
+        local took, from_force = {}, {}
+        for k = 1, math.min(take, #cand) do
+            t.gar[#t.gar + 1] = cand[k].id
+            took[#took + 1] = cand[k].id
+            if cand[k].held then
+                from_force[cand[k].id] = true
+            end
+        end
+        if #took > 0 then
+            if next(from_force) ~= nil then   -- the force gives them up (army.lua's list)
+                local force = require("lib.groups").role(memory, "force")
+                local am = memory.army or {}
+                if force ~= nil and not am.out then
+                    local rest = {}
+                    for _, id in ipairs(force.units) do
+                        if not from_force[id] then
+                            rest[#rest + 1] = id
+                        end
+                    end
+                    force.units = rest
+                end
+            end
+            ai.take(took)
+            mem.guards = (mem.guards or 0) + #took
+            say("garrison town=%d,%d soldiers=%d want=%d", t.x, t.y, #t.gar, want)
+        end
+    end
+    if foe then
+        return   -- they fight what comes; walked back once it's over
+    end
+    for _, id in ipairs(t.gar) do
+        local u = ai.unit(id)
+        if u ~= nil and u.inside == nil and u.action ~= "move" and d2(u.x, u.y, t.x, t.y) > 8 * 8 then
+            ai.move(id, t.x, t.y)
+            mem.orders = (mem.orders or 0) + 1
         end
     end
 end

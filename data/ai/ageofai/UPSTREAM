@@ -633,9 +633,14 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 (the claim: when our force razes an enemy drop site at its position and the AI knows a gatherable mine
                 within 12, no own drop site within 18, a town goes up there - no houses, four towers on the square,
                 the claim flag; the town-side claim is public as M.claim and the army calls it on the drop site's
-                death). Missing: 128 FORT (defence.c's square and sf_walls, the garrison), 512 MINE RAIDS (the
-                force's part in armies.c), TAKE MINES' crew (the citizens behind the push), the sites' memory and
-                site_taken, towns_care parts 2-16 are in but off as upstream. Deviations in the code: the miners cannot be told from the other gatherers (tn_free_cit),
+                death); 128 FORT (a resource town built as a fort: four towers at least, the first four on the
+                square's corners round the mine nearest its drop site (sf_corner, the side towards the drop site
+                open), the walls once two stand (sf_walls through ex_fort_walls, 20 s apart), and the garrison
+                (tn_garrison_run: a third of its citizens, 3..12, 8 once an enemy was seen in 5 minutes, a quarter of
+                the land army in garrisons at most, ai.take and walked back to the town, released when it is lost or
+                given up); a claim draws the square's walls too). Missing: 512 MINE RAIDS (the force's part in
+                armies.c), TAKE MINES' crew (the citizens behind the push), the sites' memory and site_taken,
+                towns_care parts 2-16 are in but off as upstream. Deviations in the code: the miners cannot be told from the other gatherers (tn_free_cit),
                 tn_spot is ai.find_site (no way kept between the town's buildings), the free places are the
                 view's sites (within the claim range), the trees of SPREAD's cells are the 1500 nearest the base.
   airstrike.c   PARTLY -> air.lua (army.lua: the target found too strong, memory.army.strong_x/y/t). Ported: HELD

@@ -29,9 +29,11 @@ so every "verified live" claim below is an EE-SIM observation only.
 - [ ] `game_walls`, `ai.lock` (engine-level).
 
 ### towns.c
-- [ ] `128 FORT`: a town built as a fort — four towers on its square, `sf_walls`, and the garrison (`tn_garrison_run`
-      / `TN_FORTS`: the fort's soldiers come from the drop site, the party's escort from it too). Independent of the
-      `256 TAKE MINES` claim, which is ported.
+- [x] `128 FORT`: a town built as a fort — four towers on its square (the first four at `sf_corner`), `sf_walls`
+      once two stand, 8 tries for a fort's towers and never dropped for their price, and the garrison
+      (`tn_garrison_run`: a third of the citizens, 3..12, 8 with an enemy seen within 5 minutes, a quarter of the land
+      army at most, `ai.take`, released when the town is lost). Claims draw the same walls. Test-pinned; the long
+      runs founded no resource town at all (`no_surplus`/`too_few_workers`).
 - [ ] `512 MINE RAIDS` (the force's part in armies.c, the town-side half of `detach.lua`'s mine raids).
 - [ ] `256 TAKE MINES`' crew: the citizens that follow the push and work the claimed town.
 - [ ] The sites' memory and `site_taken` (towns.c's `t->sites`), so a taken site is not founded again.
@@ -130,7 +132,7 @@ These unlock whole decisions; each needs a binding first.
 ## 4. Verification debt
 
 Implemented but so far only test-pinned, not seen doing its work in a live game:
-- [ ] towns.c FORWARD PRODUCTION, SPREAD's SCOUT, GROW, TAKE MINES;
+- [ ] towns.c FORWARD PRODUCTION, SPREAD's SCOUT, GROW, TAKE MINES, and 128 FORT (test-pinned only);
 - [ ] bunker.c's reserve IN/OUT by territory and `stash_let_out_few`;
 - [ ] stations.c's cross-water ferry giving;
 - [ ] airguard.c's `aa_strong` blocks/units/maker.

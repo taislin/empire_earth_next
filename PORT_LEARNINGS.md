@@ -47340,3 +47340,18 @@ they mark their water by zeroing the tile (space!), not by height alone.
   every 3 s, outcome time-cap, no error. The test `the_fight_estimate_reads_the_damage_tables` pins 10 - 2 armour, a
   1.5 class-table entry, a zero hit factor, the minimum range at contact and a target with one neighbour taking
   twice a lone one's damage.
+- **A town FORT is the same square as a site fort, run by the town.** towns.c bit 128 builds a resource town as a
+  fort - four towers planned at least (`TN_FORTS`/`TN_TRIES`: a fort's towers are laid again 8 times and never
+  dropped for their price), the first four on the corners of the square round the mine nearest its drop site
+  (`sf_corner`, the side towards the drop site open), the walls once two of its towers stand (`sf_walls` through
+  `towns.lua`'s existing `ex_fort_walls`, 20 s apart) - and its garrison (`tn_garrison_run`: a third of the town's
+  citizens, at least 3, 8 once an enemy was seen in 5 minutes, 12 at most, a quarter of the land army in garrisons at
+  most, held with `ai.take`, walked back to the town centre while no enemy is near, released when the town is lost or
+  given up). A claim is a `TN_FORTS` town too, so it draws the same walls (the garrison is 128 only). The helpers are
+  module fields (`M.town_fort_set`/`M.town_fort_walls`/`M.town_garrison_run`), not locals: `tn_run` is defined
+  thousands of lines before them, and a local defined later is a nil global there (the fourth time this bit us).
+  The focused test (`the_town_fort_draws_its_square_walls_and_garrison`) pins the square round the mine's middle, the
+  open side, no wall with one tower and a run with two, and the garrison's 3 of 20 soldiers. Live: 360 s, 1200 s,
+  1800 s Middle Ages runs with `towns` 145 (bit 128 on) were clean but founded no resource town at all
+  (`no_surplus`, `too_few_workers`, `army_outmatched`), and a Tiny-map 1200 s run the same - so, like SPREAD's
+  SCOUT and GROW, the test is the evidence for this piece until a game reaches its first resource town.
