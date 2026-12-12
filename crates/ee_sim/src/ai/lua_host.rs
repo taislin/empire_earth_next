@@ -2908,6 +2908,63 @@ mod tests {
     }
 
     #[test]
+    fn aa_threat_weights_aircraft_and_the_floor() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 8_000_000,
+            memory_limit: 64 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            ai = {
+                memory = function(f)
+                    if f ~= nil and f.buildings and f.type == "b_airport" then return {{type = "b_airport"}} end
+                    return {}
+                end,
+            }
+            local T = require("ageofai.airguard")
+            local view = {epoch = 9, time = 100000}
+            local s = {}
+            local logs = {}
+            print = function(...) local parts = {}; for i = 1, select('#', ...) do parts[i] = tostring(select(i, ...)) end
+                logs[#logs + 1] = table.concat(parts, " ") end
+            local t1 = T._aa_threat(view, s, 100000, 0, 0, 0)
+                        local logs = {}
+            print = function(...) local parts = {}; for i = 1, select('#', ...) do parts[i] = tostring(select(i, ...)) end
+                logs[#logs + 1] = table.concat(parts, " ") end
+            local t1 = T._aa_threat(view, s, 100000, 0, 0, 0)
+                        local logs = {}
+            print = function(...) local parts = {}; for i = 1, select('#', ...) do parts[i] = tostring(select(i, ...)) end
+                logs[#logs + 1] = table.concat(parts, " ") end
+            local t1 = T._aa_threat(view, s, 100000, 0, 0, 0)
+                        local t1 = T._aa_threat(view, s, 100000, 0, 0, 0)
+            ai = { memory = function() return {} end }
+            local t2 = T._aa_threat(view, s, 100000, 3, 3, 3)
+            local t3 = T._aa_threat(view, s, 100000, 0, 0, 0)
+            return string.format("%s|%s|%s", tostring(t1), tostring(t2), tostring(t3))
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"threat", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        assert_eq!(r, Value::Str(b"3.0|3|1.5".to_vec()), "the threat: {r:?}");
+    }
+
+    #[test]
     fn the_army_view_sums_and_links() {
         // army_view.c's pure parts: the summary of members, its damage a second at a target, and the linking of
         // known enemies into armies (the game records are the caller's; these are plain tables).

@@ -210,8 +210,11 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 aircraft seen (a quarter of the unit limit at most), up to 5 every 10 s through the train verb; the row
                 holds their cost. THE MAKER: when its land AA units have no producer of their own, the building that
                 makes them (the first of the game's makers the AI can make now) is laid near the base with two
-                builders, every 10 s. Not ported: the full threat model (aa_weight/aa_threat_expected: the port counts
-                the aircraft seen and an enemy Airport).
+                builders, every 10 s. THE THREAT: the most of the aircraft seen near its towns and anywhere
+                (aa_weight, 1 + attack / 100, capped 6), the air force it expects of its enemies (counted from the
+                memory's fighter types, at most 2 x what it has seen), AAS_FLOOR (3) or AAS_FLOOR_PORT (6) when an enemy
+                Airport is known, nothing seen counting as half of that. Not ported: the full armour/hit-factor tables
+                (the port uses a by-name rule).
   armies.c      PARTLY -> army.lua: the force (one land army ordered as one: home at the station, the push at the
                 The raid answer as upstream (the fidelity pass): every 4 s with 3 soldiers, the raider nearest home
                 with a band of 3 within 14 of an own building or one hitting ours, seen there twice running, the
@@ -943,8 +946,8 @@ upstream's voice: llm_ai_decide between the AIs (the model answering another AI'
 through ai.offer/ai.offers, not the model).
 
 Still not ported of the files modified since 0ac6495 (their lines above describe the port at 0ac6495 unless they
-name a newer piece): defence.c's full threat model and SITE FORTS' corner towers/walls (the port lays a single
-fortress round the mine), airstrike.c's bomber harassment,
+name a newer piece): defence.c's armour/hit-factor tables (aa_strong's buildings, blocks, units, maker and threat
+model are ported; SITE FORTS' corner towers/walls remain), airstrike.c's bomber harassment,
 expand.c's THE LANDING AS THE PLAYER DOES IT, fleet.c's busy-dock bookkeeping and its kill/loss counters,
 and the newer parts of intel.c,
 cover.c, sites.c, stage.c, forces.c, stats.c, metal.c, diplo.c and skirmish.c, which are engine-level or named in

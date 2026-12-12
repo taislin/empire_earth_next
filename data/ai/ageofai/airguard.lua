@@ -473,18 +473,27 @@ end
 local function aa_tick(view, memory, s, budget, bld, now)
     -- the enemy aircraft near its towns (defence.c anti_air's g_aa_st): counted, remembered AG_SEEN
     local air, ax, ay = 0, nil, nil
+    local w_near, w_all = 0, 0
     for _, id in ipairs(ai.seen{enemy = true, category = "air", limit = AG_FOES}) do
         local u = ai.unit(id)
         if u ~= nil and u.x ~= nil and (building_near(bld, u.x, u.y, AG_REACH) or #bld == 0) then
             air = air + 1
+            w_near = w_near + aa_weight(u.type)
             if ax == nil then
                 ax, ay = u.x, u.y
             end
         end
     end
+    for _, id in ipairs(ai.seen{enemy = true, category = "air", limit = AG_FOES}) do
+        local u = ai.unit(id)
+        if u ~= nil then
+            w_all = w_all + aa_weight(u.type)
+        end
+    end
     if air > 0 then
         s.aa_seen_t, s.aa_seen_n, s.aa_seen_x, s.aa_seen_y = now > 0 and now or 1, air, ax, ay
     end
+    s.aa_w_near, s.aa_w_all = w_near, w_all
     local seen = (s.aa_seen_t or 0) > 0 and now - s.aa_seen_t < AG_SEEN
     local want = 2 + ((seen and s.aa_seen_n or 0) + 1) // 2
     local want_b = seen and s.aa_seen_n > 0 and 1 + (math.min(want, 16) // 4) or 0
@@ -689,17 +698,79 @@ end
 -- holds the block of AA buildings it still lacks. Nothing is published while no aircraft are known: the row is inert.
 local AAS_BLOCK = 2      -- a block: AAS_BLOCK while the threat is below AAS_BIG, else its double (upstream 2 / 4)
 local AAS_BIG = 8
+-- an aircraft's weight in the threat (defence.c aa_weight): in fighters' worth, 1 + attack / 100 (fighters 1.2, bombers 2-2.8,
+-- late fighter-bombers 2.9-3.9), at most 6; an atomic bomber 6; none without an attack (transports, balloons)
+local function aa_weight(t)
+    if t == nil then
+        return 0
+    end
+    if t:find("atomic_bomber") then
+        return 6
+    end
+    local c = cls(t)
+    local at = c ~= nil and (c.attack or 0) or 0
+    if at <= 0 then
+        return 0
+    end
+    local w = 1 + at / 100
+    if w > 6 then
+        w = 6
+    end
+    return w
+end
+
+local AAS_FLOOR = 3
+local AAS_FLOOR_PORT = 6
+local AAS_AHEAD = 0.5
+local AAS_EXPECT = 2
+
+-- the threat the row and the blocks answer to: the most of the aircraft seen near its towns and anywhere (kept 10 min),
+-- the air force it expects of its enemies (counted from the memory's fighter types, at most AAS_EXPECT times what it
+-- has seen), and, before any is seen, AAS_FLOOR (3) or AAS_FLOOR_PORT (6) when an enemy Airport is known; nothing
+-- seen counts as AAS_AHEAD of that
+local function aa_threat(view, s, now, air, w_near, w_all)
+    local port = #ai.memory{buildings = true, type = "b_airport", limit = 1} > 0   -- an enemy Airport it knows
+    local ex = foe_fighters(now)   -- the memory's fighter types in the last 10 min
+    local least = port and AAS_FLOOR_PORT or ((view.epoch or 0) >= 9 and AAS_FLOOR or 0)
+    local ahead = (view.epoch or 0) >= 9
+    if not ahead and not port then
+        least = 0
+    end
+    local threat = math.max(w_near or 0, w_all or 0)
+    local unbounded = ex
+    if ex > AAS_EXPECT * math.max(threat, least) then
+        ex = AAS_EXPECT * math.max(threat, least)
+    end
+    if ex > threat then
+        threat = ex
+    end
+    if least > threat then
+        threat = least
+    end
+    if (w_near or 0) <= 0 and (w_all or 0) <= 0 then
+        threat = threat * AAS_AHEAD
+    end
+    return threat, port
+end
+
 local function aa_publish(view, s, have_aa, air)
     s.aa_urgent, s.aa_hold = nil, nil
     if not S.aa_strong then
         return
     end
     local port = #ai.memory{buildings = true, type = "b_airport", limit = 1} > 0   -- an enemy Airport it knows
-    if air <= 0 and not port then
+    local threat, _ = aa_threat(view, s, view.time, air, s.aa_w_near or 0, s.aa_w_all or 0)
+    if threat <= 0 then
+        return
+    end
+    local urgent = (s.aa_w_near or 0) > 0 or port or ((have_aa or 0) < 2
+        and ((s.aa_w_all or 0) > 0 or foe_fighters(view.time) > 0))
+    if not urgent then
+        s.aa_threat = math.floor(threat * 10 + 0.5)
         return
     end
     s.aa_urgent = 1   -- the threat is real: its AA types wait for no row from now on
-    local block = air >= AAS_BIG and 2 * AAS_BLOCK or AAS_BLOCK
+    local block = threat >= AAS_BIG and 2 * AAS_BLOCK or AAS_BLOCK
     s.aa_block = block
     local miss = block - (have_aa or 0)
     if port and miss < 1 then
@@ -707,6 +778,7 @@ local function aa_publish(view, s, have_aa, air)
     end
     local c = aa_newest(view)
     if miss <= 0 or c == nil then
+        s.aa_threat = math.floor(threat * 10 + 0.5)
         return   -- the block stands (or it can build no AA): nothing to save for
     end
     local hold = {}
@@ -714,7 +786,7 @@ local function aa_publish(view, s, have_aa, air)
         hold[r] = (c.cost[r] or 0) * miss
     end
     -- the land AA units of a round (up to 5) are part of what the row holds
-    local ub, have_u, want_u = aa_unit_want(view, s, air)
+    local ub, have_u, want_u = aa_unit_want(view, s, math.ceil(threat))
     if ub ~= nil and have_u < want_u then
         local n = math.min(5, want_u - have_u)
         for _, r in ipairs(V.resources) do
@@ -722,6 +794,7 @@ local function aa_publish(view, s, have_aa, air)
         end
     end
     s.aa_hold = hold
+    s.aa_threat = math.floor(threat * 10 + 0.5)
 end
 
 -- ---------------------------------------------------------------------------------------------------------------
@@ -1325,4 +1398,5 @@ function M.step(view, memory, orders, budget, events)
 end
 
 M._aa_maker_tick = aa_maker_tick
+M._aa_threat = aa_threat
 return M

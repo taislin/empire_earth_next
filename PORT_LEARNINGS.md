@@ -47283,3 +47283,20 @@ they mark their water by zeroing the tile (space!), not by height alone.
   state forced (both reverted): `anti-air strong: maker b_tank_factory at 33,68` for p3. The focused Lua test
   (`aa_strong_lays_its_maker`) pins it. Upstream's `aa_producer` reads the tech tree's makers; the port's list is a
   stand-in. Still unported: `aa_weight`/`aa_threat_expected` (the port counts aircraft seen and an enemy Airport).
+
+- **aa_strong's threat is the most of three, not the count seen.** The row and blocks answer to `aa_threat`: the most of
+  the aircraft seen near its towns and anywhere, each weighted by `aa_weight` (1 + attack/100, capped 6; an atomic
+  bomber 6), the air force expected of the enemies (counted from the memory's fighter types in the last 10 minutes,
+  capped at `AAS_EXPECT` times what it has seen), and `AAS_FLOOR` (3) or `AAS_FLOOR_PORT` (6) when an enemy Airport is
+  known; nothing seen counts as half of that. The block's size (2/4) and the AA units' count (2 + the threat) follow
+  it. The focused Lua test pins 3 (airport floor, half), 3 (three weighted aircraft) and 1.5 (floor with nothing seen).
+  Still unported: the armour/hit-factor tables (the port uses a by-name rule for what can hit what).
+
+- **aa_strong's threat is the most of three, not the count seen.** The row and blocks answer to `aa_threat`: the most of
+  the aircraft seen near its towns and anywhere, each weighted by `aa_weight` (1 + attack/100, capped 6; an atomic
+  bomber 6), the air force expected of the enemies (counted from the memory's fighter types in the last 10 minutes,
+  capped at `AAS_EXPECT` times what it has seen), and `AAS_FLOOR` (3) or `AAS_FLOOR_PORT` (6) when an enemy Airport is
+  known; nothing seen counts as half of that. The block's size (2/4) and the AA units' count (2 + the threat) follow
+  it. The focused Lua test pins 3 (airport floor, half), 3 (three weighted aircraft) and 1.5 (floor with nothing seen).
+  Live EE-SIM with `aa_strong` and the urgent state forced (both reverted) ran without the earlier `bad_value` error.
+  Still unported: the armour/hit-factor tables (the port uses a by-name rule).
