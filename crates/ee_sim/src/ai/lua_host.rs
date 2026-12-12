@@ -2508,6 +2508,71 @@ mod tests {
     }
 
     #[test]
+    fn the_soldier_is_picked_by_the_need() {
+        // armies.c ar_fill_type over fake classes: of two candidates the one whose 1000 resources' worth raises the
+        // fight estimate against the enemy expected (army_view's memory.av.fields) most wins; a type that cannot hurt
+        // it gains nothing; no expected enemy: no pick (the strongest stands in).
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 4_000_000,
+            memory_limit: 32 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            local C = {
+                ["o"] = {hp = 100, attack = 10, range = 100, speed = 100, reload = 1000, weapon = 0, ammo = 1, family = 1,
+                    min_range = 0, area = 0, armor = {0, 0, 0, 0, 0, 0}},
+                ["f"] = {hp = 100, attack = 10, range = 100, speed = 100, reload = 1000, weapon = 0, ammo = 1, family = 1,
+                    min_range = 0, area = 0, armor = {0, 0, 0, 0, 0, 0}},
+                ["a"] = {hp = 100, attack = 20, range = 100, speed = 100, reload = 1000, weapon = 0, ammo = 1, family = 1,
+                    min_range = 0, area = 0, armor = {0, 0, 0, 0, 0, 0}},
+                ["b"] = {hp = 100, attack = 20, range = 100, speed = 100, reload = 1000, weapon = 0, ammo = 1, family = 1,
+                    min_range = 0, area = 0, armor = {0, 0, 0, 0, 0, 0}},
+            }
+            local FACT = {["a\0f"] = 100, ["o\0f"] = 100, ["f\0o"] = 100, ["f\0a"] = 100, ["f\0b"] = 100}
+            ai = {
+                class = function(t) return C[t] end,
+                damage = function(a, t) return FACT[a .. "\0" .. t] or 0 end,
+                unit = function(id) return {id = id, type = "o", hp = 100, x = 40, y = 40} end,
+            }
+            local A = require("ageofai.army")
+            local cost = function(n) return {food = 0, wood = 0, stone = 0, gold = n, iron = 0} end
+            local view = {costs = {
+                {type = "a", military = true, building = false, producer = "p", producers = 1, cost = cost(100)},
+                {type = "b", military = true, building = false, producer = "p", producers = 1, cost = cost(100)},
+            }}
+            local avail = {food = 999, wood = 999, stone = 999, gold = 999, iron = 999}
+            local memory = {av = {fields = {[2] = {f = 2000}}}}
+            local pick = A.pick_by_need(view, avail, {1, 2}, memory, 40, 40)
+            memory.av = {fields = {}}
+            local none = A.pick_by_need(view, avail, {1, 2}, memory, 40, 40)
+            -- nothing it cannot pay for: no pick either
+            memory.av = {fields = {[2] = {f = 2000}}}
+            local broke = A.pick_by_need(view, {food = 0, wood = 0, stone = 0, gold = 50, iron = 0}, {1, 2}, memory, 40, 40)
+            return string.format("%s|%s|%s", pick and pick.type or "-", tostring(none), tostring(broke))
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"byneed", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        assert_eq!(r, Value::Str(b"a|nil|nil".to_vec()), "the soldier by need: {r:?}");
+    }
+
+    #[test]
     fn the_crew_follows_the_push_and_goes_home() {
         // towns.c 256's crew (tn_crew_start/follow/release): six free citizens taken along, walked 12 tiles behind the
         // force's middle on the side of home, sent home when the force does; not one when the town bit is off.

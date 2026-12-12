@@ -47365,3 +47365,14 @@ they mark their water by zeroing the tile (space!), not by height alone.
   the release's moves and the cleared list). Live: the 1200 s Middle Ages run with bit 256 on never pushed (force=0:
   the economy's soldiers stay in the defence groups), so a live crew was not seen - the test is the evidence, as for
   the claim itself.
+- **TRAINING BY NEED is a 1000-resources' gain, and its two sides must be able to hurt each other.** armies.c
+  `ar_fill_type`/`ar_need_pick` put `1000 / cost` of each candidate type on the AI's side and take the one whose fight
+  estimate against the enemy it expects rises most per resource. The port's `M.pick_by_need` does the same with
+  `stats.lua`'s `M.ratio` (own soldiers as ids, the expected enemy as records from `army_view`'s
+  `memory.av.fields`, 256 records at most) and the candidate's `hp` from `ai.class`; only a type it can pay for now
+  competes, and when none does the strongest stands in (`M.pick_soldier`), so the setting `train_by_need` (on as
+  upstream) changes nothing on a poor economy. The focused test's first draft had the enemy unable to hurt the AI at
+  all: `M.ratio` then answers 1e6 both before and after every candidate, every gain 0 and no pick - the test had to
+  give the enemy's type a hit factor too. Live 180-420 s runs called `pick_by_need` every 10 s with no error (21x real
+  time against 20x before), but no pick was logged: the economy had no producer to pay through and no enemy type was
+  ever expected, so the test is the evidence.

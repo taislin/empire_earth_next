@@ -50,7 +50,10 @@ so every "verified live" claim below is an EE-SIM observation only.
 - [ ] `EXTRA` (the citizens' goal) and the islands autotest log.
 
 ### armies.c
-- [ ] TRAINING BY NEED (`ar_fill_type`): the next soldier by the gap in the force's mix, not only the strongest.
+- [x] TRAINING BY NEED (`ar_fill_type`): `army.lua`'s `M.pick_by_need` takes the land soldier whose 1000 resources'
+      worth raises `stats.lua`'s estimate against the enemy expected (`army_view`'s `memory.av.fields`) most, under
+      `train_by_need` (on as upstream); none pays: the strongest (`M.pick_soldier`). Test-pinned; live runs had no
+      expected enemy and no paid candidate, so no pick was logged.
 - [ ] SCOUTING: the fastest soldier sent to the unseen land (`watch.c`/`explore.c` wiring).
 - [ ] HELD GROUND and FRONT STATION (territories.c) for the force.
 - [ ] OVER THE SEA: the landing's lending of the force's soldiers.

@@ -126,6 +126,70 @@ function M.pick_soldier(view, avail, want)
     return best, best_n
 end
 
+-- [armies.c ar_fill_type / ar_need_pick] TRAINING BY NEED: the land soldier whose 1000 resources' worth adds most to
+-- the fight estimate (stats.lua's M.ratio) against the enemy the AI expects (army_view.lua's memory.av.fields, the
+-- types it has seen fading), the candidate paid for now; nil: none pays, take the strongest (M.pick_soldier)
+function M.pick_by_need(view, avail, own_ids, memory, home_x, home_y)
+    local av = memory.av
+    if av == nil or av.fields == nil or #own_ids == 0 then
+        return nil
+    end
+    local foe, nfoe = {}, 0
+    for _, types in pairs(av.fields) do
+        for t, v in pairs(types) do
+            local cls = ai.class(t)
+            local hp = cls ~= nil and cls.hp or 0
+            local n = math.min(v // 100, 40)
+            for _ = 1, n do
+                if nfoe >= 256 then
+                    break
+                end
+                foe[#foe + 1] = {type = t, hp = hp, x = home_x, y = home_y}
+                nfoe = nfoe + 1
+            end
+        end
+    end
+    if nfoe == 0 then
+        return nil
+    end
+    local ST = require("ageofai.stats")
+    local r0 = ST.ratio(own_ids, foe)
+    local best, bg, bn = nil, 0, 0
+    for _, c in ipairs(view.costs) do
+        if c.military and not c.building and c.producer ~= nil and c.producers > 0 and not SHIP_PRODUCERS[c.producer] then
+            local cls = ai.class(c.type)
+            local cost = V.sum(c.cost)
+            if cls ~= nil and (cls.attack or 0) > 0 and cost > 0 then
+                local pays = true
+                for _, r in ipairs(V.resources) do
+                    if (c.cost[r] or 0) > 0 and (avail[r] or 0) < c.cost[r] then
+                        pays = false
+                    end
+                end
+                if pays then
+                    local n = math.min(1000 // cost, 40)
+                    if n < 1 then
+                        n = 1
+                    end
+                    local own = {}
+                    for _, id in ipairs(own_ids) do
+                        own[#own + 1] = id
+                    end
+                    for _ = 1, n do
+                        own[#own + 1] = {type = c.type, hp = cls.hp or 0, x = home_x, y = home_y}
+                    end
+                    local r = ST.ratio(own, foe)
+                    local g = (r - r0) * 1000.0 / (n * cost)
+                    if g > bg then
+                        best, bg, bn = c, g, n
+                    end
+                end
+            end
+        end
+    end
+    return best, bn
+end
+
 -- the strength of the enemy units of the memory within r of a tile: hit points x attack of their class (the
 -- fighters and the defences; citizens and boats count nothing)
 local function enemy_at(x, y, r, player)
@@ -397,6 +461,18 @@ local function train(view, memory, mem, order, budget)
         end
     end
     local pick, n = M.pick_soldier(view, avail, math.min(target - home, 5))
+    -- [armies.c ar_fill_type] TRAINING BY NEED: what the enemy it expects makes worth most, when one pays
+    if S.train_by_need then
+        local own_ids = ai.units{category = "soldier"}
+        local by, bn = M.pick_by_need(view, avail, own_ids, memory, tx, ty)
+        if by ~= nil and bn > 0 then
+            pick, n = by, math.min(bn, target - home, 5)
+            if view.time - (mem.need_log or 0) >= 60000 then
+                mem.need_log = view.time
+                print(string.format("train by need type=%s own=%d want=%d", by.type, #own_ids, n))
+            end
+        end
+    end
     -- [savings.c] SAVING FIRST: a type the budget refused is saved for while its money grows (sv_want/sv_type)
     local saved = SV.type(view, memory, SV.ARMY)
     if saved ~= nil then
