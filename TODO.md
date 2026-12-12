@@ -87,9 +87,10 @@ so every "verified live" claim below is an EE-SIM observation only.
 - [ ] convoy.c: the sunk-escorted count.
 
 ### research.c / holy.c / metal.c / skirmish.c / mass.c / packing.c / creep.c
-- [ ] research.c: rank 3 (the engine's SOL requirement, likely ENGINE), the temple's range techs (needs an effect
-      list from `ai.techs`), the armour/area-effect/flight/leadership/transport improvements (the improve verb's
-      names four), the improvement-points pot and the setup switch.
+- [x] research.c: the improve verb's names (the engine's dbupgrade kinds 0..15: the six armours, area effect, flight,
+      leadership, transport, repair and the four a line wants). Still open: rank 3 (the engine's SOL requirement,
+      likely ENGINE), the temple's range techs (needs an effect list from `ai.techs`), the improvement-points pot and
+      the setup switch.
 - [ ] holy.c: the prophet's power and the calamity's cost (no `ai.unit` power field, no calamity cost in `ai.techs`),
       the escorted-prophet ids across a crossing.
 - [ ] metal.c: `NOWAIT` is not applicable; the "# metal:" accounting is autotest.

@@ -84,9 +84,14 @@ local GATHER = {hafts_tech = true, hand_axe_tech_from_town_center = true, fine_f
 -- the other buildings of a temple's techs (a temple, a mosque, an orthodox church)
 local TEMPLE = {b_temple = true, x_mosque = true, x_orthodox_church = true}
 -- the improvements the port's improve verb can buy (verbs.lua WHAT) and the engine's attribute numbers (dbupgrade's
--- factors: 1 attack, 9 hit points, 11 range, 14 speed)
-local WHAT = {"range", "attack", "hit_points", "speed"}
-local ATTR = {range = 11, attack = 1, hit_points = 9, speed = 14}
+-- kinds: 0 area effect, 1 attack, 2..7 the armours, 8 flight, 9 hit points, 10 leadership, 11 range, 12 repair,
+-- 14 speed, 15 transport). The four a line wants go first (rank LINE for the range and the squadrons' speed); the
+-- rest are rank 4's, in an order of their own (a hash)
+local WHAT = {"range", "attack", "hit_points", "speed", "shock_armor", "arrow_armor", "pierce_armor", "gun_armor",
+              "laser_armor", "missile_armor", "area_effect", "flight", "leadership", "transport"}
+local ATTR = {range = 11, attack = 1, hit_points = 9, speed = 14, shock_armor = 7, arrow_armor = 2, pierce_armor = 6,
+              gun_armor = 3, laser_armor = 4, missile_armor = 5, area_effect = 0, flight = 8, leadership = 10,
+              transport = 15}
 
 local function zero()
     local r = {}

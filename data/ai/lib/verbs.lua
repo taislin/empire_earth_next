@@ -2055,7 +2055,10 @@ local function v_reserve(view, vs, o)
     return result("reserve", "done", "none", 0)
 end
 
-local WHAT = {attack = 1, hit_points = 9, range = 11, speed = 14}
+-- dbupgrade's improvement kinds (the engine's ai.improve takes any of them)
+local WHAT = {area_effect = 0, attack = 1, arrow_armor = 2, gun_armor = 3, laser_armor = 4, missile_armor = 5,
+              pierce_armor = 6, shock_armor = 7, flight = 8, hit_points = 9, leadership = 10, range = 11, repair = 12,
+              speed = 14, transport = 15}
 
 local function v_improve(view, vs, o)
     local t, what = o.type, WHAT[o.what or ""]

@@ -223,8 +223,66 @@ pub(crate) fn set_bool(l: LuaCtx<'_>, key: &CStr, value: bool) {
     l.set_field(-2, key);
 }
 
+/// The improvement kind an `ai.improve_cost` name stands for (dbupgrade's enum: 0 area effect, 1 attack, 2 arrow
+/// armour, 3 gun, 4 laser, 5 missile, 6 pierce, 7 shock, 8 flight time or power, 9 hit points, 10 leadership,
+/// 11 range, 12 repair, 13 kind 13, 14 speed, 15 transport); -1 for no name
+pub(crate) fn improvement_kind(name: &[u8]) -> i32 {
+    match name {
+        b"area_effect" => 0,
+        b"attack" => 1,
+        b"arrow_armor" => 2,
+        b"gun_armor" => 3,
+        b"laser_armor" => 4,
+        b"missile_armor" => 5,
+        b"pierce_armor" => 6,
+        b"shock_armor" => 7,
+        b"flight" => 8,
+        b"hit_points" => 9,
+        b"leadership" => 10,
+        b"range" => 11,
+        b"repair" => 12,
+        b"speed" => 14,
+        b"transport" => 15,
+        _ => -1,
+    }
+}
+
 /// `EECPUnitsPushSorted`: sorts the pairs in place (by key, then id) and pushes the first `limit` ids (negative:
 /// all) as a Lua array.
+#[cfg(test)]
+mod improvement_kind_tests {
+    use super::improvement_kind;
+
+    #[test]
+    fn the_improvement_names_are_dbupgrades_kinds() {
+        // ai.improve_cost's names over dbupgrade's enum (AreaEffect, Attack, ArrowArmor, GunArmor, LaserArmor,
+        // MissileArmor, PierceArmor, ShockArmor, FlightTimeOrPower, HitPoints, Leadership, Range, Repair, Kind13,
+        // Speed, Transport) and no name for anything else
+        let all = [
+            (b"area_effect".as_slice(), 0),
+            (b"attack".as_slice(), 1),
+            (b"arrow_armor".as_slice(), 2),
+            (b"gun_armor".as_slice(), 3),
+            (b"laser_armor".as_slice(), 4),
+            (b"missile_armor".as_slice(), 5),
+            (b"pierce_armor".as_slice(), 6),
+            (b"shock_armor".as_slice(), 7),
+            (b"flight".as_slice(), 8),
+            (b"hit_points".as_slice(), 9),
+            (b"leadership".as_slice(), 10),
+            (b"range".as_slice(), 11),
+            (b"repair".as_slice(), 12),
+            (b"speed".as_slice(), 14),
+            (b"transport".as_slice(), 15),
+            (b"kind13".as_slice(), -1),
+            (b"".as_slice(), -1),
+        ];
+        for (name, want) in all {
+            assert_eq!(improvement_kind(name), want, "{}", String::from_utf8_lossy(name));
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn push_sorted(l: LuaCtx<'_>, entries: &mut [EeAiUnitsSortEntry], limit: i32) {
     if !entries.is_empty() {

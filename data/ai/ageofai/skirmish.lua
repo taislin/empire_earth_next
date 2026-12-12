@@ -174,9 +174,9 @@ local function chasers(s, x, y, r, now)
     end
     s.near, s.near_t = seen, now
     if n == 0 then
-        return 0, 0, x, y
+        return 0, 0, x, y, seen
     end
-    return n, str, sx // n, sy // n
+    return n, str, sx // n, sy // n, seen
 end
 
 -- the stand (or the spotter's point): d tiles short of the position towards home
@@ -417,11 +417,22 @@ function M.step(view, memory, mem, force, order)
             ai.move(s.units, hx, hy, {forced = true})
         end
     end
-    local nch, foe, cmx, cmy = chasers(s, mid_x, mid_y, SK_CHASE_R, now)
+    local nch, foe, cmx, cmy, seen = chasers(s, mid_x, mid_y, SK_CHASE_R, now)
     local own = ai.strength(s.units)
+    -- [stats.c st_ratio, ai_base fight_estimate] the chasers against the party by the fight estimate, else hp x attack
+    local ratio = foe > 0 and own / foe or 1e6
+    if S.fight_estimate and nch > 0 then
+        local ids = {}
+        for _, r in ipairs(seen or {}) do
+            ids[#ids + 1] = r.id
+        end
+        if #ids > 0 then
+            ratio = require("ageofai.stats").ratio(s.units, ids)
+        end
+    end
     if s.state == 1 then
         local why = nil
-        if nch > 0 and own * 100 < foe * SK_HOLD_PCT then
+        if nch > 0 and ratio * 100 < SK_HOLD_PCT then
             why, s.chased = "chased", s.chased + 1
         elseif hp * 100 < s.out_hp * SK_BLEED_PCT then
             why, s.bled = "bled", s.bled + 1

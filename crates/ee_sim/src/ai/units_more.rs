@@ -672,13 +672,7 @@ pub(super) fn lua_improve_cost(l: LuaCtx<'_>) -> i32 {
     if is_int(l, 2) {
         what = int_at(l, 2);
     } else if l.type_of(2) == LUA_TSTRING {
-        what = match l.to_cstr(2).map_or(&b""[..], CStr::to_bytes) {
-            b"range" => 11,
-            b"attack" => 1,
-            b"hit_points" => 9,
-            b"speed" => 14,
-            _ => -1,
-        };
+        what = l.to_cstr(2).map_or(-1, |name| units_lua::improvement_kind(name.to_bytes()));
     }
     let mut c = EeAiUnitsImproveCost::default();
     if unit_type < 0 || what < 0 || !case_ops::improve_cost(me_ptr.as_ptr(), unit_type, what, &mut c) {

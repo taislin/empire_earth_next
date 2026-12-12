@@ -93,7 +93,10 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 explored ground only. ENGINE: the builders, the wall pieces' builders and the repair rounds (the
                 verbs, ai.wall); bd_hold_site (attack.c) and the ferry's bd_waits are not ported. Missing: AN
                 AIRPORT (air.lua's own), watch.c's DIM spot (a held territory's middle stands in), g_gu_gran's ask,
-                plans.c's SPREAD on the claim cadence, the log lines.
+                plans.c's SPREAD on the claim cadence, the log lines. From this port: the improve verb names every
+                dbupgrade kind (area_effect, the six armours, flight, leadership, repair, transport as well as the
+                four a line wants), and ai.improve_cost/ai.improve take them; the engine's improvement kinds are
+                0..15 in dbupgrade's order.
   produce.c     PORTED -> produce.lua (port forward 7a17182). Ported: SHARES / HAS / SHORT / WHAT / FED (the attack's
                 share first with PR_MARGIN and PR_HOLD, the rest by weight - a front's guard a third of its citizens
                 3..12, 8 with enemies seen in 5 minutes, attack 10 + the enemy buildings, 30 at most -, a neighbour's

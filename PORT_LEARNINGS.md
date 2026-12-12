@@ -47394,3 +47394,13 @@ they mark their water by zeroing the tile (space!), not by height alone.
   pins the crew starting on `mine_raids` alone; the earlier town-fort test's fake `ai` needed `keys`, `time` and `stop`
   once `det_units` reached lib.groups. Live 240 s runs are clean; no detachment went out (no cavalry in the force), so
   the crew with a raid is test-only.
+- **ai.improve_cost's names are the engine's improvement kinds, not only the four a line wants.** The four the
+  port bought (range, attack, hit points, speed) were the only names verbs.lua's WHAT and research.lua's WHAT/ATTR
+  knew, so the armour, area-effect, flight, leadership, transport and repair improvements could never be asked for
+  even though `ai.improve` takes any number 0..15. The mapping lives in `units_lua::improvement_kind` (dbupgrade's
+  enum: 0 area effect, 1 attack, 2..7 the armours, 8 flight, 9 hit points, 10 leadership, 11 range, 12 repair, 14
+  speed, 15 transport), which `units_more::lua_improve_cost` now uses instead of its inline match; verbs.lua and
+  research.lua name all of them and research puts the four a line wants first (rank LINE) and the rest in rank 4.
+  The focused test (`the_improvement_names_are_dbupgrades_kinds`) pins all 15 names and the two that are not kinds.
+  Live 420 s games ran clean with unit_improvements on; no new improvement was bought (none was affordable at that
+  stage), so the test is the evidence.

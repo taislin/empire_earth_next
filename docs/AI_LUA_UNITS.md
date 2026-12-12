@@ -397,7 +397,7 @@ route skips:
 | `ai.train(building, type, n)` | ResearchTechnology (the unit's tech) | a built own producer of the class; n 1..5 (the queue's own limit) | n queued; `cannot_afford` (nothing queued), `pop_cap`, `busy` (queue full) |
 | `ai.research(building, tech)` | ResearchTechnology | the epoch is a tech at the town centre or capitol | |
 | `ai.cancel(building, tech)` | RemoveTechnology | | refunded |
-| `ai.improve(type, what)` | ImproveUnit | `range`, `attack`, `hit_points`, `speed`, `armor`... | |
+| `ai.improve(type, what)` | ImproveUnit | every dbupgrade kind: `area_effect`, `attack`, `arrow_armor`, `gun_armor`, `laser_armor`, `missile_armor`, `pierce_armor`, `shock_armor`, `flight`, `hit_points`, `leadership`, `range`, `repair`, `speed`, `transport` (or its number 0..15) | |
 | `ai.stance(ids, stance)` | SetUnitBehavior | `aggressive`, `defensive`, `stand`, `passive` (the behaviour table's names) | |
 | `ai.formation(ids, kind)` | ChangeFormation | | |
 | `ai.stop(ids)` | HaltSelectedGroup | | |
