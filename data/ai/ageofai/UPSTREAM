@@ -252,9 +252,13 @@ C++ helper of this engine stands in, nothing to port) or NOT STARTED.
                 own), TRAINING BY NEED (ar_fill_type/ar_need_pick, army.lua's M.pick_by_need under settings
                 train_by_need, on as upstream: the land soldier whose 1000 resources' worth raises stats.lua's fight
                 estimate against the enemy expected - army_view.lua's memory.av.fields, the types it has seen fading -
-                most; the candidate paid for now; none: the strongest, M.pick_soldier). Missing of the newer armies.c:
-                SCOUTING by the fastest
-                soldier, HELD GROUND and FRONT STATION (territories.c), OVER THE SEA (the landing's lending),
+                most; the candidate paid for now; none: the strongest, M.pick_soldier), SCOUTING (armies.c
+                ar_scout_tick, detach.lua's M.scout_tick under settings.scouting, on as upstream: with no enemy land
+                soldier seen for 3 minutes, every 3 minutes at most, not while the base is threatened or the force
+                is out, the fastest soldier of the force at home looks at the home land's cell nearest the enemy
+                buildings it knows that was not looked at for 3 minutes (look_cell), leg after leg for 4 minutes,
+                then home to the force; its sightings feed army_view's memory). Missing of the newer armies.c:
+                HELD GROUND and FRONT STATION (territories.c), OVER THE SEA (the landing's lending),
                 ALLY AID (off upstream); the force's army view is army_view.lua (see its line).
   territories.c PARTLY -> territories.lua (port forward 7a17182). Ported: the foes and the guard of each territory,
                 UNSAFE with its calm timers and the TV_HOT rotation, the guard wanted, holds (its finished buildings

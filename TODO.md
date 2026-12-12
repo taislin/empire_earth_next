@@ -54,7 +54,10 @@ so every "verified live" claim below is an EE-SIM observation only.
       worth raises `stats.lua`'s estimate against the enemy expected (`army_view`'s `memory.av.fields`) most, under
       `train_by_need` (on as upstream); none pays: the strongest (`M.pick_soldier`). Test-pinned; live runs had no
       expected enemy and no paid candidate, so no pick was logged.
-- [ ] SCOUTING: the fastest soldier sent to the unseen land (`watch.c`/`explore.c` wiring).
+- [x] SCOUTING (armies.c `ar_scout_tick`): `detach.lua`'s `M.scout_tick` (`settings.scouting`, on as upstream) sends
+      the fastest soldier of the force at home to the home land's cell nearest a known enemy building that was not
+      looked at for 3 minutes, when no enemy soldier was seen for 3 minutes, every 3 minutes at most; leg after leg
+      for 4 minutes, then home. Test-pinned; the live runs had an empty force, so none was sent.
 - [ ] HELD GROUND and FRONT STATION (territories.c) for the force.
 - [ ] OVER THE SEA: the landing's lending of the force's soldiers.
 - [ ] THE FORCE'S BREACH (`AR_BREACH`, off upstream): the stand-off before a defended position.

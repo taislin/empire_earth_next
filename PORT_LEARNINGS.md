@@ -47376,3 +47376,13 @@ they mark their water by zeroing the tile (space!), not by height alone.
   give the enemy's type a hit factor too. Live 180-420 s runs called `pick_by_need` every 10 s with no error (21x real
   time against 20x before), but no pick was logged: the economy had no producer to pay through and no enemy type was
   ever expected, so the test is the evidence.
+- **SCOUTING reuses the riders' look with its own staleness.** armies.c `ar_scout_tick` and the riders' look share
+  `ar_look_cell`, which takes the staleness and the list of cells other lookers hold; the port's `look_cell` now takes
+  those too (defaults keep the riders' 10 minutes and `d.look`), so the scout looks at cells unseen for 3 minutes and
+  only avoids its own previous one. The scout is the fastest force soldier at home (siege excluded by `ai.class`'s
+  category), held in its own `army_scout` group (as the riders' `look`), which disappears when it is empty, and it is
+  ordered home after 4 minutes; the trigger is the newest `seen` time among the memory's enemy soldiers (3 minutes)
+  with the base not threatened and the force at home. The focused test pins the cell (42,6 nearest the house at
+  40,10), the fastest pick, the group and the return. Live 240-420 s runs never had a force soldier at home
+  (`force=0`), so no scout went; the test is the evidence. A spawned soldier for the AI did not change that - the
+  trained units are not free engine soldiers in these short games.

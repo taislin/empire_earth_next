@@ -2508,6 +2508,98 @@ mod tests {
     }
 
     #[test]
+    fn the_army_scout_looks_at_the_land_near_the_enemy_it_knows() {
+        // armies.c SCOUTING: with no enemy soldier seen, the fastest soldier of the force at home looks at the home
+        // land's cell nearest a known enemy building that was not looked at for 3 minutes; its time up (4 minutes)
+        // and nothing left to look at: home, the force's again.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let read_root = root.clone();
+        let config = Config {
+            seed: 1,
+            budget: 4_000_000,
+            memory_limit: 32 << 20,
+            check_memory: false,
+            read: Some(Box::new(move |path: &str| {
+                let rel = path.replace('\\', "/");
+                let rel = rel.strip_prefix("Data/").or_else(|| rel.strip_prefix("data/")).unwrap_or(&rel).to_string();
+                std::fs::read(read_root.join(rel)).ok()
+            })),
+            write: None,
+            write_context: ptr::null_mut(),
+            open: None,
+            open_context: ptr::null_mut(),
+        };
+        let mut host = LuaHost::new(config);
+        let src = r#"
+            local now, visible, moves, taken = 1000000, false, {}, {}
+            local units = {
+                [1] = {id = 1, type = "a", x = 24, y = 24, hp = 100, speed = 50},
+                [2] = {id = 2, type = "b", x = 24, y = 25, hp = 100, speed = 80},
+            }
+            local logs = {}
+            print = function(...) logs[#logs + 1] = table.concat({...}, " ") end
+            ai = {
+                time = function() return now end,
+                map = function() return {width = 48, height = 48} end,
+                tile = function(x, y)
+                    if x < 1 or y < 1 or x > 48 or y > 48 then return nil end
+                    return {land = true, continent = 7, visible = visible}
+                end,
+                danger = function() return 0 end,
+                memory = function(q)
+                    if q.buildings then return {{type = "b_house", x = 40, y = 10}} end
+                    return {}
+                end,
+                class = function(t) return {speed = t == "b" and 80 or 50, hp = 100, category = "soldier"} end,
+                unit = function(id) return units[id] end,
+                keys = function(t)
+                    local out = {}
+                    for k in pairs(t) do out[#out + 1] = k end
+                    table.sort(out)
+                    return out
+                end,
+                take = function(ids) for _, id in ipairs(ids) do taken[#taken + 1] = id end return #ids end,
+                stop = function() return 1 end,
+                release = function() return 1 end,
+                move = function(ids, x, y) moves[#moves + 1] = string.format("%d:%d,%d", ids[1], x, y) return "ok" end,
+                attack = function() return "ok" end,
+            }
+            local G = require("lib.groups")
+            local D = require("ageofai.detach")
+            local memory = {army = {}}
+            local force = G.create(memory, {task = "defend", role = "force", x = 24, y = 24, radius = 8})
+            G.add(memory, force, {1, 2})
+            local view = {town_x = 24, town_y = 24, time = now, threat_strength = 0}
+            local mem = {home_x = 24, home_y = 24, out = false}
+            D.scout_tick(view, memory, mem, force)
+            local id, target = mem.det.scout.id, string.format("%d,%d", mem.det.scout.tx, mem.det.scout.ty)
+            local look = G.role(memory, "army_scout")
+            local scout_n = look ~= nil and #look.units or 0
+            -- its time is up, everything visible (nothing left to look at): home
+            units[2].x, units[2].y = mem.det.scout.tx, mem.det.scout.ty
+            visible = true
+            view.time = now + 250000
+            now = view.time
+            D.scout_tick(view, memory, mem, force)
+            return string.format("%s|%s|%s|%d|%d|%d|%d", tostring(id), target, table.concat(moves, ";"), scout_n,
+                #force.units, mem.det.scout_home or 0, #taken)
+        "#;
+        let mut r = Value::Nil;
+        assert!(
+            host.run(src.as_bytes(), c"armyscout", &mut r),
+            "the chunk failed to run: {}",
+            String::from_utf8_lossy(host.error())
+        );
+        // the fastest (2) to the cell nearest the house at 40,10: (42,6); the force keeps 1; home again after 4 min
+        // (the first two moves are lib.groups' forming of the force, the last its own)
+        assert_eq!(
+            r,
+            Value::Str(b"2|42,6|1:24,24;2:24,25;2:42,6;1:24,24|1|2|1|4".to_vec()),
+            "the army scout: {r:?}"
+        );
+    }
+
+    #[test]
     fn the_soldier_is_picked_by_the_need() {
         // armies.c ar_fill_type over fake classes: of two candidates the one whose 1000 resources' worth raises the
         // fight estimate against the enemy expected (army_view's memory.av.fields) most wins; a type that cannot hurt

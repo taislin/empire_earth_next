@@ -125,6 +125,9 @@ return {
     counter_fire = true,
     -- scouting (armies.c ar_look, the game's scout)
     scout_at = 120000, scouts_max = 3,
+    scouting = true,                -- armies.c SCOUTING (ar_scout_tick, upstream: on since 2026-11-11, the key gone
+                                    -- 2026-11-27): a force soldier looks at the home land nearest the enemy buildings
+                                    -- it knows when no enemy land soldier was seen for 3 minutes (army.lua/detach.lua)
     -- expand.c, towns.c
     -- expand_islands: the parts as bits (upstream's list: outposts 1, barracks 2, ally_islands 4, early 8,
     -- extra_citizens 16, more_islands 32, forward_outpost 64, hold_sea 128, fort 256, fort_guns 512)

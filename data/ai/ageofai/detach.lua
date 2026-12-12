@@ -335,9 +335,9 @@ local function cell_key(x, y)
     return string.format("%d_%d", x, y)
 end
 
--- the cell of AR_LOOK_CELL tiles not looked at for AR_LOOK_STALE on the home land, no threat, not another rider's,
--- nearest to an enemy building known (else to home)
-local function look_cell(view, d, self, hx, hy)
+-- the cell of AR_LOOK_CELL tiles not looked at for `stale` on the home land, no threat, not another looker's,
+-- nearest to an enemy building known (else to home); `lookers` are {tx, ty} pairs (nil: the riders' own)
+local function look_cell(view, d, self, hx, hy, stale, lookers)
     local map = ai.map()
     local home = ai.tile(hx, hy)
     local land = home ~= nil and home.continent or 0
@@ -345,6 +345,8 @@ local function look_cell(view, d, self, hx, hy)
     for _, m in ipairs(ai.memory{buildings = true, limit = 32}) do
         foes[#foes + 1] = m
     end
+    stale = stale or AR_LOOK_STALE
+    lookers = lookers or d.look
     local best, bx, by = nil, nil, nil
     local now = view.time
     local half = AR_LOOK_CELL // 2
@@ -358,9 +360,9 @@ local function look_cell(view, d, self, hx, hy)
                 d.looked[key] = now
             end
             local ok = t ~= nil and t.land and (land == 0 or t.continent == land)
-                and (looked == nil or now - looked > AR_LOOK_STALE) and ai.danger(x, y) == 0
+                and (looked == nil or now - looked > stale) and ai.danger(x, y) == 0
             if ok then
-                for k, l in ipairs(d.look) do
+                for k, l in ipairs(lookers) do
                     if k ~= self and l.id ~= nil and d2(x, y, l.tx, l.ty) < 16 * 16 then
                         ok = false
                     end
@@ -478,6 +480,105 @@ local function look_tick(view, memory, mem, d, force, budget)
     d.look_sent = d.look_sent + 1
     ai.move({sc.id}, tx, ty, {forced = true})
     print(string.format("detach look to=%d,%d known=%d sent=%d died=%d home=%d", tx, ty, d.known, d.look_sent, d.look_died, d.look_home))
+end
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- SCOUTING (armies.c ar_scout_tick, [ai_base] scouting): when no enemy land soldier has been seen for
+-- AR_SCOUT_STALE (or never), every AR_SCOUT_EVERY at most, not while the base is threatened or the force is out, the
+-- fastest soldier of the force at home looks at the home land nearest the enemy buildings it knows that was not
+-- looked at for AR_SCOUT_STALE (look_cell); leg after leg until AR_SCOUT_LIFE, then home to the force. What it sees
+-- goes into the memory (the enemy's armies, what it fields: army_view.lua)
+local AR_SCOUT_EVERY, AR_SCOUT_STALE, AR_SCOUT_LIFE = 180000, 180000, 240000
+
+function M.scout_tick(view, memory, mem, force)
+    if not S.scouting or force == nil or view.town_x < 0 then
+        return
+    end
+    local d = st(mem)
+    local l = d.scout
+    if l == nil then
+        l = {id = nil, last = 0}
+        d.scout = l
+    end
+    local now = view.time
+    local hx, hy = mem.home_x or view.town_x, mem.home_y or view.town_y
+    if l.id ~= nil then
+        local u = ai.unit(l.id)
+        if u == nil then
+            l.id = nil
+            d.scout_died = (d.scout_died or 0) + 1
+            return
+        end
+        if d2(u.x, u.y, l.tx, l.ty) <= 16 then
+            d.looked[cell_key(l.tx, l.ty)] = now
+        elseif now - l.leg < AR_LOOK_LEG then
+            return   -- on its way
+        end
+        if now - l.t < AR_SCOUT_LIFE then
+            local nx, ny = look_cell(view, d, -1, hx, hy, AR_SCOUT_STALE, {{id = -1, tx = l.tx, ty = l.ty}})
+            if nx ~= nil then
+                l.tx, l.ty, l.leg = nx, ny, now
+                ai.move({l.id}, nx, ny, {forced = true})
+                return
+            end
+        end
+        -- its time is up: home, the force's again
+        local look = G.role(memory, "army_scout")
+        if look ~= nil then
+            G.add(memory, force, {l.id})
+            if #look.units == 0 then
+                G.disband(memory, look)
+            end
+        end
+        l.id = nil
+        d.scout_home = (d.scout_home or 0) + 1
+        return
+    end
+    if (l.last or 0) ~= 0 and now - l.last < AR_SCOUT_EVERY then
+        return
+    end
+    if view.threat_strength > 0 or mem.out then
+        return
+    end
+    -- the newest enemy land soldier seen (the memory's seen time)
+    local newest = 0
+    for _, m in ipairs(ai.memory{category = "soldier", limit = 64}) do
+        if (m.seen or 0) > newest then
+            newest = m.seen
+        end
+    end
+    if newest > 0 and now - newest < AR_SCOUT_STALE then
+        return
+    end
+    l.last = now > 0 and now or 1
+    -- the fastest soldier of the force at home (never a siege weapon)
+    local sc, fast = nil, 0
+    for _, id in ipairs(force.units) do
+        local v = ai.unit(id)
+        if v ~= nil and v.inside == nil and (v.speed or 0) > fast then
+            local cls = ai.class(v.type)
+            if cls == nil or cls.category ~= "siege" then
+                sc, fast = v, v.speed
+            end
+        end
+    end
+    if sc == nil then
+        return
+    end
+    local tx, ty = look_cell(view, d, -1, hx, hy, AR_SCOUT_STALE, {})
+    if tx == nil then
+        return
+    end
+    local look = G.role(memory, "army_scout")
+    if look == nil then
+        look = G.create(memory, {task = "defend", role = "army_scout", x = hx, y = hy, radius = 0, manual = true})
+    end
+    G.add(memory, look, {sc.id})
+    l.id, l.tx, l.ty, l.t, l.leg = sc.id, tx, ty, now, now
+    d.scout_sent = (d.scout_sent or 0) + 1
+    ai.move({sc.id}, tx, ty, {forced = true})
+    print(string.format("army scout to=%d,%d sent=%d died=%d home=%d seen=%d", tx, ty, d.scout_sent,
+        d.scout_died or 0, d.scout_home or 0, newest))
 end
 
 -- ---------------------------------------------------------------------------------------------------------------

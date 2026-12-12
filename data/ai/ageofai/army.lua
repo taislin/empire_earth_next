@@ -684,6 +684,8 @@ local function force_step(view, memory, mem, order)
         G.disband(memory, wait)
     end
     force.home_x, force.home_y = hx, hy
+    -- [armies.c SCOUTING] a soldier looks at the home land nearest the enemy it knows when none was seen for a while
+    DT.scout_tick(view, memory, mem, force)
     local now = view.time
     local own = force.strength or 0
     -- the attack time
