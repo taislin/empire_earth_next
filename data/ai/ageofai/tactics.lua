@@ -1188,7 +1188,7 @@ function M.bunkers(view, mem, order, above, memory)
                 -- of the front stations lacks a fortress
                 local best, bd = nil, nil
                 local ter, tinfo = nil, nil
-                if guard_at == nil then
+                if S.stash_by_territory and guard_at == nil then
                     ter, tinfo = territory_fortress(mem, now)
                     if ter ~= nil then
                         mem.bk_ter, mem.bk_ter_at = ter, {x = tinfo.x, y = tinfo.y}
@@ -1331,7 +1331,7 @@ function M.bunkers(view, mem, order, above, memory)
             end
         end
         local cap = nil
-        if T.count() > 0 then
+        if S.stash_by_territory and T.count() > 0 then
             cap = reserve_capacity(T.count(), T.info, T.neighbours, rv, nil)
         end
         local function short_of(e)
