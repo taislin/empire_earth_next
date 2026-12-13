@@ -165,3 +165,67 @@ Known environment limits:
 - `python -I build.py -j 10` and the windowed test profile: not runnable here; a push from here says so.
 - `tools/rust_build.py gate` stops on the pre-existing `ee_base::util::strings::tests::table_equals_the_cpp_table`
   hash mismatch (expected `0xab6f_cdb8_e24f_0442`); unrelated to the AI work.
+
+## 5. Skipped (with reasons)
+
+These items were reviewed and deliberately not ported; each is either off upstream, engine-blocked, or a
+stand-in that upstream deleted.
+
+- `game_walls`, `ai.lock` (defence.c): engine-level (wall manager's builders and the lock on a unit's orders).
+- `tn_spot` (towns.c): the engine's `FindTowerSite`; the port uses `ai.find_site`, which stands in.
+- `towns_care` parts 2-16: off upstream (`TN_CARE`), in but off; no measurement calls for them.
+- The sites' memory / `site_taken` (towns.c): the port's `mem.bad` loss history and the 18-tile check stand in for
+  the per-town list of enemy mines a detachment failed at.
+- `expand.c` bit 1024 THE LANDING AS THE PLAYER DOES IT: the beachhead phases 5-7 and the tower at the unload tile
+  need mapgen/engine support the port does not have; phases 1-4 are ported.
+- THE LANDING'S AIR TRANSPORT (a transport helicopter): no API.
+- FIRST COME turn-backs: engine-level (the outpost's own ferry only in this port).
+- The islands log / autotest log: autotest only.
+- `research.c` rank 3 (the engine's SOL requirement), the temple's range techs (needs an effect list from
+  `ai.techs`), the improvement-points pot and the setup switch: engine/data gaps.
+- `holy.c`'s prophet power and the calamity's cost: no `ai.unit` power field, no calamity cost in `ai.techs`.
+- `metal.c` `NOWAIT`: not applicable to the port's metal plan.
+- `skirmish.c`'s shooters' spots from `airstrike.c`'s request and the field guns by class rather than by name:
+  `af_request` is missing and class-based field-gun detection needs an engine field.
+- `mass.c`'s "# mass"/"# mass2" measurement lines: replaced by the port's summary a minute.
+- `packing.c`'s `tb_layout` log line: `packing spot`/`packing none` carry the result.
+- `creep.c`: nothing left beyond the engine stand-ins named in UPSTREAM.
+- `plans.c`/`returns.c`'s saved-game blocks and `# returns:` logs: engine/autotest.
+- personas: the `.eeai` expression evaluation, `{placeholders}`, the talk trait and the other situations, title/colour,
+  style and priorities, the `mod/computer.eeai` layer, upstream's colour-matched deal of the twelve personalities:
+  the port has no expression evaluator and no LLM-driven persona.
+- `news.c`'s situations (attack, attack_threat, landing, territory_taken/lost/held): they need the game's per-player
+  holder truth and stations.c's push slots; the port is fog-honest and only sees its own builds, so its light
+  stand-in (territory counts + persona lines) stays.
+- `ai.air` (Airport rebase/scramble/return-to-base): an engine binding gap.
+- A per-tile last-seen time for `airstrike.c`/`intel.c`: an engine binding gap.
+- A died event with the target serial: an engine binding gap.
+- `ai.resign` and the other AIs' opinions/tribute event: engine binding gaps.
+- The retail territory split / territory graph: the port's cell model stands in; exact parity is not reachable.
+- The unit improvement data the data lacks (armour, area effect, flight, leadership, transport): the engine's
+  dbupgrade kinds are exposed (now all 16 names), but the data columns the AI would reason about are not.
+- The engine's militia reflex switch: an engine binding gap.
+- `ai.class` per-player stats for another player's types: an engine binding gap.
+- `ferry.c`/`landing.c`/`navy.c`/`fleet.c`/`squadrons.c`/`convoy.c`'s named sub-parts (squadron ahead, staging at
+  sea, `landing_bombard`, `navy_mines`/`navy_nodes`, busy-dock bookkeeping, per-squadron kill/loss counters,
+  sunk-escorted count, missile subs' role): engine-level or off upstream (`landing_bombard` is off upstream).
+- `stations.c`'s remaining push parts (coast batteries, anti-air, siege escort at a breach, siege at the gates, rams
+  at the towers, the way/a breach, the call, the reserve/the loads, quarantine, an escort (holy.c), a standing
+  formation, the cleared ground, scouts across, the squadron ahead, a wave's orders, a scenario's toggles/targets,
+  through the territory): off upstream or engine-level.
+- `bunker.c`'s TOWN GUARDS' fortress at each front station: off; needs a measurement before it is on.
+- `mapgen`'s TOWN variant (`--map-start 4` has the ship start only): a mapgen task, not an AI port task.
+- `game_walls`, `ai.lock`: engine-level.
+- The islands autotest log: autotest only.
+
+## 4. Verification debt
+
+Implemented but so far only test-pinned, not seen doing its work in a live game:
+- [ ] towns.c FORWARD PRODUCTION, SPREAD's SCOUT, GROW, TAKE MINES, and 128 FORT (test-pinned only);
+- [ ] bunker.c's reserve IN/OUT by territory and `stash_let_out_few`;
+- [ ] stations.c's cross-water ferry giving;
+- [ ] airguard.c's `aa_strong` blocks/units/maker.
+
+SITE FORTS are now live-observed (above). For each remaining one: a 300 s EE-SIM game with the feature on, a 180 s
+run with it off, and a log line quoted in `PORT_LEARNINGS.md`. Then the full suite, clippy, and the two Windows links
+on a machine that has the toolchain.
