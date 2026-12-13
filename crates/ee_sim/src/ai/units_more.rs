@@ -519,6 +519,26 @@ pub(super) fn lua_class(l: LuaCtx<'_>) -> i32 {
         l.set_field(-2, c"armor");
         set_int(l, c"area", centi(uf.mAreaEffect));
     }
+    // the class's improvements as this player buys them (dbupgrade: level now, max, the step each level adds, the cost
+    // factor the price scales by, and the improvement points a level costs - an armour 1, the rest 2, the engine's
+    // `improve::cost`), research.lua's ranks 2 and 4
+    let table = host(case_ops::EE_AI_UNITS_HOST_CLASS_IMPROVEMENTS, me_ptr, c.handle() as i64, 0, 0) as usize;
+    if let Some(upg) = ee_data::tables::upgrade_by_addr(table) {
+        l.create_table(16, 0);
+        for i in 0..16 {
+            let level = host(case_ops::EE_AI_UNITS_HOST_IMPROVE_LEVEL, me_ptr, unit_type as i64, i as i64, 0) as i32;
+            l.create_table(0, 5);
+            set_int(l, c"level", level);
+            set_int(l, c"max", upg.mMaxLevel);
+            l.push_number(f64::from(upg.mFactors[i as usize].mOffset));
+            l.set_field(-2, c"step");
+            l.push_number(f64::from(upg.mFactors[i as usize].mScale));
+            l.set_field(-2, c"factor");
+            set_int(l, c"points", if (2..=7).contains(&i) { 1 } else { 2 });
+            l.raw_seti(-2, i as i64 + 1);
+        }
+        l.set_field(-2, c"improvements");
+    }
     // the damage class the target's armour is picked by and the attack kind whose hit factor the table holds
     set_int(l, c"weapon", f.mWeapon);
     set_int(l, c"ammo", f.mAmmoType);
