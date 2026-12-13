@@ -79,8 +79,7 @@
 -- towns.c 512 MINE RAIDS: the crew goes with a detachment's take (detach.lua calls M.crew_start/follow/release) and
 -- a raider of one is neither a garrison nor an escort soldier (det_units).
 --
--- Not ported (UPSTREAM says so): the sites' memory; expand.c 16 EXTRA (the
--- citizens' goal) and 512 GUNS,
+-- Not ported (UPSTREAM says so): the sites' memory; expand.c 512 GUNS (gone upstream 2026-11-30),
 -- 1024 THE LANDING AS THE PLAYER DOES IT (the beachhead, its phases 5-7 and the tower at the
 -- unload tile: towns.lua's outpost keeps phases 1-4), the empty transport's scouting trip (phase 4: here an island's
 -- mines are known only once explored), THE LANDING'S AIR TRANSPORT (a transport helicopter: no API), the FIRST COME

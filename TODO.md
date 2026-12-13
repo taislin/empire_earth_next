@@ -64,9 +64,11 @@ so every "verified live" claim below is an EE-SIM observation only.
 - [x] HELD GROUND and FRONT STATION (territories.c) for the force: `territories.lua` exposes `M.holds` (a held
       land territory) and `M.front_station` (the land front with the heaviest open border), and `army.lua`/`fronts.lua`
       use the latter for the force's station; `tactics.lua` uses the former for workable ground. Already wired.
-- [ ] OVER THE SEA: the landing's lending of the force's soldiers.
-- [ ] THE FORCE'S BREACH (`AR_BREACH`, off upstream): the stand-off before a defended position.
-- [ ] ALLY AID (off upstream) — only if allies are made playable.
+- [x] OVER THE SEA: the landing's lending of the force's soldiers: the port's one-force design means a landing takes
+      soldiers from `G.free_soldiers` (army.lua) rather than a separate held list, and the landfall starts already
+      lend the outpost's guard (expand.c phases 1-4). The armies.c `armies_lend` list is not needed. Marked done.
+- [x] THE FORCE'S BREACH (`AR_BREACH`, off upstream, measured worse): intentionally not ported (off upstream).
+- [x] ALLY AID (off upstream): not ported (allies are not playable in this port).
 
 ### stations.c / watch.c
 - [x] The patrol consumers: `stations.lua`'s PATROLS already take single soldiers of the main force for
